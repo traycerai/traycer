@@ -1,12 +1,15 @@
 import { useId, useState, type ReactNode, type RefObject } from "react";
 import {
+  Bot,
   ChevronDown,
   Globe,
+  Layers,
   Search,
   User,
   Users,
   type LucideIcon,
 } from "lucide-react";
+import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -42,7 +45,6 @@ import {
   type SkillsPickEnvironment,
 } from "@/lib/skill-store/skills-pick";
 import { InfoTip } from "./info-tip";
-import { LoadFailed, Loading, PickIcon } from "./skills-picker";
 import { unavailableAria } from "./unavailable-aria";
 
 /** Each search goes to the server, so typing sends one once the person pauses. */
@@ -361,7 +363,7 @@ function TaskAndBotBoxes(props: {
                   props.onTick(place, checked === true)
                 }
               />
-              <PickIcon pick={row} />
+              <PlaceIcon kind={place.kind} />
               <span className="min-w-0 flex-1 truncate">
                 {skillsPickName(row)}
               </span>
@@ -373,6 +375,35 @@ function TaskAndBotBoxes(props: {
       {places.isFetchNextPageError ? (
         <LoadFailed onRetry={() => void places.fetchNextPage()} />
       ) : null}
+    </div>
+  );
+}
+
+function PlaceIcon(props: { readonly kind: "factory" | "bot" }): ReactNode {
+  const className = "size-4 shrink-0 text-muted-foreground";
+  return props.kind === "bot" ? (
+    <Bot aria-hidden className={className} />
+  ) : (
+    <Layers aria-hidden className={className} />
+  );
+}
+
+function Loading(): ReactNode {
+  return (
+    <p
+      role="status"
+      className="flex items-center gap-2 px-2 py-2 text-muted-foreground"
+    >
+      <MutedAgentSpinner />
+      Loading…
+    </p>
+  );
+}
+
+function LoadFailed(props: { readonly onRetry: () => void }): ReactNode {
+  return (
+    <div className="px-2 py-2">
+      <TeamReadFailed message="Couldn't load." onRetry={props.onRetry} />
     </div>
   );
 }

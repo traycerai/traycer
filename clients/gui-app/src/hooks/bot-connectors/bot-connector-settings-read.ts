@@ -16,6 +16,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   botConnectorQueryKeys,
   isBotConnectorRead,
+  isGitlabProjectRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
@@ -190,6 +191,14 @@ export async function refreshBotConnectorReads(
   await queryClient.cancelQueries(filters);
   await queryClient.invalidateQueries(filters);
   void queryClient.invalidateQueries({ queryKey: taskMoveQueryKeys.moves() });
+}
+
+/** Asks again which GitLab projects reach bots, once one was connected or
+ * taken off. All bots of an environment share its projects. */
+export function refreshGitlabProjectReads(client: QueryClient): Promise<void> {
+  return refreshBotConnectorReads(client, {
+    predicate: (query) => isGitlabProjectRead(query.queryKey),
+  });
 }
 
 /** A task loss can affect every account in a catalogue, including reads

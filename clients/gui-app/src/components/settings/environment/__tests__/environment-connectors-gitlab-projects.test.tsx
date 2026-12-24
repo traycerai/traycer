@@ -12,10 +12,13 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { QueryObserver } from "@tanstack/react-query";
+import { botConnectorQueryKeys, isGitlabProjectCount } from "@/lib/query-keys";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import type {
   GitlabProjectChoicesResponse,
+  GitlabProjectsInUse,
   GitlabProjectsResponse,
 } from "@traycer/protocol/environment/gitlab-projects";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
@@ -49,6 +52,7 @@ const COUNT_READ = `GET ${PROJECTS_PATH}`;
 const CHOICES_READ = `GET ${CHOICES_PATH}`;
 const SAVE = `POST ${PROJECTS_PATH}`;
 const EVERY = "All projects, including new ones";
+const NONE_IN_USE: GitlabProjectsInUse = { projectIds: [], bots: 0 };
 const SIGN_IN_REQUIRED = json(409, { code: "connector_sign_in_required" });
 
 function gitlabService(shape: {
@@ -238,6 +242,23 @@ describe("how many projects GitLab's row says are on", () => {
       await screen.findByRole("button", { name: "4 projects" }),
     ).toBeTruthy();
   });
+
+  it("reads the count again when the GitLab project counts are asked for", async () => {
+    const harness = mountGitlab(EVENTS_ONLY, { all: false, count: 3 });
+    openPage(harness, "editor");
+    await screen.findByRole("button", { name: "3 projects" });
+
+    answerWith(harness, COUNT_READ, json(200, { all: false, count: 4 }));
+    await act(() =>
+      harness.queryClient.invalidateQueries({
+        predicate: ({ queryKey }) => isGitlabProjectCount(queryKey),
+      }),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "4 projects" }),
+    ).toBeTruthy();
+  });
 });
 
 describe("the list of GitLab projects", () => {
@@ -268,6 +289,7 @@ describe("the list of GitLab projects", () => {
         {
           handle: "first-handle",
           projects: { mode: "picked", ids: ["1", "2"] },
+          agreed: NONE_IN_USE,
         },
       ]),
     );
@@ -290,7 +312,11 @@ describe("the list of GitLab projects", () => {
     fireEvent.click(button("Save"));
     await waitFor(() =>
       expect(saves(harness)).toEqual([
-        { handle: "first-handle", projects: { mode: "all" } },
+        {
+          handle: "first-handle",
+          projects: { mode: "all" },
+          agreed: NONE_IN_USE,
+        },
       ]),
     );
   });
@@ -409,6 +435,246 @@ describe("the list of GitLab projects", () => {
   });
 });
 
+/** Three projects, all on, and a Save the server answers as still in use. */
+async function openInUse(inUse: GitlabProjectsInUse) {
+  const opened = await openDialog({
+    ...choicesOf(3, []),
+    projects: ["acme/web", "acme/api", "acme/docs"].map((name, index) => ({
+      id: String(index + 1),
+      name,
+      selected: true,
+    })),
+  });
+  opened.harness.cloudResponses.set(SAVE, () => json(200, { inUse }));
+  return opened;
+}
+
+async function question(name: string): Promise<HTMLElement> {
+  return screen.findByRole("dialog", { name });
+}
+
+function answer(asked: HTMLElement, name: string): HTMLElement {
+  return within(asked).getByRole("button", { name });
+}
+
+const picked = (ids: readonly string[], agreed: GitlabProjectsInUse) => ({
+  handle: "first-handle",
+  projects: { mode: "picked", ids },
+  agreed,
+});
+
+describe("saving without a GitLab project a bot still hears", () => {
+  it.each([
+    {
+      unticked: ["acme/web"],
+      inUse: { projectIds: ["1"], bots: 1 },
+      title: "Remove acme/web?",
+      effect: "1 bot stops hearing this project.",
+      ids: ["2", "3"],
+    },
+    {
+      unticked: ["acme/web"],
+      inUse: { projectIds: ["1"], bots: 3 },
+      title: "Remove acme/web?",
+      effect: "3 bots stop hearing this project.",
+      ids: ["2", "3"],
+    },
+    {
+      unticked: ["acme/web", "acme/api"],
+      inUse: { projectIds: ["1", "2"], bots: 3 },
+      title: "Remove 2 projects?",
+      effect: "3 bots stop hearing them.",
+      ids: ["3"],
+    },
+    {
+      unticked: ["acme/web", "acme/api"],
+      inUse: { projectIds: ["1", "2"], bots: 1 },
+      title: "Remove 2 projects?",
+      effect: "1 bot stops hearing them.",
+      ids: ["3"],
+    },
+  ])(
+    "asks '$title $effect', and Remove sends those projects as agreed",
+    async ({ unticked, inUse, title, effect, ids }) => {
+      const { harness } = await openInUse(inUse);
+      unticked.forEach(tick);
+
+      fireEvent.click(button("Save"));
+      const asked = await question(title);
+
+      expect(within(asked).getByText(effect)).toBeTruthy();
+      expect(saves(harness)).toEqual([picked(ids, NONE_IN_USE)]);
+
+      harness.cloudResponses.set(SAVE, () =>
+        json(200, { all: false, count: ids.length }),
+      );
+      fireEvent.click(answer(asked, "Remove"));
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(saves(harness)).toEqual([
+        picked(ids, NONE_IN_USE),
+        picked(ids, inUse),
+      ]);
+    },
+  );
+
+  it.each([
+    {
+      way: "Cancel",
+      leave: (asked: HTMLElement) => fireEvent.click(answer(asked, "Cancel")),
+    },
+    {
+      way: "Escape",
+      leave: (asked: HTMLElement) =>
+        fireEvent.keyDown(asked, { key: "Escape" }),
+    },
+  ])(
+    "leaves the list as it was after $way, and sends nothing more",
+    async ({ leave }) => {
+      const { harness } = await openInUse({ projectIds: ["1"], bots: 1 });
+      tick("acme/web");
+      tick("acme/docs");
+
+      fireEvent.click(button("Save"));
+      const asked = await question("Remove acme/web?");
+      // The question takes Escape only once its layer's effects have run.
+      await act(async () => {});
+      leave(asked);
+
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", { name: "Remove acme/web?" }),
+        ).toBeNull(),
+      );
+      await waitFor(() => expect(document.activeElement).toBe(button("Save")));
+      await settled(harness);
+      expect(ticked()).toEqual(["acme/api"]);
+      expect(screen.getByText("3 projects")).toBeTruthy();
+      expect(saves(harness)).toEqual([picked(["2"], NONE_IN_USE)]);
+    },
+  );
+
+  it("asks again with the new names when Remove is answered as in use", async () => {
+    const { harness } = await openInUse({ projectIds: ["1"], bots: 1 });
+    tick("acme/web");
+    tick("acme/api");
+    fireEvent.click(button("Save"));
+    const first = await question("Remove acme/web?");
+
+    harness.cloudResponses.set(SAVE, () =>
+      json(200, { inUse: { projectIds: ["1", "2"], bots: 2 } }),
+    );
+    fireEvent.click(answer(first, "Remove"));
+    const second = await question("Remove 2 projects?");
+    expect(within(second).getByText("2 bots stop hearing them.")).toBeTruthy();
+
+    harness.cloudResponses.set(SAVE, () => json(200, { all: false, count: 1 }));
+    fireEvent.click(answer(second, "Remove"));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(saves(harness)).toEqual([
+      picked(["3"], NONE_IN_USE),
+      picked(["3"], { projectIds: ["1"], bots: 1 }),
+      picked(["3"], { projectIds: ["1", "2"], bots: 2 }),
+    ]);
+  });
+
+  it("asks again when one more bot hears the same project, and Remove sends that number", async () => {
+    const { harness } = await openInUse({ projectIds: ["1"], bots: 1 });
+    tick("acme/web");
+    fireEvent.click(button("Save"));
+    const first = await question("Remove acme/web?");
+
+    const more = { projectIds: ["1"], bots: 2 };
+    harness.cloudResponses.set(SAVE, () => json(200, { inUse: more }));
+    fireEvent.click(answer(first, "Remove"));
+    expect(
+      await screen.findByText("2 bots stop hearing this project."),
+    ).toBeTruthy();
+
+    harness.cloudResponses.set(SAVE, () => json(200, { all: false, count: 2 }));
+    fireEvent.click(answer(await question("Remove acme/web?"), "Remove"));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(saves(harness)).toEqual([
+      picked(["2", "3"], NONE_IN_USE),
+      picked(["2", "3"], { projectIds: ["1"], bots: 1 }),
+      picked(["2", "3"], more),
+    ]);
+  });
+
+  it("keeps the second press of a double press on Cancel from the Save behind it", async () => {
+    const { harness } = await openInUse({ projectIds: ["1"], bots: 1 });
+    tick("acme/web");
+    fireEvent.click(button("Save"));
+    const asked = await question("Remove acme/web?");
+
+    fireEvent.click(answer(asked, "Cancel"), { detail: 1 });
+    fireEvent.click(button("Save"), { detail: 2 });
+    await settled(harness);
+
+    expect(saves(harness)).toHaveLength(1);
+  });
+
+  it("does not take the second press of a double press on Save as the answer", async () => {
+    const { harness } = await openInUse({ projectIds: ["1"], bots: 1 });
+    tick("acme/web");
+
+    fireEvent.click(button("Save"), { detail: 1 });
+    const asked = await question("Remove acme/web?");
+    fireEvent.click(answer(asked, "Remove"), { detail: 2 });
+    await settled(harness);
+
+    expect(saves(harness)).toEqual([picked(["2", "3"], NONE_IN_USE)]);
+    expect(await question("Remove acme/web?")).toBeTruthy();
+  });
+});
+
+/** A read a bot's open window holds, and how often it was asked for. */
+function watchRead(harness: TeamPageHarness, queryKey: readonly unknown[]) {
+  const queryFn = vi.fn(() => null);
+  const stop = new QueryObserver(harness.queryClient, {
+    queryKey,
+    queryFn,
+    staleTime: Infinity,
+  }).subscribe(() => {});
+  return { queryFn, stop };
+}
+
+describe("the bots' GitLab reads after a save of the list", () => {
+  it("are asked again once the list is saved, and not while the save asks first", async () => {
+    const { harness } = await openInUse({ projectIds: ["1"], bots: 1 });
+    const scope = { client: {}, signIn: null };
+    const bot = { taskId: "task", botOwnerKey: "owner", botChatId: "chat" };
+    const options = (provider: string) =>
+      botConnectorQueryKeys.options(scope, bot, {
+        provider,
+        installKey: "install",
+        scopeKind: "project",
+      });
+    const reads = [
+      botConnectorQueryKeys.mentions(scope, bot),
+      options("gitlab"),
+      options("sentry"),
+    ].map((key) => watchRead(harness, key));
+    const asked = () => reads.map((read) => read.queryFn.mock.calls.length);
+    await settled(harness);
+    expect(asked()).toEqual([1, 1, 1]);
+
+    tick("acme/web");
+    fireEvent.click(button("Save"));
+    const shown = await question("Remove acme/web?");
+    await settled(harness);
+    expect(asked()).toEqual([1, 1, 1]);
+
+    harness.cloudResponses.set(SAVE, () => json(200, { all: false, count: 2 }));
+    fireEvent.click(answer(shown, "Remove"));
+
+    await waitFor(() => expect(asked()).toEqual([2, 2, 1]));
+    for (const read of reads) read.stop();
+  });
+});
+
 describe("a GitLab project list that cannot be read or saved", () => {
   it("offers Retry for a list that could not be read, and shows it then", async () => {
     const harness = mountGitlab(EVENTS_ONLY, { all: false, count: 3 });
@@ -513,6 +779,7 @@ describe("a GitLab project list that cannot be read or saved", () => {
       expect(saves(harness).at(-1)).toEqual({
         handle: "second-handle",
         projects: { mode: "picked", ids: ["2", "3"] },
+        agreed: NONE_IN_USE,
       }),
     );
   });

@@ -16,6 +16,10 @@ import type {
 } from "@traycer-clients/shared/host-client/skills-request";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import type {
+  TaskAppearance,
+  TaskKind,
+} from "@traycer/protocol/host/epic/task-kind";
 import type { TraycerSkill } from "@/lib/skill-store/skill-store-answers";
 import {
   mountTeamPage,
@@ -30,16 +34,11 @@ import {
   PERSONAL_PICK,
   UNRESOLVED_PICK,
 } from "@/lib/settings-environment-pages";
-import {
-  environmentPick,
-  type SkillPlacesKind,
-  type SkillsPick,
-} from "@/lib/skill-store/skills-pick";
+import { type SkillsPick } from "@/lib/skill-store/skills-pick";
 import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
 import { useSkillReviewRequestsStore } from "@/stores/notifications/skill-review-requests-store";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { BellReader } from "./bell-reader";
 import { stopHoldingDrawing } from "./diff-drawing-gate";
@@ -94,6 +93,10 @@ export type Place =
       readonly kind: "factory";
       readonly taskId: string;
       readonly name: string | null;
+      /** Whether the task is a factory; a server from before it was sent leaves it out, read as a task. */
+      readonly taskKind?: TaskKind;
+      /** A factory's saved look, which its badge is drawn in; a server from before it was sent leaves it out. */
+      readonly appearance?: TaskAppearance | null;
     }
   | {
       readonly kind: "bot";
@@ -103,6 +106,10 @@ export type Place =
       readonly name: string | null;
       /** The bot's saved look, null for none; a server from before it was sent leaves it out. */
       readonly appearance?: ChatAppearance | null;
+      /** The bot's task by name, whether it is a factory, and its saved look; a server from before them leaves them out. */
+      readonly taskName?: string | null;
+      readonly taskKind?: TaskKind;
+      readonly taskAppearance?: TaskAppearance | null;
     };
 
 export type WaitingChange = {
@@ -715,21 +722,6 @@ export class SkillStoreShell {
     };
   }
 
-  private readonly heldPlaces = new Map<string, Promise<void>>();
-
-  /**
-   * Holds every search for one `kind` of row unanswered until the returned
-   * function is called, while the searches for the other kinds are answered.
-   */
-  holdPlaces(kind: SkillPlacesKind): () => void {
-    const released = Promise.withResolvers<void>();
-    this.heldPlaces.set(kind, released.promise);
-    return () => {
-      this.heldPlaces.delete(kind);
-      released.resolve();
-    };
-  }
-
   private readonly heldVersions = new Map<string, Promise<void>>();
 
   /**
@@ -764,7 +756,6 @@ export class SkillStoreShell {
     }
     this.calls.push({ route, body: fields });
     await this.held.get(route);
-    if (route === "places") await this.heldPlaces.get(String(fields.kind));
     if (route === "version")
       await this.heldVersions.get(String(fields.version));
     const failing =
@@ -1008,6 +999,7 @@ export function signInAsPerson(
  */
 function environmentListFor(
   teamRole: "owner" | "admin" | "editor" | "viewer",
+  teamName: string,
 ): EnvironmentListResponseV11 {
   return {
     environments: [
@@ -1028,7 +1020,7 @@ function environmentListFor(
         ownerKind: "organization",
         ownerId: "team-a",
         roomId: "room-a",
-        label: ACME_PLACE.name,
+        label: teamName,
         effectiveRole: teamRole === "owner" ? "admin" : teamRole,
         kind: "team",
         hostCount: 1,
@@ -1044,15 +1036,16 @@ function listEnvironmentsAnswer(harness: TeamPageHarness): void {
     Promise.resolve({
       kind: "ok",
       list: {
-        environments: environmentListFor("admin").environments.map(
-          (environment) => ({
-            environmentId: environment.environmentId,
-            ownerKind: environment.ownerKind,
-            ownerId: environment.ownerId,
-            roomId: environment.roomId,
-            label: environment.label,
-          }),
-        ),
+        environments: environmentListFor(
+          "admin",
+          ACME_PLACE.name,
+        ).environments.map((environment) => ({
+          environmentId: environment.environmentId,
+          ownerKind: environment.ownerKind,
+          ownerId: environment.ownerId,
+          roomId: environment.roomId,
+          label: environment.label,
+        })),
       },
     });
 }
@@ -1070,7 +1063,7 @@ function attendTheWindow(): void {
  */
 export function mountSidebarCount(shell: SkillStoreShell): TeamPageHarness {
   const harness = mountTeamPage(poolSource("admin"), {
-    "environment.list": () => environmentListFor("admin"),
+    "environment.list": () => environmentListFor("admin", ACME_PLACE.name),
   });
   signInAsPerson(harness, shell);
   listEnvironmentsAnswer(harness);
@@ -1115,7 +1108,7 @@ export function mountSkillsPageWithHandlers(
     throw new Error("The skills page mount is a pool environment.");
   }
   const harness = mountTeamPage(source, {
-    "environment.list": () => environmentListFor(role),
+    "environment.list": () => environmentListFor(role, ACME_PLACE.name),
     ...handlers,
   });
   shell.environmentId = source.environmentId;
@@ -1124,9 +1117,6 @@ export function mountSkillsPageWithHandlers(
       environment === "team"
         ? { kind: "team", environmentId: ENVIRONMENT_ID }
         : { kind: "personal" },
-  });
-  useSkillsPickStore.setState({
-    pick: environment === "team" ? environmentPick(ACME_PLACE) : null,
   });
   signInAsPerson(harness, shell);
   render(
@@ -1141,8 +1131,9 @@ export function mountSkillsPageWithHandlers(
 }
 
 /**
- * Mounts the real Skills page opened on `pick` (an environment, task or bot),
- * with `handlers` answering the host reads (such as `environment.host.list`).
+ * Mounts the real Skills page in the environment `pick` names, the team under
+ * that name, with `handlers` answering the host reads (such as
+ * `environment.host.list`).
  */
 export function mountSkillsPageForPick(
   shell: SkillStoreShell,
@@ -1156,8 +1147,11 @@ export function mountSkillsPageForPick(
   if (source.kind !== "pool") {
     throw new Error("The skills page mount is a pool environment.");
   }
+  const teamName = pick.environment.personal
+    ? ACME_PLACE.name
+    : pick.environment.name;
   const harness = mountTeamPage(source, {
-    "environment.list": () => environmentListFor(role),
+    "environment.list": () => environmentListFor(role, teamName),
     ...handlers,
   });
   shell.environmentId = source.environmentId;
@@ -1166,7 +1160,6 @@ export function mountSkillsPageForPick(
       ? { kind: "personal" }
       : { kind: "team", environmentId: pick.environment.environmentId },
   });
-  useSkillsPickStore.setState({ pick });
   signInAsPerson(harness, shell);
   render(
     <harness.Wrapper>
@@ -1253,7 +1246,7 @@ export function mountSkillsPageInApp(
   teamRole: "owner" | "admin" | "editor" | "viewer",
 ): MountedSkillsPage {
   const harness = mountTeamPage(poolSource(teamRole), {
-    "environment.list": () => environmentListFor(teamRole),
+    "environment.list": () => environmentListFor(teamRole, ACME_PLACE.name),
   });
   if (
     useSettingsEnvironmentPickStore.getState().defaultPick.kind === "unresolved"
@@ -1287,7 +1280,7 @@ export function mountSkillsPageBesideChat(
   chat: ReactNode,
 ): MountedSkillsPage {
   const harness = mountTeamPage(poolSource(teamRole), {
-    "environment.list": () => environmentListFor(teamRole),
+    "environment.list": () => environmentListFor(teamRole, ACME_PLACE.name),
   });
   if (
     useSettingsEnvironmentPickStore.getState().defaultPick.kind === "unresolved"
@@ -1353,6 +1346,14 @@ export async function findListRow(name: string): Promise<HTMLElement> {
   );
   if (row === undefined) throw new Error(`no row for ${name}`);
   return row;
+}
+
+/**
+ * `text` as a row draws it, not as it says it to a screen reader, where the
+ * two would otherwise both match.
+ */
+export function drawnIn(row: HTMLElement, text: string): HTMLElement {
+  return within(row).getByText(text, { selector: "[aria-hidden] *" });
 }
 
 /**
@@ -1510,7 +1511,6 @@ export function unmountSkillsPage(): void {
     defaultPick: UNRESOLVED_PICK,
     defaultHostId: null,
   });
-  useSkillsPickStore.setState({ pick: null });
   useSkillReviewRequestsStore.setState(
     useSkillReviewRequestsStore.getInitialState(),
     true,
@@ -1530,54 +1530,9 @@ export function searchBoxText(): string {
   return box.value;
 }
 
-/** The picker's panel, opened from its button, which reads the current pick. */
-export async function openPicker(
-  user: UserEvent,
-  buttonName: string | RegExp,
-): Promise<HTMLElement> {
-  await user.click(await screen.findByRole("button", { name: buttonName }));
-  return screen.findByRole("dialog", { name: "Show skills for" });
-}
-
-/**
- * The picker's button once its panel has closed: a pick closes the panel, and
- * until it has the panel's rows answer to the same names the button does.
- */
-export async function waitForTrigger(
-  name: string | RegExp,
-): Promise<HTMLElement> {
-  await waitFor(() => {
-    expect(
-      screen.queryByRole("dialog", { name: "Show skills for" }),
-    ).toBeNull();
-  });
-  return screen.findByRole("button", { name });
-}
-
-/** A row of the open picker, by the name it starts with. */
-export function pickerRow(panel: HTMLElement, name: string): HTMLElement {
-  return within(panel).getByRole("button", { name: new RegExp(`^${name}`) });
-}
-
 /** What a button or row says, with the spaces its separators are drawn with read as spaces. */
 export function said(element: HTMLElement): string {
   return element.textContent.replaceAll("\u00a0", " ");
-}
-
-/**
- * The open picker's rows by name, top to bottom. A row's name is the first
- * text it draws: a bot's sprite before it has none.
- */
-export function pickerRowNames(panel: HTMLElement): string[] {
-  return within(panel)
-    .getAllByRole("listitem")
-    .map(
-      (item) =>
-        [...item.querySelectorAll("span")].find(
-          (span) =>
-            span.children.length === 0 && span.textContent.trim() !== "",
-        )?.textContent ?? "",
-    );
 }
 
 /**
@@ -1591,31 +1546,6 @@ export function spriteIn(
   return within(root)
     .getByTestId(`bot-mascot-${chatId}`)
     .querySelector('svg[data-slot="bot-mascot"]')?.innerHTML;
-}
-
-/** Opens the picker from the button that reads `current` and picks the row `name`. */
-export async function pickInPicker(
-  user: UserEvent,
-  current: string | RegExp,
-  name: string,
-): Promise<void> {
-  const panel = await openPicker(user, current);
-  await user.click(
-    await within(panel).findByRole("button", {
-      name: new RegExp(`^${name}`),
-    }),
-  );
-}
-
-/** One person's places: Personal and Acme, a task and a bot in Acme, a task in Personal. */
-export function placesInTwoEnvironments(): PlaceRow[] {
-  return [
-    environmentRow(PERSONAL_PLACE),
-    environmentRow(ACME_PLACE),
-    taskRow("task-roadmap", "Roadmap", ACME_PLACE),
-    botRow("task-roadmap", "chat-scribe", "Scribe", ACME_PLACE),
-    taskRow("task-journal", "Journal", PERSONAL_PLACE),
-  ];
 }
 
 /** The opened skill's setting dropdown trigger (`Skill setting`). */

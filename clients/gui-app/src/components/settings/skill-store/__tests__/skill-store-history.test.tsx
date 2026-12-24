@@ -799,10 +799,7 @@ describe("Restore this version for a member on a supervised skill", () => {
 
 describe("a removal and a restore in History", () => {
   /** The skill was removed at v2, brought back at v3 and edited at v4. */
-  function removedThenRestored(
-    removalReason: string,
-    restoreReason: string,
-  ): SkillStoreShell {
+  function removedThenRestored(): SkillStoreShell {
     const shell = new SkillStoreShell();
     shell.skills = [skillInUse("v4", { shared: "v4" })];
     shell.histories.set("notes", [
@@ -813,13 +810,13 @@ describe("a removal and a restore in History", () => {
       }),
       historyVersion({
         version: "v2",
-        reason: removalReason,
+        reason: "Cleaning up",
         gone: true,
         at: minutesAgo(3 * 60),
       }),
       historyVersion({
         version: "v3",
-        reason: restoreReason,
+        reason: "Put it back",
         at: minutesAgo(2 * 60),
       }),
       historyVersion({
@@ -838,11 +835,7 @@ describe("a removal and a restore in History", () => {
   }
 
   it("draws the removal and the restore after it as entries of their own, each saying its reason after what happened, and only the newest Current", async () => {
-    mountSkillsPage(
-      removedThenRestored("Cleaning up", "Put it back"),
-      "team",
-      "admin",
-    );
+    mountSkillsPage(removedThenRestored(), "team", "admin");
     const user = userEvent.setup();
 
     const dialog = await openHistory(user);
@@ -858,46 +851,46 @@ describe("a removal and a restore in History", () => {
     expect(within(dialog).getAllByText("Current")).toHaveLength(1);
   });
 
-  it.each([
-    {
-      removal: "Removed",
-      removed: "Removed",
-      restore: "Restored",
-      restored: "Restored",
-    },
-    {
-      removal: "Stopped following acme/skills.",
-      removed: "Removed. Stopped following acme/skills.",
-      restore: "Put it back",
-      restored: "Restored. Put it back",
-    },
-    {
-      removal: "Removed from acme/skills (4f2a9c1)",
-      removed: "Removed from acme/skills (4f2a9c1)",
-      restore: "Restored",
-      restored: "Restored",
-    },
-  ])(
-    "reads a removal saved as $removal as $removed, and a restore saved as $restore as $restored",
-    async ({ removal, removed, restore, restored }) => {
-      mountSkillsPage(removedThenRestored(removal, restore), "team", "admin");
-      const user = userEvent.setup();
+  it("says only Removed or Restored where the saved reason says no more, and lets a reason that begins with the word stand alone", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [skillInUse("v7", { shared: "v7" })];
+    shell.histories.set(
+      "notes",
+      [
+        { reason: "First draft", gone: false },
+        { reason: "Removed", gone: true },
+        { reason: "Restored", gone: false },
+        { reason: "Stopped following acme/skills.", gone: true },
+        { reason: "Put it back", gone: false },
+        { reason: "Removed from acme/skills (4f2a9c1)", gone: true },
+        { reason: "Restored", gone: false },
+      ].map((saved, index) =>
+        historyVersion({ version: `v${index + 1}`, ...saved }),
+      ),
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
 
-      const dialog = await openHistory(user);
+    const dialog = await openHistory(user);
 
-      const [, restoreEntry, removalEntry] =
-        within(dialog).getAllByRole("listitem");
-      expect(within(removalEntry).getByText(removed)).toBeTruthy();
-      expect(within(restoreEntry).getByText(restored)).toBeTruthy();
-    },
-  );
+    const newestFirst = [
+      "Restored",
+      "Removed from acme/skills (4f2a9c1)",
+      "Restored. Put it back",
+      "Removed. Stopped following acme/skills.",
+      "Restored",
+      "Removed",
+      "First draft",
+    ];
+    const entries = within(dialog).getAllByRole("listitem");
+    expect(entries).toHaveLength(newestFirst.length);
+    newestFirst.forEach((line, index) => {
+      expect(within(entries[index]).getByText(line)).toBeTruthy();
+    });
+  });
 
   it("says what a removal and a restore did in place of a comparison, and offers Restore this version on neither, though an ordinary older version offers it", async () => {
-    mountSkillsPage(
-      removedThenRestored("Cleaning up", "Put it back"),
-      "team",
-      "admin",
-    );
+    mountSkillsPage(removedThenRestored(), "team", "admin");
     const user = userEvent.setup();
     const dialog = await openHistory(user);
     const restoreThisVersion = (): HTMLElement | null =>

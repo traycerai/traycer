@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, Pencil, Plus } from "lucide-react";
+import { Check, Pencil } from "lucide-react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { Button } from "@/components/ui/button";
@@ -8,16 +8,19 @@ import {
   useBotTriggerScopeOptions,
   type BotTriggerScopeOptions,
 } from "@/hooks/bot-triggers/use-bot-connector-options";
+import { unnamedPlace } from "@/hooks/bot-triggers/bot-trigger-model";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { cn } from "@/lib/utils";
 import { BotEditorOverlay } from "../bot-editor-overlay";
 import { TypedText } from "./channel-row";
 import { ChannelSubmenu } from "./channel-submenu";
 import {
+  PROJECT_OFF_NOTE,
   mentionAccount,
   mentionCopy,
   mentionText,
   sameScope,
+  takesMentions,
   type MentionService,
   type MentionWorkspace,
   type MentionScope,
@@ -33,8 +36,13 @@ interface ServiceProps {
   readonly locked: boolean;
 }
 
-function workspaceLabel(workspace: MentionWorkspace) {
-  return workspace.workspaceLabel ?? workspace.scopeKey ?? workspace.installKey;
+function workspaceLabel(
+  provider: MentionService["provider"],
+  workspace: MentionWorkspace,
+) {
+  const { workspaceLabel: label, scopeKey, installKey } = workspace;
+  if (label) return label;
+  return scopeKey ? unnamedPlace(provider, scopeKey) : installKey;
 }
 
 function useMentionFocus(
@@ -80,7 +88,7 @@ function MentionLine(
     <div data-mention-workspace="" className="flex min-w-0 flex-col gap-1">
       {service.workspaces.length > 1 ? (
         <span className="truncate text-ui-xs font-medium">
-          {workspaceLabel(workspace)}
+          {workspaceLabel(service.provider, workspace)}
         </span>
       ) : null}
       {edit ? (
@@ -201,23 +209,18 @@ function InstallPlaces(props: PlacesProps & { readonly installKey: string }) {
     enabled: true,
   });
   const scopes = choice?.scopes ?? [];
-  const { connecting } = service;
-  const options = places.options.filter((option) => option.key !== "all");
-  const toggle = (scope: MentionScope, checked: boolean) => {
-    // A project waiting for its save stays chosen when "All" is narrowed.
-    const chosen =
-      connecting && !scopes.some((item) => sameScope(item, connecting))
-        ? [...scopes, connecting]
-        : scopes;
+  const options = places.options.filter(
+    ({ key }) =>
+      key !== "all" && takesMentions(service, { installKey, scopeKey: key }),
+  );
+  const toggle = (scope: MentionScope, checked: boolean) =>
     form.choose(
       service,
       "narrowed",
       checked
-        ? chosen.filter((item) => !sameScope(item, scope))
-        : [...chosen, scope],
-      connecting && sameScope(connecting, scope) ? null : connecting,
+        ? scopes.filter((item) => !sameScope(item, scope))
+        : [...scopes, scope],
     );
-  };
   return (
     <>
       {options.map((option) => {
@@ -234,8 +237,13 @@ function InstallPlaces(props: PlacesProps & { readonly installKey: string }) {
         );
       })}
       <PlacesStatus places={places} />
-      {service.projects.length > 0 || service.connectsProjects ? (
-        <ProjectPlaces {...props} covered={options} toggle={toggle} />
+      {provider === "gitlab" && places.status !== "loading" ? (
+        <ProjectPlaces
+          {...props}
+          covered={options}
+          named={places.options}
+          toggle={toggle}
+        />
       ) : null}
     </>
   );
@@ -276,133 +284,67 @@ const PROJECT_NOTES = {
   "setting-up": "Setting up",
 } as const;
 
-/** The connected projects no place lists, because Traycer can't post there,
- * the project waiting for its save, and the action that adds one. */
+/** The projects no place lists: a connected one Traycer can't post to, and one
+ * the bot is narrowed to that is no longer connected. */
 function ProjectPlaces(
   props: ServiceProps & {
     readonly installKey: string;
     readonly covered: BotTriggerScopeOptions["options"];
+    readonly named: BotTriggerScopeOptions["options"];
     readonly toggle: (scope: MentionScope, checked: boolean) => void;
   },
 ) {
-  const { bot, service, form, installKey, locked, toggle } = props;
-  const { connecting, choice } = service;
-  const [open, setOpen] = useState(false);
-  const muted = service.projects.flatMap(({ state, ...project }) =>
-    state === "ready" ||
-    project.installKey !== installKey ||
-    connecting?.scopeKey === project.scopeKey ||
-    props.covered.some((option) => option.key === project.scopeKey)
-      ? []
-      : [{ ...project, note: PROJECT_NOTES[state] }],
+  const { bot, service, installKey, covered, locked, toggle } = props;
+  const { provider, choice } = service;
+  const scopes: readonly MentionScope[] = (choice?.scopes ?? []).filter(
+    (scope) => scope.installKey === installKey,
   );
+  const connected = service.projects.filter(
+    (project) => project.installKey === installKey,
+  );
+  const listed = new Set(covered.map((option) => option.key));
+  const projects = [
+    ...connected.flatMap(({ scopeKey, state, label }) =>
+      state === "ready"
+        ? []
+        : [{ scopeKey, label, note: PROJECT_NOTES[state] }],
+    ),
+    ...scopes
+      .filter(
+        (scope) =>
+          !connected.some((project) => project.scopeKey === scope.scopeKey),
+      )
+      .map((scope) => ({
+        ...scope,
+        note: service.listsProjects ? PROJECT_OFF_NOTE : undefined,
+      })),
+  ].filter((project) => !listed.has(project.scopeKey));
   const all = useBotTriggerScopeOptions({
     bot,
-    provider: service.provider,
+    provider,
     installKey,
     scopeKind: "project",
-    enabled: open || muted.some((project) => project.label === undefined),
+    enabled: projects.some((project) => project.label === undefined),
   });
-  const scopes = choice?.scopes ?? [];
-  const everywhere = choice?.state !== "narrowed";
-  const connect = (scope: MentionScope) => {
-    setOpen(false);
-    if (everywhere) form.choose(service, "everywhere", [], scope);
-    else
-      form.choose(
-        service,
-        "narrowed",
-        [...scopes.filter((item) => !sameScope(item, scope)), scope],
-        scope,
-      );
-  };
-  // The places can end before a connected project, so the list decides too.
-  const settled = service.projects.filter(
-    (project) =>
-      project.installKey === installKey &&
-      (project.state === "ready" || project.state === "setting-up"),
-  );
-  const offered = all.options.filter(
-    (option) =>
-      option.key !== "all" &&
-      !props.covered.some((item) => item.key === option.key) &&
-      !settled.some((project) => project.scopeKey === option.key) &&
-      !scopes.some((item) =>
-        sameScope(item, { installKey, scopeKey: option.key }),
-      ),
-  );
-  return (
-    <>
-      {muted.map(({ scopeKey, note, ...project }) => {
-        const label =
-          project.label ??
-          all.options.find((item) => item.key === scopeKey)?.label ??
-          scopeKey;
-        const scope = { installKey, scopeKey, label };
-        const checked = scopes.some((item) => sameScope(item, scope));
-        return (
-          <Place
-            key={scopeKey}
-            label={label}
-            checked={checked}
-            note={note}
-            disabled={locked || !checked}
-            select={() => toggle(scope, checked)}
-          />
-        );
-      })}
-      {connecting ? (
-        <Place
-          label={connecting.label ?? connecting.scopeKey}
-          checked
-          disabled={locked}
-          select={() =>
-            everywhere
-              ? form.choose(service, "everywhere", [], null)
-              : toggle(connecting, true)
-          }
-        />
-      ) : null}
-      {service.connectsProjects ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          aria-expanded={open}
-          className="justify-start"
-          disabled={
-            locked ||
-            connecting !== null ||
-            (!everywhere && scopes.length >= 128)
-          }
-          onClick={() => setOpen(!open)}
-        >
-          <Plus aria-hidden />
-          Connect a project
-        </Button>
-      ) : null}
-      {open && connecting === null ? (
-        <>
-          {offered.map((option) => (
-            <Place
-              key={option.key}
-              label={option.label}
-              checked={false}
-              disabled={locked}
-              select={() =>
-                connect({
-                  installKey,
-                  scopeKey: option.key,
-                  label: option.label,
-                })
-              }
-            />
-          ))}
-          <PlacesStatus places={all} />
-        </>
-      ) : null}
-    </>
-  );
+  return projects.map(({ scopeKey, note, ...project }) => {
+    const label =
+      project.label ??
+      [...props.named, ...all.options].find((item) => item.key === scopeKey)
+        ?.label ??
+      unnamedPlace(provider, scopeKey);
+    const scope = { installKey, scopeKey, label };
+    const checked = scopes.some((item) => item.scopeKey === scopeKey);
+    return (
+      <Place
+        key={scopeKey}
+        label={label}
+        checked={checked}
+        note={note}
+        disabled={locked || !checked}
+        select={() => toggle(scope, checked)}
+      />
+    );
+  });
 }
 
 function AccountPlaces(
@@ -438,18 +380,25 @@ function ScopeToken(props: {
   readonly scope: MentionScope;
 }) {
   const { bot, scope, provider, where } = props;
+  const read = { bot, provider, installKey: scope.installKey };
+  const named = (places: BotTriggerScopeOptions) =>
+    places.options.find((item) => item.key === scope.scopeKey)?.label;
   const places = useBotTriggerScopeOptions({
-    bot,
-    provider,
-    installKey: scope.installKey,
+    ...read,
     scopeKind: where.optionsKind,
     enabled: scope.label === undefined,
   });
-  return (
-    scope.label ??
-    places.options.find((item) => item.key === scope.scopeKey)?.label ??
-    scope.scopeKey
-  );
+  const label = scope.label ?? named(places);
+  // The places leave out a project Traycer can't post to.
+  const projects = useBotTriggerScopeOptions({
+    ...read,
+    scopeKind: "project",
+    enabled:
+      provider === "gitlab" &&
+      label === undefined &&
+      places.status !== "loading",
+  });
+  return label ?? named(projects) ?? unnamedPlace(provider, scope.scopeKey);
 }
 
 /** What to type on this service, and where when it is narrowed. */
@@ -548,9 +497,7 @@ export function MentionPanel(
               label={where.allLabel}
               checked={choice?.state === "everywhere"}
               disabled={locked}
-              select={() =>
-                form.choose(service, "everywhere", [], service.connecting)
-              }
+              select={() => form.choose(service, "everywhere", [])}
             />
             {installs.map((install) =>
               installs.length === 1 ? (

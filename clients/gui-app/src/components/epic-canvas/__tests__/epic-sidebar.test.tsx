@@ -63,6 +63,11 @@ import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selecti
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
+import {
+  AttentionContext,
+  orderAttention,
+  type AttentionItem,
+} from "@/components/task-bots/task-panel/task-attention";
 
 const BROWSERS_SIMULATORS_STACK_ID = railStackId([
   "railBrowsers",
@@ -362,6 +367,121 @@ describe("<EpicLeftPanelRail />", () => {
     resetDndStore();
     resetTestState();
     setPullRequestPresence(false);
+  });
+
+  function renderRailWithAttention(items: AttentionItem[]): void {
+    render(
+      <AttentionContext.Provider
+        value={{
+          counts: { "needs-you": 0, failed: 0, unread: 0 },
+          filter: [],
+          setFilter: () => {},
+          items: orderAttention(items),
+          chats: new Map(),
+          open: () => {},
+        }}
+      >
+        <EpicLeftPanelRail
+          epicId={EPIC_ID}
+          tabId={TAB_ID}
+          orientation="vertical"
+        />
+      </AttentionContext.Provider>,
+    );
+  }
+
+  function stackArtifactsAboveBots(): void {
+    act(() => {
+      applyRail(
+        stackRailPanels(
+          unstackRail(
+            currentLayoutArrangement(),
+            railStackId(["railBots", "railArtifacts"]),
+          ),
+          "bots",
+          "artifacts",
+          "panel",
+        ).rail,
+      );
+    });
+  }
+
+  function unstackBotsAndArtifacts(): void {
+    act(() => {
+      applyRail(
+        unstackRail(
+          currentLayoutArrangement(),
+          railStackId(["railBots", "railArtifacts"]),
+        ).rail,
+      );
+    });
+  }
+
+  function expectDot(
+    panelId: string,
+    tone: "warning" | "destructive" | "info",
+  ): void {
+    expect(
+      screen
+        .getByTestId(`epic-rail-${panelId}`)
+        .querySelector("span[aria-hidden]")?.className,
+    ).toContain(`bg-${tone}`);
+  }
+
+  it("lights an Artifacts-over-Bots stack for a chat that needs you", () => {
+    stackArtifactsAboveBots();
+    renderRailWithAttention([
+      { id: "chat-needs-you", kind: "chat", tone: "needs-you", updatedAt: 1 },
+    ]);
+
+    expectDot("artifacts", "warning");
+  });
+
+  it("uses the highest-priority item across an Artifacts-over-Bots stack", () => {
+    stackArtifactsAboveBots();
+    renderRailWithAttention([
+      { id: "artifact-unread", kind: "artifact", tone: "unread", updatedAt: 2 },
+      { id: "chat-failed", kind: "chat", tone: "failed", updatedAt: 1 },
+    ]);
+
+    expectDot("artifacts", "destructive");
+  });
+
+  it("lights an Artifacts-over-Bots stack for an unread artifact", () => {
+    stackArtifactsAboveBots();
+    renderRailWithAttention([
+      { id: "artifact-unread", kind: "artifact", tone: "unread", updatedAt: 2 },
+    ]);
+
+    expectDot("artifacts", "info");
+  });
+
+  it("keeps a terminal attention dot on the lone Terminals icon", () => {
+    stackArtifactsAboveBots();
+    renderRailWithAttention([
+      { id: "terminal-failed", kind: "terminal", tone: "failed", updatedAt: 1 },
+    ]);
+
+    expect(
+      screen
+        .getByTestId("epic-rail-artifacts")
+        .querySelector("span[aria-hidden]"),
+    ).toBeNull();
+    expectDot("terminals", "destructive");
+  });
+
+  it("lights Bots alone when Bots and Artifacts are not stacked", () => {
+    unstackBotsAndArtifacts();
+    renderRailWithAttention([
+      { id: "chat-needs-you", kind: "chat", tone: "needs-you", updatedAt: 1 },
+    ]);
+
+    expectDot("bots", "warning");
+    expect(
+      screen
+        .getByTestId("epic-rail-artifacts")
+        .querySelector("span[aria-hidden]"),
+    ).toBeNull();
   });
 
   it("does not open the graph when another rail entry is activated", () => {
@@ -1568,17 +1688,17 @@ describe("<EpicLeftPanelRail />", () => {
 });
 
 /**
- * The sidebar body draws the one panel the rail says is active, and it draws
- * it WHOLE (L-157).
+ * The sidebar body draws the one panel the rail says is active, and unless it
+ * is Bots it draws it WHOLE (L-157).
  *
- * Per-panel section collapse belongs to a stacked member only (L-166), and the
- * case that forced that is an upgrade rather than a gesture: a user who collapsed Artifacts while it was
+ * Per-panel section collapse belongs to Bots and to a stacked member (L-166),
+ * and the case that forced that is an upgrade rather than a gesture: a user who collapsed Artifacts while it was
  * stacked under Chats had `{artifacts: true}` written to localStorage, which
  * was harmless while a sibling took the space. With one panel in the body a
  * honoured flag is a title row over an empty column, and the rail cannot clear
  * it - clicking the lit icon collapses the whole main panel instead.
  */
-describe("the displayed panel is never collapsed (L-157)", () => {
+describe("a displayed panel other than Bots is never collapsed (L-157)", () => {
   beforeEach(() => {
     resetLeftPanelStore();
     resetDndStore();
@@ -1604,8 +1724,8 @@ describe("the displayed panel is never collapsed (L-157)", () => {
   }
 
   it("draws the body for a lone Git Diff panel a persisted collapse flag names", async () => {
-    // Collapse belongs to a stacked pair and to nothing else (L-157, L-166):
-    // a flag left in a record by a pair the user has since taken apart must be
+    // Collapse belongs to Bots and to a stacked pair alone (L-157, L-166): on
+    // any other panel, a flag left in a record by a pair the user has since taken apart must be
     // inert rather than obeyed, or the whole column is empty with no way back
     // to it from the rail.
     window.localStorage.setItem(
@@ -1729,7 +1849,7 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
     expect(screen.queryByRole("button", { name: /^Expand /u })).toBeNull();
   });
 
-  it("offers no collapse to the last expanded member of a pair (L-170)", () => {
+  it("offers no collapse to the last expanded member of a pair without Bots (L-170)", () => {
     useLeftPanelStore.getState().setActivePanelId(TAB_ID, "terminals");
     act(() => {
       applyRail(

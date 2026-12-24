@@ -45,13 +45,14 @@ import {
   type ChatSearchMessageHitsStatus,
   type ChatSearchSurfaceScope,
 } from "@/hooks/chats/use-chat-search-message-hits";
-import { useChatSearchTaskTitles } from "@/hooks/chats/use-chat-search-task-titles";
+import { useChatSearchTasks } from "@/hooks/chats/use-chat-search-tasks";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import {
   CHAT_SEARCH_BODY_MIN_QUERY_CHARS,
   projectSearchCount,
   type ChatSearchMergedResults,
+  type ChatSearchTask,
 } from "@/lib/chat-search/chat-search-results";
 import type { HistoryCount } from "@/components/epics/history-scope-bar";
 import { cn } from "@/lib/utils";
@@ -152,7 +153,7 @@ function HistoryMessageHitsSection(
   const { onCountChange } = props;
   useLayoutEffect(() => onCountChange(count), [count, onCountChange]);
   const animateArrival = useMessageArrival(display, standalone);
-  const taskTitles = useChatSearchTaskTitles();
+  const tasks = useChatSearchTasks();
   const hostEntry = useHostDirectoryEntry(hostId);
   const navigate = useNavigate();
   const openWith = useChatSearchStore((state) => state.openWith);
@@ -255,7 +256,7 @@ function HistoryMessageHitsSection(
           onOpen={openTarget}
           onRowKeyDown={onRowKeyDown}
           renderExpansion={renderExpansion}
-          taskTitles={taskTitles}
+          tasks={tasks}
         />
       </section>
     </>
@@ -290,10 +291,9 @@ function HistoryMessageHitsBody(props: {
   readonly onOpen: (target: ChatSearchOpenTarget) => void;
   readonly onRowKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
   readonly renderExpansion: (target: ChatSearchExpansionTarget) => ReactNode;
-  readonly taskTitles: ReadonlyMap<string, string>;
+  readonly tasks: ReadonlyMap<string, ChatSearchTask>;
 }): ReactNode {
-  const { onOpen, onRowKeyDown, query, renderExpansion, status, taskTitles } =
-    props;
+  const { onOpen, onRowKeyDown, query, renderExpansion, status, tasks } = props;
   if (status.kind === "computer-needed") {
     return (
       <ComputerNeededState testId="history-message-hits-computer-needed" />
@@ -339,7 +339,7 @@ function HistoryMessageHitsBody(props: {
         onShowMoreChats={status.showMoreChats}
         onShowMoreMessages={status.showMoreMessages}
         renderExpansion={renderExpansion}
-        taskTitles={taskTitles}
+        tasks={tasks}
       />
     </ChatSearchNavProvider>
   );

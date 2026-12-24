@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  taskAppearanceSchema,
+  taskKindSchema,
+} from "@traycer/protocol/host/epic/task-kind";
 import { savedBotAppearanceSchema } from "./skills-pick";
 
 /**
@@ -171,6 +175,14 @@ const authorSchema = z.object({
 });
 export type Author = z.infer<typeof authorSchema>;
 
+/** Whether a task is a factory. A kind this build cannot read, and a server from before it was sent, read as a task. */
+const placeTaskKindSchema = taskKindSchema.default("task").catch("task");
+/** A task's saved look, null for none, which a factory's badge is drawn in. */
+const placeTaskAppearanceSchema = taskAppearanceSchema
+  .nullable()
+  .default(null)
+  .catch(null);
+
 /**
  * One place a skill applies. `name` is null for a task or bot this person
  * cannot open, as is a bot's saved look. A bot names the task it is in,
@@ -185,12 +197,16 @@ const placeSchema = z.discriminatedUnion("kind", [
     kind: z.literal("factory"),
     taskId: z.string(),
     name: z.string().nullable(),
+    taskKind: placeTaskKindSchema,
+    appearance: placeTaskAppearanceSchema,
   }),
   z.object({
     kind: z.literal("bot"),
     chatId: z.string(),
     taskId: z.string().nullable().default(null),
     taskName: z.string().nullable().default(null),
+    taskKind: placeTaskKindSchema,
+    taskAppearance: placeTaskAppearanceSchema,
     name: z.string().nullable(),
     appearance: savedBotAppearanceSchema,
   }),
@@ -588,6 +604,8 @@ export const skillWrittenSchema = z.discriminatedUnion("outcome", [
     mode: skillModeSchema,
     held: z.array(z.unknown()),
     released: z.array(z.unknown()),
+    /** Auto-update put the repository's version in place of edits made here. */
+    resetFromCustomized: z.boolean().default(false),
   }),
 ]);
 export type SkillWritten = z.infer<typeof skillWrittenSchema>;

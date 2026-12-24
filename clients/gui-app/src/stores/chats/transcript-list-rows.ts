@@ -1791,6 +1791,16 @@ function unfoldedTranscriptListRows(
     indexedOrdinal,
     suppressedOrdinals,
   });
+  // A notice folded into another row has no row of its own, whether or not a
+  // span has served it yet and whether or not this view draws the other.
+  for (const model of projected) {
+    for (const notice of model.traycerNotices ?? []) {
+      const ordinal = skeletonOrdinals.get(notice.id);
+      if (notice.id !== model.id && ordinal !== undefined) {
+        suppressedOrdinals.add(ordinal);
+      }
+    }
+  }
   for (const span of window.spans) {
     span.rowIds.forEach((rowId, offset) => {
       const ordinal = span.fromOrdinal + offset;

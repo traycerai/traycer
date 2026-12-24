@@ -521,6 +521,7 @@ function SearchResults(): ReactNode {
           title: SEARCH_TITLES[chat.key],
           lifecycleState: "active",
           updatedAt: 1,
+          mark: null,
           titleHighlights: [],
           messageMatchCount: 0,
         })),
@@ -531,6 +532,7 @@ function SearchResults(): ReactNode {
           title: HIT_TITLES[chat.key],
           lifecycleState: "active",
           updatedAt: 1,
+          mark: null,
           matchCount: 1,
           best: {
             messageId: `${chat.key}-hit`,
@@ -553,7 +555,7 @@ function SearchResults(): ReactNode {
       onShowMoreChats={() => undefined}
       onShowMoreMessages={() => undefined}
       renderExpansion={() => null}
-      taskTitles={new Map()}
+      tasks={new Map()}
     />
   );
 }

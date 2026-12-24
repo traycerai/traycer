@@ -11,6 +11,7 @@
  * wins over a message match - applied to everything on screen.
  */
 import type {
+  ChatSearchChatMark,
   ChatSearchChatMatch,
   ChatSearchDateRange,
   ChatSearchMessageHit,
@@ -18,7 +19,11 @@ import type {
   ChatSearchRange,
   ChatSearchResponse,
 } from "@traycer/protocol/host/chat-search/schemas";
-import { epicDisplayTitle } from "@/lib/display-title";
+import type {
+  TaskAppearance,
+  TaskKind,
+} from "@traycer/protocol/host/epic/task-kind";
+import { displayTitle, epicDisplayTitle } from "@/lib/display-title";
 import type { ChatSearchDatePreset } from "@/stores/chat-search/chat-search-store";
 import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 
@@ -411,8 +416,26 @@ export function projectSearchCount(
   }
 }
 
-/** The part of a task-list row (`TaskLight`) a task name is read from. */
-export interface ChatSearchTitledTask {
+/** A thread's bot in words, or null for a chat that is of no other. */
+export function chatSearchLineageLabel(
+  mark: ChatSearchChatMark | null,
+): string | null {
+  if (mark?.chatKind !== "thread" || mark.bot === null) return null;
+  return `Thread of ${displayTitle(mark.bot.title, "bot")}`;
+}
+
+/** A result's task, as its row names it. */
+export interface ChatSearchTask {
+  readonly title: string;
+  /** Null from a host or server that does not say. */
+  readonly kind: TaskKind | null;
+  readonly appearance: TaskAppearance | null;
+}
+
+/** The part of a task-list row {@link chatSearchTaskIndex} reads. */
+export interface ChatSearchListedTask {
+  readonly kind?: TaskKind | null;
+  readonly appearance?: TaskAppearance | null;
   readonly epic?: {
     readonly light: {
       readonly id: string;
@@ -423,18 +446,22 @@ export interface ChatSearchTitledTask {
 }
 
 /**
- * Task names by epic id from the account's task list, for results whose task
- * this window has not opened. A row with no epic contributes nothing; a listed
- * epic with an empty title gets the same derived name the task list shows.
+ * Tasks by epic id from the account's task list, for results whose task this
+ * window has not opened. A row with no epic contributes nothing; a listed epic
+ * with an empty title gets the same derived name the task list shows.
  */
-export function chatSearchTaskTitleIndex(
-  tasks: ReadonlyArray<ChatSearchTitledTask>,
-): ReadonlyMap<string, string> {
-  const titles = new Map<string, string>();
+export function chatSearchTaskIndex(
+  tasks: ReadonlyArray<ChatSearchListedTask>,
+): ReadonlyMap<string, ChatSearchTask> {
+  const index = new Map<string, ChatSearchTask>();
   for (const task of tasks) {
     const light = task.epic?.light;
     if (light === undefined || light === null) continue;
-    titles.set(light.id, epicDisplayTitle(light));
+    index.set(light.id, {
+      title: epicDisplayTitle(light),
+      kind: task.kind ?? null,
+      appearance: task.appearance ?? null,
+    });
   }
-  return titles;
+  return index;
 }

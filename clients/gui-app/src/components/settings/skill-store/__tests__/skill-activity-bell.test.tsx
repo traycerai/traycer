@@ -1290,7 +1290,9 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
 
     await user.click(await waitingRowIn("unread", ENVIRONMENT_ROW));
 
-    expect(await openNeedsApproval()).toBeTruthy();
+    expect(
+      await screen.findByRole("region", { name: "Needs approval" }),
+    ).toBeTruthy();
     await waitFor(() =>
       expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([world.at(10)]),
     );

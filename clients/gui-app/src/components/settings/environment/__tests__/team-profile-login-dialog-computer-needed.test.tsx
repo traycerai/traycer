@@ -57,6 +57,7 @@ describe("team sign-in dialog on Traycer cloud with no computer", () => {
           onClose={() => undefined}
           onSelect={() => undefined}
           onAddAsNew={() => undefined}
+          eligibility={null}
         />
       ),
     });
