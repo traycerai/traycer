@@ -573,6 +573,24 @@ describe("the Artifacts header's Export on the index lane", () => {
     expect(stream.plans[0].closed).toBe(true);
   });
 
+  it("cancels an indexed export while the index subscription is down", async () => {
+    stream.servePlan([
+      entry("a-1", null),
+      entry("a-2", null),
+      endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
+    stream.serveBodies(() => undefined);
+    await openSelection();
+    await select("a-1", "a-2");
+
+    await chooseExport("markdown");
+    await waitFor(() => expect(stream.bodies).toHaveLength(1));
+    act(() => rig.lane.sessions[0].drop());
+
+    await waitFor(() => expect(stream.bodies[0].closed).toBe(true));
+    expect(saves.blobs).toHaveLength(0);
+  });
+
   it("saves nothing when the next body negotiates below the floor and reports stale authority", async () => {
     stream.servePlan([
       entry("a-1", null),
