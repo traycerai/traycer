@@ -282,8 +282,9 @@ function ActivityToolbar(props: {
 
 // What happened, when and View have room for the longest words they hold, so a
 // row is one line; the names, a repository's too, share the rest and are cut.
+// The skill's has most of it, and who did it enough for a short name.
 const COLUMNS: TableColumns = {
-  grid: "@xl/skills:grid-cols-[minmax(0,1fr)_minmax(11rem,0.8fr)_minmax(0,1.1fr)_minmax(2.5rem,0.2fr)_minmax(4rem,0.3fr)]",
+  grid: "@xl/skills:grid-cols-[minmax(0,1.25fr)_minmax(11rem,0.6fr)_minmax(0,1fr)_minmax(2.25rem,0.15fr)_minmax(4rem,0.2fr)]",
   count: 5,
 };
 
