@@ -2,6 +2,8 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 export const GITHUB_CONNECT_CAPABILITY = "github-connect";
+/** This app opens a Microsoft sign-in that asks for the organization. */
+export const TEAMS_SIGN_IN_FIRST_CAPABILITY = "teams-sign-in-first";
 /** The app uses connector returns. The dashboard can still offer its token form. */
 export const CONNECTOR_RETURN_CAPABILITY = "connector-return";
 
