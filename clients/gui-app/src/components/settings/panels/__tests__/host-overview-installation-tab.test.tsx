@@ -92,9 +92,12 @@ import { environmentStatusFixture } from "@/lib/environment/__tests__/environmen
 import {
   agentSessionFixture,
   sandboxHostListItemFixture,
+  sandboxOperationFixture,
   sandboxSummaryFixture,
   terminalSessionFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostRpcRegistry } from "@/lib/host";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -733,20 +736,68 @@ describe("Overview ▸ Installation — account facts", () => {
 });
 
 describe("Overview ▸ Running", () => {
+  type HostStatus = ResponseOfMethod<HostRpcRegistry, "host.status">;
+
+  function statusNaming(agent: string): HostStatus {
+    return {
+      ...parkedHostStatus(hostUpdateAttempt({}), false, 0),
+      updateOperation: null,
+      updateTransaction: null,
+      sessions: {
+        agents: [agentSessionFixture({ name: agent })],
+        terminals: [terminalSessionFixture({ name: "make watch" })],
+      },
+    };
+  }
+
+  it("shows nothing from a sandbox's previous wake while its new one answers", async () => {
+    const next = Promise.withResolvers<HostStatus>();
+    let answer: () => Promise<HostStatus> = () =>
+      Promise.resolve(statusNaming("Planner"));
+    const fixture = fixtureFor(
+      false,
+      { "host.status": () => answer() },
+      undefined,
+    );
+    const wokenAt = (at: number): void => {
+      setReadyScope({
+        isLocalMachine: false,
+        item: registryItem({}),
+        fixture,
+        methods: OVERVIEW_METHODS,
+      });
+      pinSandbox({
+        state: "awake",
+        frozen: false,
+        teamOwned: false,
+        summary: sandboxSummaryFixture({
+          hostId: HOST_ID,
+          operation: sandboxOperationFixture({
+            at,
+            fromState: "suspended",
+            state: "awake",
+          }),
+        }),
+      });
+    };
+    wokenAt(NOW_MS);
+    const { rerender } = mount(null);
+    await selectHostOverviewTab("overview");
+    expect(await screen.findByText("Planner")).toBeTruthy();
+
+    answer = () => next.promise;
+    wokenAt(NOW_MS + THREE_HOURS_MS);
+    rerender();
+    expect(screen.queryByTestId("host-overview-running")).toBeNull();
+
+    next.resolve(statusNaming("Builder"));
+    expect(await screen.findByText("Builder")).toBeTruthy();
+  });
+
   it("lists the sessions the host's status names", async () => {
     const fixture = fixtureFor(
       false,
-      {
-        "host.status": () => ({
-          ...parkedHostStatus(hostUpdateAttempt({}), false, 0),
-          updateOperation: null,
-          updateTransaction: null,
-          sessions: {
-            agents: [agentSessionFixture({ name: "Planner" })],
-            terminals: [terminalSessionFixture({ name: "make watch" })],
-          },
-        }),
-      },
+      { "host.status": () => statusNaming("Planner") },
       undefined,
     );
     setReadyScope({
@@ -892,8 +943,16 @@ describe("Overview of a host the list shows offline", () => {
         fixture,
         lease: null,
       });
-      const { rerender } = mount(null);
+      const { rerender, queryClient } = mount(null);
       await selectHostOverviewTab("overview");
+      // The page waits only for its reads, so a late request has gone out too
+      // once the one Settings makes has answered and none is in flight.
+      await waitFor(() => {
+        expect(fixture.requestedMethods()).toEqual(
+          expect.arrayContaining([...askedAnyway]),
+        );
+        expect(queryClient.isFetching()).toBe(0);
+      });
       expect(
         fixture
           .requestedMethods()

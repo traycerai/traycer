@@ -6175,6 +6175,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
   suspended, its Overview reads only the cloud and sends its host nothing. The
   page asks no other host the account lists as offline for a previous account's
   settings either, so that notice waits until the list shows the host reachable.
+  Neither holds for a host this app is connected to, expects back from a restart
+  (**Restarting…**) or finds too old (**Update required**): it can still be asked.
   A host the account lists as reachable is asked even when this app cannot reach
   it, and this computer is always asked. A sandbox's More menu adds **Keep this
   sandbox** on an agent's sandbox and **Copy diagnostics** on every one, a

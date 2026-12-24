@@ -73,6 +73,7 @@ import {
 import { HostOverviewUpdateAction } from "@/components/settings/panels/host-overview-updates";
 import { PreviousAccountRemoval } from "@/components/host/previous-account";
 import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
+import { sandboxWakeIdentity } from "@/hooks/sandboxes/use-sandbox-session-report";
 import { HostOverviewUpdateRow } from "@/components/settings/panels/host-overview-update-row";
 import { HostOverviewNotices } from "@/components/settings/panels/host-overview-notices";
 import {
@@ -479,10 +480,13 @@ export function HostOverviewPanel(props: {
     setRestartConfirm(restartViaForceFallback ? "bridge" : "cooperative");
   };
 
+  const sandboxSummary = host?.sandbox?.summary ?? null;
   const statusQuery = useHostOverviewStatusQuery({
     client,
     enabled: usable,
     hostId: scope.hostId,
+    cacheKeyIdentity:
+      sandboxSummary === null ? undefined : sandboxWakeIdentity(sandboxSummary),
   });
   useRefreshOverviewStatusOnSessionActivity({
     hostId: scope.hostId,

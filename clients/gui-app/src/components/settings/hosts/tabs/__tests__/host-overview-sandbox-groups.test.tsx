@@ -8,6 +8,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type {
   SandboxCost,
@@ -193,15 +194,19 @@ function sandboxOf(overrides: Partial<SandboxSummary>): HostScopeSandbox {
   };
 }
 
-function renderWithProviders(ui: ReactNode): void {
+/** Renders `ui`, and returns what draws another in its place on the same page. */
+function renderWithProviders(ui: ReactNode): (next: ReactNode) => void {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  render(
-    <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
-      <QueryClientProvider client={client}>{ui}</QueryClientProvider>
-    </RunnerHostProvider>,
+  const runnerHost = createFakeRunnerHost({});
+  const page = (shown: ReactNode) => (
+    <RunnerHostProvider runnerHost={runnerHost}>
+      <QueryClientProvider client={client}>{shown}</QueryClientProvider>
+    </RunnerHostProvider>
   );
+  const { rerender } = render(page(ui));
+  return (next) => rerender(page(next));
 }
 
 function overview(
@@ -315,6 +320,16 @@ describe("sandbox facts on the Overview", () => {
       expect(await screen.findByTestId("sandbox-idle-settings")).toBeDefined();
     },
   );
+
+  it("closes the Idle settings dialog for good once credits run out", async () => {
+    const show = renderWithProviders(overview(sandboxOf({}), null));
+    fireEvent.click(screen.getByRole("button", { name: "Change when idle" }));
+    expect(await screen.findByTestId("sandbox-idle-settings")).toBeDefined();
+    show(overview(sandboxOf({ frozen: true }), null));
+    expect(screen.queryByTestId("sandbox-idle-settings")).toBeNull();
+    show(overview(sandboxOf({}), null));
+    expect(screen.queryByTestId("sandbox-idle-settings")).toBeNull();
+  });
 
   it("disables both Change buttons for a viewer who may not edit", () => {
     renderWithProviders(
@@ -470,6 +485,19 @@ describe("sandbox Activity on the Overview", () => {
     ).toBeNull();
   });
 
+  it("moves a keyboard's focus to the first earlier event it shows", async () => {
+    mocks.operation = failedResume();
+    mocks.getSandboxCost.mockResolvedValue({ kind: "ok", cost: ledger(6) });
+    renderOverview({});
+    (await screen.findByRole("button", { name: "Show 2 earlier" })).focus();
+    await userEvent.setup().keyboard("{Enter}");
+    const group = screen.getByTestId("host-overview-sandbox-activity");
+    // The failed operation, then the four events already shown.
+    expect(document.activeElement).toBe(
+      within(group).getAllByRole("listitem")[5],
+    );
+  });
+
   it("is absent with no history and no failed operation", () => {
     renderOverview({ state: "creating" });
     expect(screen.queryByTestId("host-overview-sandbox-activity")).toBeNull();
@@ -505,6 +533,16 @@ describe("Running on the Overview", () => {
     ).toBeNull();
   });
 
+  it("moves a keyboard's focus to the first session it adds", async () => {
+    renderWithProviders(overview(null, SESSIONS));
+    const group = screen.getByTestId("host-overview-running");
+    within(group).getByRole("button", { name: "Show all 5" }).focus();
+    await userEvent.setup().keyboard("{Enter}");
+    expect(document.activeElement).toBe(
+      within(group).getAllByRole("listitem")[3],
+    );
+  });
+
   it.each([
     null,
     { agents: [agentSessionFixture({ name: null })], terminals: [] },
@@ -514,8 +552,8 @@ describe("Running on the Overview", () => {
   });
 });
 
-function renderMenu(overrides: Partial<SandboxSummary>): void {
-  renderWithProviders(
+function headerMenu(overrides: Partial<SandboxSummary>): ReactNode {
+  return (
     <SandboxHeaderActions
       hostName="build-box"
       sandbox={sandboxOf(overrides)}
@@ -531,8 +569,12 @@ function renderMenu(overrides: Partial<SandboxSummary>): void {
           </DropdownMenu>
         </>
       )}
-    />,
+    />
   );
+}
+
+function renderMenu(overrides: Partial<SandboxSummary>): void {
+  renderWithProviders(headerMenu(overrides));
 }
 
 describe("sandbox header menu", () => {
@@ -540,6 +582,16 @@ describe("sandbox header menu", () => {
     renderMenu({ burst: true });
     fireEvent.click(screen.getByTestId("sandbox-card-keep"));
     expect(await screen.findByTestId("sandbox-confirm-keep")).toBeDefined();
+  });
+
+  it("closes the Keep dialog for good once credits run out", async () => {
+    const show = renderWithProviders(headerMenu({ burst: true }));
+    fireEvent.click(screen.getByTestId("sandbox-card-keep"));
+    expect(await screen.findByTestId("sandbox-confirm-keep")).toBeDefined();
+    show(headerMenu({ burst: true, frozen: true }));
+    expect(screen.queryByTestId("sandbox-confirm-keep")).toBeNull();
+    show(headerMenu({ burst: true }));
+    expect(screen.queryByTestId("sandbox-confirm-keep")).toBeNull();
   });
 
   it.each([

@@ -585,8 +585,10 @@ function SandboxIdleFacts(props: {
 }): ReactNode {
   const { summary, state } = props;
   const canEdit = useCanEditConfiguration();
+  const offered = sandboxCardIdleSettingsOffered(summary, state, props.frozen);
   const [changing, setChanging] = useState(false);
-  if (changing && !canEdit) setChanging(false);
+  // Closed once Change is gone, as the header's dialogs are with their actions.
+  if (changing && !(canEdit && offered)) setChanging(false);
   const catalogue = useSandboxCatalogue(true).data ?? null;
   const provider =
     catalogue?.providers.find(
@@ -605,7 +607,7 @@ function SandboxIdleFacts(props: {
   // After a failed refresh the cached day may belong to an earlier rest.
   const destroyedOn = props.summaryStale ? null : sandboxDestroyedOn(summary);
   const change = (when: string): ReactNode =>
-    sandboxCardIdleSettingsOffered(summary, state, props.frozen) ? (
+    offered ? (
       <SandboxFactAction
         label={CHANGE_LABEL}
         ariaLabel={`${CHANGE_LABEL} ${when}`}

@@ -168,18 +168,33 @@ function observeListedResume(
   return observed;
 }
 
+/**
+ * Keys a host's answers by when the sandbox's last operation started, so a wake
+ * never reads what the host said before it.
+ */
+export function sandboxWakeIdentity(
+  summary: SandboxSummary,
+): readonly ["sandbox-wake", "list", number] {
+  return [
+    "sandbox-wake",
+    "list",
+    summary.operation?.at ?? summary.lastTransitionAt,
+  ];
+}
+
 /** A listed resuming state starts a wake, or acknowledges the Resume we sent. */
 function observeResumingRow(
   summary: SandboxSummary,
   observed: ObservedResume | null,
 ): ObservedResume {
-  const at = summary.operation?.at ?? summary.lastTransitionAt;
+  const identity = sandboxWakeIdentity(summary);
+  const at = identity[2];
   if (observed?.awaitingOperation) {
     return { ...observed, operationAt: at, awaitingOperation: false };
   }
   if (observed === null || observed.operationAt !== at) {
     return {
-      identity: ["sandbox-wake", "list", at],
+      identity,
       operationAt: at,
       awaitingOperation: false,
       hasReported: false,

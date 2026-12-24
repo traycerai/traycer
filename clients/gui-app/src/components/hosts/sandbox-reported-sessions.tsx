@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
 import { Badge } from "@/components/ui/badge";
@@ -54,6 +55,7 @@ export function HostReportedSessionsList(props: {
           session={session}
           hostId={props.hostId}
           onNavigate={props.onNavigate}
+          focusRef={null}
         />
       ))}
     </ul>
@@ -62,24 +64,31 @@ export function HostReportedSessionsList(props: {
 
 const SESSIONS_SHOWN = 3;
 
-/** {@link HostReportedSessionsList} for a page: three sessions, then the rest on request. */
+/**
+ * {@link HostReportedSessionsList} for a page: three sessions, then the rest on
+ * request, with focus on the first one revealed since the button is gone.
+ */
 export function HostSessionsPreview(props: {
   readonly hostId: string;
   readonly sessions: HostStatusSessions;
 }): ReactNode {
   const [showsAll, setShowsAll] = useState(false);
+  const firstRevealed = useRef<HTMLLIElement>(null);
   const named = namedHostSessions(props.sessions);
   return (
     <>
       <ul className="list-none space-y-1 p-0">
-        {(showsAll ? named : named.slice(0, SESSIONS_SHOWN)).map((session) => (
-          <ReportedSessionItem
-            key={session.key}
-            session={session}
-            hostId={props.hostId}
-            onNavigate={null}
-          />
-        ))}
+        {(showsAll ? named : named.slice(0, SESSIONS_SHOWN)).map(
+          (session, index) => (
+            <ReportedSessionItem
+              key={session.key}
+              session={session}
+              hostId={props.hostId}
+              onNavigate={null}
+              focusRef={index === SESSIONS_SHOWN ? firstRevealed : null}
+            />
+          ),
+        )}
       </ul>
       {showsAll || named.length <= SESSIONS_SHOWN ? null : (
         <Button
@@ -87,7 +96,10 @@ export function HostSessionsPreview(props: {
           variant="link"
           size="inline-xs"
           className="self-start"
-          onClick={() => setShowsAll(true)}
+          onClick={() => {
+            flushSync(() => setShowsAll(true));
+            firstRevealed.current?.focus();
+          }}
         >
           {`Show all ${named.length}`}
         </Button>
@@ -100,12 +112,14 @@ function ReportedSessionItem(props: {
   readonly session: NamedHostSession;
   readonly hostId: string;
   readonly onNavigate: (() => void) | null;
+  /** Set on the row a list moves focus to. */
+  readonly focusRef: RefObject<HTMLLIElement | null> | null;
 }): ReactNode {
-  const { session, hostId, onNavigate } = props;
+  const { session, hostId, onNavigate, focusRef } = props;
   const navigate = useNavigate();
   const target = useSessionTarget(session, hostId);
   return (
-    <li className="text-ui-sm wrap-anywhere">
+    <li ref={focusRef} tabIndex={-1} className="text-ui-sm wrap-anywhere">
       {target === null ? (
         session.name
       ) : (
