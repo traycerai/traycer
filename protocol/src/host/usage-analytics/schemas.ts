@@ -116,6 +116,40 @@ export const usageSummaryChatBucketSchema = lazySchema(() =>
 );
 
 /**
+ * What a chat bucket is and what was counted into it.
+ *
+ * - `bot` and `thread`: `workerCount` workers with usage in the window are
+ *   counted into this bucket and have none of their own. A thread names its
+ *   bot in `botChatId`, `null` when its record names none.
+ * - `unknown`: what the chat is, or the bot or thread it works for, could not
+ *   be told, so the bucket holds that chat's own usage alone.
+ */
+export const usageSummaryChatLineageSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("bot"),
+      workerCount: nonNegativeIntSchema,
+    }),
+    z.object({
+      kind: z.literal("thread"),
+      botChatId: z.string().min(1).max(191).nullable(),
+      workerCount: nonNegativeIntSchema,
+    }),
+    z.object({ kind: z.literal("unknown") }),
+  ]),
+);
+
+/**
+ * `lineage` is absent when the reader told none: a locally served summary, a
+ * read not scoped to one task, or an older server.
+ */
+export const usageSummaryChatBucketSchemaV41 = lazySchema(() =>
+  usageSummaryChatBucketSchema.extend({
+    lineage: usageSummaryChatLineageSchema.optional(),
+  }),
+);
+
+/**
  * One host's totals within the window - the per-host grouping alongside
  * `chatBuckets`, same shape discipline (identity key + the four "known" sums
  * + weakest-wins provenance).
@@ -189,7 +223,9 @@ export const usageSummarySchema = lazySchema(() =>
      * Sorted by `chatId`. The contract on every version of this line: it is
      * guaranteed only for an epic- or chat-scoped read (`epicId` or `chatId`
      * set), where it groups BY chat regardless of whether the request
-     * filtered to one chat. On an account-wide read (neither set) its content
+     * filtered to one chat. The cloud plane counts an epic-scoped read's
+     * workers into their bot or thread, whichever line the caller negotiated;
+     * `@4.1`'s `lineage` says so. On an account-wide read (neither set) its content
      * is unspecified and consumers must not read it: the cloud plane and
      * current hosts return it empty, keeping no per-chat state there, while
      * a host whose local plane predates that may still fill it. No released
@@ -220,6 +256,12 @@ export const usageSummarySchema = lazySchema(() =>
     turnRows: z.array(usageTurnRowSchema).max(USAGE_TURN_ROWS_MAX).nullable(),
     /** `true` when `turnRows` was capped and older turns were omitted. Always `false` when `turnRows` is `null`. */
     turnRowsTruncated: z.boolean(),
+  }),
+);
+
+export const usageSummarySchemaV41 = lazySchema(() =>
+  usageSummarySchema.extend({
+    chatBuckets: z.array(usageSummaryChatBucketSchemaV41),
   }),
 );
 
@@ -395,6 +437,13 @@ export const hostUsageSummaryResponseSchemaV10 = lazySchema(() =>
 );
 export type HostUsageSummaryResponseV10 = z.infer<
   typeof hostUsageSummaryResponseSchemaV10
+>;
+
+export const hostUsageSummaryResponseSchemaV41 = lazySchema(() =>
+  hostUsageSummaryResponseSchemaV10.extend({ summary: usageSummarySchemaV41 }),
+);
+export type HostUsageSummaryResponse = z.infer<
+  typeof hostUsageSummaryResponseSchemaV41
 >;
 
 /** The most sandboxes one page of a task's sandbox usage can carry. */
