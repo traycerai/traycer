@@ -1067,6 +1067,7 @@ describe("a first comment whose stamp moves the artifact past the page on show",
     host.createThread.mockReturnValueOnce(created.promise);
 
     fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await settle();
     await settleSave(0, {
       ok: true,
       tid: STAMPED_TID,
@@ -1211,7 +1212,8 @@ describe("a card whose draft a blocker has parked", () => {
         },
         bridge: realBridge(),
         frame: document.createElement("iframe"),
-        source: null,
+        board: { adoptedText: null, source: null },
+        registry: new CanvasFrameRegistry(),
         queryClient: new QueryClient(),
         isCurrent: () => true,
       });
@@ -1660,6 +1662,7 @@ describe("a card whose draft a blocker has parked", () => {
       );
       typeIntoEditor(composerEditorAt(0), "unsent words");
       fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+      await settle();
       await settleSave(0, {
         ok: true,
         tid: "t-stamped",

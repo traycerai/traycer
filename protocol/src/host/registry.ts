@@ -770,7 +770,11 @@ import {
 } from "@traycer/protocol/host/port-forward";
 import { hostRebindLocalStoreV10 } from "@traycer/protocol/host/local-store/contracts";
 import { chatForkGetV10 } from "@traycer/protocol/host/chat-fork/contracts";
-import { chatFindV10 } from "@traycer/protocol/host/chat-find/contracts";
+import {
+  chatFindUpgradeV10ToV11,
+  chatFindV10,
+  chatFindV11,
+} from "@traycer/protocol/host/chat-find/contracts";
 import {
   chatSearchUpgradeV10ToV11,
   chatSearchUpgradeV11ToV12,
@@ -942,8 +946,10 @@ import {
   epicCreateCommentThreadV11,
   epicCreateCommentThreadV12,
   epicCreateCommentThreadV13,
+  epicCreateCommentThreadV14,
   epicCreateCommentThreadUpgradeV11ToV12,
   epicCreateCommentThreadUpgradeV12ToV13,
+  epicCreateCommentThreadUpgradeV13ToV14,
   epicCreateCommentThreadUpgradeV10ToV11,
   epicCreateV10,
   epicCreateV11,
@@ -997,9 +1003,19 @@ import {
   epicListChatRecordsUpgradeV114ToV115,
   epicListChatRecordsV114,
   epicListChatRecordsV115,
+  epicListChatRecordsUpgradeV115ToV116,
+  epicListChatRecordsV116,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
+  epicReadThreadStartsUpgradeV10ToV11,
   epicReadThreadStartsV10,
+  epicReadThreadStartsV11,
+  epicIndexResolvePathsV10,
+  epicIndexSearchTitlesV10,
+  epicIndexSummarizeSubtreesV10,
+  epicIndexCanExportSelectionV10,
+  epicIndexFirstOpenableV10,
+  epicIndexDeleteSubtreeV10,
   epicListChatPublicationTargetsV10,
   epicListCloudChatPayloadsV10,
   epicListCloudChatsV13,
@@ -1117,12 +1133,16 @@ import {
   epicStateSubscribeV15,
   epicStateSubscribeV16,
   epicStateSubscribeV17,
+  epicStateSubscribeV20,
 } from "@traycer/protocol/host/epic/state-subscribe";
+import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscribe";
+import { epicIndexExportSelectionV10 } from "@traycer/protocol/host/epic/index-export";
 import {
   epicStatusSubscribeV10,
   epicStatusSubscribeV11,
   epicStatusSubscribeV12,
   epicStatusSubscribeV13,
+  epicStatusSubscribeV14,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   artifactSubscribeV10,
@@ -1134,6 +1154,7 @@ import {
   artifactSubscribeV16,
   artifactSubscribeV17,
   artifactSubscribeV18,
+  artifactSubscribeV19,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   canvasSubscribeV10,
@@ -1226,6 +1247,7 @@ import {
   browserScreencastV28,
   browserScreencastV29,
   browserScreencastV210,
+  browserScreencastV211,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
@@ -1377,6 +1399,7 @@ import {
   hostNotificationsCloudFeedSubscribeV111,
   hostNotificationsCloudFeedSubscribeV112,
   hostNotificationsCloudFeedSubscribeV113,
+  hostNotificationsCloudFeedSubscribeV114,
   hostNotificationsCloudFeedMarkRead,
   hostNotificationsCloudFeedMarkAllRead,
   hostNotificationsCloudFeedResolve,
@@ -1397,6 +1420,7 @@ import {
   resourcesSubscribeV15,
   resourcesSubscribeV16,
   resourcesSubscribeV17,
+  resourcesSubscribeV18,
   resourcesKillV10,
   resourcesListLocalServersDowngradeV20ToV10,
   resourcesListLocalServersUpgradeV10ToV20,
@@ -1460,6 +1484,7 @@ import {
 import {
   sandboxSetupRecordTaskStartedV10,
   sandboxSetupSubscribeV10,
+  sandboxSetupSubscribeV11,
 } from "@traycer/protocol/host/sandbox-setup";
 import {
   environmentBindingReadV10,
@@ -1538,6 +1563,7 @@ import {
   hostChatRecordsSubscribeV112,
   hostChatRecordsSubscribeV113,
   hostChatRecordsSubscribeV114,
+  hostChatRecordsSubscribeV115,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -1640,12 +1666,15 @@ import {
 import {
   worktreeGetAutoCleanupPolicyRequestSchema,
   worktreeGetAutoCleanupPolicyResponseSchema,
+  worktreeAutoCleanupPolicyStateSchemaV10,
   worktreeSetAutoCleanupPolicyRequestSchema,
+  worktreeSetAutoCleanupPolicyRequestSchemaV10,
   worktreeSetAutoCleanupPolicyResponseSchema,
   worktreeListAutoCleanupRunsRequestSchema,
   worktreeListAutoCleanupRunsResponseSchema,
   worktreeGetAutoCleanupRunRequestSchema,
   worktreeGetAutoCleanupRunResponseSchema,
+  worktreeGetAutoCleanupRunResponseSchemaV10,
 } from "@traycer/protocol/host/worktree-auto-cleanup-schemas";
 import {
   snapshotsClearLocalSnapshotsRequestSchema,
@@ -2537,14 +2566,50 @@ export const worktreeGetAutoCleanupPolicyV10 = defineRpcContract({
   method: "worktree.getAutoCleanupPolicy",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: worktreeGetAutoCleanupPolicyRequestSchema,
+  responseSchema: worktreeAutoCleanupPolicyStateSchemaV10,
+});
+
+// `@1.1` adds the policy's `scope`. A `@1.0` host only removes proven-safe
+// worktrees, which is what `proven` names.
+export const worktreeGetAutoCleanupPolicyV11 = defineRpcContract({
+  method: "worktree.getAutoCleanupPolicy",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: worktreeGetAutoCleanupPolicyRequestSchema,
   responseSchema: worktreeGetAutoCleanupPolicyResponseSchema,
+});
+export const worktreeGetAutoCleanupPolicyUpgradeV10ToV11 = defineUpgradePath<
+  typeof worktreeGetAutoCleanupPolicyV10,
+  typeof worktreeGetAutoCleanupPolicyV11
+>({
+  from: worktreeGetAutoCleanupPolicyV10.schemaVersion,
+  to: worktreeGetAutoCleanupPolicyV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, scope: "proven" }),
 });
 
 export const worktreeSetAutoCleanupPolicyV10 = defineRpcContract({
   method: "worktree.setAutoCleanupPolicy",
   schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: worktreeSetAutoCleanupPolicyRequestSchemaV10,
+  responseSchema: worktreeAutoCleanupPolicyStateSchemaV10,
+});
+
+// `@1.1` adds `scope` to the write and its answer. A `@1.0` client's screen
+// promises proven-safe removals only, so its write saves `proven`.
+export const worktreeSetAutoCleanupPolicyV11 = defineRpcContract({
+  method: "worktree.setAutoCleanupPolicy",
+  schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: worktreeSetAutoCleanupPolicyRequestSchema,
   responseSchema: worktreeSetAutoCleanupPolicyResponseSchema,
+});
+export const worktreeSetAutoCleanupPolicyUpgradeV10ToV11 = defineUpgradePath<
+  typeof worktreeSetAutoCleanupPolicyV10,
+  typeof worktreeSetAutoCleanupPolicyV11
+>({
+  from: worktreeSetAutoCleanupPolicyV10.schemaVersion,
+  to: worktreeSetAutoCleanupPolicyV11.schemaVersion,
+  upgradeRequest: (request) => ({ ...request, scope: "proven" }),
+  upgradeResponse: (response) => ({ ...response, scope: "proven" }),
 });
 
 /**
@@ -2565,7 +2630,24 @@ export const worktreeGetAutoCleanupRunV10 = defineRpcContract({
   method: "worktree.getAutoCleanupRun",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: worktreeGetAutoCleanupRunRequestSchema,
+  responseSchema: worktreeGetAutoCleanupRunResponseSchemaV10,
+});
+
+// `@1.1` lets a target's `tierAtSelection` be `review`.
+export const worktreeGetAutoCleanupRunV11 = defineRpcContract({
+  method: "worktree.getAutoCleanupRun",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: worktreeGetAutoCleanupRunRequestSchema,
   responseSchema: worktreeGetAutoCleanupRunResponseSchema,
+});
+export const worktreeGetAutoCleanupRunUpgradeV10ToV11 = defineUpgradePath<
+  typeof worktreeGetAutoCleanupRunV10,
+  typeof worktreeGetAutoCleanupRunV11
+>({
+  from: worktreeGetAutoCleanupRunV10.schemaVersion,
+  to: worktreeGetAutoCleanupRunV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const worktreeSetRepoScriptsV10 = defineRpcContract({
@@ -9098,9 +9180,14 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.find": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: { contract: chatFindV10, upgradeFromPreviousVersion: null },
+        // A request names the text to match.
+        1: {
+          contract: chatFindV11,
+          upgradeFromPreviousVersion: chatFindUpgradeV10ToV11,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -10785,10 +10872,99 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // old peer answers E_HOST_UNSUPPORTED and the app claims nothing either way.
   "epic.readThreadStarts": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicReadThreadStartsV10,
+          upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicReadThreadStartsV11,
+          upgradeFromPreviousVersion: epicReadThreadStartsUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // Optional (non-floor) capabilities: the artifact index questions
+  // (`epic/index-questions.ts`), answered by the computer serving the task's
+  // index. An old peer answers E_HOST_UNSUPPORTED and still serves the whole
+  // index on `epic.state.subscribe@1`.
+  "epic.index.resolvePaths": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicIndexResolvePathsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.index.searchTitles": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicIndexSearchTitlesV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.index.summarizeSubtrees": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicIndexSummarizeSubtreesV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.index.canExportSelection": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicIndexCanExportSelectionV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.index.firstOpenable": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicIndexFirstOpenableV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // Optional (non-floor): the checked delete (`epic/index-delete.ts`). An old
+  // peer answers E_HOST_UNSUPPORTED; it is never stood in for by
+  // `epic.deleteArtifact`, which deletes unchecked.
+  "epic.index.deleteSubtree": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicIndexDeleteSubtreeV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -10913,7 +11089,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.createCommentThread": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: epicCreateCommentThreadV10,
@@ -10933,6 +11109,14 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         3: {
           contract: epicCreateCommentThreadV13,
           upgradeFromPreviousVersion: epicCreateCommentThreadUpgradeV12ToV13,
+        },
+        // 1.4 adds the caller's ids and the element id insert. An older host
+        // drops `ids` and mints its own. It drops `insert` but keeps
+        // `anchor.elementId` (1.2 and 1.3; below that the whole anchor goes),
+        // so it saves a comment on an id it never wrote to the page.
+        4: {
+          contract: epicCreateCommentThreadV14,
+          upgradeFromPreviousVersion: epicCreateCommentThreadUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},
@@ -11545,9 +11729,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // the app records nothing from. @1.14 adds `firstMessageAt`, an optional
   // key; a @1.13 peer's rows upgrade with it absent, which reads as written.
   // @1.15 adds positive evidence of writing without a known time.
+  // @1.16 says on each row what the chat's parent is (`parentKind`,
+  // required); a @1.15 peer's rows upgrade with `unconfirmed`.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 15,
+      latestMinor: 16,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11590,6 +11776,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         15: {
           contract: epicListChatRecordsV115,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV114ToV115,
+        },
+        16: {
+          contract: epicListChatRecordsV116,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV115ToV116,
+          // No `responseGrowthProjectionGated`: zod strips the parent kind for a 1.15 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -13436,11 +13627,16 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "worktree.getAutoCleanupPolicy": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: worktreeGetAutoCleanupPolicyV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: worktreeGetAutoCleanupPolicyV11,
+          upgradeFromPreviousVersion:
+            worktreeGetAutoCleanupPolicyUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -13449,11 +13645,16 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "worktree.setAutoCleanupPolicy": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: worktreeSetAutoCleanupPolicyV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: worktreeSetAutoCleanupPolicyV11,
+          upgradeFromPreviousVersion:
+            worktreeSetAutoCleanupPolicyUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -13475,11 +13676,18 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "worktree.getAutoCleanupRun": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: worktreeGetAutoCleanupRunV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: worktreeGetAutoCleanupRunV11,
+          upgradeFromPreviousVersion: worktreeGetAutoCleanupRunUpgradeV10ToV11,
+          // `review` is response value growth; the dispatcher serves a 1.0
+          // caller `projectAutoCleanupRunResponseToV10`.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -16501,7 +16709,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   },
   "host.notifications.cloudFeed.subscribe": {
     1: {
-      latestMinor: 13,
+      latestMinor: 14,
       versions: {
         0: {
           contract: hostNotificationsCloudFeedSubscribeV10,
@@ -16538,6 +16746,8 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         12: { contract: hostNotificationsCloudFeedSubscribeV112 },
         // `@1.13`: `task.move.requested` and `task.move.ended`.
         13: { contract: hostNotificationsCloudFeedSubscribeV113 },
+        // `@1.14`: `setup.image.failed` and `setup.proposal.sent`.
+        14: { contract: hostNotificationsCloudFeedSubscribeV114 },
       },
     },
   },
@@ -16593,9 +16803,10 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
 const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   "sandboxSetup.subscribe": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: { contract: sandboxSetupSubscribeV10 },
+        1: { contract: sandboxSetupSubscribeV11 },
       },
     },
   },
@@ -16743,6 +16954,40 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         7: { contract: epicStateSubscribeV17 },
       },
     },
+    // `@2` drops the artifact rows and tombstones, which ride
+    // `epic.index.subscribe`, and counts its own contiguous cursor; a `@1`
+    // cursor is never accepted on it. `@1` stays installed beside it. The
+    // client advertises `@1` only until it reads the index lane
+    // (`CLIENT_SERVED_STREAM_MAJORS`).
+    2: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicStateSubscribeV20 },
+      },
+    },
+  },
+  // The task's artifact index by coverage: levels read by row range and
+  // pinned ids, held for the connection (`epic/index-subscribe.ts`). Shares
+  // `epic.state.subscribe`'s source and authority. A peer without it serves
+  // the index on `epic.state.subscribe@1`.
+  "epic.index.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicIndexSubscribeV10 },
+      },
+    },
+  },
+  // What an export of a task or a selection writes, planned by the computer
+  // serving the task's index (`epic/index-export.ts`). Served by every peer
+  // that serves `epic.index.subscribe`.
+  "epic.index.exportSelection": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicIndexExportSelectionV10 },
+      },
+    },
   },
   // `@1.0` shipped in cli-v1.3.0 and is frozen there. The durability legs this
   // branch carries on `snapshot` / `cloudSyncStatus` therefore live at `@1.1`;
@@ -16750,10 +16995,12 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // (`EPIC_STATUS_DURABILITY_LEGS_MINOR`). `@1.2` adds `artifactSync` the same
   // way (`EPIC_STATUS_ARTIFACT_SYNC_MINOR`). `@1.3` adds the chat migration's
   // frame, which the host drops for older peers
-  // (`EPIC_STATUS_CHAT_MIGRATION_MINOR`).
+  // (`EPIC_STATUS_CHAT_MIGRATION_MINOR`). `@1.4` adds the snapshot's
+  // `artifactPair` and the `artifactPairSelected` frame, which the host drops
+  // for older peers (`EPIC_STATUS_ARTIFACT_PAIR_MINOR`).
   "epic.status.subscribe": {
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: epicStatusSubscribeV10,
@@ -16766,6 +17013,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         3: {
           contract: epicStatusSubscribeV13,
+        },
+        4: {
+          contract: epicStatusSubscribeV14,
         },
       },
     },
@@ -16786,7 +17036,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       // minimum chain position it needs on the established subscription, and
       // @1.7 ask what saved revisions hold of its earlier documents. @1.8 lets
       // it state what it placed again, and the server refuse such a placing.
-      latestMinor: 8,
+      // @1.9 carries the identity guard on the open and adds the
+      // `identityChanged` code that refuses it.
+      latestMinor: 9,
       versions: {
         0: {
           contract: artifactSubscribeV10,
@@ -16814,6 +17066,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         8: {
           contract: artifactSubscribeV18,
+        },
+        9: {
+          contract: artifactSubscribeV19,
         },
       },
     },
@@ -17020,7 +17275,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 10,
+      latestMinor: 11,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -17047,6 +17302,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         8: { contract: browserScreencastV28 },
         9: { contract: browserScreencastV29 },
         10: { contract: browserScreencastV210 },
+        11: { contract: browserScreencastV211 },
       },
     },
   },
@@ -17204,7 +17460,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
 const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   "resources.subscribe": {
     1: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
         0: {
           contract: resourcesSubscribeV10,
@@ -17237,6 +17493,11 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         },
         7: {
           contract: resourcesSubscribeV17,
+        },
+        // @1.8 lets a client ask for current process names just before it
+        // shows them.
+        8: {
+          contract: resourcesSubscribeV18,
         },
       },
     },
@@ -17378,9 +17639,11 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // ends, with the `moved` reason. @1.13 adds `firstMessageAt` to the row, an
   // optional key a @1.12 subscriber's schema strips. @1.14 adds positive
   // evidence of writing without a known time.
+  // @1.15 says what the chat's parent is (`parentKind`, required), a key an
+  // older subscriber's schema strips.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 14,
+      latestMinor: 15,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -17395,6 +17658,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         12: { contract: hostChatRecordsSubscribeV112 },
         13: { contract: hostChatRecordsSubscribeV113 },
         14: { contract: hostChatRecordsSubscribeV114 },
+        15: { contract: hostChatRecordsSubscribeV115 },
       },
     },
   },

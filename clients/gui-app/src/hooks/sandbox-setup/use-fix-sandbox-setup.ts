@@ -1,18 +1,13 @@
-import { v4 as uuidv4 } from "uuid";
 import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
 import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import { sha256Hex } from "@/lib/composer/landing-image-store";
-import {
-  BUILD_LOG_FILE_NAME,
-  setupFixFileBytes,
-} from "@/lib/sandboxes/sandbox-setup-fix-file";
+import { readSetupFixLog } from "@/lib/sandboxes/sandbox-setup-fix-file";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 
 const fixPrompt = "The build of this environment's setup failed. Fix it.";
 
-interface SandboxSetupFix {
+export interface SandboxSetupFix {
   /** The press that fixes a build; null while no task can be opened for it. */
   readonly fixFor: (build: SandboxSetupBuild) => (() => void) | null;
   readonly pendingBuildId: string | null;
@@ -38,29 +33,8 @@ export function useFixSandboxSetup(input: {
     },
     {
       mutationKey: sandboxSetupQueryKeys.action(environmentId, "fix"),
-      mutationFn: async (build: SandboxSetupBuild, auth) => {
-        const cloud = auth.environmentCloud();
-        const source = {
-          environmentId,
-          buildId: build.buildId,
-          versionId: build.versionId,
-          nodeId: uuidv4(),
-        };
-        const bytes = await setupFixFileBytes(auth, source);
-        const hash = await sha256Hex(bytes);
-        if (!cloud.onOriginSignIn()) throw new Error("Could not load setup.");
-        return {
-          source,
-          attrs: {
-            id: source.nodeId,
-            hash,
-            fileName: BUILD_LOG_FILE_NAME,
-            mediaType: "text/plain",
-            size: bytes.length,
-            uploadState: null,
-          },
-        };
-      },
+      mutationFn: (build: SandboxSetupBuild, auth) =>
+        readSetupFixLog(auth, environmentId, build),
     },
   );
   return {

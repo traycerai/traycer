@@ -948,6 +948,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.listSandboxSetupBuilds,
           RunnerHostInvoke.readSandboxSetupBuildLog,
           RunnerHostInvoke.rebuildSandboxSetup,
+          RunnerHostInvoke.cancelSandboxSetupBuild,
           RunnerHostInvoke.useSandboxSetupBuild,
           RunnerHostInvoke.sandboxArtifactRegister,
           RunnerHostInvoke.sandboxArtifactUnregister,
@@ -1527,6 +1528,7 @@ describe("RunnerIpcBridge", () => {
       { status: 200, body: { builds: [] } },
       { status: 200, body: { text: "log text", before: null, detail: null } },
       { status: 200, body: { buildId: "build-new" } },
+      { status: 200, body: { buildIds: ["build-new"] } },
       {
         status: 200,
         body: {
@@ -1594,6 +1596,14 @@ describe("RunnerIpcBridge", () => {
     ).resolves.toEqual({ kind: "ok", value: { buildId: "build-new" } });
     await expect(
       invoke(
+        RunnerHostInvoke.cancelSandboxSetupBuild,
+        "bearer-1",
+        "env-1",
+        approval,
+      ),
+    ).resolves.toEqual({ kind: "ok", value: { buildIds: ["build-new"] } });
+    await expect(
+      invoke(
         RunnerHostInvoke.useSandboxSetupBuild,
         "bearer-1",
         "env-1",
@@ -1626,6 +1636,11 @@ describe("RunnerIpcBridge", () => {
       },
       {
         path: "/api/sandboxes/setup/environments/env-1/rebuild",
+        method: "POST",
+        body: JSON.stringify(approval),
+      },
+      {
+        path: "/api/sandboxes/setup/environments/env-1/cancel",
         method: "POST",
         body: JSON.stringify(approval),
       },
@@ -2890,6 +2905,98 @@ exit 1
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "shows a refused config save by its code, whatever team the line names",
+    async () => {
+      const { RunnerIpcBridge } = await import("../register-runner-ipc");
+      const discovery = await import("../../cli/cli-discovery");
+      const dir = await mkdtemp(join(tmpdir(), "traycer-save-refusal-"));
+      const command = join(dir, "traycer");
+      const stderrLine = join(dir, "stderr-line");
+      const discover = vi.spyOn(discovery, "discoverCli").mockResolvedValue({
+        kind: "bundled",
+        binaryPath: command,
+      });
+      const bridge = new RunnerIpcBridge({
+        host: new FakeHost(),
+        hostController: new FakeHostController(),
+        authnBaseUrl: "http://localhost:5005",
+        authRedirectUri: null,
+        tray: null,
+        zoomController: undefined,
+        authTokenStore: undefined,
+        window: buildWindow(),
+      });
+      try {
+        await writeFile(
+          command,
+          `#!/bin/sh
+cat '${stderrLine}' >&2
+exit 1
+`,
+          { mode: 0o700 },
+        );
+        bridge.install();
+        const saves = [
+          {
+            channel: RunnerHostInvoke.traycerConfigShellSet,
+            payload: { path: "/bin/sh", args: null },
+          },
+          {
+            channel: RunnerHostInvoke.traycerConfigShellAdd,
+            payload: { path: "/bin/sh" },
+          },
+          {
+            channel: RunnerHostInvoke.traycerConfigShellRemove,
+            payload: { path: "/bin/sh" },
+          },
+          {
+            channel: RunnerHostInvoke.traycerConfigShellReset,
+            payload: undefined,
+          },
+        ].map(({ channel, payload }) => {
+          const handler = ipcMainState.handlers.get(channel);
+          if (handler === undefined)
+            throw new Error("CLI config handler missing");
+          return () => handler(bareEvent(), payload);
+        });
+        const refusals = [
+          {
+            line: "error: This computer belongs to Acme. Change this in Settings \u25B8 Acme. [code=E_CONFIG_TEAM_HOST]",
+            code: "E_CONFIG_TEAM_HOST",
+            displayMessage:
+              "This computer belongs to a team. Change this in Settings \u25B8 your team.",
+          },
+          {
+            line: "error: Sign in first. [code=E_AUTH_NO_CREDENTIALS]",
+            code: "E_AUTH_NO_CREDENTIALS",
+            displayMessage: "Sign in to change this.",
+          },
+        ];
+        for (const { line, code, displayMessage } of refusals) {
+          await writeFile(stderrLine, `${line}\n`);
+          for (const save of saves) {
+            await expect(save()).resolves.toEqual({
+              runnerHostFault: { code, name: "ConfigCliDisplayError" },
+              displayMessage,
+            });
+          }
+          await writeFile(stderrLine, `error: [code=${code}] was not it\n`);
+          for (const save of saves) {
+            await expect(save()).resolves.toEqual({
+              ...INVOKE_FAILURE,
+              displayMessage: "The Traycer CLI exited with status 1.",
+            });
+          }
+        }
+      } finally {
+        discover.mockRestore();
+        bridge.dispose();
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("opens only files the native save dialog wrote, and surfaces OS open failures", async () => {
     const mod = await import("../register-runner-ipc");
     const electron = await import("electron");
@@ -3279,6 +3386,7 @@ exit 1
       ...sender(101),
       sender: {
         id: 101,
+        isDestroyed: (): boolean => false,
         getBackgroundThrottling: (): boolean => webContents.throttling,
         setBackgroundThrottling: (allowed: boolean): void => {
           webContents.setCalls += 1;
@@ -9714,6 +9822,7 @@ describe("RunnerIpcBridge: sandbox artifact IPC", () => {
         offset: 0,
         totalBytes: 10,
         mediaType: "text/html",
+        representationId: "a".repeat(64),
       }),
     );
 
@@ -9721,6 +9830,108 @@ describe("RunnerIpcBridge: sandbox artifact IPC", () => {
     expect(response.status).toBe(200);
     bridge.dispose();
   });
+
+  it.each([
+    ["a negative offset", { offset: -1 }],
+    ["bytes that are not binary", { bytes: "not bytes" }],
+    ["a total that is not an integer", { totalBytes: 1.5 }],
+  ])(
+    "respond: a continuation answered with no identity and %s settles the body at once, without waiting out the request timeout",
+    async (_label, malformed) => {
+      vi.useFakeTimers();
+      try {
+        const mod = await import("../register-runner-ipc");
+        const registry = new FakeWindowRegistry();
+        const windowA = buildWindow();
+        registry.add("window-a", 101, windowA);
+        const bridge = new mod.RunnerIpcBridge({
+          host: new FakeHost(),
+          hostController: new FakeHostController(),
+          authnBaseUrl: "http://localhost:5005",
+          authRedirectUri: null,
+          tray: null,
+          zoomController: undefined,
+          authTokenStore: undefined,
+          windowRegistry: registry,
+          ownership: new EpicWindowOwnership(null),
+          perWindowState: new PerWindowState(null),
+          authSession: new DesktopAuthSession(),
+          quitState: undefined,
+        });
+        bridge.install();
+        const { register, respond } = sandboxArtifactHandlers();
+        await Promise.resolve(register(sender(101), "mount1"));
+        const spanBytes = 512 * 1024;
+        const totalBytes = spanBytes + 100;
+        // The continuation's request is awaited where it is sent, not by
+        // draining timer ticks; the timeout clock stays held throughout.
+        let continuationId: (requestId: string) => void = () => undefined;
+        const continuationSent = new Promise<string>((resolve) => {
+          continuationId = resolve;
+        });
+        const sendToWindow = windowA.webContents.send.bind(windowA.webContents);
+        let requestsSent = 0;
+        vi.spyOn(windowA.webContents, "send").mockImplementation(
+          (channel, ...args) => {
+            sendToWindow(channel, ...args);
+            const [payload] = args;
+            if (
+              channel === RunnerHostEvent.sandboxArtifactRequest &&
+              typeof payload === "object" &&
+              payload !== null &&
+              "requestId" in payload &&
+              typeof payload.requestId === "string"
+            ) {
+              requestsSent += 1;
+              if (requestsSent === 2) continuationId(payload.requestId);
+            }
+          },
+        );
+
+        const pending = bridge.sandboxArtifacts.fetch(
+          new Request("traycer-sandbox://artifact-report--mount1/report.html"),
+        );
+        await Promise.resolve(
+          respond(sender(101), {
+            requestId: sandboxArtifactRequestIdSentTo(windowA),
+            kind: "bytes",
+            bytes: new Uint8Array(spanBytes),
+            offset: 0,
+            totalBytes,
+            mediaType: "text/html",
+            representationId: "a".repeat(64),
+          }),
+        );
+        const response = await pending;
+        expect(response.status).toBe(200);
+        const reader = response.body?.getReader();
+        if (reader === undefined) throw new Error("no body reader");
+        await reader.read();
+        const continuation = reader.read();
+        const continuationRequestId = await continuationSent;
+
+        await Promise.resolve(
+          respond(sender(101), {
+            requestId: continuationRequestId,
+            kind: "bytes",
+            bytes: new Uint8Array(100),
+            offset: spanBytes,
+            totalBytes,
+            mediaType: "text/html",
+            ...malformed,
+          }),
+        );
+
+        // No timer was advanced: the owner's reply alone settled the span.
+        await expect(continuation).rejects.toThrow(
+          "Artifact stream unavailable",
+        );
+        bridge.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("unregister no-ops for a sender that does not own the mount, removes it for the owner", async () => {
     const mod = await import("../register-runner-ipc");
@@ -9793,6 +10004,7 @@ describe("RunnerIpcBridge: sandbox artifact IPC", () => {
         offset: 0,
         totalBytes: 999,
         mediaType: "text/html",
+        representationId: "a".repeat(64),
       }),
     );
 
@@ -9804,6 +10016,7 @@ describe("RunnerIpcBridge: sandbox artifact IPC", () => {
         offset: 0,
         totalBytes: 10,
         mediaType: "text/html",
+        representationId: "a".repeat(64),
       }),
     );
 
@@ -10052,6 +10265,7 @@ describe("RunnerIpcBridge: sandbox artifact IPC", () => {
             offset: 0,
             totalBytes: 10,
             mediaType: "text/html",
+            representationId: "a".repeat(64),
           },
           "window-a",
         ),
@@ -10086,6 +10300,7 @@ describe("RunnerIpcBridge: sandbox artifact IPC", () => {
             offset: 0,
             totalBytes: 10,
             mediaType: "text/html",
+            representationId: "a".repeat(64),
           },
           "window-a",
         ),

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
+import { describe, expect, it, vi } from "vitest";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import {
   holdBackgroundRendering,
@@ -8,28 +9,24 @@ import {
   type BackgroundRenderingTarget,
   type BackgroundRenderingWindow,
 } from "../background-rendering";
-
-type ResetEvent = "did-navigate" | "did-fail-load" | "render-process-gone";
-
-/** Electron's did-fail-load argument list; the other events pass none. */
-type ResetListener = (
-  event: unknown,
-  errorCode: number,
-  errorDescription: string,
-  validatedURL: string,
-  isMainFrame: boolean,
-) => void;
+import { PageWithHosts } from "./page-with-hosts";
 
 /**
  * A WebContents that models Electron's real throttling state: one boolean,
  * `true` by default, that `get` and `set` share. `setCalls` counts every call
- * that reaches Electron, because each one re-shows a hidden widget whatever
- * the value.
+ * that reaches Electron, because one that turns throttling off shows a hidden
+ * page.
  */
-class FakeWebContents implements BackgroundRenderingWindow {
+class FakeWebContents
+  extends EventEmitter
+  implements BackgroundRenderingWindow
+{
   throttling = true;
   setCalls = 0;
-  private readonly listeners = new Map<ResetEvent, ResetListener[]>();
+
+  isDestroyed(): boolean {
+    return false;
+  }
 
   getBackgroundThrottling(): boolean {
     return this.throttling;
@@ -40,25 +37,15 @@ class FakeWebContents implements BackgroundRenderingWindow {
     this.throttling = allowed;
   }
 
-  on(event: ResetEvent, listener: ResetListener): void {
-    this.listeners.set(event, [...(this.listeners.get(event) ?? []), listener]);
-  }
-
-  emit(event: ResetEvent): void {
-    this.emitLoadFailure(event, true);
-  }
-
-  /** `isMainFrame` is only read by did-fail-load. */
-  emitLoadFailure(event: ResetEvent, isMainFrame: boolean): void {
-    for (const listener of this.listeners.get(event) ?? []) {
-      listener(
-        {},
-        -105,
-        "ERR_NAME_NOT_RESOLVED",
-        "https://example.test/",
-        isMainFrame,
-      );
-    }
+  emitLoadFailure(isMainFrame: boolean): void {
+    this.emit(
+      "did-fail-load",
+      {},
+      -105,
+      "ERR_NAME_NOT_RESOLVED",
+      "https://example.test/",
+      isMainFrame,
+    );
   }
 }
 
@@ -113,39 +100,40 @@ describe("registerBackgroundRenderingIpc", () => {
 });
 
 describe("installBackgroundRenderingReset", () => {
-  it.each<ResetEvent>(["did-navigate", "did-fail-load", "render-process-gone"])(
+  it.each<[string, (target: FakeWebContents) => void]>([
+    ["did-navigate", (target) => target.emit("did-navigate")],
+    ["did-fail-load", (target) => target.emitLoadFailure(true)],
+    ["render-process-gone", (target) => target.emit("render-process-gone")],
+  ])(
     "restores throttling on %s while a demand is outstanding",
-    (event) => {
+    (_event, emit) => {
       const target = new FakeWebContents();
       installBackgroundRenderingReset(target);
       rendererDemand()(target, true);
       expect(target.throttling).toBe(false);
 
-      target.emit(event);
+      emit(target);
 
       expect(target.throttling).toBe(true);
       expect(target.setCalls).toBe(2);
     },
   );
 
-  it.each<ResetEvent>(["did-navigate", "did-fail-load", "render-process-gone"])(
-    "makes no Electron call on %s when no demand is outstanding",
-    (event) => {
-      const target = new FakeWebContents();
-      installBackgroundRenderingReset(target);
+  it("makes no Electron call when the process dies with no demand outstanding", () => {
+    const target = new FakeWebContents();
+    installBackgroundRenderingReset(target);
 
-      target.emit(event);
+    target.emit("render-process-gone");
 
-      expect(target.setCalls).toBe(0);
-    },
-  );
+    expect(target.setCalls).toBe(0);
+  });
 
   it("leaves a demand alone when a SUBFRAME fails to load", () => {
     const target = new FakeWebContents();
     installBackgroundRenderingReset(target);
     rendererDemand()(target, true);
 
-    target.emitLoadFailure("did-fail-load", false);
+    target.emitLoadFailure(false);
 
     expect(target.throttling).toBe(false);
     expect(target.setCalls).toBe(1);
@@ -195,14 +183,142 @@ describe("holdBackgroundRendering", () => {
     installBackgroundRenderingReset(target);
     rendererDemand()(target, true);
     const hold = holdBackgroundRendering(target);
+    const set = vi.spyOn(target, "setBackgroundThrottling");
 
     target.emit("did-navigate");
 
     expect(target.throttling).toBe(false);
-    expect(target.setCalls).toBe(1);
+    expect(set).not.toHaveBeenCalledWith(true);
 
     hold.release();
 
     expect(target.throttling).toBe(true);
+  });
+});
+
+/** A window's page on the screen, throttled as every page starts. */
+function loadedPage(): PageWithHosts {
+  const page = new PageWithHosts();
+  installBackgroundRenderingReset(page);
+  page.beginLoad();
+  page.arrive();
+  return page;
+}
+
+describe("a page that arrives", () => {
+  it("goes to the background when the hold ended before it arrived", () => {
+    const page = loadedPage();
+    const hold = holdBackgroundRendering(page);
+    page.beginLoad();
+    hold.release();
+
+    page.arrive();
+    page.hideWindow();
+
+    expect(page.isBackground()).toBe(true);
+  });
+
+  it("goes to the background when the document handed its own demand back before it arrived", () => {
+    const page = loadedPage();
+    const demand = rendererDemand();
+    demand(page, true);
+    page.beginLoad();
+    demand(page, false);
+
+    page.arrive();
+    page.hideWindow();
+
+    expect(page.isBackground()).toBe(true);
+  });
+
+  it.each<[string, (page: PageWithHosts) => { release(): void }]>([
+    [
+      "before the reload",
+      (page) => {
+        const hold = holdBackgroundRendering(page);
+        page.beginLoad();
+        return hold;
+      },
+    ],
+    [
+      "while the page was on its way",
+      (page) => {
+        page.beginLoad();
+        return holdBackgroundRendering(page);
+      },
+    ],
+  ])(
+    "draws the new page of a hidden window under a hold taken %s",
+    (_when, reloadHeld) => {
+      const page = loadedPage();
+      page.hideWindow();
+      const hold = reloadHeld(page);
+
+      page.arrive();
+
+      expect(page.isBackground()).toBe(false);
+      hold.release();
+      expect(page.isBackground()).toBe(true);
+    },
+  );
+
+  it("draws under a hold when it is an error page, too", () => {
+    const page = loadedPage();
+    page.hideWindow();
+    const hold = holdBackgroundRendering(page);
+    page.beginLoad();
+
+    page.arriveAsErrorPage();
+
+    expect(page.isBackground()).toBe(false);
+    hold.release();
+    expect(page.isBackground()).toBe(true);
+  });
+
+  it("stays undrawn in a hidden window that nobody holds", () => {
+    const page = loadedPage();
+    page.hideWindow();
+    page.beginLoad();
+
+    page.arrive();
+
+    expect(page.isBackground()).toBe(true);
+  });
+});
+
+describe("an iframe that arrives in the page", () => {
+  it("goes to the background with its window when the hold ended before it arrived", () => {
+    const page = loadedPage();
+    const hold = holdBackgroundRendering(page);
+    page.beginFrameLoad();
+    hold.release();
+
+    page.arriveInFrame();
+    page.hideWindow();
+
+    expect(page.isFrameBackground()).toBe(true);
+  });
+
+  it("leaves the document's own demand in place", () => {
+    const page = loadedPage();
+    rendererDemand()(page, true);
+    page.beginFrameLoad();
+
+    page.arriveInFrame();
+    page.hideWindow();
+
+    expect(page.isBackground()).toBe(false);
+  });
+});
+
+describe("a closing window, whose page is destroyed first", () => {
+  it("can be released and held again without a throw", () => {
+    const page = new PageWithHosts();
+    page.beginLoad();
+    const hold = holdBackgroundRendering(page);
+    page.destroy();
+
+    expect(() => hold.release()).not.toThrow();
+    expect(() => holdBackgroundRendering(page).release()).not.toThrow();
   });
 });

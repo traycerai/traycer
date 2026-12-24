@@ -5,11 +5,13 @@ import type { CanvasPoint, CanvasTool } from "./canvas-model";
 import { noteFromStroke, type CanvasStroke } from "./canvas-geometry";
 export function CanvasDrawingLayer({
   tool,
+  inkColor,
   viewport,
   toCanvas,
   onCreate,
 }: {
   readonly tool: CanvasTool;
+  readonly inkColor: string;
   readonly viewport: Viewport;
   readonly toCanvas: (point: CanvasPoint) => CanvasPoint;
   readonly onCreate: (note: CanvasNote) => void;
@@ -70,7 +72,7 @@ export function CanvasDrawingLayer({
           <g
             transform={`translate(${viewport.x} ${viewport.y}) scale(${viewport.zoom})`}
           >
-            <StrokePreview tool={tool} preview={preview} />
+            <StrokePreview tool={tool} inkColor={inkColor} preview={preview} />
           </g>
         </svg>
       )}
@@ -80,9 +82,11 @@ export function CanvasDrawingLayer({
 
 function StrokePreview({
   tool,
+  inkColor,
   preview,
 }: {
   readonly tool: CanvasTool;
+  readonly inkColor: string;
   readonly preview: CanvasStroke;
 }) {
   if (tool === "pen")
@@ -91,7 +95,7 @@ function StrokePreview({
         points={preview.points
           .map((point) => `${point[0]},${point[1]}`)
           .join(" ")}
-        stroke="var(--foreground)"
+        stroke={inkColor}
         fill="none"
         strokeWidth="4"
       />
@@ -103,7 +107,7 @@ function StrokePreview({
         y1={preview.start.y}
         x2={preview.end.x}
         y2={preview.end.y}
-        stroke="var(--foreground)"
+        stroke={inkColor}
         strokeWidth="2"
       />
     );

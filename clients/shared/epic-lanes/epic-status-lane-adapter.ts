@@ -41,6 +41,7 @@
  * epoch was doing. That is what this adapter remembers, and it is the whole of
  * its state.
  */
+import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import type {
   AdapterDescriptor,
@@ -131,7 +132,16 @@ export interface EpicStatusLaneAdapterSources {
   readonly environment: RuntimeEnvironment;
   readonly streamClientFactory: EpicStatusStreamClientFactory;
   readonly isDisposed: () => boolean;
+  readonly onPairSupport?: (servesPair: boolean) => void;
+  readonly onArtifactPair?: (event: EpicStatusArtifactPairEvent) => void;
+  readonly onLegacySnapshot?: (authorityEpoch: string) => void;
 }
+
+export type EpicStatusArtifactPairEvent = {
+  readonly kind: "snapshot" | "selected";
+  readonly authorityEpoch: string;
+  readonly pair: EpicArtifactPair | "none" | null;
+};
 
 export interface EpicStatusLaneAdapter extends LaneAdapter<ControlEvent> {
   /** See the records adapter: close before a local reseed, open after. */
@@ -333,12 +343,21 @@ export function createEpicStatusLaneAdapter(
         });
         // Every field, restated, in the order a consumer needs them: the
         // permission verdict gates what the rest may do, so it lands first.
-        emit({
-          kind: "permission-changed",
-          role: grantedRole(frame.permissionRole),
-          canWrite: isWritablePermissionRole(grantedRole(frame.permissionRole)),
-          securityEpoch: frame.securityEpoch,
-        });
+        const role = grantedRole(frame.permissionRole);
+        // A pre-open status snapshot may precede authorization. Silence about
+        // the role on that snapshot must leave the migration and opening UI up.
+        if (
+          role !== null ||
+          !("artifactPair" in frame) ||
+          frame.artifactPair === "none"
+        ) {
+          emit({
+            kind: "permission-changed",
+            role,
+            canWrite: isWritablePermissionRole(role),
+            securityEpoch: frame.securityEpoch,
+          });
+        }
         emit({
           kind: "cloud-sync-status",
           status: frame.cloudSyncStatus,
@@ -380,12 +399,30 @@ export function createEpicStatusLaneAdapter(
           kind: "chat-migration-snapshot",
           generation: frame.chatMigrationGeneration ?? null,
         });
+        if (!accepts(generation)) return;
+        if ("artifactPair" in frame) {
+          sources.onArtifactPair?.({
+            kind: "snapshot",
+            authorityEpoch: frame.authorityEpoch,
+            pair: frame.artifactPair,
+          });
+        } else {
+          sources.onLegacySnapshot?.(frame.authorityEpoch);
+        }
       },
       onTransition: (
         frame: EpicStatusTransitionFrame,
         peerServesDurabilityLegs: boolean,
       ) => {
         if (!accepts(generation)) return;
+        if (frame.kind === "artifactPairSelected") {
+          sources.onArtifactPair?.({
+            kind: "selected",
+            authorityEpoch: frame.authorityEpoch,
+            pair: frame.artifactPair,
+          });
+          return;
+        }
         foldAuthorityEpoch(frame.authorityEpoch);
         switch (frame.kind) {
           case "permissionChanged": {
@@ -491,6 +528,9 @@ export function createEpicStatusLaneAdapter(
           continuity,
           closeReason: status === "closed" ? reason : null,
         });
+      },
+      onPairSupport: (servesPair) => {
+        if (accepts(generation)) sources.onPairSupport?.(servesPair);
       },
     };
   }

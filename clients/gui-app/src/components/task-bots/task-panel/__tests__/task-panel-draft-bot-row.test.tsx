@@ -83,11 +83,7 @@ function canvasPanes() {
 
 /** Two bots of the person's and one of a teammate's, as `botOrders` ranks them. */
 function mountPanel(botOrders: OrganizationView["botOrders"]): MountedPanel {
-  botsListState.teammates = teammateTaskBots(
-    [TEAMMATE],
-    { artifactIds: [] },
-    new Set(),
-  );
+  botsListState.teammates = teammateTaskBots([TEAMMATE], new Set());
   const mounted = mountBotsList([bot("own-first", 3), bot("own-last", 2)]);
   mounted.view.rerender(
     <OrganizationBotOrderFixture botOrders={botOrders}>

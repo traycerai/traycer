@@ -114,14 +114,14 @@ function knownUnwritten(chat: CloudChatSummaryV14): boolean {
  */
 export function teammateTaskBots(
   rows: ReadonlyArray<CloudChatSummaryV14>,
-  task: {
-    /** The task's artifacts, deleted ones included; `null` until known. */
-    readonly artifactIds: ReadonlyArray<string> | null;
-  },
   /** The task's records, by {@link cloudChatRowKey} and {@link chatOnHostKey}. */
   recorded: ReadonlySet<string>,
 ): ReadonlyArray<TeammateTaskBot> {
-  const roles = cloudChatRoles({ rows, ...task, ownChatIds: [] });
+  const roles = cloudChatRoles({
+    rows,
+    heldParentKind: () => null,
+    ownChatIds: [],
+  });
   const threadsByBot = cloudThreadsByBot(
     rows.filter((chat) => !chat.isArchived),
   );

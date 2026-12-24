@@ -1,6 +1,7 @@
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import { artifactMentionContextType } from "@traycer/protocol/common/composer-mention-attrs";
+import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import { epicArtifactMentionToken } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   ACTIVE_AGENT_DND_TYPE,
@@ -17,11 +18,15 @@ import {
   WORKSPACE_FOLDER_DND_TYPE,
   type EpicCanvasDragSourceData,
 } from "@/components/epic-canvas/dnd/dnd";
+import { readDraggedSidebarArtifact } from "@/components/epic-canvas/dnd/sidebar-index-drag";
 import {
   chatMentionableInBox,
   taskChatMentionEntry,
 } from "@/components/chat/composer/picker/task-bot-mention-entries";
-import { currentEpicArtifactMentionEntry } from "@/components/chat/composer/picker/use-mention-items";
+import {
+  currentEpicArtifactMentionEntry,
+  type MentionedArtifact,
+} from "@/components/chat/composer/picker/use-mention-items";
 import { mentionAttachmentFromSuggestion } from "@/lib/composer/mentions/attachments";
 import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-mention-helpers";
 import { mentionPathFields } from "@/lib/composer/mentions/search-path-suggestions";
@@ -31,6 +36,12 @@ import type {
   PathKind,
 } from "@/lib/composer/types";
 import { epicTreeRecordForNodeId } from "@/lib/epic-selectors";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import {
+  indexArtifactStatus,
+  liveIndexArtifact,
+} from "@/stores/epics/artifact-index/pinned-artifact";
 import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
@@ -66,9 +77,9 @@ export interface ComposerMentionDropBox {
 }
 
 /**
- * An artifact the task's store holds, as the @-menu lists it. One it does
- * not hold (a chip in a message, say, for an artifact this window has not
- * loaded) keeps the name the source carries.
+ * An artifact the task holds, as the @-menu lists it. One it does not hold (a
+ * chip in a message, say, for an artifact this window has not loaded) keeps
+ * the name the source carries.
  *
  * An artifact belongs to the task, not to a computer: its source carries the
  * host serving the task, which need not be the one the box's chat runs on, so
@@ -84,13 +95,10 @@ function artifactMention(
 ): MentionAttachment | null {
   const handle = getOpenEpicRegistry().peek(epicId);
   const state = handle === null ? null : handle.store.getState();
-  if (state !== null && Object.hasOwn(state.artifacts.byId, artifact.id)) {
+  const held = state === null ? null : heldArtifact(epicId, state, artifact.id);
+  if (state !== null && held !== null) {
     return mentionAttachmentFromSuggestion(
-      currentEpicArtifactMentionEntry(
-        state.artifacts.byId[artifact.id],
-        epicId,
-        state.epic.title,
-      ),
+      currentEpicArtifactMentionEntry(held, epicId, state.epic.title),
     );
   }
   return {
@@ -113,6 +121,42 @@ function artifactMention(
     botId: null,
     botTrunkChatId: null,
     status: null,
+  };
+}
+
+/**
+ * The artifact as the task holds it now: its live pin's row where the task is
+ * read through the index lane (a drag reads it at once, so only a pin some
+ * surface already holds answers), else its projection.
+ */
+function heldArtifact(
+  epicId: string,
+  state: OpenEpicState,
+  artifactId: string,
+): MentionedArtifact | null {
+  const indexSession =
+    getEpicSessionController().readArtifactIndexSession(epicId);
+  if (indexSession === null) {
+    return Object.hasOwn(state.artifacts.byId, artifactId)
+      ? state.artifacts.byId[artifactId]
+      : null;
+  }
+  const artifact = liveIndexArtifact(
+    readArtifactPin(indexSession, artifactId, "row"),
+  );
+  return artifact === null ? null : mentionedIndexArtifact(artifact);
+}
+
+/** An index row's artifact, as the @-menu lists it. */
+function mentionedIndexArtifact(
+  artifact: EpicIndexArtifact,
+): MentionedArtifact {
+  return {
+    id: artifact.id,
+    kind: artifact.kind,
+    title: artifact.title,
+    status: indexArtifactStatus(artifact),
+    updatedAt: artifact.updatedAt,
   };
 }
 
@@ -211,6 +255,19 @@ function sidebarNodeMention(
   const handle = getOpenEpicRegistry().peek(source.epicId);
   if (handle === null) return null;
   const state = handle.store.getState();
+  // An artifact row of a drag bound to the index lane: its bound row, as its
+  // own tab draws it now.
+  const dragged = readDraggedSidebarArtifact(source);
+  if (dragged !== "projection") {
+    if (dragged === null || !isEpicArtifactKind(dragged.kind)) return null;
+    return mentionAttachmentFromSuggestion(
+      currentEpicArtifactMentionEntry(
+        mentionedIndexArtifact(dragged),
+        source.epicId,
+        state.epic.title,
+      ),
+    );
+  }
   const record = epicTreeRecordForNodeId(state, source.nodeId, source.hostId);
   if (record === null || !isEpicArtifactKind(record.type)) return null;
   return artifactMention(source.epicId, {

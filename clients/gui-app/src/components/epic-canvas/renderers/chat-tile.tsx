@@ -159,6 +159,7 @@ import {
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
 import { useTabProvidersList } from "@/hooks/providers/use-tab-providers-list-query";
 import type {
   ProviderCliState,
@@ -445,7 +446,10 @@ import {
   type ChatTileSessionValue,
 } from "@/components/chat/chat-tile-session-context";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type {
+  GuiHarnessId,
+  HostRpcRegistry,
+} from "@traycer/protocol/host/index";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
@@ -612,6 +616,7 @@ import {
   makeSnapshotCumulativeBundleDiffTile,
   makeSnapshotCumulativeDiffTile,
   makeSnapshotHashDiffTile,
+  makeSnapshotTextDiffTile,
   makeSnapshotSegmentDiffTile,
   withSnapshotDiffChatHost,
 } from "@/lib/chat/snapshot-diff-tile";
@@ -630,7 +635,8 @@ import { HostWorkspaceSelector } from "@/components/home/host-workspace-selector
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
-import type { TraycerNextStepOption } from "@/markdown/traycer-next-steps";
+import type { NextStepSend } from "@/components/chat/segments/next-steps-action-group";
+import { promptWithFileContent } from "@/lib/composer/file-attachments";
 import {
   AGENT_CHAT_NOTICE,
   ChatDockWorkspaceControls,
@@ -645,7 +651,12 @@ import {
   composerHasBlockingApprovals,
 } from "./chat-approval-visibility";
 import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
-import { useSurfaceViewStore } from "@/stores/chats/surface-view-store";
+import type { StoreApi } from "zustand/vanilla";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import {
+  useSurfaceViewStore,
+  type SurfaceReveal,
+} from "@/stores/chats/surface-view-store";
 import { displayChatStore } from "@/lib/perf/open-timing";
 import { useChatTileRevealPaintHold } from "./chat-tile-reveal-paint-hold";
 import {
@@ -2715,7 +2726,7 @@ export function ChatTileSessionView(props: ChatTileSessionViewProps) {
           <ChatOpencodeLineHeldContext.Provider value={opencodeLineHeld}>
             <ChatRetirementHoldContext value={retirementHeld}>
               <ChatTitleKindContext value={tileChatKind}>
-                <ChatTileSessionViewBody {...props} />
+                <ChatTileTranscriptView {...props} />
               </ChatTitleKindContext>
             </ChatRetirementHoldContext>
           </ChatOpencodeLineHeldContext.Provider>
@@ -2849,7 +2860,30 @@ function chatTileOwnerUserId(props: ChatTileSessionViewProps): string | null {
   );
 }
 
-function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
+// Hiding and revealing switch the transcript store during render. Let React
+// retry this small owner before it starts the session body.
+function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
+  const visible = useTileBodyVisible();
+  const { store, reveal } = useSurfaceViewStore(
+    props.handle.store,
+    visible,
+    TRANSCRIPT_VIEW_POLICY,
+  );
+  return (
+    <ChatTileSessionViewBody
+      {...props}
+      transcriptStore={store}
+      transcriptReveal={reveal}
+    />
+  );
+}
+
+interface ChatTileSessionViewBodyProps extends ChatTileSessionViewProps {
+  readonly transcriptStore: StoreApi<ChatSessionState>;
+  readonly transcriptReveal: SurfaceReveal | null;
+}
+
+function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   const {
     blockId: composerHighlightBlockId,
     generation: composerHighlightGeneration,
@@ -3027,21 +3061,28 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     element: lowerSurfacesElement,
     height: lowerSurfacesHeight,
   } = useMeasuredElementHeight(!view.surfaceVisible);
+  // Every bubble holds the jump, so it reads the messages when it runs instead
+  // of being remade with each of them. Written before the effects that jump.
+  const messagesRef = useRef(view.messages);
+  useLayoutEffect(() => {
+    messagesRef.current = view.messages;
+  }, [view.messages]);
   // Shared transcript jump: resolve the owning message, expand the card via its
   // open-store, and bump the scroll request the messages surface watches. Both
   // the Background panel rows and the autonomous-resume marker route through
   // here so the two navigations behave identically.
   const scrollToBlock = useCallback(
     (blockId: string, card: ChatScrollCardKind, glide: QuoteGlide): void => {
+      const messages = messagesRef.current;
       if (
         pendingComposerInterviewBlockId === blockId ||
-        isStreamingInterviewBlock(view.messages, blockId)
+        isStreamingInterviewBlock(messages, blockId)
       ) {
         highlightComposerBlock(blockId);
         return;
       }
       clearComposerHighlight();
-      const messageId = messageIdForBlock(view.messages, blockId);
+      const messageId = messageIdForBlock(messages, blockId);
       if (messageId === null) return;
       if (card === "subagent") {
         useSubagentOpenStore
@@ -3067,7 +3108,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
       highlightComposerBlock,
       pendingComposerInterviewBlockId,
       props.node.instanceId,
-      view.messages,
     ],
   );
   const scrollToTranscriptBlock = useCallback(
@@ -3555,6 +3595,8 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
       },
       hash: (request) =>
         rowTarget(makeSnapshotHashDiffTile({ ...chat, ...request })),
+      text: (request) =>
+        rowTarget(makeSnapshotTextDiffTile({ ...chat, ...request })),
     };
   }, [
     diffChatHostId,
@@ -4640,7 +4682,7 @@ function useStartSideChatFromComposer(tile: {
 
 // eslint-disable-next-line complexity
 function useChatTileSessionViewModel(
-  props: ChatTileSessionViewProps,
+  props: ChatTileSessionViewBodyProps,
   composerHighlightBlockId: string | null,
   composerHighlightGeneration: number,
 ) {
@@ -4893,11 +4935,6 @@ function useChatTileSessionViewModel(
   // The handoff state is owned by `useInitialChatHandoffDriver` below;
   // this component does not subscribe to the handoff store to avoid
   // re-rendering the entire tile whenever the handoff transitions.
-  const surfaceView = useSurfaceViewStore(
-    handle.store,
-    surfaceVisible,
-    TRANSCRIPT_VIEW_POLICY,
-  );
   const transcriptLayoutHandleRef = useRef<ChatTranscriptLayoutHandle | null>(
     null,
   );
@@ -4906,7 +4943,7 @@ function useChatTileSessionViewModel(
     epicId: currentEpicId,
     chatId: node.id,
     visible: surfaceVisible,
-    reveal: surfaceView.reveal,
+    reveal: props.transcriptReveal,
     layoutHandleRef: transcriptLayoutHandleRef,
   });
   const state = useStore(
@@ -4994,7 +5031,7 @@ function useChatTileSessionViewModel(
       opening.awaitingDispatch,
     );
   const sessionTranscript = useStore(
-    surfaceView.store,
+    props.transcriptStore,
     useShallow(selectTranscriptFields),
   );
   const transcript = transcriptWithCarriedMove(
@@ -5787,6 +5824,11 @@ function useChatTileSessionViewModel(
   // gating means an off-screen tile adds no `agent.gui.listCommands` subscription,
   // and when both are on, TanStack Query dedupes the subscribers into one fetch.
   const tabHostClient = useTabHostClient();
+  const agentInstall = useChatAgentInstall(
+    tabHostClient,
+    nextStepSettings.harnessId,
+    activationQueries.discoverActionSlashCommands,
+  );
   const {
     data: slashCommands,
     isLoading: slashCommandsLoading,
@@ -6080,6 +6122,7 @@ function useChatTileSessionViewModel(
     dispatchUi,
     activeInlineEdit,
     canModifyMessages,
+    agentInstalling: agentInstall.installing,
     canAct,
     interviewDeliveryRetryProtocolSupported:
       state.interviewDeliveryRetryProtocolSupported,
@@ -6730,9 +6773,11 @@ function useChatTileSessionViewModel(
     activeEditingQueueItemId,
     queueEditWorkspace,
   });
+  const agentInstallRefusal = agentInstall.refusal;
   const canSendNextStep =
     canAct &&
     !inputClosed &&
+    !agentInstall.installing &&
     !turnStopBusy &&
     !composerHasBlockingApprovals(
       state.pendingApprovals,
@@ -6772,22 +6817,21 @@ function useChatTileSessionViewModel(
     ) {
       return "Resolve the pending approval before sending.";
     }
-    return null;
-  }, [handle.store, personWriteRefusal]);
+    return agentInstallRefusal();
+  }, [agentInstallRefusal, handle.store, personWriteRefusal]);
   const sendNextStep = useCallback(
-    (option: TraycerNextStepOption): boolean => {
+    (step: NextStepSend): boolean | Promise<boolean> => {
       if (!canSendNextStep) return false;
       if (userMessageSenderForProfile(profile) === null) return false;
       const content = buildSubmittedChatJSONContent(
-        plainTextPromptContent(option.prompt),
+        promptWithFileContent(step.prompt, step.file ?? null),
         slashCatalog,
       );
-      // An armed send is not yet a send: the click reports as not sent and
-      // the dialog's confirm dispatches it.
-      const outcome = submitThroughRebindGate({
+      // An armed send is not yet a send: the dialog's confirm dispatches it.
+      return submitThroughRebindGate({
         submit: {
           content,
-          contentText: option.prompt,
+          contentText: step.prompt,
           attachments: [],
           settings: nextStepSettings,
           deliveryPolicy: "auto",
@@ -6798,8 +6842,7 @@ function useChatTileSessionViewModel(
         refusal: nextStepSendRefusal,
         fromEviction: false,
         folders: STAGED_SEND_FOLDERS,
-      });
-      return outcome.kind === "dispatched" && outcome.accepted;
+      }).accepted;
     },
     [
       canSendNextStep,
@@ -6949,6 +6992,7 @@ function useChatTileSessionViewModel(
     persistChatRunSettings,
     onEditedRowLeftQueue: closeTeardownForDepartedRow,
     personWriteRefusal,
+    agentInstallRefusal,
   });
   const handleForkOpenChange = useCallback(
     (open: boolean): void => {
@@ -7977,6 +8021,33 @@ function useViewSwitchFade(input: {
     fadeRef.current = null;
   }, [motionEnabled, shown]);
   return setNode;
+}
+
+/**
+ * Whether the chat's agent is still being installed on the tab's host. The
+ * composer holds its Send for that; the sends that never touch it (next steps,
+ * Implement, reactions, an edit's Save, a queued message's Send now) read it
+ * here. `refusal` answers as of the call, for a send confirmed in a dialog.
+ */
+function useChatAgentInstall(
+  client: HostClient<HostRpcRegistry> | null,
+  harnessId: GuiHarnessId,
+  active: boolean,
+): {
+  readonly installing: boolean;
+  readonly refusal: () => string | null;
+} {
+  const { blocked, hint } = useProviderPackGateForClient(
+    client,
+    harnessId,
+    active,
+  );
+  const liveHint = useRef(hint);
+  useLayoutEffect(() => {
+    liveHint.current = hint;
+  }, [hint]);
+  const refusal = useCallback(() => liveHint.current, []);
+  return { installing: blocked, refusal };
 }
 
 function useChatTileComposerSettingsSeeds(input: {

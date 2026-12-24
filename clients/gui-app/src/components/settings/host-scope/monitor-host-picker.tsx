@@ -24,7 +24,7 @@ export function MonitorHostPicker({
   const { scope, selected } = props;
   const selectedId = selected?.hostId ?? null;
   const hosts = useMemo(
-    () => viewPickerHosts(scope.hosts, selectedId, false),
+    () => viewPickerHosts(scope.hosts, selectedId),
     [scope.hosts, selectedId],
   );
   const hasChoice = hosts.some((host) => host.hostId !== selectedId);

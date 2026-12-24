@@ -38,7 +38,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { Route as DiagnosticsRoute } from "@/routes/settings.diagnostics";
 import { Route as MachineSetupRoute } from "@/routes/settings.machine-setup";
-import { Route as WorktreesRoute } from "@/routes/settings.worktrees";
+import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import {
@@ -60,7 +60,7 @@ import {
 
 /** The Sandboxes page's own tab state, and the watcher that spends its reveal. */
 function SandboxesPageProbe() {
-  const { tab, selectTab } = useSandboxesTab();
+  const { tab, selectTab } = useSandboxesTab("personal");
   useSettingsAnchorReveal("sandboxes");
   return (
     <button
@@ -103,7 +103,6 @@ function buildRouter(initialEntries: ReadonlyArray<string>) {
   const aliases = [
     ["diagnostics", DiagnosticsRoute],
     ["machine-setup", MachineSetupRoute],
-    ["worktrees", WorktreesRoute],
   ] as const;
   const redirects = aliases.map(([section, route]) =>
     createRoute({
@@ -177,6 +176,7 @@ function seedHeldSettingsTab(): void {
 
 beforeEach(() => {
   window.localStorage.clear();
+  resetSandboxesPage();
   setWindowWidth(DESKTOP_WIDTH);
   publishModalApi();
   vi.spyOn(
@@ -206,9 +206,9 @@ afterEach(() => {
 
 it.each([
   ["diagnostics", DESKTOP_WIDTH],
-  ["worktrees", PHONE_WIDTH],
+  ["diagnostics", PHONE_WIDTH],
 ] as const)(
-  "applies the %s redirect only when the Settings entry is admitted",
+  "applies the %s redirect only when the Settings entry is admitted, at width %i",
   async (tab, width) => {
     setWindowWidth(width);
     const epicPath = seedEpicTab();

@@ -194,6 +194,7 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 28 adds `retry-chat-migration` and its `main/lane-unary` request. A
  * v27 worker throws on the unknown command, which is fatal for the runtime.
+ * (It was 26 until main took 26 and 27.)
  *
  * Version 29 removes the root-state transfer calls and direct root mutations,
  * scopes endpoint-change refresh requests to refused task lanes, and carries
@@ -211,8 +212,24 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * Version 33 adds `body/placed-refused`, the position of a materialized copy
  * and what a carry or replay states of the edits it places. A v32 renderer
  * would keep showing a copy the host refused.
+ *
+ * Version 34 carries both state-resume candidates in provider-form params.
+ * Main chooses by wire major and reports each state declaration to the worker.
+ *
+ * Version 35 adds `observe-lane-pins`, the index lane's pin answers for this
+ * device's lane writes and main's dispatch marks, the attempt on
+ * `main/write-command`, and on its reply what main's pin showed of a lane
+ * write's artifact. An older worker throws on the unknown command, which is
+ * fatal for the runtime.
+ *
+ * Version 36 adds `proven` to the `command/adopt-replacement` activation: the
+ * carried lane writes main's pins proved as its wait ended. An older worker
+ * would send the rest.
+ *
+ * Version 37 binds a task-authorized state line to the status subscription
+ * cycle that selected it.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 33;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 37;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -368,6 +385,7 @@ export type MainToWorkerEvent =
       readonly version: StreamProxySessionVersion;
     }
   | { readonly kind: "stream/status"; readonly status: StreamProxyStatus }
+  | { readonly kind: "stream/state-declaration"; readonly streamId: number }
   | {
       /**
        * Client-wide versions, per-method support, and the doc arm - one event
@@ -662,6 +680,93 @@ export interface ArtifactPublishedSeqDemand {
   readonly minPublishedSeq: number;
 }
 
+/**
+ * What makes a live artifact the one a write was made against: a row with
+ * the same id and different identity is another artifact's.
+ */
+export interface LaneArtifactIdentity {
+  readonly kind: string;
+  readonly createdAt: number;
+}
+
+/** One artifact's row pin as the index lane answers it now. */
+export interface LanePinObservation {
+  readonly artifactId: string;
+  /**
+   * Main's order of this answer: when main first heard it. A resend keeps it,
+   * so an answer heard before a request went out never reads as newer than
+   * that request's {@link LaneDispatchMark}.
+   */
+  readonly seq: number;
+  /**
+   * The record mode main first heard this answer under, kept with `seq` on
+   * a resend; `null` where none was current. Only an answer heard under the
+   * mode its evidence is sent under can show an attempt.
+   */
+  readonly heardUnder: {
+    readonly authorityEpoch: string;
+    readonly cycle: number;
+  } | null;
+  readonly answer:
+    | {
+        readonly state: "live";
+        readonly identity: LaneArtifactIdentity;
+        readonly title: string;
+        /** `null` for a kind that has no status. */
+        readonly status: number | null;
+        readonly parentId: string | null;
+      }
+    | { readonly state: "deleted" }
+    | { readonly state: "unknownId" }
+    /** No current answer: waiting, or its coverage was lost. */
+    | { readonly state: "unanswered" };
+}
+
+/**
+ * What main's pin showed of a lane write's artifact as the host's reply to
+ * one attempt came back: what the client saw then, not which artifact the
+ * host changed, since the request names only the id. Main's own checks read
+ * this same sighting, so main and the queue judge the attempt alike.
+ */
+export interface LaneReplySighting {
+  /** The attempt the reply answers. */
+  readonly attempt: number;
+  /** The record mode current then, `null` where none was. */
+  readonly heardUnder: LanePinObservation["heardUnder"];
+  /** The artifact's row pin as main held it then. */
+  readonly answer: LanePinObservation["answer"];
+}
+
+export interface LanePinEvidence {
+  /** The index lane authority the answers come from. */
+  readonly authorityEpoch: string;
+  /**
+   * The worker's artifact-record cycle main held when it sent this: answers
+   * sent under an earlier declaration of the same authority judge nothing.
+   * Evidence sent under the declaration the worker held just before its
+   * current one, still in transit when the worker left it, may show only
+   * the attempts its answers show.
+   */
+  readonly cycle: number;
+  /** Each named artifact's current answer, where it changed. */
+  readonly pins: readonly LanePinObservation[];
+  readonly dispatches: readonly LaneDispatchMark[];
+}
+
+/**
+ * Main handed attempt `attempt` of a lane write to the transport, past every
+ * check that could stop it, having heard every answer up to
+ * `observedThrough`. Only an answer with a greater
+ * {@link LanePinObservation.seq} was heard after that request went out. An
+ * attempt main never handed over has no mark.
+ */
+export interface LaneDispatchMark {
+  readonly commandId: string;
+  /** The worker's attempt, as `main/write-command` named it. */
+  readonly attempt: number;
+  readonly observedThrough: number;
+}
+
 export interface RuntimeCommandMap {
   "apply-chat-records": {
     readonly records: readonly CompatibleChatRecordSummary[];
@@ -730,6 +835,13 @@ export interface RuntimeCommandMap {
   "retry-write-command": { readonly commandId: string };
   "discard-write-command": { readonly commandId: string };
   /**
+   * The row pins of the artifacts this device's index-lane writes name, as
+   * the lane answers them now: the evidence the write queue judges those
+   * writes' echo and supersession on. Raw answers only, never a drawn value,
+   * and FIFO with the enqueues, so a write's evidence follows its admission.
+   */
+  "observe-lane-pins": LanePinEvidence;
+  /**
    * End the TRANSPORT while the replica lives on - the retained-dirty /
    * window-repoint path.
    *
@@ -784,6 +896,7 @@ const RUNTIME_COMMAND_COVERAGE: {
   "artifact-published-seq-demand": true,
   "retry-write-command": true,
   "discard-write-command": true,
+  "observe-lane-pins": true,
   "detach-transport": true,
 };
 
@@ -936,6 +1049,7 @@ const MAIN_TO_WORKER_EVENT_COVERAGE: {
   "stream/frame": true,
   "stream/session-version": true,
   "stream/status": true,
+  "stream/state-declaration": true,
   "stream/manifest": true,
   "accounting/demote": true,
   "runtime/command": true,
@@ -1019,7 +1133,15 @@ export function isStreamProxyEvent(
  */
 export type RuntimeWriteAdoptionRequest =
   | { readonly phase: "prepare"; readonly commands: readonly unknown[] }
-  | { readonly phase: "activate" }
+  | {
+      readonly phase: "activate";
+      /**
+       * The ids of the prepared prefix's carried lane writes that main proved
+       * as its wait ended. The worker abandons every other carried lane write
+       * before it sends any.
+       */
+      readonly proven: readonly string[];
+    }
   | { readonly phase: "cancel" };
 
 export interface RuntimeWorkerCallMap {
@@ -1533,6 +1655,8 @@ export interface MainCallMap {
       readonly commandId: string;
       /** The intent, already reduced to its clonable wire form by the caller. */
       readonly intent: unknown;
+      /** The queue's attempt this request is, which a lane write's mark names. */
+      readonly attempt: number;
     };
     readonly response: WriteCommandOutcome;
   };
@@ -1639,6 +1763,8 @@ export type WriteCommandOutcome =
       readonly ok: true;
       readonly hostId: string;
       readonly deleted?: boolean;
+      /** For a lane write main marked, `null` for any other. */
+      readonly lane: LaneReplySighting | null;
     }
   | { readonly ok: false; readonly failure: CommandSendFailure };
 
@@ -1699,10 +1825,14 @@ export const MAIN_CALL_RESPONSE_PARSERS: {
   "main/write-command": (value) => {
     if (!isRecord(value)) return null;
     if (value.ok === true) {
-      return typeof value.hostId === "string"
+      const lane =
+        value.lane === null ? null : parseLaneReplySighting(value.lane);
+      return typeof value.hostId === "string" &&
+        (value.lane === null || lane !== null)
         ? {
             ok: true,
             hostId: value.hostId,
+            lane,
             ...(typeof value.deleted === "boolean"
               ? { deleted: value.deleted }
               : {}),
@@ -1745,6 +1875,65 @@ export const MAIN_CALL_RESPONSE_PARSERS: {
   },
 };
 
+function parseLaneReplySighting(value: unknown): LaneReplySighting | null {
+  if (!isRecord(value) || typeof value.attempt !== "number") return null;
+  const heardUnder = parseRecordScope(value.heardUnder);
+  const answer = parseLanePinAnswer(value.answer);
+  return heardUnder === undefined || answer === null
+    ? null
+    : { attempt: value.attempt, heardUnder, answer };
+}
+
+/** A record mode's scope, `null` for none, `undefined` where malformed. */
+function parseRecordScope(
+  value: unknown,
+): LanePinObservation["heardUnder"] | undefined {
+  if (value === null) return null;
+  return isRecord(value) &&
+    typeof value.authorityEpoch === "string" &&
+    typeof value.cycle === "number"
+    ? { authorityEpoch: value.authorityEpoch, cycle: value.cycle }
+    : undefined;
+}
+
+function parseLanePinAnswer(
+  value: unknown,
+): LanePinObservation["answer"] | null {
+  if (!isRecord(value)) return null;
+  switch (value.state) {
+    case "deleted":
+      return { state: "deleted" };
+    case "unknownId":
+      return { state: "unknownId" };
+    case "unanswered":
+      return { state: "unanswered" };
+    case "live":
+      return parseLiveLaneAnswer(value);
+    default:
+      return null;
+  }
+}
+
+function parseLiveLaneAnswer(
+  value: Record<string, unknown>,
+): LanePinObservation["answer"] | null {
+  const { identity, title, status, parentId } = value;
+  return isRecord(identity) &&
+    typeof identity.kind === "string" &&
+    typeof identity.createdAt === "number" &&
+    typeof title === "string" &&
+    (status === null || typeof status === "number") &&
+    (parentId === null || typeof parentId === "string")
+    ? {
+        state: "live",
+        identity: { kind: identity.kind, createdAt: identity.createdAt },
+        title,
+        status,
+        parentId,
+      }
+    : null;
+}
+
 /**
  * Narrows the classifier's verdict without asserting.
  *
@@ -1786,12 +1975,14 @@ function parseCommandSendFailure(value: unknown): CommandSendFailure | null {
 /**
  * Narrows a command resolution, arm by arm.
  *
- * Three arms, all plain data - checked at source rather than assumed, because
+ * Every arm is plain data - checked at source rather than assumed, because
  * `rejected` is the one that would have carried a live object across if the
- * authority's answer had ever been wrapped.
+ * authority's answer had ever been wrapped. `abandoned` is main's refusal to
+ * send a lane write at its last check.
  */
 function parseCommandResolution(value: unknown): CommandResolution | null {
   if (!isRecord(value)) return null;
+  if (value.kind === "abandoned") return { kind: "abandoned" };
   if (value.kind === "committed") {
     const { hostId, entityVersion } = value;
     if (typeof hostId !== "string") return null;

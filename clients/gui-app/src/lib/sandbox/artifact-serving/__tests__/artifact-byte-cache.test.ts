@@ -4,9 +4,12 @@
 // artifact-server.test.ts for why this stays off jsdom.
 import { describe, expect, it, vi } from "vitest";
 import { createArtifactByteCache } from "../artifact-byte-cache";
-import type {
-  ArtifactReadSpan,
-  ArtifactReadSpanResult,
+import type { ArtifactDocumentOptions } from "../artifact-document";
+import {
+  ArtifactServer,
+  fenceArtifactReadSpan,
+  type ArtifactReadSpan,
+  type ArtifactReadSpanResult,
 } from "../artifact-server";
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -254,5 +257,131 @@ describe("createArtifactByteCache", () => {
       readSpan("sha-1", 0, 10, new AbortController().signal),
     ).resolves.toEqual(bytesResult(10, 10));
     expect(calls).toHaveLength(2);
+  });
+
+  describe("over a fenced inner reader", () => {
+    it("serves a kept span only while the fence holds for its object", async () => {
+      const read = vi.fn<ArtifactReadSpan>(() =>
+        Promise.resolve(bytesResult(10, 10)),
+      );
+      let current = true;
+      const { readSpan } = createArtifactByteCache(
+        fenceArtifactReadSpan(read, () => current),
+      );
+      const ask = () => readSpan("sha-1", 0, 10, new AbortController().signal);
+
+      await ask();
+      await ask();
+      expect(read).toHaveBeenCalledTimes(1);
+
+      current = false;
+      const answered = await ask();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(answered).toEqual(bytesResult(10, 10));
+
+      current = true;
+      await ask();
+      expect(read).toHaveBeenCalledTimes(2);
+    });
+
+    it("asks the fence about the object it is serving, not about every object", async () => {
+      const read = vi.fn<ArtifactReadSpan>(() =>
+        Promise.resolve(bytesResult(10, 10)),
+      );
+      const { readSpan } = createArtifactByteCache(
+        fenceArtifactReadSpan(read, (sha256) => sha256 !== "sha-gone"),
+      );
+      const signal = new AbortController().signal;
+      await readSpan("sha-gone", 0, 10, signal);
+      await readSpan("sha-kept", 0, 10, signal);
+      expect(read).toHaveBeenCalledTimes(2);
+
+      await readSpan("sha-kept", 0, 10, signal);
+      expect(read).toHaveBeenCalledTimes(2);
+      await readSpan("sha-gone", 0, 10, signal);
+      expect(read).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  describe("under an ArtifactServer", () => {
+    const DOCUMENT: ArtifactDocumentOptions = {
+      policySource: "traycer-sandbox:",
+      csp: null,
+      nonce: "n-1",
+      shortcuts: [],
+      theme: {
+        appliesToRoot: true,
+        colorScheme: "dark",
+        background: null,
+        variables: {},
+      },
+    };
+    const MANIFEST = {
+      files: {
+        "data.bin": {
+          sha256: "sha-1",
+          byteLength: 10,
+          mediaType: "application/octet-stream",
+          status: "published" as const,
+        },
+      },
+    };
+    // A server keeps blocks of its own, so each serve is a fresh one over the
+    // cache under test.
+    function serveFrom(readSpan: ArtifactReadSpan) {
+      return new ArtifactServer({
+        treePath: "",
+        manifest: MANIFEST,
+        readSpan,
+        document: DOCUMENT,
+      }).serve({
+        path: "data.bin",
+        offset: 0,
+        length: 10,
+        signal: new AbortController().signal,
+      });
+    }
+
+    it("attaches the fence to what it serves, and follows it", async () => {
+      const read = vi.fn<ArtifactReadSpan>(() =>
+        Promise.resolve(bytesResult(10, 10)),
+      );
+      let current = true;
+      const { readSpan } = createArtifactByteCache(
+        fenceArtifactReadSpan(read, () => current),
+      );
+
+      const warm = await serveFrom(readSpan);
+      const kept = await serveFrom(readSpan);
+
+      expect(kept.kind).toBe("bytes");
+      expect(read).toHaveBeenCalledTimes(1);
+      if (kept.kind !== "bytes" || kept.isCurrent === undefined)
+        throw new Error("a fenced reply carries its check");
+      expect(kept.isCurrent()).toBe(true);
+      if (warm.kind !== "bytes" || warm.isCurrent === undefined)
+        throw new Error("a fenced reply carries its check");
+
+      current = false;
+      expect(kept.isCurrent()).toBe(false);
+      expect(warm.isCurrent()).toBe(false);
+      const after = await serveFrom(readSpan);
+      expect(after.kind).toBe("unavailable");
+      expect(read).toHaveBeenCalledTimes(1);
+    });
+
+    it("attaches no check over an unfenced reader, and serves its kept span as before", async () => {
+      const read = vi.fn<ArtifactReadSpan>(() =>
+        Promise.resolve(bytesResult(10, 10)),
+      );
+      const { readSpan } = createArtifactByteCache(read);
+
+      await serveFrom(readSpan);
+      const kept = await serveFrom(readSpan);
+
+      expect(kept.kind).toBe("bytes");
+      expect("isCurrent" in kept).toBe(false);
+      expect(read).toHaveBeenCalledTimes(1);
+    });
   });
 });

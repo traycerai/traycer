@@ -60,7 +60,7 @@ export type AttemptLiveness =
   /** Holder absence is intentional. Never interrupted, at any age. */
   | { readonly kind: "parked"; readonly record: HostUpdateAttemptRecord }
   | { readonly kind: "terminal"; readonly record: HostUpdateAttemptRecord }
-  /** Stale, active, and positively unheld. */
+  /** Active, positively unheld, and stale or from another boot. */
   | { readonly kind: "interrupted"; readonly record: HostUpdateAttemptRecord }
   /**
    * Nothing could be established. Covers a fail-closed record (corrupt,
@@ -93,12 +93,14 @@ export interface AttemptLivenessInput {
   readonly holder: AttemptHolderObservation;
   readonly nowMs: number;
   readonly stalenessMs: number;
+  /** The boot this read runs in (`currentBootId`), `null` when unknown. */
+  readonly bootId: string | null;
 }
 
 export function deriveAttemptLiveness(
   input: AttemptLivenessInput,
 ): AttemptLiveness {
-  const { current, holder, nowMs, stalenessMs } = input;
+  const { current, holder, nowMs, stalenessMs, bootId } = input;
 
   if (current.kind === "absent") return { kind: "none" };
   if (current.kind === "corrupt") {
@@ -128,6 +130,10 @@ export function deriveAttemptLiveness(
     return { kind: "indeterminate", cause: holder.cause, record };
   }
 
+  if (attemptIsFromAnotherBoot(record, bootId)) {
+    return { kind: "interrupted", record };
+  }
+
   // `no-holder`: positive proof. Staleness is the second, independent clause
   // - a record written moments ago has simply not had time to look wrong,
   // and the window between an executor's record write and its next one is
@@ -146,6 +152,22 @@ export function deriveAttemptLiveness(
   if (nowMs - updatedAtMs < stalenessMs) return { kind: "active", record };
 
   return { kind: "interrupted", record };
+}
+
+/**
+ * Whether `record` was last written in another boot of this machine. Its
+ * writer went with that boot, so its age says nothing more.
+ *
+ * `false` whenever either boot is unknown: the caller then keeps the rules it
+ * has without a boot.
+ */
+export function attemptIsFromAnotherBoot(
+  record: HostUpdateAttemptRecord,
+  bootId: string | null,
+): boolean {
+  return (
+    record.bootId !== undefined && bootId !== null && record.bootId !== bootId
+  );
 }
 
 /**

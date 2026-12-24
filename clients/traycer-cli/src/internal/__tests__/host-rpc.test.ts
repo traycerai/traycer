@@ -78,14 +78,14 @@ import {
 import { worktreeListAllForHostResponseSchemaV16 } from "@traycer/protocol/host";
 import { listTerminalsResponseSchemaV23 } from "@traycer/protocol/host/terminal/unary-schemas";
 import {
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV113,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV114,
   hostNotificationsSubscribeServerFrameSchemaV111,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
   simulatorSessionsServerFrameSchemaV11,
   simulatorStreamServerFrameSchemaV10,
 } from "@traycer/protocol/host/simulator/stream-contracts";
-import { artifactSubscribeServerFrameSchemaV18 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import { artifactSubscribeServerFrameSchemaV19 } from "@traycer/protocol/host/epic/artifact-subscribe";
 
 /**
  * Mirrors `getLatestContract`'s traversal (highest major -> its
@@ -2812,6 +2812,8 @@ describe("versioned stream frame schemas in commands", () => {
   // a `ZodType<...>` compile-time constraint would not reject. A command that
   // needs one pairs it with an identity assertion like the suites below.
   it("scans commands/*.ts for hand-picked ServerFrameSchemaV<N> usage", () => {
+    // Paired in "canonical stream frame pairing (notification feeds)".
+    const paired = ["notifications-follow.ts"];
     const versionedFrameSchemaPattern = /[A-Za-z]+ServerFrameSchemaV\d+/;
     const offenders: string[] = [];
     for (const file of readdirSync(COMMANDS_DIR)) {
@@ -2824,7 +2826,7 @@ describe("versioned stream frame schemas in commands", () => {
       `${offenders.join(", ")} reference a versioned *ServerFrameSchemaV<N> ` +
         "directly. Confirm it is the registry's canonical latest for that " +
         "stream method with an identity assertion in this file.",
-    ).toEqual([]);
+    ).toEqual(paired);
   });
 });
 
@@ -2850,12 +2852,12 @@ describe("canonical stream frame pairing (simulator streams)", () => {
 });
 
 describe("canonical stream frame pairing (artifact stream)", () => {
-  it("artifactSubscribeServerFrameSchemaV18 is the canonical serverFrameSchema for artifact.subscribe", () => {
+  it("artifactSubscribeServerFrameSchemaV19 is the canonical serverFrameSchema for artifact.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["artifact.subscribe"],
       ),
-    ).toBe(artifactSubscribeServerFrameSchemaV18);
+    ).toBe(artifactSubscribeServerFrameSchemaV19);
   });
 });
 
@@ -2868,11 +2870,11 @@ describe("canonical stream frame pairing (notification feeds)", () => {
     ).toBe(hostNotificationsSubscribeServerFrameSchemaV111);
   });
 
-  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV113 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
+  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV114 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"],
       ),
-    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV113);
+    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV114);
   });
 });

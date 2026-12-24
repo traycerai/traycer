@@ -243,6 +243,7 @@ export function scene(
     courierSkin: true,
     visible: true,
     getMessageActions: null,
+    tileFind: null,
     onVisibleOrdinalRangeChange: noViewportReport,
   };
 }

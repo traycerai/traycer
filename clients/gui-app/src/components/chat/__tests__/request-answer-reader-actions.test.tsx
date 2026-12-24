@@ -159,6 +159,8 @@ function threadMarks(
     otherPersonRows: new Map([[ANSWER_ID, memberId]]),
     cardRunTime: new Map(),
     unreadFrom: null,
+    unreadCount: 0,
+    unreadMore: false,
   };
 }
 

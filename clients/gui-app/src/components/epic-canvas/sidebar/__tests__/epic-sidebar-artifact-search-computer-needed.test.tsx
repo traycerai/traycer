@@ -31,6 +31,8 @@ vi.mock("@/lib/epic-selectors", () => ({
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: (selector: (s: unknown) => unknown) =>
     selector({ artifacts: { byId: {}, allIds: ["art-1"] } }),
+  // The Type results read the task's records only while a kind is chosen.
+  useMaybeEpicStore: (_selector: unknown, fallback: unknown) => fallback,
 }));
 
 const TAB_ID = "tab-1";

@@ -24,7 +24,10 @@ import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store
 vi.mock("@/lib/windows/per-window-projection-debounce", () => ({
   drainActiveDesktopPerWindowProjection: () => Promise.resolve(),
 }));
-vi.mock("@/stores/tabs/desktop-tabs-persistence", () => ({
+vi.mock("@/stores/tabs/desktop-tabs-persistence", async () => ({
+  ...(
+    await import("@/lib/registries/test-support/session-controller-load-stubs")
+  ).DESKTOP_TABS_PERSISTENCE_LOAD_STUBS,
   drainDesktopTabsPersistence: () => Promise.resolve(),
 }));
 vi.mock("@/lib/tab-recovery/history", () => ({

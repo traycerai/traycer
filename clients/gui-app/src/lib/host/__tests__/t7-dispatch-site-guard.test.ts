@@ -241,8 +241,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Phone switcher thread actions",
         source: "src/components/epic-canvas/mobile/switcher-comments-list.tsx",
-        evidence:
-          "<CommentSidebarPanel epicId={epicId} activeArtifactId={artifactId} />",
+        evidence: "<CommentSidebarPanel\n",
       },
     ],
   },
@@ -344,7 +343,7 @@ const censusRows: ReadonlyArray<{
         name: "Root/sidebar drag reparent",
         source: "src/components/epic-canvas/dnd/root-dnd-commits.ts",
         evidence:
-          'kind: "reparent-artifact",\n    artifactId: input.sourceNodeId,',
+          'kind: "reparent-artifact",\n      artifactId: input.sourceNodeId,',
         relatedEvidence: ["submitWriteCommand({"],
       },
     ],
@@ -505,6 +504,23 @@ const censusRows: ReadonlyArray<{
       },
     ],
   },
+  {
+    firstId: 45,
+    route: "task-session-index-confirmed-delete",
+    exceptionReason:
+      "The fallback is tied to the confirmed index selection and its pins. Passing it to the replayable queue would let it outlive that proof.",
+    sites: [
+      {
+        name: "Indexed artifact Delete on a host without checked Delete",
+        source: "src/hooks/epic/use-epic-index-checked-delete.ts",
+        evidence: "legacyDispatchOptions,",
+        relatedEvidence: [
+          "() => batch.isCurrent() && pinIsCurrent(),",
+          "requester: client.createRequesterForHostId(authority.hostId),",
+        ],
+      },
+    ],
+  },
 ];
 
 const dispatchSites: readonly DispatchSite[] = censusRows.flatMap((row) =>
@@ -522,20 +538,6 @@ const dispatchExceptions = [
     source: "src/components/layout/shell/mobile-nav-drawer.tsx",
     evidence: "openEpicFromList(navigate, item.epicId",
     reason: "This opens a History route and dispatches no write RPC.",
-  },
-  {
-    name: "Unmounted AddImageToArtifactButton",
-    source: "src/components/artifacts/add-image-to-artifact-button.tsx",
-    evidence: "operations.prepareBytes",
-    reason:
-      "The component has no production mount at this head, so it is not a live dispatch site.",
-  },
-  {
-    name: "Unmounted AddImageToArtifactButton commit",
-    source: "src/components/artifacts/add-image-to-artifact-button.tsx",
-    evidence: "operations.commit",
-    reason:
-      "The component has no production mount at this head, so its image finish is not a live dispatch site.",
   },
 ] as const;
 
@@ -598,8 +600,8 @@ const methodCensus: readonly (readonly [
     "Private replacement preparation and activation",
     {},
     [
-      '"command/adopt-replacement",\n                { phase: "prepare", commands: prefix }',
-      '"command/adopt-replacement",\n                    { phase }',
+      '"command/adopt-replacement",\n                { phase: "prepare", commands: rows }',
+      '"command/adopt-replacement",\n                  cancelled\n                    ? { phase: "cancel" }\n                    : { phase: "activate", proven }',
     ],
   ],
   [
@@ -623,6 +625,11 @@ const methodCensus: readonly (readonly [
       "epic.updateArtifactStatus": 1,
       "epic.renameArtifact": 1,
     },
+  ],
+  [
+    "src/hooks/epic/use-epic-index-checked-delete.ts",
+    "Addressed indexed Delete under the live summary and pin guard",
+    { "epic.deleteArtifact": 1 },
   ],
   [
     "src/hooks/epic/use-epic-set-pinned-mutation.ts",
@@ -660,23 +667,15 @@ const methodCensus: readonly (readonly [
     },
   ],
   [
+    "src/lib/comments/pending-comment-sender.ts",
+    "Task session comment sends that outlive their surface",
+    { "epic.createCommentThread": 1 },
+  ],
+  [
     "src/components/layout/tabs/use-strip-tab-item.ts",
     "Tab-requester exception and press failure label",
     { "epic.updateTitle": 2 },
     ['onWritePress(write, "epic.updateTitle", null, () =>'],
-  ],
-  [
-    "src/components/artifacts/add-image-to-artifact-button.tsx",
-    "Mention: press failure labels for unmounted image operations",
-    { "epic.prepareArtifactImage": 4, "epic.finishArtifactImage": 2 },
-    [
-      "failedOnPress(write, PREPARE_ARTIFACT_IMAGE_METHOD, ADD_FAILED, () =>",
-      "sendOnPress(write, PREPARE_ARTIFACT_IMAGE_METHOD, null, run)",
-      "write,\n            PREPARE_ARTIFACT_IMAGE_METHOD,\n            ADD_FAILED,\n            null,",
-      "write,\n          PREPARE_ARTIFACT_IMAGE_METHOD,\n          ADD_FAILED,\n          reason.answer,",
-      "sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>\n              operations.commit",
-      "sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>\n          operations.abort",
-    ],
   ],
   [
     "src/hooks/epic/use-epic-send-queued-invites-mutation.ts",
@@ -1042,7 +1041,7 @@ describe("T7 task-write dispatch census", () => {
 
   it("generates one source-checkable entry for each audited send marker", () => {
     expect(dispatchSites.map((site) => site.id)).toEqual(
-      Array.from({ length: 44 }, (_, index) => index + 1),
+      Array.from({ length: 45 }, (_, index) => index + 1),
     );
 
     for (const site of dispatchSites) {
@@ -1054,6 +1053,7 @@ describe("T7 task-write dispatch census", () => {
           "tab-requester-exception",
           "named-creation-host",
           "original-pin-requester",
+          "task-session-index-confirmed-delete",
         ].includes(site.route)
       ) {
         expect(site.exceptionReason, site.name).not.toBeNull();
@@ -1291,6 +1291,7 @@ describe("T7 task-write dispatch census", () => {
         "task-session-queue",
         "task-session-reparent",
         "task-session-queue-confirmed-delete",
+        "task-session-index-confirmed-delete",
         "task-session-image-finish",
         "task-session-stream",
       ]),

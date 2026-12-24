@@ -410,35 +410,20 @@ describe("New task pressed over an older marked draft the mirror holds", () => {
     await useLandingDraftStore.persist.rehydrate();
   }
 
-  it("opens a fresh draft and leaves the synced one to the mirror", async () => {
+  it("lands on the synced marked draft, still marked", async () => {
     openAdoptedAsResume(hostDocument(ADOPTED, 3, {}));
     markAsTask(ADOPTED);
     await rehydrate();
-    const before = rowOf(ADOPTED);
-    expect(before?.adoption.state).toBe("adopted");
+    const marker = rowOf(ADOPTED)?.intro;
+    expect(rowOf(ADOPTED)?.adoption.state).toBe("adopted");
 
     press();
 
-    const active = useLandingDraftStore.getState().activeDraftId;
-    if (active === null) throw new Error("expected an active draft");
-    expect(active).not.toBe(ADOPTED);
-    expect(rowOf(active)?.intro?.kind).toBe("task");
-    expect(rowOf(ADOPTED)?.content).toEqual(before?.content);
-    expect(rowOf(ADOPTED)?.adoption.state).toBe("adopted");
-    expect(rowOf(ADOPTED)?.closedOnThisDevice).toBe(true);
-    expect(openIds()).toEqual([active]);
-    const listed = [
-      ...listDraftInventory({
-        scope: { surface: "landing", activeDraftId: active },
-        filter: "current",
-        landing: rows(),
-        composer: {},
-        newChat: {},
-        openChatDraftKeys: new Set(),
-        liveSessionHostIds: new Set(),
-      }),
-    ].map(({ id }) => id);
-    expect(listed).not.toContain(ADOPTED);
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(ADOPTED);
+    expect(rows().map(({ id }) => id)).toEqual([ADOPTED]);
+    expect(marker).toBeDefined();
+    expect(rowOf(ADOPTED)?.intro).toEqual(marker);
+    expect(openIds()).toEqual([ADOPTED]);
   });
 
   it.each(["an unwritten edit", "an upload hold"] as const)(

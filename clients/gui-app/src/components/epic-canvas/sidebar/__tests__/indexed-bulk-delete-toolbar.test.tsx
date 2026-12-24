@@ -1,0 +1,318 @@
+/**
+ * The Artifacts header's Delete on a task read through the index lane: it
+ * opens the confirmation over the selection the reducer held when it was
+ * pressed, reads that selection from the serving computer, and sends one
+ * checked delete per root. Mounted as the real left-panel section against the
+ * fake index lane; the summary and delete replies are checked against the
+ * protocol's schemas.
+ */
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type {
+  EpicIndexSummarizeSubtreesRequest,
+  EpicIndexSummarizeSubtreesResponse,
+} from "@traycer/protocol/host/epic/index-questions";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { openSeededArtifactStore } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
+import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { EpicLeftPanelLoneSection } from "@/components/epic-canvas/sidebar/epic-sidebar";
+import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
+import {
+  createIndexLaneRig,
+  disposeIndexLaneRig,
+  type IndexLaneRig,
+} from "@/lib/host/test-support/index-lane-session-rig";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () => null,
+  useAuthService: () => ({
+    revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
+  }),
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+vi.mock("@/lib/host/use-durable-stream-transport", async () => {
+  const { fakeDurableStreamTransports } =
+    await import("@/lib/host/test-support/fake-durable-stream-transport");
+  return {
+    useDurableStreamTransportFactory: () =>
+      fakeDurableStreamTransports().opener,
+  };
+});
+vi.mock("@/hooks/host/use-effective-host-id", () => ({
+  useEffectiveHostId: () => "host-test",
+  useDerivedEffectiveHostId: () => "host-test",
+}));
+
+const EPIC_ID = "epic-bulk-toolbar";
+const TAB_ID = "tab-bulk-toolbar";
+const SNAPSHOT_LOADED = { snapshotLoaded: true, snapshotFetchError: null };
+
+const NONE: ArtifactDescendantCounts = {
+  spec: 0,
+  ticket: 0,
+  story: 0,
+  review: 0,
+  html: 0,
+  canvas: 0,
+  file: 0,
+};
+
+let rig: IndexLaneRig;
+let handle: OpenedStoreForTest | null = null;
+
+const TOP_LEVEL_IDS = ["a-1", "a-2", "a-3"];
+
+/** The page a computer would give for the roots a selection reaches. */
+function pageFor(
+  request: EpicIndexSummarizeSubtreesRequest,
+): EpicIndexSummarizeSubtreesResponse {
+  const reached = new Set(request.selection.include);
+  if (
+    request.selection.positions.some((position) => position.kind === "root")
+  ) {
+    for (const id of TOP_LEVEL_IDS) {
+      if (!request.selection.exclude.includes(id)) reached.add(id);
+    }
+  }
+  const ids = [...reached].sort();
+  return {
+    kind: "answer",
+    subtrees: ids.map((id) => ({
+      artifactId: id,
+      subtreeToken: `token-${id}`,
+      selected: 1,
+    })),
+    notLive: [],
+    selectedByKind: { ...NONE, spec: ids.length },
+    descendantsByKind: NONE,
+    nextCursor: null,
+  };
+}
+
+/** The real header section, with the person in selection mode. */
+async function openSelection(): Promise<void> {
+  if (handle === null) throw new Error("no store");
+  render(
+    <EpicSessionContext.Provider value={handle}>
+      <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
+        <EpicLeftPanelLoneSection
+          epicId={EPIC_ID}
+          tabId={TAB_ID}
+          panelId="artifacts"
+        />
+      </SnapshotLoadingProvider>
+    </EpicSessionContext.Provider>,
+    { wrapper: rig.Wrapper },
+  );
+  await screen.findByTestId("epic-sidebar-more-artifacts");
+  act(() => {
+    usePanelHeaderMenuStore
+      .getState()
+      .setMenuOpen(TAB_ID, "artifacts", "more", true);
+  });
+  fireEvent.click(await screen.findByText("Select artifacts"));
+}
+
+async function pressDelete(): Promise<HTMLElement> {
+  fireEvent.click(
+    await screen.findByTestId("epic-sidebar-delete-selected-artifacts"),
+  );
+  return screen.findByRole("dialog");
+}
+
+function isDisabled(element: HTMLElement): boolean {
+  return (
+    (element as HTMLButtonElement).disabled ||
+    element.getAttribute("aria-disabled") === "true" ||
+    element.hasAttribute("data-disabled")
+  );
+}
+
+/** What a computer that serves the checked delete negotiated. */
+const CHECKED_COMPUTER = ["epic.index.deleteSubtree", "epic.deleteArtifact"];
+
+beforeEach(() => {
+  handle = openSeededArtifactStore(EPIC_ID, [], null);
+  useLeftPanelStore.getState().setActivePanelId(TAB_ID, "artifacts");
+  rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+  recordNegotiatedHostMethods(mockLocalHostEntry.hostId, CHECKED_COMPUTER);
+  rig.lane.upsert([
+    entryOf("a-1", { kind: "spec", title: "Spec one" }),
+    entryOf("a-2", { kind: "spec", title: "Spec two" }),
+    entryOf("a-3", { kind: "spec", title: "Spec three" }),
+  ]);
+});
+
+afterEach(() => {
+  resetNegotiatedManifests();
+  cleanup();
+  handle?.dispose();
+  handle = null;
+  disposeIndexLaneRig();
+  useLeftPanelStore.getState().setActivePanelId(TAB_ID, "bots");
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+});
+
+describe("the Artifacts header's Delete on the index lane", () => {
+  it("confirms the selection the reducer held when Delete was pressed, and sends one checked delete per root", async () => {
+    rig.questions.answer("summarizeSubtrees", pageFor);
+    rig.questions.answer("deleteSubtree", {
+      outcome: "deleted",
+      descendantsByKind: NONE,
+    });
+    await openSelection();
+    fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-1"));
+    fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-3"));
+    const dialog = await pressDelete();
+    await within(dialog).findByText("Delete 2 selected artifacts?");
+    expect(
+      rig.questions
+        .requests("summarizeSubtrees")
+        .map((request) => [...request.selection.include].sort()),
+    ).toEqual([["a-1", "a-3"]]);
+
+    // The selection changes under the open dialog: the confirmation keeps the
+    // rows it was opened over.
+    act(() => {
+      fireEvent.click(screen.getByTestId("epic-sidebar-select-a-2"));
+    });
+    await waitFor(() =>
+      expect(isDisabled(within(dialog).getByTestId("confirm-action"))).toBe(
+        false,
+      ),
+    );
+    fireEvent.click(within(dialog).getByTestId("confirm-action"));
+
+    await waitFor(() =>
+      expect(rig.questions.requests("deleteSubtree")).toHaveLength(2),
+    );
+    expect(
+      rig.questions
+        .requests("deleteSubtree")
+        .map((request) => [request.artifactId, request.subtreeToken]),
+    ).toEqual([
+      ["a-1", "token-a-1"],
+      ["a-3", "token-a-3"],
+    ]);
+    expect(
+      rig.questions
+        .requests("summarizeSubtrees")
+        .every((request) => request.cursor === null),
+    ).toBe(true);
+  });
+
+  it("keeps the opening selection when a third row's checkbox changes while the summary is still being read", async () => {
+    const held = rig.questions.holdNext("summarizeSubtrees");
+    rig.questions.answer("summarizeSubtrees", pageFor);
+    rig.questions.answer("deleteSubtree", {
+      outcome: "deleted",
+      descendantsByKind: NONE,
+    });
+    await openSelection();
+    fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-1"));
+    fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-3"));
+    const dialog = await pressDelete();
+    await waitFor(() =>
+      expect(rig.questions.requests("summarizeSubtrees")).toHaveLength(1),
+    );
+
+    fireEvent.click(screen.getByTestId("epic-sidebar-select-a-2"));
+    act(() =>
+      held.release(pageFor(rig.questions.requests("summarizeSubtrees")[0])),
+    );
+    await waitFor(() =>
+      expect(isDisabled(within(dialog).getByTestId("confirm-action"))).toBe(
+        false,
+      ),
+    );
+    fireEvent.click(within(dialog).getByTestId("confirm-action"));
+
+    await waitFor(() =>
+      expect(rig.questions.requests("deleteSubtree")).toHaveLength(2),
+    );
+    expect(
+      rig.questions.requests("deleteSubtree").map((r) => r.artifactId),
+    ).toEqual(["a-1", "a-3"]);
+    expect(rig.questions.requests("summarizeSubtrees")).toHaveLength(1);
+  });
+
+  it("sends the level as a position, with the row unchecked after Select all as an exclusion", async () => {
+    rig.questions.answer("summarizeSubtrees", pageFor);
+    rig.questions.answer("deleteSubtree", {
+      outcome: "deleted",
+      descendantsByKind: NONE,
+    });
+    await openSelection();
+    fireEvent.click(await screen.findByText("Select all"));
+    fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-2"));
+
+    const dialog = await pressDelete();
+    await within(dialog).findByText("Delete 2 selected artifacts?");
+
+    expect(rig.questions.requests("summarizeSubtrees")[0].selection).toEqual({
+      positions: [{ kind: "root" }],
+      include: [],
+      exclude: ["a-2"],
+    });
+    await waitFor(() =>
+      expect(isDisabled(within(dialog).getByTestId("confirm-action"))).toBe(
+        false,
+      ),
+    );
+    fireEvent.click(within(dialog).getByTestId("confirm-action"));
+    await waitFor(() =>
+      expect(rig.questions.requests("deleteSubtree")).toHaveLength(2),
+    );
+    expect(
+      rig.questions.requests("deleteSubtree").map((r) => r.artifactId),
+    ).toEqual(["a-1", "a-3"]);
+  });
+
+  it("names an explicitly checked child as an include, with no position, when its parent is not selected", async () => {
+    rig.lane.upsert([
+      entryOf("c-1", { kind: "spec", title: "Child", parentId: "a-1" }),
+    ]);
+    rig.questions.answer("summarizeSubtrees", pageFor);
+    rig.questions.answer("deleteSubtree", {
+      outcome: "deleted",
+      descendantsByKind: NONE,
+    });
+    await openSelection();
+    const parentRow = await screen.findByTestId("epic-sidebar-item-a-1");
+    const chevron = parentRow.querySelector<HTMLElement>("span.cursor-pointer");
+    if (chevron === null) throw new Error("parent has no expansion control");
+    fireEvent.click(chevron);
+    fireEvent.click(await screen.findByTestId("epic-sidebar-select-c-1"));
+
+    await pressDelete();
+
+    await waitFor(() =>
+      expect(rig.questions.requests("summarizeSubtrees")).toHaveLength(1),
+    );
+    expect(rig.questions.requests("summarizeSubtrees")[0].selection).toEqual({
+      positions: [],
+      include: ["c-1"],
+      exclude: [],
+    });
+  });
+});

@@ -24,7 +24,6 @@ export function registeredHostList({
       staging: config.environment === "staging",
       canVerify:
         changedStaticKeys?.has(host.hostId) === true &&
-        host.kind !== "sandbox" &&
         host.owner?.kind === "user" &&
         host.owner.id === userId,
     }));

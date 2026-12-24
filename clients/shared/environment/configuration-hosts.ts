@@ -93,12 +93,9 @@ export interface EnvironmentHostSummaries {
 
 function reportedItemState(
   status: "applied" | "pending" | "failed" | "unsupported",
-  hostKind: "personal" | "sandbox",
-  online: boolean,
 ): EnvironmentHostItemApply["state"] {
   if (status === "applied") return "applied";
-  if (status !== "pending") return "not_applied";
-  return !online && hostKind === "sandbox" ? "waiting_resume" : "received";
+  return status === "pending" ? "received" : "not_applied";
 }
 
 /**
@@ -223,11 +220,7 @@ export async function readConfigurationHostList(
             reportedAt === null
               ? []
               : row.items.map((item) => {
-                  const state = reportedItemState(
-                    item.status,
-                    row.hostKind,
-                    row.online,
-                  );
+                  const state = reportedItemState(item.status);
                   return {
                     itemKey: `${item.kind}:${item.key}`,
                     state,

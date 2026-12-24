@@ -82,7 +82,6 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
   useHostOwnerTeamId: (): string | null => null,
-  useSandboxHostConfiguration: (): null => null,
 }));
 
 vi.mock("@/hooks/command-palette/use-register-composer-controls", () => ({

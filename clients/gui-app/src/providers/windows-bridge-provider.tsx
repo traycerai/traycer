@@ -327,6 +327,9 @@ function installDesktopWindowsBridge(
   };
   let accountScopedLanding = false;
   let appliedLandingAdmission: number | null = null;
+  // The account whose saved tabs the last load of tabs showed, if it did.
+  let savedTabsShownFor: string | null = null;
+  let closedDraftsCleanedUp = false;
   let refreshGeneration = 0;
   let applyingSnapshot = false;
   let admissionBeingApplied: number | null = null;
@@ -335,6 +338,28 @@ function installDesktopWindowsBridge(
 
   const agreedAdmission = (): number | null =>
     agreedDesktopLandingAdmission(appliedLandingAdmission);
+  /**
+   * Whether the canvas still holds `accountId`'s saved tabs. An account-scoped
+   * window shows an empty layout until its admission is agreed and a non-held
+   * snapshot is applied, and again once it is lost.
+   */
+  const showsSavedTabsFor = (accountId: string): boolean =>
+    !lifecycle.cancelled &&
+    tabsCompatible &&
+    savedTabsShownFor === accountId &&
+    (!accountScopedLanding ||
+      (appliedLandingAdmission !== null &&
+        appliedLandingAdmission === agreedAdmission()));
+  const recordSavedTabsShown = (
+    tabsShown: boolean | null,
+    snapshot: DesktopPerWindowSnapshot,
+  ): void => {
+    if (tabsShown === null) return;
+    savedTabsShownFor =
+      tabsShown && snapshot.landingTabsHeld !== true
+        ? (useAuthStore.getState().contextMetadata?.userId ?? null)
+        : null;
+  };
   setDesktopEpicOwnershipBridge(bridge);
   setOwnershipAdmission(() => {
     const id = admissionBeingApplied ?? appliedLandingAdmission;
@@ -489,6 +514,19 @@ function installDesktopWindowsBridge(
       snapshot.landingAdmissionId === nextAdmission &&
       agreedAdmission() === nextAdmission);
 
+  /**
+   * Once per window, after the first load that shows the account's saved tabs:
+   * an empty strip before that says nothing about which drafts are closed.
+   */
+  const cleanUpClosedDrafts = (): void => {
+    if (closedDraftsCleanedUp || !tabsCompatible || savedTabsShownFor === null)
+      return;
+    const accountId = savedTabsShownFor;
+    closedDraftsCleanedUp = reconcileLocalChatDrafts(accountId, () =>
+      showsSavedTabsFor(accountId),
+    );
+  };
+
   const applyNewestSnapshotNow = (
     incoming: DesktopPerWindowSnapshot,
     source: SnapshotSource,
@@ -531,7 +569,7 @@ function installDesktopWindowsBridge(
       }
       return true;
     };
-    const automaticClosures = applyPerWindowSnapshot(
+    const { tabsShown, automaticClosures } = applyPerWindowSnapshot(
       first
         ? firstPerWindowSnapshot(snapshot)
         : withOwnershipMove(
@@ -541,6 +579,7 @@ function installDesktopWindowsBridge(
           ),
     );
     if (!stillAdmitted()) return;
+    recordSavedTabsShown(tabsShown, snapshot);
     if (accountScopedLanding) {
       appliedLandingAdmission = nextAdmission;
       projectionBridge.setLandingAdmission(nextAdmission);
@@ -554,6 +593,7 @@ function installDesktopWindowsBridge(
     if (!stillAdmitted()) return;
     if (projectsAutomaticClosures(snapshot, nextAdmission))
       projectDesktopAutomaticClosures(automaticClosures);
+    cleanUpClosedDrafts();
   };
 
   const perWindowSubscription = bridge.perWindowState.onChange((snapshot) =>
@@ -718,7 +758,7 @@ function installDesktopWindowsBridge(
           hydrationSnapshot.landingDrafts.length > 0,
       );
       bindRestoredChat(hydratedTabs.route);
-      if (tabsCompatible) reconcileLocalChatDrafts();
+      cleanUpClosedDrafts();
     } catch (error) {
       if (isCancelled()) return;
       // Fall back to not applying a snapshot (empty/absent snapshot
@@ -890,26 +930,33 @@ function withOwnershipMove(
     : snapshot;
 }
 
-function applyPerWindowSnapshot(
-  snapshot: DesktopPerWindowSnapshot,
-): NonNullable<DesktopPerWindowStatePatch["landingDraftEdits"]> {
+function applyPerWindowSnapshot(snapshot: DesktopPerWindowSnapshot): {
+  /** Whether the snapshot's tabs were taken; null when it leaves them alone. */
+  readonly tabsShown: boolean | null;
+  readonly automaticClosures: NonNullable<
+    DesktopPerWindowStatePatch["landingDraftEdits"]
+  >;
+} {
   const normalized = normalizePerWindowSnapshot(snapshot);
-  if (
+  const tabsShown =
     normalized.landingAccountChanged === true ||
     (normalized.landingDraftLineageOnly !== true &&
       normalized.landingDraftOwnershipChange === undefined &&
       normalized.landingDraftsRestored === undefined &&
       normalized.landingDraftsRemoved === undefined)
-  )
-    applyEpicCanvasDesktopProjection(normalized);
-  return applyLandingDraftDesktopProjection(
-    normalized.landingDraftsRestored === undefined
-      ? normalized
-      : {
-          ...normalized,
-          startupDraftId: desktopStartupDraftToKeepOpen(normalized),
-        },
-  );
+      ? applyEpicCanvasDesktopProjection(normalized)
+      : null;
+  return {
+    tabsShown,
+    automaticClosures: applyLandingDraftDesktopProjection(
+      normalized.landingDraftsRestored === undefined
+        ? normalized
+        : {
+            ...normalized,
+            startupDraftId: desktopStartupDraftToKeepOpen(normalized),
+          },
+    ),
+  };
 }
 
 function normalizePerWindowSnapshot(

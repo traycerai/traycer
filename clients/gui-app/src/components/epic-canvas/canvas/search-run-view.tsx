@@ -10,8 +10,8 @@
  *    match opens the file preview and reveals the matched line/column.
  *  - Artifact (`reference: { kind: "epic-artifacts" }`): ripgrep over the Epic's
  *    on-disk artifact mirror. A match carries a LOGICAL artifact path; opening
- *    re-resolves it against authoritative live Yjs state (by id + kind) and fails
- *    safe on a stale/deleted hit - it never opens the editable mirror Markdown.
+ *    uses the task index or live projection to resolve it to an artifact id
+ *    and kind. It never opens the editable mirror Markdown.
  *
  * Late results are guarded twice: the TanStack key scopes by
  * epic/host/source/query/options, and the response echoes `epicId` plus its
@@ -37,7 +37,14 @@ import {
 } from "@/lib/artifacts/highlight-byte-ranges";
 import { openTileIntoTargetGroup } from "@/lib/commands/actions";
 import { parseGlobs } from "@/lib/commands/sources/open/parse-globs";
-import { useArtifactPathResolver } from "@/lib/commands/sources/open/artifact-path-resolver";
+import {
+  resolvedArtifactFromIndex,
+  useArtifactPathResolver,
+  type ResolvedArtifact,
+} from "@/lib/commands/sources/open/artifact-path-resolver";
+import { useEpicIndexResolvePaths } from "@/hooks/epic/use-epic-index-resolve-paths-query";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { workspaceFileRefFromTreePath } from "@/components/epic-canvas/workspace-file/workspace-file-ref";
 import { setWorkspaceFileRevealTarget } from "@/stores/epics/canvas/workspace-file-reveal-store";
@@ -189,7 +196,11 @@ function SearchRun({
   // roots and artifact hits belong to that same host.
   const client = useEpicSessionHostClient();
   const defaultHostId = useEpicSessionHostId() ?? UNKNOWN_HOST_PLACEHOLDER;
-  const resolveArtifact = useArtifactPathResolver(ctx.activeEpicId);
+  const session = useArtifactIndexSession();
+  const indexedTask = target.kind === "artifact" && session !== null;
+  const resolveArtifact = useArtifactPathResolver(
+    target.kind === "artifact" && !indexedTask ? ctx.activeEpicId : null,
+  );
   const query = usePaletteLiveQuery();
   const trimmed = query.trim();
   const debouncedQuery = useDebouncedSearchQuery(query);
@@ -238,7 +249,6 @@ function SearchRun({
   // match this target, so a response cannot cross a query/option/source/epic/host
   // change (the TanStack key already scopes those; this is the belt-and-braces).
   const data = matchingData(result.data, epicId, target);
-
   const openCodeMatch = (
     relPath: string,
     line: number,
@@ -264,32 +274,14 @@ function SearchRun({
     });
   };
 
-  const openArtifactMatch = (logicalPath: string): void => {
+  const openProjectedArtifactMatch = (logicalPath: string): void => {
     if (ctx.activeTabId === null) return;
-    // Re-resolve the LOGICAL disk path against authoritative live Yjs state. A
-    // stale/deleted hit (no live artifact at that path, or a non-openable kind)
-    // fails safe: never open the mirror Markdown as a workspace file.
     const resolved = resolveArtifact(logicalPath);
     if (resolved === null || !isOpenableEpicNodeKind(resolved.kind)) {
-      toast("Couldn’t open artifact — it may have moved or been deleted.");
+      toast("Couldn’t open artifact.");
       return;
     }
-    openTileIntoTargetGroup({
-      tabId: ctx.activeTabId,
-      groupId: ctx.targetGroupId,
-      ref: {
-        id: resolved.id,
-        instanceId: uuidv4(),
-        type: resolved.kind,
-        name:
-          resolved.title.length > 0
-            ? resolved.title
-            : `Untitled ${resolved.kind}`,
-        hostId: defaultHostId,
-      },
-      dedupe: false,
-      navigateNestedFocus: ctx.router.navigateNestedFocus,
-    });
+    openSearchArtifact(ctx, defaultHostId, resolved);
   };
 
   const sourceLabel =
@@ -326,23 +318,36 @@ function SearchRun({
     return (
       <>
         <CommandGroup heading={sourceLabel}>
-          {data.results.map((match) => (
-            <SearchResultRow
-              key={`${match.relPath}:${match.lineNumber}:${match.column}`}
+          {target.kind === "artifact" && session !== null ? (
+            <IndexedSearchMatches
+              session={session}
+              ctx={ctx}
               target={target}
-              match={match}
-              artifactTitle={
-                target.kind === "artifact"
-                  ? (resolveArtifact(match.relPath)?.title ?? null)
-                  : null
-              }
-              onOpen={() =>
-                target.kind === "artifact"
-                  ? openArtifactMatch(match.relPath)
-                  : openCodeMatch(match.relPath, match.lineNumber, match.column)
-              }
+              matches={data.results}
             />
-          ))}
+          ) : (
+            data.results.map((match) => (
+              <SearchResultRow
+                key={searchMatchKey(match)}
+                target={target}
+                match={match}
+                artifactTitle={
+                  target.kind === "artifact"
+                    ? (resolveArtifact(match.relPath)?.title ?? null)
+                    : null
+                }
+                onOpen={() =>
+                  target.kind === "artifact"
+                    ? openProjectedArtifactMatch(match.relPath)
+                    : openCodeMatch(
+                        match.relPath,
+                        match.lineNumber,
+                        match.column,
+                      )
+                }
+              />
+            ))
+          )}
         </CommandGroup>
         {data.truncated ? <TruncatedHint /> : null}
       </>
@@ -386,6 +391,82 @@ function matchingData(
     return "source" in data ? data : undefined;
   }
   return "root" in data && data.root === target.root ? data : undefined;
+}
+
+function searchMatchKey(match: WorkspaceSearchTextMatch): string {
+  return `${match.relPath}:${match.lineNumber}:${match.column}`;
+}
+
+function openSearchArtifact(
+  ctx: CommandContext,
+  hostId: string,
+  artifact: ResolvedArtifact,
+): void {
+  if (ctx.activeTabId === null) return;
+  openTileIntoTargetGroup({
+    tabId: ctx.activeTabId,
+    groupId: ctx.targetGroupId,
+    ref: {
+      id: artifact.id,
+      instanceId: uuidv4(),
+      type: artifact.kind,
+      name:
+        artifact.title.length > 0
+          ? artifact.title
+          : `Untitled ${artifact.kind}`,
+      hostId,
+    },
+    dedupe: false,
+    navigateNestedFocus: ctx.router.navigateNestedFocus,
+  });
+}
+
+function IndexedSearchMatches({
+  session,
+  ctx,
+  target,
+  matches,
+}: {
+  readonly session: ArtifactIndexSession;
+  readonly ctx: CommandContext;
+  readonly target: Extract<SearchRunTarget, { kind: "artifact" }>;
+  readonly matches: readonly WorkspaceSearchTextMatch[];
+}) {
+  const paths = useMemo(() => matches.map((match) => match.relPath), [matches]);
+  const client = useEpicSessionHostClient();
+  const hostId = useEpicSessionHostId();
+  const lookup = useEpicIndexResolvePaths({
+    session,
+    client,
+    epicId: ctx.activeEpicId ?? "",
+    hostId,
+    paths,
+  });
+  const open = (logicalPath: string): void => {
+    const path = lookup.readCurrent(logicalPath);
+    const artifact = resolvedArtifactFromIndex(path);
+    if (artifact !== null && hostId !== null) {
+      openSearchArtifact(ctx, hostId, artifact);
+    } else if (path?.result === "notFound") {
+      toast("Couldn’t open artifact — it may have moved or been deleted.");
+    } else if (path?.result === "ambiguous") {
+      toast("More than one artifact matches this path.");
+    } else {
+      toast("Couldn’t resolve this artifact path yet.");
+    }
+  };
+  return matches.map((match) => (
+    <SearchResultRow
+      key={searchMatchKey(match)}
+      target={target}
+      match={match}
+      artifactTitle={
+        resolvedArtifactFromIndex(lookup.paths.get(match.relPath))?.title ??
+        null
+      }
+      onOpen={() => open(match.relPath)}
+    />
+  ));
 }
 
 interface SearchResultRowProps {

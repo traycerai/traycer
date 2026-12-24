@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   editSandboxSetupScript,
-  SandboxSetupAccountError,
+  isStaleSetupError,
   type SandboxSetupOs,
   type SandboxSetupTarget,
 } from "@/components/sandbox-setup/sandbox-setup-account";
@@ -11,12 +11,20 @@ import {
   type PlatformSetupSettings,
 } from "@/components/sandbox-setup/sandbox-setup-platforms";
 import {
+  isSandboxSetupOn,
   shownSandboxSetupAnswer,
+  useSandboxSetupBuilds,
   useSandboxSetupData,
   useSandboxSetupIdentity,
+  useSandboxSetupSettings,
   type SandboxSetupAnswer,
   type SandboxSetupData,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
+import {
+  useSandboxSetupRepositoriesEdit,
+  type SandboxSetupRepositoriesBlock,
+  type SandboxSetupRepositoriesEdit,
+} from "@/hooks/sandbox-setup/use-sandbox-setup-repositories-edit";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
@@ -42,14 +50,21 @@ export interface SandboxSetupScriptEdit {
   readonly reload: () => void;
 }
 
+/** The reads "Could not load setup." stands for. */
+interface FailedSetupReads {
+  readonly retry: () => void;
+  readonly retrying: boolean;
+}
+
 export interface SandboxSetupTab {
   readonly platforms: readonly PlatformSetupSettings[];
-  readonly failed: boolean;
+  readonly failedReads: FailedSetupReads | null;
   readonly selectedOs: SandboxSetupOs;
   readonly selectOs: (os: SandboxSetupOs) => void;
   readonly edits: Readonly<Record<SandboxSetupOs, SandboxSetupScriptEdit>>;
   /** Some platform's script has text that is not saved. */
   readonly unsaved: boolean;
+  readonly repositories: SandboxSetupRepositoriesEdit;
 }
 
 /**
@@ -69,15 +84,28 @@ export function useSandboxSetupTab(
   const [selectedOs, selectOs] = useState<SandboxSetupOs>("linux");
   const linuxEdit = useScriptEdit(environmentId, "linux", linux);
   const windowsEdit = useScriptEdit(environmentId, "windows", windows);
+  const platforms = [linuxPlatform, windowsPlatform].filter(
+    (platform) => platform !== null,
+  );
+  const { unread, failedReads } = useSetupReads(environmentId);
+  const unsaved = linuxEdit.draft !== null || windowsEdit.draft !== null;
+  const repositories = useSandboxSetupRepositoriesEdit({
+    environmentId,
+    platforms,
+    unanswered: {
+      linux: isUnanswered(linux),
+      windows: isUnanswered(windows),
+    },
+    blocked: repositoriesBlock(platforms, unread, unsaved),
+  });
   return {
-    platforms: [linuxPlatform, windowsPlatform].filter(
-      (platform) => platform !== null,
-    ),
-    failed: linux.kind === "error" || windows.kind === "error",
+    platforms,
+    failedReads,
     selectedOs,
     selectOs,
     edits: { linux: linuxEdit, windows: windowsEdit },
-    unsaved: linuxEdit.draft !== null || windowsEdit.draft !== null,
+    unsaved,
+    repositories,
   };
 }
 
@@ -86,6 +114,56 @@ function setupTarget(
   os: SandboxSetupOs,
 ): SandboxSetupTarget | null {
   return environmentId === null ? null : { environmentId, os };
+}
+
+function useSetupReads(environmentId: string | null): {
+  /** Some platform's settings have not answered yet. */
+  readonly unread: boolean;
+  readonly failedReads: FailedSetupReads | null;
+} {
+  const linux = useSandboxSetupSettings(setupTarget(environmentId, "linux"));
+  const windows = useSandboxSetupSettings(
+    setupTarget(environmentId, "windows"),
+  );
+  const settings = [linux, windows];
+  const on = settings.some(({ data }) => isSandboxSetupOn(data));
+  const builds = useSandboxSetupBuilds(environmentId, on);
+  const failed = [
+    ...settings.filter(
+      ({ data }) => data === undefined || isSandboxSetupOn(data),
+    ),
+    builds,
+  ].filter(
+    // With no answer to keep, a further read clears the error of the last one.
+    ({ data, isError, isFetched }) =>
+      isError || (data === undefined && isFetched),
+  );
+  return {
+    unread: settings.some(({ data }) => data === undefined),
+    // Until an answer says setup is on, a failure may be a person's without it.
+    failedReads:
+      !on || failed.length === 0
+        ? null
+        : {
+            retry: () => {
+              for (const read of failed) void read.refetch();
+            },
+            retrying: failed.some(({ isFetching }) => isFetching),
+          },
+  };
+}
+
+function repositoriesBlock(
+  platforms: readonly PlatformSetupSettings[],
+  unread: boolean,
+  unsaved: boolean,
+): SandboxSetupRepositoriesBlock | null {
+  // A change names the approved version of every platform that has one.
+  if (unread) return "unread";
+  if (platforms.every(({ settings }) => settings.approved === null))
+    return "no-script";
+  // A change moves the approved version the draft was started from.
+  return unsaved ? "draft" : null;
 }
 
 /** A failed check keeps the last answer on screen, with the error beside it. */
@@ -129,7 +207,7 @@ function useScriptEdit(
       ) => editSandboxSetupScript(cloud, { os, ...input }),
       onSuccess: refresh,
       onError: (error) => {
-        if (isStaleEdit(error)) return refresh();
+        if (isStaleSetupError(error)) return refresh();
         return undefined;
       },
     },
@@ -141,7 +219,7 @@ function useScriptEdit(
     stale:
       draft !== null &&
       !saving &&
-      (isStaleEdit(edit.error) ||
+      (isStaleSetupError(edit.error) ||
         draft.baseVersionId !== current?.baseVersionId),
     saving,
     saveFailed: draft !== null && !saving && edit.isError,
@@ -175,6 +253,11 @@ function useScriptEdit(
   };
 }
 
+/** With nothing to show, only an answer of no setup says there is none. */
+function isUnanswered(data: SandboxSetupData): boolean {
+  return data.kind !== "idle" && shownSandboxSetupAnswer(data) === null;
+}
+
 /**
  * A draft holds only while the shown answer still lets the person edit the
  * setup it began on. An answer of off, of no edit or of a new turn-on drops
@@ -182,9 +265,8 @@ function useScriptEdit(
  * is nothing to judge it by, so it waits for one.
  */
 function draftHolds(draft: ScriptDraft, data: SandboxSetupData): boolean {
-  const answer = shownSandboxSetupAnswer(data);
-  if (answer === null && data.kind !== "idle") return true;
-  const current = editableScript(answer);
+  if (isUnanswered(data)) return true;
+  const current = editableScript(shownSandboxSetupAnswer(data));
   return (
     current?.environmentId === draft.environmentId &&
     current.turnOnCount === draft.turnOnCount
@@ -202,11 +284,4 @@ function editableScript(answer: SandboxSetupAnswer | null): ScriptDraft | null {
     baseVersionId: approved.versionId,
     turnOnCount: setup.turnOnCount,
   };
-}
-
-function isStaleEdit(error: unknown): boolean {
-  return (
-    error instanceof SandboxSetupAccountError &&
-    error.code === "setup_out_of_date"
-  );
 }

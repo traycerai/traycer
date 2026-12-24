@@ -20,7 +20,9 @@ import {
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
   answered,
+  byAgent,
   byBotChat,
+  byWorkerOf,
   findNotice,
   listedSkill,
   minutesAgo,
@@ -935,6 +937,65 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     const closedTab = within(dialog).getByRole("tab", { name: /A bot/ });
     expect(closedTab.querySelector(".lucide-bot")).not.toBeNull();
     expect(markCounts(closedTab)).toEqual(NO_MARK);
+  });
+
+  it("names a worker's bot, and its task where no bot is known, on competing review tabs, over the comparison and on Accept", async () => {
+    const competing = listedSkill({
+      skillId: "notes",
+      mode: "supervised",
+      shared: "notes-v1",
+      waiting: [
+        waitingChange({
+          version: "notes-bot-w1",
+          name: "notes",
+          by: byWorkerOf(
+            byBotChat("chat-release", "Release bot", OWN_LOOK),
+            {},
+          ),
+          at: minutesAgo(20),
+        }),
+        waitingChange({
+          version: "notes-task-w2",
+          name: "notes",
+          by: byAgent({
+            botChatId: null,
+            botName: null,
+            taskName: "Release 2.1",
+          }),
+          at: minutesAgo(35),
+        }),
+      ],
+    });
+    const shell = shellWithSettlement([competing]);
+    for (const [version, text] of [
+      ["notes-v1", "Current\n"],
+      ["notes-bot-w1", "The bot's edit\n"],
+      ["notes-task-w2", "The task's edit\n"],
+    ])
+      shell.addVersion(version, { "SKILL.md": text }, { name: "notes" });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const strip = await openNeedsApproval();
+    await user.click(needsApprovalRowButton(strip, "notes", false));
+    const dialog = await screen.findByRole("dialog", { name: "notes" });
+
+    for (const [who, sign] of [
+      ["Release bot", '[data-testid="bot-mascot-chat-release"]'],
+      ["Release 2.1", ".lucide-layers"],
+    ]) {
+      const tab = within(dialog).getByRole("tab", {
+        name: new RegExp(`^${who.replaceAll(".", "\\.")}`),
+      });
+      expect(tab.querySelector(sign)).not.toBeNull();
+      await user.click(tab);
+      const shown = within(dialog).getByRole("tabpanel");
+      // Over the proposed side of the comparison, beside "Yours".
+      expect(await within(shown).findByText(who)).toBeTruthy();
+      expect(
+        within(dialog).getByRole("button", { name: `Accept ${who}'s` }),
+      ).toBeTruthy();
+    }
   });
 
   it("pins reviewed competing versions so Decline both omits an unseen replacement proposal, while tabbing to it includes it on Accept", async () => {

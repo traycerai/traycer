@@ -50,6 +50,7 @@ export type { AttemptLiveness };
 export {
   RECOMMENDED_ATTEMPT_STALENESS_MS,
   attemptHolderProbeRequired,
+  attemptIsFromAnotherBoot,
 } from "@traycer/protocol/config/host-update-attempt-liveness";
 
 export interface AttemptLivenessInput {
@@ -57,6 +58,8 @@ export interface AttemptLivenessInput {
   readonly holder: AttemptHolderEvidence;
   readonly nowMs: number;
   readonly stalenessMs: number;
+  /** The boot this read runs in (`currentBootId`), `null` when unknown. */
+  readonly bootId: string | null;
 }
 
 export const deriveAttemptLiveness: (

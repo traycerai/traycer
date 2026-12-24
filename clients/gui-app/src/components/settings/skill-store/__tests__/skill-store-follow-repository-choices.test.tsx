@@ -386,6 +386,7 @@ describe("Add skill opened to import more of a repository", () => {
         <RunnerHostProvider runnerHost={harness.runnerHost}>
           <AddSkillDialog
             environment={ACME_PLACE}
+            bot={null}
             repository={LINK}
             onAdded={() => undefined}
             onClose={() => undefined}

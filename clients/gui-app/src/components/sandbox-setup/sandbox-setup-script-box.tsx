@@ -17,7 +17,10 @@ import type {
 } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
 import { cn } from "@/lib/utils";
 import type { SandboxSetupOs } from "./sandbox-setup-account";
-import { SandboxSetupError } from "./sandbox-setup-cards";
+import {
+  SandboxSetupError,
+  SandboxSetupReadFailed,
+} from "./sandbox-setup-cards";
 import {
   platformName,
   relativeTimeInSentence,
@@ -81,6 +84,7 @@ export function SandboxSetupScriptBox(props: {
             <PlatformScript
               platform={platform}
               edit={setup.edits[platform.target.os]}
+              locked={setup.repositories.pendingKey !== null}
               onNewTask={props.onNewTask[platform.target.os]}
             />
           </TabsContent>
@@ -112,6 +116,10 @@ function ImageStatus(props: {
     case "failed":
       tone = "destructive";
       label = "Build failed";
+      break;
+    case "cancelled":
+      tone = "quiet";
+      label = "Image not built";
       break;
     case "ready":
       tone = "success";
@@ -207,6 +215,8 @@ function MenuItemText(props: {
 function PlatformScript(props: {
   readonly platform: PlatformSetupSettings;
   readonly edit: SandboxSetupScriptEdit;
+  /** A repository change is moving the approved version an edit begins from. */
+  readonly locked: boolean;
   readonly onNewTask: (() => void) | null;
 }) {
   const { platform, edit, onNewTask } = props;
@@ -236,7 +246,7 @@ function PlatformScript(props: {
         value={edit.draft ?? approved.script}
         onChange={edit.change}
         language={scriptLanguages[os]}
-        readOnly={!canEdit || edit.saving}
+        readOnly={!canEdit || edit.saving || props.locked}
         placeholder={undefined}
         ariaLabel={`Setup script (${platformName(os)})`}
         testId={`sandbox-setup-script-${os}`}
@@ -286,19 +296,10 @@ function ScriptFooter(props: {
         {edit.stale ? <SandboxSetupVersionBadge pill="changed" /> : null}
         {edit.saveFailed ? <SandboxSetupError operation="save" /> : null}
         {loadFailed ? (
-          <>
-            <SandboxSetupError operation="load" />
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={version.isFetching}
-              onClick={() => void version.refetch()}
-            >
-              Retry
-              {version.isFetching ? <SandboxSetupWorking /> : null}
-            </Button>
-          </>
+          <SandboxSetupReadFailed
+            retrying={version.isFetching}
+            onRetry={() => void version.refetch()}
+          />
         ) : null}
       </div>
       {edit.stale ? (

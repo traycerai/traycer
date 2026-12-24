@@ -2349,6 +2349,49 @@ describe("the delivery timing line of a held message", () => {
     expect(lines()[0]).not.toHaveProperty("claimedMs");
   });
 
+  it("ends the line at a sign-out, and times the delivery after the next sign-in on its own", async () => {
+    const restoreLocks = await installLocksAndHydrateComposer();
+    onTestFinished(restoreLocks);
+    const { spend, lines } = deliveryLines();
+    seed({ ...SEEDED, send: { id: "send-timing-signout" } });
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mount();
+    await screen.findByTestId("sandbox-setup-line");
+    await settleAsyncWork();
+    expect(lines()).toEqual([]);
+
+    act(() => {
+      useAuthStore.getState().setSignedOut();
+    });
+    await settleAsyncWork();
+    spend(readingMs);
+    act(() => userSignedIn());
+    // Signing out drops the record that this list was read.
+    answerSandboxRows(mocks.sandboxes, Date.now() + 120_000);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+
+    await untilLanded(() =>
+      lines().some(
+        (line) =>
+          z.object({ outcome: z.string() }).parse(line).outcome === "delivered",
+      ),
+    );
+    await settleAsyncWork();
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        pendingId: "send-timing-signout",
+        outcome: "interrupted",
+      }),
+      expect.objectContaining({
+        pendingId: "send-timing-signout",
+        outcome: "delivered",
+      }),
+    ]);
+    expect(
+      z.object({ totalMs: z.number() }).parse(lines()[1]).totalMs,
+    ).toBeLessThan(readingMs);
+  });
+
   it("logs one withdrawn line for a message given back while it waits for its agent", async () => {
     const restoreLocks = await installLocksAndHydrateComposer();
     onTestFinished(restoreLocks);
@@ -6213,10 +6256,10 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     );
     expect(before).toContain("different");
     mount();
-    await waitFor(() =>
-      expect(
-        usePendingSandboxSendStore.getState().sends[SEND_ID],
-      ).toBeUndefined(),
+    // The recovery draft hashes the crop's bytes first.
+    await untilLanded(
+      () =>
+        !Object.hasOwn(usePendingSandboxSendStore.getState().sends, SEND_ID),
     );
     expect(localStorage.getItem(returnedOwnerKey)).toBe(before);
     const separate = useLandingDraftStore

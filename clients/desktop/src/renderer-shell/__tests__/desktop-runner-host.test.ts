@@ -181,6 +181,9 @@ function buildFakeBridge(
     rebuildSandboxSetup: vi.fn(async () => ({
       kind: "route-missing" as const,
     })),
+    cancelSandboxSetupBuild: vi.fn(async () => ({
+      kind: "route-missing" as const,
+    })),
     useSandboxSetupBuild: vi.fn(async () => ({
       kind: "route-missing" as const,
     })),
@@ -1266,6 +1269,7 @@ describe("DesktopRunnerHost sandbox setup build adapters", () => {
       "page/older",
     );
     await host.rebuildSandboxSetup("bearer", "env-1", approval);
+    await host.cancelSandboxSetupBuild("bearer", "env-1", approval);
     await host.useSandboxSetupBuild("bearer", "env-1", "build-1", 7);
 
     expect(fake.bridge.listSandboxSetupBuilds).toHaveBeenCalledWith(
@@ -1279,6 +1283,11 @@ describe("DesktopRunnerHost sandbox setup build adapters", () => {
       "page/older",
     );
     expect(fake.bridge.rebuildSandboxSetup).toHaveBeenCalledWith(
+      "bearer",
+      "env-1",
+      approval,
+    );
+    expect(fake.bridge.cancelSandboxSetupBuild).toHaveBeenCalledWith(
       "bearer",
       "env-1",
       approval,

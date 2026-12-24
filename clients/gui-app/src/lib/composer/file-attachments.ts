@@ -4,6 +4,7 @@ import {
   type FileAttachmentAttrs,
 } from "@traycer/protocol/common/file-attachment";
 
+import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
 import { numberValue, stringValue } from "./tiptap-json-content";
 
 export const FILE_ATTACHMENT_NODE_TYPE = "fileAttachment";
@@ -30,6 +31,20 @@ export type FileAttachmentUploadState = "pending";
 
 export interface ComposerFileAttachmentAttrs extends FileAttachmentAttrs {
   readonly uploadState: FileAttachmentUploadState | null;
+}
+
+/** A prompt as a composer document, with a file after it where there is one. */
+export function promptWithFileContent(
+  prompt: string,
+  file: ComposerFileAttachmentAttrs | null,
+): JsonContent {
+  const text = plainTextPromptContent(prompt);
+  if (file === null) return text;
+  const node = { type: FILE_ATTACHMENT_NODE_TYPE, attrs: { ...file } };
+  return {
+    ...text,
+    content: [...(text.content ?? []), { type: "paragraph", content: [node] }],
+  };
 }
 
 /**

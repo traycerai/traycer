@@ -557,9 +557,19 @@ describe("logoutCommand runner contract", () => {
   });
 });
 
+// A save asks for a sign-in; the helper is imported late so `store/paths` binds
+// under this case's home.
+async function signInPerson(): Promise<void> {
+  const { seedStoredSignIn } =
+    await import("../../__tests__/support/stored-sign-in");
+  await seedStoredSignIn("test-token", "user-1");
+}
+
 // ----------------------- buildConfigEnvSetCommand -----------------------
 
 describe("buildConfigEnvSetCommand validation", () => {
+  beforeEach(signInPerson);
+
   it("emits a single CONFIG_INVALID_VALUE error envelope when the key fails the regex", async () => {
     const { buildConfigEnvSetCommand } = await import("../config-env-set");
     const cmd = buildConfigEnvSetCommand({
@@ -594,6 +604,8 @@ describe("buildConfigEnvSetCommand validation", () => {
 // ---------------------- buildConfigEnvUnsetCommand ----------------------
 
 describe("buildConfigEnvUnsetCommand", () => {
+  beforeEach(signInPerson);
+
   it("accepts a valid key and emits ok with a null value payload", async () => {
     const { buildConfigEnvUnsetCommand } = await import("../config-env-unset");
     const cmd = buildConfigEnvUnsetCommand({
@@ -612,6 +624,8 @@ describe("buildConfigEnvUnsetCommand", () => {
 // --------------------- buildConfigEnvDeleteCommand ---------------------
 
 describe("buildConfigEnvDeleteCommand missing-key surface", () => {
+  beforeEach(signInPerson);
+
   it("emits CONFIG_MISSING_KEY when the override doesn't exist", async () => {
     const { buildConfigEnvDeleteCommand } =
       await import("../config-env-delete");
@@ -698,6 +712,8 @@ describe("buildConfigShellSetCommand conflict-detection", () => {
 // ---------------------- configShellResetCommand -----------------------
 
 describe("configShellResetCommand happy path", () => {
+  beforeEach(signInPerson);
+
   it("emits a single ok result and exits 0", async () => {
     const { configShellResetCommand } = await import("../config-shell-reset");
     const out = await runJsonCommand(configShellResetCommand);

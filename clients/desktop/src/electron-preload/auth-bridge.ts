@@ -212,6 +212,7 @@ export interface AuthBridgeSurface {
   listSandboxSetupBuilds: SandboxSetupBuildCalls["listSandboxSetupBuilds"];
   readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"];
   rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
+  cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"];
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
   listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
@@ -466,6 +467,14 @@ export function buildAuthBridge(): AuthBridgeSurface {
         environmentId,
         approval,
       ) as SandboxSetupBuildReturn<"rebuildSandboxSetup">,
+
+    cancelSandboxSetupBuild: (bearer, environmentId, approval) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.cancelSandboxSetupBuild,
+        bearer,
+        environmentId,
+        approval,
+      ) as SandboxSetupBuildReturn<"cancelSandboxSetupBuild">,
 
     useSandboxSetupBuild: (bearer, environmentId, buildId, turnOnCount) =>
       invokeRunnerHost(

@@ -423,6 +423,7 @@ const INERT_DIFF_OPENER: ChatSnapshotDiffOpener = {
   cumulative: () => INERT_DIFF_ROW,
   cumulativeBundle: () => INERT_DIFF_ROW,
   hash: () => INERT_DIFF_ROW,
+  text: () => INERT_DIFF_ROW,
 };
 
 // ── Per-region renderers ────────────────────────────────────────────────────

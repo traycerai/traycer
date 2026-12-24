@@ -224,13 +224,15 @@ export async function unlinkGithubPerson(
 /**
  * One authn transaction removes every part this row owns.
  * On the released GitHub row this removes tools only.
+ * Resolves to the page where the person uninstalls our app from their Sentry
+ * organization, when this was the last environment connected to it.
  */
 export async function disconnectConfigurationConnectorService(
   cloud: EnvironmentCloud,
   environmentId: string,
   catalogueId: DirectDisconnectCatalogue,
   actionSnapshot: ConnectorServiceActionSnapshot,
-): Promise<void> {
+): Promise<string | null> {
   const body = connectorServiceDisconnectBodySchema.safeParse({
     actionSnapshot,
   });
@@ -244,7 +246,11 @@ export async function disconnectConfigurationConnectorService(
     body.data,
     "disconnect",
   );
-  parseSettings(answer, connectorServiceDisconnectResponseReaderSchema);
+  const { sentryUninstallUrl } = parseSettings(
+    answer,
+    connectorServiceDisconnectResponseReaderSchema,
+  );
+  return sentryUninstallUrl ?? null;
 }
 
 export async function disconnectConfigurationGithubAccount(

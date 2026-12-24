@@ -93,7 +93,7 @@ export function useDirectConnectorDisconnect() {
   const viewerId = useCloudChatViewerId();
   const auth = useHostBinding()?.auth ?? null;
   return usePressCapturedMutation<
-    void,
+    string | null,
     Error,
     DirectConnectorAction,
     PressedCloudSave
@@ -109,7 +109,7 @@ export function useDirectConnectorDisconnect() {
           }
           if (!actionStillCurrent(action, cloud, viewerId, auth))
             throw new UnsentDirectWriteError(DISCONNECT_FAILED);
-          await disconnectConfigurationConnectorService(
+          const uninstallUrl = await disconnectConfigurationConnectorService(
             cloud,
             action.environmentId,
             action.catalogueId,
@@ -117,6 +117,7 @@ export function useDirectConnectorDisconnect() {
           );
           if (!actionStillCurrent(action, cloud, viewerId, auth))
             throw new EnvironmentCloudError("no_response", DISCONNECT_FAILED);
+          return uninstallUrl;
         },
       ),
     onSuccess: async () => {

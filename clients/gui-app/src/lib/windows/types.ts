@@ -165,6 +165,8 @@ export interface DesktopPerWindowSnapshot {
   readonly landingDraftLineageOnly?: boolean;
   readonly landingAccountChanged?: boolean;
   readonly landingAdmissionId?: number;
+  /** The account's saved tabs are left out while main cannot read its index. */
+  readonly landingTabsHeld?: boolean;
   readonly landingRoutePending?: boolean;
   readonly landingDraftOwnershipChange?: string;
   readonly landingDraftMove?: DesktopMarkedDraftMove;
@@ -1085,7 +1087,10 @@ export interface DesktopWindowsBridge {
     completion: DesktopMarkedDraftMoveCompletion | null,
   ): Promise<boolean>;
   ownership: {
-    snapshot(): Promise<readonly DesktopOwnershipEntry[]>;
+    /** `null` when the window is not bound to the account it asks under. */
+    snapshot(
+      admission: number | undefined,
+    ): Promise<readonly DesktopOwnershipEntry[] | null>;
     claim(
       tabId: string,
       epicId: string,

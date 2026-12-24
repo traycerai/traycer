@@ -38,6 +38,7 @@ import type {
   MediaPeerHandlers,
 } from "@/lib/browser-view/tiles/webrtc-media-registry";
 import {
+  BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
   browserScreencastV26,
   type BrowserScreencastServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
@@ -768,11 +769,13 @@ describe("BrowserPeekTile video plane", () => {
     });
   });
 
-  function presentAt(
+  function presentWith(
     video: HTMLVideoElement,
     callbacks: readonly QueuedVideoFrame[],
-    presentedFrames: number,
-    presentationTime: number,
+    metadata: Pick<
+      VideoFrameCallbackMetadata,
+      "presentedFrames" | "presentationTime" | "receiveTime"
+    >,
   ): void {
     const frame = callbacks.findLast(
       (entry) => entry.source === video.srcObject,
@@ -781,14 +784,22 @@ describe("BrowserPeekTile video plane", () => {
     act(() => {
       frame.callback(performance.now(), {
         ...TEST_VIDEO_FRAME_METADATA,
-        expectedDisplayTime: presentationTime + 16,
-        mediaTime: presentationTime / 1_000,
-        presentationTime,
-        presentedFrames,
+        expectedDisplayTime: metadata.presentationTime + 16,
+        mediaTime: metadata.presentationTime / 1_000,
         width: video.videoWidth,
         height: video.videoHeight,
+        ...metadata,
       });
     });
+  }
+
+  function presentAt(
+    video: HTMLVideoElement,
+    callbacks: readonly QueuedVideoFrame[],
+    presentedFrames: number,
+    presentationTime: number,
+  ): void {
+    presentWith(video, callbacks, { presentedFrames, presentationTime });
   }
 
   it.each(["resize", "loadeddata", "callback"] as const)(
@@ -837,7 +848,7 @@ describe("BrowserPeekTile video plane", () => {
     },
   );
 
-  it.each(["counter", "consecutive epochs"] as const)(
+  it.each(["counter", "quality count ahead", "consecutive epochs"] as const)(
     "rejects a delayed callback presented before the latest epoch (%s)",
     async (scenario) => {
       vi.useFakeTimers();
@@ -847,9 +858,9 @@ describe("BrowserPeekTile video plane", () => {
       emitLogicalViewport(9, 360, 640, 2);
       const video = attachTrack(0);
       markDecodedSize(video, 720, 1280);
-      if (scenario === "counter")
-        presentAt(video, callbacks, 7, performance.now());
-      else fireEvent.loadedData(video);
+      if (scenario === "quality count ahead") setVideoProgress(video, 14);
+      if (scenario === "consecutive epochs") fireEvent.loadedData(video);
+      else presentAt(video, callbacks, 7, performance.now());
       expect(planeStates(liveStream()).at(-1)).toMatchObject({ state: "live" });
       const button = armTile();
       giveSurfaceABox(button);
@@ -863,7 +874,7 @@ describe("BrowserPeekTile video plane", () => {
       act(() => {
         vi.advanceTimersByTime(16);
       });
-      const epoch = scenario === "counter" ? 10 : 11;
+      const epoch = scenario === "consecutive epochs" ? 11 : 10;
       emitLogicalViewport(epoch, 360, 640, 2);
       act(() => {
         vi.advanceTimersByTime(16);
@@ -878,6 +889,149 @@ describe("BrowserPeekTile video plane", () => {
         { type: "down", viewportEpoch: epoch },
         { type: "up", viewportEpoch: epoch },
       ]);
+    },
+  );
+
+  it.each([
+    { size: "the same", width: 360, height: 640 },
+    { size: "another", width: 640, height: 360 },
+  ])(
+    "takes the next picture after an epoch of $size size though the quality count runs ahead",
+    async ({ width, height }) => {
+      vi.useFakeTimers();
+      const callbacks = installQueuedVideoFrameCallbacks();
+      renderTile();
+      await offer(1, "video");
+      emitLogicalViewport(9, 360, 640, 2);
+      const video = attachTrack(0);
+      markDecodedSize(video, 720, 1280);
+      // WebKit's playback quality counts past what its callbacks report.
+      setVideoProgress(video, 14);
+      presentAt(video, callbacks, 7, performance.now());
+      const button = armTile();
+      giveSurfaceABox(button);
+      giveSurfaceABox(video);
+
+      emitLogicalViewport(10, width, height, 2);
+      markDecodedSize(video, width * 2, height * 2);
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      presentAt(video, callbacks, 8, performance.now());
+
+      expect(loaderShown()).toBe(false);
+      clickTile(button);
+      expect(pointerFrames()).toMatchObject([
+        { type: "down", viewportEpoch: 10 },
+        { type: "up", viewportEpoch: 10 },
+      ]);
+    },
+  );
+
+  it("waits one picture, not the quality count, when no callback ran before the epoch", async () => {
+    vi.useFakeTimers();
+    const callbacks = installQueuedVideoFrameCallbacks();
+    renderTile();
+    await offer(1, "video");
+    emitLogicalViewport(9, 360, 640, 2);
+    const video = attachTrack(0);
+    markDecodedSize(video, 720, 1280);
+    setVideoProgress(video, 14);
+    fireEvent.loadedData(video);
+    expect(planeStates(liveStream()).at(-1)).toMatchObject({ state: "live" });
+    const button = armTile();
+    giveSurfaceABox(button);
+    giveSurfaceABox(video);
+
+    emitLogicalViewport(10, 360, 640, 2);
+    act(() => {
+      vi.advanceTimersByTime(16);
+    });
+    presentAt(video, callbacks, 1, performance.now());
+    expect(loaderShown()).toBe(true);
+    clickTile(button);
+    expect(pointerFrames()).toEqual([]);
+
+    presentAt(video, callbacks, 2, performance.now());
+    expect(loaderShown()).toBe(false);
+    clickTile(button);
+    expect(pointerFrames()).toMatchObject([
+      { type: "down", viewportEpoch: 10 },
+      { type: "up", viewportEpoch: 10 },
+    ]);
+  });
+
+  const EPOCH_TEN_TAP = [
+    { type: "down", viewportEpoch: 10 },
+    { type: "up", viewportEpoch: 10 },
+  ];
+
+  it.each([
+    {
+      outcome: "stays covered",
+      qualityCount: 14,
+      reportsReceiveTime: true,
+      covered: true,
+      firstTap: [],
+    },
+    {
+      outcome: "opens",
+      qualityCount: 14,
+      reportsReceiveTime: false,
+      covered: false,
+      firstTap: EPOCH_TEN_TAP,
+    },
+    {
+      outcome: "opens",
+      qualityCount: 7,
+      reportsReceiveTime: true,
+      covered: false,
+      firstTap: EPOCH_TEN_TAP,
+    },
+  ])(
+    "$outcome on a picture received before the epoch message and shown after it (quality count $qualityCount at picture 7, receive time reported: $reportsReceiveTime)",
+    async ({ qualityCount, reportsReceiveTime, covered, firstTap }) => {
+      vi.useFakeTimers();
+      const callbacks = installQueuedVideoFrameCallbacks();
+      renderTile();
+      await offer(1, "video");
+      emitLogicalViewport(9, 360, 640, 2);
+      const video = attachTrack(0);
+      markDecodedSize(video, 720, 1280);
+      setVideoProgress(video, qualityCount);
+      presentAt(video, callbacks, 7, performance.now());
+      const button = armTile();
+      giveSurfaceABox(button);
+      giveSurfaceABox(video);
+      const present = (presentedFrames: number, receiveTime: number): void => {
+        presentWith(video, callbacks, {
+          presentedFrames,
+          presentationTime: performance.now(),
+          ...(reportsReceiveTime ? { receiveTime } : {}),
+        });
+      };
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      const beforeMessage = performance.now();
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      emitLogicalViewport(10, 360, 640, 2);
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+
+      present(8, beforeMessage);
+      expect(loaderShown()).toBe(covered);
+      clickTile(button);
+      expect(pointerFrames()).toMatchObject(firstTap);
+
+      // One received after the message opens the tile in every case.
+      present(9, performance.now());
+      expect(loaderShown()).toBe(false);
+      clickTile(button);
+      expect(pointerFrames().slice(-2)).toMatchObject(EPOCH_TEN_TAP);
     },
   );
 
@@ -4106,6 +4260,11 @@ describe("BrowserPeekTile input ack", () => {
       ...matchMedia(query),
       matches: query === "(pointer: coarse)",
     }));
+    // A host that takes one letter per answer, so the key is held.
+    hookState.streamClient = new ScreencastLineStreamClient(true, {
+      major: 2,
+      minor: BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
+    });
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}

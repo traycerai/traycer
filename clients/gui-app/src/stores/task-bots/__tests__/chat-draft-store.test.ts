@@ -1,8 +1,12 @@
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
+import { createStore } from "idb-keyval";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { SETTINGS } from "@/lib/bots-in-tasks/__tests__/first-send-test-support";
+import { persistKey } from "@/lib/persist/keys";
+import type { ClosedHeaderTab } from "@/lib/tab-recovery/history";
+import type { DesktopWindowsBridge } from "@/lib/windows/types";
 import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
 
@@ -517,6 +521,100 @@ describe("closing a chat draft the host refused for good", () => {
   });
 });
 
+/** Makes this a desktop window whose main answers `snapshot` for who holds which task. */
+async function connectWindow(
+  snapshot: DesktopWindowsBridge["ownership"]["snapshot"],
+): Promise<typeof import("@/lib/windows/desktop-epic-ownership")> {
+  const ownership = await import("@/lib/windows/desktop-epic-ownership");
+  const { createDesktopWindowsBridgeForTests } =
+    await import("@/lib/windows/test-support/desktop-windows-bridge");
+  const bridge = createDesktopWindowsBridgeForTests(
+    { claims: [], releases: [], focusRequests: [], perWindowUpdates: [] },
+    { ok: true },
+  );
+  ownership.setDesktopEpicOwnershipBridge({
+    ...bridge,
+    ownership: { ...bridge.ownership, snapshot },
+  });
+  return ownership;
+}
+
+/** A closed task tab that holds `draft`. */
+function taskTabWith(draft: Draft): ClosedHeaderTab {
+  return {
+    kind: "epic",
+    tab: { tabId: `tab-of-${draft.id}`, epicId: draft.epicId, name: "A task" },
+    canvas: {
+      root: {
+        kind: "pane",
+        id: "pane-1",
+        tabInstanceIds: ["tile-1"],
+        activeTabId: "tile-1",
+        previewTabId: null,
+        activationHistory: ["tile-1"],
+      },
+      activePaneId: "pane-1",
+      tilesByInstanceId: {
+        "tile-1": {
+          type: "chat-draft",
+          id: draft.id,
+          instanceId: "tile-1",
+          name: "New chat",
+          hostId: draft.hostId,
+        },
+      },
+      sizesByGroupId: {},
+    },
+    index: 0,
+  };
+}
+
+/** Closes a task tab holding `draft` in window `windowId`, as its history saves it. */
+async function closeTaskTabIn(windowId: string, draft: Draft): Promise<void> {
+  const history = await import("@/lib/tab-recovery/history");
+  Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
+  try {
+    await history.configureTabRecoveryHistory(draft.userId);
+    history.recordClosedHeaderTab(taskTabWith(draft));
+    await history.flushTabRecoveryHistory();
+  } finally {
+    Reflect.deleteProperty(globalThis, "runnerHost");
+  }
+}
+
+/** Lets nothing be read from or saved to the lists of closed tabs until the returned call. */
+async function holdClosedTabLists(): Promise<() => void> {
+  const lists = createStore(persistKey("tab-recovery"), "history");
+  const taken = Promise.withResolvers<void>();
+  let held = true;
+  void lists("readwrite", (list) => {
+    const hold = (): void => {
+      taken.resolve();
+      if (held) list.count().onsuccess = hold;
+    };
+    list.count().onsuccess = hold;
+    return Promise.resolve();
+  });
+  await taken.promise;
+  return () => {
+    held = false;
+  };
+}
+
+/** Runs `run` once a sweep has asked for the lists of closed tabs. */
+function asClosedTabsAreRead(run: () => void): void {
+  const spy = vi
+    .spyOn(IDBObjectStore.prototype, "getAll")
+    .mockImplementationOnce(function (this: IDBObjectStore, ...args) {
+      spy.mockRestore();
+      const read = this.getAll(...args);
+      if (this.transaction.db.name === persistKey("tab-recovery")) run();
+      // Another part of the app read its own database first.
+      else asClosedTabsAreRead(run);
+      return read;
+    });
+}
+
 describe("sweeping the drafts of closed tabs", () => {
   it("deletes closed drafts that were never sent, were refused for good, or were confirmed clean", async () => {
     const store = await loadStore();
@@ -569,15 +667,193 @@ describe("sweeping the drafts of closed tabs", () => {
     expect(await store.readChatDraft("user-2", theirs.id)).toBeDefined();
   });
 
+  it("keeps every draft it has not judged once the layout read is no longer the account's", async () => {
+    const store = await loadStore();
+    const drafts = [
+      await inState(store, USER, "unsent"),
+      await inState(store, USER, "unsent"),
+    ];
+    const remove = vi.spyOn(IDBCursor.prototype, "delete");
+    try {
+      await store.sweepClosedChatDrafts(USER, () =>
+        remove.mock.calls.length === 0 ? new Set() : null,
+      );
+    } finally {
+      remove.mockRestore();
+    }
+
+    const kept = await Promise.all(
+      drafts.map((draft) => store.readChatDraft(USER, draft.id)),
+    );
+    expect(kept.filter((draft) => draft !== undefined)).toHaveLength(1);
+  });
+
+  it("keeps a draft while any window can reopen the closed tab it is in, and deletes it after", async () => {
+    const store = await loadStore();
+    const reopenable = await inState(store, USER, "unsent");
+    const closed = await inState(store, USER, "unsent");
+    await closeTaskTabIn("window-2", reopenable);
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+    expect(await store.readChatDraft(USER, reopenable.id)).toEqual(reopenable);
+    expect(await store.readChatDraft(USER, closed.id)).toBeUndefined();
+
+    const history = await import("@/lib/tab-recovery/history");
+    for (const { id } of history.useTabRecoveryHistory.getState().entries)
+      history.removeRecoveryEntry(id);
+    await history.flushTabRecoveryHistory();
+    await store.sweepClosedChatDrafts(USER, new Set());
+    expect(await store.readChatDraft(USER, reopenable.id)).toBeUndefined();
+  });
+
+  it("keeps a draft whose tab was closed before the saved list of closed tabs has loaded", async () => {
+    const store = await loadStore();
+    const history = await import("@/lib/tab-recovery/history");
+    const draft = await inState(store, USER, "unsent");
+    const release = await holdClosedTabLists();
+    const loaded = history.configureTabRecoveryHistory(USER);
+    history.recordClosedHeaderTab(taskTabWith(draft));
+    asClosedTabsAreRead(release);
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+    await loaded;
+  });
+
+  it("keeps a draft whose closed tab waits to be saved behind another one", async () => {
+    const store = await loadStore();
+    const history = await import("@/lib/tab-recovery/history");
+    const before = await inState(store, USER, "unsent");
+    const draft = await inState(store, USER, "unsent");
+    await history.configureTabRecoveryHistory(USER);
+    await history.flushTabRecoveryHistory();
+    const release = await holdClosedTabLists();
+    history.recordClosedHeaderTab(taskTabWith(before));
+    history.recordClosedHeaderTab(taskTabWith(draft));
+    asClosedTabsAreRead(release);
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+    await history.flushTabRecoveryHistory();
+  });
+
+  it("deletes nothing when the account signs out while the closed tabs are read", async () => {
+    const store = await loadStore();
+    const draft = await inState(store, USER, "unsent");
+    let openIds: ReadonlySet<string> | null = new Set();
+    asClosedTabsAreRead(() => {
+      openIds = null;
+    });
+
+    await store.sweepClosedChatDrafts(USER, () => openIds);
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+  });
+
+  it("keeps a draft whose tab is reopened while the closed tabs are read", async () => {
+    const store = await loadStore();
+    const draft = await inState(store, USER, "unsent");
+    const openIds = new Set<string>();
+    asClosedTabsAreRead(() => openIds.add(draft.id));
+
+    await store.sweepClosedChatDrafts(USER, () => new Set(openIds));
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+  });
+
+  it("keeps a draft whose tab is reopened and then moved to another window", async () => {
+    const store = await loadStore();
+    const openIds = new Set<string>();
+    await connectWindow(() => {
+      openIds.add(draft.id);
+      return Promise.resolve([]);
+    });
+    const draft = await inState(store, USER, "unsent");
+    asClosedTabsAreRead(() => openIds.clear());
+
+    await store.sweepClosedChatDrafts(USER, () => new Set(openIds));
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+  });
+
+  it("neither deletes nor hands over a draft another window takes over meanwhile", async () => {
+    const store = await loadStore();
+    await connectWindow(async () => {
+      await sibling.sweepClosedChatDrafts(USER, new Set([unsent.id, sent.id]));
+      return [];
+    });
+    const unsent = await inState(store, USER, "unsent");
+    const sent = await inState(store, USER, "done");
+    await store.saveChatDraftLater(sent, () => ({ type: "doc", content: [] }));
+    const sibling = await loadStore();
+
+    const owed = await store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(owed).toEqual([]);
+    for (const { id } of [unsent, sent])
+      expect(await store.readChatDraft(USER, id)).toBeDefined();
+  });
+
+  it("keeps a draft open in another window although main did not answer that window", async () => {
+    const store = await loadStore();
+    const draft = await inState(store, USER, "unsent");
+    const sibling = await loadStore();
+    await connectWindow(() => Promise.resolve(null));
+
+    await sibling.sweepClosedChatDrafts(USER, new Set([draft.id]));
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(await store.readChatDraft(USER, draft.id)).toBeDefined();
+  });
+
+  it("deletes nothing when the closed tabs cannot be read", async () => {
+    const store = await loadStore();
+    const draft = await inState(store, USER, "unsent");
+    const unreadable = vi
+      .spyOn(IDBObjectStore.prototype, "getAll")
+      .mockImplementation(() => {
+        throw new Error("unreadable");
+      });
+    try {
+      await expect(
+        store.sweepClosedChatDrafts(USER, new Set()),
+      ).rejects.toThrow("unreadable");
+    } finally {
+      unreadable.mockRestore();
+    }
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+  });
+
+  it("deletes nothing when main does not answer for the window's account", async () => {
+    const store = await loadStore();
+    await connectWindow(() => Promise.resolve(null));
+    const draft = await inState(store, USER, "unsent");
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+  });
+
+  it("deletes nothing when the window's account changes before main answers", async () => {
+    const store = await loadStore();
+    let admission = 1;
+    const ownership = await connectWindow(() => {
+      admission = 2;
+      return Promise.resolve([]);
+    });
+    ownership.setOwnershipAdmission(() => admission);
+    const draft = await inState(store, USER, "unsent");
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+  });
+
   it("keeps drafts opened or marked open while the ownership snapshot is in flight, and deletes pre-existing closed ones", async () => {
     const store = await loadStore();
-    const ownership = await import("@/lib/windows/desktop-epic-ownership");
-    const { createDesktopWindowsBridgeForTests } =
-      await import("@/lib/windows/test-support/desktop-windows-bridge");
-    const baseBridge = createDesktopWindowsBridgeForTests(
-      { claims: [], releases: [], focusRequests: [], perWindowUpdates: [] },
-      { ok: true },
-    );
     const snapshotStarted = Promise.withResolvers<void>();
     const snapshotAnswer = Promise.withResolvers<
       Array<{
@@ -586,15 +862,9 @@ describe("sweeping the drafts of closed tabs", () => {
         readonly windowId: string;
       }>
     >();
-    ownership.setDesktopEpicOwnershipBridge({
-      ...baseBridge,
-      ownership: {
-        ...baseBridge.ownership,
-        snapshot: () => {
-          snapshotStarted.resolve();
-          return snapshotAnswer.promise;
-        },
-      },
+    const ownership = await connectWindow(() => {
+      snapshotStarted.resolve();
+      return snapshotAnswer.promise;
     });
     try {
       const closed = await inState(store, USER, "unsent");

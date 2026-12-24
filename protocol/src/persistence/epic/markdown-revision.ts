@@ -209,7 +209,10 @@ const ticketStatusSchema = getRecordSchema(
   "latest",
 );
 
-function markdownRevisionScalarsWith<Status extends z.ZodType>(status: Status) {
+function markdownRevisionScalarsWith<
+  Assignee extends z.ZodType,
+  Status extends z.ZodType,
+>(assignee: Assignee, status: Status) {
   return z.discriminatedUnion("kind", [
     z
       .object({
@@ -221,7 +224,7 @@ function markdownRevisionScalarsWith<Status extends z.ZodType>(status: Status) {
       .object({
         kind: z.enum(["ticket", "story"]),
         title: z.string(),
-        assignee: z.string(),
+        assignee,
         status,
       })
       .strict(),
@@ -233,11 +236,14 @@ function markdownRevisionScalarsWith<Status extends z.ZodType>(status: Status) {
  * revision without parsing its body.
  */
 export const markdownRevisionScalarsSchema = lazySchema(() =>
-  markdownRevisionScalarsWith(ticketStatusSchema),
+  markdownRevisionScalarsWith(z.string().optional(), ticketStatusSchema),
 );
-/** The scalars of the epic and state lines that predate Cancelled. */
+/**
+ * The scalars of the epic and state lines that predate Cancelled, which require
+ * an assignee.
+ */
 export const markdownRevisionScalarsSchemaPreCancelled = lazySchema(() =>
-  markdownRevisionScalarsWith(TicketStatusSchemaPreCancelled),
+  markdownRevisionScalarsWith(z.string(), TicketStatusSchemaPreCancelled),
 );
 export type MarkdownRevisionScalars = z.infer<
   typeof markdownRevisionScalarsSchema

@@ -20,6 +20,7 @@ export function carryComposerDraft(
   )
     return;
   const store = useComposerDraftStore.getState();
-  store.replaceDraft(to, draft.content, draft.selection);
+  // The cards go first: the text's write announces the row as it stands.
   store.restoreBrowserAnnotations(to, draft.browserAnnotations);
+  store.replaceDraft(to, draft.content, draft.selection);
 }

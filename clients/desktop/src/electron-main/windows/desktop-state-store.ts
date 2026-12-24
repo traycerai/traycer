@@ -1063,6 +1063,11 @@ export class DesktopStateStore {
     return true;
   }
 
+  /** The mounted account's saved tabs are left out: the import index is unread. */
+  holdsLandingTabs(): boolean {
+    return this.landingOwnerIndexHeld;
+  }
+
   allLandingRoots(): readonly unknown[] {
     return [
       this.unownedTasks,
