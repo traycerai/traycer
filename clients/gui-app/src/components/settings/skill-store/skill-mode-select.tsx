@@ -56,16 +56,18 @@ export function SkillModeSelect<Setting extends SkillSetting>({
         },
     ) ?? props.options;
   // An option that turns off can no longer hold the focus, so the browser has
-  // dropped it by the time this runs, and the arrows with it: the first one
-  // still on takes it over.
+  // dropped it by the time this runs, and the arrows with it. The value that
+  // is set takes it over, where an Enter already on its way changes nothing,
+  // or the list itself while that one is off too.
   const lastFocused = useRef<HTMLElement | null>(null);
   const offNow = options.map(({ off }) => off).join();
   useLayoutEffect(() => {
-    if (lastFocused.current?.hasAttribute("data-disabled") === true)
-      lastFocused.current
-        .closest('[role="listbox"]')
-        ?.querySelector<HTMLElement>('[role="option"]:not([data-disabled])')
-        ?.focus();
+    if (lastFocused.current?.hasAttribute("data-disabled") !== true) return;
+    const list = lastFocused.current.closest<HTMLElement>('[role="listbox"]');
+    const set = list?.querySelector<HTMLElement>(
+      '[role="option"][data-state="checked"]:not([data-disabled])',
+    );
+    (set ?? list)?.focus();
   }, [offNow]);
   return (
     <span className="inline-flex max-w-full items-center gap-1.5">
