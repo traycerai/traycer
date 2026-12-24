@@ -11,6 +11,7 @@ import {
   expect,
   it,
   onTestFinished,
+  vi,
 } from "vitest";
 import { artifactSubscribeServerFrameSchemaV15 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
@@ -35,6 +36,7 @@ beforeEach(() => {
   reset = prepareHeldBodyReleaseWorld();
 });
 afterEach(() => {
+  vi.useRealTimers();
   timeouts?.restore();
   timeouts = null;
   reset?.();
@@ -205,8 +207,16 @@ it.each(Object.entries(stops))(
       `last-save-${how}`,
       "nothing",
     );
-    stop(rig);
-    await new Promise((resolve) => setTimeout(resolve, LAST_SAVE_MS));
+    vi.useFakeTimers();
+    try {
+      stop(rig);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(LAST_SAVE_MS + 1);
+      });
+      expect(rig.snapshot().shown).toEqual(BEFORE);
+    } finally {
+      vi.useRealTimers();
+    }
     await rig.otherComputerSeeds({ paragraphs: BEFORE, position: 72 });
     await rig.drive();
     stopLooking();
