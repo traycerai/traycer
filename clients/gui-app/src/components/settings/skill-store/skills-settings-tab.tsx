@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { SKILLS } from "@/components/settings/panels/skills.definitions";
 import { SettingsSegmentedControl } from "@/components/settings/controls/settings-segmented-control";
+import { skillRepositoriesReadFailed } from "@/components/settings/environment/mcp-skills-copy";
+import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { useSettingsRowDescriptionId } from "@/components/settings/settings-row-description";
@@ -46,22 +49,50 @@ export function SkillsSettingsTab(
   return (
     <SkillListRead
       environmentName={environment.name}
-      failed={failed || repositories.isError}
+      failed={failed}
       onRetry={() => {
         onRetry();
         void repositories.refetch();
       }}
     >
       {list === null || !repositories.isFetched ? null : (
-        <SkillsSettings
-          {...actions}
-          environmentId={environment.environmentId}
-          list={list}
-          repositories={repositories.data ?? null}
-        />
+        <>
+          {failed ? null : (
+            <RepositoriesRead
+              environmentName={environment.name}
+              repositories={repositories}
+            />
+          )}
+          <SkillsSettings
+            {...actions}
+            environmentId={environment.environmentId}
+            list={list}
+            repositories={repositories.data ?? null}
+          />
+        </>
       )}
     </SkillListRead>
   );
+}
+
+/** Says why "New skills" and "Repositories" are missing: the repositories cannot be read, or are read again after that. */
+function RepositoriesRead(props: {
+  readonly environmentName: string;
+  readonly repositories: UseQueryResult<readonly SkillRepository[]>;
+}): ReactNode {
+  const { repositories } = props;
+  if (repositories.isError)
+    return (
+      <TeamReadFailed
+        message={skillRepositoriesReadFailed(props.environmentName)}
+        onRetry={() => void repositories.refetch()}
+      />
+    );
+  return repositories.data === undefined ? (
+    <p role="status" className="flex items-center">
+      <MutedAgentSpinner />
+    </p>
+  ) : null;
 }
 
 /** What the tab opens elsewhere on the page. */
