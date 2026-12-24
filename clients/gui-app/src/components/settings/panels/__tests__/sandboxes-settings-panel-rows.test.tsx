@@ -645,7 +645,14 @@ async function suspendRow(w: World, index: number): Promise<void> {
 
 /** Sends the row's Destroy, with its name typed where the dialog asks. */
 async function destroyFromMenu(index: number): Promise<void> {
-  const dialog = await chooseFromMenu(index, "Destroy");
+  await chooseFromMenu(index, "Destroy");
+  destroyInDialog(index);
+}
+
+/** Answers the open Destroy question, with the row's name typed if asked. */
+function destroyInDialog(index: number): void {
+  const dialog =
+    screen.queryByRole("alertdialog") ?? screen.getByRole("dialog");
   const typed = within(dialog).queryByRole("textbox");
   if (typed !== null) {
     act(() => {
@@ -1656,6 +1663,51 @@ describe("Settings › Sandboxes with a long list", () => {
         expect.objectContaining({ displayName: "box-0" }),
       );
     });
+
+    it.each([
+      { state: "awake", from: "the fold-out" },
+      { state: "awake", from: "the menu" },
+      { state: "failed", from: "the fold-out" },
+      { state: "failed", from: "the menu" },
+    ] as const)(
+      "asks before Retry destroy from $from of a row that is $state, and sends once on the answer",
+      async ({ state, from }) => {
+        const w = world(0);
+        if (state === "failed") {
+          // An agent's: no Retry create, so its only fix is Retry destroy.
+          w.state.rows = w.state.rows.map((row) => ({
+            ...row,
+            state,
+            burst: true,
+          }));
+        }
+        const { destroySandbox } = w.binding.auth;
+        destroySandbox.mockResolvedValueOnce(
+          refusal(500, "provider_unavailable"),
+        );
+        await mountPanel(w);
+        await destroyFromMenu(0);
+        await advanceUntil(() => stateOf(0) === "Couldn't destroy");
+
+        if (from === "the menu") {
+          await chooseFromMenu(0, "Retry destroy");
+        } else {
+          pressRow(0);
+          pressButton(
+            within(openFoldOutOf(0)).getByRole("button", {
+              name: "Retry destroy",
+            }),
+          );
+        }
+        await focusReturned();
+        expect(destroySandbox).toHaveBeenCalledTimes(1);
+
+        destroyInDialog(0);
+        await advanceUntil(() => destroySandbox.mock.calls.length > 1);
+        await focusReturned();
+        expect(destroySandbox).toHaveBeenCalledTimes(2);
+      },
+    );
 
     it("drops a failed create's Destroy failure while the sandbox updates, and gives the row its fix's focus", async () => {
       const w = world(0);
