@@ -192,6 +192,7 @@ describe("the answer message Traycer sends the agent", () => {
               otherPersonRows: new Map(),
               unreadFrom: null,
               unreadCount: 0,
+              unreadMore: false,
             }}
           >
             <UserMessageBody actions={null} message={answerRow("p1", null)} />

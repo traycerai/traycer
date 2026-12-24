@@ -116,6 +116,15 @@ function row(model: ChatMessage): TranscriptListRow {
   return { kind: "hydrated", key: model.id, ordinal: 0, model, part: null };
 }
 
+/** A row whose body is not loaded. */
+const NOT_LOADED: TranscriptListRow = {
+  kind: "placeholder",
+  key: "not-loaded",
+  ordinal: 0,
+  entry: null,
+  provenance: "index",
+};
+
 function person(index: number, at: number): ChatMessage {
   return makeMessageAt(index, "user", at);
 }
@@ -290,7 +299,49 @@ describe("courierThreadMarks, the time on each bubble", () => {
 
     expect(marks.unreadCount).toBe(3);
     expect(marks.unreadFrom).toBe("message-3");
+    expect(marks.unreadMore).toBe(false);
   });
+
+  /** Seen up to `START + MINUTE`, written up to `START + 3 * MINUTE`. */
+  const SEEN_ONE_MINUTE_IN: CourierMarksContext = {
+    ...CONTEXT,
+    unseen: { after: START + MINUTE, upTo: START + 3 * MINUTE },
+  };
+  const unseenReply = row(bot(2, START + 2 * MINUTE, [text("new")]));
+
+  it("counts only loaded bubbles, as a floor, with a row not loaded after the last seen one", () => {
+    const marks = courierThreadMarks(
+      [row(bot(0, START, [text("seen")])), NOT_LOADED, unseenReply],
+      SEEN_ONE_MINUTE_IN,
+    );
+
+    expect(marks.unreadCount).toBe(1);
+    expect(marks.unreadMore).toBe(true);
+  });
+
+  it("counts a floor with a row not loaded at the tail", () => {
+    const marks = courierThreadMarks(
+      [row(bot(0, START, [text("seen")])), unseenReply, NOT_LOADED],
+      SEEN_ONE_MINUTE_IN,
+    );
+
+    expect(marks.unreadMore).toBe(true);
+  });
+
+  it.each([
+    ["bot bubble", row(bot(0, START, [text("seen")]))],
+    ["person's message", row(person(0, START))],
+  ])(
+    "counts exactly when a seen %s follows the only row not loaded",
+    (_label, seen) => {
+      const marks = courierThreadMarks(
+        [NOT_LOADED, seen, unseenReply],
+        SEEN_ONE_MINUTE_IN,
+      );
+
+      expect(marks.unreadMore).toBe(false);
+    },
+  );
 
   it("still opens a new day where the day changes", () => {
     const marks = courierThreadMarks(

@@ -850,6 +850,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
         otherPersonRows: new Map(),
         unreadFrom: null,
         unreadCount: 0,
+        unreadMore: false,
       },
     });
     await settleLegendList();

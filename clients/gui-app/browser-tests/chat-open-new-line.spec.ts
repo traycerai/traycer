@@ -17,6 +17,10 @@ const SLACK_PX = 2;
 const TALL = "botSends=8&botSendLines=6&unseenSends=5";
 /** Two new one-line replies: both fit on the screen at the end. */
 const SHORT = "botSends=3&botSendLines=1&unseenSends=2";
+/** 25 new replies under a tail snapshot that holds only the last few. */
+const PAST_THE_TAIL =
+  "botSends=30&botSendLines=6&unseenSends=25&tailBytes=3000";
+const FIRST_UNSEEN_ROW = "assistant:turn-bot-send-5";
 /** The person's message the saved place names, and its top under the view's. */
 const SAVED_ROW = "message-20";
 const SAVED_OFFSET = 40;
@@ -155,4 +159,82 @@ test("a saved scrolled-up place is kept, with the chip pointing down to the New 
 
   await expectLandedOnNewLine(page);
   await expect(chip(page)).toHaveCount(0);
+});
+
+test("new replies reaching above the rows loaded at open still open on the first of them", async ({
+  page,
+}) => {
+  // Withheld, so what is read before `mountNow` is what the snapshot brought.
+  await open(page, `${PAST_THE_TAIL}&mountLater=1`);
+  await page.waitForFunction(
+    () =>
+      "__chatScrollProbe" in window &&
+      window.__chatScrollProbe.windowState()?.skeletonComplete === true,
+  );
+  const atOpen = await page.evaluate((row) => {
+    const probe = window.__chatScrollProbe;
+    return {
+      ordinal: probe.ordinalOf(row),
+      spans: probe.hydratedRange()?.spans ?? [],
+    };
+  }, FIRST_UNSEEN_ROW);
+  const ordinal = atOpen.ordinal ?? Number.NaN;
+  expect(ordinal).toBeGreaterThanOrEqual(0);
+  // The snapshot brought a tail, and it starts below the first new reply.
+  expect(atOpen.spans.length).toBeGreaterThan(0);
+  for (const span of atOpen.spans) {
+    expect(span.fromOrdinal).toBeGreaterThan(ordinal);
+  }
+
+  await page.evaluate(() => window.__chatScrollProbe.mountNow());
+
+  const lineRow = () =>
+    page.evaluate(
+      () =>
+        document
+          .querySelector("[data-unread-divider]")
+          ?.closest("[data-row-key]")
+          ?.getAttribute("data-row-key") ?? null,
+    );
+  await expect.poll(lineRow).toBe(FIRST_UNSEEN_ROW);
+  await expectLandedOnNewLine(page);
+  expect(await lineRow()).toBe(FIRST_UNSEEN_ROW);
+  await expect(page.locator("[data-unread-divider]")).toHaveCount(1);
+
+  await page.locator("[data-chat-scroll-pill]").click();
+  await expect
+    .poll(() => page.evaluate(() => window.__chatScrollProbe.mode()))
+    .toBe("following-end");
+  await settle(page, 12);
+  await expect(chip(page)).toBeVisible();
+  // The count covers loaded rows, so what the label may claim depends on
+  // whether any row from the first new reply on is still not loaded.
+  const atEnd = await page.evaluate((row) => {
+    const probe = window.__chatScrollProbe;
+    const range = probe.hydratedRange();
+    return {
+      from: probe.ordinalOf(row),
+      rowCount: range?.rowCount ?? 0,
+      spans: range?.spans ?? [],
+      label: document.querySelector("[data-chat-unread-chip]")?.textContent,
+    };
+  }, FIRST_UNSEEN_ROW);
+  const loaded = (at: number): boolean =>
+    atEnd.spans.some((span) => at >= span.fromOrdinal && at < span.toOrdinal);
+  const from = atEnd.from ?? Number.NaN;
+  const allLoaded = Array.from(
+    { length: atEnd.rowCount - from },
+    (_unused, offset) => from + offset,
+  ).every(loaded);
+  test.info().annotations.push({
+    type: "chip",
+    description: `${String(atEnd.label)}, all loaded ${String(allLoaded)}, spans ${JSON.stringify(atEnd.spans)}`,
+  });
+  const floor = Number(/^(\d+)\+ new$/.exec(atEnd.label ?? "")?.[1]);
+  expect(
+    allLoaded
+      ? atEnd.label === "25 new"
+      : Number.isInteger(floor) && floor >= 1 && floor < 25,
+    `label ${String(atEnd.label)}, all loaded ${String(allLoaded)}`,
+  ).toBe(true);
 });

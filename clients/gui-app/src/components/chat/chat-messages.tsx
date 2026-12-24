@@ -835,11 +835,12 @@ export type ChatMessageScrollRequest =
       readonly animated?: boolean;
     };
 
-/** The New line of a showing: the row it stands above and how many bubbles
- *  under it are new. */
+/** The New line of a showing: the row it stands above, how many bubbles
+ *  under it are new, and whether rows not loaded may hold more. */
 interface CourierUnreadLine {
   readonly rowKey: string;
   readonly count: number;
+  readonly more: boolean;
 }
 
 /**
@@ -853,9 +854,10 @@ function CourierUnreadLineReport(props: {
   const marks = useCourierThreadMarks();
   const rowKey = marks?.unreadFrom ?? null;
   const count = marks?.unreadCount ?? 0;
+  const more = marks?.unreadMore === true;
   useLayoutEffect(() => {
-    onChange(rowKey === null ? null : { rowKey, count });
-  }, [count, onChange, rowKey]);
+    onChange(rowKey === null ? null : { rowKey, count, more });
+  }, [count, more, onChange, rowKey]);
   useLayoutEffect(() => () => onChange(null), [onChange]);
   return null;
 }
@@ -4829,6 +4831,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // That jump starts from the line or passes it on the way down, which is not
   // reading it: the line in view retires no chip until the jump has ended.
   const unreadChipHeldRef = useRef(false);
+  // An end the owner sent the reader to retires the chip for the showing.
+  const unreadChipRetiredRef = useRef(false);
+  // The place the view last took for the New line, on it (`landed`) or at
+  // the end with it in view, and the reader's generation then; `null` once
+  // the view has left for the end. While the reader has not moved since, a
+  // line found further up is still the one that place was taken for.
+  const unreadLinePlaceRef = useRef<{
+    readonly readerGeneration: number;
+    readonly landed: boolean;
+  } | null>(null);
   // Ref-only (no React state): the minimap derives in-view highlighting from
   // list state, not a stored active id, so nothing renders off this value
   // anymore - only the unmount-save effect reads it imperatively. A
@@ -5131,6 +5143,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const generationAtIssue = anchorUserScrollGenerationRef.current;
       const list = chatTimelineRef.current;
       if (!list) return;
+      unreadLinePlaceRef.current = null;
       if (cause === "pill" && unreadLineRef.current !== null) {
         unreadChipArmedRef.current = true;
         unreadChipHeldRef.current = true;
@@ -7484,7 +7497,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         pendingScrollRequestLandingRef.current?.source !== "new-line"
       ) {
         answerLayoutWaiters("laid-out");
-        return;
+        // An open still waiting for its tile to show keeps the check going.
+        if (unreadOpenLandingRef.current === null) return;
       }
       const frame = layoutCheckFramesRef.current;
       const unreadOpen = unreadOpenLandingRef.current;
@@ -7787,6 +7801,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       };
       nextUnreadLineLandingIdRef.current -= 1;
       releaseForExplicitNavigation();
+      unreadLinePlaceRef.current = {
+        readerGeneration: readerPositionGenerationRef.current,
+        landed: true,
+      };
       pendingScrollRequestLandingRef.current = landing;
       clearNavigationHighlight();
       if (landScrollRequestRow(landing)) {
@@ -7808,77 +7826,126 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // chip says where the line is.
   const landOnUnreadLineAtOpen = useCallback((): boolean => {
     const open = unreadOpenLandingRef.current;
-    if (open === null) return false;
+    if (open === null || !wasSurfaceVisibleRef.current) return false;
     unreadOpenLandingRef.current = null;
-    const lands =
+    const followsEnd =
       timelineScrollModeRef.current === "following-end" &&
       readerPositionGenerationRef.current === open.readerGeneration &&
       pendingScrollRequestLandingRef.current === null &&
       !pendingTranscriptJumpRef.current &&
       pendingHydrationRestoreAnchorIdRef.current === null &&
-      parkedRowRef.current === null &&
+      parkedRowRef.current === null;
+    const lands =
+      followsEnd &&
       unreadLinePlacement(open.rowKey) === "above" &&
       landOnUnreadLine(open.rowKey);
-    if (!lands) syncUnreadChip();
-    return lands;
+    if (lands) return true;
+    if (followsEnd) {
+      unreadLinePlaceRef.current = {
+        readerGeneration: readerPositionGenerationRef.current,
+        landed: false,
+      };
+    }
+    syncUnreadChip();
+    return false;
   }, [landOnUnreadLine, syncUnreadChip, unreadLinePlacement]);
   useLayoutEffect(() => {
     landOnUnreadLineAtOpenRef.current = landOnUnreadLineAtOpen;
   }, [landOnUnreadLineAtOpen]);
-  // The message the New line of this showing stands above: a row can take a
-  // new key while it is the same line.
-  const unreadLineMessageIdRef = useRef<string | null>(null);
-  const unreadLineRowKey = unreadLine?.rowKey ?? null;
-  useLayoutEffect(() => {
-    const row =
-      unreadLineRowKey === null
-        ? undefined
-        : chatRowsRef.current.find(
-            (candidate) => candidate.key === unreadLineRowKey,
-          );
-    const messageId = row?.kind === "hydrated" ? row.model.id : null;
-    if (messageId !== null && messageId === unreadLineMessageIdRef.current) {
-      syncUnreadChip();
-      return;
+  // A landing on a line that is no longer drawn is owed to no one: left
+  // pending, the next show would land it over the place the reader has.
+  const dropUnreadLineLanding = useCallback((): void => {
+    const pending = pendingScrollRequestLandingRef.current;
+    if (pending === null || pending.source !== "new-line") return;
+    const active = activeNavigationSettleCleanupRef.current;
+    if (
+      active !== null &&
+      active.owner === "request" &&
+      scrollRequestLandingIssuedRef.current === pending.requestId
+    ) {
+      active.cancel();
+      activeNavigationSettleCleanupRef.current = null;
     }
-    unreadLineMessageIdRef.current = messageId;
-    unreadChipHeldRef.current = false;
-    unreadChipArmedRef.current = unreadLineRowKey !== null;
-    unreadOpenLandingRef.current = null;
-    if (unreadLineRowKey === null) {
-      // A landing on a line that is no longer drawn is owed to no one: left
-      // pending, the next show would land it over the place the reader has.
-      const pending = pendingScrollRequestLandingRef.current;
-      if (pending !== null && pending.source === "new-line") {
-        const active = activeNavigationSettleCleanupRef.current;
-        if (
-          active !== null &&
-          active.owner === "request" &&
-          scrollRequestLandingIssuedRef.current === pending.requestId
-        ) {
-          active.cancel();
-          activeNavigationSettleCleanupRef.current = null;
-        }
-        settleScrollRequest(pending.requestId, "cancelled");
-      }
-      setUnreadChipSide(null);
-      return;
-    }
-    if (wasSurfaceVisibleRef.current) {
+    settleScrollRequest(pending.requestId, "cancelled");
+  }, [settleScrollRequest]);
+  // Has the frame check decide where a view with new replies stands, once its
+  // rows are laid out.
+  const decideUnreadOpenWhenLaidOut = useCallback(
+    (rowKey: string): void => {
       unreadOpenLandingRef.current = {
-        rowKey: unreadLineRowKey,
+        rowKey,
         readerGeneration: readerPositionGenerationRef.current,
         askedAtFrame: layoutCheckFramesRef.current,
       };
-      if (layoutCheckFrameRef.current === null) {
-        emptyWindowCheckedRef.current = false;
-        layoutCheckFrameRef.current = requestAnimationFrame(checkLayoutWaiters);
+      if (layoutCheckFrameRef.current !== null) return;
+      emptyWindowCheckedRef.current = false;
+      layoutCheckFrameRef.current = requestAnimationFrame(checkLayoutWaiters);
+    },
+    [checkLayoutWaiters],
+  );
+  // The line is drawn above another row of the same showing. Only rows that
+  // are loaded can be read for what is new, so replies loaded further up can
+  // move it earlier. While the reader has not moved since the view took its
+  // place for the line, the view goes with it: from the line it landed on, or
+  // from the end if the earlier line is above the view. Otherwise the chip is
+  // owed again. A line that moves later, its row no longer loaded, moves
+  // nothing.
+  const followMovedUnreadLine = useCallback(
+    (from: string, to: string): void => {
+      const open = unreadOpenLandingRef.current;
+      if (open !== null) {
+        unreadOpenLandingRef.current = { ...open, rowKey: to };
+        return;
       }
+      const rows = chatRowsRef.current;
+      const was = rows.findIndex((row) => row.key === from);
+      const now = rows.findIndex((row) => row.key === to);
+      if (was === -1 || now === -1 || now >= was) return;
+      const place = unreadLinePlaceRef.current;
+      if (
+        place === null ||
+        place.readerGeneration !== readerPositionGenerationRef.current
+      ) {
+        if (!unreadChipRetiredRef.current) unreadChipArmedRef.current = true;
+        return;
+      }
+      if (place.landed) landOnUnreadLine(to);
+      else decideUnreadOpenWhenLaidOut(to);
+    },
+    [decideUnreadOpenWhenLaidOut, landOnUnreadLine],
+  );
+  // The row the New line of this showing is drawn above; `null` between
+  // showings.
+  const unreadLineShownAboveRef = useRef<string | null>(null);
+  const unreadLineRowKey = unreadLine?.rowKey ?? null;
+  useLayoutEffect(() => {
+    const previous = unreadLineShownAboveRef.current;
+    unreadLineShownAboveRef.current = unreadLineRowKey;
+    if (unreadLineRowKey === null) {
+      unreadChipArmedRef.current = false;
+      unreadOpenLandingRef.current = null;
+      unreadLinePlaceRef.current = null;
+      dropUnreadLineLanding();
+      setUnreadChipSide(null);
+      return;
     }
+    if (previous !== null) {
+      followMovedUnreadLine(previous, unreadLineRowKey);
+      syncUnreadChip();
+      return;
+    }
+    // A showing begins: its landing is decided once, when its rows are laid
+    // out, so nothing that changes later in the showing moves a reader who is
+    // following the end.
+    unreadChipHeldRef.current = false;
+    unreadChipRetiredRef.current = false;
+    unreadChipArmedRef.current = true;
+    decideUnreadOpenWhenLaidOut(unreadLineRowKey);
     syncUnreadChip();
   }, [
-    checkLayoutWaiters,
-    settleScrollRequest,
+    decideUnreadOpenWhenLaidOut,
+    dropUnreadLineLanding,
+    followMovedUnreadLine,
     syncUnreadChip,
     unreadLineRowKey,
   ]);
@@ -9071,6 +9138,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // The owner sends the reader to the end, as a message they send does:
       // the chip is not owed after it.
       unreadChipArmedRef.current = false;
+      unreadChipRetiredRef.current = true;
       setUnreadChipSide(null);
       scrollToEnd(request.animated ?? true, "end-request", undefined);
       scrollRequestRef.current = null;
@@ -9429,6 +9497,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   {unreadLine !== null && unreadChipSide !== null ? (
                     <UnreadLineChip
                       count={unreadLine.count}
+                      more={unreadLine.more}
                       side={unreadChipSide}
                       onClick={goToUnreadLine}
                     />

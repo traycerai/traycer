@@ -160,6 +160,7 @@ function threadMarks(
     cardRunTime: new Map(),
     unreadFrom: null,
     unreadCount: 0,
+    unreadMore: false,
   };
 }
 
