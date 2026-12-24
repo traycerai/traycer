@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { SKILLS } from "@/components/settings/panels/skills.definitions";
 import { SettingsSegmentedControl } from "@/components/settings/controls/settings-segmented-control";
@@ -26,6 +26,7 @@ import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { useSettingsDensity } from "@/providers/settings-density-context";
 import { AdminOnly } from "./admin-only";
+import { focusOpenTab } from "./focus-open-tab";
 import { NewSkillsSettings } from "./new-skills-settings";
 import { SkillListRead } from "./skill-list-read";
 import { SkillRepositoriesSettings } from "./skill-repositories-settings";
@@ -75,25 +76,31 @@ export function SkillsSettingsTab(
   );
 }
 
-/** Says why "New skills" and "Repositories" are missing: the repositories cannot be read, or are read again after that. */
+/** Says that the repositories cannot be read, until they are. Without any read before, "New skills" and "Repositories" are missing below. */
 function RepositoriesRead(props: {
   readonly environmentName: string;
   readonly repositories: UseQueryResult<readonly SkillRepository[]>;
 }): ReactNode {
-  const { repositories } = props;
-  const { isError, isFetching } = repositories;
-  if (isError && !isFetching)
-    return (
+  const { data, isError, isFetching, refetch } = props.repositories;
+  const line = useRef<HTMLDivElement>(null);
+  if (!isError && data !== undefined) return null;
+  return (
+    <div
+      ref={line}
+      aria-busy={isFetching}
+      className="flex flex-wrap items-center gap-x-1.5"
+    >
       <TeamReadFailed
         message={skillRepositoriesReadFailed(props.environmentName)}
-        onRetry={() => void repositories.refetch()}
+        onRetry={() => {
+          void refetch({ cancelRefetch: false });
+          // This line goes once they are read.
+          focusOpenTab(line.current);
+        }}
       />
-    );
-  return isError || repositories.data === undefined ? (
-    <p role="status" className="flex items-center">
-      <MutedAgentSpinner />
-    </p>
-  ) : null;
+      {isFetching ? <MutedAgentSpinner /> : null}
+    </div>
+  );
 }
 
 /** What the tab opens elsewhere on the page. */

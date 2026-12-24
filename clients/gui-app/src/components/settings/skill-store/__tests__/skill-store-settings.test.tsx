@@ -209,6 +209,16 @@ describe("the Skills switch", () => {
 });
 
 describe("a read that failed on the Settings tab", () => {
+  /** The line stays with its Retry, marked as busy, and the keyboard is where it will not go with them. */
+  function expectRepositoriesReadAgain(): void {
+    const line = screen.getByText(REPOSITORIES_UNREAD);
+    expect(line.closest("[aria-busy=true]")).toBeTruthy();
+    expect(isDisabled(button("Retry"))).toBe(false);
+    expect(document.activeElement).toBe(
+      screen.getByRole("tab", { name: "Settings" }),
+    );
+  }
+
   it("draws no setting while the list cannot be read, and draws what is set once Retry reads it", async () => {
     const shell = shellRaisingIn(null);
     shell.failing.set("list", NO_ANSWER);
@@ -256,12 +266,10 @@ describe("a read that failed on the Settings tab", () => {
     const reads = shell.callsTo("repository/list").length;
     await user.click(button("Retry"));
 
-    // While they are read again, the spinner stands where the line was.
     await waitFor(() => {
       expect(shell.callsTo("repository/list").length).toBeGreaterThan(reads);
-      expect(screen.queryByText(REPOSITORIES_UNREAD)).toBeNull();
     });
-    expect(screen.getByRole("status")).toBeTruthy();
+    expectRepositoriesReadAgain();
     expect(skillsSwitch()).toBeTruthy();
     release();
 
@@ -272,7 +280,10 @@ describe("a read that failed on the Settings tab", () => {
     });
     expect(screen.getByRole("heading", { name: "New skills" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Repositories" })).toBeTruthy();
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText(REPOSITORIES_UNREAD)).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByRole("tab", { name: "Settings" }),
+    );
   });
 
   it("says only that the skills cannot be read while neither read succeeds, and reads both again on Retry", async () => {
@@ -329,16 +340,16 @@ describe("a read that failed on the Settings tab", () => {
 
     shell.failing.clear();
     const release = shell.hold("repository/list");
+    const reads = shell.callsTo("repository/list").length;
     await user.click(button("Retry"));
-    // While they are read again, the spinner stands where the line was.
     await waitFor(() => {
-      expect(screen.queryByText(REPOSITORIES_UNREAD)).toBeNull();
+      expect(shell.callsTo("repository/list").length).toBeGreaterThan(reads);
     });
-    expect(screen.getByRole("status")).toBeTruthy();
+    expectRepositoriesReadAgain();
     expect(screen.getByRole("heading", { name: "Repositories" })).toBeTruthy();
     release();
     await waitFor(() => {
-      expect(screen.queryByRole("status")).toBeNull();
+      expect(screen.queryByText(REPOSITORIES_UNREAD)).toBeNull();
     });
   });
 });
