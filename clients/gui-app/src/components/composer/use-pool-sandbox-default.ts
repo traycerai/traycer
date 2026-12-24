@@ -26,9 +26,29 @@ import {
 
 // A re-pick of the same New row keeps the target, including its generated name.
 const suggestions = new WeakSet<StagedSandboxTarget>();
+// Suggestions a draft was typed on. They keep their size and price from then
+// on, and still give way to this computer until the person picks or starts one.
+const typedSuggestions = new WeakSet<StagedSandboxTarget>();
 
 export function confirmSandboxPick(target: StagedSandboxTarget): void {
   suggestions.delete(target);
+  typedSuggestions.delete(target);
+}
+
+function holdForDraft(target: StagedSandboxTarget): void {
+  suggestions.delete(target);
+  typedSuggestions.add(target);
+}
+
+function yieldsToThisComputer(stage: StagedSandbox): boolean {
+  return (
+    stage.phase === "staged" &&
+    stage.clientRequestId === null &&
+    stage.draftStart !== true &&
+    !stage.openTerminal &&
+    !stage.sendTaken &&
+    typedSuggestions.has(stage.target)
+  );
 }
 
 export function suggestionIsEditable(stage: StagedSandbox): boolean {
@@ -117,6 +137,19 @@ function useNoReadyComputer(hosts: readonly HostScopeOption[]): boolean {
   );
 }
 
+function useThisComputerServes(hosts: readonly HostScopeOption[]): boolean {
+  return useSelectionAuthorityStore((state) => {
+    const peer = state.servingPeer;
+    return (
+      peer?.kind === "computer" &&
+      state.leases.some(
+        (lease) => lease.hostId === peer.hostId && lease.status === "ready",
+      ) &&
+      hosts.some((host) => host.hostId === peer.hostId && host.isLocalMachine)
+    );
+  });
+}
+
 // A returned send may have been restored since render. Keep any such
 // stage or explicit window pick ahead of a new draft-local suggestion.
 function suggestionKey(surfaceKey: string, draftId: string | null): string {
@@ -144,6 +177,7 @@ export function usePoolSandboxDefault(input: {
     useNoReadyComputer(input.hosts) &&
     input.unavailable &&
     input.pinnedHostId === null;
+  const thisComputerServes = useThisComputerServes(input.hosts);
   const enabled = surfaceKey !== null && unavailable;
   const catalogue = useSandboxCatalogue(enabled).data;
   const defaults = useSandboxDefaultsLookup(enabled);
@@ -171,8 +205,18 @@ export function usePoolSandboxDefault(input: {
       store.stage(claimKey, stage.target);
       store.clear(surfaceKey);
     }
-    confirmSandboxPick(stage.target);
+    holdForDraft(stage.target);
   }, [claimDraftId, hasDraft, surfaceKey]);
+
+  // An untouched suggestion is cleared below, as soon as the pool is not needed.
+  useEffect(() => {
+    if (surfaceKey === null || !thisComputerServes) return;
+    const claimKey = suggestionKey(surfaceKey, claimDraftId);
+    const stage = readStagedSandbox(claimKey);
+    if (stage === null || !yieldsToThisComputer(stage)) return;
+    offered.current = null;
+    useStagedSandboxStore.getState().clear(claimKey);
+  }, [claimDraftId, surfaceKey, thisComputerServes]);
 
   // Run after the draft's returned sandbox has had a chance to restore its key.
   useEffect(() => {
@@ -205,7 +249,7 @@ export function usePoolSandboxDefault(input: {
     );
     if (target === null) return;
     offered.current = { key: claimKey, teardowns };
-    if (!hasDraft) suggestions.add(target);
+    (hasDraft ? typedSuggestions : suggestions).add(target);
     store.stage(claimKey, target);
   }, [
     catalogue,
