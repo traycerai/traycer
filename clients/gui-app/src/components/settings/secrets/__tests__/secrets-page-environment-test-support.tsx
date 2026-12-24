@@ -91,10 +91,7 @@ import {
   resetTeamPageHarness,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import {
-  openLimitsEditor,
-  openRowMenuAction,
-} from "@/components/settings/secrets/__tests__/secret-row-test-support";
+import { openLimitsEditor } from "@/components/settings/secrets/__tests__/secret-row-test-support";
 import {
   PERSONAL_HOST_ID,
   PageUnderTest,
@@ -1108,6 +1105,18 @@ export function loseAnswer(
 }
 
 /**
+ * Returns once the page is idle with every answer drawn, the reads an answer
+ * started included. It waits on the page's own events, never on real time.
+ */
+async function idleAndDrawn(harness: TeamPageHarness): Promise<void> {
+  const { queryClient } = harness;
+  do {
+    await settled(harness);
+    await drawn();
+  } while (queryClient.isFetching() > 0 || queryClient.isMutating() > 0);
+}
+
+/**
  * Draws the page with STRIPE_KEY and confirms its Remove on a held clock;
  * authn applies `change`, its answer is lost and the list is asked once.
  */
@@ -1120,13 +1129,15 @@ export async function loseRemove(
     secrets: [makeSecret({ name: "STRIPE_KEY" })],
   });
   const { harness, state } = mounted;
-  await openRowMenuAction(
-    user,
-    await environmentRow("STRIPE_KEY"),
-    "secret-row-remove",
-  );
-  const confirm = await screen.findByTestId("secret-remove-confirm");
-  await settled(harness);
+  await idleAndDrawn(harness);
+  const row = rowOf("STRIPE_KEY");
+  expect(row.getAttribute("data-secret-mode")).toBe("environment");
+  await user.click(within(row).getByTestId("secret-row-menu"));
+  await user.click(screen.getByTestId("secret-row-remove"));
+  await idleAndDrawn(harness);
+  const confirm = screen.getByTestId("secret-remove-confirm");
+  // A disabled button drops the press.
+  expect(confirm.hasAttribute("disabled"), "Remove is disabled").toBe(false);
   loseAnswer(harness, DESTROY.replace("POST ", `POST ${BASE_PATH}`), () => {
     change(state);
   });
@@ -1152,19 +1163,22 @@ export async function loseAdd(
     secrets: listedBefore,
   });
   const { harness, state } = mounted;
-  await settled(harness);
+  await idleAndDrawn(harness);
   if (listedBefore.length > 0) {
-    await user.click(await screen.findByTestId("secrets-add"));
+    await user.click(screen.getByTestId("secrets-add"));
   }
-  const editor = await screen.findByTestId("secrets-inline-add");
+  const editor = screen.getByTestId("secrets-inline-add");
   await typeNameAndValue(user, editor, "FRESH_KEY");
-  await settled(harness);
+  await idleAndDrawn(harness);
+  const submit = within(editor).getByTestId("secret-editor-submit");
+  // A disabled button drops the press.
+  expect(submit.hasAttribute("disabled"), "Save is disabled").toBe(false);
   loseAnswer(harness, CREATE_KEY, () => {
     change(state);
   });
 
   holdClock();
-  fireEvent.click(within(editor).getByTestId("secret-editor-submit"));
+  fireEvent.click(submit);
   await advance(REQUEST_LIMIT_MS);
   await advance(0);
   return mounted;
