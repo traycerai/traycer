@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { Tabs as TabsPrimitive } from "radix-ui";
 import {
   LAYOUT_AREAS,
   layoutAreaChanged,
@@ -29,7 +30,7 @@ import {
 import { MasterDetailSections } from "@/components/settings/settings-master-detail-sections";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { isVisible } from "@/components/settings/use-settings-anchor-reveal";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsList, TabsRow, TabsTrigger } from "@/components/ui/tabs";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
 import { useLayoutSnapshot } from "@/stores/layout/layout-store";
@@ -41,6 +42,13 @@ import {
   useSettingsSearchStore,
   type SettingsRevealRequest,
 } from "@/stores/settings/settings-search-store";
+
+/** What each tab holds, under its label. */
+const TAB_DETAILS: Readonly<Record<AppearanceTabId, string>> = {
+  look: "Theme, text and motion",
+  layout: "Presets and each part of the window",
+  tools: "Terminal, diff viewer, worker office",
+};
 
 /**
  * Appearance & layout: three tabs, and in each a list of sections beside the
@@ -119,14 +127,18 @@ export function AppearanceSettingsPanel(): ReactNode {
         title={APPEARANCE.page.label}
         description={APPEARANCE.page.description}
         tabs={
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <TabsRow>
             <TabsList
               variant="line"
-              size="wrap"
+              size="lines"
               aria-label={APPEARANCE.page.label}
             >
               {APPEARANCE_TABS.map((entry) => (
-                <TabsTrigger key={entry.id} value={entry.id}>
+                <TabsTrigger
+                  key={entry.id}
+                  value={entry.id}
+                  detail={TAB_DETAILS[entry.id]}
+                >
                   {entry.label}
                 </TabsTrigger>
               ))}
@@ -134,7 +146,7 @@ export function AppearanceSettingsPanel(): ReactNode {
             {layoutArea === null ? null : (
               <CustomizeLayoutButton area={layoutArea} />
             )}
-          </div>
+          </TabsRow>
         }
         // Desktop only, as on Providers: the card fills the settings pane and
         // the open section's body owns the scroll. A phone has one scroll
@@ -142,16 +154,18 @@ export function AppearanceSettingsPanel(): ReactNode {
         fillHeight={!isMobile}
       >
         {APPEARANCE_TABS.map((entry) => (
-          <TabsContent
+          // Not `TabsContent`, which sets its whole panel in the small type:
+          // names and titles in here inherit the page's own, as on Providers.
+          <TabsPrimitive.Content
             key={entry.id}
             value={entry.id}
             // Radix drops its own `hidden` for a panel it is told to keep.
             forceMount
             hidden={entry.id !== tab}
-            className="md:h-full"
+            className="outline-none md:h-full"
           >
             {visited.has(entry.id) ? renderTab(entry) : null}
-          </TabsContent>
+          </TabsPrimitive.Content>
         ))}
       </SettingsPanelShell>
     </Tabs>
@@ -216,6 +230,7 @@ function TabSections({
         label: APPEARANCE.definitions[id].label,
         icon: APPEARANCE_SECTION_VIEWS[id].icon,
         description: APPEARANCE_SECTION_VIEWS[id].description,
+        detail: APPEARANCE_SECTION_VIEWS[id].detail,
         changed: isChanged(id),
       }))}
       open={tab.sections.includes(section) ? section : tab.sections[0]}

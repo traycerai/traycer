@@ -79,8 +79,9 @@ function activePanel(page: Page): Locator {
 
 /**
  * Back to the fixture's own layout, the pane at its own height, nothing
- * focused and no list open, with `label` picked in the rail. It takes the
- * desktop window first: a phone width draws no rail to pick from.
+ * focused and no list open, with `label` picked in the rail, or in the select a
+ * pane too narrow for the rail draws in its place. It takes the desktop window
+ * first: a phone width draws no rail to pick from.
  */
 async function prepareSettings(
   canvas: {
@@ -116,8 +117,13 @@ async function prepareSettings(
     .locator(PANE)
     .getByRole("tab", { name: "Layout", exact: true })
     .click();
-  await areaTab(page, label).click();
-  await expect(areaTab(page, label)).toHaveAttribute("aria-selected", "true");
+  if (await areaTab(page, label).isVisible()) {
+    await areaTab(page, label).click();
+  } else {
+    await areaSelect(page).click();
+    await page.getByRole("option", { name: label }).click();
+  }
+  await expect(activePanel(page)).toHaveAttribute("aria-label", label);
   await nextFrames(page, 2);
 }
 
@@ -563,8 +569,13 @@ for (const { tab, from, to } of PHONE_PICKS) {
       // there, so it is opened from the keyboard without scrolling the pane.
       await select.evaluate((node) => node.focus({ preventScroll: true }));
       await page.keyboard.press("Enter");
-      await expect(page.getByRole("listbox")).toBeVisible();
+      // Focus moves in steps the keys do not wait for: to the picked option
+      // once the list is placed, and to a typed one on a timer of its own.
+      // Enter picks whichever has it.
+      const highlighted = page.locator('[role="option"][data-highlighted]');
+      await expect(highlighted).toBeVisible();
       await page.keyboard.type(name);
+      await expect(highlighted.getByText(name, { exact: true })).toBeVisible();
       await page.keyboard.press("Enter");
       await expect(activePanel(page)).toHaveAttribute("aria-label", name);
     };

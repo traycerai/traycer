@@ -308,7 +308,7 @@ describe("Settings - Layout", () => {
     const sections = screen.getByRole("tablist", { name: "Layout sections" });
     const labels = within(sections)
       .getAllByRole("tab")
-      .map((tab) => tab.textContent);
+      .map((tab) => tab.getAttribute("aria-label"));
     expect(labels[0]).toBe(APPEARANCE.definitions.presets.label);
     expect(labels.slice(1)).toEqual(SURFACE_GROUPS.map((group) => group.label));
   });
@@ -1339,7 +1339,7 @@ describe("Settings - Layout", () => {
       renderPanel();
       const sections = screen.getByRole("tablist", { name: "Layout sections" });
       const tabs = within(sections).getAllByRole("tab");
-      expect(tabs.map((tab) => tab.textContent)).toEqual([
+      expect(tabs.map((tab) => tab.getAttribute("aria-label"))).toEqual([
         "Layout presets",
         "Task tabs",
         "Sidebar",
@@ -1410,9 +1410,11 @@ describe("Settings - Layout", () => {
       });
       renderPanel();
 
-      const chatTab = () => screen.getByRole("tab", { name: /^Conversation/ });
-      const sidebarTab = () => screen.getByRole("tab", { name: /^Sidebar/ });
-      const composerTab = () => screen.getByRole("tab", { name: /^Composer/ });
+      const chatTab = () =>
+        screen.getByRole("tab", { name: "Conversation, changed" });
+      const sidebarTab = () =>
+        screen.getByRole("tab", { name: "Sidebar, changed" });
+      const composerTab = () => screen.getByRole("tab", { name: "Composer" });
       expect(within(chatTab()).getByTestId("area-changed-dot")).toBeTruthy();
       expect(within(sidebarTab()).getByTestId("area-changed-dot")).toBeTruthy();
       expect(
@@ -1601,11 +1603,17 @@ describe("Settings - Layout", () => {
       fireEvent.keyDown(areaSelect(), { key: "ArrowDown" });
 
       const options = screen.getAllByRole("option");
-      expect(options).toHaveLength(SURFACE_GROUPS.length + 1);
+      expect(options.map((option) => option.textContent)).toEqual([
+        "Layout presetsHow much shows at once",
+        "Task tabsWhere tabs sit, Home tab",
+        "SidebarSide, panels, their order",
+        "Conversation, changedWidth, minimap, message details",
+        "ComposerToolbar, chips above the box",
+        "Usage and resourcesLimits and monitor readings",
+      ]);
       const marked = options
         .filter(
           (option) =>
-            option.textContent.includes(", changed") &&
             option.querySelector('[data-testid="area-changed-dot"]') !== null,
         )
         .map((option) => option.querySelector(".truncate")?.textContent);

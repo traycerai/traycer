@@ -1,9 +1,10 @@
-import type { ReactNode, Ref } from "react";
+import { useId, type ReactNode, type Ref } from "react";
 import type { LucideIcon } from "lucide-react";
 import { Tabs as TabsPrimitive } from "radix-ui";
 import {
   SettingsDetailHeader,
   SettingsMasterDetail,
+  SettingsMasterItem,
   SettingsMasterSelect,
 } from "@/components/settings/settings-master-detail";
 import { SETTINGS_AREA_BODY_PROPS } from "@/components/settings/settings-master-detail-area";
@@ -13,6 +14,8 @@ export interface MasterDetailSection<Id extends string> {
   readonly id: Id;
   readonly label: string;
   readonly icon: LucideIcon;
+  /** What is inside, in a few words under the label in the list. */
+  readonly detail: string;
   /** The one line under the section's name, above its rows. */
   readonly description: string;
   /** Something in the section differs from its baseline: the item's dot. */
@@ -22,7 +25,8 @@ export interface MasterDetailSection<Id extends string> {
 /**
  * A settings page that shows one of its sections at a time, in the
  * master-detail layout Settings ▸ Providers uses: a rail of sections beside
- * the open one from `md` up, a select above it below `md`.
+ * the open one, or a select above it below `md` and in a card too narrow for
+ * the rail.
  *
  * The sections are a vertical tab list, so the arrow keys walk them. Every
  * section stays mounted, hidden while another is open (`forceMount` makes
@@ -52,6 +56,7 @@ export function MasterDetailSections<Id extends string>({
   readonly onPick: (id: Id) => void;
   readonly renderBody: (id: Id) => ReactNode;
 }): ReactNode {
+  const listId = useId();
   return (
     <TabsPrimitive.Root
       ref={ref}
@@ -65,6 +70,7 @@ export function MasterDetailSections<Id extends string>({
     >
       <SettingsMasterDetail
         phoneDetailHidden={false}
+        railSize="lines"
         railLabel={listLabel}
         mobileSelect={
           <SettingsMasterSelect
@@ -75,6 +81,7 @@ export function MasterDetailSections<Id extends string>({
               label: section.label,
               icon: <section.icon className="size-4 shrink-0" />,
               trailing: section.changed ? <ChangedDot /> : null,
+              detail: section.detail,
             }))}
             onSelect={onPick}
           />
@@ -86,17 +93,33 @@ export function MasterDetailSections<Id extends string>({
             // the last sections are never clipped by the card.
             className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-2"
           >
-            {sections.map((section) => (
-              <TabsPrimitive.Trigger
-                key={section.id}
-                value={section.id}
-                className={settingsRailRowClassName(open === section.id)}
-              >
-                <section.icon className="size-4 shrink-0" />
-                <span className="min-w-0 flex-1 truncate">{section.label}</span>
-                {section.changed ? <ChangedDot /> : null}
-              </TabsPrimitive.Trigger>
-            ))}
+            {sections.map((section) => {
+              const detailId = `${listId}-${section.id}-detail`;
+              return (
+                <TabsPrimitive.Trigger
+                  key={section.id}
+                  value={section.id}
+                  // In words, not from its contents: a browser reads the line
+                  // under the name into it, and a space before the comma.
+                  aria-label={
+                    section.changed
+                      ? `${section.label}, changed`
+                      : section.label
+                  }
+                  aria-describedby={detailId}
+                  className={settingsRailRowClassName(open === section.id)}
+                >
+                  <SettingsMasterItem
+                    icon={<section.icon className="size-4 shrink-0" />}
+                    label={section.label}
+                    trailing={section.changed ? <ChangedDot /> : null}
+                    detail={section.detail}
+                    place="rail"
+                    detailId={detailId}
+                  />
+                </TabsPrimitive.Trigger>
+              );
+            })}
           </TabsPrimitive.List>
         }
       >
@@ -121,14 +144,15 @@ export function MasterDetailSections<Id extends string>({
                 action={null}
               />
             </div>
-            {/* From `md` up the scroll owner, so the rail and the section's
+            {/* Beside the rail the scroll owner, so the rail and the section's
               header stay put: nothing passes UNDER them, so neither needs an
               opaque fill over the card's translucent surface. A container too:
               rows lay themselves out by the width of this pane, not of the
-              window. */}
+              window. Named, so rows the editor's inspector draws as well can
+              ask for this pane and no other. */}
             <div
               {...SETTINGS_AREA_BODY_PROPS}
-              className="@container -mx-5 flex flex-col gap-4 px-5 pt-4 pb-5 md:min-h-0 md:flex-1 md:overflow-y-auto"
+              className="@container/section -mx-5 flex flex-col gap-4 px-5 pt-4 pb-5 md:min-h-0 md:flex-1 md:@min-[37.75rem]/settings-page:overflow-y-auto"
             >
               {renderBody(section.id)}
             </div>

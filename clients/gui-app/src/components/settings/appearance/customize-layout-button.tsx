@@ -23,8 +23,12 @@ import { activateTabIntent } from "@/lib/tab-navigation";
  * In the installed app it is nothing at all: no window there is ever wide
  * enough, so "needs a wider window" names a remedy that does not exist. The
  * search result is withheld by the same predicate.
- * While another window holds the editor it is disabled and says so under
- * itself, through the same door every other entry reads (T6).
+ * The windows share one editor lease, so while another window holds it the
+ * button is disabled and says so under the tab row, through the same door every
+ * other entry reads.
+ *
+ * Its parts are items of the tab row (`TabsRow`): the button at the row's end,
+ * and the reason on a line of its own.
  */
 export function CustomizeLayoutButton(props: {
   /** The area on screen, which the editor opens on and its Done returns to. */
@@ -37,46 +41,54 @@ export function CustomizeLayoutButton(props: {
   if (door === "absent") return null;
   const heldElsewhere = door === "held-elsewhere";
   return (
-    <div
-      data-settings-anchor={APPEARANCE.definitions.customizeEntry.anchor}
-      className="flex flex-col items-end gap-1"
-    >
-      {fits ? (
-        <Button
-          type="button"
-          size="sm"
-          // Another window holds the editor (T6): the door says so in place,
-          // in the palette's words, rather than taking a press it cannot act on.
-          disabled={heldElsewhere}
-          aria-describedby={heldElsewhere ? reasonId : undefined}
-          onClick={(event) => {
-            openLayoutEditor({
-              source: "direct_ui",
-              // A click with no pointer behind it is Enter or Space.
-              entry: event.detail === 0 ? "keyboard" : "pointer",
-              target: null,
-              origin: {
-                kind: "settings",
-                area: props.area === "presets" ? null : props.area,
-              },
-              navigateToTabIntent: (intent) =>
-                activateTabIntent(navigate, intent, undefined),
-            });
-          }}
-        >
-          Customize layout
-        </Button>
-      ) : (
-        // The button's own height, so the line sits where the button would.
-        <p className="flex h-7 items-center text-ui-sm text-muted-foreground">
-          The editor needs a wider window
-        </p>
-      )}
+    <>
+      <div
+        data-settings-anchor={APPEARANCE.definitions.customizeEntry.anchor}
+        // The margin centres it on the tabs rather than on their strip, which
+        // is deeper by the rule below them.
+        className="mb-1 ml-auto"
+      >
+        {fits ? (
+          <Button
+            type="button"
+            size="sm"
+            // Another window holds the editor's one lease: the door says so in
+            // place, in the palette's words, rather than taking a press it
+            // cannot act on.
+            disabled={heldElsewhere}
+            aria-describedby={heldElsewhere ? reasonId : undefined}
+            onClick={(event) => {
+              openLayoutEditor({
+                source: "direct_ui",
+                // A click with no pointer behind it is Enter or Space.
+                entry: event.detail === 0 ? "keyboard" : "pointer",
+                target: null,
+                origin: {
+                  kind: "settings",
+                  area: props.area === "presets" ? null : props.area,
+                },
+                navigateToTabIntent: (intent) =>
+                  activateTabIntent(navigate, intent, undefined),
+              });
+            }}
+          >
+            Customize layout
+          </Button>
+        ) : (
+          // The button's own height, so the line sits where the button would.
+          <p className="flex h-7 items-center text-ui-sm text-muted-foreground">
+            The editor needs a wider window
+          </p>
+        )}
+      </div>
       {fits && heldElsewhere ? (
-        <p id={reasonId} className="text-ui-xs text-muted-foreground">
+        <p
+          id={reasonId}
+          className="basis-full text-right text-ui-xs text-muted-foreground"
+        >
           {LAYOUT_EDITOR_HELD_ELSEWHERE_REASON}
         </p>
       ) : null}
-    </div>
+    </>
   );
 }

@@ -42,16 +42,19 @@ export interface AppearanceSectionView {
   readonly icon: LucideIcon;
   /** The one line under the section's name, above its rows. */
   readonly description: string;
+  /** What is inside, in a few words under the section's name in the list. */
+  readonly detail: string;
   readonly body: ReactNode;
 }
 
-/** The areas the editor's inspector draws too, under the same icon and line. */
+/** The areas the editor's inspector draws too, under the same icon and words. */
 const LAYOUT_SECTION_VIEWS = Object.fromEntries(
-  LAYOUT_AREAS.map(({ id, icon, description }) => [
+  LAYOUT_AREAS.map(({ id, icon, description, detail }) => [
     id,
     {
       icon,
       description,
+      detail,
       body:
         id === "presets" ? (
           <LayoutPresetsSection />
@@ -68,11 +71,13 @@ export const APPEARANCE_SECTION_VIEWS: Readonly<
   themes: {
     icon: Palette,
     description: "Light and dark themes, and which one is in use.",
+    detail: "Light and dark themes, contrast",
     body: <ThemeGallery />,
   },
   typography: {
     icon: Type,
     description: "Fonts and sizes for the interface, code and prompts.",
+    detail: "Zoom, fonts, ligatures",
     body: rowsOf(
       APPEARANCE.definitions.typography,
       <>
@@ -84,6 +89,7 @@ export const APPEARANCE_SECTION_VIEWS: Readonly<
   motion: {
     icon: MousePointer2,
     description: "Animations, and the pointer over controls.",
+    detail: "Animations, hand cursor",
     body: rowsOf(
       APPEARANCE.definitions.motion,
       <>
@@ -95,27 +101,32 @@ export const APPEARANCE_SECTION_VIEWS: Readonly<
   iconColors: {
     icon: Shapes,
     description: "Icon colors for agents, terminals and artifacts.",
+    detail: "Colors for agents, files, terminals",
     body: rowsOf(APPEARANCE.definitions.iconColors, <IconColorsRow />),
   },
   ...LAYOUT_SECTION_VIEWS,
   startPage: {
     icon: Image,
     description: "The start page's wallpaper, greeting and tasks.",
+    detail: "Wallpaper, greeting, tasks",
     body: <StartPageSettingsSection />,
   },
   terminal: {
     icon: SquareTerminal,
     description: "The terminal's font and cursor.",
+    detail: "Font, cursor",
     body: <TerminalSection />,
   },
   diffViewer: {
     icon: FileDiff,
     description: "How diffs and file edits in messages are drawn.",
+    detail: "Split or unified, line marks",
     body: <DiffViewerSettingsSection />,
   },
   workerOffice: {
     icon: Building2,
     description: "The view a task's worker office opens in.",
+    detail: "Default view",
     body: rowsOf(APPEARANCE.definitions.workerOffice, <WorkerOfficeViewRow />),
   },
 };

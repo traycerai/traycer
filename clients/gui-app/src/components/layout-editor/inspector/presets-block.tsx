@@ -117,11 +117,14 @@ export function PresetsBlock(props: {
 
   return (
     <div data-testid="layout-presets-block" className="flex flex-col">
-      {/* One row of three equal columns across the full width, in both hosts. */}
+      {/* One row of three equal columns across the full width, in both hosts.
+          On the page, one column where a third would not hold a name. */}
       <div
         className={cn(
           "grid w-full grid-cols-3",
-          page ? "gap-2 p-4" : "gap-1.5 px-3.5 py-3",
+          page
+            ? "gap-2 p-4 @max-2xs/section:grid-cols-1"
+            : "gap-1.5 px-3.5 py-3",
         )}
       >
         {LAYOUT_PRESET_IDS.map((presetId) => (
@@ -143,7 +146,7 @@ export function PresetsBlock(props: {
       <div
         className={cn(
           "flex items-center justify-between gap-3 border-t border-border/40",
-          page ? "px-4 py-2.5" : "px-3.5 py-2",
+          page ? "px-4 py-2.5 @max-2xs/section:flex-wrap" : "px-3.5 py-2",
         )}
       >
         <span className="flex min-w-0 flex-col gap-0.5">

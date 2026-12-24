@@ -609,10 +609,12 @@ function SortableRowLine<Id extends string>(props: {
       data-row-line
       className={cn(
         // One line in both hosts: the name (and its revert) on the left, the
-        // control on the right, vertically centred. Only the page below `md`,
-        // a phone's one layout surface, drops the control under the name (L-64).
+        // control on the right, vertically centred. Only the page drops the
+        // control under the name: below `md`, a phone's one layout surface
+        // (L-64), and in a pane as narrow as a phone.
         "flex touch-pan-y items-center gap-2",
-        page && "max-md:flex-wrap max-md:gap-y-3",
+        page &&
+          "max-md:flex-wrap max-md:gap-y-3 @max-xs/section:flex-wrap @max-xs/section:gap-y-3",
         item.dimmed && "text-muted-foreground",
         padding,
       )}
@@ -727,7 +729,7 @@ function SortableRowControls<Id extends string>(props: {
       aria-describedby={availabilityId ?? undefined}
       className={cn(
         "m-0 flex min-w-0 shrink-0 items-center gap-1 border-0 p-0",
-        page && "max-md:ml-auto",
+        page && "max-md:ml-auto @max-xs/section:ml-auto",
       )}
     >
       {/* The Stack verb (L-168), on the panel ABOVE where the link would
@@ -842,7 +844,9 @@ function rowNameBlockClass<Id extends string>(
     rowAvailabilityText(item.availability) !== null && "flex-wrap",
     // Only a row with a control to drop under its name takes the whole line:
     // a row with none (Model) would leave its chevron alone on a second one.
-    page && rowHasControls(item) && "max-md:basis-full",
+    page &&
+      rowHasControls(item) &&
+      "max-md:basis-full @max-xs/section:basis-full",
   );
 }
 

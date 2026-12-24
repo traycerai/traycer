@@ -1,0 +1,560 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { contrastRatio, type Rgb } from "./support/layout-editor/pixels.ts";
+
+declare global {
+  interface Window {
+    __settingsModalOnly?: { readonly ready: true };
+  }
+}
+
+// Settings > Appearance & layout, as the browser lays it out: what fits in its
+// tab row at each window and text size, and what its narrow select shows.
+//
+// Drives `src/__tests__/browser/settings-modal-only.html`: the dialog, and the
+// phone's full page. One page load each; every test sets its own window.
+
+// Tracing cannot follow a page from one test into the next.
+test.use({ trace: "off" });
+
+const DOOR = "Customize layout";
+const LINES_OF_ALL_TABS = 3;
+
+interface TabRow {
+  readonly width: number;
+  /** The rule under the tabs. */
+  readonly ruleWidth: number;
+  /** How far the settings pane scrolls sideways. */
+  readonly sideways: number;
+  /** Tabs whose words do not fit in them, or that stick out of the row. */
+  readonly cut: ReadonlyArray<string>;
+  /** Tabs that share pixels with what stands at the row's end. */
+  readonly covered: ReadonlyArray<string>;
+  /** Between two tabs, in the page's own type size. */
+  readonly gap: number;
+  /** How many tabs show their second line. */
+  readonly lines: number;
+  /** From the middle of the tabs down to the middle of what ends the row. */
+  readonly doorOffset: number;
+}
+
+/** One page for a group's tests, opened at `width`. */
+function sharedPage(query: string, width: number): () => Page {
+  test.describe.configure({ mode: "default" });
+  let shared: Page | null = null;
+  test.beforeAll(async ({ browser }) => {
+    shared = await browser.newPage({
+      baseURL: test.info().project.use.baseURL,
+      viewport: { width, height: 864 },
+      reducedMotion: "reduce",
+    });
+    await shared.goto(`${fixture("settings-modal-only")}?${query}`);
+    await shared.waitForFunction(
+      () => window.__settingsModalOnly?.ready === true,
+    );
+  });
+  // What a test changes goes back, so none starts where the last one ended.
+  test.afterEach(async () => {
+    await shared?.mouse.move(0, 0);
+    await shared?.evaluate(`(async () => {
+      const { useLayoutStore } = await import("/src/stores/layout/layout-store.ts");
+      const { useLayoutEditorStore } = await import("/src/stores/layout/layout-editor-store.ts");
+      const { useAppearancePageStore } = await import("/src/stores/settings/appearance-page-store.ts");
+      const { useThemeLibraryStore } = await import("/src/stores/settings/theme-library-store.ts");
+      for (const store of [useLayoutStore, useLayoutEditorStore, useAppearancePageStore, useThemeLibraryStore]) {
+        store.setState(store.getInitialState(), true);
+      }
+    })()`);
+  });
+  test.afterAll(async () => {
+    await shared?.close();
+  });
+  return () => {
+    if (shared === null) throw new Error("the page did not open");
+    return shared;
+  };
+}
+
+/** `textSize` is the interface font size setting: the root font, in px. */
+async function setWindow(
+  page: Page,
+  width: number,
+  height: number,
+  textSize: number,
+): Promise<void> {
+  await page.setViewportSize({ width, height });
+  await page.evaluate((size) => {
+    document.documentElement.style.fontSize = `${String(size)}px`;
+  }, textSize);
+  await nextFrames(page, 2);
+}
+
+async function pickTab(page: Page, name: string): Promise<void> {
+  await page
+    .getByRole("tablist", { name: "Appearance & layout" })
+    .getByRole("tab", { name, exact: true })
+    .click();
+}
+
+/** Every Layout section changed, so each name shares its line with a dot. */
+async function changeEveryLayoutSection(page: Page): Promise<void> {
+  await page.evaluate(`(async () => {
+    const { useLayoutStore } = await import("/src/stores/layout/layout-store.ts");
+    const { arrangement, setArrangement, setRegionValues } = useLayoutStore.getState();
+    setArrangement({ ...arrangement, tabStripPlacement: "top", sidebarSide: "right", readingWidth: "wide" });
+    setRegionValues("mic", { shown: "hidden" });
+    setRegionValues("usageLimits", { shown: "hidden" });
+  })()`);
+}
+
+async function useDraculaDark(page: Page): Promise<void> {
+  await page.evaluate(`(async () => {
+    const { useThemeLibraryStore } = await import("/src/stores/settings/theme-library-store.ts");
+    useThemeLibraryStore.setState({ selected: { light: null, dark: "dracula" } });
+  })()`);
+}
+
+/** Opens a section by its id, whichever control the card shows for it. */
+async function openSection(page: Page, id: string): Promise<void> {
+  await page.evaluate(`(async () => {
+    const { useAppearancePageStore } = await import("/src/stores/settings/appearance-page-store.ts");
+    useAppearancePageStore.getState().setSection(${JSON.stringify(id)});
+  })()`);
+  await nextFrames(page, 2);
+}
+
+/**
+ * What does not fit in the card: a list item's name that is cut, and any words
+ * or control of the open section that spill out of their box or the card. A
+ * value that ends in an ellipsis there says so itself.
+ */
+function misfits(page: Page): Promise<string[]> {
+  return page.locator("[data-settings-panel-body]").evaluate((card) => {
+    const edge = card.getBoundingClientRect().right + 1;
+    return Array.from(card.querySelectorAll<HTMLElement>("*"))
+      .filter((node) => {
+        const words = Array.from(node.childNodes).some(
+          (child) => child.nodeType === 3 && child.nodeValue?.trim() !== "",
+        );
+        if (!words && !node.matches("button, fieldset, input")) return false;
+        if (!node.checkVisibility() || node.closest(".sr-only, svg, [inert]")) {
+          return false;
+        }
+        const cut =
+          node.clientWidth > 0 && node.scrollWidth > node.clientWidth + 1;
+        const ellipsis = getComputedStyle(node).textOverflow === "ellipsis";
+        return (
+          node.getBoundingClientRect().right > edge ||
+          (cut && (!ellipsis || node.closest('[role="tab"]') !== null))
+        );
+      })
+      .map((node) => (node.ariaLabel ?? node.textContent).trim().slice(0, 40));
+  });
+}
+
+/** Resolves once an element's own transitions and animations have run out. */
+async function settled(element: Locator): Promise<void> {
+  await element.evaluate(async (node) => {
+    await Promise.all(node.getAnimations().map((run) => run.finished));
+  });
+}
+
+/** The contrast of an item's second line on the item's own, opaque fill. */
+async function lineContrast(item: Locator, line: string): Promise<number> {
+  await settled(item);
+  const words = item.getByText(line, { exact: true });
+  const [ink, fill] = await Promise.all([
+    painted(words, "color"),
+    painted(item, "backgroundColor"),
+  ]);
+  return contrastRatio(ink, fill);
+}
+
+/** A computed colour as the rgb a canvas paints it, whatever its notation. */
+function painted(
+  node: Locator,
+  property: "color" | "backgroundColor",
+): Promise<Rgb> {
+  return node.evaluate((element, key): Rgb => {
+    const canvas = document.createElement("canvas").getContext("2d");
+    if (canvas === null) throw new Error("no canvas to paint a colour on");
+    canvas.fillStyle = getComputedStyle(element)[key];
+    canvas.fillRect(0, 0, 1, 1);
+    const [r, g, b, alpha] = canvas.getImageData(0, 0, 1, 1).data;
+    if (alpha !== 255) throw new Error(`the ${key} is not opaque`);
+    return [r, g, b];
+  }, property);
+}
+
+/** Which of the boxes around a section's rows scroll them. */
+function scrollOwners(rows: Locator): Promise<string[]> {
+  return rows.evaluate((body) => {
+    const pane = body.closest("[data-settings-panel-pane]");
+    if (pane === null) throw new Error("the rows are in no settings pane");
+    const between: Element[] = [];
+    for (
+      let box = body.parentElement;
+      box !== null && box !== pane;
+      box = box.parentElement
+    ) {
+      between.push(box);
+    }
+    return [
+      { name: "rows", box: body },
+      ...between.map((box) => ({ name: box.className, box })),
+      { name: "page", box: pane },
+    ]
+      .filter(({ box }) => {
+        const { overflowY } = getComputedStyle(box);
+        return (
+          (overflowY === "auto" || overflowY === "scroll") &&
+          box.scrollHeight > box.clientHeight
+        );
+      })
+      .map(({ name }) => name);
+  });
+}
+
+/** Where an element's words end, which its own box can run past. */
+function endOfWords(words: Locator): Promise<number> {
+  return words.evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return range.getBoundingClientRect().right;
+  });
+}
+
+/** The tab row on the Layout tab, the one with something at its end. */
+async function layoutTabRow(
+  page: Page,
+  width: number,
+  textSize: number,
+): Promise<TabRow> {
+  await setWindow(page, width, 864, textSize);
+  await pickTab(page, "Layout");
+  // The editor fits a window from 1100px; a render after the resize says so.
+  await expect(
+    width >= 1100
+      ? page.getByRole("button", { name: DOOR })
+      : page.getByText("The editor needs a wider window"),
+  ).toBeVisible();
+  await nextFrames(page, 2);
+  return page.locator('[data-slot="tabs-row"]').evaluate((row): TabRow => {
+    const list = row.querySelector('[role="tablist"]');
+    const door = row.querySelector("[data-settings-anchor]");
+    const pane = row.closest("[data-settings-panel-pane]");
+    if (list === null || door === null || pane === null) {
+      throw new Error("the tab row is not whole");
+    }
+    const rowBox = row.getBoundingClientRect();
+    const doorBox = door.getBoundingClientRect();
+    const tabs = Array.from(list.querySelectorAll('[role="tab"]'));
+    const [first, second] = tabs.map((tab) => tab.getBoundingClientRect());
+    const root = Number.parseFloat(
+      getComputedStyle(document.documentElement).fontSize,
+    );
+    const middle = (box: DOMRect): number => (box.top + box.bottom) / 2;
+    const names = (matches: (tab: Element, box: DOMRect) => boolean) =>
+      tabs
+        .filter((tab) => matches(tab, tab.getBoundingClientRect()))
+        .map((tab) => tab.textContent);
+    return {
+      width: rowBox.width,
+      ruleWidth: Number.parseFloat(getComputedStyle(list, "::after").width),
+      sideways: pane.scrollWidth - pane.clientWidth,
+      cut: names(
+        (tab, box) =>
+          tab.scrollWidth > tab.clientWidth || box.right > rowBox.right + 0.5,
+      ),
+      covered: names(
+        (_, box) =>
+          box.right > doorBox.left &&
+          box.left < doorBox.right &&
+          box.bottom > doorBox.top &&
+          box.top < doorBox.bottom,
+      ),
+      gap: Math.round((100 * (second.left - first.right)) / root) / 100,
+      lines: tabs.filter((tab) =>
+        document
+          .getElementById(tab.getAttribute("aria-describedby") ?? "")
+          ?.checkVisibility(),
+      ).length,
+      doorOffset: middle(doorBox) - middle(first),
+    };
+  });
+}
+
+/**
+ * Nothing cut, covered or sideways at each size, and the lines where given.
+ * Tabs of one line stand closer.
+ */
+async function expectFits(
+  page: Page,
+  sizes: ReadonlyArray<{
+    readonly width: number;
+    readonly textSize: number;
+    readonly lines: number;
+  }>,
+): Promise<void> {
+  for (const { width, textSize, lines } of sizes) {
+    const row = await layoutTabRow(page, width, textSize);
+    expect
+      .soft(
+        {
+          sideways: row.sideways,
+          cut: row.cut,
+          covered: row.covered,
+          gap: row.gap,
+          lines: row.lines,
+        },
+        `${String(width)}px wide, text size ${String(textSize)}: a ${String(row.width)}px row`,
+      )
+      .toEqual({
+        sideways: 0,
+        cut: [],
+        covered: [],
+        gap: lines === 0 ? 0.25 : 0.5,
+        lines,
+      });
+  }
+}
+
+test.describe("in the dialog", () => {
+  const dialog = sharedPage("kind=settings&section=appearance", 1200);
+
+  test("the tab row fits, with a line under every tab or under none", async () => {
+    await expectFits(dialog(), [
+      { width: 1200, textSize: 15, lines: LINES_OF_ALL_TABS },
+      { width: 1024, textSize: 15, lines: LINES_OF_ALL_TABS },
+      { width: 900, textSize: 15, lines: 0 },
+      { width: 768, textSize: 15, lines: 0 },
+      { width: 1200, textSize: 20, lines: 0 },
+      { width: 1024, textSize: 20, lines: 0 },
+      { width: 900, textSize: 20, lines: 0 },
+      { width: 768, textSize: 20, lines: 0 },
+    ]);
+  });
+
+  test("the tabs and the button share one line and one rule in an ordinary window", async () => {
+    const row = await layoutTabRow(dialog(), 1200, 15);
+    expect(Math.abs(row.doorOffset)).toBeLessThanOrEqual(2);
+    expect(row.ruleWidth).toBeCloseTo(row.width, 0);
+  });
+
+  test("section titles and row names keep the page's own type size", async () => {
+    const page = dialog();
+    await setWindow(page, 1500, 1080, 15);
+    for (const { tab, section, row } of [
+      { tab: "Look", section: "Theme", row: "Theme mode" },
+      { tab: "Layout", section: "Layout presets", row: "Reset layout" },
+      { tab: "Start page & tools", section: "Start page", row: "Wallpaper" },
+    ]) {
+      await pickTab(page, tab);
+      const panel = page.getByRole("tabpanel", { name: section, exact: true });
+      for (const words of [section, row]) {
+        await expect(panel.getByText(words, { exact: true }), words).toHaveCSS(
+          "font-size",
+          "15px",
+        );
+      }
+    }
+  });
+
+  test("another window's hold is explained under the row, at its end", async () => {
+    const page = dialog();
+    await setWindow(page, 1200, 864, 15);
+    await pickTab(page, "Layout");
+    await page.evaluate(`(async () => {
+      const { useLayoutEditorStore } = await import("/src/stores/layout/layout-editor-store.ts");
+      useLayoutEditorStore.setState({ lockedBy: "other-window" });
+    })()`);
+    const button = page.getByRole("button", { name: DOOR });
+    await expect(button).toBeDisabled();
+    await expect(button).toHaveAccessibleDescription(
+      "Open in another window. Your layout is saved there.",
+    );
+    const words = page.getByText("Open in another window.");
+    const reason = await boxOf(words);
+    const list = await boxOf(
+      page.getByRole("tablist", { name: "Appearance & layout" }),
+    );
+    const card = await boxOf(page.locator("[data-settings-panel-body]"));
+    expect(reason.y).toBeGreaterThanOrEqual(list.y + list.height);
+    expect(await endOfWords(words)).toBeCloseTo(card.x + card.width, 0);
+  });
+
+  test("the list and the open section fit the card, down to a narrow one", async () => {
+    const page = dialog();
+    await changeEveryLayoutSection(page);
+    const list = page.getByRole("tablist", { name: "Layout sections" });
+    const select = page.getByRole("combobox", { name: "Layout section" });
+    for (const { width, textSize, asList } of [
+      { width: 1200, textSize: 15, asList: true },
+      { width: 1024, textSize: 15, asList: true },
+      { width: 900, textSize: 15, asList: false },
+      { width: 768, textSize: 20, asList: false },
+    ]) {
+      await setWindow(page, width, 864, textSize);
+      await openSection(page, "presets");
+      await expect(list).toBeVisible({ visible: asList });
+      await expect(select).toBeVisible({ visible: !asList });
+      for (const section of [
+        "presets",
+        "topBar",
+        "sidebar",
+        "chat",
+        "composer",
+        "statusBar",
+      ]) {
+        await openSection(page, section);
+        expect
+          .soft(
+            await misfits(page),
+            `${section}, ${String(width)}px wide, text size ${String(textSize)}`,
+          )
+          .toEqual([]);
+      }
+    }
+  });
+
+  for (const { width, height, textSize, owner } of [
+    { width: 1000, height: 450, textSize: 15, owner: "page" },
+    { width: 1200, height: 500, textSize: 20, owner: "page" },
+    { width: 1200, height: 864, textSize: 15, owner: "rows" },
+  ]) {
+    test(`a wheel reaches the last row at ${String(width)}x${String(height)}, text size ${String(textSize)}`, async () => {
+      const page = dialog();
+      await setWindow(page, width, height, textSize);
+      const pane = await boxOf(page.locator("[data-settings-panel-pane]"));
+      for (const { id, label } of [
+        { id: "presets", label: "Layout presets" },
+        { id: "sidebar", label: "Sidebar" },
+      ]) {
+        await openSection(page, id);
+        const section = page.getByRole("tabpanel", {
+          name: label,
+          exact: true,
+        });
+        // From the top, wherever the section before it was left.
+        await expect(
+          section.getByText(label, { exact: true }),
+        ).toBeInViewport();
+        const rows = section.locator("[data-settings-area-body]");
+        expect.soft(await scrollOwners(rows), label).toEqual([owner]);
+
+        await page.mouse.move(
+          pane.x + pane.width * 0.6,
+          pane.y + pane.height * 0.75,
+        );
+        await page.mouse.wheel(0, 20_000);
+        await expect(
+          rows.locator("button:visible, [role=radio]:visible").last(),
+          label,
+        ).toBeInViewport({ ratio: 1 });
+      }
+    });
+  }
+
+  test("a landing puts its row in view in a short, narrow window", async () => {
+    const page = dialog();
+    await setWindow(page, 1000, 450, 15);
+    const row = page.locator('[data-settings-anchor="appearance-contrast"]');
+    await expect(row).toBeVisible();
+    await expect(row).not.toBeInViewport();
+    await openSection(page, "sidebar");
+    await page.evaluate(`(async () => {
+      const { useSettingsSearchStore } = await import("/src/stores/settings/settings-search-store.ts");
+      useSettingsSearchStore.getState().requestReveal("appearance", "appearance-contrast");
+    })()`);
+    await expect(row).toBeInViewport({ ratio: 1 });
+  });
+
+  test("a list item's second line is legible on the picked and pointed-at fill", async () => {
+    const page = dialog();
+    await setWindow(page, 1200, 864, 15);
+    await useDraculaDark(page);
+    const item = (name: string): Locator =>
+      page
+        .getByRole("tablist", { name: "Look sections" })
+        .getByRole("tab", { name, exact: true });
+    expect(
+      await lineContrast(item("Theme"), "Light and dark themes, contrast"),
+    ).toBeGreaterThanOrEqual(4.5);
+    const pointedAt = item("Icon colors");
+    await pointedAt.hover();
+    await settled(pointedAt);
+    const inks = await pointedAt
+      .getByText(/^(Icon colors|Colors for agents, files, terminals)$/)
+      .evaluateAll((lines) =>
+        lines.map((node) => getComputedStyle(node).color),
+      );
+    expect(inks).toHaveLength(2);
+    expect(inks[1]).toBe(inks[0]);
+  });
+});
+
+test.describe("on a phone", () => {
+  const phone = sharedPage("phone=1&path=/settings/appearance", 600);
+
+  test("the tab row fits, with a line under every tab or under none", async () => {
+    await expectFits(phone(), [
+      { width: 600, textSize: 15, lines: LINES_OF_ALL_TABS },
+      { width: 390, textSize: 15, lines: 0 },
+      { width: 600, textSize: 20, lines: 0 },
+      { width: 390, textSize: 20, lines: 0 },
+    ]);
+  });
+
+  test("the open select shows two lines an option, and the closed one a name", async () => {
+    const page = phone();
+    await setWindow(page, 600, 864, 15);
+    await pickTab(page, "Layout");
+    await page.evaluate(`(async () => {
+      const { useLayoutStore } = await import("/src/stores/layout/layout-store.ts");
+      const { arrangement, setArrangement } = useLayoutStore.getState();
+      setArrangement({ ...arrangement, minimapSide: "left" });
+    })()`);
+    const select = page.getByRole("combobox", { name: "Layout section" });
+    await select.click();
+    const options = page.getByRole("option");
+    await expect(options).toHaveCount(6);
+    // The list grows as it opens, and every box below is read on its own.
+    await settled(page.getByRole("listbox"));
+    const presets = options.filter({ hasText: "Layout presets" });
+    const conversation = options.filter({ hasText: "Conversation" });
+    const name = await boxOf(conversation.getByText("Conversation"));
+    const line = await boxOf(
+      conversation.getByText("Width, minimap, message details"),
+    );
+    expect(line.y).toBeGreaterThanOrEqual(name.y + name.height);
+    expect(line.x).toBeCloseTo(name.x, 0);
+    // The changed section has the dot, the picked one the check.
+    await expect(options.getByTestId("area-changed-dot")).toHaveCount(1);
+    await expect(conversation.getByTestId("area-changed-dot")).toBeVisible();
+    await expect(options.locator(".lucide-check")).toHaveCount(1);
+    const check = await centreOf(presets.locator(".lucide-check"));
+    const picked = await centreOf(presets.getByText("Layout presets"));
+    expect(Math.abs(check.y - picked.y)).toBeLessThanOrEqual(1);
+
+    await conversation.click();
+    await expect(select).toHaveText(/^Conversation/);
+    await expect(select.getByTestId("area-changed-dot")).toBeVisible();
+    await expect(
+      select.getByText("Width, minimap, message details"),
+    ).toBeHidden();
+  });
+
+  test("a select option's second line is legible while it is highlighted", async () => {
+    const page = phone();
+    await setWindow(page, 600, 864, 15);
+    await useDraculaDark(page);
+    await page.getByRole("combobox", { name: "Look section" }).click();
+    const highlighted = page.locator('[role="option"][data-highlighted]');
+    await expect(highlighted).toHaveText(/^Theme/);
+    expect(
+      await lineContrast(highlighted, "Light and dark themes, contrast"),
+    ).toBeGreaterThanOrEqual(4.5);
+    await page.keyboard.press("Escape");
+  });
+});

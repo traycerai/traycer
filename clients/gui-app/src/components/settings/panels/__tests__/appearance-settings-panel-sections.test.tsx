@@ -15,7 +15,6 @@ import {
 } from "@testing-library/react";
 import { StrictMode, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { LAYOUT_AREAS } from "@/components/layout-editor/inspector/layout-areas";
 import { SettingsPane } from "@/components/settings/__tests__/settings-pane-fixture";
 import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
 import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
@@ -66,6 +65,12 @@ function expectOpen(tab: string, section: string): void {
   ).toBe("true");
 }
 
+/** The text a tab points a screen reader at besides its name. */
+function describedBy(tab: HTMLElement): string | null | undefined {
+  const id = tab.getAttribute("aria-describedby");
+  return id === null ? null : document.getElementById(id)?.textContent;
+}
+
 function customizeButton(): HTMLElement | null {
   return screen.queryByRole("button", { name: "Customize layout" });
 }
@@ -110,6 +115,42 @@ function expectDocumentOrder(
     ).not.toBe(0);
   }
 }
+
+/** Every tab with the line under it, and its sections with theirs. */
+const TABS = [
+  {
+    tab: "Look",
+    line: "Theme, text and motion",
+    sections: [
+      ["Theme", "Light and dark themes, contrast"],
+      ["Text and size", "Zoom, fonts, ligatures"],
+      ["Motion and pointer", "Animations, hand cursor"],
+      ["Icon colors", "Colors for agents, files, terminals"],
+    ],
+  },
+  {
+    tab: "Layout",
+    line: "Presets and each part of the window",
+    sections: [
+      ["Layout presets", "How much shows at once"],
+      ["Task tabs", "Where tabs sit, Home tab"],
+      ["Sidebar", "Side, panels, their order"],
+      ["Conversation", "Width, minimap, message details"],
+      ["Composer", "Toolbar, chips above the box"],
+      ["Usage and resources", "Limits and monitor readings"],
+    ],
+  },
+  {
+    tab: "Start page & tools",
+    line: "Terminal, diff viewer, worker office",
+    sections: [
+      ["Start page", "Wallpaper, greeting, tasks"],
+      ["Terminal", "Font, cursor"],
+      ["Diff viewer", "Split or unified, line marks"],
+      ["Worker office", "Default view"],
+    ],
+  },
+] as const;
 
 describe("Appearance & layout sections", () => {
   beforeEach(() => {
@@ -233,13 +274,20 @@ describe("Appearance & layout sections", () => {
     },
   );
 
-  it("lists the Layout sections as the layout areas, in order", () => {
+  it("names every tab and section by its label, and describes it by its line", () => {
     renderPage();
-    fireEvent.mouseDown(topTab("Layout"));
-    const tabs = within(sectionList("Layout sections")).getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent)).toEqual(
-      LAYOUT_AREAS.map((area) => area.label),
-    );
+    for (const { tab, line, sections } of TABS) {
+      expect(describedBy(topTab(tab))).toBe(line);
+      fireEvent.mouseDown(topTab(tab));
+      // The tab names its panel, and the line is no part of that name.
+      expect(screen.getByRole("tabpanel", { name: tab })).toBeTruthy();
+      const list = within(sectionList(`${tab} sections`));
+      expect(
+        list
+          .getAllByRole("tab")
+          .map((item) => [item.getAttribute("aria-label"), describedBy(item)]),
+      ).toEqual(sections);
+    }
   });
 
   // Phones draw a select instead, which `layout-settings.spec.ts` picks from.

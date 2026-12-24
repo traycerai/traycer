@@ -17,7 +17,12 @@ interface SettingsPanelShellProps {
   description?: ReactNode;
   /** Optional control rendered at the top-right of the header (e.g. refresh). */
   headerAction?: ReactNode;
-  /** The page's own tab row, between the header and the body card. */
+  /**
+   * The page's own tab row, between the header and the body card. A page that
+   * has one is the container `settings-page`, as wide as its card, and a narrow
+   * one (under 37.75rem) lets go of `fillHeight`: its header, tabs and card take
+   * their own height, and the settings pane scrolls the lot, as on a phone.
+   */
   tabs?: ReactNode;
   /**
    * Stretch the panel to the settings scroll container's height so its body can
@@ -50,23 +55,15 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
     children,
   } = props;
   const compact = useSettingsDensity() === "compact";
-  return (
-    <section
-      data-settings-panel-shell
-      className={cn(
-        "mx-auto w-full",
-        wide === true && !compact ? WIDE_PANEL_MAX_WIDTH : "max-w-5xl",
-        // Phone gutters are tighter than the desktop panel's; the compact
-        // (modal) density has its own, narrower pair.
-        compact ? "px-5 py-5" : "px-4 py-6 sm:px-8 sm:py-10",
-        fillHeight && "flex h-full flex-col",
-      )}
-    >
+  const hasTabs = tabs !== undefined;
+  const content = (
+    <>
       <header
         className={cn(
           // Wraps so a long title + trailing action don't overflow a phone.
           "flex flex-wrap items-start justify-between gap-4",
           compact ? "mb-4" : "mb-8",
+          hasTabs && (compact ? "mb-2" : "mb-6"),
         )}
       >
         <div className="min-w-0 space-y-2">
@@ -96,9 +93,11 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
           <div className="shrink-0">{headerAction}</div>
         )}
       </header>
-      {tabs === undefined ? null : (
-        <div className={cn("shrink-0", compact ? "mb-4" : "mb-6")}>{tabs}</div>
-      )}
+      {hasTabs ? (
+        <div className={cn("shrink-0 pt-2", compact ? "mb-4" : "mb-5")}>
+          {tabs}
+        </div>
+      ) : null}
       <div
         data-settings-panel-body
         className={cn(
@@ -109,6 +108,51 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
       >
         {children}
       </div>
+    </>
+  );
+  return (
+    <section
+      data-settings-panel-shell
+      className={cn(
+        "mx-auto w-full",
+        wide === true && !compact ? WIDE_PANEL_MAX_WIDTH : "max-w-5xl",
+        // Phone gutters are tighter than the desktop panel's; the compact
+        // (modal) density has its own, narrower pair.
+        compact ? "px-5 py-5" : "px-4 py-6 sm:px-8 sm:py-10",
+        fillHeight && "flex h-full flex-col",
+        hasTabs && "@container/settings-page",
+      )}
+    >
+      {hasTabs ? (
+        <TabbedPage fillHeight={fillHeight === true} compact={compact}>
+          {content}
+        </TabbedPage>
+      ) : (
+        content
+      )}
     </section>
+  );
+}
+
+/** What a page with tabs draws in its container, as tall as `tabs` says. */
+function TabbedPage(props: {
+  readonly fillHeight: boolean;
+  readonly compact: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <div
+      className={cn(
+        props.fillHeight &&
+          "flex h-full flex-col @max-[37.75rem]/settings-page:h-auto",
+        // Taller than the shell it is in, it runs over the shell's padding.
+        props.fillHeight &&
+          (props.compact
+            ? "@max-[37.75rem]/settings-page:pb-5"
+            : "@max-[37.75rem]/settings-page:pb-10"),
+      )}
+    >
+      {props.children}
+    </div>
   );
 }

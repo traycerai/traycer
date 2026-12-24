@@ -64,7 +64,8 @@ export function LayoutFormRow(props: {
         "flex items-center gap-2 border-b border-border/40 last:border-b-0",
         stacked
           ? "flex-wrap gap-y-2"
-          : page && "max-md:flex-wrap max-md:gap-y-3",
+          : page &&
+              "max-md:flex-wrap max-md:gap-y-3 @max-xs/section:flex-wrap @max-xs/section:gap-y-3",
         gutter.row,
       )}
     >
@@ -73,7 +74,9 @@ export function LayoutFormRow(props: {
           // Top-aligned, so the icon sits on the label's line rather than in
           // the middle of the label and its description.
           "flex min-w-0 flex-1 items-start gap-2",
-          stacked ? "basis-full" : page && "max-md:basis-full",
+          stacked
+            ? "basis-full"
+            : page && "max-md:basis-full @max-xs/section:basis-full",
           // One level in, under the row that controls it.
           depth === 1 && "pl-5",
         )}
@@ -104,7 +107,10 @@ export function LayoutFormRow(props: {
         className={
           stacked
             ? cn("basis-full", depth === 1 ? "pl-16" : "pl-11")
-            : cn("flex shrink-0 items-center", page && "max-md:ml-auto")
+            : cn(
+                "flex shrink-0 items-center",
+                page && "max-md:ml-auto @max-xs/section:ml-auto",
+              )
         }
       >
         {control}
