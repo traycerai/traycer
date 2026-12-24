@@ -2803,14 +2803,16 @@ function chatTileOwnerUserId(props: ChatTileSessionViewProps): string | null {
 // retry this small owner before it starts the session body.
 function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
   const visible = useTileBodyVisible();
+  const transcriptSession = props.handle.store;
   const { store, reveal } = useSurfaceViewStore(
-    props.handle.store,
+    transcriptSession,
     visible,
     TRANSCRIPT_VIEW_POLICY,
   );
   return (
     <ChatTileSessionViewBody
       {...props}
+      transcriptSession={transcriptSession}
       transcriptStore={store}
       transcriptReveal={reveal}
     />
@@ -2818,6 +2820,13 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
 }
 
 interface ChatTileSessionViewBodyProps extends ChatTileSessionViewProps {
+  /**
+   * The chat's session with the transcript window of the view on screen, live
+   * even while the tile is hidden. An ordinal, the epoch it was read under and
+   * the function it is handed to all come from this one store.
+   */
+  readonly transcriptSession: StoreApi<ChatSessionState>;
+  /** What the tile draws: that session, or its snapshot while hidden. */
   readonly transcriptStore: StoreApi<ChatSessionState>;
   readonly transcriptReveal: SurfaceReveal | null;
 }
@@ -2904,7 +2913,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   );
   // Viewport → hydration bridge: `ChatMessages` computes which ordinals the
   // reader is looking at; the session store turns that into range requests.
-  // Keyed on the handle so a reconnected store keeps receiving reports.
+  // Keyed on the session so a reconnected store keeps receiving reports.
   const viewHandle = view.handle;
   // The header's thread path is drawn only for the owner the session names.
   const sessionOwnerUserId = useStore(viewHandle.store, sessionSnapshotOwner);
@@ -2912,24 +2921,25 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     () => sessionSnapshotOwner(viewHandle.store.getState()),
     [viewHandle],
   );
+  const { transcriptSession } = props;
   const onVisibleOrdinalRangeChange = useCallback(
     (range: OrdinalRange | null): void => {
-      viewHandle.store.getState().reportVisibleTranscriptRange(range);
+      transcriptSession.getState().reportVisibleTranscriptRange(range);
     },
-    [viewHandle],
+    [transcriptSession],
   );
   const holdTranscriptOrdinal = useCallback(
     (ordinal: number) =>
-      viewHandle.store.getState().holdTranscriptOrdinal(ordinal),
-    [viewHandle],
+      transcriptSession.getState().holdTranscriptOrdinal(ordinal),
+    [transcriptSession],
   );
   // Find → hydration bridge: the row chat find reads to confirm an index hit.
   // Required hydration beside the viewport's, never a move of it.
   const onFindReadOrdinalChange = useCallback(
     (ordinal: number | null): void => {
-      viewHandle.store.getState().requestFindReadOrdinal(ordinal);
+      transcriptSession.getState().requestFindReadOrdinal(ordinal);
     },
-    [viewHandle],
+    [transcriptSession],
   );
   // The transcript's hidden-row rule reads its OWN session's answer, from
   // whichever handle this view renders - a published or replica handle is
@@ -3196,12 +3206,12 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   const consumeTranscriptJump = useChatTranscriptJumpStore(
     (s) => s.consumeJump,
   );
-  // Reached through the handle's store rather than the `view` projection: this
-  // is an ACTION, stable for the store's life, so routing it through the
+  // Reached through the session rather than the `view` projection: this is an
+  // ACTION, stable for the life of the window it belongs to, so routing it through the
   // reactive selection would put a new identity in the effect's deps on every
   // frame.
   const requestTranscriptOrdinal = useStore(
-    viewHandle.store,
+    transcriptSession,
     (s) => s.requestTranscriptOrdinal,
   );
   const transcriptJump = useQuoteJumpForView(

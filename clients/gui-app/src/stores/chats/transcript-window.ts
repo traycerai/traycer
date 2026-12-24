@@ -278,7 +278,16 @@ interface RetainedAssistantSiblings {
   readonly prefixes: readonly RetainedSiblingPrefix[];
 }
 
+/** Which of a chat's two row indexes a window counts its ordinals in. */
+export type TranscriptIndex = "detailed" | "focused";
+
 export interface TranscriptWindow {
+  /**
+   * The rule the host built this window's index by when it is the Focused
+   * index: only the rows Focused lists, with reduced bodies. `null` for the
+   * index of every row, which is also what a host without one serves.
+   */
+  readonly focused: { readonly ruleVersion: number } | null;
   readonly epoch: number;
   readonly rowCount: number;
   /**
@@ -698,6 +707,7 @@ export const MAX_LIVE_EVENTS = 512;
 
 export function emptyTranscriptWindow(): TranscriptWindow {
   return {
+    focused: null,
     epoch: 0,
     rowCount: 0,
     skeleton: [],

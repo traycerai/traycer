@@ -172,6 +172,7 @@ export function windowOf(input: {
     unsettledByteMessageIds: [],
     invalidated: input.invalidated,
     visibleOrdinals: null,
+    focused: null,
     epochStartedAfter: 0,
     clock: 1,
   };

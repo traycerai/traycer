@@ -92,6 +92,7 @@ export function windowWith(
     unsettledByteMessageIds: [],
     invalidated: false,
     visibleOrdinals: null,
+    focused: null,
     epochStartedAfter: 0,
     clock: 1,
   };
