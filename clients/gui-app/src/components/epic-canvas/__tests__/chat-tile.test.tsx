@@ -511,15 +511,26 @@ function requestFromHost(
       Promise.resolve({ updated: true })
     );
   }
-  if (method === "drafts.putBlob") return Promise.resolve({ ok: true });
   return new Promise(() => {});
+}
+
+/** Takes a file. Anything else, a provider's models too, is refused. */
+function requestWithOptionsFromHost(
+  hostId: string,
+  method: string,
+  params: HostRequestParams | undefined,
+): Promise<unknown> {
+  if (method !== "drafts.putBlob")
+    return Promise.reject(new Error(`${method} is not answered here`));
+  void requestFromHost(hostId, method, params);
+  return Promise.resolve({ ok: true });
 }
 
 const MOCK_HOST_CLIENT = {
   request: (method: string, params: HostRequestParams | undefined) =>
     requestFromHost(HOST_ID, method, params),
   requestWithOptions: (method: string, params: HostRequestParams | undefined) =>
-    requestFromHost(HOST_ID, method, params),
+    requestWithOptionsFromHost(HOST_ID, method, params),
   requestWithSignal: <Method extends keyof HostRpcRegistry & string>(
     method: Method,
     _params: RequestOfMethod<HostRpcRegistry, Method>,
@@ -535,7 +546,7 @@ const MOCK_HOST_CLIENT = {
     requestWithOptions: (
       method: string,
       params: HostRequestParams | undefined,
-    ) => requestFromHost(hostId, method, params),
+    ) => requestWithOptionsFromHost(hostId, method, params),
     requestWithSignal: <Method extends keyof HostRpcRegistry & string>(
       method: Method,
       params: RequestOfMethod<HostRpcRegistry, Method>,
