@@ -141,7 +141,7 @@ describe("epic.index.subscribe@1.0 pins", () => {
     }
   });
 
-  it("accepts a deleted ticket marker whose folder name, creation time and assignee are unknown", () => {
+  it("accepts a deleted ticket marker whose folder name and creation time are unknown", () => {
     const marker = {
       kind: "ticket",
       id: "a",
@@ -152,7 +152,6 @@ describe("epic.index.subscribe@1.0 pins", () => {
       createdManually: false,
       deletedAt: 3,
       status: 0,
-      assignee: null,
     } as const;
     const entry = {
       artifactId: "a",
@@ -161,6 +160,29 @@ describe("epic.index.subscribe@1.0 pins", () => {
     };
     expect(serverFrame.safeParse(pinsFrame([entry])).success).toBe(true);
   });
+
+  it.each(["ticket", "story"] as const)(
+    "takes a %s row without an assignee, and keeps none a host still sends",
+    (kind) => {
+      const row = { ...artifact("spec", "t"), kind, status: 0 };
+      const framed = (sent: object) =>
+        pinsFrame([
+          {
+            artifactId: "t",
+            grade: "row",
+            answer: {
+              state: "live",
+              row: { artifact: sent, childCount: 0, ancestors: [] },
+            },
+          },
+        ]);
+
+      expect(serverFrame.safeParse(framed(row)).success).toBe(true);
+      expect(
+        JSON.stringify(serverFrame.parse(framed({ ...row, assignee: "ada" }))),
+      ).not.toContain("assignee");
+    },
+  );
 
   it("rejects an answer carrying another artifact than its entry", () => {
     const entry = liveEntry("file", "b", "content", confirmedObject);

@@ -430,7 +430,6 @@ export const epicIndexArtifactSchema = lazySchema(() =>
       kind: z.enum(["ticket", "story"]),
       ...epicIndexArtifactFields,
       status: ticketStatusSchema,
-      assignee: z.string(),
     }),
     z.object({
       kind: z.enum(["spec", "review", "html", "canvas", "file"]),
@@ -442,9 +441,8 @@ export type EpicIndexArtifact = z.infer<typeof epicIndexArtifactSchema>;
 
 /**
  * A deleted artifact's marker, from the published deletion. A tombstone can
- * prove a deletion without the placement or the assignee it had, so those
- * are `null` where the deletion does not carry them; the server never invents
- * them.
+ * prove a deletion without the placement it had, so those fields are `null`
+ * where the deletion does not carry them; the server never invents them.
  */
 const epicIndexDeletedArtifactFields = {
   id: artifactIdSchema,
@@ -463,7 +461,6 @@ export const epicIndexDeletedArtifactSchema = lazySchema(() =>
       kind: z.enum(["ticket", "story"]),
       ...epicIndexDeletedArtifactFields,
       status: ticketStatusSchema,
-      assignee: z.string().nullable(),
     }),
     z.object({
       kind: z.enum(["spec", "review", "html", "canvas", "file"]),

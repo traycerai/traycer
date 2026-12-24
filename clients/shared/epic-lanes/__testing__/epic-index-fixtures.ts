@@ -75,7 +75,7 @@ export function entryOf(
   };
   const artifact: EpicIndexArtifact =
     fields.kind === "ticket" || fields.kind === "story"
-      ? { ...common, kind: fields.kind, status: 0, assignee: "" }
+      ? { ...common, kind: fields.kind, status: 0 }
       : { ...common, kind: fields.kind };
   return {
     artifact,
