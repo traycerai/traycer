@@ -25,6 +25,8 @@ interface SentDraftBox {
   /** What another window left in the saved draft before a retry's press. */
   readonly unseen: JsonContent;
   readonly later: JsonContent;
+  /** Whether the draft's saved `later` is this box's, not another window's. */
+  readonly laterSaved: boolean;
   /** The later text the new chat's box already holds. */
   readonly handedOver: JsonContent | null;
 }
@@ -44,6 +46,7 @@ export function takeSentText(
     ...box,
     pressed: typed,
     unseen: EMPTY_BOX,
+    laterSaved: false,
     handedOver: null,
   });
   restored.delete(draft.id);
@@ -92,13 +95,13 @@ export function noteSavedText(saved: ChatDraft | undefined): void {
     boxes.set(saved.id, { ...box, taken: saved.content });
     return;
   }
-  const { content, submission } = saved;
-  // The box showed all of it. A saved `later` is this window's own text.
-  if (textAfter(box.pressed, content) !== null) return;
+  const held = box.laterSaved ? saved.content : openedText(saved);
+  // The box showed all of it.
+  if (textAfter(box.pressed, held) !== null) return;
   const unseen =
-    textAfter(content, box.pressed) ??
-    textAfter(content, submission.typed ?? box.pressed) ??
-    content;
+    textAfter(held, box.pressed) ??
+    textAfter(held, saved.submission.typed ?? box.pressed) ??
+    held;
   boxes.set(saved.id, { ...box, unseen });
 }
 
@@ -134,12 +137,20 @@ export function laterText(draftId: string): JsonContent | null {
     : later;
 }
 
+/** What was typed since the press, for the write that saves it as the draft's `later`. */
+export function laterTextToSave(draftId: string): JsonContent | null {
+  const box = boxes.get(draftId);
+  if (box !== undefined) boxes.set(draftId, { ...box, laterSaved: true });
+  return laterText(draftId);
+}
+
 export function markHandedOver(draftId: string, text: JsonContent): void {
   const box = boxes.get(draftId) ?? {
     pressed: EMPTY_BOX,
     taken: null,
     unseen: EMPTY_BOX,
     later: text,
+    laterSaved: false,
   };
   boxes.set(draftId, { ...box, handedOver: text });
 }

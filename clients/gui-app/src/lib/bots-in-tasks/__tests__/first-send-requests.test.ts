@@ -7,7 +7,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import {
   forgetSentText,
+  laterEdit,
   laterTextReader,
+  laterTextToSave,
   noteSavedText,
   takeSentText,
   writeLaterText,
@@ -565,9 +567,24 @@ describe("Retry", () => {
     takeSentText(refused, refused.content);
     writeLaterText(draft.id, doc("typed after"));
 
-    noteSavedText({ ...refused, later: doc("typed after") });
+    noteSavedText({ ...refused, later: laterTextToSave(draft.id) });
 
     expect(laterTextReader(draft.id)?.()).toEqual(doc("typed after"));
+    forgetSentText(draft.id);
+  });
+
+  it("keeps what another window typed after a press that window never finished", async () => {
+    const r = await rig();
+    const { draft } = await failedOnce(r, "hello");
+    const refused = await stored(r, draft);
+    takeSentText(refused, refused.content);
+
+    noteSavedText({ ...refused, later: doc("typed elsewhere") });
+
+    expect(laterTextReader(draft.id)).toBeUndefined();
+    expect(laterEdit(refused, refused, draft.chatId)?.content).toEqual(
+      doc("typed elsewhere"),
+    );
     forgetSentText(draft.id);
   });
 

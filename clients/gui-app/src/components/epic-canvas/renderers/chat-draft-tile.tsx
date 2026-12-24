@@ -123,6 +123,7 @@ import {
   laterEdit,
   laterText,
   laterTextReader,
+  laterTextToSave,
   noteSavedText,
   openedText,
   restoredText,
@@ -1567,7 +1568,7 @@ function useLocalDocument(initial: ChatDraft, saveFailed: () => void) {
     if (laterTimer.current === null) return;
     window.clearTimeout(laterTimer.current);
     laterTimer.current = null;
-    void saveChatDraftLater(initial, () => laterText(initial.id)).catch(
+    void saveChatDraftLater(initial, () => laterTextToSave(initial.id)).catch(
       saveFailed,
     );
   }, [initial, saveFailed]);
