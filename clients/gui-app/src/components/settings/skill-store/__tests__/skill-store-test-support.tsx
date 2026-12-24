@@ -634,6 +634,8 @@ export class SkillStoreShell {
   /** A list for one environment; an environment with none answers `skills`. */
   skillsIn = new Map<string, ListedSkill[]>();
   reviewer = true;
+  /** The account's directory cannot be read, so nothing learns Personal's id. */
+  directoryUnreadable = false;
   newSkillsMode: NewSkillsMode = "self_evolving";
   /** The followed repository new skills are raised in; null while they are made in Traycer. */
   newSkillsIn: { readonly sourceId: string } | null = null;
@@ -989,9 +991,14 @@ function environmentListFor(
 }
 
 /** The account's directory, which the bell's reader reads to know which environments to read the lists of. */
-function listEnvironmentsAnswer(harness: TeamPageHarness): void {
-  harness.auth.listEnvironments = () =>
-    Promise.resolve({
+function listEnvironmentsAnswer(
+  harness: TeamPageHarness,
+  shell: SkillStoreShell,
+): void {
+  harness.auth.listEnvironments = () => {
+    if (shell.directoryUnreadable)
+      return Promise.resolve({ kind: "no_response" });
+    return Promise.resolve({
       kind: "ok",
       list: {
         environments: environmentListFor(
@@ -1006,6 +1013,7 @@ function listEnvironmentsAnswer(harness: TeamPageHarness): void {
         })),
       },
     });
+  };
 }
 
 let windowAttended: MockInstance<typeof document.hasFocus> | null = null;
@@ -1024,7 +1032,7 @@ export function mountSidebarCount(shell: SkillStoreShell): TeamPageHarness {
     "environment.list": () => environmentListFor("admin", ACME_PLACE.name),
   });
   signInAsPerson(harness, shell);
-  listEnvironmentsAnswer(harness);
+  listEnvironmentsAnswer(harness, shell);
   attendTheWindow();
   render(
     <harness.Wrapper>
@@ -1214,7 +1222,7 @@ export function mountSkillsPageInApp(
       .setDefaultPick(PERSONAL_PICK, null);
   }
   signInAsPerson(harness, shell);
-  listEnvironmentsAnswer(harness);
+  listEnvironmentsAnswer(harness, shell);
   attendTheWindow();
   render(
     <harness.Wrapper>
@@ -1248,7 +1256,7 @@ export function mountSkillsPageBesideChat(
       .setDefaultPick(PERSONAL_PICK, null);
   }
   signInAsPerson(harness, shell);
-  listEnvironmentsAnswer(harness);
+  listEnvironmentsAnswer(harness, shell);
   attendTheWindow();
   render(
     <harness.Wrapper>
