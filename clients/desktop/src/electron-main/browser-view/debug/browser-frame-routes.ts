@@ -89,6 +89,8 @@ export class BrowserFrameRoutes {
   private readonly frameRouteById = new Map<string, FrameRoute>();
   private readonly detachedChildSessionIds = new Set<string>();
   private topologyRevision = 0;
+  /** The document of the root's last `Page.frameNavigated`. */
+  private rootLoaderId: string | null = null;
   private targetDiscovery: {
     readonly revision: number;
     readonly promise: Promise<ReadonlySet<string>>;
@@ -137,6 +139,21 @@ export class BrowserFrameRoutes {
     ) {
       throw new Error("Browser target route changed before command dispatch.");
     }
+  }
+
+  /**
+   * Whether `reply`, the root's `Page.getFrameTree` read through `route`, is of
+   * a document the root has left since. A page that navigates during the read
+   * may be answered for by either document. Frames of this process that came
+   * or went are in the reply; one in another process is in no tree read.
+   */
+  isReplacedDocument(route: ResolvedTargetRoute, reply: unknown): boolean {
+    const tree = recordValue(recordValue(reply)?.frameTree);
+    return (
+      this.topologyRevision !== route.topologyRevision &&
+      this.rootLoaderId !== null &&
+      stringValue(recordValue(tree?.frame)?.loaderId) !== this.rootLoaderId
+    );
   }
 
   recordFrameTreeRoute(
@@ -246,6 +263,7 @@ export class BrowserFrameRoutes {
     const parentFrameId = stringValue(frame?.parentId);
     if (sessionId === undefined && parentFrameId === null) {
       this.clear();
+      this.rootLoaderId = stringValue(frame?.loaderId);
       this.frameRouteById.set(frameId, {
         kind: "root",
         parentFrameId: null,
@@ -341,6 +359,7 @@ export class BrowserFrameRoutes {
   /** Forgets everything the previous attachment recorded. */
   resetForNewAttachment(): void {
     this.topologyRevision += 1;
+    this.rootLoaderId = null;
     this.targetDiscovery = null;
     this.detachedChildSessionIds.clear();
     this.frameRouteById.clear();
