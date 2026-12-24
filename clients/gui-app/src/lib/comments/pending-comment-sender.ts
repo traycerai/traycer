@@ -24,6 +24,7 @@ import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { appLogger } from "@/lib/logger";
 import { queryClient } from "@/lib/query-client";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import {
   getEpicSessionHandleHostClient,
   getOpenEpicRegistry,
@@ -92,6 +93,7 @@ interface Delivery {
   resendTimer: number | undefined;
   stillSavingTimer: number | undefined;
   windowTimer: number | undefined;
+  deletionCheckTimer: number | undefined;
   readonly refreshTimers: number[];
   stopWatching: () => void;
 }
@@ -264,6 +266,7 @@ export function savePendingComment(
     resendTimer: undefined,
     stillSavingTimer: undefined,
     windowTimer: undefined,
+    deletionCheckTimer: undefined,
     refreshTimers: [],
     stopWatching: () => {},
   };
@@ -379,6 +382,7 @@ function stop(delivery: Delivery): void {
     delivery.resendTimer,
     delivery.stillSavingTimer,
     delivery.windowTimer,
+    delivery.deletionCheckTimer,
     ...delivery.refreshTimers,
   ].forEach((timer) => window.clearTimeout(timer));
 }
@@ -500,26 +504,33 @@ function onAnswer(
   );
 }
 
-/** Asks about a comment that a list read just now does not have. */
+/**
+ * Reads the list again and then asks about the comment, which leaves by itself
+ * if that list has it. With no list on screen, the next one shown asks.
+ */
 async function checkUnlisted(
   delivery: Delivery,
   request: PendingCommentRequest,
 ): Promise<void> {
   const read = await refreshList(delivery, request);
   if (read === true) await removeIfDeleted(delivery, request);
-  // With no list on screen, the next one shown asks. One that is on screen
-  // may come back the same, which no surface reports.
-  if (
-    read !== null &&
-    delivery.deletionCheckOwed &&
-    deliveries.get(delivery.threadId) === delivery
-  )
-    delivery.refreshTimers.push(
-      window.setTimeout(
-        () => void checkUnlisted(delivery, request),
-        RESEND_INTERVAL_MS,
-      ),
-    );
+  else if (read === false) checkUnlistedLater(delivery, request);
+}
+
+/**
+ * The list on screen may come back the same, which no surface reports, so it
+ * is not left to the surfaces to ask again. They all share this one wait.
+ */
+function checkUnlistedLater(
+  delivery: Delivery,
+  request: PendingCommentRequest,
+): void {
+  window.clearTimeout(delivery.deletionCheckTimer);
+  if (deliveries.get(delivery.threadId) !== delivery) return;
+  delivery.deletionCheckTimer = window.setTimeout(
+    () => void checkUnlisted(delivery, request),
+    RESEND_INTERVAL_MS,
+  );
 }
 
 /**
@@ -531,21 +542,23 @@ async function removeIfDeleted(
   delivery: Delivery,
   request: PendingCommentRequest,
 ): Promise<void> {
-  const peer = readPeer(delivery.epicId, delivery.lastClient);
-  if (
-    peer === null ||
-    !delivery.deletionCheckOwed ||
-    readStatus(delivery)?.state !== "saved"
-  )
+  if (!delivery.deletionCheckOwed || readStatus(delivery)?.state !== "saved")
     return;
+  const peer = readPeer(delivery.epicId, delivery.lastClient);
+  if (peer === null) {
+    checkUnlistedLater(delivery, request);
+    return;
+  }
   delivery.deletionCheckOwed = false;
   try {
     await createThread(peer, request);
   } catch (error) {
     const failure = toHostRpcError(error, CREATE_WITH_IDS.method);
     if (wasDeleted(failure)) settle(delivery.epicId, delivery.threadId);
-    else if (hostWriteFailureOutcome(failure, peer.hostId) === "not-sent")
+    else if (hostWriteFailureOutcome(failure, peer.hostId) === "not-sent") {
       delivery.deletionCheckOwed = true;
+      checkUnlistedLater(delivery, request);
+    }
   }
 }
 
@@ -619,6 +632,20 @@ function fail(delivery: Delivery, reason: PendingCommentFailure): void {
   });
 }
 
+/** With no server known, any open comment list may be the one to read. */
+function isAnyListShown(): boolean {
+  return (
+    queryClient.getQueryCache().findAll({
+      type: "active",
+      predicate: ({ queryKey }) =>
+        hostQueryKeys.matchesMethodOnAnyHost(
+          queryKey,
+          "epic.listCommentThreads",
+        ),
+    }).length > 0
+  );
+}
+
 /**
  * Reads the list again from whichever server the task is on by now, and tells
  * whether it could be read. `null` when nothing on screen shows it.
@@ -630,7 +657,7 @@ async function refreshList(
   const { epicId, artifactId, lastClient } = delivery;
   if (livePushedThreads(epicId, artifactId) !== null) return true;
   const hostId = currentClient(epicId, lastClient)?.getActiveHostId() ?? null;
-  if (hostId === null) return false;
+  if (hostId === null) return isAnyListShown() ? false : null;
   const viewerUserId = useAuthStore.getState().contextMetadata?.userId ?? "";
   await invalidateCommentThreads(
     queryClient,

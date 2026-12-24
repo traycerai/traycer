@@ -28,7 +28,10 @@ import {
 } from "@/lib/comments/pending-comment-sender";
 import { queryClient } from "@/lib/query-client";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  getOpenEpicRegistry,
+  handleHostClients,
+} from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
 import {
@@ -88,9 +91,12 @@ function pushThreads(threads: readonly CommentThreadWire[]): void {
 
 /**
  * Shows the artifact's polled list, which the computer answers with
- * `session.list`. Returns when it was read, from the press on.
+ * `session.list`. `reads` tells when it was read, from the press on.
  */
-async function watchPolledReads(): Promise<number[]> {
+async function showPolledList(): Promise<{
+  readonly reads: number[];
+  readonly hide: () => void;
+}> {
   const reads: number[] = [];
   const started = Date.now();
   const noteRead = () => reads.push(Date.now() - started);
@@ -105,14 +111,14 @@ async function watchPolledReads(): Promise<number[]> {
       return session.list();
     },
   });
-  const unsubscribe = observer.subscribe(() => undefined);
+  const hide = observer.subscribe(() => undefined);
   await advance(0);
   reads.length = 0;
   onTestFinished(() => {
-    unsubscribe();
+    hide();
     queryClient.clear();
   });
-  return reads;
+  return { reads, hide };
 }
 
 /** The second send repeats the first one's ids under a new write key. */
@@ -322,6 +328,14 @@ describe("a comment that is saved and never listed", () => {
     return threadId;
   }
 
+  /** The open task has no computer until the returned function runs. */
+  function loseComputer(): () => void {
+    const handle = getOpenEpicRegistry().peek(EPIC_ID);
+    if (handle === null) throw new Error("the task is not open");
+    handleHostClients.set(handle, null);
+    return () => handleHostClients.set(handle, session.client);
+  }
+
   it.each([
     [
       "pushed",
@@ -330,7 +344,7 @@ describe("a comment that is saved and never listed", () => {
         await advance(0);
       },
     ],
-    ["polled", watchPolledReads],
+    ["polled", showPolledList],
   ])(
     "is sent once more after 10 s with a %s list, and removed if it was deleted",
     async (_, showList) => {
@@ -379,8 +393,9 @@ describe("a comment that is saved and never listed", () => {
         };
       },
     ],
+    ["the task had no computer", loseComputer],
   ])("is still asked about on the open list after %s", async (_, obstruct) => {
-    await watchPolledReads();
+    await showPolledList();
     const threadId = await saveAndWait();
     session.answer = answerDeleted;
     const clear = obstruct();
@@ -391,6 +406,84 @@ describe("a comment that is saved and never listed", () => {
     await advance(60_000);
     expectResentUnderNewKey();
     expect(readPendingComment(EPIC_ID, threadId)).toBeNull();
+  });
+
+  it.each([
+    ["the known version is too old", () => recordCommentVersion(3), 2],
+    ["the send's own handshake finds it too old", () => undefined, 1],
+  ])(
+    "is still asked about on a list opened late when %s, once per wait",
+    async (_, limit, surfaces) => {
+      const threadId = await saveAndWait();
+      session.answer = answerDeleted;
+      await advance(60 * 60_000);
+      session.handshakeMinor = 3;
+      limit();
+      await showPolledList();
+      const reread = vi.spyOn(queryClient, "invalidateQueries");
+      onTestFinished(() => reread.mockRestore());
+
+      for (let surface = 0; surface < surfaces; surface += 1) {
+        settleListedComments([entry(threadId)], []);
+        await advance(0);
+      }
+      await advance(30_000);
+      expect(reread).toHaveBeenCalledOnce();
+      expect(session.sends).toHaveLength(1);
+
+      session.handshakeMinor = 4;
+      recordCommentVersion(4);
+      await advance(30_000);
+      expectResentUnderNewKey();
+      expect(readPendingComment(EPIC_ID, threadId)).toBeNull();
+    },
+  );
+
+  it.each([
+    {
+      left: "it is listed",
+      leave: (threadId: string) =>
+        settleListedComments([entry(threadId)], [entry(threadId).thread]),
+      noticedAfterMs: 0,
+    },
+    {
+      left: "its list leaves the screen",
+      leave: (_: string, hide: () => void) => hide(),
+      noticedAfterMs: 30_000,
+    },
+    {
+      left: "sign-out",
+      leave: () => useAuthStore.getState().setSignedOut(),
+      noticedAfterMs: 0,
+    },
+  ])(
+    "is not asked about any more once $left",
+    async ({ leave, noticedAfterMs }) => {
+      getEpicSessionController();
+      const { hide } = await showPolledList();
+      const threadId = await saveAndWait();
+      session.list = () => Promise.reject(lostAnswer());
+      const reread = vi.spyOn(queryClient, "invalidateQueries");
+      onTestFinished(() => reread.mockRestore());
+      await advance(60_000);
+      expect(reread.mock.calls.length).toBeGreaterThan(1);
+
+      leave(threadId, hide);
+      await advance(noticedAfterMs);
+      reread.mockClear();
+      await advance(WINDOW_MS);
+      expect(reread).not.toHaveBeenCalled();
+      expect(session.sends).toHaveLength(1);
+    },
+  );
+
+  it("leaves no timer behind with no computer and no list on screen", async () => {
+    const idle = vi.getTimerCount();
+    await saveAndWait();
+    loseComputer();
+
+    await advance(30_000);
+    expect(vi.getTimerCount()).toBe(idle);
   });
 
   it.each([
@@ -410,7 +503,7 @@ describe("a comment that is saved and never listed", () => {
   });
 
   it("is not sent again when it leaves while its list is read", async () => {
-    await watchPolledReads();
+    await showPolledList();
     const threadId = await saveAndWait();
     const held = createDeferred<ListCommentThreadsResponse>();
     session.list = () => held.promise;
@@ -622,7 +715,7 @@ describe("an answer that comes late", () => {
 
 describe("reading the list again after a save", () => {
   it("reads once after a lost answer, then at 0, 1, 3 and 10 s after the save", async () => {
-    const reads = await watchPolledReads();
+    const { reads } = await showPolledList();
     session.answer = answerLost;
     press();
     await advance(0);
@@ -633,7 +726,7 @@ describe("reading the list again after a save", () => {
   });
 
   it("stops reading once the comment is listed", async () => {
-    const reads = await watchPolledReads();
+    const { reads } = await showPolledList();
     session.answer = answerSaved;
     const threadId = press();
     await advance(2_000);
@@ -644,7 +737,7 @@ describe("reading the list again after a save", () => {
   });
 
   it("does not read a list that is pushed", async () => {
-    const reads = await watchPolledReads();
+    const { reads } = await showPolledList();
     pushThreads([]);
     session.answer = answerSaved;
     press();
