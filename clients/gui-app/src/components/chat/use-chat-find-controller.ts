@@ -70,6 +70,11 @@ interface ChatFindControllerArgs {
   /** The latest drawn messages, read lazily by the adapter's getRows supplier. */
   readonly messagesRef: RefObject<ReadonlyArray<ChatMessageModel>>;
   /**
+   * The whole transcript, which an open card's conversation is drawn from in
+   * every view: a bot conversation draws no card in its list.
+   */
+  readonly transcriptRef: RefObject<ReadonlyArray<ChatMessageModel>>;
+  /**
    * Live background-tool promotion set. Drives the notify-rows-changed
    * lifecycle alongside `messages`: promotion changes which runs group
    * together, so it changes unit ids and owning chains even when no message
@@ -187,6 +192,7 @@ export function useChatFindController(
     instanceId,
     messages,
     messagesRef,
+    transcriptRef,
     backgroundToolBlockIds,
     backgroundToolBlockIdsRef,
     splitLongTurns,
@@ -719,7 +725,7 @@ export function useChatFindController(
         const openId = openSubagentIdRef.current;
         if (openId !== null) {
           return buildSubagentChatFindRows(
-            subagentCardPath(messagesRef.current, openId)?.at(-1) ?? null,
+            subagentCardPath(transcriptRef.current, openId)?.at(-1) ?? null,
             instanceId,
           );
         }
@@ -783,6 +789,7 @@ export function useChatFindController(
     requestFindReveal,
     splitLongTurns,
     tileFindContext,
+    transcriptRef,
   ]);
 
   const setIndexAnswer = useCallback((answer: ChatFindIndexAnswer): void => {

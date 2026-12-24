@@ -114,6 +114,7 @@ function FindChild(props: {
     instanceId: TILE_ID,
     messages: props.messages,
     messagesRef,
+    transcriptRef: messagesRef,
     backgroundToolBlockIds: EMPTY_IDS,
     backgroundToolBlockIdsRef,
     splitLongTurns: true,
