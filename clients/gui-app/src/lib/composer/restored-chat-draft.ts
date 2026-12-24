@@ -41,6 +41,12 @@ import type { StartupChatTile } from "@/lib/composer/startup-keys";
 
 export interface RestoredChatDraft {
   readonly mayEdit: () => boolean;
+  /**
+   * Whether text typed before the chat answered may still be stored as its
+   * draft once the waiting ends without an answer: the records it would go to
+   * are those of the account the box opened under.
+   */
+  readonly mayKeep?: () => boolean;
   readonly onConfirmation?: (confirm: () => void) => () => void;
   /**
    * A draft whose chat is not there to take it yet, with what the box needs
@@ -186,6 +192,8 @@ export function useRestoredChatDraft(
       hostId: restored.localHostId,
       canRetain,
       mayConfirm,
+      mayKeep: () =>
+        accountWriteLifetimeCurrent(lifetime) && ownsDraftRow(restored),
       mayEdit: () =>
         canRetain() &&
         ownsDraftRow(restored) &&
