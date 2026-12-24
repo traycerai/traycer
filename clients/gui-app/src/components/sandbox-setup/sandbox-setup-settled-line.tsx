@@ -52,6 +52,8 @@ export function SandboxSetupLineAction(props: {
   readonly label: string;
   /** This is the action being sent. */
   readonly working: boolean;
+  /** Whether the version and Settings reads are at one generation. */
+  readonly decidable: boolean;
   readonly disabled: boolean;
   readonly onPress: () => void;
 }) {
@@ -61,7 +63,7 @@ export function SandboxSetupLineAction(props: {
       size="xs"
       variant="ghost"
       className="@max-md:min-h-11"
-      disabled={props.disabled}
+      disabled={!props.decidable || props.disabled}
       aria-busy={props.working}
       onClick={props.onPress}
     >
