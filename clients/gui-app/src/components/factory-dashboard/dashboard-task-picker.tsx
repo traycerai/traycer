@@ -51,7 +51,7 @@ export function DashboardTaskPicker(props: {
           aria-label={
             picked === null ? "Choose a task" : `Task: ${picked.title}`
           }
-          className="max-w-[45%] min-w-0 shrink-0"
+          className="max-w-full min-w-0"
           data-testid="dashboard-copy-choose-task"
         >
           <span className="truncate">{picked?.title ?? "Choose"}</span>
@@ -104,6 +104,7 @@ function TaskList(props: {
     list.isFetchingNextPage ||
     search.trim() !== wanted;
   const failed = list.firstPageError !== null || list.initialLegRefused;
+  const canShowMore = list.hasNextPage && !loading;
   return (
     <Command
       label="Search tasks"
@@ -117,7 +118,7 @@ function TaskList(props: {
         placeholder="Search tasks"
       />
       <CommandList label="Tasks">
-        {rows.length === 0 ? null : (
+        {rows.length === 0 && !canShowMore ? null : (
           <CommandGroup>
             {rows.map((task) => (
               <CommandItem
@@ -129,7 +130,7 @@ function TaskList(props: {
                 <span className="min-w-0 flex-1 truncate">{task.title}</span>
               </CommandItem>
             ))}
-            {list.hasNextPage && !loading ? (
+            {canShowMore ? (
               <CommandItem value="show-more" onSelect={list.fetchNextPage}>
                 Show more
               </CommandItem>
@@ -139,7 +140,7 @@ function TaskList(props: {
         <ListStatus
           loading={loading}
           retry={failed ? () => void list.refetch() : null}
-          empty={rows.length === 0}
+          empty={rows.length === 0 && !list.hasNextPage}
         />
       </CommandList>
     </Command>

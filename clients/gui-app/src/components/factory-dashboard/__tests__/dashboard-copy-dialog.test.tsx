@@ -48,14 +48,18 @@ const mocks = vi.hoisted(() => {
     home,
     listedByPeerId: "host-1",
   });
+  const firstPage = [
+    task("epic-1", "This task", "owner", "cloud"),
+    task("epic-2", "Release train", "editor", "cloud"),
+    task("epic-3", "Kept here", "owner", "local"),
+    task("epic-4", "Not mine", null, "cloud"),
+    task("epic-5", "Seen by viewer", "viewer", "cloud"),
+  ];
   return {
-    tasks: [
-      task("epic-1", "This task", "owner", "cloud"),
-      task("epic-2", "Release train", "editor", "cloud"),
-      task("epic-3", "Kept here", "owner", "local"),
-      task("epic-4", "Not mine", null, "cloud"),
-      task("epic-5", "Seen by viewer", "viewer", "cloud"),
-    ],
+    firstPage,
+    tasks: firstPage,
+    hasNextPage: false,
+    fetchNextPage: vi.fn<() => void>(),
   };
 });
 
@@ -67,8 +71,8 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
     isFetchingNextPage: false,
     firstPageError: null,
     initialLegRefused: false,
-    hasNextPage: false,
-    fetchNextPage: () => undefined,
+    hasNextPage: mocks.hasNextPage,
+    fetchNextPage: mocks.fetchNextPage,
     refetch: () => Promise.resolve(),
   }),
 }));
@@ -91,6 +95,9 @@ afterEach(() => {
   cleanup();
   toast.dismiss();
   resetNegotiatedManifests();
+  mocks.tasks = mocks.firstPage;
+  mocks.hasNextPage = false;
+  mocks.fetchNextPage.mockClear();
 });
 
 function renderDialog(options: {
@@ -232,6 +239,56 @@ describe("<DashboardCopyDialog />", () => {
       "Release train",
       "Seen by viewer",
     ]);
+  });
+
+  it("offers the next page while no task read so far can be picked", async () => {
+    mocks.tasks = mocks.firstPage.filter(
+      (task) => task.epic.light.id === "epic-1" || task.home === "local",
+    );
+    mocks.hasNextPage = true;
+    const { user } = renderDialog({ copy: applied, layoutDefault: null });
+
+    await user.click(screen.getByRole("button", { name: "Choose a task" }));
+
+    const more = await screen.findByRole("option", { name: "Show more" });
+    expect(screen.queryByText("No other tasks you can change")).toBeNull();
+    await user.click(more);
+    expect(mocks.fetchNextPage).toHaveBeenCalledOnce();
+  });
+
+  it("says there is no task to pick once every page is read", async () => {
+    mocks.tasks = [];
+    const { user } = renderDialog({ copy: applied, layoutDefault: null });
+
+    await user.click(screen.getByRole("button", { name: "Choose a task" }));
+
+    expect(
+      await screen.findByText("No other tasks you can change"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("option")).toBeNull();
+  });
+
+  it("moves back through the options and out of them with Shift+Tab", async () => {
+    const { user } = renderDialog({
+      copy: applied,
+      layoutDefault: DEFAULT_ON,
+    });
+    const turnOff = await screen.findByRole("button", { name: "Turn off" });
+    const option = screen.getByRole("radio", { name: /Every task I start/ });
+    await user.click(option);
+    await user.tab();
+    expect(document.activeElement).toBe(turnOff);
+
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(option);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Choose a task" }),
+    );
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Close" }),
+    );
   });
 
   it.each<[string, HostFactoryDashboardCopyLayoutResponse, RegExp]>([

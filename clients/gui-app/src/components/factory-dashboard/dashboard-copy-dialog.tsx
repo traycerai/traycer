@@ -33,6 +33,7 @@ import {
   leftOutChartsLine,
 } from "@/lib/factory-dashboard/dashboard-copy";
 import type { HostRpcRegistry } from "@/lib/host";
+import { cn } from "@/lib/utils";
 import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
 
 interface DashboardCopyDialogProps {
@@ -119,19 +120,12 @@ function CopyForm(props: DashboardCopyDialogProps): ReactNode {
   const ready = target === "new-tasks" || picked !== null;
   return (
     <>
-      <RadioGroup
-        value={target}
-        onValueChange={(value) =>
-          setTarget(value === "new-tasks" ? "new-tasks" : "picked")
-        }
-        disabled={holder !== null}
-        aria-label="Copy to"
-      >
-        <CopyOption
-          value="picked"
-          title="A task I pick"
-          detail="Replaces its layout. You can undo it there."
-        >
+      {/* The buttons lie over the cards but outside the radio group, which
+          takes back the focus that Shift+Tab moves out of anything in it. One
+          comes first, or Shift+Tab could not leave the group for the end of
+          the dialog. */}
+      <div className="grid grid-cols-[minmax(0,1fr)_fit-content(45%)] items-center gap-2">
+        <div className="z-1 col-start-2 row-start-1 flex min-w-0 justify-end pr-3">
           <DashboardTaskPicker
             epicId={epicId}
             picked={picked}
@@ -141,18 +135,35 @@ function CopyForm(props: DashboardCopyDialogProps): ReactNode {
               setTarget("picked");
             }}
           />
-        </CopyOption>
-        <CopyOption
-          value="new-tasks"
-          title="Every task I start from now on"
-          detail={newTasksDetail(current, layoutDefault.isError)}
+        </div>
+        <RadioGroup
+          value={target}
+          onValueChange={(value) =>
+            setTarget(value === "new-tasks" ? "new-tasks" : "picked")
+          }
+          disabled={holder !== null}
+          aria-label="Copy to"
+          className="col-span-full row-span-2 row-start-1 grid-cols-subgrid grid-rows-subgrid"
         >
-          {current === null ? null : (
+          <CopyOption
+            value="picked"
+            title="A task I pick"
+            detail="Replaces its layout. You can undo it there."
+            hasButton
+          />
+          <CopyOption
+            value="new-tasks"
+            title="Every task I start from now on"
+            detail={newTasksDetail(current, layoutDefault.isError)}
+            hasButton={current !== null}
+          />
+        </RadioGroup>
+        {current === null ? null : (
+          <div className="col-start-2 row-start-2 flex justify-end pr-3">
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="shrink-0"
               aria-disabled={holder !== null || undefined}
               data-testid="dashboard-copy-turn-off"
               onClick={() =>
@@ -164,9 +175,9 @@ function CopyForm(props: DashboardCopyDialogProps): ReactNode {
               {holder === "turn-off" ? <Working /> : null}
               Turn off
             </Button>
-          )}
-        </CopyOption>
-      </RadioGroup>
+          </div>
+        )}
+      </div>
       {notes.map((line) => (
         <p key={line} className="text-pretty text-ui-sm text-muted-foreground">
           {line}
@@ -200,26 +211,38 @@ function CopyOption(props: {
   readonly value: CopyTarget;
   readonly title: string;
   readonly detail: string;
-  readonly children: ReactNode;
+  /** Whether a button lies over the card's end. */
+  readonly hasButton: boolean;
 }): ReactNode {
   const id = useId();
   return (
-    <div className="flex min-w-0 items-center gap-3 rounded-lg border border-border/60 p-3 has-data-[state=checked]:border-primary has-data-[state=checked]:bg-primary/5">
-      <RadioGroupItem
-        id={id}
-        value={props.value}
-        aria-describedby={`${id}-detail`}
-      />
-      <label htmlFor={id} className="min-w-0 flex-1 cursor-pointer text-ui-sm">
-        <span className="block font-medium text-foreground">{props.title}</span>
-        <span
-          id={`${id}-detail`}
-          className="block text-pretty text-muted-foreground"
+    <div className="col-span-full grid grid-cols-subgrid rounded-lg border border-border/60 has-data-[state=checked]:border-primary has-data-[state=checked]:bg-primary/5">
+      <div
+        className={cn(
+          "flex min-w-0 items-center gap-3 p-3",
+          !props.hasButton && "col-span-full",
+        )}
+      >
+        <RadioGroupItem
+          id={id}
+          value={props.value}
+          aria-describedby={`${id}-detail`}
+        />
+        <label
+          htmlFor={id}
+          className="min-w-0 flex-1 cursor-pointer text-ui-sm"
         >
-          {props.detail}
-        </span>
-      </label>
-      {props.children}
+          <span className="block font-medium text-foreground">
+            {props.title}
+          </span>
+          <span
+            id={`${id}-detail`}
+            className="block text-pretty text-muted-foreground"
+          >
+            {props.detail}
+          </span>
+        </label>
+      </div>
     </div>
   );
 }

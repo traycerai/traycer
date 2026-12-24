@@ -153,6 +153,10 @@ const VERIFIED_ALTERNATE_GATE: Readonly<Record<string, string>> = {
     "doc comment: onError deliberately omitted, the failure path is handled inline",
   "worktree.setAutoCleanupPolicy":
     "sibling-method proxy gate: worktree-auto-cleanup-chip.tsx gates on the always-co-shipped worktree.getAutoCleanupPolicy instead",
+  "host.factory.dashboard.copyLayout":
+    "this method's own gate, one importer further up than the scan looks: dashboard-controls.tsx reads useHostSupportsMethod(hostId, 'host.factory.dashboard.copyLayout') and draws the menu entry that opens DashboardCopyDialog, the only caller, only when it is true",
+  "host.factory.dashboard.layoutDefault":
+    "sibling-method proxy gate: called only in DashboardCopyDialog, which opens only behind host.factory.dashboard.copyLayout's gate (dashboard-controls.tsx); both methods entered the registry together",
   "host.notifications.cloudFeed.markRead":
     "dispatched only from the cloud-feed code path, itself entered only once host.notifications.cloudFeed.subscribe negotiates (merged-notifications.ts / notification-feed-mode.ts)",
   "host.notifications.cloudFeed.markAllRead":
