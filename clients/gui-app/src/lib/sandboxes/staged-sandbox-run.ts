@@ -1629,18 +1629,7 @@ async function settleSettings(
       if (!ready) return "waiting";
     }
     report(surfaceKey, "delivering", deps.now());
-    // A held message delivers on its own read of these settings, which would
-    // otherwise repeat only at its next poll.
-    void rereadMountedQueries(
-      deps.queryClient,
-      hostQueryKeys.methodScope(started.hostId, "environment.status"),
-    );
-    handOff(
-      surfaceKey,
-      started.hostId,
-      deps.windowSurfaceKey(),
-      input.lifetime,
-    );
+    handOff(surfaceKey, started.hostId, deps, input.lifetime);
     return "finished";
   }
   return "waiting";
@@ -1787,7 +1776,7 @@ export function settleVerdict(
 function handOff(
   surfaceKey: string,
   hostId: string,
-  windowSurfaceKey: string,
+  deps: Pick<StagedSandboxRunDeps, "queryClient" | "windowSurfaceKey">,
   lifetime: AccountWriteLifetime,
 ): void {
   const pending = readStagedSandbox(surfaceKey);
@@ -1804,7 +1793,10 @@ function handOff(
       return;
     }
   }
-  const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
+  const pinKey = stagedSandboxPinSurfaceKey(
+    surfaceKey,
+    deps.windowSurfaceKey(),
+  );
   markStagedSandboxInUse(surfaceKey, hostId);
   retireTerminalRequest(surfaceKey, readStagedSandbox(surfaceKey));
   applyAccountWrite(lifetime, () => {
@@ -1827,6 +1819,13 @@ function handOff(
     phase: "handoff",
     handedOffSandboxId: stage.createdSandboxId,
   });
+  if (!stage.sendTaken) return;
+  // A held message delivers on its own read of the settings, which would
+  // otherwise repeat only at its next poll.
+  void rereadMountedQueries(
+    deps.queryClient,
+    hostQueryKeys.methodScope(hostId, "environment.status"),
+  );
 }
 
 /**

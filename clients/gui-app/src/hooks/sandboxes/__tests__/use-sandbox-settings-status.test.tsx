@@ -1043,11 +1043,14 @@ it.each(["websocketUrl", "publicKey"] as const)(
 describe("useSandboxSettingsStatus at a staged run's hand-off", () => {
   it("turns ready from a read of its own computer, with no poll tick", async () => {
     vi.useFakeTimers();
+    notifyManager.setScheduler((callback) => callback());
+    onTestFinished(() => notifyManager.setScheduler(defaultScheduler));
     const view = hostHarness(
       [() => status([{ kind: "variable", status: "pending" }]), () => APPLIED],
       [() => HOST_STATUS],
     );
     const elsewhere = vi.fn(() => Promise.resolve(APPLIED));
+    const elsewhereAnswered = view.answered();
     onTestFinished(
       new QueryObserver(view.queryClient, {
         queryKey: hostQueryKeys.methodScope(
@@ -1057,6 +1060,7 @@ describe("useSandboxSettingsStatus at a staged run's hand-off", () => {
         queryFn: elsewhere,
       }).subscribe(() => undefined),
     );
+    await elsewhereAnswered;
 
     const summary = runRow({
       hostId: HOST_ID,
@@ -1108,19 +1112,19 @@ describe("useSandboxSettingsStatus at a staged run's hand-off", () => {
     await asked.promise;
 
     // The held message's read, mounted while the settings still apply.
+    const applying = view.answered();
     const held = renderHook(() => useSandboxSettingsStatus(summary), {
       wrapper: view.Wrapper,
     });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
+    await act(() => applying);
     expect(view.reads()).toBe(1);
     expect(held.result.current.ready).toBe(false);
 
+    const landed = view.answered();
     await act(async () => {
       settings.resolve(undefined);
       await run;
-      await vi.advanceTimersByTimeAsync(0);
+      await landed;
     });
 
     expect(readStagedSandbox(surfaceKey)?.phase).toBe("handoff");
