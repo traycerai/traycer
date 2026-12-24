@@ -31,14 +31,6 @@ vi.mock("@/components/epic-canvas/pane-activation", () => ({
     shouldYieldAutoFocus: () => landingFocusMocks.shouldYieldAutoFocus,
   }),
 }));
-vi.mock("@tanstack/react-router", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@tanstack/react-router")>();
-  return {
-    ...actual,
-    useRouterState: () => landingFocusMocks.systemModalOpen,
-  };
-});
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => false,
 }));
@@ -46,6 +38,7 @@ vi.mock("@/components/layout/tabs/mobile-strip-form-context", () => ({
   useMobileStripForm: () => null,
 }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+  useAnySystemOverlayActive: () => landingFocusMocks.systemModalOpen,
   useSystemTabModalActions: () => ({
     openHistory: vi.fn(),
     openSettings: vi.fn(),

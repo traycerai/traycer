@@ -50,18 +50,6 @@ vi.mock("@/components/layout/tab-surface-activity-hooks", () => ({
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => vi.fn(),
   useRouter: () => ({ state: { location: { pathname: "/" } } }),
-  useRouterState: ({
-    select,
-  }: {
-    select: (state: {
-      location: { search: Record<string, unknown> };
-    }) => unknown;
-  }) =>
-    select({
-      location: {
-        search: surfaceMocks.systemModalOpen ? { historyOverlay: true } : {},
-      },
-    }),
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -259,6 +247,7 @@ vi.mock(
 );
 
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+  useAnySystemOverlayActive: () => surfaceMocks.systemModalOpen,
   useSystemTabModalActions: () => ({
     openSettings: vi.fn(),
     openHistory: vi.fn(),

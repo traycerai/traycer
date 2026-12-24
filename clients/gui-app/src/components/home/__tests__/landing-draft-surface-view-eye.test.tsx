@@ -9,22 +9,8 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { DraftSurfaceContext } from "@/providers/draft-surface-context";
 
-vi.mock("@tanstack/react-router", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@tanstack/react-router")>();
-  return {
-    ...actual,
-    useRouterState: ({
-      select,
-    }: {
-      select: (state: {
-        location: { search: Record<string, unknown> };
-      }) => unknown;
-    }) => select({ location: { search: {} } }),
-  };
-});
-
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+  useAnySystemOverlayActive: () => false,
   useSystemTabModalActions: () => ({
     openSettings: () => undefined,
     openHistory: () => undefined,

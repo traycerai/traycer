@@ -2978,7 +2978,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     epicId: view.currentEpicId,
     chatId: view.node.id,
   });
-  const systemOverlayActive = useAnySystemOverlayActive();
+  const systemOverlayActive = useAnySystemOverlayActive(view.surfaceVisible);
   const { openTile } = useEpicTileNavigation();
   const [backgroundScrollRequest, setBackgroundScrollRequest] =
     useState<ChatMessageScrollRequest | null>(null);

@@ -435,9 +435,15 @@ export function useSystemOverlayActive(kind: SystemOverlayKind): boolean {
   });
 }
 
-export function useAnySystemOverlayActive(): boolean {
+/**
+ * Whether Settings or History is open over the page. `asked` is false for a
+ * reader that needs no answer now, a kept screen that is hidden: it reads
+ * false, so opening a dialog does not render it.
+ */
+export function useAnySystemOverlayActive(asked: boolean): boolean {
   return useRouterState({
     select: (state) => {
+      if (!asked) return false;
       const overlay = parseSystemTabOverlayView(state.location.search);
       return overlay.settingsOverlay || overlay.historyOverlay;
     },

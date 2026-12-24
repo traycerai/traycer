@@ -76,17 +76,11 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
     ...actual,
     useNavigate: () => () => undefined,
     useRouter: () => ({ state: { location: { pathname: "/" } } }),
-    useRouterState: ({
-      select,
-    }: {
-      select: (state: {
-        location: { search: Record<string, unknown> };
-      }) => unknown;
-    }) => select({ location: { search: {} } }),
   };
 });
 
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+  useAnySystemOverlayActive: () => false,
   useSystemTabModalActions: () => ({
     openSettings: () => undefined,
     openHistory: () => undefined,

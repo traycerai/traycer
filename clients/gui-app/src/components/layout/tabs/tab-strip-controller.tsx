@@ -231,7 +231,7 @@ export function useTabStripController(): TabStripController {
  */
 export function useTabStripCommands(closeTabFlow: CloseTabFlow): void {
   const { close: closeModal } = useSystemTabModalActions();
-  const modalActive = useAnySystemOverlayActive();
+  const modalActive = useAnySystemOverlayActive(true);
   const executeActiveSplitCommand = useCallback(
     (id: TabSplitCommandId): void => {
       if (id === "close-left" || id === "close-right") {

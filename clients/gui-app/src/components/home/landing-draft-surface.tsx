@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { FirstTaskLandingGuide } from "@/components/onboarding/first-task-guide";
-import { useRouterState } from "@tanstack/react-router";
 import {
   allocateLandingDraftId,
   useLandingDraftRetirements,
@@ -15,7 +14,6 @@ import { HostWorkspaceSelector } from "@/components/home/host-workspace-selector
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { CurrentTasksSection } from "@/components/home/current-tasks-section";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
-import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
 import {
   useDraftSurfaceId,
   useDraftSurfaceIncarnation,
@@ -37,7 +35,10 @@ import { LandingAppearanceWallpaper } from "@/components/home/landing-appearance
 import { Palette } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+import {
+  useAnySystemOverlayActive,
+  useSystemTabModalActions,
+} from "@/stores/tabs/use-system-tab-modal";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
@@ -79,12 +80,9 @@ export function LandingDraftSurface() {
   const pendingDraftId = usePendingDraftId(draftId);
   const composerMountId = draftId ?? pendingDraftId;
   const composerKey = `${composerMountId}:${draftId === null ? 0 : incarnation}`;
-  const systemModalOpen = useRouterState({
-    select: (state) => {
-      const overlay = parseSystemTabOverlayView(state.location.search);
-      return overlay.settingsOverlay || overlay.historyOverlay;
-    },
-  });
+  const systemModalOpen = useAnySystemOverlayActive(
+    activity.visible || activity.focused,
+  );
   // Phones omit the Current tasks section: the hamburger drawer already
   // carries "Recent tasks" + "All tasks" off the same `useHistoryQuery`, so an
   // inline copy is pure duplication at this width.
