@@ -47,6 +47,8 @@ const SKILLS_ARE_OFF = "Skills are off. Agents get only Traycer's skills.";
 const ADMINS_ONLY = "Only admins change this.";
 const UNREACHABLE = "Couldn't reach Traycer. Try again in a moment.";
 const NO_ANSWER: SkillsRequestResult = { kind: "no_response" };
+const SKILLS_UNREAD = "Couldn't read Acme's skills.";
+const REPOSITORIES_UNREAD = "Couldn't read Acme's repositories.";
 /** The two options of "From a followed repository", each with its line. */
 const AUTO_UPDATE_OPTION = "Auto-updateAgents can't change it here.";
 const PROPOSING_OPTION =
@@ -872,9 +874,7 @@ describe("how new skills start", () => {
     await openPageTab("Settings");
     const user = userEvent.setup();
 
-    expect(
-      await screen.findByText("Couldn't read Acme's skills."),
-    ).toBeTruthy();
+    expect(await screen.findByText(SKILLS_UNREAD)).toBeTruthy();
     expect(screen.queryByRole("switch", { name: "Skills" })).toBeNull();
     expect(querySelect("Made here")).toBeNull();
 
@@ -888,16 +888,15 @@ describe("how new skills start", () => {
     });
   });
 
-  it("keeps the switch and Traycer's skills while only the repositories cannot be read", async () => {
+  it("says that only the repositories cannot be read, keeps what works without them, and reads them again on Retry", async () => {
     const shell = shellRaisingIn(null);
     shell.failing.set("repository/list", NO_ANSWER);
     mountSkillsPage(shell, "team", "admin");
     await openPageTab("Settings");
     const user = userEvent.setup();
 
-    expect(
-      await screen.findByText("Couldn't read Acme's skills."),
-    ).toBeTruthy();
+    expect(await screen.findByText(REPOSITORIES_UNREAD)).toBeTruthy();
+    expect(screen.queryByText(SKILLS_UNREAD)).toBeNull();
     expect(skillsSwitch()).toBeTruthy();
     expect(button("Leave it off")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "New skills" })).toBeNull();
@@ -915,11 +914,12 @@ describe("how new skills start", () => {
     const reads = shell.callsTo("repository/list").length;
     await user.click(button("Retry"));
 
-    // The switch stays while they are read again.
+    // While they are read again, the spinner stands where the line was.
     await waitFor(() => {
       expect(shell.callsTo("repository/list").length).toBeGreaterThan(reads);
+      expect(screen.queryByText(REPOSITORIES_UNREAD)).toBeNull();
     });
-    await drawn();
+    expect(screen.getByRole("status")).toBeTruthy();
     expect(skillsSwitch()).toBeTruthy();
     release();
 
@@ -930,6 +930,66 @@ describe("how new skills start", () => {
     });
     expect(screen.getByRole("heading", { name: "New skills" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Repositories" })).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("says only that the skills cannot be read while neither read succeeds, and reads both again on Retry", async () => {
+    const shell = shellRaisingIn(null);
+    shell.failing.set("list", NO_ANSWER);
+    shell.failing.set("repository/list", NO_ANSWER);
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    await openPageTab("Settings");
+    const user = userEvent.setup();
+    expect(await screen.findByText(SKILLS_UNREAD)).toBeTruthy();
+
+    shell.failing.clear();
+    await user.click(button("Retry"));
+    await waitFor(() => {
+      expect(modeValue(select("Made here"))).toBe(
+        "Pull request in acme/skills",
+      );
+    });
+
+    // Both fail again, now with the tab drawn.
+    shell.failing.set("list", NO_ANSWER);
+    shell.failing.set("repository/list", NO_ANSWER);
+    await act(() => harness.queryClient.invalidateQueries());
+    await drawn();
+    expect(screen.getByText(SKILLS_UNREAD)).toBeTruthy();
+    expect(screen.queryByText(REPOSITORIES_UNREAD)).toBeNull();
+
+    shell.failing.clear();
+    const reads = shell.callsTo("repository/list").length;
+    await user.click(button("Retry"));
+    await waitFor(() => {
+      expect(screen.queryByText(SKILLS_UNREAD)).toBeNull();
+      expect(shell.callsTo("repository/list").length).toBeGreaterThan(reads);
+    });
+  });
+
+  it("keeps everything drawn under the new line when the repositories fail later", async () => {
+    const shell = shellRaisingIn(null);
+    const { harness } = await openSettings(shell, "admin");
+    const user = userEvent.setup();
+
+    shell.failing.set("repository/list", NO_ANSWER);
+    await act(() => harness.queryClient.invalidateQueries());
+
+    const line = await screen.findByText(REPOSITORIES_UNREAD);
+    expect(screen.queryByText(SKILLS_UNREAD)).toBeNull();
+    expect(
+      line.compareDocumentPosition(skillsSwitch()) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(modeValue(select("Made here"))).toBe("Pull request in acme/skills");
+    expect(screen.getByRole("heading", { name: "New skills" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Repositories" })).toBeTruthy();
+
+    shell.failing.clear();
+    await user.click(button("Retry"));
+    await waitFor(() => {
+      expect(screen.queryByText(REPOSITORIES_UNREAD)).toBeNull();
+    });
   });
 });
 
