@@ -46,6 +46,7 @@ import {
   isCanvasTextInput,
   isInkNote,
   noteDimensions,
+  shownNoteColor,
   type CanvasPoint,
   type CanvasTool,
 } from "./canvas-model";
@@ -1544,8 +1545,12 @@ function CanvasEditorSurface({
         // render that is behind it.
         const { notes } = store.getLatestLayout();
         if (!Object.hasOwn(notes, id)) return;
+        const note = notes[id];
+        // The bar sends a colour by itself. One the item already shows
+        // changes nothing to see, so it must not leave a step for Undo either.
+        if (patch.color === shownNoteColor(note)) return;
         store.updateNote(id, patch, false);
-        if (patch.color !== undefined && isInkNote(notes[id]))
+        if (patch.color !== undefined && isInkNote(note))
           setInkColor(patch.color);
       },
       growNoteHeight: (id, height) => {

@@ -3,7 +3,7 @@ import type { CSSProperties } from "react";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { isInkNote } from "./canvas-model";
+import { isInkNote, shownNoteColor } from "./canvas-model";
 import { useCanvasNodeActions } from "./canvas-node-context";
 
 const TEXT_SIZES = [
@@ -89,7 +89,7 @@ function CanvasNoteColors({
 }) {
   const actions = useCanvasNodeActions();
   const { label, colors } = noteColorChoices(note);
-  const color = note.color ?? colors[0].value;
+  const color = shownNoteColor(note);
   return (
     <div
       role="group"
@@ -111,12 +111,7 @@ function CanvasNoteColors({
             aria-label={`${label}: ${swatch.name}`}
             aria-pressed={color === swatch.value}
             disabled={actions.viewOnly}
-            onClick={() => {
-              // The pressed swatch changes nothing to see, so it must not
-              // leave a step for Undo either.
-              if (color !== swatch.value)
-                actions.updateNote(id, { color: swatch.value });
-            }}
+            onClick={() => actions.updateNote(id, { color: swatch.value })}
           >
             <span
               aria-hidden="true"

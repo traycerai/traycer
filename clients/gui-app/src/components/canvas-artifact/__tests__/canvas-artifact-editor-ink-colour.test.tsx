@@ -169,6 +169,46 @@ describe("the colour a new drawing starts in", () => {
   });
 });
 
+describe("a press on a swatch of a mark's bar", () => {
+  /** What the canvas has sent to be saved: each edit is a step for Undo. */
+  function editsSent(store: FixtureCanvasStore): number {
+    return store.peer.last.edits().length;
+  }
+
+  it("writes nothing for the colour the mark already shows", () => {
+    const store = mountEditor();
+    const seeded = editsSent(store);
+
+    // With no colour of its own, it shows Default.
+    pickColour("mark", "Drawing colour: Default");
+    expect(editsSent(store)).toBe(seeded);
+
+    pickColour("mark", "Drawing colour: Red");
+    expect(editsSent(store)).toBe(seeded + 1);
+
+    pickColour("mark", "Drawing colour: Red");
+    expect(editsSent(store)).toBe(seeded + 1);
+  });
+
+  it("goes by the mark's colour at the press, not the one its bar shows", () => {
+    const store = mountEditor();
+    pickColour("mark", "Drawing colour: Red");
+    const red = screen.getByRole("button", { name: "Drawing colour: Red" });
+    const before = editsSent(store);
+    // The mark turns blue as the press arrives: this listener runs ahead of
+    // the bar's own, with the bar still showing red.
+    red.addEventListener("click", () =>
+      store.updateNote("mark", { color: "#5086e8" }, false),
+    );
+
+    fireEvent.click(red);
+
+    // The blue, then the press's red over it.
+    expect(editsSent(store)).toBe(before + 2);
+    expect(colourOf(store, "mark")).toBe(RED);
+  });
+});
+
 describe("the bar of a selected drawing", () => {
   it("is down while a drawing tool is armed, whose layer lies over it", () => {
     mountEditor();

@@ -152,8 +152,7 @@ describe("CanvasNoteToolbar colour", () => {
   ] as const)(
     "labels a %s's swatches %s and writes only the colour",
     (type, role, defaultColor) => {
-      // A colour of its own that is neither, so both swatches are to be had.
-      const updateNote = mountToolbar({ type, color: "#123456" });
+      const updateNote = mountToolbar({ type });
       fireEvent.click(screen.getByRole("button", { name: `${role}: Blue` }));
       fireEvent.click(screen.getByRole("button", { name: /Default$/ }));
       expect(updateNote).toHaveBeenCalledTimes(2);
@@ -165,28 +164,26 @@ describe("CanvasNoteToolbar colour", () => {
     },
   );
 
-  // Writing it again would change nothing to see and still leave an Undo step.
-  it.each([
-    {
-      item: "a fresh mark",
-      note: { type: "rect" },
-      swatch: "Drawing colour: Default",
-    },
-    {
-      item: "a red line",
-      note: { type: "line", color: "#e45454" },
-      swatch: "Drawing colour: Red",
-    },
-  ] as const)(
-    "writes nothing for the swatch $item already has",
-    ({ note, swatch }) => {
-      const updateNote = mountToolbar(note);
-      const pressed = screen.getByRole("button", { name: swatch });
-      expect(pressed.getAttribute("aria-pressed")).toBe("true");
+  // `type` is optional on a note, and one without it is a Note.
+  it("shows Default pressed for a note with no type and no colour", () => {
+    mountToolbar({ text: "Hi" });
 
-      fireEvent.click(pressed);
+    const fill = screen.getByRole("button", { name: "Note colour: Default" });
 
-      expect(updateNote).not.toHaveBeenCalled();
-    },
-  );
+    expect(fill.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  // Whether a press changes anything is for the editor, which has the item as
+  // it is by then; this bar may be a render behind.
+  it("passes on a press of the swatch it shows as pressed", () => {
+    const updateNote = mountToolbar({ type: "line", color: "#e45454" });
+    const pressed = screen.getByRole("button", { name: "Drawing colour: Red" });
+    expect(pressed.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(pressed);
+
+    expect(updateNote).toHaveBeenCalledExactlyOnceWith(NOTE_ID, {
+      color: "#e45454",
+    });
+  });
 });
