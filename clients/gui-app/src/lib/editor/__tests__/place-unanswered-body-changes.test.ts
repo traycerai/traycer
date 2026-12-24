@@ -111,7 +111,7 @@ function place(
     {
       previous: new Map(),
       translated: new Map(),
-      takenBack: Y.createDeleteSet(),
+      unanswered: { all: Y.createDeleteSet(), takenBack: Y.createDeleteSet() },
       client: undefined,
       served: undefined,
     },

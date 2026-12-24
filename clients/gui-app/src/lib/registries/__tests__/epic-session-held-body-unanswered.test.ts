@@ -110,6 +110,59 @@ it("puts a word typed in the middle into its line as the computer goes and the p
   expect(rig.snapshot().shown).toEqual(typedInMiddle);
 });
 
+const splitsBeforeOne: BodyEdit = (body) => {
+  const line = body.get(0);
+  const text = line instanceof Y.XmlElement ? line.get(0) : null;
+  if (!(text instanceof Y.XmlText)) throw new Error("expected text");
+  body.doc?.transact(() => {
+    text.delete(text.length - " one".length, " one".length);
+    const rest = new Y.XmlElement("paragraph");
+    rest.push([new Y.XmlText(" one")]);
+    body.insert(1, [rest]);
+  });
+};
+
+/** The server they were typed on has the deletion, and joins both later. */
+it.each([
+  {
+    then: "deletes another one in the line",
+    next: edits.remove(0, "zwei"),
+    own: ["alpha Zug one"],
+  },
+  {
+    then: "presses Enter after it",
+    next: splitsBeforeOne,
+    own: ["alpha zwei Zug", " one"],
+  },
+])(
+  "leaves the pool's line as it is where the writer types a word and then $then",
+  async ({ next, own }) => {
+    const rig = await openReleaseRig({
+      name: `unanswered-middle-then-${String(own.length)}`,
+      paragraphs: [known],
+      minors: nobodyKnows,
+      staysOnComputer: true,
+    });
+    const { receipt } = rig.saveSourceSeed(72);
+    const seed = paragraphBodyDoc(rig.artifactId, [known], 4101);
+    rig.sameComputerAway();
+    rig.typeWithoutSending(edits.after(0, "zwei", "Zug"));
+    rig.typeWithoutSending(next);
+    const pool = await rig.openPoolFromComputer({
+      position: 72,
+      update: Y.encodeStateAsUpdate(seed),
+      receipt: { ...receipt, docGuid: "somebody-else" },
+    });
+    seed.destroy();
+    await pool.deliverSeed();
+    await waitFor(async () => {
+      await pool.acknowledgeWrites();
+      expect(pool.saved()).toEqual([known, ...own]);
+    });
+    expect(rig.snapshot().shown).toEqual([known, ...own]);
+  },
+);
+
 function lineBreak(): Y.XmlElement {
   return new Y.XmlElement("hardBreak");
 }

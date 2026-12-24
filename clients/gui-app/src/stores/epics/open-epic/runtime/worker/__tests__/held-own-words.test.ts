@@ -169,9 +169,15 @@ class Writer {
   edit(mutate: () => void): void {
     const sequence = this.next++;
     const basis = { previous: null, update: Y.encodeStateAsUpdate(this.doc) };
-    const before = Y.encodeStateVector(this.doc);
+    // As the editor sends it: with the deletions of this edit alone.
+    const sent: Uint8Array[] = [];
+    const record = (update: Uint8Array): void => {
+      sent.push(update);
+    };
+    this.doc.on("update", record);
     this.doc.transact(mutate);
-    const raw = Y.encodeStateAsUpdate(this.doc, before);
+    this.doc.off("update", record);
+    const raw = Y.mergeUpdates(sent);
     const capture = this.reader.capture(history, sequence, basis, raw);
     this.held.push({
       sequence,
@@ -1637,16 +1643,145 @@ describe.each(paths)(
       expect(shape(after)).toEqual([html(P("alpha zwei Zu one"))]);
     });
 
-    it("stands in the line where a letter deleted after it stays", () => {
-      const typing = writer();
-      typing.deleteAt([0], 0);
+    /** The first line and its first text. */
+    const first = (
+      doc: Y.Doc,
+      visit: (leaf: Y.XmlText, paragraph: Y.XmlFragment) => void,
+    ): void =>
+      withParagraph(doc, [0], (paragraph) => {
+        const leaf = paragraph.get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+        visit(leaf, paragraph);
+      });
+    const deletesZwei = (typing: Writer): void => {
+      const at = shape(typing.doc)[0].indexOf("zwei") - "<paragraph>".length;
+      for (const key of [4, 3, 2, 1, 0]) typing.deleteAt([0], at + key);
+    };
+    const typesZug = (typing: Writer): void => {
+      const at = shape(typing.doc)[0].indexOf("one") - "<paragraph>".length;
+      typing.typeAt([0], at, word);
+    };
+    it.each([
+      {
+        name: "typed the word and then deleted another one in the line",
+        edits: [typesZug, deletesZwei],
+        own: [P("alpha Zug one")],
+      },
+      {
+        name: "deleted a word in the line and then typed this one",
+        edits: [deletesZwei, typesZug],
+        own: [P("alpha Zug one")],
+      },
+      {
+        name: "typed the word and pressed Enter after it",
+        edits: [
+          typesZug,
+          (typing: Writer) =>
+            typing.edit(() => {
+              first(typing.doc, (leaf) =>
+                leaf.delete("alpha zwei Zug".length, " one".length),
+              );
+              typing.doc.getXmlFragment(bodyName).insert(1, [build(P(" one"))]);
+            }),
+        ],
+        own: [P("alpha zwei Zug"), P(" one")],
+      },
+      {
+        name: "typed the word and set a line break after it",
+        edits: [
+          typesZug,
+          (typing: Writer) =>
+            typing.edit(() =>
+              first(typing.doc, (leaf, paragraph) => {
+                leaf.delete("alpha zwei Zug".length, " one".length);
+                paragraph.insert(1, [
+                  new Y.XmlElement("hardBreak"),
+                  new Y.XmlText(" one"),
+                ]);
+              }),
+            ),
+        ],
+        own: null,
+      },
+      {
+        name: "typed the word and set a mention after it",
+        edits: [
+          typesZug,
+          (typing: Writer) =>
+            typing.edit(() =>
+              first(typing.doc, (leaf, paragraph) => {
+                const mention = new Y.XmlElement("mention");
+                mention.setAttribute("id", "A");
+                leaf.delete("alpha zwei Zug".length, " one".length);
+                paragraph.insert(1, [mention, new Y.XmlText(" one")]);
+              }),
+            ),
+        ],
+        own: null,
+      },
+    ])("stays out of the line where the writer $name", ({ edits, own }) => {
+      const typing = new Writer(replica(101, [P(line), P("Last")]), 1);
+      for (const edit of edits) edit(typing);
+      const { after, update } = stage(
+        path,
+        replica(301, [P(line), P("Last")]),
+        typing.held,
+        new OwedBodyWork(),
+      );
+      const written = shape(typing.doc).slice(0, -1);
+      expect(shape(after)).toEqual([
+        html(P(line)),
+        ...written,
+        html(P("Last")),
+      ]);
+      if (own !== null) expect(written).toEqual(own.map(html));
+      expect(update && Y.decodeUpdate(update).ds.clients.has(301)).toBe(false);
+    });
+
+    it("stays out of the line where someone else deleted in it between two keys", () => {
+      const typing = new Writer(replica(101, [P(line)]), 1);
+      typing.typeAt([0], "alpha zwei ".length, "Zu");
+      first(typing.doc, (leaf) => leaf.delete(0, "alpha ".length));
+      typing.typeAt([0], "zwei Zu".length, "g ");
       const { after } = stage(
         path,
         replica(301, [P(line)]),
         typing.held,
         new OwedBodyWork(),
       );
-      expect(shape(after)).toEqual([html(P("alpha zwei Zug one"))]);
+      expect(shape(after)[0]).toBe(html(P(line)));
+      expect(shape(after).join().split("Zu")).toHaveLength(2);
+    });
+
+    it("stands in the line where the writer deleted in another line", () => {
+      const typing = new Writer(replica(101, [P(line), P("other words")]), 1);
+      typing.typeAt([0], "alpha zwei ".length, word);
+      for (let count = 0; count < 6; count++) typing.backspace([1]);
+      const { after } = stage(
+        path,
+        replica(301, [P(line), P("other words")]),
+        typing.held,
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toEqual(
+        [P("alpha zwei Zug one"), P("other words")].map(html),
+      );
+    });
+
+    it("stands in the line where the writer made it bold", () => {
+      const typing = writer();
+      typing.edit(() =>
+        first(typing.doc, (leaf) =>
+          leaf.format("alpha zwei ".length, "Zug".length, { bold: {} }),
+        ),
+      );
+      const { after } = stage(
+        path,
+        replica(301, [P(line)]),
+        typing.held,
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toEqual(shape(typing.doc));
     });
 
     it("is there once where one of two equal lines is gone", () => {
