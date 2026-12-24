@@ -9,9 +9,9 @@ import remarkRehype from "remark-rehype";
 import { unified } from "unified";
 import {
   AGENT_REFERENCE_REHYPE_PLUGINS,
-  PRODUCT_REHYPE_PLUGINS,
+  markdownRehypePlugins,
 } from "./plugins/product-rehype-plugins";
-import { extendAssistantImageSanitizeSchema } from "./plugins/rehype-sanitize-schema";
+import { markdownSanitizeSchema } from "./plugins/rehype-sanitize-schema";
 
 /**
  * A reply's Markdown parsed as `AgentReferenceMarkdown` draws it, for readers
@@ -31,9 +31,8 @@ const BLOCK_PROCESSOR = unified()
   .use(remarkDisableIndentedCode)
   .use(remarkRehype, { allowDangerousHtml: true })
   .use(rehypeRaw)
-  .use(PRODUCT_REHYPE_PLUGINS)
-  .use(AGENT_REFERENCE_REHYPE_PLUGINS)
-  .use(rehypeSanitize, extendAssistantImageSanitizeSchema(defaultSchema))
+  .use(markdownRehypePlugins(AGENT_REFERENCE_REHYPE_PLUGINS))
+  .use(rehypeSanitize, markdownSanitizeSchema("assistant")(defaultSchema))
   .freeze();
 
 /**

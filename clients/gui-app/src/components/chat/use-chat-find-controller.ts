@@ -730,7 +730,7 @@ export function useChatFindController(
   useLayoutEffect(() => {
     if (tileFindContext === null) return undefined;
 
-    const markdownTexts = new DrawnMarkdownTexts();
+    let markdownTexts = new DrawnMarkdownTexts();
     const adapter = createChatFindAdapter({
       tileInstanceId: instanceId,
       getRows: (query) => {
@@ -756,6 +756,9 @@ export function useChatFindController(
             markdownText,
           },
         );
+      },
+      releaseRows: () => {
+        markdownTexts = new DrawnMarkdownTexts();
       },
       // A card's conversation lives inside one loaded turn: the windowed
       // line's caveat and the transcript placement describe transcript rows,
