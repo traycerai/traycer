@@ -7,7 +7,8 @@ import { useOpenBotSkills } from "@/hooks/skill-store/use-open-bot-skills";
 export function BotSkillsField(props: {
   readonly taskId: string;
   readonly chatId: string;
-  readonly hostId: string;
+  /** The computer the bot runs on, null where its task names none. */
+  readonly hostId: string | null;
 }): ReactNode {
   const { taskId, chatId, hostId } = props;
   const labelId = useId();

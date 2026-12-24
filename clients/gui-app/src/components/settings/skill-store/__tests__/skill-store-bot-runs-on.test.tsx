@@ -89,12 +89,11 @@ function mountBesideBot(
   vi.spyOn(directory, "findById").mockImplementation((id) =>
     id === OWN_SANDBOX.hostId ? OWN_SANDBOX : findById(id),
   );
-  const contextsKey = [
-    ...hostQueryKeys.method(OWN_COMPUTER, "epic.getTaskContexts", {
-      taskIds: [RELEASE_TASK_ID],
-    }),
+  const contextsKey = hostQueryKeys.epicTaskContexts(
+    OWN_COMPUTER,
     SIGNED_IN_USER,
-  ];
+    [RELEASE_TASK_ID],
+  );
   // The page's client drops an answer nothing reads as a query.
   harness.queryClient.setQueryDefaults(contextsKey, { gcTime: Infinity });
   return ({ grant, ownerEnvironmentId }) =>

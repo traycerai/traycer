@@ -895,18 +895,24 @@ export interface CachedTaskContext {
  * A task's context from whichever cached `epic.getTaskContexts` batch already
  * resolved it. Several surfaces batch the same lookup under different id sets
  * (the tab strip asks for every open tab at once), so a single-task reader
- * can start from their answer instead of waiting on its own round trip.
+ * can start from their answer instead of waiting on its own round trip. Of
+ * several batches that hold the task, the newest answers.
  */
 export function findCachedTaskContext(
   queryClient: QueryClient,
   scope: CloudEpicTasksCacheScope,
   taskId: string,
 ): CachedTaskContext | null {
-  const cachedBatches = queryClient.getQueriesData<GetTaskContextsResponse>({
-    predicate: (query) =>
-      epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope),
-  });
-  for (const [, response] of cachedBatches) {
+  const newestFirst = queryClient
+    .getQueryCache()
+    .findAll({
+      predicate: (query) =>
+        epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope),
+    })
+    .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt);
+  for (const { queryKey } of newestFirst) {
+    const response =
+      queryClient.getQueryData<GetTaskContextsResponse>(queryKey);
     const resolution = response?.tasks[taskId];
     if (response === undefined || !isFoundTaskContext(resolution)) continue;
     return {

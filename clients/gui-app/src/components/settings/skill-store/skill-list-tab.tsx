@@ -1,5 +1,5 @@
 import { useRef, type ReactNode, type Ref } from "react";
-import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { isSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { ChevronRight, Search } from "lucide-react";
 import { useEnvironmentOverrideHosts } from "@/components/settings/environment/environment-host-controls-model";
 import { ClearFiltersButton } from "@/components/home/toolbar/clear-filters-button";
@@ -134,10 +134,10 @@ function RunsOnLine(props: {
   const teamTask = useIsTeamTask(taskId, props.personalId);
   const computer = useHostDirectoryEntry(hostId);
   if (!teamTask || computer === null) return null;
-  const sandbox =
-    isRemoteHostDirectoryEntry(computer) && computer.sandbox !== null;
   return (
-    <p className="text-ui-sm text-muted-foreground">{runsOnYourOwn(sandbox)}</p>
+    <p className="text-ui-sm text-muted-foreground">
+      {runsOnYourOwn(isSandboxHostDirectoryEntry(computer))}
+    </p>
   );
 }
 
