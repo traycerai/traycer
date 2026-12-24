@@ -7,11 +7,15 @@ import {
 } from "react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import { useEnvironmentStatusModel } from "@/components/settings/environment/use-environment-status-model";
 import { useHostsRunningConfigurationRead } from "@/components/settings/environment/use-hosts-running-configuration";
-import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
+import type {
+  HostsRunningConfiguration,
+  RunningHost,
+} from "@/components/settings/environment/hosts-running-configuration-model";
 import type { LocalPickerRow } from "@/components/settings/environment/environment-picker-model";
 import { isEnvironmentComputer } from "@/components/settings/environment/environment-picker-model";
 import {
@@ -21,15 +25,20 @@ import {
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
 import {
   hostEnvironmentBindingQueryKey,
+  readsHostBindingsFromPool,
   useHostEnvironmentBindings,
 } from "@/hooks/environment/use-host-environment-bindings-query";
 import type { HostRpcRegistry } from "@/lib/host";
-import { queryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, queryKeys } from "@/lib/query-keys";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
-import type { EnvironmentPick } from "@/lib/settings-environment-pages";
+import type {
+  ConfigurationPick,
+  EnvironmentPick,
+} from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useRemoteSessionPollReadiness } from "@/hooks/agent/use-host-reachability";
 import { useHostLease } from "@/hooks/host/use-host-lease";
@@ -49,12 +58,12 @@ interface HostEntryReads {
   readonly failed: boolean;
   readonly refusalCount: number;
   readonly refusalIdentity: string | null;
-  /** The host's own status read stands failed: reads it again. */
-  readonly retryStatus: (() => void) | null;
   /**
-   * Asks the failed reads again. After an abandon it asks again for the
-   * binding the abandon rests on too.
+   * The host's own status read stands failed, and the account's answers do
+   * not place the host without it: asks again, as `retry` does.
    */
+  readonly retryStatus: (() => void) | null;
+  /** Asks again for the failed reads, and for the account's answers. */
   readonly retry: () => void;
   /** The window's default environment is known in this render. */
   readonly defaultResolved: boolean;
@@ -63,6 +72,21 @@ interface HostEntryReads {
 export interface HostEntryResolution extends HostEntryReads {
   /** `null` while undecided, and with no host named. */
   readonly outcome: HostEntryOutcome | null;
+  /**
+   * What the account answers for the host, and the host list `outcome` was
+   * looked up in.
+   */
+  readonly account: {
+    /**
+     * `outcome` is only as current as the account's answers: they do not
+     * place the host, or they place it before its own status has spoken.
+     */
+    readonly decides: boolean;
+    /** That host list's query entry (`listEntryHash`). */
+    readonly listEntryHash: string | null;
+    /** `retry`, and whether both the binding and the host list answered. */
+    readonly reread: () => Promise<boolean>;
+  };
 }
 
 /** Resolves a named entry before letting any Settings host panel read. */
@@ -77,7 +101,8 @@ export function useSettingsHostEntry(): HostEntryReads & {
   // The request this render resolves: a reopen of the same computer is a new
   // request, and an answer read for the old one never acts on it.
   const targetAct = useSettingsHostScopeStore((s) => s.pendingAct);
-  const { outcome, ...reads } = useHostEntryResolution(targetHostId);
+  const resolution = useHostEntryResolution(targetHostId);
+  const { outcome } = resolution;
   // Host status, binding and membership arrive independently. The target
   // stays pending until they identify its environment or prove it cannot be
   // placed; an older answer must never complete or abandon a newer request.
@@ -100,38 +125,109 @@ export function useSettingsHostEntry(): HostEntryReads & {
     picks.followPick(targetAct, outcome.pick);
     store.completeHostEntry(outcome.host, outcome.pick);
   }, [outcome, targetAct]);
-  return { ...reads, undecided: outcome === null };
+  return { ...resolution, undecided: outcome === null };
 }
 
 /**
  * Whether Settings can open on a host by name, and on which configuration:
- * the host's own, by its status and its binding, never the one Settings
- * shows. The named entry above acts on the outcome; a caller that has to know
- * it before opening Settings reads it here, so the two cannot disagree.
+ * the host's own, never the one Settings shows. The named entry above acts on
+ * the outcome; a caller that has to know it before opening Settings reads it
+ * here, so the two cannot disagree.
+ *
+ * The account places a host by itself when its binding names a configuration
+ * and that configuration's own host list has the host in it, by the rule the
+ * Hosts page lists it by: the page then opens whether or not the host
+ * answers. The host's own status is waited for only when those two do not
+ * place it, which is how a computer with its own settings is told apart. A
+ * host that has already said it runs its own settings is never placed by the
+ * account.
  */
 export function useHostEntryResolution(
   targetHostId: string | null,
 ): HostEntryResolution {
-  const statusAbsent = useTargetStatusAbsent(targetHostId);
   const options = useHostOptions();
   const scope = useHostScopeFor(WINDOW_HOST_SELECTION);
   const status = useEnvironmentStatusModel(scope);
-  const local = status.picker.localRows.find(
+  const target = scope.hosts.find((host) => host.hostId === targetHostId);
+  const own = useTargetStatus(targetHostId, target, status.statuses);
+  const localRow = status.picker.localRows.find(
     (row) => row.hostId === targetHostId,
   );
-  const target = scope.hosts.find((host) => host.hostId === targetHostId);
+  // A row can also stand for a computer that has only gone silent.
+  const local = own.unread && !own.answered ? undefined : localRow;
+  const place = useTargetPlacement(
+    targetHostId,
+    local === undefined && target !== undefined,
+    own.unread,
+  );
+  const outcome = resolveSettingsHostEntry({
+    targetHostId,
+    targetMissing:
+      target === undefined && options.listsResolved && !options.listsFailed,
+    unread: own.unread,
+    local,
+    place,
+  });
+  const queryClient = useQueryClient();
+  const reread = async (): Promise<boolean> => {
+    if (targetHostId === null) return false;
+    if (own.state === "failed") {
+      redialHostForRetry(targetHostId);
+      void queryClient.refetchQueries({
+        queryKey: statusQueryKey(targetHostId),
+      });
+    } else {
+      // Reads the host's status again first: one that went back to its own
+      // settings refuses its binding.
+      place.retryFailedBinding();
+    }
+    return rereadAccount(queryClient, targetHostId, place.listEntryHash);
+  };
+  const retry = (): void => {
+    void reread();
+  };
+  return {
+    retryStatus:
+      own.state === "failed" && place.member === undefined && !place.awaited
+        ? retry
+        : null,
+    refusalCount: place.refusalCount,
+    refusalIdentity: place.refusalIdentity,
+    failed: !own.unread && place.failed,
+    retry,
+    outcome,
+    account: {
+      decides:
+        outcome?.kind === "abandon" ||
+        (place.member !== undefined && !place.confirmed),
+      listEntryHash: place.listEntryHash,
+      reread,
+    },
+    defaultResolved: status.picker.defaultPick.kind !== "unresolved",
+  };
+}
+
+interface TargetStatus {
+  readonly state: "ready" | "failed" | "retrying";
+  /** The host has yet to say where its settings live. */
+  readonly unread: boolean;
+  /** It has said so at least once, whatever its latest read did. */
+  readonly answered: boolean;
+}
+
+/** What the named host's own status read says, and how that read stands. */
+function useTargetStatus(
+  targetHostId: string | null,
+  target: HostScopeOption | undefined,
+  statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>,
+): TargetStatus {
+  const statusAbsent = useTargetStatusAbsent(targetHostId);
   const queryClient = useQueryClient();
   const subscribe = useQueryEntrySubscribe(statusQueryKeyOf(targetHostId));
-  const readStatusState = useCallback((): "ready" | "failed" | "retrying" => {
+  const readStatusState = useCallback((): TargetStatus["state"] => {
     if (targetHostId === null || target?.connectable !== true || statusAbsent)
       return "ready";
-    const state = queryClient.getQueryState(
-      queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
-        targetHostId,
-        "environment.status",
-        {},
-      ),
-    );
+    const state = queryClient.getQueryState(statusQueryKey(targetHostId));
     // A no-data retry clears the error, but retains its failed-attempt count.
     if (
       state?.status === "pending" &&
@@ -145,79 +241,90 @@ export function useHostEntryResolution(
   // The status map exposes only data: an error can leave its null unchanged.
   // Advertised or unnegotiated status methods hold a reachable target.
   // Offline and known-legacy targets keep their existing entry paths.
-  const statusState = useSyncExternalStore(subscribe, readStatusState);
+  const state = useSyncExternalStore(subscribe, readStatusState);
   useRereadLostStatusOnReturn(targetHostId, target);
-  const statusFailed = statusState !== "ready";
-  const unread = settingsHostEntryUnread(
-    target,
-    status.statuses,
-    statusFailed,
-    statusAbsent,
-  );
+  return {
+    state,
+    unread: settingsHostEntryUnread(
+      target,
+      statuses,
+      state !== "ready",
+      statusAbsent,
+    ),
+    answered:
+      targetHostId !== null && (statuses.get(targetHostId) ?? null) !== null,
+  };
+}
+
+interface TargetPlacement {
+  readonly candidate: ConfigurationPick;
+  /** The host, as the candidate's own host list names it. */
+  readonly member: RunningHost | undefined;
+  readonly listState: HostsRunningConfiguration["state"];
+  /** That list's query entry. */
+  readonly listEntryHash: string | null;
+  /** The binding stands beside the host's own status, not before it. */
+  readonly confirmed: boolean;
+  /** The account's binding for the host, or that host list, is still to come. */
+  readonly awaited: boolean;
+  /** The binding, or the host list a confirmed one names, was not read. */
+  readonly failed: boolean;
+  readonly refusalCount: number;
+  readonly refusalIdentity: string | null;
+  readonly retryFailedBinding: () => void;
+}
+
+function configurationOf(
+  binding: EnvironmentHostBinding | undefined,
+): ConfigurationPick {
+  return binding?.explicit === true
+    ? { kind: "team", environmentId: binding.environment.environmentId }
+    : { kind: "personal" };
+}
+
+/**
+ * The configuration the named host is bound to, and the host in that
+ * configuration's own list. `known` is a listed host that has not said it runs
+ * its own settings.
+ */
+function useTargetPlacement(
+  targetHostId: string | null,
+  known: boolean,
+  unread: boolean,
+): TargetPlacement {
+  // Without a pool only the host can name its configuration, and it is asked
+  // once its status has answered.
+  const asked = known && (!unread || readsHostBindingsFromPool());
   const bindings = useHostEnvironmentBindings(
-    targetHostId === null || local !== undefined || unread
-      ? []
-      : [targetHostId],
+    targetHostId === null || !asked ? [] : [targetHostId],
     targetHostId !== null,
   );
-  const binding =
-    targetHostId === null ? undefined : bindings.byHostId.get(targetHostId);
-  const candidate: Exclude<EnvironmentPick, { readonly kind: "local" }> =
-    binding?.explicit === true
-      ? { kind: "team", environmentId: binding.environment.environmentId }
-      : { kind: "personal" };
-  const { membership, refusalCount, refusalIdentity } =
-    useHostsRunningConfigurationRead(
-      candidate,
-      targetHostId !== null &&
-        local === undefined &&
-        !unread &&
-        binding !== undefined,
-    );
-  const outcome = resolveSettingsHostEntry({
-    targetHostId,
-    targetMissing:
-      target === undefined && options.listsResolved && !options.listsFailed,
-    unread,
-    local,
-    candidate,
-    bindingResolved: binding !== undefined,
-    membership,
-  });
-  const retryStatus = (): void => {
-    if (targetHostId === null) return;
-    redialHostForRetry(targetHostId);
-    void queryClient.refetchQueries({
-      queryKey: queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
-        targetHostId,
-        "environment.status",
-        {},
-      ),
-    });
-  };
+  const hostId = targetHostId ?? "";
+  const confirmed = unread ? undefined : bindings.byHostId.get(hostId);
+  const accountBinding = bindings.accountByHostId.get(hostId);
+  const binding = confirmed ?? accountBinding ?? undefined;
+  const candidate = configurationOf(binding);
+  const placeable = asked && binding !== undefined;
+  const { membership, refusalCount, refusalIdentity, listEntryHash } =
+    useHostsRunningConfigurationRead(candidate, placeable);
   return {
-    retryStatus: statusState === "failed" ? retryStatus : null,
+    candidate,
+    member:
+      placeable && membership.state === "ready"
+        ? membership.hosts.find((host) => host.hostId === targetHostId)
+        : undefined,
+    listState: membership.state,
+    listEntryHash,
+    confirmed: confirmed !== undefined,
+    awaited:
+      accountBinding === null ||
+      (accountBinding !== undefined && membership.state === "loading"),
+    failed:
+      bindings.failedHostIds.includes(hostId) ||
+      (confirmed !== undefined && membership.state === "failed"),
     refusalCount,
     refusalIdentity,
-    failed:
-      targetHostId !== null &&
-      (bindings.failedHostIds.includes(targetHostId) ||
-        (binding !== undefined && membership.state === "failed")),
-    retry: () => {
-      if (outcome?.kind === "abandon") {
-        void queryClient.refetchQueries({
-          queryKey: hostEnvironmentBindingQueryKey(
-            outcome.hostId,
-            readCloudChatViewerId(),
-          ),
-          exact: true,
-        });
-      }
-      bindings.retryFailed();
-      membership.retry();
-    },
-    outcome,
-    defaultResolved: status.picker.defaultPick.kind !== "unresolved",
+    retryFailedBinding: bindings.retryFailed,
   };
 }
 
@@ -310,7 +417,10 @@ function useTargetStatusAbsent(hostId: string | null): boolean {
   return hostId !== null && versions.get(hostId) === false;
 }
 
-/** Wait for a target row, and for its status only while the computer can answer. */
+/**
+ * The host itself has not said where its settings live: it has no row yet, or
+ * its status is unread while it can be asked.
+ */
 function settingsHostEntryUnread(
   target: HostScopeOption | undefined,
   statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>,
@@ -327,18 +437,59 @@ function settingsHostEntryUnread(
   );
 }
 
+/**
+ * Reads the account's answers again: `hostId`'s binding, and the host list
+ * filed under `listEntryHash`, or the account's environments while they name
+ * none to list. Whether every one of them answered.
+ */
+async function rereadAccount(
+  client: QueryClient,
+  hostId: string,
+  listEntryHash: string | null,
+): Promise<boolean> {
+  const cache = client.getQueryCache();
+  const reads = [
+    ...cache.findAll({
+      queryKey: hostEnvironmentBindingQueryKey(hostId, readCloudChatViewerId()),
+      exact: true,
+    }),
+    ...(listEntryHash === null
+      ? cache.findAll({
+          queryKey: hostQueryKeys.methodScope(
+            ENVIRONMENT_CLOUD_QUERY_SCOPE,
+            "environment.list",
+          ),
+        })
+      : cache.findAll({
+          predicate: (query) => query.queryHash === listEntryHash,
+        })),
+  ];
+  await Promise.all(
+    reads.map(({ queryKey }) =>
+      client.refetchQueries({ queryKey, exact: true }),
+    ),
+  );
+  return reads.every((query) => query.state.status === "success");
+}
+
 function resolveSettingsHostEntry(input: {
   readonly targetHostId: string | null;
   readonly targetMissing: boolean;
   readonly unread: boolean;
   readonly local: LocalPickerRow | undefined;
-  readonly candidate: EnvironmentPick;
-  readonly bindingResolved: boolean;
-  readonly membership: HostsRunningConfiguration;
+  readonly place: TargetPlacement;
 }): HostEntryOutcome | null {
+  const { place } = input;
   if (input.targetHostId === null) return null;
   if (input.targetMissing) {
     return { kind: "abandon", hostId: input.targetHostId };
+  }
+  if (place.member !== undefined) {
+    return {
+      kind: "complete",
+      pick: place.candidate,
+      host: { hostId: place.member.hostId, name: place.member.name },
+    };
   }
   if (input.unread) return null;
   if (input.local !== undefined) {
@@ -352,15 +503,7 @@ function resolveSettingsHostEntry(input: {
       host: { hostId: input.local.hostId, name: input.local.name },
     };
   }
-  if (!input.bindingResolved || input.membership.state !== "ready") return null;
-  const member = input.membership.hosts.find(
-    (host) => host.hostId === input.targetHostId,
-  );
-  return member === undefined
+  return place.confirmed && place.listState === "ready"
     ? { kind: "abandon", hostId: input.targetHostId }
-    : {
-        kind: "complete",
-        pick: input.candidate,
-        host: { hostId: member.hostId, name: member.name },
-      };
+    : null;
 }

@@ -868,15 +868,21 @@ rows go. A listed sandbox defaults to Personal while it runs Personal, without
 a Local status read. The stored default belongs to the window host it was derived for;
 a host change makes readers unresolved immediately, before upkeep runs.
 An explicit choice still takes precedence.
-A pending Settings host entry waits for a reachable computer's failed status
-read before asking for bindings. A completed handshake that explicitly lacks
-`environment.status` keeps the legacy entry path, without a status retry; an
-unnegotiated method still waits. It keeps “Finding your hosts…” with “Try again” after a
-failed attempt; that action retries the target status. An error holds the entry
-through a retry with cached data. An offline target keeps the existing
-binding path and offers no status retry; its observer reads again when the
-route returns. Unresolved picks ignore Personal membership results, including
-cached hosts.
+A pending Settings host entry opens on the account's word when that settles
+where the host belongs: the binding names a configuration, and that
+configuration's own host list has the host by the rule the Hosts page lists it
+by. A host that does not answer then opens as it does from that page. When the
+two do not place it, the entry waits for a reachable host's own status, which
+alone can say that it runs its own settings; a host that has said so is never
+placed by the account. A build without a pool has no such answer from the
+account and asks for bindings only after the status. A completed handshake that
+explicitly lacks `environment.status` keeps the legacy entry path, without a
+status retry; an unnegotiated method still waits. It keeps “Finding your hosts…”
+with “Try again” after a failed attempt; that action retries the target status
+and reads the account's answers again. An error holds the entry through a retry
+with cached data. An offline target keeps the existing binding path and offers
+no status retry; its observer reads again when the route returns. Unresolved
+picks ignore Personal membership results, including cached hosts.
 
 The Environment dropdown uses `useEnvironmentPick()`, and `PersonalPageFrame`
 decides each Environment page's source, one rule per pick. A team and
@@ -1715,7 +1721,7 @@ of the person's access leave the selection as it is (`EnvironmentPickUpkeep`,
 selection the account's host lists no longer name is dropped on every
 configuration.
 Named entry points share `carryViewedHostIntoSettingsScope`: hold the target
-pending, resolve its Local row or confirm Personal/team membership, then set
+pending, confirm Personal/team membership or resolve its Local row, then set
 the environment pick and its host selection.
 Membership, discovery and Personal's computer lists use the unscoped
 `useHostScopeFor(WINDOW_HOST_SELECTION)` beneath that selection.
@@ -6275,7 +6281,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
   an agent's hover card, asks for this page (`requestSandboxPage`), and only a
   Sandboxes row's leaves a way back. `SandboxPageRequestHost`, at the app root,
   asks the resolver a named entry uses (`useHostEntryResolution`), so what it
-  opens the page never abandons. While there is no page to open, a dialog says
+  opens the page never abandons. What the account answered before the press may
+  miss a sandbox that has just joined its configuration, so it is read again
+  before it decides anything. While there is no page to open, a dialog says
   so: the sandbox is being looked up, still starting (the page opens by itself),
   being destroyed, gone, failed before it had a page, or could not be read.
   On a sandbox, Secrets keeps grants, readiness and network

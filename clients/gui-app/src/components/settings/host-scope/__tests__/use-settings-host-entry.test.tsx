@@ -46,6 +46,7 @@ const harness = vi.hoisted(() => ({
   personalMembershipHostIds: [] as string[],
   teamMembershipHostIds: [] as string[],
   bindingRequests: [] as string[],
+  retryFailedBindings: vi.fn(),
   membershipState: "ready" as "ready" | "loading" | "failed",
   defaultPick: { kind: "personal" } as EnvironmentPick,
 }));
@@ -176,7 +177,8 @@ vi.mock(
         ]),
         ownSettingsHostIds: [],
         failedHostIds: [],
-        retryFailed: () => undefined,
+        accountByHostId: new Map(),
+        retryFailed: harness.retryFailedBindings,
       };
     },
   }),
@@ -415,6 +417,7 @@ async function neverReadOfflineOutcome(
   rendered.unmount();
   useSettingsHostScopeStore.getState().reset();
   harness.bindingRequests = [];
+  harness.retryFailedBindings.mockReset();
   return outcome;
 }
 
@@ -1813,7 +1816,7 @@ describe("Settings entry host resolution", () => {
     );
   });
 
-  it("reads the binding again when an abandoned resolution is retried", async () => {
+  it("retries failed bindings, and reads this one again, when an abandoned resolution is retried", async () => {
     entryClient = makeClient();
     const target = {
       ...targetOption("not-a-member", "remote"),
@@ -1849,6 +1852,7 @@ describe("Settings entry host resolution", () => {
     act(() => rendered.result.current.retry());
 
     await waitFor(() => expect(readBinding).toHaveBeenCalledTimes(2));
+    expect(harness.retryFailedBindings).toHaveBeenCalledOnce();
   });
 
   it.each([

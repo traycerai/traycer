@@ -1,9 +1,15 @@
 // What a person gets after pressing a sandbox's Details: the root request
 // host, the real Settings resolver and the real sandbox list query, over the
-// account's host lists and hosts. Only the network edge and platform are
-// stood in.
+// account's cloud and the sandbox's own machine.
 // First: registers the Settings shell's boundary mocks and its reset.
-import "@/components/settings/hosts/__tests__/hosts-moved-computer-fixture";
+import {
+  account,
+  machine,
+  mountAccount,
+  renderSettings,
+  SUBJECT_HOST as SANDBOX_HOST,
+  TEAM,
+} from "./account-hosts-fixture";
 import {
   act,
   fireEvent,
@@ -14,35 +20,22 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { SandboxPageRequestHost } from "@/components/hosts/sandbox-page-request-host";
-import { MovedComputerShell } from "@/components/settings/hosts/__tests__/hosts-moved-computer-shell";
-import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { TEST_TEAM_A_ID } from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
 import {
   deferred,
-  DEVELOPMENT_MANIFEST,
-  listItem,
-  mountWindowHost,
   PERSONAL_ENV,
-  PERSONAL_ENVIRONMENT,
-  personalStatusHandler,
   shownHostName,
   TEAM_ID,
-  WINDOW_HOST_ID,
-  type Deferred,
 } from "@/components/settings/personal/__tests__/local-pick-computer-away-support";
 import { world } from "@/components/settings/personal/__tests__/local-pick-computer-away-mocks";
-import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   sandboxListQueryOptions,
   sandboxListReadBoundary,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxFailedRowLine } from "@/lib/sandboxes/sandbox-row-lines";
 import {
@@ -51,68 +44,26 @@ import {
   requestSandboxPage,
   useSandboxPageRequestStore,
 } from "@/stores/sandboxes/sandbox-page-request-store";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
-/** A host the team page harness can dial. */
-const SANDBOX_HOST = "host-a";
 const SANDBOX_ID = "sbx_1";
 const SANDBOX_NAME = "build-box";
-const TEAM = { id: TEST_TEAM_A_ID, name: "Team T" };
-const TEAM_ENVIRONMENT = {
-  ...PERSONAL_ENVIRONMENT,
-  environmentId: TEAM_ID,
-  ownerKind: "organization" as const,
-  ownerId: TEAM.id,
-  roomId: "room-team",
-  label: TEAM.name,
-  effectiveRole: "editor" as const,
-  kind: "team" as const,
-  providerHandle: "handle-team",
-};
-
-/** What the account's cloud and hosts answer; a case changes it as it goes. */
-const account: {
-  /** The sandbox list's rows, or `null` while it cannot be read. */
-  sandboxes: readonly SandboxSummary[] | null;
-  /** The configuration the sandbox's host says it runs. */
-  binding: "personal" | "team";
-  personalMembers: readonly string[];
-  teamMembers: readonly string[];
-  holdSandboxList: Deferred | null;
-  holdHostList: Deferred | null;
-  bindingReads: number;
-} = {
-  sandboxes: [],
-  binding: "personal",
-  personalMembers: [],
-  teamMembers: [],
-  holdSandboxList: null,
-  holdHostList: null,
-  bindingReads: 0,
-};
+const LISTED = [{ hostId: SANDBOX_HOST, kind: "sandbox" as const }];
+/** How often a sandbox that is still starting is looked up again. */
+const STARTING_POLL_MS = 5_000;
 
 const openSettings = vi.fn();
 const settingsStandIn = systemTabModalApiFixture(openSettings);
 
 beforeEach(() => {
-  account.sandboxes = [];
-  account.binding = "personal";
-  account.personalMembers = [];
-  account.teamMembers = [];
-  account.holdSandboxList = null;
-  account.holdHostList = null;
-  account.bindingReads = 0;
   openSettings.mockReset();
 });
 
 afterEach(() => {
-  account.holdSandboxList?.resolve();
-  account.holdHostList?.resolve();
   clearSandboxPageRequest();
   setSystemTabModalApi(null);
   useSettingsSectionStore.getState().setSection("general");
@@ -134,91 +85,9 @@ function listSandboxHost(team: { id: string; name: string } | null): void {
   world.options = null;
 }
 
-function mountAccount(): TeamPageHarness {
-  recordNegotiatedHostManifest(SANDBOX_HOST, {
-    ...DEVELOPMENT_MANIFEST,
-    "environment.host.read": { major: 1, minor: 1 },
-  });
-  recordNegotiatedHostManifest(WINDOW_HOST_ID, DEVELOPMENT_MANIFEST);
-  world.registry = [listItem(WINDOW_HOST_ID, "connectable")];
-  world.directory = [mockLocalHostEntry];
-  world.activeHostId = WINDOW_HOST_ID;
-  world.options = null;
-  mountTestSelectionAuthority({
-    hosts: [
-      {
-        hostId: WINDOW_HOST_ID,
-        kind: "local",
-        teamOwned: false,
-        route: "relay",
-      },
-    ],
-    localHostId: WINDOW_HOST_ID,
-    readyComputers: [WINDOW_HOST_ID],
-    pool: "disabled",
-  });
-  const harness = mountWindowHost({
-    ...personalStatusHandler("moved"),
-    "environment.host.read": () => {
-      account.bindingReads += 1;
-      return {
-        hostId: SANDBOX_HOST,
-        environment:
-          account.binding === "team" ? TEAM_ENVIRONMENT : PERSONAL_ENVIRONMENT,
-        explicit: account.binding === "team",
-        enrolledByUserId: null,
-        canUnbind: false,
-        sharingGeneration: null,
-      };
-    },
-    "environment.list": () => ({
-      environments: [PERSONAL_ENVIRONMENT, TEAM_ENVIRONMENT],
-    }),
-    "environment.host.list": async (params) => {
-      await account.holdHostList?.promise;
-      const members =
-        params.environmentId === PERSONAL_ENV
-          ? account.personalMembers
-          : account.teamMembers;
-      return {
-        hosts: members.map((hostId) => ({
-          ...reachableHost,
-          hostId,
-          hostLabel: hostId,
-        })),
-      };
-    },
-  });
-  // The app's own cache ages: a list read a moment ago is not read again by
-  // mounting one more reader of it.
-  harness.queryClient.setDefaultOptions({
-    queries: {
-      ...harness.queryClient.getDefaultOptions().queries,
-      staleTime: 60_000,
-      gcTime: 60_000,
-    },
-  });
-  useAuthStore.setState({
-    contextMetadata: { userId: "user-me", username: "user-me" },
-  });
-  vi.spyOn(harness.auth, "listSandboxes").mockImplementation(
-    async (): Promise<SandboxListFetchResult> => {
-      await account.holdSandboxList?.promise;
-      return account.sandboxes === null
-        ? refusal(503, "unavailable")
-        : { kind: "ok", response: { sandboxes: [...account.sandboxes] } };
-    },
-  );
-  return harness;
-}
-
 /** The app root's request host beside the real Settings. */
 function renderWithSettings(harness: TeamPageHarness): void {
-  render(
-    <MovedComputerShell harness={harness} probePersonal={false}>
-      <SandboxPageRequestHost />
-    </MovedComputerShell>,
-  );
+  renderSettings(harness, <SandboxPageRequestHost />);
 }
 
 /** The request host alone, over a Settings that records what it is asked. */
@@ -240,15 +109,41 @@ function findDialog(title: string): Promise<HTMLElement> {
   return screen.findByRole("dialog", { name: title }, { timeout: 5_000 });
 }
 
+/** Everything the dialog says from now on. */
+function watchDialog(): () => string {
+  const said: string[] = [];
+  const observer = new MutationObserver(() => {
+    said.push(dialog()?.textContent ?? "");
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  return () => {
+    observer.disconnect();
+    return said.join(" ");
+  };
+}
+
+/** The request opened the sandbox's Overview in the stood-in Settings. */
+async function opensSandboxOverview(): Promise<void> {
+  await waitFor(() =>
+    expect(openSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        section: "host",
+        tab: "overview",
+        hostId: SANDBOX_HOST,
+      }),
+    ),
+  );
+  await waitFor(() => expect(dialog()).toBeNull());
+}
+
 /** Settings ▸ Hosts shows the sandbox's Overview, and nothing covers it. */
-async function showsSandboxOverview(): Promise<void> {
+async function showsSandboxOverview(name: string): Promise<void> {
   await waitFor(
     () => {
-      // The host record's own name heads the Overview.
-      expect(shownHostName()).toBe("Sandbox");
+      expect(shownHostName()).toBe(name);
       expect(dialog()).toBeNull();
     },
-    { timeout: 12_000 },
+    { timeout: 5_000 },
   );
   expect(useSettingsSectionStore.getState().section).toBe("host");
   expect(
@@ -273,13 +168,13 @@ describe("a sandbox's page, asked for by its id", () => {
     const harness = mountAccount();
     listSandboxHost(null);
     account.sandboxes = [row({})];
-    account.personalMembers = [SANDBOX_HOST];
+    account.personalMembers = LISTED;
     useHostsPageStore.getState().selectTab("updates");
     renderWithSettings(harness);
 
     act(() => requestSandboxPage(SANDBOX_ID, null));
 
-    await showsSandboxOverview();
+    await showsSandboxOverview("Sandbox");
     expect(screen.queryByTestId("hosts-return-link")).toBeNull();
   });
 
@@ -288,12 +183,12 @@ describe("a sandbox's page, asked for by its id", () => {
     listSandboxHost(TEAM);
     account.sandboxes = [row({ environmentId: TEAM_ID })];
     account.binding = "team";
-    account.teamMembers = [SANDBOX_HOST];
+    account.teamMembers = LISTED;
     renderWithSettings(harness);
 
     act(() => requestSandboxPage(SANDBOX_ID, RETURN_TO_SANDBOXES));
 
-    await showsSandboxOverview();
+    await showsSandboxOverview("Sandbox");
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "team",
       environmentId: TEAM_ID,
@@ -303,65 +198,229 @@ describe("a sandbox's page, asked for by its id", () => {
     );
   });
 
-  it("waits out a just-created sandbox and opens its page by itself once the team runs it", async () => {
+  it.each(["refuses", "never answers"])(
+    "opens an awake sandbox's Overview when its machine %s",
+    async (silence) => {
+      const harness = mountAccount();
+      listSandboxHost(null);
+      account.sandboxes = [row({})];
+      account.personalMembers = LISTED;
+      if (silence === "refuses") machine.statusFails = true;
+      else machine.holdStatus = deferred();
+      renderWithSettings(harness);
+
+      const said = watchDialog();
+      act(() => requestSandboxPage(SANDBOX_ID, null));
+
+      await showsSandboxOverview("Sandbox");
+      expect(said()).not.toContain("Couldn't open");
+    },
+  );
+
+  it.each([
+    {
+      awaited: "which configuration it belongs to",
+      hold: () => (account.holdBinding = deferred()),
+    },
+    {
+      awaited: "that configuration's hosts",
+      hold: () => (account.holdMembers = deferred()),
+    },
+  ])(
+    "stays on Opening when its machine refuses before the account says $awaited",
+    async ({ hold }) => {
+      const harness = mountAccount();
+      listSandboxHost(null);
+      account.sandboxes = [row({})];
+      account.personalMembers = LISTED;
+      machine.statusFails = true;
+      const held = hold();
+      renderAlone(harness);
+
+      const said = watchDialog();
+      act(() => requestSandboxPage(SANDBOX_ID, null));
+      await waitFor(() =>
+        expect(
+          harness.queryClient.getQueryCache().findAll({
+            queryKey: hostQueryKeys.methodScope(
+              SANDBOX_HOST,
+              "environment.status",
+            ),
+            predicate: (query) => query.state.status === "error",
+          }),
+        ).toHaveLength(1),
+      );
+      await findDialog("Opening this sandbox");
+
+      held.resolve();
+      await opensSandboxOverview();
+      expect(said()).not.toContain("Couldn't open");
+    },
+  );
+
+  it("opens a listed sandbox while the account's host lists cannot be read", async () => {
     const harness = mountAccount();
-    listSandboxHost(TEAM);
-    const creating = row({ state: "creating", environmentId: TEAM_ID });
-    account.sandboxes = [creating];
+    world.listsFailed = true;
+    account.sandboxes = [row({})];
+    account.personalMembers = LISTED;
     renderWithSettings(harness);
 
-    act(() => requestSandboxPage({ summary: creating, listBoundary: 0 }, null));
+    act(() => requestSandboxPage(SANDBOX_ID, null));
 
-    // Its host answers Personal until it has joined, and Personal does not
-    // run it: the request has given up on that answer once.
-    const shown = await findDialog("This sandbox is still starting");
-    expect(shown.textContent).toContain(
-      `Its page opens here by itself when ${SANDBOX_NAME} is ready.`,
-    );
-    await waitFor(() => expect(account.bindingReads).toBeGreaterThan(0));
-    await waitFor(() =>
-      expect(harness.paramsOf("environment.host.list")).not.toEqual([]),
-    );
+    await showsSandboxOverview(SANDBOX_NAME);
+  });
 
-    account.binding = "team";
-    account.teamMembers = [SANDBOX_HOST];
-    account.sandboxes = [row({ environmentId: TEAM_ID })];
-
-    await showsSandboxOverview();
-  }, 20_000);
-
-  it("offers Try again when the sandbox cannot be placed, and opens once it can", async () => {
+  it("stays on Opening while a list read before the sandbox joined it is read again", async () => {
     const harness = mountAccount();
     listSandboxHost(null);
     account.sandboxes = [row({})];
     renderWithSettings(harness);
+    // Settings has read Personal's hosts, and the sandbox is not among them.
+    await waitFor(() =>
+      expect(harness.paramsOf("environment.host.list")).toContainEqual({
+        environmentId: PERSONAL_ENV,
+      }),
+    );
+    await screen.findByTestId("host-identity-card");
+    account.personalMembers = LISTED;
 
+    const said = watchDialog();
+    act(() => requestSandboxPage(SANDBOX_ID, null));
+
+    await showsSandboxOverview("Sandbox");
+    expect(said()).not.toContain("Couldn't open");
+  });
+
+  it.each([
+    { from: "the create that just answered", created: true },
+    { from: "a row that is still starting", created: false },
+  ])(
+    "waits out a sandbox asked for from $from, and opens its page by itself once the team runs it",
+    async ({ created }) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const harness = mountAccount();
+      listSandboxHost(TEAM);
+      const creating = row({ state: "creating", environmentId: TEAM_ID });
+      const awake = row({ environmentId: TEAM_ID });
+      // A create's answer can be older than the list, which has it awake.
+      account.sandboxes = [created ? awake : creating];
+      renderWithSettings(harness);
+
+      const said = watchDialog();
+      act(() =>
+        requestSandboxPage(
+          created ? { summary: creating, listBoundary: 0 } : SANDBOX_ID,
+          null,
+        ),
+      );
+
+      const shown = await findDialog("This sandbox is still starting");
+      expect(shown.textContent).toContain(
+        `Its page opens here by itself when ${SANDBOX_NAME} is ready.`,
+      );
+      // Awake, but in no configuration yet: the team runs it only once it has
+      // joined, and until then the account answers Personal, which does not.
+      account.sandboxes = [awake];
+      await act(() => vi.advanceTimersByTimeAsync(STARTING_POLL_MS));
+      await findDialog("This sandbox is still starting");
+
+      account.binding = "team";
+      account.teamMembers = LISTED;
+      await act(() => vi.advanceTimersByTimeAsync(STARTING_POLL_MS));
+
+      await showsSandboxOverview("Sandbox");
+      expect(said()).not.toContain("Couldn't open");
+    },
+  );
+
+  it.each([
+    {
+      unread: "which configuration it belongs to",
+      fail: () => (account.bindingFails = true),
+      recover: () => (account.bindingFails = false),
+    },
+    {
+      unread: "that configuration's hosts",
+      fail: () => (account.membersFail = true),
+      recover: () => (account.membersFail = false),
+    },
+    {
+      unread: "its machine, and the account does not place it",
+      fail: () => {
+        machine.statusFails = true;
+        account.personalMembers = [];
+      },
+      recover: () => (account.personalMembers = LISTED),
+    },
+  ])(
+    "says so when it cannot read $unread, and Try again opens the page",
+    async ({ fail, recover }) => {
+      const harness = mountAccount();
+      listSandboxHost(null);
+      account.sandboxes = [row({})];
+      account.personalMembers = LISTED;
+      fail();
+      renderAlone(harness);
+
+      act(() => requestSandboxPage(SANDBOX_ID, null));
+      const shown = await findDialog("Couldn't open this sandbox");
+      expect(shown.textContent).toContain(
+        "Check your connection, then try again.",
+      );
+      expect(openSettings).not.toHaveBeenCalled();
+
+      recover();
+      fireEvent.click(within(shown).getByRole("button", { name: "Try again" }));
+      await opensSandboxOverview();
+    },
+  );
+
+  it("shows Opening from Try again until the account has answered", async () => {
+    const harness = mountAccount();
+    listSandboxHost(null);
+    account.sandboxes = [row({})];
+    renderAlone(harness);
     act(() => requestSandboxPage(SANDBOX_ID, null));
     const shown = await findDialog("Couldn't open this sandbox");
-    expect(shown.textContent).toContain(
-      "Check your connection, then try again.",
-    );
 
-    account.personalMembers = [SANDBOX_HOST];
-    account.holdSandboxList = deferred();
-    account.holdHostList = deferred();
+    account.personalMembers = LISTED;
+    account.holdMembers = deferred();
     fireEvent.click(within(shown).getByRole("button", { name: "Try again" }));
 
     const opening = await findDialog("Opening this sandbox");
     expect(opening.textContent).toContain("One moment.");
-    act(() => {
-      account.holdSandboxList?.resolve();
-      account.holdHostList?.resolve();
-    });
+    const said = watchDialog();
+    account.holdMembers.resolve();
+    await opensSandboxOverview();
+    expect(said()).not.toContain("Couldn't open");
+  });
 
-    await showsSandboxOverview();
+  it("opens nothing on what the account answered before the request once it cannot be asked again", async () => {
+    const harness = mountAccount();
+    listSandboxHost(null);
+    account.sandboxes = [row({})];
+    account.personalMembers = LISTED;
+    machine.holdStatus = deferred();
+    renderAlone(harness);
+    act(() => requestSandboxPage(SANDBOX_ID, null));
+    await opensSandboxOverview();
+    openSettings.mockReset();
+
+    account.membersFail = true;
+    act(() => requestSandboxPage(SANDBOX_ID, null));
+
+    await findDialog("Couldn't open this sandbox");
+    expect(openSettings).not.toHaveBeenCalled();
+    // Its machine's own answer needs no newer one.
+    machine.holdStatus.resolve();
+    await opensSandboxOverview();
   });
 
   it("says so when the sandbox list cannot be read, and Try again recovers", async () => {
     const harness = mountAccount();
     listSandboxHost(null);
     account.sandboxes = null;
-    account.personalMembers = [SANDBOX_HOST];
+    account.personalMembers = LISTED;
     renderAlone(harness);
 
     act(() => requestSandboxPage(SANDBOX_ID, null));
@@ -371,49 +430,31 @@ describe("a sandbox's page, asked for by its id", () => {
     account.sandboxes = [row({})];
     fireEvent.click(within(shown).getByRole("button", { name: "Try again" }));
 
-    await waitFor(() =>
-      expect(openSettings).toHaveBeenCalledWith(
-        expect.objectContaining({
-          section: "host",
-          tab: "overview",
-          hostId: SANDBOX_HOST,
-        }),
-      ),
-    );
-    await waitFor(() => expect(dialog()).toBeNull());
+    await opensSandboxOverview();
   });
 
   it("reads an older list again before deciding, and never calls the sandbox destroyed", async () => {
     const harness = mountAccount();
     listSandboxHost(null);
-    account.personalMembers = [SANDBOX_HOST];
+    account.personalMembers = LISTED;
     await harness.queryClient.fetchQuery(
       sandboxListQueryOptions(harness.auth, "user-me", true),
     );
     account.sandboxes = [row({})];
     renderAlone(harness);
-    const headings: string[] = [];
-    const observer = new MutationObserver(() => {
-      headings.push(dialog()?.textContent ?? "");
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
 
+    const said = watchDialog();
     act(() => requestSandboxPage(SANDBOX_ID, null));
 
-    await waitFor(() =>
-      expect(openSettings).toHaveBeenCalledWith(
-        expect.objectContaining({ hostId: SANDBOX_HOST, tab: "overview" }),
-      ),
-    );
-    observer.disconnect();
-    expect(headings.join(" ")).not.toContain("destroyed");
+    await opensSandboxOverview();
+    expect(said()).not.toContain("destroyed");
   });
 
   it("names a sandbox that is being destroyed and never opens its page", async () => {
     const harness = mountAccount();
     listSandboxHost(null);
     account.sandboxes = [row({ state: "destroying" })];
-    account.personalMembers = [SANDBOX_HOST];
+    account.personalMembers = LISTED;
     renderAlone(harness);
 
     act(() => requestSandboxPage(SANDBOX_ID, null));
@@ -464,7 +505,9 @@ describe("a sandbox's page, asked for by its id", () => {
     act(() => requestSandboxPage({ summary: creating, listBoundary }, null));
 
     await findDialog("This sandbox is still starting");
-    await act(() => harness.queryClient.fetchQuery(list));
+    await act(() =>
+      harness.queryClient.refetchQueries({ queryKey: list.queryKey }),
+    );
     await findDialog("This sandbox was destroyed");
   });
 
@@ -498,6 +541,22 @@ describe("a sandbox's page, asked for by its id", () => {
     // The title says it all: no sentence under it.
     expect(shown.getAttribute("aria-describedby")).toBeNull();
     expect(openSettings).not.toHaveBeenCalled();
+  });
+
+  it("starts over for a second sandbox asked for while the first still waits", async () => {
+    const harness = mountAccount();
+    account.sandboxes = [
+      row({ state: "creating" }),
+      row({ id: "sbx_2", hostId: "host-b", displayName: "other-box" }),
+    ];
+    renderAlone(harness);
+    act(() => requestSandboxPage(SANDBOX_ID, null));
+    await findDialog("This sandbox is still starting");
+
+    act(() => requestSandboxPage("sbx_2", null));
+
+    // It was never seen starting, so there is nothing to wait for.
+    await findDialog("Couldn't open this sandbox");
   });
 
   it("copies the sandbox id, and Close and Escape drop the request", async () => {
