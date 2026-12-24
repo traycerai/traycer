@@ -23637,6 +23637,16 @@ describe("<ChatTile />", () => {
       return mounted;
     }
 
+    /** The button is no dead one: a press sends nothing and says why. */
+    function expectPressSaysSuspending(button: HTMLButtonElement): void {
+      const toastsBefore = toastTexts().length;
+      expect(button.disabled).toBe(false);
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(button);
+      expect(chatHarness.sent).toHaveLength(0);
+      expect(toastTexts().slice(toastsBefore)).toEqual([ANY_MOMENT]);
+    }
+
     /** Claude with two models and Auto, as the box offers it. */
     function offerAutoOnClaude(): void {
       // The line Auto is offered from.
@@ -23979,12 +23989,10 @@ describe("<ChatTile />", () => {
           settings: SESSION_SETTINGS,
         });
 
-        expect(button().disabled).toBe(true);
-        fireEvent.click(button());
-        expect(chatHarness.sent).toHaveLength(0);
+        expectPressSaysSuspending(button());
 
         await listAnswers(queryClient, boxRow({ state: "awake" }));
-        expect(sendButton().getAttribute("aria-disabled")).not.toBe("true");
+        expect(button().getAttribute("aria-disabled")).toBeNull();
         fireEvent.click(button());
         expect(chatHarness.sent.map((frame) => frame.kind)).toEqual(["send"]);
       },
@@ -24033,12 +24041,12 @@ describe("<ChatTile />", () => {
       });
       await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
 
-      expect(getButtonByAriaLabel("Send edit").disabled).toBe(true);
-      fireEvent.click(getButtonByAriaLabel("Send edit"));
-      expect(chatHarness.sent).toHaveLength(0);
+      expectPressSaysSuspending(getButtonByAriaLabel("Send edit"));
 
       await listAnswers(queryClient, boxRow({ state: "awake" }));
-      expect(getButtonByAriaLabel("Send edit").disabled).toBe(false);
+      expect(
+        getButtonByAriaLabel("Send edit").getAttribute("aria-disabled"),
+      ).toBeNull();
     });
 
     /** The live chat with a turn running and one message waiting behind it. */

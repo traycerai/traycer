@@ -74,7 +74,11 @@ import type {
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
-import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  CreateChatResponseV12,
+  UpdateChatRunSettingsRequestV13,
+  UpdateChatRunSettingsResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   SandboxCreateFetchResult,
@@ -847,7 +851,11 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
 // Stable, as the real mutation's `mutateAsync` is: a new one each render would
 // restart whoever settles a chat's settings through it.
 const chatSettingsWrite = vi.hoisted(() => ({
-  mutateAsync: vi.fn(() => Promise.resolve({ updated: true })),
+  mutateAsync: vi.fn<
+    (
+      request: UpdateChatRunSettingsRequestV13,
+    ) => Promise<UpdateChatRunSettingsResponse>
+  >(() => Promise.resolve({ updated: true })),
 }));
 
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
@@ -2106,6 +2114,7 @@ beforeEach(() => {
   useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
   mocks.hostAnswers.clear();
   mocks.createChatCalls.length = 0;
+  chatSettingsWrite.mutateAsync.mockClear();
   mocks.createChatError = null;
   mocks.createChatDeferred = null;
   mocks.createChatGate = null;
@@ -2396,4 +2405,11 @@ export function openTask(
   return handle;
 }
 
-export { mirrorMountHosts, mocks, handoffHold, sessionBridge, toastSpies };
+export {
+  chatSettingsWrite,
+  handoffHold,
+  mirrorMountHosts,
+  mocks,
+  sessionBridge,
+  toastSpies,
+};
