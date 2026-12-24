@@ -26,6 +26,7 @@ import {
   mocks,
   mountDroppableStrip,
   seed,
+  openTask,
 } from "@/components/sandboxes/__tests__/pending-sandbox-send-fixture";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -71,6 +72,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import * as retirement from "@/lib/drafts/landing-draft-retirement";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -862,6 +864,9 @@ describe("a start its sandbox ended by itself", () => {
     "the tile says the sandbox's own line: %s",
     async (state, words) => {
       onTestFinished(installImmediateExclusiveLocks());
+      // A loaded task with no chat has a line for the strip, which the tile says.
+      openTask(true, []);
+      onTestFinished(() => __getOpenEpicRegistryForTests().disposeAll());
       seed({
         ...SEEDED,
         target: RESUME_TARGET,
