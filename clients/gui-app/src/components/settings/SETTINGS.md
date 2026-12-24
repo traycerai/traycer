@@ -1431,8 +1431,8 @@ in Traycer's cloud. Sandboxes use it without seeing it." and How Traycer
 handles this, and nothing else before Save. A team's provider key opens it
 with the key's name filled in (`prefill`). The typed value is sent by a direct `client.request`, never through
 a query or mutation, so it reaches no cache, and closing the dialog drops it. A
-refusal shows the host's words (`Connect to manage secrets.` with no session on
-this computer) or the `secretChangeRefusalLine` for a create refusal's code;
+refusal shows the host's words (`Connect to manage secrets.` when nothing was
+sent, with no session on this computer) or the `secretChangeRefusalLine` for a create refusal's code;
 `destination_unresolvable` reads "Couldn't reach <address>. Check the server
 address, then save again." On a team's host the page is the team line, no list;
 on a host whose version predates the page, "Update this host to use your secrets
@@ -1453,6 +1453,65 @@ servers." ("Used by <A> and <B>." or "<A>, <B> and <n> more", then "Removing it
 leaves them without a credential; any that need one stop working until you pick
 another secret on MCP servers."), whose "MCP servers" opens that page
 (`secretUsedByLine`).
+
+**What Secrets asks for.** One list answers every reader of
+`environment.secrets.list` (`clients/shared/environment/configuration-secrets.ts`).
+It leaves out who holds each secret and each removal's per-host progress
+(`omit=holders,removal_targets`), and adds failed cleanups and value dates
+(`include=cleanup_failure,version_dates`); the access read asks
+`include=access&omit=holders,removed`. An older server ignores a name it doesn't
+know and answers in full, and the page draws the same from both. Where the
+environment takes keys by name and value, no live row reads its versions and no
+closed removed row polls; only a fixed key asks for more, the connector servers,
+in one read the page shares. Replace compares against the list's
+`currentVersionId`, a fixed key is dated by `currentVersionCreatedAt`, else
+`updatedAt`, and Remove reads the key's versions as its panel opens, to pin the
+value it confirms. The released form, which also draws when the capabilities
+read fails, still reads every row's versions. Removed keys are drawn from the
+list and counted in hosts by `removal.targetCounts`, else by `targets`. Opening
+one reads its versions, polled while it stays open, for the names of the
+sandboxes still holding a copy; until that read answers, the row keeps the
+list's count. A write's re-read starts at the server's answer, and the form or
+panel moves on at that answer too, refused or not: the hand-over to the
+computers is started beside it and never waited for. Only Retry cleanup waits
+for it, since the computers' own copies are what it clears. A Remove or an Add whose
+answer was lost asks the list once (`useSecretsListNow`) and goes by the newest
+list the page then has: reads are ordered by when they were asked, so an earlier
+one never replaces a later one, whichever answers last. A key gone from it, or
+among the removed ones, was removed; a key there now under the name just sent,
+and not there at the press, was saved, unless an earlier unanswered Add of that
+name sent another value or other limits; each then closes as on success. Otherwise
+the form reads "Couldn't confirm STRIPE_KEY was removed. Try again." or "Couldn't
+confirm STRIPE_KEY was saved. Try again." Any other change left unanswered reads
+"Couldn't confirm this change. Try again.", and a check that changes nothing
+"Couldn't check. Try again."
+
+**Removing several secrets.** Where the environment takes keys by name and value
+and its capabilities answer `bulkRemove` (asked with
+`include=enabled,bulk_remove`), a person who may change keys selects rows and
+removes them together (`secrets/use-secrets-selection.ts`,
+`secrets/use-secrets-remove.ts`). Anywhere else the page draws no box. A row's
+box is disabled while its mode is unknown, one of its writes is in flight, it is
+being removed, or GitHub manages the key. Select all sits beside Add secret. The
+bar ("3 selected", Clear, Remove 3 secrets) comes after the list and sticks to
+the foot of the scroller, so no row moves for it. The selection is the page's
+own: it drops keys the list no longer names, survives a failed read, and ends
+with the page or with the right to change keys. One confirmation names the keys
+under the cost of each type, and the connectors that use any; what it names and
+the versions it sends are fixed as it opens. It sends `POST …/secrets/remove`,
+at most `bulkRemove.max` keys to a request, the next only once the list has been
+read after one that may have landed. A confirmed run finishes: leaving the page
+neither stops it nor drops a request not sent yet, and the environment takes no
+second run meanwhile. The run and what it left are the window's, by environment
+and for one sign-in (`secrets-remove-runs-store.ts`), so the page opened again
+shows what staying would have, with no toast. A removed key leaves with the read
+after its request. One that stays is selected again with why under its row, or
+over its open panel: "Not removed: its value changed.", or what its own Remove
+would say. An accepted write of that key drops the line. A lost answer reads the
+list too: a key it still names reads "Couldn't confirm STRIPE_KEY was removed.
+Try again.", and one gone from it leaves the selection. Only a row the list drew
+can be selected, so a key is never taken for removed by a list that never named
+it. Focus goes from the bar to Select all, else to the first row left.
 
 **Environment ▸ Retrospective sheet and Stop using Personal.** On a 1.1
 host, Overview shows `Shared by an earlier version` / `This computer stopped
