@@ -246,10 +246,13 @@ function FormTitle(props: {
   );
 }
 
-/** What scrolls between the title and the buttons. */
+/**
+ * What scrolls between the title and the buttons. On a light page its fields
+ * are drawn with the theme's `border` line: the field line is fainter there.
+ */
 function FormBody(props: { readonly children: ReactNode }): ReactNode {
   return (
-    <div className="flex min-h-0 min-w-0 flex-col gap-4.5 overflow-y-auto px-5 pt-4 pb-5">
+    <div className="flex min-h-0 min-w-0 flex-col gap-4.5 overflow-y-auto px-5 pt-4 pb-5 not-dark:[--input:var(--border)]">
       {props.children}
     </div>
   );
