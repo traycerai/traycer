@@ -396,8 +396,10 @@ function desktopTouchGestureSource(): string {
       let of = at;
       while (of > 0 && at - of < 100 && /[\p{M}\uDC00-\uDFFF]/u.test(value[of])) of -= 1;
       const sign = String.fromCodePoint(value.codePointAt(of));
-      // Flags and boxed or circled letters run from left to right.
-      if (/[\p{N}\u24C2\u3297\u3299\u{1F110}-\u{1F251}]/u.test(sign)) return false;
+      // Flags and boxed or circled letters run from left to right, and so do
+      // numbers, but for a fraction or a circled number of one sign.
+      const isLoose = /[\xBC-\xBE\u2150-\u215F\u2189\u2460-\u2487\u24EA-\u24FF\u2776-\u2793\u3251-\u325F\u32B1-\u32BF]/.test(sign);
+      if (!isLoose && /[\p{N}\u249C-\u24E9\u3297\u3299\u{1F110}-\u{1F251}]/u.test(sign)) return false;
       if (/[\p{L}\p{M}]/u.test(sign)) return RIGHT_TO_LEFT.test(sign);
       const beside = [1, -1].map((step) => {
         // An emoji is several units with one place.
@@ -410,7 +412,7 @@ function desktopTouchGestureSource(): string {
       if (style.unicodeBidi !== "plaintext") return style.direction === "rtl";
       // With dir="auto" the first letter or direction mark of its paragraph
       // decides, looked for in 10,000 units at most: this runs in every frame.
-      const from = value.lastIndexOf("\n", at) + 1, first = /[\p{L}\u24C2\u3297\u3299\u{1F110}-\u{1F251}\u061C\u200E\u200F\n]/u.exec(value.slice(from, from + 10_000));
+      const from = value.lastIndexOf("\n", at) + 1, first = /[\p{L}\u2160-\u2188\u249C-\u24E9\u3297\u3299\u{1F110}-\u{1F251}\u061C\u200E\u200F\n]/u.exec(value.slice(from, from + 10_000));
       return !!first && RIGHT_TO_LEFT.test(first[0]);
     };
     try {
@@ -469,20 +471,25 @@ function desktopTouchGestureSource(): string {
     ].join("|");
     if (!controlSelection || controlSelection.control !== control || controlSelection.key !== key || controlSelection.value !== control.value) {
       const { value } = control;
+      // A box or a text that forces its direction, and one that shows dots, keep the places above.
+      const drawn = !!control.createValueRange && control.type !== "password" && (style.direction === "rtl" || RIGHT_TO_LEFT.test(value))
+        && !/override/.test(style.unicodeBidi) && !/[\u202D\u202E]/.test(value) && style.webkitTextSecurity === "none";
       controlSelection = {
         control, key, value,
         first: controlCaret(control, start, true), last: controlCaret(control, end, false),
-        // A box or a text that forces its direction, and one that shows dots, keep the places above.
-        drawn: !!control.createValueRange && control.type !== "password" && (style.direction === "rtl" || RIGHT_TO_LEFT.test(value))
-          && !/override/.test(style.unicodeBidi) && !/[\u202D\u202E]/.test(value) && style.webkitTextSecurity === "none",
+        isFirstDrawn: drawn, isLastDrawn: drawn,
       };
     }
     const answer = controlSelection;
     // What covers the rows can go without any of that changing.
     if ((answer.first && answer.first.covered) || (answer.last && answer.last.covered)) controlSelection = null;
-    // The drawn letters can move without any of that changing too.
-    if (answer.drawn && answer.first && answer.last) return { first: drawnCaret(control, start, end, true) || answer.first, last: drawnCaret(control, start, end, false) || answer.last };
-    return answer;
+    if (!answer.first || !answer.last) return answer;
+    // The drawn letters can move without any of that changing too. An end the
+    // browser can't tell isn't asked for again in every frame.
+    const first = answer.isFirstDrawn ? drawnCaret(control, start, end, true) : null, last = answer.isLastDrawn ? drawnCaret(control, start, end, false) : null;
+    answer.isFirstDrawn = !!first;
+    answer.isLastDrawn = !!last;
+    return { first: first || answer.first, last: last || answer.last };
   };
   const readSelection = () => {
     const active = deepActive();
