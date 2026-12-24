@@ -108,6 +108,21 @@ function pinPosition(
     : { x, y, width: 0, height: 0 };
 }
 
+/** A box outside the view still has a place: the page can bring it back. */
+function unplacedThreads(
+  threads: readonly CommentThreadWire[],
+  measured: readonly { threadId: string; box: CanvasBox }[],
+): readonly string[] {
+  const placed = new Set(
+    measured.flatMap(({ threadId, box }) =>
+      box.width > 0 && box.height > 0 ? [threadId] : [],
+    ),
+  );
+  return threads.flatMap(({ threadId }) =>
+    placed.has(threadId) ? [] : [threadId],
+  );
+}
+
 /**
  * Comments on one element measure the same box, so their pins would land on
  * one spot and hide each other. Each later pin there steps down, lowest number
@@ -158,10 +173,12 @@ export function FrameCommentPins(props: {
   readonly frame: HTMLIFrameElement | null;
   /** Where a comment's element is in a page that does not have its id. */
   readonly locateWithoutId: LocateWithoutId;
+  /** Hears which comments' elements a loaded page does not have. */
+  readonly onUnplaced: (threadIds: readonly string[]) => void;
   readonly onActivate: (threadId: string) => void;
 }) {
   const { epicId, threads, source, bridge, frame, onActivate } = props;
-  const { locateWithoutId } = props;
+  const { locateWithoutId, onUnplaced } = props;
   const layer = useRef<HTMLDivElement | null>(null);
   const [pins, setPins] = useState<
     readonly { threadId: string; box: CanvasBox }[]
@@ -195,6 +212,8 @@ export function FrameCommentPins(props: {
         return;
       }
       pending = true;
+      // A page still loading answers every box with none.
+      const loaded = bridge.status !== "loading";
       void readPinBoxes(bridge, present, locateWithoutId, () => active)
         .then((measured) => {
           const container = layer.current;
@@ -206,6 +225,7 @@ export function FrameCommentPins(props: {
           // Pins stay on the canvas whatever the mode, so most measurements
           // find them where they were: those render nothing.
           setPins((previous) => (samePins(previous, next) ? previous : next));
+          if (loaded) onUnplaced(unplacedThreads(present, measured));
         })
         .catch(() => {
           // A replacement frame will start a new measurement cycle.
@@ -237,7 +257,7 @@ export function FrameCommentPins(props: {
       window.removeEventListener("scroll", update, true);
       stopPageLayout();
     };
-  }, [present, bridge, frame, locateWithoutId]);
+  }, [present, bridge, frame, locateWithoutId, onUnplaced]);
   return (
     <div
       ref={layer}

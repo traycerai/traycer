@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,6 +13,7 @@ import {
   retryPendingComment,
 } from "@/lib/comments/pending-comment-sender";
 import { pendingCommentText } from "@/lib/comments/pending-comment-text";
+import { listPendingComment } from "@/stores/comments/pending-comment-sight-store";
 import {
   isPendingCommentEditable,
   usePendingComment,
@@ -87,6 +89,15 @@ export function PendingCommentNotice(props: {
 }) {
   const { epicId, threadId } = props;
   const entry = usePendingComment(epicId, threadId);
+  const viewTabId = useEpicViewTabId();
+  const pending = entry !== null;
+  useEffect(
+    () =>
+      pending && viewTabId !== null
+        ? listPendingComment(viewTabId, threadId)
+        : undefined,
+    [pending, viewTabId, threadId],
+  );
   if (entry === null || entry.status.state === "saved") return null;
   const { status } = entry;
   return (
