@@ -1,3 +1,4 @@
+import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
 import { CommGraphOpenMenuItem } from "@/components/epic-canvas/comm-graph/comm-graph-open-button";
 import {
   useCallback,
@@ -40,7 +41,6 @@ import { SwitcherBrowsersList } from "@/components/epic-canvas/mobile/switcher-b
 import { SwitcherCategoryTabs } from "@/components/epic-canvas/mobile/switcher-category-tabs";
 import { SwitcherCommentsList } from "@/components/epic-canvas/mobile/switcher-comments-list";
 import { SwitcherLastTileRow } from "@/components/epic-canvas/mobile/switcher-last-tile-row";
-import { ArtifactReadLifecycleBridge } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
 import {
@@ -186,9 +186,6 @@ function TaskPanelBody(props: {
         )
       }
     >
-      {handle !== null && (
-        <ArtifactReadLifecycleBridge epicId={epicId} tabId={tabId} />
-      )}
       {/* Pull request rows and comment bodies carry links that need an
           in-app destination outside any tile. */}
       <LinkTargetProvider epicId={epicId} viewTabId={tabId}>
@@ -466,6 +463,17 @@ export function TaskPanelMoreMenu(props: {
   );
 }
 
+function TaskMuteIndicator({ epicId }: { readonly epicId: string }) {
+  return useEpicSnapshotLoaded() ? (
+    <NotificationWatch
+      surface="indicator"
+      epicId={epicId}
+      chatId={null}
+      hostId={null}
+    />
+  ) : null;
+}
+
 function TaskPanelMoreMenuBody(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -494,6 +502,7 @@ function TaskPanelMoreMenuBody(props: {
           if (open) chosenDialog.current = null;
         }}
       >
+        <TaskMuteIndicator epicId={epicId} />
         <TooltipWrapper
           label={mark?.text ?? "More"}
           side="bottom"
@@ -553,6 +562,12 @@ function TaskPanelMoreMenuBody(props: {
           {snapshotLoaded ? (
             <>
               <DropdownMenuSeparator />
+              <NotificationWatch
+                surface="dropdown"
+                epicId={epicId}
+                chatId={null}
+                hostId={null}
+              />
               <TaskDashboardAction
                 surface="menu"
                 onSelect={() => {

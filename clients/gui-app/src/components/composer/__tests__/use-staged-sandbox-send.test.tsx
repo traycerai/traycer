@@ -21,6 +21,7 @@ import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import type { SandboxLifecycleVerb } from "@traycer/protocol/host/sandbox-control";
 import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
+import { appLogger } from "@/lib/logger";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   afterEach,
@@ -3696,6 +3697,195 @@ describe("useStagedSandboxSend's resubmit while its images are read", () => {
     });
     expect(screen.getByTestId("sandbox-refusal-send-again")).toBeDefined();
     expect(submit).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** A draft whose resubmit waits for the account to admit it, as the landing's does. */
+function AdmittedDraftComposer(props: {
+  readonly draftId: string;
+  readonly submit: () => StagedResubmit;
+}) {
+  useStagedSandboxHandoff({
+    surfaceKey: SURFACE,
+    resolvedHostId: NEW_HOST,
+    canSubmit: true,
+    submit: props.submit,
+    prepareHandoff: () => true,
+    ownerId: props.draftId,
+    watchOwner: ownerGoneOnUnmount,
+    admissionStatus: "signed-in",
+  });
+  return null;
+}
+
+describe("useStagedSandboxSend's resubmit timing line", () => {
+  /** After this page loaded, so a wait measured from it is this page's own. */
+  const HANDED_OFF_AT = Math.ceil(performance.timeOrigin) + 60_000;
+  const BEFORE_LOAD = Math.floor(performance.timeOrigin) - 1_000;
+
+  /** The hand-off was at `handedOffAt`, on a clock only the test moves. */
+  function timingRig(handedOffAt: number) {
+    let now = HANDED_OFF_AT;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const info = vi.spyOn(appLogger, "info");
+    onTestFinished(() => {
+      clock.mockRestore();
+      info.mockRestore();
+    });
+    handoffWaitingOn("draft-a");
+    const store = useStagedSandboxStore.getState();
+    store.begin(SURFACE, false, now, false);
+    store.report(SURFACE, {
+      phase: "handoff",
+      createdHostId: NEW_HOST,
+      ownerId: "draft-a",
+      sendTaken: true,
+      step: "delivering",
+      stepAt: handedOffAt,
+    });
+    return {
+      spend: (ms: number) => {
+        now += ms;
+      },
+      lines: () =>
+        info.mock.calls
+          .filter(([message]) => message === "[sandbox-delivery] resubmit")
+          .map(([, fields]) => fields),
+    };
+  }
+
+  it.each([
+    {
+      name: "with its wait from the hand-off",
+      handedOffAt: HANDED_OFF_AT,
+      waitedMs: 500,
+    },
+    {
+      name: "with no wait for a hand-off from before this page loaded",
+      handedOffAt: BEFORE_LOAD,
+      waitedMs: null,
+    },
+  ])("times a sent resubmit $name", async ({ handedOffAt, waitedMs }) => {
+    const { spend, lines } = timingRig(handedOffAt);
+    const answer = Promise.withResolvers<boolean>();
+    const submit = vi.fn(() => answer.promise);
+    spend(500);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <DraftComposer
+          draftId="draft-a"
+          submit={submit}
+          onSend={() => undefined}
+        />
+      </QueryClientProvider>,
+    );
+    expect(submit).toHaveBeenCalledTimes(1);
+
+    spend(700);
+    await act(async () => {
+      answer.resolve(true);
+      await answer.promise;
+    });
+
+    expect(lines()).toEqual([
+      { retry: false, sent: true, waitedMs, sendMs: 700 },
+    ]);
+  });
+
+  it("times a Retry with no wait, the time before the press being the person's", async () => {
+    const previousAuth = useAuthStore.getState();
+    const previousTarget = boundAccountPreferences();
+    const binding = await createRealSignInBinding();
+    const client = new QueryClient();
+    onTestFinished(() => {
+      cleanup();
+      client.clear();
+      binding.dispose();
+      bindAccountPreferences(previousTarget);
+      useAuthStore.setState(previousAuth, true);
+    });
+    bindAccountPreferences({
+      accountId: "user-a",
+      legacyEmail: "user-a@example.com",
+    });
+    const { spend, lines } = timingRig(HANDED_OFF_AT);
+    const submit = vi
+      .fn<() => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true);
+    render(
+      <HostRuntimeContext.Provider value={binding.binding}>
+        <QueryClientProvider client={client}>
+          <AuthDraftComposer
+            draftId="draft-a"
+            auth={binding.auth}
+            submit={submit}
+          />
+        </QueryClientProvider>
+      </HostRuntimeContext.Provider>,
+    );
+    const retry = await screen.findByTestId("sandbox-refusal-send-again");
+
+    spend(3_600_000);
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(lines()).toHaveLength(2));
+    expect(lines()[1]).toEqual({
+      retry: true,
+      sent: true,
+      waitedMs: null,
+      sendMs: 0,
+    });
+  });
+
+  it("times Send again as a Retry on a composer that captures no authority for it", async () => {
+    const { spend, lines } = timingRig(HANDED_OFF_AT);
+    const submit = vi
+      .fn<() => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <DraftComposer
+          draftId="draft-a"
+          submit={submit}
+          onSend={() => undefined}
+        />
+      </QueryClientProvider>,
+    );
+    const retry = await screen.findByTestId("sandbox-refusal-send-again");
+
+    spend(3_600_000);
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(lines()).toHaveLength(2));
+    expect(lines()[1]).toEqual({
+      retry: true,
+      sent: true,
+      waitedMs: null,
+      sendMs: 0,
+    });
+  });
+
+  it("logs a resubmit that rejects under landing admission as not sent", async () => {
+    const { lines } = timingRig(HANDED_OFF_AT);
+    const answer = Promise.withResolvers<boolean>();
+    const submit = vi.fn(() => answer.promise);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <AdmittedDraftComposer draftId="draft-a" submit={submit} />
+      </QueryClientProvider>,
+    );
+    expect(submit).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      answer.reject(new Error("synthetic submit rejection"));
+      await answer.promise.catch(() => undefined);
+    });
+
+    expect(lines()).toEqual([expect.objectContaining({ sent: false })]);
+    // Admission keeps the hand-off unpainted: only the line records it.
+    expect(readStagedSandbox(SURFACE)).toMatchObject({ failure: null });
   });
 });
 

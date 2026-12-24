@@ -19,10 +19,7 @@ import {
   readNavDrawerOpenDrag,
   type NavDrawerOpenDrag,
 } from "@/components/layout/shell/nav-drawer-open-drag";
-import {
-  useMobileSidebarButton,
-  useMobileStripForm,
-} from "@/components/layout/tabs/mobile-strip-form-context";
+import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 
 /**
@@ -49,10 +46,8 @@ export function useMobileHistorySwipes(): ReactElement | null {
   }, []);
   // The drawer the running swipe is pulling out, held for that swipe alone.
   const drawerDrag = useRef<NavDrawerOpenDrag | null>(null);
-  const stripForm = useMobileStripForm();
   // Docked, the sidebar is already on screen and only its button moves it.
-  const sidebarDocked =
-    useMobileSidebarButton() !== null && stripForm === "expanded";
+  const sidebarDocked = useMobileStripForm() === "expanded";
   const navigate = useCallback(
     (direction: EdgeNavDirection): void => {
       if (direction === "back") {

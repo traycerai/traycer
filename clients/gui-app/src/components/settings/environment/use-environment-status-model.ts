@@ -10,8 +10,10 @@ import {
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useRegisteredHostEnvironmentStatuses } from "@/hooks/environment/use-registered-host-environment-statuses";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
-import { useHostsRunningPersonal } from "@/components/settings/environment/use-hosts-running-configuration";
-import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
+import {
+  useHostsRunningPersonal,
+  type LiveConfigurationMembership,
+} from "@/components/settings/environment/use-hosts-running-configuration";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 
@@ -82,11 +84,12 @@ export function useEnvironmentStatusModel(scope: HostScope): {
 }
 
 function sameRunningMembers(
-  held: HostsRunningConfiguration,
-  next: HostsRunningConfiguration,
+  held: LiveConfigurationMembership,
+  next: LiveConfigurationMembership,
 ): boolean {
   return (
     held.state === next.state &&
+    held.unreadListedHostId === next.unreadListedHostId &&
     held.hosts.length === next.hosts.length &&
     held.hosts.every((host, index) => host.hostId === next.hosts[index]?.hostId)
   );

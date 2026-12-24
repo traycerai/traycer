@@ -27,6 +27,8 @@ import {
 } from "@/hooks/environment/__tests__/own-environment-authn-test-support";
 import { OwnEnvironmentAuthProvider } from "@/hooks/environment/__tests__/own-environment-auth-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
@@ -52,8 +54,13 @@ vi.mock("@/lib/host", async (importOriginal) => {
 const guideFacts = vi.hoisted(
   (): {
     tasks: ReadonlyArray<object>;
-    personalHosts: ReadonlyArray<{ readonly kind: "personal" }>;
-  } => ({ tasks: [], personalHosts: [] }),
+    personalHosts: ReadonlyArray<{
+      readonly hostId: string;
+      readonly kind: "personal" | "sandbox";
+    }>;
+    /** What `GET /api/sandboxes` answers. */
+    sandboxes: ReadonlyArray<SandboxSummary>;
+  } => ({ tasks: [], personalHosts: [], sandboxes: [] }),
 );
 
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
@@ -192,6 +199,9 @@ beforeEach(async () => {
   route = (request) => {
     const path = request.url.pathname;
     const environmentId = path.split("/")[4];
+    if (path === "/api/sandboxes" && request.method === "GET") {
+      return jsonResponse(200, { sandboxes: guideFacts.sandboxes });
+    }
     if (path.endsWith("/hosts") && request.method === "GET") {
       return jsonResponse(200, {
         hosts:
@@ -230,6 +240,7 @@ beforeEach(async () => {
 afterEach(() => {
   guideFacts.tasks = [];
   guideFacts.personalHosts = [];
+  guideFacts.sandboxes = [];
   cleanup();
   transport.restore();
   runtime.dispose();
@@ -313,9 +324,16 @@ describe("the Guide's secret card through authn", () => {
     ]);
   });
 
-  it("drops the Guide group from the rail on the cloud once the secret is the last step", async () => {
+  /** The Guide on the cloud with no computer, this computer the first host. */
+  function mountGuideOnCloud(second: {
+    readonly hostId: string;
+    readonly kind: "personal" | "sandbox";
+  }): QueryClient {
     guideFacts.tasks = [{}];
-    guideFacts.personalHosts = [{ kind: "personal" }, { kind: "personal" }];
+    guideFacts.personalHosts = [
+      { hostId: "this-computer", kind: "personal" },
+      second,
+    ];
     mountTestSelectionAuthority({ hosts: [] });
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -325,12 +343,58 @@ describe("the Guide's secret card through authn", () => {
       <OwnEnvironmentAuthProvider binding={runtime.binding}>
         <QueryClientProvider client={queryClient}>
           <GuideRail />
+          <GuideSecretCard />
         </QueryClientProvider>
       </OwnEnvironmentAuthProvider>,
     );
+    return queryClient;
+  }
 
-    await waitFor(() => {
-      expect(screen.getByTestId("guide-in-rail").textContent).toBe("false");
-    });
-  });
+  it.each([
+    { second: "a second computer", kind: "personal" as const, sandboxes: [] },
+    {
+      second: "an ordinary sandbox",
+      kind: "sandbox" as const,
+      sandboxes: [sandboxSummaryFixture({ hostId: "second-host" })],
+    },
+  ])(
+    "drops the Guide group from the rail on the cloud once the secret is the last step, the second host $second",
+    async ({ kind, sandboxes }) => {
+      guideFacts.sandboxes = sandboxes;
+      mountGuideOnCloud({ hostId: "second-host", kind });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("guide-in-rail").textContent).toBe("false");
+      });
+    },
+  );
+
+  it.each([
+    {
+      second: "the Automations host",
+      sandboxes: [
+        sandboxSummaryFixture({ hostId: "second-host", kind: "automation" }),
+      ],
+    },
+    { second: "a sandbox the list has no row for", sandboxes: [] },
+  ])(
+    "keeps the Guide group in the rail when the second host is $second",
+    async ({ sandboxes }) => {
+      guideFacts.sandboxes = sandboxes;
+      const queryClient = mountGuideOnCloud({
+        hostId: "second-host",
+        kind: "sandbox",
+      });
+
+      // Every other step has its answer, the sandbox list included.
+      await waitFor(() => {
+        expect(screen.getByTestId("guide-secret-card").textContent).toBe(
+          "true",
+        );
+        expect(authnRequestsFor("/api/sandboxes")).not.toHaveLength(0);
+        expect(queryClient.isFetching()).toBe(0);
+      });
+      expect(screen.getByTestId("guide-in-rail").textContent).toBe("true");
+    },
+  );
 });

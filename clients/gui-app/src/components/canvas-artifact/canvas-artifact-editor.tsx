@@ -44,7 +44,9 @@ import {
   canvasToolForKey,
   createCursorThrottle,
   isCanvasTextInput,
+  isInkNote,
   noteDimensions,
+  shownNoteColor,
   type CanvasPoint,
   type CanvasTool,
 } from "./canvas-model";
@@ -620,15 +622,16 @@ function isBoardNodeHidden(
 
 /**
  * Moves the keyboard into a playing board's frame on the app's own page.
- * Focusing the element sets `document.activeElement` and resets Tab order;
- * focusing `contentWindow` also delivers keyboard focus into an already-active
- * sandboxed iframe. On iPad, boards live in a second canvas page (`canvas-page.ts`)
- * where moving the keyboard needs a separate cross-view mechanism, so skip them here.
+ * Focusing its window is enough, and the element is only the fallback: once a
+ * script has focused the element, Chromium goes on naming it as
+ * `document.activeElement` after another frame has taken the keyboard. On iPad,
+ * boards live in a second canvas page (`canvas-page.ts`) where moving the
+ * keyboard needs a separate cross-view mechanism, so skip them here.
  */
 function focusBoardFrame(iframe: HTMLIFrameElement): void {
   if (iframe.ownerDocument !== document) return;
-  iframe.focus({ preventScroll: true });
   iframe.contentWindow?.focus();
+  if (document.activeElement !== iframe) iframe.focus({ preventScroll: true });
 }
 
 /**
@@ -717,6 +720,9 @@ function buildNoteFlowNode(input: {
     zIndex: input.zIndex,
     style: {
       visibility: input.activeFullscreen === null ? "visible" : "hidden",
+      // React Flow gives a node's whole box the pointer. A mark's box covers
+      // what it was drawn around, so only its ink takes it back.
+      ...(isInkNote(input.note) ? { pointerEvents: "none" as const } : {}),
     },
     data: {
       path: input.path,
@@ -798,6 +804,9 @@ function CanvasEditorSurface({
       ),
   );
   const [tool, setTool] = useState<CanvasTool>("select");
+  // The colour last picked for a drawing. The next one starts in it, so
+  // marking up a dark board does not mean recolouring every arrow.
+  const [inkColor, setInkColor] = useState<string | null>(null);
   // One board plays in place at a time. The state is ephemeral by design:
   // never persisted or synced, and a page switch or reload stops it.
   const [playingBoard, setPlayingBoard] = useState<string | null>(null);
@@ -1401,8 +1410,24 @@ function CanvasEditorSurface({
         frameEvents?.onBridge(path, bridge);
       },
       onFrame: (path, iframe) => {
-        if (iframe === null) boardFramesRef.current.delete(path);
-        else boardFramesRef.current.set(path, iframe);
+        if (iframe === null) {
+          // A reload takes the playing board's frame away with the keyboard in
+          // it: the page replacing it gets the keyboard once it is ready.
+          if (
+            playingBoard === path &&
+            boardFramesRef.current.get(path) === document.activeElement
+          )
+            awaitingPlayFocusRef.current = path;
+          boardFramesRef.current.delete(path);
+        } else {
+          // The same frame, handed back because these events were rebuilt.
+          if (
+            awaitingPlayFocusRef.current === path &&
+            iframe === document.activeElement
+          )
+            awaitingPlayFocusRef.current = null;
+          boardFramesRef.current.set(path, iframe);
+        }
         frameEvents?.onFrame?.(path, iframe);
       },
       onStatus: (path, status) => {
@@ -1496,6 +1521,7 @@ function CanvasEditorSurface({
         frameEvents?.onAddError?.(path, error);
       },
       frameEvents: boardEvents,
+      textHistory: store,
       fullscreen: openFullscreen,
       fullscreenPath: activeFullscreen,
       startPlay,
@@ -1510,9 +1536,22 @@ function CanvasEditorSurface({
         if (viewOnly || activeStore.current !== store) return;
         if (Object.hasOwn(snapshot.notes, id)) store.setNoteText(id, text);
       },
+      removeNote: (id) => {
+        if (viewOnly || activeStore.current !== store) return;
+        if (Object.hasOwn(snapshot.notes, id)) store.removeNotes([id]);
+      },
       updateNote: (id, patch) => {
-        if (Object.hasOwn(snapshot.notes, id))
-          store.updateNote(id, patch, false);
+        // The item as the store has it now: the bar pressed may be of a
+        // render that is behind it.
+        const { notes } = store.getLatestLayout();
+        if (!Object.hasOwn(notes, id)) return;
+        const note = notes[id];
+        // The bar sends a colour by itself. One the item already shows
+        // changes nothing to see, so it must not leave a step for Undo either.
+        if (patch.color === shownNoteColor(note)) return;
+        store.updateNote(id, patch, false);
+        if (patch.color !== undefined && isInkNote(note))
+          setInkColor(patch.color);
       },
       growNoteHeight: (id, height) => {
         if (Object.hasOwn(snapshot.notes, id))
@@ -1621,7 +1660,8 @@ function CanvasEditorSurface({
   };
   const createNote = (note: CanvasNote): void => {
     const id = crypto.randomUUID();
-    store.addNote(id, { ...note, page });
+    const ink = inkColor !== null && isInkNote(note) ? { color: inkColor } : {};
+    store.addNote(id, { ...note, ...ink, page });
     if (!SELECT_AFTER_CREATE.has(note.type ?? "sticky")) return;
     // The new item replaces whatever was selected, so the note bar
     // describes it rather than the board picked before.
@@ -1767,6 +1807,7 @@ function CanvasEditorSurface({
             }}
           >
             {commentSurfaces.draft}
+            {frameEvents?.renderTextUndo?.(store)}
             <CanvasFullscreen
               path={activeFullscreen}
               snapshot={snapshot}
@@ -1847,6 +1888,9 @@ function CanvasEditorSurface({
                     noPanClassName="canvas-nopan"
                     noWheelClassName="canvas-nowheel"
                     nodesConnectable={false}
+                    // React Flow lifts a selected item above every other, and
+                    // a board picked through a drawing would cover it.
+                    elevateNodesOnSelect={false}
                     nodesDraggable={selectEnabled}
                     elementsSelectable={selectEnabled}
                     selectionOnDrag={selectEnabled}
@@ -1965,6 +2009,7 @@ function CanvasEditorSurface({
                       <CanvasDrawingLayer
                         key={activeTool}
                         tool={activeTool}
+                        inkColor={inkColor ?? "var(--foreground)"}
                         viewport={viewport}
                         toCanvas={toCanvas}
                         onCreate={createNote}

@@ -1,6 +1,6 @@
 import { access, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import {
   compareHostVersions,
   isStrictlyNewerHostVersion,
@@ -52,6 +52,12 @@ import {
   currentInstallPlatform,
   stageVerifiedSource,
 } from "./install";
+import {
+  flushDirectory,
+  flushFile,
+  flushRename,
+  flushTree,
+} from "./flush-tree";
 import { hashFileSha256 } from "./sha256";
 import { installedFloorVersion } from "../host/store-format-floor";
 import { concludeDeliveredInterruptedAttempt } from "../host/update-delivered-close";
@@ -268,6 +274,7 @@ async function replaceStagedDir(
   }
   await verifyMutationCapability();
   await renameWithRetry(tempDir, target, verifyMutationCapability);
+  await flushRename(dirname(target));
   if (targetExists) {
     // Layered invalidation (rename to a `.dead-*` sibling, else unlink
     // just the sidecar, else a full recursive removal) so a partial
@@ -638,7 +645,11 @@ export async function downloadAndStageHostInSegment(
     });
     // Before the record, so a stage never exists without its evidence.
     await writeStageCountersignatureEvidence(tempPath, stagedRecord);
+    // Nor on the disk without the bytes it vouches for.
+    await flushTree(tempPath);
     await writeHostStagedRecordAt(tempPath, stagedRecord);
+    await flushFile(join(tempPath, "staged.json"));
+    await flushDirectory(tempPath);
 
     // Phase 3 - brief lock: reconcile, re-read, re-check the install
     // record still exists, and promote only per the intent policy.

@@ -37,7 +37,7 @@ describe("projectTreeSlice names an untitled chat by its kind", () => {
     const titleOf = treeTitles([
       chat("bot", {}),
       chat("thread", { chatKind: "thread" }),
-      chat("child", { parentId: "bot" }),
+      chat("child", { parentId: "bot", parentKind: "chat" }),
       chat("stated-agent", { chatKind: "agent" }),
     ]);
 
@@ -48,7 +48,9 @@ describe("projectTreeSlice names an untitled chat by its kind", () => {
   });
 
   it("keeps Untitled agent for a chat whose parent the task does not hold", () => {
-    const titleOf = treeTitles([chat("orphan", { parentId: "elsewhere" })]);
+    const titleOf = treeTitles([
+      chat("orphan", { parentId: "elsewhere", parentKind: "none" }),
+    ]);
 
     expect(titleOf("orphan")).toBe("Untitled agent");
   });

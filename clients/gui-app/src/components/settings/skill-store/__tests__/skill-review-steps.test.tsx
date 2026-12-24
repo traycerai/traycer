@@ -34,6 +34,7 @@ import {
   waitingChange,
   type ListedSkill,
   type WaitingChange,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -164,7 +165,7 @@ async function openReviewAt(
   user: UserEvent,
   index: number,
 ): Promise<HTMLElement> {
-  const strip = await screen.findByRole("region", { name: "Needs approval" });
+  const strip = await openNeedsApproval();
   await user.click(needsApprovalRowButtons(strip, false)[index]);
   return screen.findByRole("dialog");
 }
@@ -297,7 +298,7 @@ describe("a review that steps through the changes waiting", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     await waitFor(() => {
       expect(queryNeedsApprovalRowButton(strip, "gamma", false)).toBeNull();
     });
@@ -547,7 +548,7 @@ describe("a review that steps through the changes waiting", () => {
       const { alpha, beta } = sameMoment();
       mountSkillsPage(shellOf(beta, alpha), "team", "admin");
       const user = userEvent.setup();
-      await screen.findByRole("region", { name: "Needs approval" });
+      await openNeedsApproval();
       expect(needsApprovalNames()).toEqual(["alpha", "beta"]);
       const review = await openReviewAt(user, 1);
       await reviewShowing("beta", "beta-w");

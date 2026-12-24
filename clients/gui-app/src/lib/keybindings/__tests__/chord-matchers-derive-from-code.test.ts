@@ -196,6 +196,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/epic-canvas/zoom-controls/zoom-controls.tsx": 9,
   // The search box's Escape (clears a non-empty query; not a registered chord).
   "gui-app/src/components/epics/epics-list-panel.tsx": 1,
+  // Escape collapses an expanded desktop composer sheet; a named non-printable
+  // key, not a registered chord (Mod+Shift+E uses chordFromEventCtrlAware).
+  "gui-app/src/components/home/composer/composer-shell.tsx": 2,
   // The layout editor's sortable list: Space grabs a row (or activates it in
   // an unordered list), Enter activates, arrows move a grabbed row or, with
   // Alt, reorder it (L-31), and Escape cancels a grab. All named keys, none of
@@ -205,6 +208,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // reads - see PRINTABLE_CHARACTER_MATCHES - plus the session's Escape, which
   // pops one inspector level or closes the editor. Escape is a named key.
   "gui-app/src/components/layout-editor/layout-editor.tsx": 2,
+  // Tab goes round the window past a part that is locked: a named key, not a
+  // registered chord.
+  "gui-app/src/components/layout/dialogs/promotable-modal-frame.tsx": 1,
   "gui-app/src/components/layout/find-in-page-bar.tsx": 2,
   "gui-app/src/components/layout/header/desktop-menu-buttons.tsx": 3,
   // Escape cancels a two-finger history swipe preview in flight: a named key,
@@ -257,6 +263,7 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Escape closes an open dialog while its dismiss layer is still arming: a
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,
+  "gui-app/src/components/ui/select.tsx": 1,
   "gui-app/src/components/worktree/worktree-pr-state-icons.tsx": 2,
   "gui-app/src/editor-core/links/artifact-link-popover.tsx": 3,
   // Track the named Control modifier to distinguish held Ctrl+wheel from a

@@ -7,10 +7,12 @@ import type {
 } from "@traycer/protocol/host/factory-dashboard";
 import {
   factoryWidgetTitle,
-  formatCount,
-  formatPercent,
   workLabelTitle,
 } from "@/lib/factory-dashboard/factory-dashboard-model";
+import {
+  formatCount,
+  formatPercent,
+} from "@/lib/factory-dashboard/factory-metric-value";
 import { formatChangeTime } from "@/lib/factory-dashboard/factory-work-history";
 import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
 import type { UsageChartColumn } from "@/lib/usage-analytics/usage-chart-data";

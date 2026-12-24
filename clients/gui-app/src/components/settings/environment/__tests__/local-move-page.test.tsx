@@ -346,7 +346,7 @@ describe("LocalMovePageOr", () => {
         statuses: new Map([[HOST_ID, status]]),
         versions: new Map([[HOST_ID, { major: 1, minor: 1 }]]),
         windowHostId: null,
-        running: { state: "loading", hosts: [] },
+        running: { state: "loading", hosts: [], unreadListedHostId: null },
         accountHosts: [],
         leases: [],
       });

@@ -64,6 +64,7 @@ function createSource(
     discardWriteCommand: () => {},
     enqueueWriteCommand: () => null,
     adoptReplacementWrites: () => false,
+    observeLanePins: () => {},
     readWriteCommandIntent: () => null,
     detachTransport: () => {},
     dispose: () => {},

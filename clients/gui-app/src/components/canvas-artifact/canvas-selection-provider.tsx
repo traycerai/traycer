@@ -12,6 +12,11 @@ import {
   useAnchoredDraftStore,
   yieldOpenDraft,
 } from "@/stores/comments/anchored-draft-store";
+import {
+  followInsertedIds,
+  noteServedRevision,
+  showBoardFiles,
+} from "@/lib/comments/board-file-order";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import { fullscreenSurface } from "@/lib/sandbox/overlay-owner";
@@ -38,12 +43,22 @@ import type {
   CanvasPageError,
   CanvasElementLocator,
 } from "@/lib/sandbox/canvas-bridge";
-import { canvasQueryKeys } from "@/lib/query-keys/canvas-query-keys";
-import type { CanvasBoardDocument } from "./canvas-board-document";
+import {
+  canvasQueryKeys,
+  canvasSourceAuthority,
+} from "@/lib/query-keys/canvas-query-keys";
+import {
+  boardTextAfter,
+  type CanvasBoardDocument,
+} from "./canvas-board-document";
 import { CanvasFrameEventsContext } from "./canvas-surface-context";
 import type { CanvasFrameEvents } from "./canvas-frame";
 import { adoptedFrameText, CanvasFrameRegistry } from "./canvas-frame-registry";
 import { CanvasEditingOverlay } from "./canvas-editing-overlay";
+import { CanvasTextUndo } from "./canvas-text-undo";
+import { isBehindSavedText } from "./adopt-saved-text";
+import { createElementStamper } from "./element-stamper";
+import { LiveBoardRevisions } from "./live-board-revisions";
 import {
   isCanvasBoardRoot,
   useCanvasSelectionStore,
@@ -61,35 +76,6 @@ import {
  * the provider unmounts.
  */
 const focusedSelectionOwners = new Set<symbol>();
-
-/**
- * The board's text after an edit: its text before, with the edit's splices
- * applied. Null unless the result hashes to the edit's new file, so nothing
- * draws from text the file does not have, and never a throw: a comment's
- * submission waits on this.
- */
-async function computeAdoptedText(
-  before: string,
-  splices: AnchoredDraftTidInsertion["splices"],
-  expectedSha256: string,
-): Promise<{ readonly sha256: string; readonly text: string } | null> {
-  let text = before;
-  for (const splice of splices.toSorted((a, b) => b.start - a.start))
-    text =
-      text.slice(0, splice.start) + splice.replacement + text.slice(splice.end);
-  try {
-    const digest = await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(text),
-    );
-    const sha256 = Array.from(new Uint8Array(digest), (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
-    return sha256 === expectedSha256 ? { sha256, text } : null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Copies the text selected in a board. The selection is painted over the
@@ -159,12 +145,18 @@ export function CanvasSelectionProvider(
         selection,
         bridge: entry.bridge,
         frame: entry.frame,
-        source: entry.source,
+        board: entry,
+        registry,
         queryClient,
-        isCurrent: () =>
-          registry.get(selection.boardPath).bridge === entry.bridge &&
-          registry.get(selection.boardPath).sha256 === selection.servedSha256 &&
-          useCanvasSelectionStore.getState().generation === generation,
+        isCurrent: () => {
+          const { bridge, sha256 } = registry.get(selection.boardPath);
+          return (
+            bridge === entry.bridge &&
+            sha256 !== null &&
+            followInsertedIds(selection, sha256) !== null &&
+            useCanvasSelectionStore.getState().generation === generation
+          );
+        },
       })
         .then(setCommentMessage)
         .catch(() =>
@@ -174,19 +166,10 @@ export function CanvasSelectionProvider(
     [commentsEnabled, registry, epicId, artifactType, owner, queryClient],
   );
   const [selectionOwner] = useState(() => Symbol("canvas-selection"));
-  // The revision each board's LIVE document adopted in place (a stamped
-  // comment tid): its frame keeps the mounted document when the head moves to
-  // `after`. Keyed to the bridge so a replaced document never inherits an old
-  // certificate - a reverted-then-redone head must reload normally.
-  const adoptedRevisions = useRef(
-    new Map<
-      string,
-      {
-        readonly bridge: SandboxBridgeHost;
-        readonly from: string;
-        readonly to: string;
-      }
-    >(),
+  const [revisions] = useState(() => new LiveBoardRevisions(registry));
+  useEffect(() => showBoardFiles(artifactId), [artifactId]);
+  const [stamper] = useState(() =>
+    createElementStamper({ registry, revisions, queryClient }),
   );
   // The document each board last filed, kept when the board is only taken off
   // the registry: a card that shows an older version files its page nowhere,
@@ -241,11 +224,7 @@ export function CanvasSelectionProvider(
       const adoptedText =
         beforeText === null
           ? null
-          : await computeAdoptedText(
-              beforeText,
-              insertion.splices,
-              insertion.sha256After,
-            );
+          : await boardTextAfter(beforeText, insertion);
       // Revalidate against the live frame: a replacement document that
       // mounted during the awaits above owns the registry now.
       const current = registry.get(insertion.boardPath);
@@ -255,17 +234,15 @@ export function CanvasSelectionProvider(
         current.sha256 !== insertion.sha256Before
       )
         return;
-      adoptedRevisions.current.set(insertion.boardPath, {
-        bridge: entry.bridge,
-        from: insertion.sha256Before,
-        to: insertion.sha256After,
-      });
-      registry.update(insertion.boardPath, {
+      revisions.adopt(insertion.boardPath, {
         sha256: insertion.sha256After,
-        adoptedText,
+        text: adoptedText,
+        // Derived from text read under the frame's source: it stands only
+        // while the board is read under the same authority.
+        authority: canvasSourceAuthority(entry.source),
       });
     },
-    [artifactId, queryClient, registry],
+    [artifactId, queryClient, registry, revisions],
   );
   const [errorAttachment, setErrorAttachment] = useState<{
     path: string;
@@ -290,23 +267,29 @@ export function CanvasSelectionProvider(
         .getState()
         .beginPick(selectionOwner, artifactId, path);
       void bridge.hitTest(point).then((hit) => {
+        const mounted = registry.get(path);
         if (
           sequence !== requestSequence.current ||
-          registry.get(path).bridge !== bridge ||
-          registry.get(path).sha256 !== servedSha256
+          mounted.bridge !== bridge ||
+          mounted.sha256 === null
         )
           return;
-        const selection =
-          hit === null || isCanvasBoardRoot(hit)
-            ? null
-            : {
-                artifactId,
-                boardPath: path,
-                page: entry.page,
-                servedSha256,
-                element: hit,
-                textRange: null,
-              };
+        let selection: CanvasSelection | null = null;
+        if (hit !== null && !isCanvasBoardRoot(hit)) {
+          // The page can adopt an id between the press and its answer.
+          selection = followInsertedIds(
+            {
+              artifactId,
+              boardPath: path,
+              page: entry.page,
+              servedSha256,
+              element: hit,
+              textRange: null,
+            },
+            mounted.sha256,
+          );
+          if (selection === null) return;
+        }
         useCanvasSelectionStore
           .getState()
           .completePick(selectionOwner, generation, selection);
@@ -435,6 +418,7 @@ export function CanvasSelectionProvider(
             onCreated={() => undefined}
             onClosed={() => undefined}
             onTidInserted={adoptInsertedTid}
+            stamper={stamper}
             captureFrameDocument={(path) => {
               const filed = filedDocuments.current.get(path);
               if (filed === undefined) return () => false;
@@ -455,19 +439,36 @@ export function CanvasSelectionProvider(
             sendToChat={{
               scope,
               frameFor: (path) => registry.get(path).frame,
+              authorityFor: (path) =>
+                canvasSourceAuthority(registry.get(path).source),
             }}
           />
         ),
+      renderTextUndo: (store) =>
+        props.viewOnly === true ? null : (
+          <CanvasTextUndo
+            artifactId={artifactId}
+            revisions={revisions}
+            store={store}
+          />
+        ),
       sourceAdopted: (path, previousSha256, nextSha256) => {
-        const record = adoptedRevisions.current.get(path);
-        return (
-          record !== undefined &&
-          record.from === previousSha256 &&
-          record.to === nextSha256 &&
-          record.bridge === registry.get(path).bridge
-        );
+        return revisions.hasAdopted(path, previousSha256, nextSha256);
       },
+      isBehindSavedText: (path, source) =>
+        isBehindSavedText(
+          { revisions, queryClient },
+          { artifactId, boardPath: path },
+          source,
+        ),
+      onReloadable: (path, reload) => registry.addReload(path, reload),
       onSource: (path, source) => {
+        const served =
+          source?.kind === "artifact"
+            ? source.manifest.files[source.entryPath]
+            : undefined;
+        if (served !== undefined)
+          noteServedRevision({ artifactId, boardPath: path }, served.sha256);
         registry.update(path, { source });
         parent?.onSource?.(path, source);
       },
@@ -508,7 +509,7 @@ export function CanvasSelectionProvider(
         // and a board losing its bridge has lost that document - even when
         // the same bridge comes back, as it does for an html artifact's next
         // page load.
-        if (bridge === null) adoptedRevisions.current.delete(path);
+        if (bridge === null) revisions.forget(path);
         else
           filedDocuments.current.set(path, {
             bridge,
@@ -580,7 +581,7 @@ export function CanvasSelectionProvider(
         parent?.onFrame?.(path, frame);
       },
       onServedSource: (path, sha256) => {
-        registry.update(path, { sha256 });
+        registry.update(path, { sha256: revisions.reach(path, sha256) });
         parent?.onServedSource?.(path, sha256);
       },
       onBoardPage: (path, page) => {
@@ -637,6 +638,7 @@ export function CanvasSelectionProvider(
               {...owner}
               boardPath={path}
               registry={registry}
+              revisions={revisions}
               pointerInPage={artifactType === "html"}
               onPick={pick}
               onRetire={retire}
@@ -667,8 +669,11 @@ export function CanvasSelectionProvider(
       owner,
       openComment,
       adoptInsertedTid,
+      revisions,
+      stamper,
       props.viewOnly,
       hostClient,
+      queryClient,
     ],
   );
   useEffect(() => {
@@ -765,7 +770,11 @@ export function CanvasSelectionProvider(
         }
       >
         {props.children}
-        <CanvasCommentIndex scope={scope} registry={registry} />
+        <CanvasCommentIndex
+          scope={scope}
+          registry={registry}
+          draftOwner={owner}
+        />
         {commentMessage === null ? null : (
           <div
             role="status"

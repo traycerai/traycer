@@ -45,26 +45,21 @@ import type {
   TargetOption,
 } from "@/lib/task-move/task-move-overview";
 import { requestTimeLeftLabel } from "@/lib/task-move/task-move-progress";
+import { focusDialogItself } from "@/lib/focus-dialog-itself";
 import { cn } from "@/lib/utils";
-
-/**
- * The move dialog takes focus itself on open so no control shows a ring at
- * rest while Tab reaches the first interactive control.
- */
-function focusDialogItself(event: Event): void {
-  event.preventDefault();
-  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
-}
 
 /** Banded move dialog box: fluid up to 40rem (600px at 15px root). */
 export function TaskMoveDialogContent(props: {
   readonly closeDisabled: boolean;
+  /** Places the focus on close; undefined gives it back to what had it before. */
+  readonly onCloseAutoFocus: ((event: Event) => void) | undefined;
   readonly children: ReactNode;
 }): ReactNode {
   return (
     <DialogContent
       layout="banded"
       closeDisabled={props.closeDisabled}
+      onCloseAutoFocus={props.onCloseAutoFocus}
       className="flex max-h-[min(85dvh,48rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,40rem)] flex-col overflow-hidden sm:max-w-none"
       onOpenAutoFocus={focusDialogItself}
     >

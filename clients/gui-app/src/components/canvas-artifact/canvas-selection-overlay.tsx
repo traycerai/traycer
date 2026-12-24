@@ -13,6 +13,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import type { CanvasBox, CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import {
   COMMENT_OPENER,
@@ -395,6 +396,8 @@ export function CanvasSelectionOverlay(props: {
     frame === null || box === null
       ? null
       : canvasSelectionCaptureRect(frame, box);
+  const authority = (): number | null =>
+    canvasSourceAuthority(props.registry.get(props.boardPath).source);
   return (
     <div
       // XYFlow captures Shift-pointerdown before our shields can receive it.
@@ -537,6 +540,7 @@ export function CanvasSelectionOverlay(props: {
         scope={props.scope}
         actionControls={props.actionControls}
         captureRect={captureRect}
+        authority={authority}
       />
       {capturing ? null : props.controls}
     </div>
@@ -553,6 +557,7 @@ function CanvasSelectionPaint(props: {
   readonly scope: CanvasAnnotationScope;
   readonly actionControls: ReactNode;
   readonly captureRect: () => CanvasBox | null;
+  readonly authority: () => number | null;
 }) {
   return props.selection !== null && props.box !== null ? (
     <>
@@ -583,6 +588,7 @@ function CanvasSelectionPaint(props: {
             scope={props.scope}
             selection={props.selection}
             captureRect={props.captureRect}
+            authority={props.authority}
           />
         </SelectionActionBar>
       )}

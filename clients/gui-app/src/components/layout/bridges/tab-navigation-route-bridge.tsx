@@ -51,10 +51,10 @@ export interface TabNavigationHistoryEvent {
  * earlier. It mounts in `RootComponent`, inside `RouterProvider`, so it does
  * not exist during the first boot surface (`HostRuntimeBootFallback` renders
  * as `HostRuntimeProvider`'s fallback, above the router). A navigation made
- * there - the boot card's `Open settings` escape hatch is the only one a user
- * can make - is therefore never observed, and the restored-route replay below
+ * there - the desktop's "Settings…" command is the only one a user can make -
+ * is therefore never observed, and the restored-route replay below
  * used to overwrite it: measured, an explicit `/settings/host` replaced by
- * `/epics/<id>/<tab>` on every warm launch, so the escape hatch appeared to do
+ * `/epics/<id>/<tab>` on every warm launch, so the command appeared to do
  * nothing.
  *
  * The fix is NOT earlier mounting. That navigation DECLARES itself in history

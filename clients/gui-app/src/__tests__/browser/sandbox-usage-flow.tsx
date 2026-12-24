@@ -27,6 +27,7 @@ import {
   hostBucket,
   response as usageSummaryResponse,
 } from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
+import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
 import {
   Dialog,
@@ -202,21 +203,41 @@ const router = createRouter({
 /**
  * `?usage=1` gives the task's Usage dialog a host that answers its summary, so
  * its overview has figures and its footer the export buttons, and adds the
- * open buttons `?native=1` has.
+ * open buttons `?native=1` has. `?charged=1` gives it a host that also reports
+ * a charge for each sandbox, so its overview lists them.
  */
 const USAGE = new URLSearchParams(window.location.search).get("usage") === "1";
 
+const CHARGED =
+  new URLSearchParams(window.location.search).get("charged") === "1";
+
 const queryClient = createPageQueryClient();
-const usageClient = USAGE
-  ? createUsageHostClient(
-      () =>
-        usageSummaryResponse({
-          servedBy: "cloud",
-          hostBuckets: [hostBucket("usage-host", 2.5)],
-        }),
-      null,
-    ).client
-  : null;
+const usageClient =
+  USAGE || CHARGED
+    ? createUsageHostClient(
+        () =>
+          usageSummaryResponse({
+            servedBy: "cloud",
+            hostBuckets: [hostBucket("usage-host", 2.5)],
+          }),
+        null,
+        CHARGED
+          ? (request) =>
+              taskSandboxUsageAnswer(request, {
+                window: { fromAtMs: 0, toAtMs: 1 },
+                coverage: "complete",
+                sandboxes: ROWS.map((row) => ({
+                  sandboxId: row.id,
+                  settledAmountMc: 1250,
+                  awakeMinutes: 35,
+                  suspendedMinutes: 8,
+                  lifetimeAwakeMinutes: 900,
+                  days: [],
+                })),
+              })
+          : null,
+      ).client
+    : null;
 
 const taskHosts = {
   epicId: EPIC,

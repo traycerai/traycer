@@ -56,6 +56,7 @@ export function workWidget(input: {
     source: "work",
     query: {
       metric: input.metric,
+      per: null,
       bucket: "total",
       groupBy: input.groupBy,
       filters: {
@@ -68,6 +69,14 @@ export function workWidget(input: {
     visualization: input.visualization,
     layout: { order: 0, span: 1, hidden: input.hidden },
   };
+}
+
+/** `widget` with its metric divided by `per`. */
+export function dividedBy(
+  widget: FactoryWorkWidget,
+  per: FactoryMetric,
+): FactoryWorkWidget {
+  return { ...widget, query: { ...widget.query, per } };
 }
 
 export function okResult(input: {
@@ -88,6 +97,7 @@ export function okResult(input: {
     total: input.total,
     freshness: { ingestedThroughAt: null, lagging: false },
     captureFromAt: null,
+    turnsWithoutCost: null,
   };
 }
 

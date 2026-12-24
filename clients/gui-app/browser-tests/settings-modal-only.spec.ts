@@ -199,6 +199,35 @@ test.describe("desktop window", () => {
     await expect(section).toHaveText("Account");
   });
 
+  test("the Worktrees list ends at the bottom of the Settings pane", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 1200 });
+    await openLocal(page, "worktrees");
+    const modal = frame(page);
+    const list = modal.getByTestId("worktrees-virtual-scroll");
+    await expect(modal.getByTestId("worktree-row")).toBeInViewport();
+    await page.screenshot({
+      path: test.info().outputPath("worktrees-list-height.png"),
+    });
+    // The gap is the insets of the tab body and the page.
+    await expect(async () => {
+      const pane = await boxOf(modal.locator("[data-settings-panel-pane]"));
+      const box = await boxOf(list);
+      const gap = pane.y + pane.height - (box.y + box.height);
+      expect(gap).toBeGreaterThanOrEqual(0);
+      expect(gap).toBeLessThanOrEqual(48);
+    }).toPass({ timeout: 10_000 });
+
+    // A window too short for the whole tab keeps a usable list to scroll to.
+    await page.setViewportSize({ width: 1280, height: 480 });
+    await expect(async () => {
+      expect((await boxOf(list)).height).toBeGreaterThanOrEqual(480 * 0.4 - 1);
+    }).toPass({ timeout: 10_000 });
+    await modal.getByTestId("worktree-row").scrollIntoViewIfNeeded();
+    await expect(modal.getByTestId("worktree-row")).toBeInViewport();
+  });
+
   test("Settings modal opens a remembered Worktrees section as a Host tab", async ({
     page,
   }) => {

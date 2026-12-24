@@ -13,7 +13,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { chatSandboxStateLine } from "@/components/epic-canvas/renderers/chat-sandbox-state-line";
-import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-actions";
+import { DrawnSandboxRowActions } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
 import {
   createFakeSandboxBinding,
   type FakeSandboxBinding,
@@ -639,7 +639,7 @@ describe("one Retry per failed pod across surfaces", () => {
         ) : null}
         {shown.settings !== null ? (
           <section aria-label="Settings row">
-            <SandboxRowActions
+            <DrawnSandboxRowActions
               summary={shown.settings}
               pod={{ name: "Auto (Pod 2)", lifecycle: true }}
               configuration={TEAM}

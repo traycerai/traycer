@@ -9,6 +9,8 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseHtmlSource } from "@traycer/html-source";
 import { CanvasInlineTextEditor } from "../canvas-inline-text-editor";
+import { CanvasFrameRegistry } from "../canvas-frame-registry";
+import { LiveBoardRevisions } from "../live-board-revisions";
 import {
   canvasRetypeTarget,
   type CanvasRetypeTarget,
@@ -72,6 +74,7 @@ function mountTarget(target: CanvasRetypeTarget, readText: ReadText): Mounted {
       onPointerDown={outerPointerDown}
     >
       <CanvasInlineTextEditor
+        revisions={new LiveBoardRevisions(new CanvasFrameRegistry())}
         selection={SELECTION}
         target={target}
         readText={readText}

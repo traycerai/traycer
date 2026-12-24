@@ -1,21 +1,20 @@
-import { describe, expect, it, vi } from "vitest";
-import { parseHtmlSource } from "@traycer/html-source";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { HtmlSource } from "@traycer/html-source";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
+import {
+  clearCommentIds,
+  noteStampedTid,
+} from "@/lib/comments/board-file-order";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import {
   canvasSourceElement,
   canvasTextDraftTarget,
   readCanvasBoardDocument,
-  type CanvasBoardDocument,
 } from "../canvas-board-document";
 
 const RANGE_MAX = 4 * 1024 * 1024;
 const TEXT_MAX = 25 * 1024 * 1024;
 const ENTRY = "boards/home.html";
-
-function documentOf(text: string): CanvasBoardDocument {
-  return { sha256: "sha", text, parsed: parseHtmlSource(text) };
-}
 
 function pageElement(overrides: Partial<CanvasElement>): CanvasElement {
   return {
@@ -59,12 +58,23 @@ const PAGE = [
 ].join("");
 
 describe("canvasSourceElement", () => {
-  const board = documentOf(PAGE);
+  const board = new HtmlSource(PAGE);
 
   it("finds an element by its tid", () => {
     const found = canvasSourceElement(board, pageElement({ tid: "lead" }));
     expect(found?.tagName).toBe("p");
     expect(found?.effectiveTid).toBe("lead");
+  });
+
+  it("finds an element by its place while its tid is only on the live page", () => {
+    noteStampedTid("live-only");
+    onTestFinished(clearCommentIds);
+
+    const found = canvasSourceElement(board, {
+      ...byMarker(PAGE, "<p>Plain", "p"),
+      tid: "live-only",
+    });
+    expect(found?.startTag?.start).toBe(PAGE.indexOf("<p>Plain"));
   });
 
   it("finds an element without a tid by its source offset and tag", () => {
@@ -103,7 +113,7 @@ describe("canvasSourceElement", () => {
 
   it("refuses an element the parser had to imply", () => {
     // <tbody> is inserted by the parser; no source tag stands behind it.
-    const table = documentOf("<table><tr><td>x</td></tr></table>");
+    const table = new HtmlSource("<table><tr><td>x</td></tr></table>");
     expect(
       canvasSourceElement(
         table,
@@ -114,7 +124,7 @@ describe("canvasSourceElement", () => {
 });
 
 describe("canvasTextDraftTarget", () => {
-  const board = documentOf(PAGE);
+  const board = new HtmlSource(PAGE);
   const draftOf = (element: CanvasElement) => {
     const node = canvasSourceElement(board, element);
     if (node === null) throw new Error("fixture element not found");
@@ -156,7 +166,7 @@ describe("canvasTextDraftTarget", () => {
 
   it("refuses an element the source never closes", () => {
     const text = "<div><p>unclosed</div>";
-    const open = documentOf(text);
+    const open = new HtmlSource(text);
     const node = canvasSourceElement(open, byMarker(text, "<p>", "p"));
     // The parser closes it implicitly, so no end tag stands in the source to
     // edit between.
@@ -229,7 +239,7 @@ function fileOf(text: string): FakeFile {
 describe("readCanvasBoardDocument", () => {
   const signal = new AbortController().signal;
 
-  it("returns the file's hash, its exact text and a parse of that text", async () => {
+  it("returns the file's hash and its exact text", async () => {
     const file = fileOf(`<p data-tid="a">héllo</p>`);
     const board = await readCanvasBoardDocument(
       artifactSource(file, servingWholeFile(file)),
@@ -237,9 +247,6 @@ describe("readCanvasBoardDocument", () => {
     );
     expect(board.sha256).toBe(file.sha256);
     expect(board.text).toBe(`<p data-tid="a">héllo</p>`);
-    expect(
-      board.parsed.elements.some((node) => node.effectiveTid === "a"),
-    ).toBe(true);
   });
 
   it("reads the span of the manifest's hash", async () => {
@@ -262,8 +269,9 @@ describe("readCanvasBoardDocument", () => {
     );
     expect(board.text.startsWith("﻿")).toBe(true);
     expect(
-      board.parsed.elements.find((node) => node.effectiveTid === "a")?.startTag
-        ?.start,
+      new HtmlSource(board.text).document.elements.find(
+        (node) => node.effectiveTid === "a",
+      )?.startTag?.start,
     ).toBe(1);
   });
 

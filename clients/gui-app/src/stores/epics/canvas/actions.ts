@@ -2280,13 +2280,23 @@ export function removeTerminalTiles(
   hostId: string,
   terminalId: string,
 ): EpicCanvasState {
+  return closeTabsWhere(
+    state,
+    (ref) =>
+      ref.type === "terminal" &&
+      !isUnsupportedEpicTerminalRef(ref) &&
+      ref.hostId === hostId &&
+      ref.id === terminalId,
+  );
+}
+
+/** Close every tab whose tile matches, each with the cascade of {@link closeTab}. */
+export function closeTabsWhere(
+  state: EpicCanvasState,
+  matches: (ref: EpicCanvasTileRef) => boolean,
+): EpicCanvasState {
   const instanceIds = Object.values(state.tilesByInstanceId).flatMap((ref) =>
-    ref?.type === "terminal" &&
-    !isUnsupportedEpicTerminalRef(ref) &&
-    ref.hostId === hostId &&
-    ref.id === terminalId
-      ? [ref.instanceId]
-      : [],
+    ref !== undefined && matches(ref) ? [ref.instanceId] : [],
   );
   return instanceIds.reduce((current, instanceId) => {
     const pane = collectPanes(current.root).find((candidate) =>

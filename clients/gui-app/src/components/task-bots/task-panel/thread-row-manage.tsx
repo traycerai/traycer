@@ -1,5 +1,5 @@
-import { InlineThreadMove } from "./inline-thread-move";
-import { Bot, FolderInput } from "lucide-react";
+import { notificationMenuEntry } from "@/components/notifications/notification-menu-entry";
+import { Bot } from "lucide-react";
 import { useThreadPlacementSupported } from "@/hooks/epic/use-epic-chat-mutations";
 import { ThreadPlacementDialog } from "./thread-placement-dialog";
 import { useState, use, useCallback, useRef, type ReactNode } from "react";
@@ -72,18 +72,9 @@ export function ManagedThreadRow(props: {
   const hold = use(OverlayAnchorHoldContext);
   const row = useRef<HTMLDivElement | null>(null);
   const deleteHold = useRef<(() => void) | null>(null);
-  const focusAfterCancel = useRef(false);
   const bindRow = useCallback((element: HTMLDivElement | null) => {
     row.current = element;
-    if (element !== null) {
-      if (focusAfterCancel.current) {
-        focusAfterCancel.current = false;
-        element
-          .querySelector<HTMLButtonElement>("[data-row-menu-trigger]")
-          ?.focus({ preventScroll: true });
-      }
-      return;
-    }
+    if (element !== null) return;
     deleteHold.current?.();
     deleteHold.current = null;
   }, []);
@@ -108,23 +99,11 @@ export function ManagedThreadRow(props: {
     commit: commitRename,
     onKeyDown: onRenameKeyDown,
   } = manage.rename;
-  const [action, setAction] = useState<"move" | "promote" | null>(null);
-  if (action && !canMutate) setAction(null);
+  const [promoting, setPromoting] = useState(false);
+  if (promoting && !canMutate) setPromoting(false);
   useOverlayAnchorHold(
-    action !== null || isRenaming || deletion.open || deletion.pending,
+    promoting || isRenaming || deletion.open || deletion.pending,
   );
-  if (action === "move")
-    return (
-      <InlineThreadMove
-        epicId={epicId}
-        chatId={chatId}
-        cancel={() => {
-          focusAfterCancel.current = true;
-          setAction(null);
-        }}
-        close={() => setAction(null)}
-      />
-    );
   return (
     <>
       <SidebarRowMenuHost
@@ -134,7 +113,7 @@ export function ManagedThreadRow(props: {
         contextMenu={
           isRenaming ? null : (
             <ThreadRowMenuContent
-              onPlacement={setAction}
+              onPromote={() => setPromoting(true)}
               epicId={epicId}
               chatId={chatId}
               canMutate={canMutate}
@@ -177,7 +156,7 @@ export function ManagedThreadRow(props: {
         )}
         {isRenaming ? null : (
           <ThreadRowMenuContent
-            onPlacement={setAction}
+            onPromote={() => setPromoting(true)}
             epicId={epicId}
             chatId={chatId}
             canMutate={canMutate}
@@ -205,12 +184,12 @@ export function ManagedThreadRow(props: {
           />
         )}
       </SidebarRowMenuHost>
-      {action === "promote" ? (
+      {promoting ? (
         <ThreadPlacementDialog
           epicId={epicId}
           chatId={chatId}
           title={displayTitle}
-          close={() => setAction(null)}
+          close={() => setPromoting(false)}
         />
       ) : null}
       <AgentDeleteConfirmDialog
@@ -256,10 +235,11 @@ export function ManagedThreadRow(props: {
  * The thread's menu entries, resolved where a menu renders them. The archive
  * entry reads the thread's own status, so it is soft-disabled with its reason
  * while the thread works, as on every chat row; a host without the method
- * offers no archive entry at all.
+ * offers no archive entry at all. A thread is moved by dragging its row, so
+ * no entry moves it.
  */
 function ThreadRowMenuContent(props: {
-  readonly onPlacement: (action: "move" | "promote") => void;
+  readonly onPromote: () => void;
   readonly epicId: string;
   readonly chatId: string;
   readonly canMutate: boolean;
@@ -314,25 +294,12 @@ function ThreadRowMenuContent(props: {
         onPerformDelete: manage.deletion.perform,
       },
       {
-        first: [],
+        first: [
+          notificationMenuEntry({ epicId, chatId, hostId: manage.ownerHostId }),
+        ],
         beforeDelete:
           movable && supported
             ? [
-                {
-                  kind: "item",
-                  id: "move",
-                  label: "Move thread…",
-                  icon: <FolderInput className="size-3.5" />,
-                  disabled:
-                    !canMutate || manage.writeRoutes.rename !== "registry-rpc",
-                  disabledTooltip: null,
-                  variant: "default",
-                  testIds: {
-                    dropdown: `thread-move-${chatId}`,
-                    context: `thread-context-move-${chatId}`,
-                  },
-                  onSelect: () => props.onPlacement("move"),
-                },
                 {
                   kind: "item",
                   id: "promote",
@@ -346,7 +313,7 @@ function ThreadRowMenuContent(props: {
                     dropdown: `thread-promote-${chatId}`,
                     context: `thread-context-promote-${chatId}`,
                   },
-                  onSelect: () => props.onPlacement("promote"),
+                  onSelect: props.onPromote,
                 },
               ]
             : [],

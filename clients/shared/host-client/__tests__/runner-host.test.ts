@@ -38,6 +38,7 @@ describe("MockRunnerHost - IRunnerHost contract", () => {
       { status: 200, body: { builds: [] } },
       { status: 200, body: { text: "build log", before: null, detail: null } },
       { status: 200, body: { buildId: "build-new" } },
+      { status: 200, body: { buildIds: ["build-new"] } },
       {
         status: 200,
         body: {
@@ -100,6 +101,9 @@ describe("MockRunnerHost - IRunnerHost contract", () => {
       host.rebuildSandboxSetup("bearer", "env-1", approval),
     ).resolves.toEqual({ kind: "ok", value: { buildId: "build-new" } });
     await expect(
+      host.cancelSandboxSetupBuild("bearer", "env-1", approval),
+    ).resolves.toEqual({ kind: "ok", value: { buildIds: ["build-new"] } });
+    await expect(
       host.useSandboxSetupBuild("bearer", "env-1", "build-1", 7),
     ).resolves.toEqual({
       kind: "ok",
@@ -119,6 +123,11 @@ describe("MockRunnerHost - IRunnerHost contract", () => {
       },
       {
         url: "https://server.test.invalid/api/sandboxes/setup/environments/env-1/rebuild",
+        method: "POST",
+        body: JSON.stringify(approval),
+      },
+      {
+        url: "https://server.test.invalid/api/sandboxes/setup/environments/env-1/cancel",
         method: "POST",
         body: JSON.stringify(approval),
       },

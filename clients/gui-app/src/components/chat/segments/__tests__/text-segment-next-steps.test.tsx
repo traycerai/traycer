@@ -280,6 +280,25 @@ describe("TextSegment next steps rendering", () => {
     expect(onSend).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps a step on offer while its chat asks the person first", () => {
+    render(
+      <TextSegment
+        findUnitId={null}
+        markdown={COMPLETE_BLOCK}
+        isStreaming={false}
+        nextStepActions={{
+          canSend: true,
+          onSend: () => new Promise<boolean>(() => undefined),
+        }}
+      />,
+    );
+    const step = screen.getByRole("button", { name: FIRST_NEXT_STEP });
+
+    fireEvent.click(step);
+
+    expect(step.hasAttribute("disabled")).toBe(false);
+  });
+
   it("copies a prompt from the trailing next step copy button", () => {
     const onSend = vi.fn(() => true);
     render(

@@ -3,11 +3,11 @@ import {
   skillListSchema,
   type ListedSkill as AnsweredSkill,
 } from "@/lib/skill-store/skill-store-answers";
-import { pickListing, type WaitingRow } from "../skill-list-model";
+import { waitingRows, type WaitingRow } from "../skill-list-model";
 import { reviewPositionOf, reviewSteps } from "../skill-open-selection";
 import {
+  TEAM_ENVIRONMENT,
   TEAM_OWNER,
-  TEAM_PICK,
   WHOLE_ENVIRONMENT,
   skillOn,
   withWaiting,
@@ -31,12 +31,7 @@ function answered(skills: readonly ListedSkill[]): readonly AnsweredSkill[] {
 function needsApproval(
   skills: readonly AnsweredSkill[],
 ): readonly WaitingRow[] {
-  return pickListing(TEAM_PICK, {
-    reviewer: true,
-    newSkillsMode: "self_evolving",
-    traycerSkills: [],
-    skills: [...skills],
-  }).waiting;
+  return waitingRows(TEAM_ENVIRONMENT, skills);
 }
 
 describe("reviewSteps", () => {
@@ -67,8 +62,18 @@ describe("reviewSteps", () => {
     ).toEqual({
       position: 2,
       count: 3,
-      previous: { kind: "review", skillId: "alpha", version: "alpha-w" },
-      next: { kind: "review", skillId: "gamma", version: "gamma-w" },
+      previous: {
+        kind: "review",
+        skillId: "alpha",
+        version: "alpha-w",
+        fromSkill: false,
+      },
+      next: {
+        kind: "review",
+        skillId: "gamma",
+        version: "gamma-w",
+        fromSkill: false,
+      },
     });
   });
 
@@ -94,7 +99,12 @@ describe("reviewSteps", () => {
     ).toEqual({
       position: 2,
       count: 2,
-      previous: { kind: "review", skillId: "alpha", version: "alpha-newer" },
+      previous: {
+        kind: "review",
+        skillId: "alpha",
+        version: "alpha-newer",
+        fromSkill: false,
+      },
       next: null,
     });
   });
@@ -119,8 +129,13 @@ describe("reviewSteps", () => {
     expect(reviewSteps({ skill: a, oldestAt: 100 }, waitingRows)).toEqual({
       position: 2,
       count: 3,
-      previous: { kind: "review", skillId: "b", version: "b-w1" },
-      next: { kind: "review", skillId: "c", version: "c-w1" },
+      previous: {
+        kind: "review",
+        skillId: "b",
+        version: "b-w1",
+        fromSkill: false,
+      },
+      next: { kind: "review", skillId: "c", version: "c-w1", fromSkill: false },
     });
 
     expect(

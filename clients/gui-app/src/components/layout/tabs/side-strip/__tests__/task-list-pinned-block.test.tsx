@@ -1,4 +1,4 @@
-import { StrictMode, type ReactNode } from "react";
+import { StrictMode, type ComponentProps, type ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -46,11 +46,12 @@ import { tabItemId, tabRefKey } from "@/stores/tabs/layout";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import { useTabVisualOrderStore } from "@/stores/tabs/tab-visual-order-store";
 import { TaskList } from "../task-list";
+import type { TaskListRow } from "../task-list-row";
 import {
   TASK_LIST_PERSONAL_ID,
   type TaskListGroupBy,
 } from "../task-list-grouping";
-import { coolAllEpics, warmEpic } from "./warm-epic-fixture";
+import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 import {
   HOST_A,
   OTHER,
@@ -75,6 +76,20 @@ import {
   splitOf,
   world,
 } from "./task-list-sections-world";
+
+/** The task id of each row drawn, in render order. */
+const drawnRows = vi.hoisted((): string[] => []);
+
+vi.mock("../task-list-row", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../task-list-row")>();
+  return {
+    ...actual,
+    TaskListRow: (props: ComponentProps<typeof TaskListRow>) => {
+      drawnRows.push(props.row.id);
+      return <actual.TaskListRow {...props} />;
+    },
+  };
+});
 
 vi.mock("sonner", () => {
   const base = vi.fn();
@@ -382,14 +397,15 @@ afterEach(() => {
 });
 
 describe("TaskList section pins", () => {
-  it.each<TaskListGroupBy>(["kind", "environment", "ownership"])(
+  it.each<TaskListGroupBy>(["none", "kind", "environment", "ownership"])(
     "keeps open pinned rows in their section with a clickable pin button and close control under %s grouping, while excluding closed History pins",
     async (grouping) => {
       setGroupBy(grouping);
       const openPin = inTeam("p-open");
       const closedPin = inTeam("p-closed");
       let sectionKey = "mine";
-      if (grouping === "kind") sectionKey = "tasks";
+      if (grouping === "none") sectionKey = "all";
+      else if (grouping === "kind") sectionKey = "tasks";
       else if (grouping === "environment") sectionKey = TEAM.environmentId;
       const unpinnedPersonal = mine("u-personal");
       const unpinnedTeam = inTeam("u-team");
@@ -550,6 +566,70 @@ describe("TaskList section pins", () => {
         .getByRole("button", { name: "Factories, 1" })
         .getAttribute("aria-expanded"),
     ).toBe("true");
+  });
+
+  it("marks a folded section Working only while an agent its task panel counts works, a child of a listed bot included", async () => {
+    const pinned = mine("p-working");
+    openTabs(
+      [epicTab("p-working"), epicTab("p-other")],
+      [pinned, mine("p-other")],
+      "p-other",
+    );
+    setPinned([pinned], { isPlaceholderData: false, version: "1" });
+    warmEpic("p-working", [
+      chatProjection("bot", { chatKind: "bot" }),
+      chatProjection("bot-child", { chatKind: "agent", parentId: "bot" }),
+      chatProjection("gone", { chatKind: "bot", archivedAt: 5 }),
+      chatProjection("gone-child", { chatKind: "agent", parentId: "gone" }),
+    ]);
+    useSideTabStripStore.setState({ foldedSectionKeys: ["tasks"] });
+    await renderList(createOrganization(() => undefined));
+    const toggle = screen.getByRole("button", { name: "Tasks, 2" });
+    const work = (agents: string[]): void => {
+      act(() => {
+        __setAgentActivityStateForTests(
+          { "p-working": { working: agents, turn: agents } },
+          "local",
+          "connected",
+        );
+      });
+    };
+    expect(toggle.getAttribute("aria-describedby")).toBeNull();
+
+    work(["bot-child"]);
+    const describedBy = toggle.getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(describedBy)?.textContent).toBe("Working");
+
+    work([]);
+    expect(toggle.getAttribute("aria-describedby")).toBeNull();
+
+    work(["gone-child"]);
+    expect(toggle.getAttribute("aria-describedby")).toBeNull();
+  });
+
+  it("does not redraw a pinned row when the list redraws with nothing changed for it", async () => {
+    const tasks = [mine("p-one"), mine("p-two")];
+    const other = mine("u-other");
+    const tabs = [epicTab("p-one"), epicTab("p-two"), epicTab("u-other")];
+    openTabs(tabs, [...tasks, other], "u-other");
+    setPinned(tasks, { isPlaceholderData: false, version: "1" });
+    const { rerender } = await renderList(createOrganization(() => undefined));
+    expect(pinnedRowIds()).toEqual(["p-one", "p-two"]);
+    openTabs(
+      [...tabs, epicTab("u-new")],
+      [...tasks, other, mine("u-new")],
+      "u-other",
+    );
+    drawnRows.length = 0;
+
+    act(() => {
+      rerender();
+    });
+
+    expect(screen.getByTestId("tab-epic-u-new")).toBeTruthy();
+    expect(drawnRows).toContain("u-new");
+    expect(drawnRows).not.toContain("p-one");
+    expect(drawnRows).not.toContain("p-two");
   });
 
   it("counts only open rows in the header (excluding drafts and closed History pins) and puts open pins before unpinned tabs in visualOrderOf", async () => {

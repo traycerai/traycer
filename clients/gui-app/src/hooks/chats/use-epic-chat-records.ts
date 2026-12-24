@@ -13,7 +13,7 @@ import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   CHAT_RECORD_PUBLIC_ID_LIST_MINOR,
-  type ChatRecordSummaryV115,
+  type ChatRecordSummaryV116,
 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   RecordListRecencyPatch,
@@ -169,7 +169,7 @@ interface ChatRecordListAnswer {
   readonly publicationRedirectRevisionSupported: boolean;
   readonly answerSequence: number;
   /**
-   * The `@1.13` row, NOT the base one and not an older minor's. A narrower row
+   * The `@1.16` row, NOT the base one and not an older minor's. A narrower row
    * is assignable to this in the wrong direction, so typing it down is a
    * silent narrowing rather than a type error, and each dropped field fails
    * somewhere different:
@@ -194,12 +194,14 @@ interface ChatRecordListAnswer {
    *    chip cannot match the chat by the id an agent was given.
    *  - without `ownerEpoch` (the `@1.13` field), the record table cannot order
    *    transfers or recognize a host that states no watermark.
+   *  - without `parentKind` (the `@1.16` field), a chat's role waits on the
+   *    artifact index instead of the serving computer's statement.
    *
    * `null` means the answer carried NO rows to apply - the `@1.3`
    * `unchanged` arm. Distinct from `[]`, which is the positive claim that
    * this epic has no chats and retracts everything the fence allows.
    */
-  readonly chats: readonly ChatRecordSummaryV115[] | null;
+  readonly chats: readonly ChatRecordSummaryV116[] | null;
   /**
    * What the `unchanged` arm carried instead of rows: the recency facts a
    * QUIET write moved since the stamp this request sent. Empty on the
@@ -309,6 +311,13 @@ function applyChatRecordAnswer(
       // The fence is used as captured. It was read from THIS store,
       // because the generation is in the cache key - see
       // `ChatRecordListAnswer`.
+      //
+      // An unstamped answer (a pool's, a native host's) is ordered by that
+      // fence alone, which cannot tell apart two requests sent at one ingest
+      // position. That rests on this query: one fetch is in flight per key,
+      // and a cancelled fetch never becomes `answer`, so no two such answers
+      // both land here. A change that lets two reads of this list overlap
+      // into the store must carry its own request order.
       rows: answer.chats,
       issuedAtSeq: answer.issuedAtSeq,
       // `evicted` rides beside the record table, restated by every

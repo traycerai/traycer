@@ -709,6 +709,8 @@ export function resetCloudEpicTasksPageIdentity(identity: string): void {
 
 /** Each kept-pages read in flight, per identity; a read releases only its own. */
 const keptPagesReadsByIdentity = new Map<string, Set<symbol>>();
+/** Each "Show more" cursor fetch in flight, per identity, shared across hooks. */
+const inFlightNextPageReadsByIdentity = new Map<string, Set<symbol>>();
 interface PendingReopenIntent {
   readonly kind: "kept" | "reset";
   readonly seq: number;
@@ -785,6 +787,33 @@ export async function readCloudEpicTasksFirstPageKeepingPages<Result>(
       keptPagesReadsByIdentity.delete(identity);
     }
   }
+}
+
+/**
+ * Tracks a "Show more" cursor fetch in flight across every hook observing
+ * `identity`, so a background first-page reader in another hook (such as the
+ * tray source) knows not to bypass `keepRowsLeavingFirstPage` while page 2 is
+ * still on the wire.
+ */
+export function beginCloudEpicTasksNextPageRead(identity: string): () => void {
+  const token = Symbol(identity);
+  const reads =
+    inFlightNextPageReadsByIdentity.get(identity) ?? new Set<symbol>();
+  reads.add(token);
+  inFlightNextPageReadsByIdentity.set(identity, reads);
+  return () => {
+    reads.delete(token);
+    if (
+      reads.size === 0 &&
+      inFlightNextPageReadsByIdentity.get(identity) === reads
+    ) {
+      inFlightNextPageReadsByIdentity.delete(identity);
+    }
+  };
+}
+
+export function hasInFlightCloudEpicTasksNextPage(identity: string): boolean {
+  return (inFlightNextPageReadsByIdentity.get(identity)?.size ?? 0) > 0;
 }
 
 function deleteKeptReopenIntent(identity: string): void {

@@ -91,6 +91,11 @@ describe("<ChatAccumulatedChangesPanel />", () => {
           onDoubleClick: vi.fn(),
           dragData: null,
         }),
+        text: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
         hash: () => ({
           onClick: vi.fn(),
           onDoubleClick: vi.fn(),
@@ -133,6 +138,11 @@ describe("<ChatAccumulatedChangesPanel />", () => {
       opener: {
         segment,
         cumulative,
+        text: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
         hash: () => ({
           onClick: vi.fn(),
           onDoubleClick: vi.fn(),
@@ -173,6 +183,11 @@ describe("<ChatAccumulatedChangesPanel />", () => {
       opener: {
         segment,
         cumulative,
+        text: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
         hash: () => ({
           onClick: vi.fn(),
           onDoubleClick: vi.fn(),
@@ -215,6 +230,11 @@ describe("<ChatAccumulatedChangesPanel />", () => {
           dragData: null,
         }),
         cumulative: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        text: () => ({
           onClick: vi.fn(),
           onDoubleClick: vi.fn(),
           dragData: null,
@@ -360,6 +380,11 @@ describe("<ChatAccumulatedChangesPanel /> partial summary set", () => {
           onDoubleClick: vi.fn(),
           dragData: null,
         }),
+        text: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
         hash: () => ({
           onClick: vi.fn(),
           onDoubleClick: vi.fn(),
@@ -386,6 +411,11 @@ describe("<ChatAccumulatedChangesPanel /> partial summary set", () => {
           dragData: null,
         }),
         cumulative: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        text: () => ({
           onClick: vi.fn(),
           onDoubleClick: vi.fn(),
           dragData: null,
@@ -742,6 +772,7 @@ describe("<ChatAccumulatedChangesPanel /> dragging Review all", () => {
             segment: row,
             cumulative: row,
             hash: row,
+            text: row,
             cumulativeBundle: () => ({ onClick, dragData }),
           },
         })}

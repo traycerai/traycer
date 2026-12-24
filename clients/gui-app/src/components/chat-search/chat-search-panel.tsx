@@ -43,7 +43,7 @@ import {
   type ChatSearchBaseRequest,
   type ChatSearchStatus,
 } from "@/hooks/chats/use-chat-search-query";
-import { useChatSearchTaskTitles } from "@/hooks/chats/use-chat-search-task-titles";
+import { useChatSearchTasks } from "@/hooks/chats/use-chat-search-tasks";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import {
   CHAT_SEARCH_BODY_MIN_QUERY_CHARS,
@@ -100,7 +100,7 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
   // the results area holds the way to a computer instead of a wait.
   const computerNeeded = useComputerNeededFor(hostId, "chat.search");
   const activeEpicId = useActiveEpicId();
-  const taskTitles = useChatSearchTaskTitles();
+  const tasks = useChatSearchTasks();
   const scope = useChatSearchStore((state) => state.scope);
   const roleFilter = useChatSearchStore((state) => state.roleFilter);
   const datePreset = useChatSearchStore((state) => state.datePreset);
@@ -362,7 +362,7 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
               onShowMoreChats={showMoreChats}
               onShowMoreMessages={showMoreMessages}
               renderExpansion={renderExpansion}
-              taskTitles={taskTitles}
+              tasks={tasks}
             />
           </ChatSearchNavProvider>
         ) : null}

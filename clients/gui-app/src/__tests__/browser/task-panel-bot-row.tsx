@@ -63,6 +63,7 @@ import { MobileOpenTabsMenu } from "@/components/epic-canvas/mobile/mobile-open-
 import { TaskHoverCard } from "@/components/layout/tabs/side-strip/task-hover-card";
 import { TaskListInDrawerContext } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
+import { NotificationIndicatorsProvider } from "@/components/notifications/notification-indicators-provider";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
@@ -157,6 +158,7 @@ function threadRow(
     id,
     title,
     parentId: threadOf,
+    parentKind: threadOf === null ? "none" : "chat",
     threadOf,
     chatKind: null,
     appearance:
@@ -534,7 +536,6 @@ const TEAMMATE_BOTS =
             60,
           ),
         ],
-        { artifactIds: [] },
         new Set(),
       )
     : [];
@@ -556,11 +557,41 @@ document.addEventListener(
   { capture: true },
 );
 
+/**
+ * A reply the person has not read, as the bot's host reports it: what a row in
+ * the Bots list and on the phone's open-tabs menu says Replied for.
+ */
+const UNREAD_REPLY = {
+  pendingFork: false,
+  pendingApproval: false,
+  pendingInterview: false,
+  unreadFailure: false,
+  unreadDone: true,
+  unreadCount: 1,
+};
+const INDICATOR_ANSWER = {
+  epics: {},
+  chats: {
+    [STATE_REPLIED_ID]: UNREAD_REPLY,
+    [SURFACE_BOT_ID]: UNREAD_REPLY,
+  },
+};
+/** The answer as the surfaces read it: for any host, and under the bots' own. */
+const INDICATORS = {
+  ...INDICATOR_ANSWER,
+  byOriginHostId: { [HOST_ID]: INDICATOR_ANSWER },
+};
+
 const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-panel-bot-row",
   extra: {
+    "host.notifications.indicatorState": () => ({
+      ...INDICATOR_ANSWER,
+      complete: true,
+      copyDelta: null,
+    }),
     "host.status": () => ({
       ready: true,
       hostVersion: "2.0.0",
@@ -747,10 +778,6 @@ if (SURFACE !== null) {
         STATE_BOTS.map((bot) => [bot.chat.id, labelledBot(bot.chat.id)]),
       ),
     },
-  });
-  // The person last saw this bot before it replied.
-  useThreadReadStore.setState({
-    byChatId: { [STATE_REPLIED_ID]: { lastSeenAt: 1 } },
   });
 } else {
   SESSION.store.setState({
@@ -1495,13 +1522,15 @@ export function BotRowFixture(): ReactNode {
               className="h-dvh bg-canvas p-4 text-canvas-foreground"
               data-mobile-shell-touch-scope={DRAWER ? "" : undefined}
             >
-              {TEAMMATES === null ? (
-                <SurfaceBody />
-              ) : (
-                <TeammateTaskBotsContext value={TEAMMATE_BOTS}>
+              <NotificationIndicatorsProvider indicators={INDICATORS}>
+                {TEAMMATES === null ? (
                   <SurfaceBody />
-                </TeammateTaskBotsContext>
-              )}
+                ) : (
+                  <TeammateTaskBotsContext value={TEAMMATE_BOTS}>
+                    <SurfaceBody />
+                  </TeammateTaskBotsContext>
+                )}
+              </NotificationIndicatorsProvider>
             </div>
           </TaskPanelDrawerContext>
           {WITH_SETTINGS_DIALOG ? (

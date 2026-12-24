@@ -5,13 +5,24 @@ import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { displayTitle } from "@/lib/display-title";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
-import { useThreadStart } from "@/components/courier/use-thread-start";
+import {
+  useThreadStart,
+  useThreadStartMessage,
+} from "@/components/courier/use-thread-start";
+import { CourierThreadStartMessage } from "@/components/courier/courier-thread-start-message";
 import { CourierEmptyStart } from "@/components/courier/courier-empty-start";
+import {
+  NEW_THREAD_NOTE,
+  newThreadTitle,
+} from "@/components/courier/new-thread-words";
 import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import type { ThreadStart } from "@traycer/protocol/host/epic/thread-starts";
+import type {
+  ThreadStart,
+  ThreadStartMessage,
+} from "@traycer/protocol/host/epic/thread-starts";
 
 const BOT_NAME_FALLBACK = "Bot";
 
@@ -27,8 +38,9 @@ interface ThreadStartFacts {
 
 /**
  * The top of a thread's conversation: its title and how it started, over a
- * rule. A thread with nothing in it yet says what it is, in the middle of the
- * conversation. Nothing for any other chat.
+ * rule, and under it the message it started from, to read and quote. A thread
+ * with nothing in it yet says what it is, in the middle of the conversation.
+ * Nothing for any other chat.
  */
 export function CourierThreadStart(props: {
   readonly taskId: string;
@@ -36,22 +48,56 @@ export function CourierThreadStart(props: {
   readonly sessionHostId: string | null;
   readonly hasMessages: boolean;
 }): ReactNode {
-  const readingWidth = useReadingWidthStyle();
   const facts = useEpicStore(
     useShallow((s) => threadStartFacts(s, props.chatId)),
   );
   const start = useThreadStart(props.chatId);
+  const message = useThreadStartMessage(props.chatId);
   if (facts === null) return null;
   if (facts.anchorMessageId === null && !props.hasMessages) {
     return (
       <CourierEmptyStart
         botChatId={facts.botChatId}
         appearance={facts.botAppearance}
-        title={`New thread with ${facts.botName}`}
-        note="The same bot, in a side conversation. It starts without the messages from your other threads."
+        title={newThreadTitle(facts.botName)}
+        note={NEW_THREAD_NOTE}
       />
     );
   }
+  return (
+    <ThreadOpening
+      title={facts.title}
+      line={<StartedLine facts={facts} start={start} />}
+      message={message}
+    />
+  );
+}
+
+/**
+ * The same top for a thread whose first message is on its way, from the draft
+ * it was written in, so nothing moves when the thread itself opens.
+ */
+export function SentThreadStart(props: {
+  readonly title: string;
+  readonly anchorAt: number | null;
+  readonly message: ThreadStartMessage;
+}): ReactNode {
+  return (
+    <ThreadOpening
+      title={props.title}
+      line={<StartedByYou suffix={fromMessageSuffix(props.anchorAt)} />}
+      message={props.message}
+    />
+  );
+}
+
+function ThreadOpening(props: {
+  readonly title: string;
+  readonly line: ReactNode;
+  readonly message: ThreadStartMessage | null;
+}): ReactNode {
+  const { title, line, message } = props;
+  const readingWidth = useReadingWidthStyle();
   return (
     <div
       className={cn(
@@ -66,12 +112,17 @@ export function CourierThreadStart(props: {
           <ThreadMark className="size-5" />
         </span>
         <h2 className="m-0 mt-1.5 text-title-md font-bold text-foreground">
-          {displayTitle(facts.title, "thread")}
+          {displayTitle(title, "thread")}
         </h2>
-        <p className="m-0 text-ui-sm text-muted-foreground">
-          <StartedLine facts={facts} start={start} />
-        </p>
+        <p className="m-0 text-ui-sm text-muted-foreground">{line}</p>
       </div>
+      {message === null ? null : (
+        <CourierThreadStartMessage
+          ref={null}
+          message={message}
+          className="pt-4"
+        />
+      )}
     </div>
   );
 }
@@ -92,22 +143,29 @@ function StartedLine(props: {
   if (facts.anchorMessageId !== null && start === "unknown") {
     return "Started from a message";
   }
+  return <StartedByYou suffix={startedSuffix(facts)} />;
+}
+
+function StartedByYou(props: { readonly suffix: string }): ReactNode {
   return (
     <>
       Started by <b className="font-semibold text-foreground/80">you</b>
-      {startedSuffix(facts)}
+      {props.suffix}
     </>
   );
 }
 
 /** When the thread started, or from which message and when. */
 function startedSuffix(facts: ThreadStartFacts): string {
-  if (facts.anchorMessageId === null) {
-    return ` at ${courierClockLabel(facts.createdAt)}`;
-  }
-  return facts.anchorAt === null
+  return facts.anchorMessageId === null
+    ? ` at ${courierClockLabel(facts.createdAt)}`
+    : fromMessageSuffix(facts.anchorAt);
+}
+
+function fromMessageSuffix(anchorAt: number | null): string {
+  return anchorAt === null
     ? " from a message"
-    : ` from a message at ${courierClockLabel(facts.anchorAt)}`;
+    : ` from a message at ${courierClockLabel(anchorAt)}`;
 }
 
 function threadStartFacts(

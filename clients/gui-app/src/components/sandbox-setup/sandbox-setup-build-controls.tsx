@@ -1,110 +1,118 @@
-import { useState } from "react";
-import { v4 as uuidv4 } from "uuid";
-import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
-import { Button } from "@/components/ui/button";
-import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
-import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
-import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import { sha256Hex } from "@/lib/composer/landing-image-store";
-import {
-  BUILD_LOG_FILE_NAME,
-  setupFixFileBytes,
-} from "@/lib/sandboxes/sandbox-setup-fix-file";
-import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+import { cn } from "@/lib/utils";
+import { SandboxSetupFooterButton } from "./sandbox-setup-card-footer";
 import { SandboxSetupError } from "./sandbox-setup-cards";
-import { SandboxSetupLogDialog } from "./sandbox-setup-log-dialog";
-import { SandboxSetupWorking } from "./sandbox-setup-version-card";
+import {
+  sandboxSetupUsualWords,
+  type SandboxSetupBuildRun,
+  type SandboxSetupImageStatus,
+} from "./sandbox-setup-image-status";
+import type { SavedSetupActions } from "./use-saved-setup-actions";
 
-const fixPrompt = "The build of this environment's setup failed. Fix it.";
+export interface ImageActionProps {
+  /** The saved setup, as a sentence names it: "v4" or "this setup". */
+  readonly name: string;
+  readonly image: SandboxSetupImageStatus["kind"];
+  /** An image of this setup is what new sandboxes start with. */
+  readonly inUse: boolean;
+  readonly usual: SandboxSetupBuildRun | null;
+  readonly narrow: boolean;
+  readonly actions: SavedSetupActions;
+}
 
+/** The Image row's buttons: the build's log, and what an editor can do next. */
 export function SandboxSetupBuildControls(props: {
-  readonly environmentId: string;
-  readonly build: SandboxSetupBuild;
-  readonly canFix: boolean;
-  readonly beforeFixOpen: (() => void) | null;
+  /** `null` for a build that has no log. */
+  readonly onOpenLog: (() => void) | null;
+  /** `null` where the log is all there is to offer. */
+  readonly edit: ImageActionProps | null;
 }) {
-  const [logBuildId, setLogBuildId] = useState<string | null>(null);
+  const { onOpenLog, edit } = props;
   return (
     <>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        onClick={() => setLogBuildId(props.build.buildId)}
-      >
-        Open log
-      </Button>
-      {props.canFix ? <FixSandboxSetup {...props} /> : null}
-      {logBuildId !== null ? (
-        <SandboxSetupLogDialog
-          environmentId={props.environmentId}
-          buildId={logBuildId}
-          onClose={() => setLogBuildId(null)}
+      {onOpenLog === null ? null : (
+        <SandboxSetupFooterButton
+          action={{
+            label: "Open log",
+            onPress: onOpenLog,
+            working: false,
+            disabled: false,
+          }}
+          variant="outline"
+          className={undefined}
         />
-      ) : null}
+      )}
+      {edit === null ? null : <ImageAction {...edit} />}
     </>
   );
 }
 
-export function FixSandboxSetup(props: {
-  readonly environmentId: string;
-  readonly build: SandboxSetupBuild;
-  readonly beforeFixOpen: (() => void) | null;
-}) {
-  const { environmentId, build, beforeFixOpen } = props;
-  const { auth } = useSandboxSetupIdentity();
-  const openFor = useOpenSandboxSetupDraft(environmentId, beforeFixOpen);
-  const open = openFor(build.os);
-  const fix = usePressCapturedMutation(
-    () => {
-      if (auth === null) throw new Error("Could not load setup.");
-      return auth;
-    },
-    {
-      mutationKey: sandboxSetupQueryKeys.action(environmentId, "fix"),
-      mutationFn: async (_input: void, auth) => {
-        const cloud = auth.environmentCloud();
-        const source = {
-          environmentId,
-          buildId: build.buildId,
-          versionId: build.versionId,
-          nodeId: uuidv4(),
-        };
-        const bytes = await setupFixFileBytes(auth, source);
-        const hash = await sha256Hex(bytes);
-        if (!cloud.onOriginSignIn()) throw new Error("Could not load setup.");
-        return {
-          source,
-          attrs: {
-            id: source.nodeId,
-            hash,
-            fileName: BUILD_LOG_FILE_NAME,
-            mediaType: "text/plain",
-            size: bytes.length,
-            uploadState: null,
-          },
-        };
-      },
-    },
-  );
-  if (open === null) return null;
-  return (
-    <>
-      <Button
-        type="button"
-        size="sm"
-        disabled={fix.isPending}
-        aria-busy={fix.isPending}
-        onClick={() =>
-          fix.mutate(undefined, {
-            onSuccess: (attachment) => open(fixPrompt, null, attachment),
-          })
-        }
-      >
-        Fix with an agent
-        {fix.isPending ? <SandboxSetupWorking /> : null}
-      </Button>
-      {fix.isError ? <SandboxSetupError operation="load" /> : null}
-    </>
-  );
+function ImageAction(props: ImageActionProps) {
+  const { image, actions, usual, narrow } = props;
+  switch (image) {
+    case "queued":
+    case "building":
+      return (
+        <>
+          <SandboxSetupFooterButton
+            action={{
+              label: "Cancel build",
+              onPress: actions.cancel,
+              working: actions.sending === "cancel",
+              disabled: actions.sending !== null,
+            }}
+            variant="ghost"
+            className={undefined}
+          />
+          <p className="basis-full">
+            {cancelEffect(props.name, props.inUse, actions.goBack !== null)}
+          </p>
+          {actions.failed === "cancel" ? (
+            <SandboxSetupError operation="cancel" />
+          ) : null}
+        </>
+      );
+    case "failed":
+    case "cancelled": {
+      const label = image === "failed" ? "Rebuild" : "Build image";
+      return (
+        <>
+          <SandboxSetupFooterButton
+            action={{
+              label,
+              onPress: actions.build,
+              working: actions.sending === "build",
+              disabled: actions.sending !== null,
+            }}
+            variant="outline"
+            className={undefined}
+          />
+          {usual === null ? null : (
+            <span className={cn(narrow && "basis-full")}>
+              {narrow ? `${label}: ` : null}
+              {sandboxSetupUsualWords(usual)}
+            </span>
+          )}
+          {actions.failed === "build" ? (
+            <SandboxSetupError operation="build" />
+          ) : null}
+        </>
+      );
+    }
+    case "ready":
+    case "replaced":
+      return null;
+  }
+}
+
+function cancelEffect(
+  name: string,
+  inUse: boolean,
+  canGoBack: boolean,
+): string {
+  const cancel = inUse
+    ? `Cancel build keeps the last image of ${name} in use.`
+    : `Cancel build keeps ${name} saved but not in use.`;
+  return canGoBack
+    ? `${cancel} Going back to the previous setup also cancels it.`
+    : cancel;
 }

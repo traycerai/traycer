@@ -122,6 +122,7 @@ function renderPanel(): {
       if (status.fails) throw new Error("environment.status failed");
       return environmentStatusFixture({ principal: status.principal });
     },
+    null,
   );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },

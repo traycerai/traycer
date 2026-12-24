@@ -24,6 +24,7 @@ interface PlayProbe {
   readonly releaseBoardReloadRead: () => void;
   readonly isBoardReloadReadComplete: () => boolean;
   readonly publishStampedBoardA: () => boolean;
+  readonly changeStylesheet: () => void;
   readonly serve: (url: string) => Promise<{
     readonly status: number;
     readonly mediaType: string;
@@ -32,6 +33,15 @@ interface PlayProbe {
 }
 interface ProbeWindow extends Window {
   __playProbe?: PlayProbe;
+}
+/** What board A's page on screen showed, sampled on every painted frame. */
+interface ShownNames {
+  readonly names: readonly string[];
+  readonly blankFrames: number;
+}
+interface NameWatcherWindow extends Window {
+  __boardNames?: WeakMap<MessageEventSource, string>;
+  __shownNames?: () => ShownNames;
 }
 interface PinWatchResult {
   readonly frames: number;
@@ -158,6 +168,27 @@ async function pointOnBoard(
     y: frameBox.y + inBoard.y * scale,
   };
 }
+
+test("a canvas opens with the title over its first row below the tools bar", async ({
+  page,
+}) => {
+  await serveBoardsFromPage(page);
+  await page.goto(`${fixture("canvas-play")}?rowTitle`);
+  const title = page.locator('.react-flow__node[data-id="note:row-title"]');
+  await expect(title).toBeVisible();
+
+  const toolsBar = await boxOf(
+    page.getByRole("toolbar", { name: "Canvas tools" }),
+  );
+  expect((await boxOf(title)).y).toBeGreaterThanOrEqual(
+    toolsBar.y + toolsBar.height,
+  );
+  await expect(
+    page.locator(
+      '.react-flow__node[data-id="board:boards/a.html"] [data-canvas-board-handle]',
+    ),
+  ).toBeInViewport({ ratio: 1 });
+});
 
 test.describe("fullscreen keeps the same running board", () => {
   test("entering and leaving fullscreen never reloads the board", async ({
@@ -1123,7 +1154,7 @@ test.describe("what a zoom gesture keeps and moves while the boards are a stretc
     // The point the fixture pins its thread to, in canvas units (`THREAD_POINT`).
     const anchorOf = (sample: StageSample) => ({
       x: sample.boardA.x + 2200 * sample.seenZoom,
-      y: sample.boardA.y + 1270 * sample.seenZoom,
+      y: sample.boardA.y + 1187 * sample.seenZoom,
     });
     // Its top-right corner is on the point, at rest and mid-gesture alike.
     expect(atRest.pin.right).toBeCloseTo(anchorOf(atRest).x, 0);
@@ -1872,6 +1903,218 @@ test.describe("existing pins while a board's text reloads", () => {
   });
 });
 
+/**
+ * Double-clicks the element of board A that `selector` names, where it is drawn
+ * on the scaled canvas: the edit shield over the board takes the pointer, so
+ * the press is made at the point rather than on the element.
+ */
+async function doubleClickOnBoardA(
+  page: Page,
+  selector: string,
+): Promise<void> {
+  const frameBox = await page.locator('iframe[title="A"]').boundingBox();
+  if (frameBox === null) throw new Error("board A has no box");
+  const target = await board(page, "A")
+    .locator(selector)
+    .evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        x: rect.x + rect.width / 2,
+        y: rect.y + rect.height / 2,
+        viewportWidth: innerWidth,
+      };
+    });
+  const scale = frameBox.width / target.viewportWidth;
+  await page.mouse.dblclick(
+    frameBox.x + target.x * scale,
+    frameBox.y + target.y * scale,
+  );
+}
+
+/**
+ * Has every board page tell the app's window what its name reads, each time
+ * that changes: the window cannot read into a sandboxed page.
+ */
+async function hearBoardNames(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    if (window === window.top) {
+      const names = new WeakMap<MessageEventSource, string>();
+      (window as NameWatcherWindow).__boardNames = names;
+      window.addEventListener("message", (event) => {
+        const data: unknown = event.data;
+        if (
+          event.source !== null &&
+          typeof data === "object" &&
+          data !== null &&
+          "boardName" in data &&
+          typeof data.boardName === "string"
+        )
+          names.set(event.source, data.boardName);
+      });
+      return;
+    }
+    const tell = (): void => {
+      const name = document.querySelector('[data-tid="name"]');
+      if (name !== null)
+        window.parent.postMessage({ boardName: name.textContent }, "*");
+    };
+    new MutationObserver(tell).observe(document, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  });
+}
+
+test.describe("a retyped text", () => {
+  test("shows at once on the same page, and a board loading again never shows the old one", async ({
+    page,
+  }) => {
+    await hearBoardNames(page);
+    await open(page);
+    const token = await tokenOf(page, "A");
+    const field = page.getByRole("textbox", { name: "Edit element text" });
+    const name = board(page, "A").locator('[data-tid="name"]');
+
+    await doubleClickOnBoardA(page, '[data-tid="name"]');
+    await expect(field).toHaveValue("A");
+    await field.fill("Renamed");
+    await field.press("Enter");
+    await expect(name).toHaveText("Renamed");
+    await expect(field).toHaveCount(0);
+    expect(await tokenOf(page, "A")).toBe(token);
+
+    await page.evaluate(() => {
+      const watcher = window as NameWatcherWindow;
+      const names = new Set<string>();
+      let blankFrames = 0;
+      const sample = () => {
+        const frame =
+          document.querySelector<HTMLIFrameElement>('iframe[title="A"]');
+        const source = frame?.contentWindow ?? null;
+        const shown =
+          source === null ? undefined : watcher.__boardNames?.get(source);
+        if (
+          frame === null ||
+          shown === undefined ||
+          shown === "" ||
+          getComputedStyle(frame).visibility !== "visible"
+        )
+          blankFrames += 1;
+        else names.add(shown);
+        requestAnimationFrame(sample);
+      };
+      sample();
+      watcher.__shownNames = () => ({ names: [...names], blankFrames });
+    });
+    const shownNames = () =>
+      page.evaluate(() => (window as NameWatcherWindow).__shownNames?.());
+
+    // The board is loaded again for the stylesheet, from the file as it was
+    // reported before the text.
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.changeStylesheet(),
+    );
+    await page.waitForFunction(() =>
+      Array.from(document.querySelectorAll("iframe")).some(
+        (frame) =>
+          frame instanceof HTMLIFrameElement &&
+          frame.contentWindow !== null &&
+          (window as NameWatcherWindow).__boardNames?.get(
+            frame.contentWindow,
+          ) === "A",
+      ),
+    );
+    await nextFrames(page, 30);
+    expect(await shownNames()).toEqual({ names: ["Renamed"], blankFrames: 0 });
+    expect(await tokenOf(page, "A")).toBe(token);
+
+    expect(
+      await page.evaluate(() =>
+        (window as ProbeWindow).__playProbe?.publishStampedBoardA(),
+      ),
+    ).toBe(true);
+    // The page of the text's version takes the screen: its script ran anew.
+    await expect.poll(() => tokenOf(page, "A")).not.toBe(token);
+    await nextFrames(page, 6);
+    expect(await shownNames()).toEqual({ names: ["Renamed"], blankFrames: 0 });
+  });
+});
+
+/** Drags board B down by its title, and returns where its page is drawn. */
+async function dragBoardB(
+  page: Page,
+): Promise<{ readonly from: number; readonly to: number }> {
+  const frame = page.locator('iframe[title="B"]');
+  const from = (await boxOf(frame)).y;
+  const title = await boxOf(
+    page.locator("[data-canvas-board-handle]").getByText("B", { exact: true }),
+  );
+  const x = title.x + title.width / 2;
+  const y = title.y + title.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + 150, { steps: 10 });
+  await page.mouse.up();
+  await expect.poll(async () => (await boxOf(frame)).y).toBeGreaterThan(from);
+  return { from, to: (await boxOf(frame)).y };
+}
+
+async function topOfBoardB(page: Page): Promise<number> {
+  return (await boxOf(page.locator('iframe[title="B"]'))).y;
+}
+
+test.describe("undo of a retyped text", () => {
+  test("Ctrl+Z takes back a later move first, then the text, on the same page, and Redo brings the text back", async ({
+    page,
+  }) => {
+    await open(page);
+    const token = await tokenOf(page, "A");
+    const field = page.getByRole("textbox", { name: "Edit element text" });
+    const name = board(page, "A").locator('[data-tid="name"]');
+    await doubleClickOnBoardA(page, '[data-tid="name"]');
+    await expect(field).toHaveValue("A");
+    await field.fill("Renamed");
+    await field.press("Enter");
+    await expect(field).toHaveCount(0);
+    const moved = await dragBoardB(page);
+
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => topOfBoardB(page)).toBeCloseTo(moved.from, 0);
+    await expect(name).toHaveText("Renamed");
+
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(name).toHaveText("A");
+    expect(await tokenOf(page, "A")).toBe(token);
+
+    await page.getByRole("button", { name: /, zoom$/ }).click();
+    await page.getByRole("menuitem", { name: /^Redo/ }).click();
+    await expect(name).toHaveText("Renamed");
+    expect(await tokenOf(page, "A")).toBe(token);
+    expect(await topOfBoardB(page)).toBeCloseTo(moved.from, 0);
+  });
+
+  test("Ctrl+Z in the open text field leaves the canvas's last step", async ({
+    page,
+  }) => {
+    await open(page);
+    const field = page.getByRole("textbox", { name: "Edit element text" });
+    const moved = await dragBoardB(page);
+    await doubleClickOnBoardA(page, '[data-tid="name"]');
+    await expect(field).toHaveValue("A");
+    await field.pressSequentially("Typed");
+
+    await page.keyboard.press("ControlOrMeta+z");
+    // Closing the field comes after the press, so the press has been handled.
+    await field.press("Escape");
+    await expect(field).toHaveCount(0);
+    expect(await topOfBoardB(page)).toBeCloseTo(moved.to, 0);
+
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => topOfBoardB(page)).toBeCloseTo(moved.from, 0);
+  });
+});
+
 test.describe("the C keyboard shortcut toggles comment mode", () => {
   test("a second C exits comment mode, and another tool key cannot steal it first", async ({
     page,
@@ -2512,6 +2755,26 @@ test.describe("Play gives the board the keyboard", () => {
     ).toBeVisible();
 
     await expect.poll(() => boardHasFocus(page)).toBe(true);
+  });
+
+  // A page loading out of sight can only be caught with the keyboard if the
+  // app's page knows which frame has it.
+  test("after Play, the app can tell when the keyboard moves to another board", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Play A on canvas" }).click();
+    await expect.poll(() => boardHasFocus(page)).toBe(true);
+
+    await page.locator('iframe[title="B"]').evaluate((frame) => {
+      if (frame instanceof HTMLIFrameElement) frame.contentWindow?.focus();
+    });
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => document.activeElement?.getAttribute("title")),
+      )
+      .toBe("B");
   });
 
   test("right after Play, one Escape stops Play and returns focus to the canvas", async ({

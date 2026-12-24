@@ -12043,6 +12043,38 @@ describe("useChatTimelineFollowLatch", () => {
       expect(captureOf(result)?.reading?.element).toBe(body);
     });
 
+    it("captures a bot row's message, not its day heading, from the space under the message", () => {
+      const { node, result, listRef } = mountDetached(
+        [
+          {
+            item: hydratedItem("a", "a"),
+            screenTop: -100,
+            height: 108,
+            blocks: [
+              { screenTop: -100, height: 42, text: "Jan 1, 1970" },
+              { screenTop: -58, height: 50, text: "Alpha" },
+            ],
+          },
+        ],
+        {},
+      );
+      const [day, message] = listRef.blockElements;
+      day.setAttribute("data-legend-list-anchor-skip", "");
+      const box = message.parentElement;
+      const row = document.createElement("div");
+      row.setAttribute("data-row-key", "a");
+      stubRect(row, { top: VIEWPORT_TOP - 100, height: 108 });
+      box?.setAttribute("data-courier-row-box", "");
+      row.append(day, message);
+      box?.append(row);
+
+      settleView(node);
+
+      const reading = captureOf(result)?.reading;
+      expect(reading?.element).toBe(message);
+      expect(reading?.offsetInRow).toBe(42);
+    });
+
     it.each([
       {
         name: "a navigation",

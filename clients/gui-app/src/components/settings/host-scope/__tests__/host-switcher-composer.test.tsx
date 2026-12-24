@@ -372,6 +372,29 @@ describe("<HostSwitcher /> composer destination", () => {
     },
   );
 
+  it("lists an agent-created sandbox after every other host when browsing", () => {
+    const agent = sandboxHost("aaa-agent", "awake", {
+      summary: sandboxSummaryFixture({
+        id: "sandbox-aaa-agent",
+        hostId: "aaa-agent",
+        burst: true,
+      }),
+    });
+    const own = sandboxHost("zzz-box", "awake", {});
+    open({ hosts: [agent, own, LAPTOP], composer: composerMode({}) });
+    fireEvent.click(screen.getByRole("button", { name: /Browse all hosts/ }));
+
+    expect(
+      screen
+        .getAllByTestId(/^settings-host-switcher-option-/)
+        .map((element) => element.getAttribute("data-testid")),
+    ).toEqual(
+      ["laptop", "zzz-box", "aaa-agent"].map(
+        (hostId) => `settings-host-switcher-option-${hostId}`,
+      ),
+    );
+  });
+
   it("keeps the task's permitted host available once in the same searchable list", () => {
     open({
       hosts: [LAPTOP, AWAKE],
@@ -493,7 +516,7 @@ describe("<HostSwitcher /> New sandbox action", () => {
 });
 
 describe("hostSwitcherChoices in a composer", () => {
-  it("offers a team sandbox a teammate started, and never a burst sandbox", () => {
+  it("offers a team sandbox a teammate started, and a burst sandbox last", () => {
     const teammate = sandboxHost("sbx-teammate", "awake", {
       summary: sandboxSummaryFixture({
         id: "sandbox-sbx-teammate",
@@ -512,7 +535,7 @@ describe("hostSwitcherChoices in a composer", () => {
 
     const { byId } = hostSwitcherChoices(
       {
-        hosts: [LAPTOP, teammate, burst],
+        hosts: [burst, LAPTOP, teammate],
         composer: composerMode({}),
         action: null,
         intent: "pin",
@@ -523,6 +546,6 @@ describe("hostSwitcherChoices in a composer", () => {
       null,
     );
 
-    expect([...byId.keys()]).toEqual(["laptop", "sbx-teammate"]);
+    expect([...byId.keys()]).toEqual(["laptop", "sbx-teammate", "sbx-burst"]);
   });
 });

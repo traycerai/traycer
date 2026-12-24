@@ -172,10 +172,10 @@ inset-0` and marked `data-full-bleed-surface`, so it takes the viewport
 Every host RPC / AuthService / RunnerHost request goes through Query. No
 `useState` loading flags or ad-hoc `toast.error` in components.
 
-| Kind     | Use                                                                               |
-| -------- | --------------------------------------------------------------------------------- |
-| Host RPC | `useHostQuery` / `useHostMutation` / `useHostQueries` (owns host key + null gate) |
-| Non-host | bare `useQuery` / `useMutation` + key from `src/lib/query-keys/`                  |
+| Kind     | Use                                                                                                                        |
+| -------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Host RPC | `useHostQuery` / `useHostMutation` / `useHostQueries` (owns host key + null gate); `useHostInfiniteQuery` for a paged list |
+| Non-host | bare `useQuery` / `useMutation` + key from `src/lib/query-keys/`                                                           |
 
 - Return full `UseQueryResult` / `UseMutationResult` — don't narrow.
 - Hook names: `use<Namespace><Verb><Noun>` (e.g. `useEpicCreate`).
@@ -340,7 +340,7 @@ segment and both must move with it.
 
 **Deliberate exception — dictation.** `useDictationAvailability` and
 `useVoiceDictation` use the computer serving the app, even in a composer
-pinned elsewhere. They refuse a sandbox. The routing table's `selected-host` route
+pinned elsewhere. The routing table's `selected-host` route
 (`clients/shared/host-client/host-rpc-routing.ts`) enforces the unary half
 for every requester. They describe the person at the keyboard, not the run:
 `speech.dictate` streams live microphone audio and `speech.ensureModel`

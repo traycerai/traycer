@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { CanvasFrameRegistry } from "../canvas-frame-registry";
+import { HtmlSource } from "@traycer/html-source";
+import {
+  CanvasFrameRegistry,
+  type CanvasCommentView,
+} from "../canvas-frame-registry";
 import {
   BOARD_PATH,
   canvasElement,
@@ -75,18 +79,14 @@ describe("CanvasFrameRegistry retype request", () => {
     expect(second.registry.get(BOARD_PATH).retype?.id).toBe("request-1");
   });
 
-  it("is cleared when the served revision changes", () => {
-    const { registry } = registryWithRequest();
-    registry.update(BOARD_PATH, { sha256: "sha-newer" });
-    expect(registry.get(BOARD_PATH).retype).toBeNull();
-  });
-
-  it("is cleared when the board's source changes", () => {
+  // The page can take an edit in, or be reported at it, under an open field.
+  it("is kept when the board's source or served revision changes", () => {
     const { registry } = registryWithRequest();
     registry.update(BOARD_PATH, {
+      sha256: "sha-newer",
       source: { kind: "html", html: "<p>new</p>" },
     });
-    expect(registry.get(BOARD_PATH).retype).toBeNull();
+    expect(registry.get(BOARD_PATH).retype?.id).toBe("request-1");
   });
 
   it("belongs to one board and leaves the others alone", () => {
@@ -103,5 +103,90 @@ describe("CanvasFrameRegistry retype request", () => {
     });
     registry.update(BOARD_PATH, { bridge: null });
     expect(heard).toBe(1);
+  });
+});
+
+describe("CanvasFrameRegistry parsed text", () => {
+  const TEXT = `<p data-tid="a">one</p>`;
+  const NEWER = `<p data-tid="a">two</p>`;
+
+  it("answers the same parse for the same text of a board", () => {
+    const registry = new CanvasFrameRegistry();
+    const first = registry.parsedText(BOARD_PATH, TEXT);
+    expect(first.text).toBe(TEXT);
+    expect(registry.parsedText(BOARD_PATH, TEXT)).toBe(first);
+  });
+
+  it("keeps only the last text of a board", () => {
+    const registry = new CanvasFrameRegistry();
+    const first = registry.parsedText(BOARD_PATH, TEXT);
+    const newer = registry.parsedText(BOARD_PATH, NEWER);
+    expect(newer.text).toBe(NEWER);
+    expect(registry.parsedText(BOARD_PATH, NEWER)).toBe(newer);
+    expect(registry.parsedText(BOARD_PATH, TEXT)).not.toBe(first);
+  });
+
+  it("keeps one board's parse while another board is read", () => {
+    const registry = new CanvasFrameRegistry();
+    const first = registry.parsedText(BOARD_PATH, TEXT);
+    const other = registry.parsedText("boards/other.html", NEWER);
+    expect(registry.parsedText(BOARD_PATH, TEXT)).toBe(first);
+    expect(registry.parsedText("boards/other.html", NEWER)).toBe(other);
+  });
+
+  it("answers the parse an edit of the board already made", () => {
+    const registry = new CanvasFrameRegistry();
+    registry.parsedText(BOARD_PATH, TEXT);
+    const edited = new HtmlSource(NEWER);
+    registry.keepParsedText(BOARD_PATH, edited);
+    expect(registry.parsedText(BOARD_PATH, NEWER)).toBe(edited);
+  });
+
+  const OTHER_PATH = "boards/other.html";
+
+  function viewOf(order: readonly string[]): CanvasCommentView {
+    return {
+      tool: "select",
+      play: false,
+      playedBoard: null,
+      commenting: false,
+      setCommenting: () => undefined,
+      order,
+      sourceForBoard: () => null,
+      revealBoard: () => true,
+      revealCanvasPoint: () => true,
+      clearNodeSelection: () => undefined,
+    };
+  }
+
+  it("drops the parse of a board a new view no longer has", () => {
+    const registry = new CanvasFrameRegistry();
+    registry.setView(viewOf([BOARD_PATH, OTHER_PATH]));
+    const removed = registry.parsedText(BOARD_PATH, TEXT);
+    const remaining = registry.parsedText(OTHER_PATH, NEWER);
+
+    registry.setView(viewOf([OTHER_PATH]));
+
+    expect(registry.parsedText(BOARD_PATH, TEXT)).not.toBe(removed);
+    expect(registry.parsedText(OTHER_PATH, NEWER)).toBe(remaining);
+  });
+
+  it("drops nothing while there is no view", () => {
+    const registry = new CanvasFrameRegistry();
+    registry.setView(viewOf([BOARD_PATH]));
+    const first = registry.parsedText(BOARD_PATH, TEXT);
+
+    registry.setView(null);
+
+    expect(registry.parsedText(BOARD_PATH, TEXT)).toBe(first);
+  });
+
+  it("keeps a parse made before the first view when that view has the board", () => {
+    const registry = new CanvasFrameRegistry();
+    const early = registry.parsedText(BOARD_PATH, TEXT);
+
+    registry.setView(viewOf([BOARD_PATH]));
+
+    expect(registry.parsedText(BOARD_PATH, TEXT)).toBe(early);
   });
 });

@@ -22,6 +22,7 @@ import {
 } from "@/lib/host/stream-runtime-context";
 import { observeProfileUsageRetirements } from "@/lib/rate-limits/observe-profile-usage-retirements";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
 
 const HEALTHY_SESSION_RESET_MS = 30_000;
 
@@ -98,22 +99,9 @@ function ProvidersChangedSubscription(): ReactNode {
         );
       }
       for (const queryKey of queryKeys) {
-        // Invalidation alone joins a first fetch with no cached data, whose
-        // answer may predate the change. Cancelling first makes the refetch a
-        // read sent after it. Only observed reads are cancelled, as only they
-        // are refetched; a caller that must keep its own answer reads under a
-        // key of its own. A read that already holds data is left to the
-        // invalidation, whose own cancel hands anyone awaiting it the
-        // replacement's answer rather than the data it held. The refetch is
-        // not fenced by `disposed`: the cancel has already dropped that first
-        // fetch, and only it replaces it.
-        void queryClient
-          .cancelQueries({
-            queryKey,
-            type: "active",
-            predicate: (query) => query.state.data === undefined,
-          })
-          .then(() => queryClient.invalidateQueries({ queryKey }));
+        // Not fenced by `disposed`: it may already have dropped a first fetch,
+        // and only its refetch replaces it.
+        void rereadMountedQueries(queryClient, queryKey);
       }
     };
 

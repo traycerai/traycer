@@ -25,9 +25,12 @@
  */
 import {
   epicStatusSubscribeServerFrameSchemaV13,
+  epicStatusSubscribeServerFrameSchemaV14,
+  EPIC_STATUS_ARTIFACT_PAIR_MINOR,
   EPIC_STATUS_CHAT_MIGRATION_MINOR,
   EPIC_STATUS_DURABILITY_LEGS_MINOR,
   type EpicStatusSubscribeServerFrameV13,
+  type EpicStatusSubscribeServerFrameV14,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
@@ -39,10 +42,14 @@ import type { IStreamClient } from "./i-stream-client";
 
 export const EPIC_STATUS_SUBSCRIBE_METHOD = "epic.status.subscribe";
 
-type StatusServerFrame<Kind extends EpicStatusSubscribeServerFrameV13["kind"]> =
-  Extract<EpicStatusSubscribeServerFrameV13, { readonly kind: Kind }>;
+export type EpicStatusServerFrame =
+  | EpicStatusSubscribeServerFrameV13
+  | EpicStatusSubscribeServerFrameV14;
 
-export type EpicStatusSnapshotFrame = StatusServerFrame<"snapshot">;
+export type EpicStatusSnapshotFrame = Extract<
+  EpicStatusServerFrame,
+  { readonly kind: "snapshot" }
+>;
 
 /**
  * Every non-`snapshot`, non-`pong` frame, as one union.
@@ -55,7 +62,7 @@ export type EpicStatusSnapshotFrame = StatusServerFrame<"snapshot">;
  * two is what makes a cursor-less lane lossy.
  */
 export type EpicStatusTransitionFrame = Exclude<
-  EpicStatusSubscribeServerFrameV13,
+  EpicStatusServerFrame,
   { readonly kind: "snapshot" } | { readonly kind: "pong" }
 >;
 
@@ -83,6 +90,7 @@ export interface EpicStatusStreamCallbacks {
     peerServesDurabilityLegs: boolean,
   ) => void;
   readonly onConnectionStatus: StatusChangeHandler;
+  readonly onPairSupport?: (servesPair: boolean) => void;
   readonly onHandshake?: (supports: (method: string) => boolean | null) => void;
 }
 
@@ -112,6 +120,8 @@ export class EpicStatusStreamClient {
           (method) => this.session.getHandshakeMethodSupport?.(method) ?? null,
         );
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
+      if (status === "open" && continuity !== "continued")
+        this.callbacks.onPairSupport?.(this.peerServesArtifactPair());
     });
   }
 
@@ -128,6 +138,13 @@ export class EpicStatusStreamClient {
     return (
       negotiated.major === 1 &&
       negotiated.minor >= EPIC_STATUS_DURABILITY_LEGS_MINOR
+    );
+  }
+
+  private peerServesArtifactPair(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version?.major === 1 && version.minor >= EPIC_STATUS_ARTIFACT_PAIR_MINOR
     );
   }
 
@@ -159,16 +176,8 @@ export class EpicStatusStreamClient {
     if (this.closed) return;
     // Text-only by contract, exactly as on the records lane.
     if (binaryPayload !== null) return;
-    // The top schema, deliberately, even on an `@1.0` session: zod STRIPS
-    // unknown keys, so parsing a negotiated-`@1.2` frame through an older
-    // union would silently drop the very legs this lane negotiated for, and a
-    // `@1.3` `chatMigrationResult` would not parse at all. The superset parses
-    // them all, and the negotiated minor - not the frame - is what says whether
-    // an absent leg means unknown or unsupported.
-    const parsed = epicStatusSubscribeServerFrameSchemaV13.safeParse(envelope);
-    if (!parsed.success) return;
-    const frame = parsed.data;
-    if (frame.kind === "pong") return;
+    const frame = parseEpicStatusFrame(envelope, this.peerServesArtifactPair());
+    if (frame === null || frame.kind === "pong") return;
     const servesLegs = this.peerServesDurabilityLegs();
     if (frame.kind === "snapshot") {
       this.callbacks.onSnapshot(frame, servesLegs);
@@ -176,4 +185,16 @@ export class EpicStatusStreamClient {
     }
     this.callbacks.onTransition(frame, servesLegs);
   }
+}
+
+/** The legacy superset preserves optional fields that an older parser strips. */
+export function parseEpicStatusFrame(
+  envelope: StreamFrameEnvelope,
+  servesArtifactPair: boolean,
+): EpicStatusServerFrame | null {
+  const schema = servesArtifactPair
+    ? epicStatusSubscribeServerFrameSchemaV14
+    : epicStatusSubscribeServerFrameSchemaV13;
+  const parsed = schema.safeParse(envelope);
+  return parsed.success ? parsed.data : null;
 }

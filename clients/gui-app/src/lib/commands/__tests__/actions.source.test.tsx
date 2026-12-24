@@ -40,7 +40,11 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
+import type { TabRef } from "@/stores/tabs/types";
 
 function ctx(): CommandContext {
   return {
@@ -454,6 +458,39 @@ describe("actionsSource", () => {
 
       expect(idsAt(750)).not.toContain("action:app.tabs.vertical.collapse");
       expect(idsAt(1210)).toContain("action:app.tabs.vertical.collapse");
+    });
+
+    it("omits the row in the installed app while a second tile leaves the sidebar no room", () => {
+      setMobileApp(true);
+      setPhoneLayoutOnly(true);
+      const tile = (id: string): EpicCanvasTileRef => ({
+        id,
+        instanceId: id,
+        type: "spec",
+        name: id,
+        hostId: "host",
+      });
+      const store = useEpicCanvasStore.getState();
+      const tabId = store.openEpicTab("epic-two-tiles", "Task");
+      const ref: TabRef = { kind: "epic", id: tabId };
+      useTabsStore.setState({
+        items: [{ kind: "tab", id: tabItemId(ref), ref }],
+        activeItemId: tabItemId(ref),
+        stripOrder: [ref],
+      });
+      store.openTileInTab(tabId, tile("first"));
+      store.openTileInTab(tabId, tile("second"));
+      const row = "action:app.tabs.vertical.collapse";
+      const idsAt = (width: number): ReadonlyArray<string> =>
+        captureItemsInInstalledApp(width).map((item) => item.id);
+
+      expect(idsAt(1000)).toContain(row);
+      store.setMobileSecondaryTile(tabId, {
+        instanceId: "first",
+        transient: false,
+      });
+      expect(idsAt(1000)).not.toContain(row);
+      expect(idsAt(1210)).toContain(row);
     });
   });
 });

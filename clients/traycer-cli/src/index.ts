@@ -100,6 +100,7 @@ import {
   buildMetricsPublishCommand,
   readMetricsPublishStdin,
 } from "./commands/metrics-publish";
+import { buildNotificationsFollowCommand } from "./commands/notifications-follow";
 import { buildWorktreeListCommand } from "./commands/worktree-list";
 import { buildWorktreeDeleteCommand } from "./commands/worktree-delete";
 import {
@@ -153,7 +154,10 @@ import {
 import { buildHostRestartCommand } from "./commands/host-restart";
 import type { RunHostStartOptions } from "./commands/host-start";
 import { runHostStartCommand } from "./commands/host-start-command";
-import { readHostStartAdoptionNonce } from "./host/host-start-adoption";
+import {
+  findHostStartAdoptionNonce,
+  readHostStartAdoptionNonce,
+} from "./host/host-start-adoption";
 import { LIFECYCLE_ORIGIN_COMMANDS } from "@traycer/protocol/config/lifecycle-origin-commands";
 import {
   HOST_START_ORIGINS,
@@ -1144,6 +1148,7 @@ function registerCommands(program: Command): void {
   registerSandboxCommands(program);
   registerTaskCommands(program);
   registerMetricsCommands(program);
+  registerNotificationsCommands(program);
   registerAgentCommands(program);
 }
 
@@ -1358,6 +1363,12 @@ function registerHostCommands(program: Command): void {
       )
       .addOption(
         new Option(
+          "--find-adoption-nonce",
+          "Internal: read the service-launch adoption nonce here",
+        ).hideHelp(),
+      )
+      .addOption(
+        new Option(
           "--launcher-retry",
           "Internal: launcher will retry",
         ).hideHelp(),
@@ -1419,7 +1430,15 @@ function registerHostCommands(program: Command): void {
     const probeNonce =
       typeof opts.probeNonce === "string" ? opts.probeNonce : null;
     const adoptionNonce =
-      typeof opts.adoptionNonce === "string" ? opts.adoptionNonce : null;
+      typeof opts.adoptionNonce === "string"
+        ? opts.adoptionNonce
+        : opts.findAdoptionNonce === true && serviceLabel !== null
+          ? await findHostStartAdoptionNonce(
+              config.environment,
+              serviceLabel,
+              logger,
+            )
+          : null;
     const mode = resolveForegroundStartMode({
       // Any identity flag means a registered service definition produced this
       // invocation. Positive evidence, checked before any inference about the
@@ -3802,6 +3821,49 @@ function stringValues(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((entry): entry is string => typeof entry === "string")
     : [];
+}
+
+function registerNotificationsCommands(program: Command): void {
+  const notifications = program
+    .command("notifications")
+    .description("Follow your notifications");
+
+  withRunner(
+    notifications
+      .command("follow")
+      .description(
+        "Print each new notification as one JSON line until you stop it. The first run starts from now and prints nothing you already have.",
+      )
+      .option(
+        "--kind <list>",
+        "Only these kinds: needs_action, failure, done, info. Separate several with commas.",
+        collectRepeatedOption,
+        [],
+      )
+      .option(
+        "--category <list>",
+        "Only these categories: task, collaboration. Separate several with commas.",
+        collectRepeatedOption,
+        [],
+      )
+      .option("--unread", "Leave out notifications you have already read")
+      .option(
+        "--include-own-task",
+        "In a shell Traycer started, also print notifications from that shell's own Task",
+      )
+      .option(
+        "--cursor <name>",
+        "Continue where the last run with this name stopped. Without it, a shell Traycer started continues from its own last run.",
+      ),
+    (opts) =>
+      buildNotificationsFollowCommand({
+        kinds: stringValues(opts.kind),
+        categories: stringValues(opts.category),
+        unread: opts.unread === true,
+        includeOwnTask: opts.includeOwnTask === true,
+        cursor: typeof opts.cursor === "string" ? opts.cursor : null,
+      }),
+  );
 }
 
 function registerAgentCommands(program: Command): void {

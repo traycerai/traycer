@@ -58,7 +58,7 @@ it.each(["signed-in", "unverified", "signing-in", "signed-out"])(
   async (status) => {
     const { main, renderer, session } = await openChatWithMainAuth(harness);
     const source = renderer.composer.useComposerDraftStore;
-    source.getState().replaceDraft(address, MESSAGE_CONTENT, null);
+    source.getState().setSnapshot(address, MESSAGE_CONTENT, null);
     await main.flush();
 
     switch (status) {

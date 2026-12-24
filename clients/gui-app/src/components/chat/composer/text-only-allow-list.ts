@@ -6,10 +6,11 @@ import {
 } from "react";
 
 /**
- * All that responds in a box that takes text only: its editor, and the
- * button that queues what the editor holds.
+ * All that responds in a box that takes text only: its editor, the button
+ * that queues what the editor holds, and a Send that says why it is off.
  */
-const RESPONDS = "[data-composer-editor], [data-queues-follow-up]";
+const RESPONDS =
+  "[data-composer-editor], [data-queues-follow-up], [data-send-off]";
 
 export type TextOnlyAllowListProps = Pick<
   HTMLAttributes<HTMLElement>,
@@ -27,10 +28,10 @@ export type TextOnlyAllowListProps = Pick<
 
 /**
  * While `on`, nothing in the box (`box`, and the banners it draws above
- * itself in `banners`) responds but its editor and the button that queues a
- * follow-up. Every other element there is inert, one drawn later included,
- * and a press, click or key aimed at what holds those two is stopped before
- * anything there hears it: the returned handlers go on `box`.
+ * itself in `banners`) responds but what `RESPONDS` names. Every other element
+ * there is inert, one drawn later included, and a press, click or key aimed at
+ * what holds those is stopped before anything there hears it: the returned
+ * handlers go on `box`.
  */
 export function useTextOnlyAllowList(
   on: boolean,
@@ -82,7 +83,7 @@ function collectInert(
   for (const child of element.children) collectInert(child, ours, into);
 }
 
-/** A change inside the editor or the queue button moves nothing around them. */
+/** A change inside what responds moves nothing around it. */
 function insideResponder(node: Node): boolean {
   const element = node instanceof Element ? node : node.parentElement;
   return (element?.closest(RESPONDS) ?? null) !== null;

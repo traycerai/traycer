@@ -4,9 +4,12 @@ import {
   type SkillFileRef,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import type {
+  SkillInUse,
   SkillPlace,
   SkillVersion,
 } from "@/lib/skill-store/skill-store-answers";
+import { reachWords } from "@/lib/skill-store/skill-store-words";
+import { REMOVES_SKILL, movesBetween, renamesTo } from "./skill-dialog-words";
 import { changedSkillFiles, type ChangedSkillFile } from "./skill-files";
 
 /**
@@ -18,8 +21,7 @@ export interface VersionChange {
   readonly files: readonly ChangedSkillFile[];
   /**
    * `SKILL.md` on both sides, whether or not it changed, which History shows
-   * with every version; null when the later version removes the skill, or
-   * nothing is in use here to compare with.
+   * with every version; null when the later version removes the skill.
    */
   readonly entryFile: ChangedSkillFile | null;
   readonly gone: boolean;
@@ -45,15 +47,13 @@ export type ComparedChange =
 /**
  * The comparison of two versions of one skill, each read by itself so the
  * review knows when the change is on screen. `beforeVersion` is null where
- * there is nothing before (the first version, or a new skill's empty Now);
- * `afterVersion` is null where nothing is in use here now (Activity's Now of
- * a removed skill), which reads as a removal.
+ * there is nothing before (the first version, or a new skill's empty Now).
  */
 export function useComparedChange(input: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly beforeVersion: string | null;
-  readonly afterVersion: string | null;
+  readonly afterVersion: string;
   readonly keepPlaces: boolean;
 }): ComparedChange {
   const before = useSkillVersionQuery(
@@ -75,27 +75,23 @@ export function useComparedChange(input: {
       },
     };
   if (
-    (input.afterVersion !== null && after.data === undefined) ||
+    after.data === undefined ||
     (input.beforeVersion !== null && before.data === undefined)
   )
     return { kind: "reading" };
   return {
     kind: "read",
-    change: changeBetween(
-      before.data ?? null,
-      after.data ?? null,
-      input.keepPlaces,
-    ),
+    change: changeBetween(before.data ?? null, after.data, input.keepPlaces),
   };
 }
 
 function changeBetween(
   before: SkillVersion | null,
-  after: SkillVersion | null,
+  after: SkillVersion,
   keepPlaces: boolean,
 ): VersionChange {
   const live = before === null || before.gone ? null : before;
-  const liveAfter = after === null || after.gone ? null : after;
+  const liveAfter = after.gone ? null : after;
   const kept =
     live !== null && liveAfter !== null ? { from: live, to: liveAfter } : null;
   return {
@@ -140,6 +136,38 @@ function entryFileSide(version: SkillVersion | null): SkillFileRef | null {
 /** The version changes where the skill applies and no file, as "Applies to" does. */
 export function movesOnly(change: VersionChange): boolean {
   return change.moved !== null && change.files.length === 0;
+}
+
+/**
+ * What a version does besides its files: a removal, or a new name or new
+ * places. Null when it does neither, or when there is no live version before
+ * it to compare with. A move with a side holding no place the person may see
+ * here goes unsaid, as its chips leave that side out.
+ */
+export function shiftLine(
+  change: VersionChange,
+  environment: string,
+): string | null {
+  if (change.removes) return REMOVES_SKILL;
+  const from = change.moved === null ? null : nonEmptyPlaces(change.moved.from);
+  const to = change.moved === null ? null : nonEmptyPlaces(change.moved.to);
+  const sentences = [
+    change.renamedTo === null ? null : renamesTo(change.renamedTo),
+    from === null || to === null
+      ? null
+      : movesBetween(
+          reachWords(from, environment).text,
+          reachWords(to, environment).text,
+        ),
+  ].filter((sentence) => sentence !== null);
+  return sentences.length === 0 ? null : sentences.join(" ");
+}
+
+export function nonEmptyPlaces(
+  places: readonly SkillPlace[],
+): SkillInUse["places"] | null {
+  const first = places.at(0);
+  return first === undefined ? null : [first, ...places.slice(1)];
 }
 
 function samePlaces(

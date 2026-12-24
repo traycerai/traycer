@@ -1,5 +1,11 @@
 import { FrameCommentPortalContext } from "./frame-comment-surface-context";
 import { COMMENT_OPENER_ATTRIBUTE } from "@/lib/comments/comment-opener";
+import type { ElementStamper } from "@/lib/comments/element-stamp";
+import { savePendingComment } from "@/lib/comments/pending-comment-sender";
+import {
+  SAVE_COMMENT_FAILED,
+  SELECT_AGAIN,
+} from "@/lib/comments/pending-comment-text";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { allowsHostUpdateGuidance } from "@/lib/host/version-skew-copy";
@@ -12,6 +18,7 @@ import {
   holdTranscriptRow,
   transcriptRowKeyOf,
 } from "@/lib/sandbox/overlay-owner";
+import { NEEDS_NEW_PICK } from "@/components/canvas-artifact/artboard-edit-refusals";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { appLogger } from "@/lib/logger";
@@ -94,26 +101,8 @@ function useDiscardForReplacement(
   }, [epicId, draftId]);
 }
 
-const SAVE_COMMENT_FAILED = "The comment could not be saved. Try again.";
 const CONNECTION_CHANGED =
   "The connection changed before the comment was saved. Try again.";
-const SELECT_AGAIN =
-  "The page changed. Select the element again. Your text is kept.";
-
-/**
- * The refusals after which only a new pick helps: the page no longer has the
- * element, or may have an id for it that this app was not told.
- */
-const NEEDS_NEW_PICK: ReadonlySet<string> = new Set([
-  "stale",
-  "not-found",
-  "not-unique",
-  "ambiguous",
-  "tag-mismatch",
-  "superseded",
-  "accepted-pending",
-  "outcome-unknown",
-]);
 
 function preparedCommentIsCurrent(
   epicId: string,
@@ -182,6 +171,8 @@ export function AnchoredDraftPopover(
      * thread; `null` on a surface that cannot capture elements.
      */
     readonly sendToChat: AnchoredDraftSendToChatSurface | null;
+    /** Puts ids on the page's elements, where comments need them. */
+    readonly stamper?: ElementStamper;
   },
 ) {
   const { epicId, artifactId, hostClient, onCreated, onClosed } = props;
@@ -199,7 +190,7 @@ export function AnchoredDraftPopover(
     };
   }, [hostClient]);
   const createThread = useCreateCommentThreadForClient(hostClient);
-  const edit = useArtboardEdit(artifactId);
+  const edit = useArtboardEdit(artifactId, null);
   const [failure, setFailure] = useState<DraftFailure | null>(null);
   const composer = useRef<CommentComposerHandle | null>(null);
   const floatingRef = useRef<HTMLDialogElement | null>(null);
@@ -443,12 +434,39 @@ export function AnchoredDraftPopover(
       ? { ...anchor, elementId: result.tid }
       : findInserted(result.tid);
   };
+  /** Whether the comment is saved, or refused, with no more for the box to do. */
+  const saveInBackground = async (
+    target: AnchoredCommentDraft,
+    content: JsonContent,
+  ): Promise<boolean> => {
+    const { updateDraft, clearDraft } = useAnchoredDraftStore.getState();
+    // Nothing may replace the draft while the page takes its element's id.
+    updateDraft(epicId, target.draftId, { submitting: true });
+    const saved = await savePendingComment(
+      epicId,
+      target,
+      content,
+      props.stamper ?? null,
+    );
+    if (saved === null || saved === "page-changed") {
+      updateDraft(epicId, target.draftId, { submitting: false });
+      if (saved === null) return false;
+      updateDraft(epicId, target.draftId, { selectAgain: true });
+      setFailure({ draftId: target.draftId, text: SELECT_AGAIN });
+      return true;
+    }
+    clearDraft(epicId, target.draftId);
+    onCreated(saved.threadId);
+    onClosed();
+    return true;
+  };
   const submit = async (content: JsonContent): Promise<void> => {
     if (draft === null) return;
     const current = useAnchoredDraftStore.getState().byEpicId[epicId];
     if (current?.draftId !== draft.draftId || current.submitting === true)
       return;
     setFailure(null);
+    if (await saveInBackground(current, content)) return;
     const hostId = hostClient?.getActiveHostId() ?? null;
     const version =
       hostId === null

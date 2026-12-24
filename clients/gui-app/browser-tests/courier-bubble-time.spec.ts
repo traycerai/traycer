@@ -297,6 +297,39 @@ for (const { reply, query, language } of [
   });
 }
 
+test("highlighted and plain code show at the block's own code size", async ({
+  page,
+}) => {
+  await open(page, "?unsupported");
+  const bubble = bubbleHolding(page, "Here it is:");
+  for (const pre of ["pre.shiki", "pre:not(.shiki)"]) {
+    // --text-code: the default 12px code size times 1.0833.
+    await expect(bubble.locator(`${pre} code`)).toHaveCSS(
+      "font-size",
+      /^(13|12\.99\d*)px$/u,
+    );
+  }
+});
+
+test("plain code is drawn in the theme's text color", async ({ page }) => {
+  await open(page, "?unsupported");
+  const code = bubbleHolding(page, "Here it is:").locator(
+    "pre:not(.shiki) code",
+  );
+  const foreground = await page.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--color-foreground)";
+    document.body.append(probe);
+    const { color } = getComputedStyle(probe);
+    probe.remove();
+    return color;
+  });
+  await expect(
+    bubbleHolding(page, "Here it is:").locator("pre.shiki"),
+  ).toBeVisible();
+  await expect(code).toHaveCSS("color", foreground);
+});
+
 test.describe("desktop hover", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
 

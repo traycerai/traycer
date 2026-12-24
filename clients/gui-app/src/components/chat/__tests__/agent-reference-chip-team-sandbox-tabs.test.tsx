@@ -588,28 +588,34 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       expect(toastError).not.toHaveBeenCalled();
     });
 
-    /**
-     * The task's session, which the open's gate reads, now says the chat is
-     * converting from a terminal agent; the chip the click came from still
-     * draws it ready.
-     */
-    function startConverting(): void {
-      const converting = openEpicListing({
-        chats: [{ ...CHAT_A, pendingMove: true }],
-      });
-      getOpenEpicRegistry().acquire(OPEN_TASK_ID, () => converting);
+    function listedWithConversionAtNavigation() {
+      const handle = listedReady();
+      const registry = getOpenEpicRegistry();
+      registry.acquire(OPEN_TASK_ID, () => handle);
       onTestFinished(() => {
-        getOpenEpicRegistry().release(OPEN_TASK_ID, "discard", null);
+        registry.release(OPEN_TASK_ID, "discard", null);
       });
+      navigation.beforeOpen = () => {
+        handle.store.setState({
+          chats: {
+            allIds: [CHAT_A_ID],
+            byId: { [CHAT_A_ID]: { ...CHAT_A, pendingMove: true } },
+          },
+        });
+      };
+      return handle;
     }
 
     it("places no tile and takes back the expectation it filed when the chat starts converting between the click's decision and the open", async () => {
       seedPopulatedPane(false);
       const client = serveChat(AT_THE_LINE);
       const releases = trackWitnessReleases();
-      const click = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
+      const click = await clickAndHold(
+        listedWithConversionAtNavigation(),
+        CHAT_A_ID,
+        AT_THE_LINE,
+      );
       await answered(client, click);
-      startConverting();
 
       state(client, "at-rest");
 
@@ -633,9 +639,12 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       );
       expect(held).toMatchObject({ checked: false });
       const client = serveChat(AT_THE_LINE);
-      const click = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
+      const click = await clickAndHold(
+        listedWithConversionAtNavigation(),
+        CHAT_A_ID,
+        AT_THE_LINE,
+      );
       await answered(client, click);
-      startConverting();
 
       state(client, "at-rest");
 

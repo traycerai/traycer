@@ -43,6 +43,7 @@ import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-sco
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { openA2aReviewQueue } from "@/lib/a2a-review/open-a2a-review-queue";
+import { requestSandboxesPageConfiguration } from "@/stores/sandboxes/sandboxes-page-store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
@@ -58,7 +59,8 @@ export type NotificationPayloadKind =
   | "browserSession"
   | "hostSurface"
   | "a2aReviewQueue"
-  | "taskMoveRequest";
+  | "taskMoveRequest"
+  | "sandboxSetup";
 
 export interface SessionNotificationPayload {
   readonly kind: "session";
@@ -113,6 +115,12 @@ export interface ChatNotificationPayload {
   readonly personReply?: { readonly blockId?: string };
   /** Optional durable event associated with an inline transcript occurrence. */
   readonly eventId?: string;
+  /** The agent's request the row is about. Only the chat's own host serves
+   * it, so the row opens the chat there, on the request's card. */
+  readonly requestId?: string;
+  /** The block that draws that request, when the row names it: the chat's host
+   * can place it however far back it is, answered or not. */
+  readonly requestBlockId?: string;
   /** Explicit current-state navigation. Final Done always supersedes an older
    * occurrence anchor and opens at the live end of the transcript. */
   readonly scrollToEnd?: true;
@@ -146,6 +154,17 @@ export interface TaskMoveRequestNotificationPayload {
   readonly kind: "taskMoveRequest";
   readonly epicId: string;
   readonly moveId: string;
+}
+
+/**
+ * An environment's sandbox setup in Settings, scrolled to `anchor` in it. For a
+ * notice about a setup with no chat to open. Like the review queue it comes
+ * from the cloud and names no host.
+ */
+export interface SandboxSetupNotificationPayload {
+  readonly kind: "sandboxSetup";
+  readonly environmentId: string;
+  readonly anchor: string;
 }
 
 export interface TerminalNotificationPayload {
@@ -226,7 +245,8 @@ export type NotificationPayload =
   | BrowserSessionNotificationPayload
   | HostSurfaceNotificationPayload
   | A2aReviewQueueNotificationPayload
-  | TaskMoveRequestNotificationPayload;
+  | TaskMoveRequestNotificationPayload
+  | SandboxSetupNotificationPayload;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
@@ -290,11 +310,15 @@ function parseChatPayload(
       ? readString(value.chatId)
       : readChatId(value.chatId);
   const hostId = readString(value.hostId);
+  const requestId = readString(value.requestId);
+  const requestBlockId = readString(value.requestBlockId);
   return {
     kind: "chat",
     epicId,
     chatId: chatId === null ? undefined : chatId,
     ...(hostId === null ? {} : { hostId }),
+    ...(requestId === null ? {} : { requestId }),
+    ...(requestBlockId === null ? {} : { requestBlockId }),
     ...parseChatTranscriptAnchor(value),
     ...parseChatSurface(value.surface),
   };
@@ -339,13 +363,18 @@ function parseChatTranscriptAnchor(
   };
 }
 
-function parseA2aReviewQueuePayload(
+/** A destination in an environment; null for any other kind. */
+function parseEnvironmentPayload(
   value: Record<string, unknown>,
-): A2aReviewQueueNotificationPayload | null {
+): A2aReviewQueueNotificationPayload | SandboxSetupNotificationPayload | null {
+  const { kind } = value;
   const environmentId = readString(value.environmentId);
-  return environmentId === null
-    ? null
-    : { kind: "a2aReviewQueue", environmentId };
+  if (environmentId === null) return null;
+  if (kind === "a2aReviewQueue") return { kind, environmentId };
+  const anchor = readString(value.anchor);
+  return kind === "sandboxSetup" && anchor !== null
+    ? { kind, environmentId, anchor }
+    : null;
 }
 
 function parseTaskMoveRequestPayload(
@@ -551,12 +580,10 @@ export function parseNotificationPayload(
     case "feedback_draft":
     case "feedbackDraft":
       return parseFeedbackDraftPayload(value);
-    case "a2aReviewQueue":
-      return parseA2aReviewQueuePayload(value);
     case "taskMoveRequest":
       return parseTaskMoveRequestPayload(value);
     default:
-      return null;
+      return parseEnvironmentPayload(value);
   }
 }
 
@@ -585,6 +612,7 @@ export function isNotificationPayloadRoutable(
     case "hostSurface":
     case "a2aReviewQueue":
     case "taskMoveRequest":
+    case "sandboxSetup":
       return true;
     case "approval":
       return payload.epicId !== undefined && payload.chatId !== undefined;
@@ -751,6 +779,18 @@ export function routeNotificationForHost(
         hostId: null,
         environmentId: payload.environmentId,
       });
+      return true;
+    case "sandboxSetup":
+      requestSandboxesPageConfiguration({
+        kind: "setup",
+        environmentId: payload.environmentId,
+        anchor: payload.anchor,
+      });
+      navigateToTabIntent(
+        navigate,
+        ensureSettingsTab({ subSection: "sandboxes", resetToGeneral: false }),
+        undefined,
+      );
       return true;
     case "session":
       return false;
@@ -1060,7 +1100,7 @@ interface ChatNotificationRouteContext {
   readonly transcriptTarget: ChatTranscriptJumpTarget | null;
   /**
    * The row's chat host is authoritative: a prompt only that host can answer
-   * (approval, agent question, feedback draft), or a chat row naming its
+   * (approval, agent request, feedback draft), or a chat row naming its
    * durable host. A tile of the same chat id on another host is then not
    * where the row lands; for a row naming neither, that tile is the chat.
    */
@@ -1076,6 +1116,12 @@ interface ChatNotificationRouteContext {
 function chatNotificationTranscriptTarget(
   payload: ChatNotificationPayload,
 ): ChatTranscriptJumpTarget | null {
+  if (payload.requestBlockId !== undefined) {
+    return { kind: "block", blockId: payload.requestBlockId };
+  }
+  if (payload.requestId !== undefined) {
+    return { kind: "request", requestId: payload.requestId };
+  }
   if (payload.personReply?.blockId !== undefined) {
     return { kind: "block", blockId: payload.personReply.blockId };
   }
@@ -1127,7 +1173,8 @@ function routeChatNotification(
     targetHostId: payload.hostId ?? originHostId,
     effectiveHostId,
     transcriptTarget: chatNotificationTranscriptTarget(payload),
-    requiresTargetHost: payload.hostId !== undefined,
+    requiresTargetHost:
+      payload.hostId !== undefined || payload.requestId !== undefined,
     confirmedChat: payload.surface === "chat",
   };
   return payload.surface === "terminal"

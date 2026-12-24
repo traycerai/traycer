@@ -107,8 +107,14 @@ class MountDispatcher {
       entry?.requests.delete(request.requestId);
     }
     if (controller.signal.aborted) return;
+    const { isCurrent, ...reply } = result;
     await this.bridge
-      .respond({ requestId: request.requestId, ...result })
+      .respond({
+        requestId: request.requestId,
+        ...(isCurrent?.() === false
+          ? { kind: "unavailable", reason: "failed", status: 503 }
+          : reply),
+      })
       .catch(() => {
         /* A closed shell no longer has a waiting request. */
       });

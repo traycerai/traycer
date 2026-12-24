@@ -429,11 +429,16 @@ export async function readyTaskSandbox(
         signal.throwIfAborted();
         await checkedTaskBearer(cloud);
         signal.throwIfAborted();
-        // The reply can inform Ctrl-C before the first poll. Only a list
-        // read can establish that the host is ready to dial.
+        // The reply can inform Ctrl-C before the first poll. Only a row read
+        // from the list or answered awake can end the wait.
         if (result.kind === "ok" && result.state !== null)
           lastState = result.state;
         return result;
+      },
+      onAnsweredAwake: async (row) => {
+        // The list may have shown a later row while the answer was under way.
+        if (row.lastTransitionAt >= last.lastTransitionAt) last = row;
+        setupReported ||= row.guestConfigured !== null;
       },
       readFacts: async () => {
         const row = await read(waiting.signal).catch((error: unknown) => {
@@ -457,7 +462,10 @@ export async function readyTaskSandbox(
         reportWaiting(last);
         return last;
       },
-      sleep: delay,
+      // The wake can end during a pause, on its request's own answer. A timer
+      // left behind would keep the process open for the rest of the pause.
+      sleep: (ms) =>
+        delay(ms, undefined, { signal: waiting.signal }).catch(() => undefined),
       pollIntervalMs: WAKE_POLL_INTERVAL_MS,
       limit: { kind: "until-stopped", signal: waiting.signal },
     });

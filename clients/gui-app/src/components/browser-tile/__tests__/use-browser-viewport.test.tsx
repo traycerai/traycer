@@ -3486,6 +3486,51 @@ describe("useBrowserViewport opening a tab on a device", () => {
       { claim: false, geometry: FIT },
     ]);
   });
+
+  it.each([
+    {
+      change: "turned while it was away",
+      size: { width: 800, height: 400 },
+      after: [FIT, { width: 800, height: 400 }],
+    },
+    {
+      change: "given another height only",
+      size: { width: FIT.width, height: 400 },
+      after: [FIT],
+    },
+  ])(
+    "reports a phone pane $change after a reconnect, never claiming",
+    async ({ size, after }) => {
+      vi.useFakeTimers();
+      pointerSnapshot.coarse = true;
+      const pane = stubMutablePane(FIT.width, FIT.height);
+      const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+      const queryClient = new QueryClient();
+      const tree = (connectionGeneration: number) =>
+        openedTree({
+          focused: false,
+          reportViewport,
+          connectionGeneration,
+          queryClient,
+        });
+      const settle = () => act(() => vi.advanceTimersByTimeAsync(1_000));
+      const view = render(tree(1));
+      await settle();
+      reportViewport.mockClear();
+
+      Object.assign(pane, size);
+      view.rerender(tree(2));
+      // The last shape goes out at once; a new one waits to settle.
+      expect(reportViewport.mock.calls.map(([report]) => report)).toMatchObject(
+        [{ claim: false, geometry: FIT }],
+      );
+      await settle();
+
+      expect(reportViewport.mock.calls.map(([report]) => report)).toMatchObject(
+        after.map((geometry) => ({ claim: false, geometry })),
+      );
+    },
+  );
 });
 
 describe("useBrowserViewport tile chrome never resizes the page", () => {
@@ -4218,12 +4263,22 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
   );
 
   it.each([
-    { name: "a press while the agent's chosen size holds", press: true },
-    { name: "opening the pane while it holds", press: false },
+    {
+      name: "a press while the agent's chosen size holds",
+      press: true,
+      width: FULL.width,
+    },
+    {
+      name: "opening the pane while it holds",
+      press: false,
+      width: FULL.width,
+    },
+    { name: "opening a pane that has no size yet", press: false, width: 0 },
   ])(
     "leaves the tab to a viewer that takes it after $name",
-    async ({ press }) => {
+    async ({ press, width }) => {
       vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      layout.width = width;
       const acting = { ...LOCAL, agentDriven: true };
       const chosen: BrowserViewportState = {
         ...fixedState(false, 2, { width: 390, height: 844 }),
@@ -4234,8 +4289,13 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
 
       const taken = { ...fitState(false, 3), fitOwnerId: "phone" };
       await rerender(taken, 1, acting);
+      layout.width = FULL.width;
+      act(() => {
+        for (const observer of [...viewportResizeObservers]) observer.trigger();
+      });
       await rerender(taken, 1, LOCAL);
 
+      expect(reports()).not.toEqual([]);
       expect(reports().filter((report) => report.claim)).toEqual([]);
     },
   );

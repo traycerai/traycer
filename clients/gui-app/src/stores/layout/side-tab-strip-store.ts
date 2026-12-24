@@ -31,6 +31,7 @@ export type TaskListSectionWeightsByKey = Readonly<
 >;
 
 const DEFAULT_SECTION_ORDER_BY_GROUP: TaskListSectionOrderByGroup = {
+  none: [],
   kind: [],
   ownership: [],
   environment: [],
@@ -46,7 +47,7 @@ const DEFAULT_SECTION_WEIGHTS_BY_KEY: TaskListSectionWeightsByKey = {};
 export interface SideTabStripState {
   readonly widthPx: number;
   readonly collapsed: boolean;
-  /** How the task list is grouped on this device; "kind" (Task / Factory) is the default. */
+  /** How the task list is grouped on this device; "none", one flat list, is the default. */
   readonly groupBy: TaskListGroupBy;
   /**
    * The task list's folded sections, by section key (e.g. `"factories"`,
@@ -125,6 +126,7 @@ function persistedSectionOrderByGroup(
     return DEFAULT_SECTION_ORDER_BY_GROUP;
   }
   return {
+    none: [],
     kind: persistedIdList(Reflect.get(value, "kind")),
     ownership: persistedIdList(Reflect.get(value, "ownership")),
     environment: persistedIdList(Reflect.get(value, "environment")),
@@ -239,7 +241,7 @@ export const useSideTabStripStore = create<SideTabStripState>()(
       }),
       // Field by field: a record from another build, or hand-edited storage,
       // cannot put an out-of-range width, a non-boolean flag or an unknown
-      // grouping into the store. Legacy `"none"` resolves to `"kind"`.
+      // grouping into the store.
       merge: (persistedState, currentState) => {
         const widthPx = persistedField(persistedState, "widthPx");
         const collapsed = persistedField(persistedState, "collapsed");
