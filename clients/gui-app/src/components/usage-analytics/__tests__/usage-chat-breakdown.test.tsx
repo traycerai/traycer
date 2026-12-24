@@ -1,6 +1,13 @@
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import {
   chatProjection,
@@ -447,6 +454,171 @@ describe("UsageChatBreakdown", () => {
       expect(
         screen.getByTestId("usage-chat-breakdown-row-trunk-chat").textContent,
       ).toContain("Tracy");
+    });
+  });
+
+  describe("rows carrying lineage", () => {
+    function firstCell(chatId: string): string | null {
+      const row = screen.getByTestId(`usage-chat-breakdown-row-${chatId}`);
+      return within(row).getAllByRole("cell")[0].textContent;
+    }
+
+    const botAndThread = (botChatId: string, threadChatId: string) => [
+      bucket({
+        chatId: botChatId,
+        lineage: { kind: "bot", workerCount: 0 },
+      }),
+      bucket({
+        chatId: threadChatId,
+        lineage: { kind: "thread", botChatId, workerCount: 0 },
+      }),
+    ];
+
+    it("leads a thread with its bot's name from the open task's tree", () => {
+      render(
+        withEpicSession(
+          <UsageChatBreakdown
+            rows={botAndThread("chat-1", "chat-2")}
+            chatTitles={null}
+          />,
+        ),
+      );
+
+      expect(firstCell("chat-1")).toBe("Fix the flaky test");
+      expect(firstCell("chat-2")).toBe(
+        "Fix the flaky test › Subagent: verify the fix",
+      );
+    });
+
+    it("leads a thread with its bot's name from chatTitles outside a session", () => {
+      render(
+        <UsageChatBreakdown
+          rows={botAndThread("bot", "thread")}
+          chatTitles={
+            new Map([
+              ["bot", "Tracy"],
+              ["thread", "Release notes"],
+            ])
+          }
+        />,
+      );
+
+      expect(firstCell("bot")).toBe("Tracy");
+      expect(firstCell("thread")).toBe("Tracy › Release notes");
+    });
+
+    it("shows a thread's own name alone when its bot has no known name", () => {
+      render(
+        <UsageChatBreakdown
+          rows={botAndThread("bot", "thread")}
+          chatTitles={new Map([["thread", "Release notes"]])}
+        />,
+      );
+
+      expect(firstCell("thread")).toBe("Release notes");
+    });
+
+    it("says how many workers a row includes, and nothing at zero", () => {
+      render(
+        <UsageChatBreakdown
+          rows={[
+            bucket({
+              chatId: "one",
+              lineage: { kind: "bot", workerCount: 1 },
+            }),
+            bucket({
+              chatId: "three",
+              lineage: { kind: "thread", botChatId: null, workerCount: 3 },
+            }),
+            bucket({
+              chatId: "none",
+              lineage: { kind: "bot", workerCount: 0 },
+            }),
+          ]}
+          chatTitles={null}
+        />,
+      );
+
+      expect(firstCell("one")).toBe("Untitled agentincludes 1 worker");
+      expect(firstCell("three")).toBe("Untitled agentincludes 3 workers");
+      expect(firstCell("none")).toBe("Untitled agent");
+    });
+
+    it("draws an unknown row as it draws one with no lineage", () => {
+      const markup = (row: UsageChatBucket): string => {
+        const { container, unmount } = render(
+          <UsageChatBreakdown rows={[row]} chatTitles={null} />,
+        );
+        const html = container.innerHTML;
+        unmount();
+        return html;
+      };
+
+      expect(markup(bucket({ lineage: { kind: "unknown" } }))).toBe(
+        markup(bucket({})),
+      );
+    });
+
+    it("keeps the thread mark on a thread whose task is not open", () => {
+      render(
+        <UsageChatBreakdown
+          epicId="epic-closed"
+          rows={botAndThread("bot", "thread")}
+          chatTitles={null}
+        />,
+      );
+
+      expect(
+        within(
+          screen.getByTestId("usage-chat-breakdown-lead-thread"),
+        ).getByTestId("thread-mark"),
+      ).not.toBeNull();
+      expect(
+        screen.getByTestId("usage-chat-breakdown-lead-bot").children,
+      ).toHaveLength(0);
+    });
+  });
+
+  describe("show more", () => {
+    /** `count` rows, given cheapest first: `chat-0` costs least. */
+    function renderCosted(count: number): void {
+      render(
+        <UsageChatBreakdown
+          rows={Array.from({ length: count }, (_, index) =>
+            bucket({ chatId: `chat-${index}`, knownCostUsd: index + 1 }),
+          )}
+          chatTitles={null}
+        />,
+      );
+    }
+
+    const shownIds = (): (string | null)[] =>
+      screen
+        .getAllByRole("row")
+        .slice(1)
+        .map((row) => row.getAttribute("data-testid"));
+
+    const costliestFirst = (count: number, shown: number): string[] =>
+      Array.from(
+        { length: shown },
+        (_, index) => `usage-chat-breakdown-row-chat-${count - 1 - index}`,
+      );
+
+    it("shows the ten costliest of twelve until Show more is pressed", () => {
+      renderCosted(12);
+      expect(shownIds()).toEqual(costliestFirst(12, 10));
+
+      fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+
+      expect(shownIds()).toEqual(costliestFirst(12, 12));
+      expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+    });
+
+    it("offers no button for ten rows", () => {
+      renderCosted(10);
+
+      expect(shownIds()).toEqual(costliestFirst(10, 10));
+      expect(screen.queryByRole("button")).toBeNull();
     });
   });
 });
