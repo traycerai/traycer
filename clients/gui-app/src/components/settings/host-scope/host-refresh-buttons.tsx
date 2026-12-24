@@ -1,10 +1,7 @@
 import type { ReactNode } from "react";
 import { useHostBinding } from "@/lib/host";
 import { RefreshIconButton } from "@/components/refresh-icon-button";
-import {
-  useHostPickerRefresh,
-  useSandboxListRefresh,
-} from "@/hooks/host/use-host-status-refresh";
+import { useHostPickerRefresh } from "@/hooks/host/use-host-status-refresh";
 
 /**
  * The refresh button of a host picker, the size of its Close button. The
@@ -40,16 +37,4 @@ function HostPickerRefresh(): ReactNode {
  */
 export function HostPickerRefreshControl(): ReactNode {
   return useHostBinding() === null ? null : <HostPickerRefresh />;
-}
-
-/** Re-reads the sandbox list the Sandboxes page shows. */
-export function SandboxListRefreshButton(): ReactNode {
-  const refresh = useSandboxListRefresh();
-  return refresh === undefined ? null : (
-    <RefreshIconButton
-      label="Refresh sandboxes"
-      onRefresh={refresh.onRefresh}
-      refreshing={refresh.refreshing}
-    />
-  );
 }

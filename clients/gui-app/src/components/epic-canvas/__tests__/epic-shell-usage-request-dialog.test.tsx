@@ -9,7 +9,11 @@ import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { EpicUsageMenuDialog } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import type { HostSandboxUsageSummaryResponse } from "@traycer/protocol/host/usage-analytics/schemas";
+import type {
+  HostSandboxUsageSummaryRequest,
+  HostSandboxUsageSummaryResponse,
+} from "@traycer/protocol/host/usage-analytics/schemas";
+import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
@@ -50,6 +54,17 @@ vi.mock("@/components/epic-canvas/chat-stream-prewarm", () => ({
   ChatStreamPrewarm: () => null,
 }));
 
+/** Every sandbox the task was charged for; each read is answered from it. */
+type TaskSandboxUsage = Pick<
+  HostSandboxUsageSummaryResponse,
+  "window" | "coverage" | "sandboxes"
+>;
+
+type SandboxUsageRead = Pick<
+  HostSandboxUsageSummaryRequest,
+  "page" | "sandboxId"
+>;
+
 const taskSandboxFixture: {
   hosts: Array<{
     readonly hostId: string;
@@ -59,14 +74,14 @@ const taskSandboxFixture: {
     readonly sandboxEnd: null;
   }>;
   sandboxes: SandboxSummary[];
-  usageReport: HostSandboxUsageSummaryResponse | null;
+  usageReport: TaskSandboxUsage | null;
 } = {
   hosts: [],
   sandboxes: [],
   usageReport: null,
 };
 
-const CHARGED_SECOND_BOX_REPORT: HostSandboxUsageSummaryResponse = {
+const CHARGED_SECOND_BOX_REPORT: TaskSandboxUsage = {
   window: { fromAtMs: 0, toAtMs: 1 },
   coverage: "complete",
   sandboxes: [
@@ -94,7 +109,7 @@ const hostClient = {
   getRequestContextUserId: () =>
     taskSandboxFixture.hosts.length > 0 ? VIEWER : null,
   onChange: () => () => undefined,
-  request: vi.fn((method: string) => {
+  request: vi.fn((method: string, params: SandboxUsageRead) => {
     if (method === "epic.listTaskHosts")
       return Promise.resolve({ hosts: taskSandboxFixture.hosts });
     if (method === "epic.listTasks")
@@ -103,7 +118,9 @@ const hostClient = {
       method === "host.usage.sandboxSummary" &&
       taskSandboxFixture.usageReport !== null
     )
-      return Promise.resolve(taskSandboxFixture.usageReport);
+      return Promise.resolve(
+        taskSandboxUsageAnswer(params, taskSandboxFixture.usageReport),
+      );
     return Promise.reject(
       new HostRpcError({
         code: "E_HOST_UNSUPPORTED",
@@ -114,8 +131,10 @@ const hostClient = {
       }),
     );
   }),
-  requestWithSignal: (method: string) => hostClient.request(method),
-  requestWithOptions: (method: string) => hostClient.request(method),
+  requestWithSignal: (method: string, params: SandboxUsageRead) =>
+    hostClient.request(method, params),
+  requestWithOptions: (method: string, params: SandboxUsageRead) =>
+    hostClient.request(method, params),
 };
 
 const hostBinding = {

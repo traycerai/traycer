@@ -84,7 +84,7 @@ interface ProviderNavigationRow {
 
 /**
  * How a phone reaches a provider: a list that opens a detail with Back, or
- * (Local Skills and Connectors, which keep their own pages) one select.
+ * (Local Connectors, which keeps its own page) one select.
  */
 type ProvidersPhoneNavigation =
   | {

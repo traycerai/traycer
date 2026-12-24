@@ -12,6 +12,7 @@ import {
   notifyManager,
   QueryClient,
   QueryClientProvider,
+  QueryObserver,
 } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -31,6 +32,24 @@ import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directo
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import {
+  created,
+  DIALABLE,
+  harness as runHarness,
+  LEGACY_READY_SETTINGS,
+  listOf,
+  PERSONAL_NEW,
+  row as runRow,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
+import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
+import { hostQueryKeys } from "@/lib/query-keys";
+import {
+  holdHandoffOwner,
+  ownerGoneOnUnmount,
+  readStagedSandbox,
+  useStagedSandboxStore,
+} from "@/stores/composer/staged-sandbox-store";
+import { composerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 
 /**
  * The readiness `useSandboxSettingsStatus` gives a pending send, through the
@@ -205,6 +224,7 @@ function hostHarness(
     });
   return {
     client,
+    queryClient,
     Wrapper,
     answered,
     probes: () => probes,
@@ -1019,3 +1039,97 @@ it.each(["websocketUrl", "publicKey"] as const)(
     expect(remounted.result.current.episode).not.toBe(secondA);
   },
 );
+
+describe("useSandboxSettingsStatus at a staged run's hand-off", () => {
+  it("turns ready from a read of its own computer, with no poll tick", async () => {
+    vi.useFakeTimers();
+    notifyManager.setScheduler((callback) => callback());
+    onTestFinished(() => notifyManager.setScheduler(defaultScheduler));
+    const view = hostHarness(
+      [() => status([{ kind: "variable", status: "pending" }]), () => APPLIED],
+      [() => HOST_STATUS],
+    );
+    const elsewhere = vi.fn(() => Promise.resolve(APPLIED));
+    const elsewhereAnswered = view.answered();
+    onTestFinished(
+      new QueryObserver(view.queryClient, {
+        queryKey: hostQueryKeys.methodScope(
+          "host-elsewhere",
+          "environment.status",
+        ),
+        queryFn: elsewhere,
+      }).subscribe(() => undefined),
+    );
+    await elsewhereAnswered;
+
+    const summary = runRow({
+      hostId: HOST_ID,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+    });
+    // The run and the hook see one registration of the host, so only the
+    // hand-off can make the hook read again.
+    const entry = { ...DIALABLE, hostId: HOST_ID };
+    state.entry = entry;
+    const built = runHarness(
+      {
+        createSandbox: () => ({
+          ...created,
+          accepted: {
+            ...created.accepted,
+            hostId: HOST_ID,
+            sandbox: runRow({ hostId: HOST_ID, state: "creating" }),
+          },
+        }),
+        lists: [listOf(summary)],
+        entries: [entry],
+      },
+      true,
+      1_000_000,
+    );
+    onTestFinished(() => built.directory.dispose());
+    const asked = gate();
+    const settings = gate();
+    const surfaceKey = composerSurfaceKey("settings-hand-off");
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    useStagedSandboxStore.getState().report(surfaceKey, { sendTaken: true });
+    onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+    const run = runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: false },
+      {
+        ...built.deps,
+        queryClient: view.queryClient,
+        readSettings: async () => {
+          asked.resolve(undefined);
+          await settings.promise;
+          return LEGACY_READY_SETTINGS;
+        },
+      },
+    );
+    await asked.promise;
+
+    // The held message's read, mounted while the settings still apply.
+    const applying = view.answered();
+    const held = renderHook(() => useSandboxSettingsStatus(summary), {
+      wrapper: view.Wrapper,
+    });
+    await act(() => applying);
+    expect(view.reads()).toBe(1);
+    expect(held.result.current.ready).toBe(false);
+
+    const landed = view.answered();
+    await act(async () => {
+      settings.resolve(undefined);
+      await run;
+      await landed;
+    });
+
+    expect(readStagedSandbox(surfaceKey)?.phase).toBe("handoff");
+    expect(view.reads()).toBe(2);
+    expect(held.result.current.ready).toBe(true);
+    expect(elsewhere).toHaveBeenCalledTimes(1);
+  });
+});

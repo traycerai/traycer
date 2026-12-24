@@ -704,6 +704,8 @@ export class SkillStoreShell {
   /** A list for one environment; an environment with none answers `skills`. */
   skillsIn = new Map<string, ListedSkill[]>();
   reviewer = true;
+  /** The account's directory cannot be read, so nothing learns Personal's id. */
+  directoryUnreadable = false;
   newSkillsMode: NewSkillsMode = "self_evolving";
   /** The followed repository new skills are raised in; null while they are made in Traycer. */
   newSkillsIn: {
@@ -1106,9 +1108,14 @@ function environmentListFor(
 }
 
 /** The account's directory, which the bell's reader reads to know which environments to read the lists of. */
-function listEnvironmentsAnswer(harness: TeamPageHarness): void {
-  harness.auth.listEnvironments = () =>
-    Promise.resolve({
+function listEnvironmentsAnswer(
+  harness: TeamPageHarness,
+  shell: SkillStoreShell,
+): void {
+  harness.auth.listEnvironments = () => {
+    if (shell.directoryUnreadable)
+      return Promise.resolve({ kind: "no_response" });
+    return Promise.resolve({
       kind: "ok",
       list: {
         environments: environmentListFor(
@@ -1123,6 +1130,7 @@ function listEnvironmentsAnswer(harness: TeamPageHarness): void {
         })),
       },
     });
+  };
 }
 
 let windowAttended: MockInstance<typeof document.hasFocus> | null = null;
@@ -1141,7 +1149,7 @@ export function mountSidebarCount(shell: SkillStoreShell): TeamPageHarness {
     "environment.list": () => environmentListFor("admin", ACME_PLACE.name),
   });
   signInAsPerson(harness, shell);
-  listEnvironmentsAnswer(harness);
+  listEnvironmentsAnswer(harness, shell);
   attendTheWindow();
   render(
     <harness.Wrapper>
@@ -1281,6 +1289,15 @@ export async function tooltipOf(trigger: HTMLElement): Promise<string> {
 export const UNAVAILABLE_WHILE_WAITING =
   "Unavailable while a change waits for approval.";
 
+/** The row of `name` on the Deleted tab, its Restore with it. */
+export function rowUnderDeleted(name: string): HTMLElement {
+  const row = within(screen.getByLabelText("Deleted skills"))
+    .getByText(name)
+    .closest("div.grid");
+  if (!(row instanceof HTMLElement)) throw new Error(`no row for ${name}`);
+  return row;
+}
+
 /** The ⋯ menu of an opened skill, opened with its button. */
 export async function openMoreMenu(
   user: UserEvent,
@@ -1331,7 +1348,7 @@ export function mountSkillsPageInApp(
       .setDefaultPick(PERSONAL_PICK, null);
   }
   signInAsPerson(harness, shell);
-  listEnvironmentsAnswer(harness);
+  listEnvironmentsAnswer(harness, shell);
   attendTheWindow();
   render(
     <harness.Wrapper>
@@ -1365,7 +1382,7 @@ export function mountSkillsPageBesideChat(
       .setDefaultPick(PERSONAL_PICK, null);
   }
   signInAsPerson(harness, shell);
-  listEnvironmentsAnswer(harness);
+  listEnvironmentsAnswer(harness, shell);
   attendTheWindow();
   render(
     <harness.Wrapper>

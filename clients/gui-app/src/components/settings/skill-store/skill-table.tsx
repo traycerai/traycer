@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { ArrowDown, ArrowUp, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { A_CHANGE_IS_WAITING } from "@/lib/skill-store/skill-store-words";
 import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { RowsNearScreen } from "./rows-near-screen";
@@ -290,7 +291,7 @@ function GroupHeading(props: {
         <span className="min-w-0 truncate font-medium">{value.label}</span>
         {rows.some((row) => row.waiting.length > 0) ? (
           <span className="flex shrink-0">
-            <SkillWaitingDot sourcePublisher={null} />
+            <SkillWaitingDot words={A_CHANGE_IS_WAITING} />
           </span>
         ) : null}
         <span className="ms-auto flex shrink-0 gap-3 text-ui-xs text-muted-foreground">

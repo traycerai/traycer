@@ -18,6 +18,7 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { vi } from "vitest";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   chatProjection,
@@ -45,6 +46,7 @@ import {
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { openSentDraft } from "@/stores/epics/initial-chat-handoff-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
@@ -68,6 +70,26 @@ export const EPIC_ID = "task-bots-list";
 export const HOST = mockLocalHostEntry.hostId;
 export const OWNER = "owner-user";
 export const PERSIST_KEY = "traycer-gui-app:left-panel";
+
+export const TEAM_ID = "team-bot";
+/** A teammate's bot as the cloud lists it. */
+export const TEAMMATE: CloudChatSummaryV13 = {
+  identity: { taskId: EPIC_ID, chatId: TEAM_ID, ownerUserId: "teammate" },
+  ownerHostId: "teammate-host",
+  createdAt: 2,
+  visibility: "task",
+  title: "Teammate bot",
+  isTitleEditedByUser: false,
+  parentChatId: null,
+  isArchived: false,
+  runSettingsSummary: null,
+  metadataUpdatedAt: 2,
+  headSha256: null,
+  publishedAt: null,
+  throughRecordSeq: null,
+  isOwnedByViewer: false,
+  chatKind: "bot",
+};
 
 export function bot(id: string, updatedAt: number): ChatProjection {
   return chatProjection(id, {
@@ -288,6 +310,38 @@ export function botRow(id: string): HTMLElement {
     .find((candidate) => candidate.getAttribute("data-chat-id") === id);
   if (row === undefined) throw new Error(`no row for ${id}`);
   return row;
+}
+
+/** A New bot or New thread tab's first message, shown as sent. */
+export function openSentFirstMessage(sent: {
+  readonly draftId: string;
+  readonly chatId: string;
+}): void {
+  act(() => {
+    openSentDraft({
+      draftId: sent.draftId,
+      chatId: sent.chatId,
+      userId: OWNER,
+      hostId: HOST,
+      epicId: EPIC_ID,
+      messageId: `message-${sent.draftId}`,
+      clientActionId: `action-${sent.draftId}`,
+      content: { type: "doc", content: [] },
+      browserAnnotations: [],
+      settings: {
+        harnessId: "claude",
+        model: "claude-sonnet",
+        permissionMode: "supervised",
+        reasoningEffort: null,
+        serviceTier: null,
+        agentMode: "regular",
+        profileId: null,
+        ultracode: false,
+      },
+      worktreeIntent: null,
+      createdAt: 1,
+    });
+  });
 }
 
 /** The host reports these chats as running a turn. */

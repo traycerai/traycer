@@ -235,10 +235,7 @@ function ReviewDialogHeader(props: {
   } else if (singleSource !== null) {
     headerLead = `Update from ${singleSource}`;
   } else {
-    headerLead = changeFrom(
-      authorNameInLine(props.change.by),
-      isNewSkill(props.skill),
-    );
+    headerLead = changeFrom(props.skill, props.change);
   }
   return (
     /* One fixed-height line across every step: long bot names in the byline

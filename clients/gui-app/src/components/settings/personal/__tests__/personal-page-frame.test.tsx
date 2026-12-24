@@ -287,6 +287,37 @@ describe("<PersonalPageFrame /> around a page that is not a Personal page", () =
     expect(screen.queryByTestId("host-scope-update-needed")).toBeNull();
   });
 
+  it("leaves the Skills page, which is read from the cloud, available for a Local pick below the host minimum", () => {
+    const { client } = buildEnvironmentClient({
+      hostId: HOST_ID,
+      handlers: {},
+    });
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: HOST_ID, hostName: HOST_NAME },
+    });
+    scopeOverrides.current = {
+      host: hostScopeOptionFixture({
+        hostId: HOST_ID,
+        name: HOST_NAME,
+        entry: { ...mockLocalHostEntry, hostId: HOST_ID, version: "1.5.4" },
+      }),
+      hostId: HOST_ID,
+      status: "ready",
+      client,
+    };
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PersonalPageFrame section="skills">
+          <FakePanel target={VARIABLE_TARGET} />
+        </PersonalPageFrame>
+      </QueryClientProvider>,
+    );
+
+    const edit = screen.getByRole("button", { name: "Edit the page" });
+    expect(edit.closest("[inert]")).toBeNull();
+    expect(screen.queryByTestId("host-scope-update-needed")).toBeNull();
+  });
+
   it("renders its children untouched and never asks the host for a status", async () => {
     const calls = renderFrame({
       section: "general",

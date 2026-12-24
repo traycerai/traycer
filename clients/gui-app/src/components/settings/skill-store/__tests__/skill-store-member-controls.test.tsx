@@ -217,6 +217,43 @@ describe("what Remove tells a member, and what the store's answer says afterward
     },
   );
 
+  it.each([
+    {
+      who: "an admin that it goes from the whole team",
+      fields: { reviewer: true },
+      question: "Remove notes from Acme?",
+      line: "Agents of everyone in Acme stop using it. It stays under Deleted in Acme.",
+    },
+    {
+      who: "a member which team's admin decides for the rest",
+      fields: {},
+      question: "Remove notes?",
+      line: "Stops on these computers. An admin of Acme decides for the rest.",
+    },
+    {
+      who: "a member which team's admin it is sent to",
+      fields: { mode: "supervised" as const },
+      question: "Remove notes?",
+      line: "Sends the removal to an admin of Acme for approval.",
+    },
+  ])(
+    "tells $who, on a team's skill in Personal",
+    async ({ fields, question, line }) => {
+      mountSkillsPage(shellOf(everywhere(fields)), "personal", "admin");
+      const user = userEvent.setup();
+      const dialog = await openNotes(user);
+
+      await user.click(within(dialog).getByRole("button", { name: "More" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+
+      expect(
+        within(await screen.findByRole("dialog", { name: question })).getByText(
+          line,
+        ),
+      ).toBeTruthy();
+    },
+  );
+
   it("re-words an open removal question when reviewer access is lost, and sends nothing", async () => {
     const shell = shellOf(everywhere({ reviewer: true, mode: "supervised" }));
     const { harness } = mountSkillsPage(shell, "team", "admin");
@@ -363,13 +400,13 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
     });
-    expect(await screen.findByText("A change is waiting.")).toBeTruthy();
+    expect(await screen.findByText("A restore is waiting.")).toBeTruthy();
     expect(screen.getByText("notes").parentElement?.textContent).toContain(
-      "A change is waiting.",
+      "A restore is waiting.",
     );
     expect(
       screen.getByText("unavailable").parentElement?.textContent,
-    ).not.toContain("A change is waiting.");
+    ).not.toContain("A restore is waiting.");
   });
 
   it("says a History restore took effect here and still waits, and the skill stays in use", async () => {
@@ -452,34 +489,8 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
   });
 });
 
-describe("Traycer's skills for a configuration viewer", () => {
-  it("lets them remove one, and says nothing about only being able to see", async () => {
-    const shell = shellWithTraycersSkill();
-    mountSkillsPageAsViewer(shell, { current: false });
-    const user = userEvent.setup();
-    await user.click(await findListRow("traycer-notes"));
-    expect(screen.queryByText(SEE_LINE)).toBeNull();
-    const dialog = await screen.findByRole("dialog", { name: "traycer-notes" });
-
-    await user.click(within(dialog).getByRole("button", { name: "More" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
-    await user.click(
-      within(
-        await screen.findByRole("dialog", { name: "Remove traycer-notes?" }),
-      ).getByRole("button", { name: "Remove" }),
-    );
-
-    await findNotice("Removed");
-    expect(shell.callsTo("traycer-skill").map((call) => call.body)).toEqual([
-      {
-        caller: { as: "person", environmentId: ENVIRONMENT_ID },
-        name: "traycer-notes",
-        enabled: false,
-      },
-    ]);
-  });
-
-  it("says the team could not be read again, above the page, and not that the viewer can only see", async () => {
+describe("a viewer whose team cannot be read again", () => {
+  it("is told so above the page, and not that they can only see", async () => {
     const failed = { current: false };
     const shell = shellWithTraycersSkill();
     const harness = mountSkillsPageAsViewer(shell, failed);

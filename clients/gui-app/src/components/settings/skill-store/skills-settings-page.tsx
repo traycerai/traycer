@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
-import { SkillsLocalSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import { CloudPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useKnownTeamViewer } from "@/hooks/environment/use-known-team-viewer";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
@@ -15,25 +15,21 @@ import { SkillsPage } from "./skills-page";
 import { SkillsPageShell } from "./skills-page-shell";
 
 /**
- * Settings ▸ Environment ▸ Skills: scoped strictly to the sidebar's active
- * environment.
- *
- * - On Personal or a Team: shows that environment's cloud Skill Store.
- * - On a Local computer: shows that computer's own provider-folder skills
- *   (`SkillsLocalSettingsPanel`, badged `Local`), never Personal's cloud store.
+ * Settings ▸ Environment ▸ Skills: the skills of the environment picked in the
+ * sidebar. A Local computer is in no environment, and a person's own skills
+ * belong to the person, so it shows Personal's.
  */
 export function SkillsSettingsPage(): ReactNode {
   const sidebarPick = useEnvironmentPick();
-  if (sidebarPick.kind === "local") {
-    return <SkillsLocalSettingsPanel />;
+  switch (sidebarPick.kind) {
+    case "team":
+      return <TeamSkillsSettingsPage sidebarPick={sidebarPick} />;
+    case "personal":
+    case "local":
+      return <PersonalSkillsSettingsPage />;
+    case "unresolved":
+      return null;
   }
-  if (sidebarPick.kind === "team") {
-    return <TeamSkillsSettingsPage sidebarPick={sidebarPick} />;
-  }
-  if (sidebarPick.kind === "personal") {
-    return <PersonalSkillsSettingsPage />;
-  }
-  return null;
 }
 
 function TeamSkillsSettingsPage(props: {
@@ -108,6 +104,9 @@ function EnvironmentSkillsPage(props: {
       : entry.environmentId === environmentId &&
         entry.ownerKind === "organization",
   );
+  const viewsOnly = useKnownTeamViewer(
+    environment.personal ? null : environmentId,
+  );
   return (
     <CloudPageFrame
       key={`${userId ?? ""}:${environmentId}`}
@@ -122,6 +121,7 @@ function EnvironmentSkillsPage(props: {
       <SkillsPage
         environment={environment}
         canAdd={descriptor?.environmentId === environmentId}
+        viewsOnly={viewsOnly}
       />
     </CloudPageFrame>
   );

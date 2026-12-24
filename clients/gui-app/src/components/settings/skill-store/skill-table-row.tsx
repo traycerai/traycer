@@ -13,8 +13,8 @@ import {
   type SkillPlace,
 } from "@/lib/skill-store/skill-store-answers";
 import {
+  A_CHANGE_IS_WAITING,
   frozenLockTooltip,
-  reachesWholeEnvironment,
   skillModeLabel,
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
@@ -119,7 +119,13 @@ function NameCell(props: { readonly row: ListRow }): ReactNode {
     <span className="col-start-1 row-start-1 flex min-w-0 flex-col">
       <span className="flex min-w-0 items-center gap-1.5 font-medium">
         {row.waiting.length === 0 ? null : (
-          <SkillWaitingDot sourcePublisher={sourceUpdate ?? null} />
+          <SkillWaitingDot
+            words={
+              sourceUpdate === undefined
+                ? A_CHANGE_IS_WAITING
+                : `${sourceUpdate} has an update.`
+            }
+          />
         )}
         <span
           className={cn(
@@ -250,15 +256,11 @@ function DiffersOn(props: {
   readonly overrides: SkillRowOverrides;
 }): ReactNode {
   const { row, overrides } = props;
-  const diffingIds = reachesWholeEnvironment(row.places)
-    ? diffingHostIdsForKeySuffix(
-        overrides.summary,
-        ["skill_provider_toggle"],
-        row.skill === null
-          ? `:builtin:${row.name}`
-          : `:store:${row.skill.skillId}`,
-      )
-    : [];
+  const diffingIds = diffingHostIdsForKeySuffix(
+    overrides.summary,
+    ["skill_provider_toggle"],
+    row.skill === null ? `:builtin:${row.name}` : `:store:${row.skill.skillId}`,
+  );
   if (diffingIds.length === 0) return null;
   return (
     <div className="flex px-3 pb-1.5">

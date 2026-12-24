@@ -44,6 +44,7 @@ import {
   hostBucket,
   response,
 } from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
+import { UNPAGED_SANDBOX_ANSWER } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { buildUsageOwnerOptions } from "@/lib/usage-analytics/usage-owner-scope";
@@ -80,7 +81,7 @@ type SandboxResponse = ResponseOfMethod<
 
 function destroyedSandboxReport(amountMc: number): SandboxResponse {
   return {
-    window: { fromAtMs: 0, toAtMs: 1 },
+    ...UNPAGED_SANDBOX_ANSWER,
     coverage: "complete",
     sandboxes: [
       {
@@ -132,7 +133,7 @@ const EMPTY_REPORT_CASES: {
   {
     label: "a complete empty report",
     report: {
-      window: { fromAtMs: 0, toAtMs: 1 },
+      ...UNPAGED_SANDBOX_ANSWER,
       coverage: "complete",
       sandboxes: [],
     },
@@ -142,7 +143,7 @@ const EMPTY_REPORT_CASES: {
   {
     label: "unavailable report coverage",
     report: {
-      window: { fromAtMs: 0, toAtMs: 1 },
+      ...UNPAGED_SANDBOX_ANSWER,
       coverage: "unavailable",
       sandboxes: [],
     },
@@ -152,7 +153,7 @@ const EMPTY_REPORT_CASES: {
   {
     label: "partial report coverage with no report rows",
     report: {
-      window: { fromAtMs: 0, toAtMs: 1 },
+      ...UNPAGED_SANDBOX_ANSWER,
       coverage: "partial",
       sandboxes: [],
     },
@@ -240,7 +241,7 @@ function renderPanel(plane: "local-only" | null): {
     request: SandboxRequest,
   ) => SandboxResponse | Promise<SandboxResponse> = () =>
     fixtureInitialSandboxReply ?? {
-      window: { fromAtMs: 0, toAtMs: 1 },
+      ...UNPAGED_SANDBOX_ANSWER,
       coverage: "complete",
       sandboxes: [
         {
@@ -455,6 +456,8 @@ describe("account sandbox usage scope", () => {
     await screen.findByRole("heading", { name: "Sandboxes · $0.75" });
     expect(sandboxRequests.at(-1)).toMatchObject({
       owner: { kind: "environment", environmentId: PERSONAL_ID },
+      page: null,
+      sandboxId: null,
     });
     fixtureInitialSandboxReply = null;
     setSandboxReply(() => destroyedSandboxReport(1250));
@@ -523,7 +526,7 @@ describe("account sandbox usage scope", () => {
 
   it("keeps unreadable coverage unavailable while the account list has a sandbox", async () => {
     fixtureInitialSandboxReply = {
-      window: { fromAtMs: 0, toAtMs: 1 },
+      ...UNPAGED_SANDBOX_ANSWER,
       coverage: "unavailable",
       sandboxes: [],
     };
@@ -546,7 +549,7 @@ describe("account sandbox usage scope", () => {
   it("uses cached sandbox names after the account list refresh fails", async () => {
     fixtureAccountSandboxListError = true;
     fixtureInitialSandboxReply = {
-      window: { fromAtMs: 0, toAtMs: 1 },
+      ...UNPAGED_SANDBOX_ANSWER,
       coverage: "complete",
       sandboxes: [
         {
@@ -599,7 +602,7 @@ describe("account sandbox usage scope", () => {
 
   it("shows an empty complete report even while the account list has sandboxes", async () => {
     fixtureInitialSandboxReply = {
-      window: { fromAtMs: 0, toAtMs: 1 },
+      ...UNPAGED_SANDBOX_ANSWER,
       coverage: "complete",
       sandboxes: [],
     };
@@ -661,7 +664,7 @@ describe("account sandbox usage scope", () => {
     expect(screen.queryByText("Alpha")).toBeNull();
     await act(async () => {
       pending.resolve({
-        window: { fromAtMs: 0, toAtMs: 1 },
+        ...UNPAGED_SANDBOX_ANSWER,
         coverage: "complete",
         sandboxes: [],
       });
@@ -686,7 +689,7 @@ describe("account sandbox usage scope", () => {
     const pendingModel = Promise.withResolvers<ModelUsageResponse>();
     setModelReply(() => pendingModel.promise);
     setSandboxReply(() => ({
-      window: { fromAtMs: 0, toAtMs: 1 },
+      ...UNPAGED_SANDBOX_ANSWER,
       coverage: "complete",
       sandboxes: [
         {
@@ -751,7 +754,7 @@ describe("account sandbox usage scope", () => {
       days: [],
     };
     setSandboxReply(() => ({
-      window: { fromAtMs: 0, toAtMs: 1 },
+      ...UNPAGED_SANDBOX_ANSWER,
       coverage: "partial",
       sandboxes: [known, unknown],
     }));
@@ -773,7 +776,7 @@ describe("account sandbox usage scope", () => {
     expect(beta.textContent).not.toContain("$0.00");
 
     setSandboxReply(() => ({
-      window: { fromAtMs: 0, toAtMs: 1 },
+      ...UNPAGED_SANDBOX_ANSWER,
       coverage: "partial",
       sandboxes: [unknown],
     }));
@@ -787,7 +790,7 @@ describe("account sandbox usage scope", () => {
     expect(unknownRow.textContent).not.toContain("$0.00");
 
     setSandboxReply(() => ({
-      window: { fromAtMs: 0, toAtMs: 1 },
+      ...UNPAGED_SANDBOX_ANSWER,
       coverage: "partial",
       sandboxes: [],
     }));
@@ -828,7 +831,7 @@ describe("account sandbox usage scope", () => {
         },
       }));
       setSandboxReply(() => ({
-        window: { fromAtMs: 0, toAtMs: 1 },
+        ...UNPAGED_SANDBOX_ANSWER,
         coverage: "partial",
         sandboxes: [
           {
@@ -891,7 +894,7 @@ describe("account sandbox usage scope", () => {
     ).toBeNull();
     await act(async () => {
       pending.resolve({
-        window: { fromAtMs: 0, toAtMs: 1 },
+        ...UNPAGED_SANDBOX_ANSWER,
         coverage: "complete",
         sandboxes: [
           {
@@ -958,7 +961,7 @@ describe("account sandbox usage scope", () => {
     expect(retry.querySelector('[aria-hidden="true"]')).not.toBeNull();
     await act(async () => {
       pending.resolve({
-        window: { fromAtMs: 0, toAtMs: 1 },
+        ...UNPAGED_SANDBOX_ANSWER,
         coverage: "complete",
         sandboxes: [
           {
@@ -1022,7 +1025,7 @@ describe("account sandbox usage scope", () => {
     ).toBeNull();
     await act(async () => {
       teamReport.resolve({
-        window: { fromAtMs: 0, toAtMs: 1 },
+        ...UNPAGED_SANDBOX_ANSWER,
         coverage: "complete",
         sandboxes: [
           {
@@ -1042,7 +1045,7 @@ describe("account sandbox usage scope", () => {
     ).toBeDefined();
     await act(async () => {
       oldReport.resolve({
-        window: { fromAtMs: 0, toAtMs: 1 },
+        ...UNPAGED_SANDBOX_ANSWER,
         coverage: "complete",
         sandboxes: [
           {
@@ -1097,7 +1100,7 @@ describe("account sandbox usage scope", () => {
     expect(retry.querySelector('[aria-hidden="true"]')).not.toBeNull();
     await act(async () => {
       pending.resolve({
-        window: { fromAtMs: 0, toAtMs: 1 },
+        ...UNPAGED_SANDBOX_ANSWER,
         coverage: "complete",
         sandboxes: [],
       });

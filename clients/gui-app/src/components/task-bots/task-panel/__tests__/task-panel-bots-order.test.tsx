@@ -1,10 +1,11 @@
 import { screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import { OrganizationBotOrderFixture } from "@/__tests__/organization-bot-order-fixtures";
 import {
   EPIC_ID,
+  TEAM_ID,
+  TEAMMATE,
   bot,
   botsListState,
   cleanupBotsListAfterEach,
@@ -26,25 +27,6 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) =>
     await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
   ).mockReactVirtual(importOriginal),
 );
-
-const TEAM_ID = "team-bot";
-const TEAMMATE: CloudChatSummaryV13 = {
-  identity: { taskId: EPIC_ID, chatId: TEAM_ID, ownerUserId: "teammate" },
-  ownerHostId: "teammate-host",
-  createdAt: 2,
-  visibility: "task",
-  title: "Teammate bot",
-  isTitleEditedByUser: false,
-  parentChatId: null,
-  isArchived: false,
-  runSettingsSummary: null,
-  metadataUpdatedAt: 2,
-  headSha256: null,
-  publishedAt: null,
-  throughRecordSeq: null,
-  isOwnedByViewer: false,
-  chatKind: "bot",
-};
 
 function mountWithOrder(
   chats: ChatProjection[],

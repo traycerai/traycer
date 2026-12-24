@@ -629,49 +629,56 @@ describe("pressing a row", () => {
 });
 
 describe("a skill a computer sets differently", () => {
-  it("keeps its Differs on link beside its row, and no other row has one", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      skillOn(TEAM_OWNER, "deploy", [WHOLE_ENVIRONMENT]),
-      skillOn(TEAM_OWNER, "notes", [WHOLE_ENVIRONMENT]),
-    ];
-    const { harness } = mountSkillsPageWithHandlers(shell, "team", "admin", {
-      "environment.host.list": () => ({ hosts: [reachableHost] }),
-    });
-    vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
-      hosts: [
-        {
-          ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
-          hostId: reachableHost.hostId,
-          displayName: "Mac mini",
-        },
-      ],
-    });
-    harness.cloudResponses.set(
-      "GET /api/v3/environments/env-a/host-overrides/summary",
-      () =>
-        authnAnswer(200, {
-          hosts: [
-            {
-              hostId: reachableHost.hostId,
-              overrideRevision: "1",
-              entries: [
-                {
-                  kind: "skill_provider_toggle",
-                  key: "claude:store:deploy",
-                  effectiveEnvOs: null,
-                },
-              ],
-            },
-          ],
-        }),
-    );
+  it.each([
+    ["the whole environment", WHOLE_ENVIRONMENT],
+    ["everywhere", EVERYWHERE],
+    ["one bot", RELEASE_BOT],
+  ])(
+    "on %s keeps its Differs on link beside its row, and no other row has one",
+    async (_, place) => {
+      const shell = new SkillStoreShell();
+      shell.skills = [
+        skillOn(TEAM_OWNER, "deploy", [place]),
+        skillOn(TEAM_OWNER, "notes", [place]),
+      ];
+      const { harness } = mountSkillsPageWithHandlers(shell, "team", "admin", {
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
+      });
+      vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
+        hosts: [
+          {
+            ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
+            hostId: reachableHost.hostId,
+            displayName: "Mac mini",
+          },
+        ],
+      });
+      harness.cloudResponses.set(
+        "GET /api/v3/environments/env-a/host-overrides/summary",
+        () =>
+          authnAnswer(200, {
+            hosts: [
+              {
+                hostId: reachableHost.hostId,
+                overrideRevision: "1",
+                entries: [
+                  {
+                    kind: "skill_provider_toggle",
+                    key: "claude:store:deploy",
+                    effectiveEnvOs: null,
+                  },
+                ],
+              },
+            ],
+          }),
+      );
 
-    const link = await screen.findByTestId("differs-on-link");
+      const link = await screen.findByTestId("differs-on-link");
 
-    expect(link.textContent).toContain("Differs on Mac mini");
-    const row = link.closest('[role="row"]');
-    expect(row?.textContent).toContain("deploy");
-    expect(screen.getAllByTestId("differs-on-link")).toHaveLength(1);
-  });
+      expect(link.textContent).toContain("Differs on Mac mini");
+      const row = link.closest('[role="row"]');
+      expect(row?.textContent).toContain("deploy");
+      expect(screen.getAllByTestId("differs-on-link")).toHaveLength(1);
+    },
+  );
 });
