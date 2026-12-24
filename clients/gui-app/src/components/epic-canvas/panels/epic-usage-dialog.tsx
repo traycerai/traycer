@@ -422,6 +422,8 @@ function EpicUsageContentBody(
 ): ReactNode {
   const id = props.selectedSandboxId;
   const root = useRef<HTMLDivElement | null>(null);
+  // Held here so the list is still expanded when a sandbox's detail closes.
+  const [sandboxesExpanded, setSandboxesExpanded] = useState(false);
   const leftSandboxId = useRef<string | null>(null);
   // "All usage" unmounts with the detail it leaves, so focus moves to the
   // row that opened it, or to the report when that row is not listed.
@@ -492,6 +494,8 @@ function EpicUsageContentBody(
       />
       <SandboxUsageSummary
         scope="task"
+        expanded={sandboxesExpanded}
+        onExpand={() => setSandboxesExpanded(true)}
         summary={props.summary}
         loading={props.reportLoading}
         onSelect={

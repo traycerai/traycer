@@ -30,7 +30,12 @@ import { formatSandboxUsageMinutes } from "@/lib/sandboxes/format-usage-duration
 
 type SandboxUsageSummaryProps = (
   | { readonly scope: "account"; readonly model: UsageSummaryResponse | null }
-  | { readonly scope: "task" }
+  | {
+      readonly scope: "task";
+      /** Whether the list shows every charged sandbox or its first ten. */
+      readonly expanded: boolean;
+      readonly onExpand: () => void;
+    }
 ) & {
   readonly summary: HostSandboxUsageSummaryResponse | null;
   readonly loading?: boolean;
@@ -86,6 +91,8 @@ function SandboxUsageSummaryContent(
         loading={props.loading === true}
         membershipKnown={props.taskRows !== null}
         reportOnly={props.taskRows === undefined}
+        expanded={props.expanded}
+        onExpand={props.onExpand}
         onSelect={props.onSelect}
       />
     );
@@ -168,8 +175,11 @@ function AccountSandboxUsage(
 
 const TASK_SANDBOX_ROWS = 10;
 
-function rowIds(rows: readonly SummaryRow[]): string {
-  return rows.map((row) => row.sandboxId).join();
+/** What a retained row draws while its report reloads: its id and name. */
+function rowsKey(rows: readonly SummaryRow[]): string {
+  return JSON.stringify(
+    rows.map((row) => [row.sandboxId, row.name ?? null, row.selectable]),
+  );
 }
 
 function chargedMc(row: SummaryRow): number {
@@ -187,6 +197,8 @@ function TaskSandboxUsage(props: {
   readonly loading: boolean;
   readonly membershipKnown: boolean;
   readonly reportOnly: boolean;
+  readonly expanded: boolean;
+  readonly onExpand: () => void;
   readonly onSelect: SandboxUsageSummaryProps["onSelect"];
 }): ReactNode {
   // The rows last drawn stay while the report reloads, so a focused row and
@@ -200,26 +212,27 @@ function TaskSandboxUsage(props: {
       : listed
           .filter((row) => chargedMc(row) > 0)
           .sort((a, b) => chargedMc(b) - chargedMc(a));
-  if (charged !== null && rowIds(charged) !== rowIds(drawn)) setDrawn(charged);
+  if (charged !== null && rowsKey(charged) !== rowsKey(drawn))
+    setDrawn(charged);
   const reloading = loading ? stillListed(drawn, listed, props.reportOnly) : [];
-  if (
-    charged === null
-      ? listed.length === 0 && reloading.length === 0
-      : charged.length === 0
-  ) {
-    return null;
-  }
+  const rows = charged ?? reloading;
+  // Charges still arriving are said even before the first one settles.
+  const catchingUp = summary?.coverage === "partial" && listed.length > 0;
+  const awaited = charged === null && listed.length > 0;
+  if (rows.length === 0 && !catchingUp && !awaited) return null;
   return (
     <TaskSandboxSection
-      rows={charged ?? reloading}
+      rows={rows}
       heading={sandboxHeading(
-        charged === null && !loading,
+        !loading && rows.length === 0,
         loading,
         sandboxTotals(listed, summary, props.membershipKnown).sandboxTotal,
       )}
       loading={loading}
       unavailable={summary === null || !props.membershipKnown}
-      catchingUp={summary?.coverage === "partial"}
+      catchingUp={catchingUp}
+      expanded={props.expanded}
+      onExpand={props.onExpand}
       onSelect={props.onSelect}
     />
   );
@@ -241,11 +254,12 @@ function TaskSandboxSection(props: {
   readonly loading: boolean;
   readonly unavailable: boolean;
   readonly catchingUp: boolean;
+  readonly expanded: boolean;
+  readonly onExpand: () => void;
   readonly onSelect: SandboxUsageSummaryProps["onSelect"];
 }): ReactNode {
-  const [showAll, setShowAll] = useState(false);
   const { rows } = props;
-  const shown = showAll ? rows : rows.slice(0, TASK_SANDBOX_ROWS);
+  const shown = props.expanded ? rows : rows.slice(0, TASK_SANDBOX_ROWS);
   return (
     <section className="space-y-2" data-testid="task-sandbox-usage">
       <h3 className="text-ui-sm font-semibold">{props.heading}</h3>
@@ -270,7 +284,7 @@ function TaskSandboxSection(props: {
           variant="ghost"
           size="sm"
           data-testid="task-sandbox-usage-show-more"
-          onClick={() => setShowAll(true)}
+          onClick={props.onExpand}
         >
           Show more
         </Button>

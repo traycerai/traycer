@@ -865,6 +865,49 @@ describe("<EpicUsageDialog />", () => {
     );
   });
 
+  it("keeps the list expanded after a sandbox's detail closes, with focus on its row", async () => {
+    const user = userEvent.setup();
+    const dollars = [11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+    mocks.sandboxRows = dollars.map((amount) =>
+      sandboxSummaryFixture({
+        id: `sandbox-${String(amount)}`,
+        hostId: `host-${String(amount)}`,
+        displayName: `Box ${String(amount)}`,
+      }),
+    );
+    mocks.taskHosts = dollars.map((amount) => `host-${String(amount)}`);
+    const { rerender } = renderDialog(usageSummaryResponse, () => ({
+      window: { fromAtMs: 0, toAtMs: 1 },
+      coverage: "complete",
+      sandboxes: dollars.map((amount) => ({
+        sandboxId: `sandbox-${String(amount)}`,
+        settledAmountMc: amount * 1000,
+        awakeMinutes: 1,
+        suspendedMinutes: 0,
+        lifetimeAwakeMinutes: 1,
+        days: [],
+      })),
+    }));
+    mocks.overviewAction.mockImplementation(() => {
+      mocks.selectedSandboxId = null;
+      rerender();
+    });
+    await screen.findByRole("heading", { name: "Sandboxes · $66.00" });
+    expect(screen.queryByRole("button", { name: "Box 1" })).toBeNull();
+    await user.click(screen.getByTestId("task-sandbox-usage-show-more"));
+    await user.click(screen.getByRole("button", { name: "Box 1" }));
+    mocks.selectedSandboxId =
+      useSandboxUsageNavigation.getState().request?.sandboxId ?? null;
+    expect(mocks.selectedSandboxId).toBe("sandbox-1");
+    rerender();
+    await screen.findByTestId("selected-sandbox-lifetime");
+    await user.click(screen.getByRole("button", { name: "All usage" }));
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Box 1" }),
+    );
+    expect(screen.queryByTestId("task-sandbox-usage-show-more")).toBeNull();
+  });
+
   it("defaults to the last 7 days", async () => {
     const handler = vi.fn(
       (_request: UsageSummaryRequest): UsageSummaryResponse =>
