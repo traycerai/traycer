@@ -14,9 +14,9 @@ import { cn } from "@/lib/utils";
 /**
  * A form row that is not a member of a list: an area's own settings (Placement,
  * Side) and the rows a list row's disclosure opens (Location, Style, Limits).
- * The same columns a list row draws - grip slot, icon slot, label with its
- * revert and description, then the control and the chevron slot -
- * so every row of an area lines up, in both hosts.
+ * The same columns a list row draws - icon slot, label with its revert and
+ * description, then the control - so every row of an area lines up, in both
+ * hosts. A list row's grip and chevron hang in the row's padding.
  *
  * One line: the label on the left, the control on the right, vertically
  * centred. `stacked` is for a control that is a list of its own (a checklist,
@@ -82,7 +82,6 @@ export function LayoutFormRow(props: {
           depth === 1 && "pl-5",
         )}
       >
-        <span aria-hidden className="size-3.5 shrink-0" />
         <span aria-hidden className="flex h-lh shrink-0 items-center">
           {props.icon === null ? (
             <span className="size-3.5" />
@@ -107,7 +106,7 @@ export function LayoutFormRow(props: {
         aria-describedby={described ? lineId : undefined}
         className={
           stacked
-            ? cn("basis-full", depth === 1 ? "pl-16" : "pl-11")
+            ? cn("basis-full", depth === 1 ? "pl-10.5" : "pl-5.5")
             : cn(
                 "flex shrink-0 items-center",
                 page && "max-md:ml-auto @max-xs/section:ml-auto",
@@ -116,7 +115,6 @@ export function LayoutFormRow(props: {
       >
         {control}
       </RowFieldset>
-      {stacked ? null : <span aria-hidden className="size-3.5 shrink-0" />}
     </div>
   );
 }
@@ -144,7 +142,7 @@ function RowLabelColumn(props: {
           tabIndex={-1}
           data-revert-name
           className={cn(
-            "in-[fieldset:disabled]:text-muted-foreground",
+            "font-medium in-[fieldset:disabled]:text-muted-foreground",
             availability.kind === "disabled" && "text-muted-foreground",
             onRevert !== null && "pr-7",
           )}

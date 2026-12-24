@@ -74,8 +74,10 @@ export function NullableFontSizeInput(props: NullableFontSizeInputProps) {
             if (!Number.isFinite(parsed)) return;
             onChange(parsed);
           }}
+          // The step arrows take no width, so the number is centered with or
+          // without them.
           className={cn(
-            "h-8 w-20 text-right",
+            "relative h-8 w-20 text-center [&::-webkit-inner-spin-button]:absolute [&::-webkit-inner-spin-button]:inset-y-0 [&::-webkit-inner-spin-button]:right-1",
             isFollowing && "text-muted-foreground",
           )}
         />

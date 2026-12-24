@@ -79,7 +79,9 @@ export function SettingsNumberInput(props: SettingsNumberInputProps) {
             if (!Number.isFinite(parsed)) return;
             onChange(parsed);
           }}
-          className="h-8 w-20 text-right"
+          // The step arrows take no width, so the number is centered with or
+          // without them.
+          className="relative h-8 w-20 text-center [&::-webkit-inner-spin-button]:absolute [&::-webkit-inner-spin-button]:inset-y-0 [&::-webkit-inner-spin-button]:right-1"
         />
         {unit ? (
           <span className="text-ui-sm text-muted-foreground">{unit}</span>

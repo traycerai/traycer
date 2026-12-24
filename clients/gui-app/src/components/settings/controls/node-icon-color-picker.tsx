@@ -22,7 +22,7 @@ export function EpicNodeIconColorPicker(props: ArtifactIconColorPickerProps) {
 
   return (
     <div className="flex flex-col gap-2 pt-1 pb-1.5">
-      <div className="grid w-full grid-cols-[repeat(auto-fill,minmax(clamp(7rem,45%,9.75rem),1fr))] gap-2">
+      <div className="grid w-full grid-cols-[repeat(auto-fill,minmax(clamp(7rem,45%,9.75rem),1fr))] gap-x-4 gap-y-1">
         {EPIC_NODE_KINDS.map((type) => {
           const Icon = EPIC_NODE_ICONS[type];
           const label = EPIC_NODE_LABELS[type];
@@ -31,17 +31,8 @@ export function EpicNodeIconColorPicker(props: ArtifactIconColorPickerProps) {
           return (
             <label
               key={type}
-              className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-border/60 bg-background/50 px-2 py-1.5"
+              className="flex min-w-0 items-center gap-2.5 py-1"
             >
-              <span className="flex min-w-0 items-center gap-2">
-                <Icon
-                  className="size-4 shrink-0 text-[var(--swatch)]"
-                  style={{ "--swatch": color } as CSSProperties}
-                />
-                <span className="truncate text-ui-xs text-foreground">
-                  {label}
-                </span>
-              </span>
               <input
                 type="color"
                 value={color}
@@ -49,8 +40,15 @@ export function EpicNodeIconColorPicker(props: ArtifactIconColorPickerProps) {
                 onChange={(event) => {
                   onChange(type, event.target.value);
                 }}
-                className="size-7 shrink-0 cursor-pointer rounded-md border border-border bg-transparent p-0"
+                className="size-7 shrink-0 cursor-pointer overflow-hidden rounded-md border border-border bg-transparent p-0 [&::-moz-color-swatch]:border-0 [&::-webkit-color-swatch]:border-0 [&::-webkit-color-swatch-wrapper]:p-0"
               />
+              <Icon
+                className="size-4 shrink-0 text-[var(--swatch)]"
+                style={{ "--swatch": color } as CSSProperties}
+              />
+              <span className="truncate text-ui-sm text-foreground">
+                {label}
+              </span>
             </label>
           );
         })}

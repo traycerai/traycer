@@ -742,21 +742,6 @@ describe("the rail's dividers as items (L-25)", () => {
     ).toBeDefined();
   });
 
-  it("gives every row kind the same two 14px slots before its label (grip/spacer + icon/spacer)", () => {
-    seedRailDivider();
-    render(section("railBots", vi.fn()));
-    const dividerId = railIds().find((id) => id.startsWith("divider:")) ?? "";
-    const stackId = railIds().find((id) => id.startsWith("stack:")) ?? "";
-
-    // A movable panel, a divider and the unmovable stack link: three
-    // different builders, the same two leading slots on every one of them.
-    for (const id of ["railBots", dividerId, stackId]) {
-      const [grip, icon] = [...grabOf(row(id, document)).children];
-      expect(grip.getAttribute("class")).toContain("size-3.5");
-      expect(icon.getAttribute("class")).toContain("size-3.5");
-    }
-  });
-
   it("moves a divider like any other item", () => {
     seedRailDivider();
     render(section("railBots", vi.fn()));

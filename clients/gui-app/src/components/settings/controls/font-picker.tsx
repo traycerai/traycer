@@ -112,7 +112,7 @@ export function FontPicker(props: FontPickerProps) {
             ref={triggerRef}
             type="button"
             aria-label={ariaLabel}
-            className="inline-flex min-w-0 items-center justify-between gap-3 rounded-md border border-border bg-card px-2.5 py-1.5 text-ui-sm text-foreground transition-colors hover:bg-accent/50"
+            className="inline-flex min-h-8 min-w-0 items-center justify-between gap-3 rounded-md border border-border bg-card px-2.5 py-1 text-ui-sm text-foreground transition-colors hover:bg-accent/50"
           >
             <span
               className={cn(

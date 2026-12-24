@@ -48,12 +48,9 @@ describe("View changes (L-89 overturned: no separate level)", () => {
     expect(screen.getByTestId("preset-status-line").textContent).toBe(
       "Default",
     );
-    expect(screen.queryAllByTestId("preset-card-modified")).toHaveLength(0);
     expect(screen.queryByTestId("changed-dot")).toBeNull();
     const note = screen.getByTestId("preset-kept-note");
-    expect(note.textContent).toBe(
-      "Presets keep your arrangement: 1 change under Arrangement.",
-    );
+    expect(note.textContent).toBe("Presets keep 1 of your changes.");
     expect(
       screen
         .getByRole("button", { name: "Apply Default" })
@@ -83,6 +80,24 @@ describe("View changes (L-89 overturned: no separate level)", () => {
   });
 });
 
+describe("a preset whose values have moved", () => {
+  it("is called Modified once, and its card is described by that", () => {
+    act(() => {
+      useLayoutStore.getState().setRegionValues("mic", { shown: "hidden" });
+    });
+    render(<PresetsBlock reveal={vi.fn()} />);
+
+    const status = screen.getByText(/Modified/);
+    expect(status.textContent).toBe("Default · Modified");
+    expect(
+      screen
+        .getByRole("button", { name: "Apply Default" })
+        .getAttribute("aria-describedby")
+        ?.split(" "),
+    ).toContain(status.id);
+  });
+});
+
 describe("panels the rail shows are not a preset's to change", () => {
   function showFileTree(): void {
     act(() => {
@@ -99,7 +114,6 @@ describe("panels the rail shows are not a preset's to change", () => {
     expect(screen.getByTestId("preset-status-line").textContent).toBe(
       "Default",
     );
-    expect(screen.queryAllByTestId("preset-card-modified")).toHaveLength(0);
   });
 
   it("lists File Tree under Arrangement against Default, even with Compact applied, and its revert clears it", () => {

@@ -151,8 +151,8 @@ interface KeyboardGrab<Id extends string> {
 
 /**
  * The layout form's one row list (L-24, L-95), the same in both hosts: every
- * row carries its control, its reserved revert, extra and chevron slots, and a
- * disclosure that opens in place. The editor's canvas selection is the
+ * row carries its control, its revert while it is changed, and a disclosure
+ * that opens in place. The editor's canvas selection is the
  * `selectedId` row.
  *
  * Three ways to move an item, all landing on the same one-index-at-a-time
@@ -480,9 +480,9 @@ function SortableRow<Id extends string>(props: {
         item={item}
         instructionsId={item.movable ? instructionsId : null}
         hintId={item.hint === null ? null : hintId}
-        // A divider and a stack link are joins between members, not members,
-        // so both take the hairline's half-height row (LV2-12).
-        padding={item.divider || !item.movable ? gutter.divider : gutter.row}
+        // A divider is a hairline between members, not a member, so it takes a
+        // half-height row (LV2-12).
+        padding={item.divider ? gutter.divider : gutter.row}
         page={page}
         // A press that selects rather than discloses is a toggle, so it says
         // whether it is on.
@@ -538,7 +538,7 @@ function SortableRowHint(props: {
       <p
         id={id}
         className={cn(
-          "ml-11 max-w-[72ch] text-pretty text-muted-foreground",
+          "ml-5.5 max-w-[72ch] text-pretty text-muted-foreground",
           page ? "text-ui-sm" : "text-ui-xs",
         )}
       >
@@ -641,19 +641,15 @@ function SortableRowLine<Id extends string>(props: {
             item.divider && "flex-1",
           )}
         >
-          {/* The grip's column is kept on rows that cannot move, so every
-            row's icon and name start on one line. */}
-          {instructionsId === null ? (
-            <span aria-hidden className="size-3.5 shrink-0" />
-          ) : (
+          {/* It hangs in the row's padding, taking no width: a row that cannot
+            move, in this list or beside it, starts on the same line. */}
+          {instructionsId === null ? null : (
             // The one place a finger picks the row up, so the one place that
-            // is `touch-none`. The same 14px slot as every row's spacer; the
-            // padding the margin cancels widens its hit area to a fingertip
-            // without moving anything.
+            // is `touch-none`. The padding widens its hit area to a fingertip.
             <span
               aria-hidden
               data-row-grip
-              className="-m-2 box-content flex size-3.5 shrink-0 cursor-grab touch-none p-2"
+              className="-my-2 -mr-4 -ml-5.5 box-content flex size-3.5 shrink-0 cursor-grab touch-none p-2"
             >
               <GripVertical className="size-3.5 text-muted-foreground" />
             </span>
@@ -687,7 +683,7 @@ function SortableRowLine<Id extends string>(props: {
         <RowAvailabilityLine
           id={availabilityId}
           availability={item.availability}
-          layoutClassName="basis-full pl-11"
+          layoutClassName="basis-full pl-5.5"
         />
       </div>
       <SortableRowControls
@@ -695,15 +691,13 @@ function SortableRowLine<Id extends string>(props: {
         page={page}
         availabilityId={availabilityShown ? availabilityId : null}
       />
-      {/* The chevron's slot is reserved on every row, so controls share one
+      {/* It hangs in the row's padding as the grip does, so controls share one
         right edge from row to row. */}
-      {item.detail === null ? (
-        <span aria-hidden className="size-3.5 shrink-0" />
-      ) : (
+      {item.detail === null ? null : (
         <ChevronRight
           aria-hidden
           className={cn(
-            "size-3.5 shrink-0 text-muted-foreground transition-transform",
+            "-mr-3.5 -ml-2 size-3.5 shrink-0 text-muted-foreground transition-transform",
             item.open && "rotate-90",
           )}
         />
@@ -774,8 +768,7 @@ function SortableRowControls<Id extends string>(props: {
 
 /**
  * The row's icon column: a provider's logo where the item carries one, the
- * registry's icon otherwise, and an empty slot of the same size for a row with
- * neither, so every name starts on one line.
+ * registry's icon otherwise.
  */
 function SortableRowGlyph<Id extends string>(props: {
   readonly item: SortableListItem<Id>;
@@ -796,7 +789,11 @@ function SortableRowGlyph<Id extends string>(props: {
     );
   }
   if (item.icon === null) {
-    return <span aria-hidden className="size-3.5 shrink-0" />;
+    // A divider's name lines up with the panels around it. A list whose rows
+    // have no icons has no icon column.
+    return item.divider ? (
+      <span aria-hidden className="size-3.5 shrink-0" />
+    ) : null;
   }
   // Every glyph carries a hook of its own, so a test can name THIS row's icon
   // rather than counting the SVGs in the line and breaking on the next
@@ -845,7 +842,7 @@ function rowNameBlockClass<Id extends string>(
     "flex min-w-0 flex-1 items-center gap-1",
     item.stackMembers !== null && "flex-wrap gap-y-1.5",
     // The availability line wraps under the name, as the stack's chips do.
-    rowAvailabilityText(item.availability) !== null && "flex-wrap",
+    rowAvailabilityText(item.availability) !== null && "flex-wrap gap-y-0",
     // Only a row with a control to drop under its name takes the whole line:
     // a row with none (Model) would leave its chevron alone on a second one.
     page &&
@@ -874,9 +871,9 @@ function SortableStackMembers(props: {
   return (
     <ul
       aria-label="Panels in this stack"
-      // A line of its own under the row's name, indented past the grip and
-      // icon columns to where the name starts (the list's own 44px gutter).
-      className="flex min-w-0 basis-full flex-wrap items-center gap-1 pl-11"
+      // A line of its own under the row's name, indented past the icon column to
+      // where the name starts.
+      className="flex min-w-0 basis-full flex-wrap items-center gap-1 pl-5.5"
     >
       {props.members.map((member) => (
         <li

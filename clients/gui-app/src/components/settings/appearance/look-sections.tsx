@@ -141,7 +141,6 @@ function AvailableZoomRow() {
             }}
           >
             <SelectTrigger
-              size="sm"
               aria-label="Display zoom"
               className="w-[min(40vw,8rem)]"
             >
@@ -165,7 +164,6 @@ function AvailableZoomRow() {
           <Button
             type="button"
             variant="ghost"
-            size="sm"
             disabled={resetMutation.isPending}
             onClick={() => {
               resetMutation.mutate();

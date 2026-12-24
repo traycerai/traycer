@@ -70,7 +70,7 @@ export function PicturedOptions(props: {
               <span
                 aria-hidden
                 className={cn(
-                  "relative size-3.5 shrink-0 rounded-full border border-input",
+                  "relative size-3.5 shrink-0 rounded-full border border-muted-foreground",
                   checked &&
                     "border-foreground after:absolute after:inset-0.75 after:rounded-full after:bg-foreground after:content-['']",
                 )}

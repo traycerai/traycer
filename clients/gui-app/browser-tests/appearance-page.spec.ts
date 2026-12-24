@@ -13,6 +13,7 @@ import {
   setMode,
   type Mode,
 } from "./support/theme-pictures.ts";
+import { THEME_PRESETS } from "../src/lib/theme-presets.ts";
 import type { ThemeDefinition } from "../src/lib/themes/theme-definition.ts";
 
 declare global {
@@ -550,30 +551,42 @@ test.describe("in the dialog", () => {
     await expect(row).toBeInViewport({ ratio: 1 });
   });
 
-  test("a list item's second line is legible on the picked and pointed-at fill", async () => {
+  test("a list item's second line is softer than its name and legible, picked and pointed at, in every theme", async () => {
     const page = dialog();
     await setWindow(page, 1200, 864, 15);
-    await useDraculaDark(page);
     const item = (name: string): Locator =>
       page
         .getByRole("tablist", { name: "Look sections" })
         .getByRole("tab", { name, exact: true });
-    expect(
-      await lineContrast(item("Theme"), "Light and dark themes, contrast"),
-    ).toBeGreaterThanOrEqual(4.5);
+    await openSection(page, "typography");
+    const picked = item("Text and size");
     const pointedAt = item("Icon colors");
     await pointedAt.hover();
-    await settled(pointedAt);
-    const inks = await pointedAt
-      .getByText(/^(Icon colors|Colors for agents, files, terminals)$/)
-      .evaluateAll((lines) =>
-        lines.map((node) => getComputedStyle(node).color),
-      );
-    expect(inks).toHaveLength(2);
-    expect(inks[1]).toBe(inks[0]);
-    expect(
-      await lineContrast(pointedAt, "Colors for agents, files, terminals"),
-    ).toBeGreaterThanOrEqual(4.5);
+    const level = new Set<string>();
+    for (const mode of ["dark", "light"] as const) {
+      await setMode(page, mode);
+      for (const { id } of THEME_PRESETS) {
+        await page.evaluate(`(async () => {
+          const { useThemeLibraryStore } = await import("/src/stores/settings/theme-library-store.ts");
+          useThemeLibraryStore.setState({ selected: { light: "${id}", dark: "${id}" } });
+        })()`);
+        await expect(page.locator("html")).toHaveAttribute("data-theme", id);
+        for (const [row, name, line] of [
+          [picked, "Text and size", "Zoom, fonts, ligatures"],
+          [pointedAt, "Icon colors", "Colors for agents, files, terminals"],
+        ] as const) {
+          const contrast = await lineContrast(row, line);
+          expect
+            .soft(contrast, `${name}, ${id}, ${mode}`)
+            .toBeGreaterThanOrEqual(4.5);
+          if (contrast >= (await lineContrast(row, name))) {
+            level.add(`${id}, ${mode}`);
+          }
+        }
+      }
+    }
+    // Its name is near the limit already, so nothing legible is softer.
+    expect([...level]).toEqual(["everforest, light"]);
   });
 });
 
@@ -1127,6 +1140,45 @@ test.describe("a settings row's control", () => {
     }
   }
 
+  test("a panel, a divider, a stack and a plain row share one name column and one right edge", async () => {
+    await openSection(dialog(), "sidebar");
+    await dialog().getByRole("button", { name: "Add divider" }).click();
+    await atEachSize("sidebar", async (page, width) => {
+      const rows = page.locator(
+        '[data-layout-area-form="sidebar"] :is([data-layout-form-row], [data-row-line])',
+      );
+      const drawn = await rows.evaluateAll((nodes) =>
+        nodes.map((row) => {
+          const words = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          const name = document.createRange();
+          name.selectNodeContents(words.nextNode() ?? row);
+          const controls = Array.from(row.querySelectorAll("fieldset"));
+          return {
+            name: name.toString(),
+            start: Math.round(name.getBoundingClientRect().left),
+            end: Math.round(
+              Math.max(
+                ...controls.map((box) => box.getBoundingClientRect().right),
+              ),
+            ),
+          };
+        }),
+      );
+      const names = drawn.map(({ name }) => name);
+      expect(names).toEqual(
+        expect.arrayContaining(
+          // A phone lists the panels alone.
+          width === 390
+            ? ["Side", "Pull Requests"]
+            : ["Side", "Pull Requests", "Divider", "Stack"],
+        ),
+      );
+      const place = `${String(width)}px wide: ${JSON.stringify(drawn)}`;
+      expect(new Set(drawn.map(({ start }) => start)).size, place).toBe(1);
+      expect(new Set(drawn.map(({ end }) => end)).size, place).toBe(1);
+    });
+  });
+
   test("a font's picker and size share the name's line, or stand under it", async () => {
     await atEachSize("typography", async (page, width) => {
       for (const font of ["Interface font", "Code font", "Prompt font"]) {
@@ -1292,6 +1344,32 @@ test.describe("landing, focus and fit", () => {
       const { useSettingsStore } = await import("/src/stores/settings/settings-store.ts");
       useSettingsStore.getState().setTerminalFontFamily(null);
     })()`);
+  });
+
+  test("every row of Usage and resources but the last has a line under it", async () => {
+    const page = dialog();
+    await setWindow(page, 1280, 800, 15);
+    await openSection(page, "statusBar");
+    const rows = await page
+      .locator('[data-layout-area-form="statusBar"] [data-layout-form-row]')
+      .evaluateAll((nodes) =>
+        nodes.map((row) => {
+          const foot = row.getBoundingClientRect().bottom;
+          let ruled = false;
+          // The line is the row's own, or that of a group ending where it does.
+          for (
+            let box: Element | null = row;
+            box !== null &&
+            Math.abs(box.getBoundingClientRect().bottom - foot) <= 1;
+            box = box.parentElement
+          ) {
+            ruled ||= parseFloat(getComputedStyle(box).borderBottomWidth) > 0;
+          }
+          return { name: row.textContent.trim().slice(0, 24), ruled };
+        }),
+      );
+    expect(rows.map(({ name }) => name).join()).toContain("Density");
+    expect(rows.slice(0, -1).filter(({ ruled }) => !ruled)).toEqual([]);
   });
 
   test("Enter on the terminal font link focuses its picker", async () => {
@@ -1495,7 +1573,7 @@ test.describe("the Layout tab's names and the page's tabs", () => {
     await page.waitForFunction(
       () => window.__settingsModalOnly?.ready === true,
     );
-    await setWindow(page, 320, 700, 15);
+    await setWindow(page, 320, 700, 20);
     await page.evaluate(`(async () => {
       const { useLayoutStore } = await import("/src/stores/layout/layout-store.ts");
       const { arrangement, setArrangement, setRegionValues } = useLayoutStore.getState();
@@ -1540,7 +1618,7 @@ test.describe("the Layout tab's names and the page's tabs", () => {
         });
       expect(words.lines, name).toBe(lines);
       expect(arrow.x - words.end, name).toBeGreaterThan(0);
-      expect(arrow.x - words.end, name).toBeLessThanOrEqual(0.5 * 15);
+      expect(arrow.x - words.end, name).toBeLessThanOrEqual(0.5 * 20);
       expect(
         Math.abs(arrow.y + arrow.height / 2 - words.middle),
         name,

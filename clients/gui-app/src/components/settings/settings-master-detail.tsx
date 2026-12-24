@@ -27,7 +27,7 @@ const RAIL_SIZES = {
    */
   lines: {
     root: "md:@min-[37.75rem]/settings-page:flex-row",
-    rail: "w-[clamp(10rem,28%,15.5rem)] md:@min-[37.75rem]/settings-page:flex",
+    rail: "w-[clamp(10rem,30%,15.5rem)] md:@min-[37.75rem]/settings-page:flex",
     select: "md:@min-[37.75rem]/settings-page:hidden",
     detail: "md:@min-[37.75rem]/settings-page:pt-3.5",
   },
@@ -121,7 +121,9 @@ export function SettingsDetailHeader(props: {
         </div>
         {props.action}
       </div>
-      <p className="text-ui-sm text-muted-foreground">{props.description}</p>
+      <p className="text-ui-sm text-pretty text-muted-foreground">
+        {props.description}
+      </p>
       {props.footer}
     </div>
   );
@@ -193,8 +195,10 @@ export function SettingsMasterItem(props: {
         {props.detail === null ? null : (
           <span
             id={props.detailId}
-            // A highlighted option repaints all that is in it by itself.
-            className="text-ui-xs text-muted-foreground in-aria-selected:text-accent-foreground in-[[role=tab]:hover]:text-accent-foreground in-data-[slot=select-value]:hidden"
+            // On the accent fill, halfway from the name's ink to the muted one:
+            // the muted ink is not legible there in every theme. A highlighted
+            // option repaints all that is in it by itself.
+            className="text-ui-xs text-balance text-muted-foreground in-data-[slot=select-value]:hidden in-[[role=tab]:is(:hover,[aria-selected=true])]:text-[color-mix(in_srgb,var(--accent-foreground),var(--muted-foreground))]"
           >
             {props.detail}
           </span>

@@ -97,6 +97,7 @@ export function PresetsBlock(props: {
   const page = useLayoutFormHost() === "page";
   const open = useViewChangesOpen((state) => state.open) && changed;
   const listId = useId();
+  const statusId = useId();
   const keptId = useId();
 
   return (
@@ -117,7 +118,9 @@ export function PresetsBlock(props: {
             presetId={presetId}
             arrangement={snapshot.arrangement}
             last={snapshot.basePreset === presetId}
-            modified={snapshot.basePreset === presetId && modified}
+            statusId={
+              snapshot.basePreset === presetId && modified ? statusId : null
+            }
             keptNoteId={
               snapshot.basePreset === presetId && kept > 0 ? keptId : null
             }
@@ -142,7 +145,11 @@ export function PresetsBlock(props: {
                 className="size-1.5 shrink-0 rounded-full bg-info"
               />
             ) : null}
-            <span data-testid="preset-status-line" className="truncate">
+            <span
+              id={statusId}
+              data-testid="preset-status-line"
+              className="truncate"
+            >
               {PRESET_LABELS[snapshot.basePreset]}
               {modified ? " · Modified" : ""}
             </span>
@@ -153,11 +160,10 @@ export function PresetsBlock(props: {
               data-testid="preset-kept-note"
               className="text-pretty text-ui-xs text-muted-foreground"
             >
-              {/* Named for what it counts: every line under Arrangement in
-                  View changes - placement, order, widths, the phone footer,
-                  provider choices and panels shown - none of which a preset
-                  touches. */}
-              {`Presets keep your arrangement: ${String(kept)} ${kept === 1 ? "change" : "changes"} under Arrangement.`}
+              {/* What it counts is every line under Arrangement in View
+                  changes: placement, order, widths, the phone footer, provider
+                  choices and panels shown. */}
+              {`Presets keep ${String(kept)} of your changes.`}
             </span>
           ) : null}
         </span>
@@ -202,8 +208,11 @@ function PresetCard(props: {
   readonly presetId: LayoutPresetId;
   readonly arrangement: LayoutArrangement;
   readonly last: boolean;
-  /** Whether this is the applied preset and the values have moved off it. */
-  readonly modified: boolean;
+  /**
+   * On the applied card once the values have moved off it: the status under the
+   * cards, which says so and which the card's button is described by.
+   */
+  readonly statusId: string | null;
   /**
    * On the applied card while arrangement changes exist: the note saying a
    * preset keeps them, which the card's button is described by too (T5).
@@ -211,9 +220,8 @@ function PresetCard(props: {
   readonly keptNoteId: string | null;
   readonly onApply: () => void;
 }): ReactNode {
-  const { presetId, arrangement, last, modified, keptNoteId, onApply } = props;
+  const { presetId, arrangement, last, statusId, keptNoteId, onApply } = props;
   const captionId = useId();
-  const modifiedId = useId();
   const name = PRESET_LABELS[presetId];
   return (
     // A plain card with the button laid over it as a sibling: the miniature
@@ -233,35 +241,18 @@ function PresetCard(props: {
         arrangement={arrangement}
         frame={PRESET_FRAME}
       />
-      {/* On the picture's corner, so the name keeps the card's whole width
-        in the 380px dock. */}
-      {last ? (
-        <span
-          aria-hidden
-          data-testid="preset-applied-check"
-          className="absolute top-2 right-2 flex size-4 items-center justify-center rounded-full bg-foreground text-background"
-        >
-          <Check className="size-3" strokeWidth={3} />
-        </span>
-      ) : null}
       <span className="flex min-w-0 flex-col gap-0.5 px-1">
-        {/* Wraps: in the 380px dock the label drops under the name rather
-          than truncating it. */}
-        <span className="flex min-w-0 flex-wrap items-center gap-x-2">
+        <span className="flex min-w-0 items-center justify-between gap-1">
           <span className="truncate text-ui-sm font-medium text-foreground">
             {name}
           </span>
-          {modified ? (
+          {last ? (
             <span
-              id={modifiedId}
-              data-testid="preset-card-modified"
-              className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground"
+              aria-hidden
+              data-testid="preset-applied-check"
+              className="flex size-4 shrink-0 items-center justify-center rounded-full bg-foreground text-background"
             >
-              <span
-                aria-hidden
-                className="size-1.5 shrink-0 rounded-full bg-info"
-              />
-              Modified
+              <Check className="size-3" strokeWidth={3} />
             </span>
           ) : null}
         </span>
@@ -276,7 +267,7 @@ function PresetCard(props: {
         type="button"
         data-preset={presetId}
         aria-label={`Apply ${name}`}
-        aria-describedby={[modified ? modifiedId : null, captionId, keptNoteId]
+        aria-describedby={[statusId, captionId, keptNoteId]
           .filter((id) => id !== null)
           .join(" ")}
         aria-current={last ? "true" : undefined}

@@ -55,7 +55,6 @@ export function UsageProfilesList(props: {
   const usage = useLayoutUsage();
   // The providers whose profiles are folded away; open is the default.
   const [collapsed, setCollapsed] = useState<ReadonlyArray<string>>([]);
-  const gutter = useSortableRowPadding();
 
   function decorate(id: string): SortableRowDecoration {
     const providerId = arrangement.usageProviders.find((entry) => entry === id);
@@ -107,7 +106,7 @@ export function UsageProfilesList(props: {
 
   return (
     <div className="flex flex-col" data-usage-profiles>
-      <div className={cn("border-b border-border/40", gutter.row)}>
+      <div className="border-b border-border/40">
         <OrderGroupHeader
           group="usageProviders"
           revert={
@@ -175,7 +174,7 @@ function ProviderProfileRows(props: {
               !shown && "text-muted-foreground",
             )}
           >
-            <span aria-hidden className="w-7 shrink-0" />
+            <span aria-hidden className="w-1.5 shrink-0" />
             {/* Top-aligned as a form row's label block is, so the dot stays on
               the name's line when the reason wraps under it. */}
             <div className="flex min-w-0 flex-1 items-start gap-2">
@@ -222,7 +221,6 @@ function ProviderProfileRows(props: {
                 });
               }}
             />
-            <span aria-hidden className="size-3.5 shrink-0" />
           </li>
         );
       })}

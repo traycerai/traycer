@@ -259,15 +259,8 @@ function SurfaceOrderList(props: {
   const headed = orderGroupHeaded(group, narrow);
   const moved = headed && reorderedGroups(arrangement).includes(group);
   return (
-    // Every list after another one starts on a rule, as every other row does,
-    // and so does one with no header.
-    <div
-      data-order-list
-      className={cn(
-        "flex flex-col border-border/40",
-        headed ? "[[data-order-list]+&]:border-t" : "border-t",
-      )}
-    >
+    // Ruled off from what follows, as a row is.
+    <div className="flex flex-col border-b border-border/40 last:border-b-0">
       {headed ? (
         <div className="border-b border-border/40">
           <OrderGroupHeader
@@ -421,6 +414,8 @@ function RegionRowDetail(props: {
             key={ordered.row.id}
             disabled={gated}
             aria-describedby={gated ? gates.join(" ") : undefined}
+            // The rule between two rows: each is alone in its own group.
+            className="border-b border-border/40 last:border-b-0"
           >
             <DetailRowView
               ordered={ordered}
@@ -450,7 +445,7 @@ function GateHint(props: {
       <p
         id={props.id}
         className={cn(
-          "ml-11 max-w-[72ch] text-pretty text-muted-foreground",
+          "ml-5.5 max-w-[72ch] text-pretty text-muted-foreground",
           page ? "text-ui-sm" : "text-ui-xs",
         )}
       >
@@ -585,7 +580,12 @@ function ReadingSection(props: {
         selected && "bg-foreground/6 shadow-[inset_2px_0_0_var(--ring)]",
       )}
     >
-      <div className={cn("flex items-center gap-2", gutter.row)}>
+      <div
+        className={cn(
+          "flex items-center gap-2 border-b border-border/40",
+          gutter.row,
+        )}
+      >
         <facts.icon aria-hidden className="size-3.5 text-muted-foreground" />
         {/* The arrow follows the last word, as in a form row's name. */}
         <div>

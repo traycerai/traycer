@@ -2354,9 +2354,9 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     re-derives the persisted value against that registry and falls back to
     Auto. A tile with its own `officeView` ignores this row.
   - **Icon colors.** `EpicNodeIconColorPicker` (`controls/node-icon-color-picker.tsx`)
-    puts the Color icons by type switch on the row and a fluid swatch grid in
-    its details. Reset restores the shipped colors; switching them off retains
-    the choices for the next time they are enabled.
+    puts the Color icons by type switch on the row and a fluid grid of swatch,
+    icon and name in its details. Reset restores the shipped colors; switching
+    them off retains the choices for the next time they are enabled.
   - **Installed-font enumeration.** Desktop-only, following the same chain as
     `systemPreferencesAppearance`: `RunnerHostInvoke.fontsList` IPC channel →
     `listInstalledFonts()` (`electron-main/app/installed-fonts.ts`, backed by
@@ -2390,10 +2390,12 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     open behind the row's own disclosure, disabled but readable while the
     region is Hidden, under a hint ("Show <region> to change these
     settings.") that every greyed row points `aria-describedby` at; the
-    Profiles list greys with them rather than leaving. Every row reserves its
-    grip, revert, extra and chevron slots (L-122), so controls share one right
-    edge and never shift. At the inspector's 320px the control wraps under the
-    label.
+    Profiles list greys with them rather than leaving. The grip and the
+    chevron hang in the row's own side padding and take no width, so a row
+    with neither starts and ends where one with both does: names share one
+    column, controls share one right edge. The revert follows the name, so it
+    never shifts the control. At the inspector's 320px the control wraps under
+    the label.
   - **One way to say a row depends on something (P1, `layout-editor/regions/row-availability.ts`).**
     Every row that can depend on another row, the window or a runtime fact declares it beside itself in the registry - a region's detail rows in `regions/*-regions.ts`, a region's own row as `availability`, an area's own rows in `regions/area-rows.ts` - as `depends: { under, availability }`.
     `under` names the row it sits under, which nests it one level and places it right after that row.
@@ -2444,8 +2446,9 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     Arrangement, with panels shown or hidden under Arrangement, each line with
     its own revert (`lib/layout/layout-diff.ts` builds it,
     `inspector/layout-change-lines.ts` words it). While Arrangement has lines,
-    a note under the status says presets keep the arrangement, with the count
-    of those lines, and the applied card is described by it. `Reset layout…`
+    a note under the status says how many of the changes presets keep, which is
+    the count of those lines. The applied card is described by the status and
+    the note. `Reset layout…`
     confirms in both hosts (L-108 overturned); on this page it is the Presets
     area's last card, `tone="danger"`. Every row and order list has its own
     revert.
