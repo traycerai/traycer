@@ -183,6 +183,17 @@ export function CanvasBoardFrame({
   // that lands after the prop moved on: a cleared entry must reset the board
   // even when the clear arrived while the request was still in flight.
   const latestNavigation = useRef<typeof navigation>(null);
+  // The navigation a replacement page was given while it waited behind this
+  // one, so that taking the screen does not navigate it a second time.
+  const waitingNavigation = useRef<{
+    readonly bridge: SandboxBridgeHost;
+    readonly navigation: NonNullable<typeof navigation>;
+    /** The page's answer, or `null` to ask it (again). */
+    readonly accepted: Promise<boolean> | null;
+  } | null>(null);
+  // The source of the page on screen, which trails `source` while a reload
+  // keeps the old page.
+  const presentedSource = useRef<SandboxSource | null>(null);
   // The live document adopted a revision in place, so its server mount still
   // holds the pre-adoption bytes.
   const adoptedDocument = useRef(false);
@@ -196,8 +207,12 @@ export function CanvasBoardFrame({
     // A cleared navigation entry (play stopped) discards wherever the played
     // document went: the board comes back as a fresh mount of its own source.
     if (navigation === null || navigation === undefined) {
-      if (appliedNavigation.current !== null) {
+      if (
+        appliedNavigation.current !== null ||
+        waitingNavigation.current !== null
+      ) {
         appliedNavigation.current = null;
+        waitingNavigation.current = null;
         adoptedDocument.current = false;
         setRemountEpoch((epoch) => epoch + 1);
       }
@@ -236,32 +251,40 @@ export function CanvasBoardFrame({
   }, [navigation]);
   useEffect(navigate, [navigate]);
   const fittedPathRef = useRef<string | null>(null);
-  useEffect(() => {
-    events?.onSource?.(path, source);
-    return () => events?.onSource?.(path, null);
-  }, [events, path, source]);
+  const onSource = useCallback(
+    (served: SandboxSource | null): void => {
+      presentedSource.current = served;
+      events?.onSource?.(path, served);
+    },
+    [events, path],
+  );
   const onBridge = useCallback(
     (bridge: SandboxBridgeHost | null) => {
       bridgeRef.current = bridge;
       // A new bridge is a freshly served document: never adopted, and sitting
-      // at the bare entry URL, so a held navigation must be applied again.
+      // at the bare entry URL, so a held navigation must be applied again
+      // unless the document was given it while it waited off screen.
       if (bridge !== null) {
+        const waited = waitingNavigation.current;
         adoptedDocument.current = false;
-        appliedNavigation.current = null;
+        appliedNavigation.current =
+          waited?.bridge === bridge ? waited.navigation : null;
+        waitingNavigation.current = null;
         setCrashed(false);
       }
       onError?.(null);
+      const served = presentedSource.current;
       let sha256: string | null = null;
       if (
         bridge !== null &&
-        source.kind === "artifact" &&
-        Object.hasOwn(source.manifest.files, path)
+        served?.kind === "artifact" &&
+        Object.hasOwn(served.manifest.files, path)
       )
-        sha256 = source.manifest.files[path].sha256;
+        sha256 = served.manifest.files[path].sha256;
       events?.onServedSource?.(path, sha256);
       events?.onBridge(path, bridge);
     },
-    [events, path, onError, source],
+    [events, path, onError],
   );
   const onStatus = useCallback(
     (status: SandboxStatus) => {
@@ -311,12 +334,49 @@ export function CanvasBoardFrame({
   useEffect(() => {
     void bridgeRef.current?.setCovered(covered);
   }, [covered]);
+  const retainWhileReloading = useCallback(
+    async (bridge: SandboxBridgeHost): Promise<boolean> => {
+      const answers = [bridge.setMode(mode), bridge.setCovered(covered)];
+      if (navigation !== null && navigation !== undefined) {
+        // Asked once, though the document it loads is primed too: that page's
+        // own query need not read as this one (it is percent-encoded, or the
+        // board rewrote it), and asking again would load yet another.
+        const given = waitingNavigation.current;
+        const asked =
+          given?.bridge === bridge && given.navigation === navigation
+            ? given.accepted
+            : null;
+        const accepted = asked ?? bridge.navigateCanvas(navigation);
+        waitingNavigation.current = { bridge, navigation, accepted };
+        answers.push(
+          accepted.then((applied) => {
+            if (!applied && waitingNavigation.current?.accepted === accepted)
+              waitingNavigation.current = {
+                bridge,
+                navigation,
+                accepted: null,
+              };
+            return applied;
+          }),
+        );
+      } else if (waitingNavigation.current?.bridge === bridge) {
+        // It went where the board is no longer asked to be. `navigate` sees
+        // the cleared entry too, and starts it over.
+        return false;
+      }
+      return (await Promise.all(answers)).every(Boolean);
+    },
+    [mode, covered, navigation],
+  );
   const sourceEquivalent = useCallback(
     (previous: SandboxSource, next: SandboxSource): boolean => {
       const verdict = boardSourceEquivalent(
         previous,
         next,
+        // Only the page on screen adopts a change in place. A replacement
+        // still loading behind it was mounted from bytes without the change.
         (before, after) =>
+          previous === presentedSource.current &&
           events?.sourceAdopted?.(path, before, after) === true,
       );
       if (verdict === "adopted") adoptedDocument.current = true;
@@ -350,6 +410,8 @@ export function CanvasBoardFrame({
         onBridge={onBridge}
         sourceEquivalent={sourceEquivalent}
         remountKey={String(remountEpoch)}
+        retainWhileReloading={retainWhileReloading}
+        onSource={onSource}
         onDoubleClick={(element) => events?.onDoubleClick?.(path, element)}
         onTextSelection={(selection) =>
           events?.onTextSelection?.(path, selection)
