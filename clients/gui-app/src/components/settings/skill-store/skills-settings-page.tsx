@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
-import { configurationRoleOf } from "@/components/settings/environment/configuration-source";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { SkillsLocalSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import { CloudPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useKnownTeamViewer } from "@/hooks/environment/use-known-team-viewer";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
@@ -102,12 +102,15 @@ function EnvironmentSkillsPage(props: {
   const { environment } = props;
   const { environmentId } = environment;
   const userId = useAuthStore(signedInUserId);
-  const environments = useEnvironmentListQuery(true);
-  const descriptor = environments.data?.environments.find((entry) =>
+  const environments = useEnvironmentListQuery(true).data?.environments;
+  const descriptor = environments?.find((entry) =>
     environment.personal
       ? entry.ownerKind === "user"
       : entry.environmentId === environmentId &&
         entry.ownerKind === "organization",
+  );
+  const viewsOnly = useKnownTeamViewer(
+    environment.personal ? null : environmentId,
   );
   return (
     <CloudPageFrame
@@ -123,16 +126,7 @@ function EnvironmentSkillsPage(props: {
       <SkillsPage
         environment={environment}
         canAdd={descriptor?.environmentId === environmentId}
-        // Not `useCanEditConfiguration`, which is also false in a person's own
-        // Personal while the app's window runs on a team's computer.
-        // A team the list could not place reads as a viewer's too, without a
-        // handle: nobody is locked for that.
-        viewsOnly={
-          descriptor !== undefined &&
-          !environments.isError &&
-          descriptor.providerHandle !== null &&
-          configurationRoleOf(descriptor) === "viewer"
-        }
+        viewsOnly={viewsOnly}
       />
     </CloudPageFrame>
   );

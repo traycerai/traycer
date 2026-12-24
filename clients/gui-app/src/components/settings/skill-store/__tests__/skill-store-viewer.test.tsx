@@ -345,6 +345,44 @@ describe("where a viewer's seat locks nothing", () => {
     );
   });
 
+  it.each([
+    { state: "Supervised", fields: { mode: "supervised" as const } },
+    {
+      state: "for everybody",
+      fields: {
+        inUse: {
+          version: "v2",
+          name: "notes",
+          description: null,
+          places: [{ kind: "all_users" as const }],
+          changedAt: minutesAgo(10),
+        },
+      },
+    },
+  ])(
+    "asks there before removing a team's skill that is $state, without saying what the store will refuse",
+    async ({ fields }) => {
+      const shell = shellOf(
+        notes({
+          owner: { kind: "team", name: "Acme", environmentId: ENVIRONMENT_ID },
+          ...fields,
+        }),
+      );
+      mountSkillsPage(shell, "personal", "viewer");
+      const user = userEvent.setup();
+      await addSkillComesOn();
+      const dialog = await openSkill(user, "notes");
+      const menu = await openMoreMenu(user, dialog);
+
+      await user.click(within(menu).getByRole("menuitem", { name: "Remove" }));
+
+      const question = await screen.findByRole("dialog", {
+        name: "Remove notes?",
+      });
+      expect(within(question).queryByText(/admin|Agents/)).toBeNull();
+    },
+  );
+
   it("leaves a person's own Personal open while the window's computer is a team's, though the page says View only", async () => {
     vi.spyOn(AuthService.prototype, "fetchRegisteredHosts").mockResolvedValue({
       hosts: [

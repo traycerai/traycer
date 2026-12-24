@@ -12,6 +12,7 @@ import {
   useSkillRepositoriesQuery,
   useSkillVersionQuery,
 } from "@/hooks/skill-store/use-skill-store-reads";
+import { useKnownTeamViewer } from "@/hooks/environment/use-known-team-viewer";
 import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
 import {
   AgentSpinningDots,
@@ -150,6 +151,8 @@ export function SkillDialog(props: {
   const remove = useSkillRemove(props.environmentId, target);
   const writing = useSkillWriteOnItsWay(skill.skillId);
   const locked = useViewerLock();
+  // Also in Personal, where nothing is locked on a team's skill.
+  const viewer = useKnownTeamViewer(skill.owner.environmentId);
   return (
     <SkillDialogView
       name={skill.inUse.name}
@@ -173,7 +176,7 @@ export function SkillDialog(props: {
       settingPending={setMode.isPending}
       canRemove={changeable !== null && !skillIsFollowed(skill)}
       removalBase={target.base}
-      removeDescription={removeDescription(skill)}
+      removeDescription={removeDescription(skill, viewer)}
       lines={
         <SkillOpenChanges
           environmentId={props.environmentId}
@@ -334,7 +337,7 @@ type SkillDialogViewProps = {
   /** Why Remove is drawn off, which it then says; null while it is offered. */
   readonly removeUnavailable: string | null;
   readonly removalBase: string;
-  readonly removeDescription: string;
+  readonly removeDescription: string | null;
   readonly lines: ReactNode;
   readonly files: ReactNode;
   readonly history: ReactNode;
@@ -350,7 +353,7 @@ function SkillDialogLayer(props: {
   readonly personal: boolean;
   readonly pending: boolean;
   readonly settingPending: boolean;
-  readonly removeDescription: string;
+  readonly removeDescription: string | null;
   readonly removal: { readonly base: string } | null;
   readonly showRemoval: boolean;
   readonly takeAgainFrom: SkillSource | null;

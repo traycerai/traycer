@@ -314,8 +314,14 @@ export const REMOVAL_WAITS = "Sends the removal to an admin for approval.";
  * What Remove will do, from the skill as the row shows it: a member's removal
  * of a skill that holds changes waits whole, and one of an Everywhere skill
  * stops here and waits for the rest. The notice afterwards says what the store did.
+ * Null for a viewer of the skill's team, whom the store refuses: nothing said
+ * of the removal would come true.
  */
-export function removeDescription(skill: SkillWithCopy): string {
+export function removeDescription(
+  skill: SkillWithCopy,
+  viewer: boolean,
+): string | null {
+  if (viewer) return null;
   if (!skill.reviewer) {
     if (skill.mode !== "self_evolving") return REMOVAL_WAITS;
     if (skill.inUse.places.some((place) => place.kind === "all_users"))
