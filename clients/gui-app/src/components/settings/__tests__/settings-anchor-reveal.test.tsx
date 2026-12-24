@@ -707,14 +707,21 @@ function rect(top: number, height: number): DOMRect {
   };
 }
 
-/** The wallpaper row's shape: the file input its button opens comes first. */
-function FileRowHarness() {
+/**
+ * Controls that cannot take the focus, before the one that can: a file input
+ * its button opens (the wallpaper row), and a button in a picture of the app
+ * (a theme tile).
+ */
+function UnfocusableFirstHarness() {
   const paneRef = useRef<HTMLDivElement | null>(null);
   useSettingsAnchorReveal("general", paneRef);
   return (
     <div ref={paneRef}>
       <div data-settings-anchor={ANCHOR}>
         <input type="file" hidden />
+        <div inert>
+          <button type="button">Pictured</button>
+        </div>
         <button type="button">Choose image…</button>
       </div>
     </div>
@@ -722,8 +729,8 @@ function FileRowHarness() {
 }
 
 describe("a landing that finds the focus on nothing", () => {
-  it("focuses the row's first control on screen, not a hidden one before it", () => {
-    render(<FileRowHarness />);
+  it("focuses the row's first control that can take it, past hidden and inert ones", () => {
+    render(<UnfocusableFirstHarness />);
     expect(document.activeElement).toBe(document.body);
     armReveal(ANCHOR);
     flushFrame();

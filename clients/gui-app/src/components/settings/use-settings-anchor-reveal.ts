@@ -120,6 +120,7 @@ function takeLostFocus(row: Element): void {
     .find(
       (control) =>
         isVisible(control) &&
+        control.closest("[inert]") === null &&
         control.querySelector(".lucide-rotate-ccw") === null,
     )
     ?.focus({ preventScroll: true });
