@@ -62,11 +62,7 @@ test("Duo actions follow the engaged pane and return to the header when the keyb
   await page.goto(`${fixture("mobile-level2-menu-trigger")}?duo`);
   const rail = page.locator("[data-mobile-status-rail]");
   const buttons = rail.getByRole("button");
-  await expect(buttons).toHaveCount(5);
-  const bell = page.getByTestId("notifications-bell");
-  await expect(bell).toHaveCount(1);
-  await expect(bell).toHaveAccessibleName(/Notifications, 2 need you/);
-  await expect(rail.getByTestId("notifications-needs-you-badge")).toBeVisible();
+  await expect(buttons).toHaveCount(4);
   let floor = 108;
   for (const control of await buttons.all()) {
     const bounds = await box(control);
@@ -80,21 +76,14 @@ test("Duo actions follow the engaged pane and return to the header when the keyb
   await page.setViewportSize({ width: 669, height: 952 });
   await expect(page.locator(ROW).locator(MINIMAP)).toBeVisible();
   await expect(rail).toHaveCount(0);
-  await expect(
-    page.locator("nav").getByTestId("notifications-bell"),
-  ).toBeVisible();
   await page.setViewportSize({ width: 952, height: 669 });
   await expect(rail.getByTestId("mobile-tile-switch-button")).toBeVisible();
   await page.locator(ROW).getByTestId("mobile-tile-split").click();
   await page.getByText("Focus other pane").click();
   await expect(rail.locator(MINIMAP)).toHaveCount(0);
-  await expect(rail.getByTestId("notifications-bell")).toBeVisible();
   await rail.getByTestId("mobile-tile-switch-button").click();
   await expect(page.locator("output")).toHaveText("second");
   await page.getByText("Open keyboard").click();
   await expect(page.locator(ROW).first().locator(MINIMAP)).toBeVisible();
   await expect(rail).toHaveCount(0);
-  await expect(
-    page.locator("nav").getByTestId("notifications-bell"),
-  ).toBeVisible();
 });

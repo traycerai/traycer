@@ -19,14 +19,14 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * needs no close button of its own, and the popover's own header is the only
  * header.
  *
- * Opened from the header's `MobileNotificationsButton` and the drawer's
- * Notifications row, and shares the popover's open state, so there is a single
+ * Opened from the `MobileNotificationsButton` in the header and at the top of
+ * the menu, and shares the popover's open state, so there is a single
  * source of truth.
  *
  * Renders nothing outside the phone shell, where the header bell + anchored
  * popover stay exactly as before, even in a narrow window that keeps its desktop
- * chrome. Nor where the phone shell draws the strip, whose Notifications row
- * opens the center beside it.
+ * chrome. Nor where the phone shell draws the strip, whose bell opens the
+ * anchored center.
  */
 export function NotificationsMobileSheet(): ReactNode {
   const phoneShell = useMobileHeaderActive();
