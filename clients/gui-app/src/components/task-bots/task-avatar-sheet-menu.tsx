@@ -32,7 +32,7 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useTaskSpriteSheetSource } from "./use-task-sprite-sheet-source";
 
 const MENU_LABEL = "Avatar sheet for new bots";
-/** The radio value of "Environment default", which no sheet's file name can be. */
+/** The radio value of "Same as other tasks", which no sheet's file name can be. */
 const ENVIRONMENT_DEFAULT = "";
 
 function sheetTitle(fileName: string): string {
@@ -147,11 +147,11 @@ function AvatarSheetEntry(props: {
   );
 }
 
-/** "Environment default" and each sheet by its title, the task's own one chosen. */
+/** "Same as other tasks" and each sheet by its title, the task's own one chosen. */
 function AvatarSheetChoices(props: {
   readonly sheets: readonly EnvironmentSpriteSheet[];
   readonly chosen: string;
-  /** The environment's own sheet, named beside "Environment default". */
+  /** The environment's own sheet, named beside "Same as other tasks". */
   readonly environmentDefault: string | null;
   readonly disabled: boolean;
   readonly dropdown: boolean;
@@ -172,7 +172,7 @@ function AvatarSheetChoices(props: {
       }}
     >
       <RadioItem value={ENVIRONMENT_DEFAULT} disabled={disabled}>
-        <span>Environment default</span>
+        <span>Same as other tasks</span>
         {environmentDefault === null ? null : (
           <span className="ms-auto shrink-0 ps-3 text-ui-xs whitespace-nowrap text-muted-foreground">
             {sheetTitle(environmentDefault)}

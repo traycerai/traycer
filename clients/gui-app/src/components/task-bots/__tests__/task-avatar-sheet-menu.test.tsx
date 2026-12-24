@@ -149,7 +149,7 @@ async function openMenu(defaults: Defaults): Promise<Mounted> {
   );
   fireEvent.pointerMove(trigger, { pointerType: "mouse" });
   fireEvent.click(trigger);
-  await screen.findByRole("menuitemradio", { name: /Environment default/ });
+  await screen.findByRole("menuitemradio", { name: /Same as other tasks/ });
   return {
     signIn,
     listIsStale: () =>
@@ -191,9 +191,9 @@ describe("a task's avatar sheet for new bots", () => {
     expect(held.listIsStale()).toBe(false);
     expect(checkedChoice()).toBe("robots");
     const environmentDefault = screen.getByRole("menuitemradio", {
-      name: /Environment default/,
+      name: /Same as other tasks/,
     });
-    expect(environmentDefault.textContent).toBe("Environment defaultcats");
+    expect(environmentDefault.textContent).toBe("Same as other taskscats");
 
     fireEvent.click(environmentDefault);
 
@@ -213,7 +213,7 @@ describe("a task's avatar sheet for new bots", () => {
     });
     const held = mounted;
     // No hint: the environment's own sheet is not one of those listed.
-    expect(checkedChoice()).toBe("Environment default");
+    expect(checkedChoice()).toBe("Same as other tasks");
 
     fireEvent.click(screen.getByRole("menuitemradio", { name: "cats" }));
 

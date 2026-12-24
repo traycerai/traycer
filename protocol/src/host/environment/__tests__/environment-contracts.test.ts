@@ -86,8 +86,10 @@ import {
 import { ENVIRONMENT_REDESIGN_RPC_METHODS } from "@traycer/protocol/host/environment/redesign-rpc-methods";
 import { hostEffectiveSettingsReadV10 } from "@traycer/protocol/host/environment/effective-settings-contracts";
 import {
+  environmentConfigurationSpriteSheetsAddV10,
   environmentConfigurationSpriteSheetsListV10,
   environmentConfigurationSpriteSheetsReadV10,
+  environmentConfigurationSpriteSheetsRemoveV10,
   environmentConfigurationSpriteSheetsSetDefaultV10,
 } from "@traycer/protocol/host/environment/sprite-sheets";
 
@@ -1102,6 +1104,39 @@ const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
       bytesBase64: "aGVsbG8=",
     },
     badResponse: { outcome: "read", mediaType: "image/gif" },
+  },
+  {
+    method: "environment.configuration.spriteSheets.add",
+    contract: environmentConfigurationSpriteSheetsAddV10,
+    request: {
+      environmentId: TEAM.environmentId,
+      fileName: "Guild Party.avatars-4x4.png",
+      bytesBase64: "aGVsbG8=",
+      replace: false,
+    },
+    // The name is what makes the bytes a sheet.
+    badRequest: {
+      environmentId: TEAM.environmentId,
+      fileName: "notes.png",
+      bytesBase64: "aGVsbG8=",
+      replace: false,
+    },
+    response: { outcome: "exists" },
+    badResponse: { outcome: "conflict" },
+  },
+  {
+    method: "environment.configuration.spriteSheets.remove",
+    contract: environmentConfigurationSpriteSheetsRemoveV10,
+    request: {
+      environmentId: TEAM.environmentId,
+      fileName: "Guild Party.avatars-4x4.png",
+    },
+    badRequest: {
+      environmentId: TEAM.environmentId,
+      fileName: "defaults.json",
+    },
+    response: { outcome: "removed" },
+    badResponse: { outcome: "saved" },
   },
   {
     method: "environment.configuration.spriteSheets.setDefault",

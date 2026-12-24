@@ -8,9 +8,12 @@
  * `environment.configuration.spriteSheets.list` - the sheets the serving
  * computer holds. `environment.configuration.spriteSheets.read` - one sheet's
  * image. `environment.configuration.spriteSheets.setDefault` - which sheet
- * new bots are given. Optional capabilities with
- * `degrade: { kind: "unsupported" }`.
+ * new bots are given. `environment.configuration.spriteSheets.add` - adds a
+ * sheet, or replaces one. `environment.configuration.spriteSheets.remove` -
+ * removes one. Optional capabilities with `degrade: { kind: "unsupported" }`.
  *
+ * The environment's synced files are the authority: the folder on a computer
+ * is a copy of them, and a change made in the folder itself is no change.
  * The defaults are a file of the same folder, `defaults.json`, so they reach
  * every computer of the environment the way the sheets do.
  */
@@ -232,7 +235,8 @@ export const environmentConfigurationSpriteSheetsReadV10 = defineRpcContract({
  * `environment.configuration.spriteSheets.setDefault@1.0`: names the sheet
  * new bots are given, for one task (`taskId`) or for every task with no
  * entry of its own (`taskId: null`). `fileName: null` clears that entry.
- * `not_found` when the folder lists no sheet of that name.
+ * `not_found` when the environment has no sheet of that name. `not_saved`
+ * when the environment's synced files did not take the change.
  */
 export const environmentSpriteSheetsSetDefaultRequestSchema = lazySchema(() =>
   z.object({
@@ -246,6 +250,7 @@ export const environmentSpriteSheetsSetDefaultResponseSchema = lazySchema(() =>
     z.object({ outcome: z.literal("saved") }),
     z.object({ outcome: z.literal("not_found") }),
     z.object({ outcome: z.literal("not_served") }),
+    z.object({ outcome: z.literal("not_saved") }),
   ]),
 );
 export type EnvironmentSpriteSheetsSetDefaultResponse = z.infer<
@@ -259,3 +264,70 @@ export const environmentConfigurationSpriteSheetsSetDefaultV10 =
     requestSchema: environmentSpriteSheetsSetDefaultRequestSchema,
     responseSchema: environmentSpriteSheetsSetDefaultResponseSchema,
   });
+
+/**
+ * `environment.configuration.spriteSheets.add@1.0`: saves `bytesBase64` as
+ * the sheet `fileName` in the environment's synced files. `exists` when the
+ * environment has a sheet of that name and `replace` is false, with nothing
+ * changed. `invalid` when the bytes are over {@link SPRITE_SHEET_MAX_BYTES}
+ * or are no image of the kind the name says. `not_saved` when the synced
+ * files did not take the change.
+ */
+export const environmentSpriteSheetsAddRequestSchema = lazySchema(() =>
+  z.object({
+    environmentId: environmentIdSchema,
+    fileName: spriteSheetFileNameSchema,
+    bytesBase64: z.string().min(1),
+    replace: z.boolean(),
+  }),
+);
+export const environmentSpriteSheetsAddResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("outcome", [
+    z.object({ outcome: z.literal("saved") }),
+    z.object({ outcome: z.literal("exists") }),
+    z.object({ outcome: z.literal("invalid") }),
+    z.object({ outcome: z.literal("not_served") }),
+    z.object({ outcome: z.literal("not_saved") }),
+  ]),
+);
+export type EnvironmentSpriteSheetsAddResponse = z.infer<
+  typeof environmentSpriteSheetsAddResponseSchema
+>;
+
+export const environmentConfigurationSpriteSheetsAddV10 = defineRpcContract({
+  method: "environment.configuration.spriteSheets.add",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: environmentSpriteSheetsAddRequestSchema,
+  responseSchema: environmentSpriteSheetsAddResponseSchema,
+});
+
+/**
+ * `environment.configuration.spriteSheets.remove@1.0`: removes the sheet
+ * `fileName` from the environment's synced files, and every default that
+ * names it. `not_found` when the environment has no sheet of that name.
+ * `not_saved` when the synced files did not take the change.
+ */
+export const environmentSpriteSheetsRemoveRequestSchema = lazySchema(() =>
+  z.object({
+    environmentId: environmentIdSchema,
+    fileName: spriteSheetFileNameSchema,
+  }),
+);
+export const environmentSpriteSheetsRemoveResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("outcome", [
+    z.object({ outcome: z.literal("removed") }),
+    z.object({ outcome: z.literal("not_found") }),
+    z.object({ outcome: z.literal("not_served") }),
+    z.object({ outcome: z.literal("not_saved") }),
+  ]),
+);
+export type EnvironmentSpriteSheetsRemoveResponse = z.infer<
+  typeof environmentSpriteSheetsRemoveResponseSchema
+>;
+
+export const environmentConfigurationSpriteSheetsRemoveV10 = defineRpcContract({
+  method: "environment.configuration.spriteSheets.remove",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: environmentSpriteSheetsRemoveRequestSchema,
+  responseSchema: environmentSpriteSheetsRemoveResponseSchema,
+});

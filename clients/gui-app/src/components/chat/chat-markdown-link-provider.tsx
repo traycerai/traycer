@@ -5,9 +5,11 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useOpenEpicId } from "@/lib/epic-selectors";
+import { projectedArtifactFileForLinkPath } from "@/lib/artifacts/projected-artifact-file";
 import {
   MarkdownLinkContext,
   type MarkdownLinkPolicy,
+  type MarkdownTaskArtifactFiles,
 } from "@/markdown/links/markdown-link-context";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
@@ -115,9 +117,27 @@ export function ChatMarkdownLinkProvider({
     [policyDeps],
   );
 
+  const taskArtifactFiles = useMemo<MarkdownTaskArtifactFiles | null>(
+    () =>
+      tabHostClient === null
+        ? null
+        : {
+            taskId: openEpicId,
+            find: (path) =>
+              projectedArtifactFileForLinkPath({
+                artifacts: epicHandle.store.getState().artifacts,
+                epicId: openEpicId,
+                linkPath: path,
+                client: tabHostClient,
+              }),
+          },
+    [epicHandle, openEpicId, tabHostClient],
+  );
+
   const linkPolicy = useMemo<MarkdownLinkPolicy>(
     () => ({
       supersedePendingFileLink,
+      taskArtifactFiles,
       // The lifecycle accessors are built HERE, inside the click handler, so
       // reading the refs' `.current` happens at click / wait-settle time (an
       // event context) — never during render. That keeps `buildChatLinkPolicy`
@@ -148,7 +168,12 @@ export function ChatMarkdownLinkProvider({
         });
       },
     }),
-    [computerOutOfReach, runChatLink, supersedePendingFileLink],
+    [
+      computerOutOfReach,
+      runChatLink,
+      supersedePendingFileLink,
+      taskArtifactFiles,
+    ],
   );
 
   const fileLinkDrag = useMemo<ChatFileLinkDrag | null>(

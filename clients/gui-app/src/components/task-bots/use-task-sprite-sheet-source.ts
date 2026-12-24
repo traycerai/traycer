@@ -139,9 +139,21 @@ export function useTaskSpriteSheet(
   taskId: string | null,
   fileName: string,
 ): LoadedSpriteSheet | null {
-  const grid = useMemo(() => spriteSheetGridOf(fileName), [fileName]);
   const { environmentId } = useTaskSpriteSheetSource(taskId);
   const hosts = useSpriteSheetReadHosts(taskId, environmentId);
+  return useEnvironmentSpriteSheet(environmentId, fileName, hosts);
+}
+
+/**
+ * Sheet `fileName` of environment `environmentId` once its image is held,
+ * read from `hosts`; `null` as {@link useTaskSpriteSheet} is.
+ */
+export function useEnvironmentSpriteSheet(
+  environmentId: string | null,
+  fileName: string,
+  hosts: readonly HostClient<HostRpcRegistry>[],
+): LoadedSpriteSheet | null {
+  const grid = useMemo(() => spriteSheetGridOf(fileName), [fileName]);
   const wantedIn = grid === null ? null : environmentId;
   const readImage = useCallback(
     () => (wantedIn === null ? null : readSpriteSheetImage(wantedIn, fileName)),

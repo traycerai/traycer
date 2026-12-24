@@ -1,6 +1,6 @@
 import { use, type ReactNode } from "react";
 import { toast } from "sonner";
-import { FileText } from "lucide-react";
+import { FileText, LayoutGrid } from "lucide-react";
 import { useFileLinkDragSource } from "@/components/chat/use-file-link-drag-source";
 import { artifactEpicIdFromLinkPath } from "../links/artifact-link-path";
 import {
@@ -9,6 +9,8 @@ import {
 } from "../links/markdown-link-context";
 import { TraycerReferenceChip } from "./traycer-reference-chip";
 import { extractText } from "./extract-react-node-text";
+import { spriteSheetDraftOf } from "@/lib/task-bots/sprite-sheet-draft";
+import { SpriteSheetDraftReference } from "./sprite-sheet-draft-reference";
 
 export function ArtifactPathReference(props: Record<string, unknown>) {
   const policy = use(MarkdownLinkContext);
@@ -41,9 +43,11 @@ export function ArtifactPathReference(props: Record<string, unknown>) {
     artifactEpicIdFromLinkPath(authoredLabel) === null
       ? authoredLabel
       : pathLabel;
-  return (
+  const taskFiles = policy.taskArtifactFiles ?? null;
+  const draft = spriteSheetDraftOf(path);
+  const chip = (icon: ReactNode, chipLabel: string): ReactNode => (
     <TraycerReferenceChip
-      icon={<FileText className="size-3.5" />}
+      icon={icon}
       title={path}
       refKind="artifact"
       sameEpicNodeRef={null}
@@ -57,7 +61,27 @@ export function ArtifactPathReference(props: Record<string, unknown>) {
         if (!opened) toast("Couldn’t open link");
       }}
     >
-      {label}
+      {chipLabel}
     </TraycerReferenceChip>
   );
+  // A sheet drafted in the surface's own task: its files are the ones read.
+  if (
+    draft !== null &&
+    taskFiles !== null &&
+    artifactEpicIdFromLinkPath(path) === taskFiles.taskId
+  ) {
+    return (
+      <SpriteSheetDraftReference
+        taskId={taskFiles.taskId}
+        draft={draft}
+        file={() => taskFiles.find(path)}
+      >
+        {chip(
+          <LayoutGrid className="size-3.5" />,
+          label === pathLabel ? draft.title : label,
+        )}
+      </SpriteSheetDraftReference>
+    );
+  }
+  return chip(<FileText className="size-3.5" />, label);
 }

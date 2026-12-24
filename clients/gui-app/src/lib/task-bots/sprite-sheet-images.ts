@@ -210,6 +210,23 @@ export function loadSpriteSheetImage(
   return running;
 }
 
+/**
+ * Asks `hosts` for sheet `fileName` again without waiting out the time an
+ * answer stands: this device has just replaced or removed it. A question
+ * already out is let finish first, as it may have left before the change.
+ */
+export function reloadSpriteSheetImage(
+  environmentId: string,
+  fileName: string,
+  hosts: readonly HostClient<HostRpcRegistry>[],
+): Promise<void> {
+  const sheet = heldSheet(keyOf(environmentId, fileName));
+  return (sheet.check ?? Promise.resolve()).then(() => {
+    sheet.checkedAt = null;
+    return loadSpriteSheetImage(environmentId, fileName, hosts);
+  });
+}
+
 export function readSpriteSheetImage(
   environmentId: string,
   fileName: string,

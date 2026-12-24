@@ -21,6 +21,7 @@ import {
   loadSpriteSheetImage,
   readSpriteSheetFromHosts,
   readSpriteSheetImage,
+  reloadSpriteSheetImage,
   spriteSheetHostsToAsk,
   type SpriteSheetReadHost,
 } from "@/lib/task-bots/sprite-sheet-images";
@@ -221,5 +222,24 @@ describe("a sheet kept on the device", () => {
     expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)).toBeNull();
     await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, []);
     expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)).toBeNull();
+  });
+
+  it("keeps a fresh answer until this device changes the sheet, then asks again at once", async () => {
+    let answer = sheetOf("first", "a".repeat(64));
+    const computer = computerAnswering(() => Promise.resolve(answer));
+    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [computer.client]);
+    answer = sheetOf("second", "b".repeat(64));
+
+    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [computer.client]);
+    expect(computer.asked).toHaveLength(1);
+    expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)?.sha256).toBe(
+      "a".repeat(64),
+    );
+
+    await reloadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [computer.client]);
+    expect(computer.asked).toHaveLength(2);
+    expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)?.sha256).toBe(
+      "b".repeat(64),
+    );
   });
 });

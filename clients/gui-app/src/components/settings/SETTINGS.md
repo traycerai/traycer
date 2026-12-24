@@ -5473,6 +5473,16 @@ min`): "The judge didn't finish in time, so it's asking you instead."
   hooks. This settings panel edits only the global guide. A workspace can add
   `.traycer/agent-selection-guide.md` manually; agents layer that file over the
   global guide when they work in that workspace.
+  On Personal and on a team, **Avatar sheets**
+  (`environment/environment-avatar-sheets.tsx`) sits under the guide: each of
+  the environment's sheets by name with its first icons, and **Remove** for a
+  person who may change the environment, behind a confirmation ("Bots using
+  this sheet go back to the default icon, and it stops being the sheet for new
+  bots where it was chosen."). An empty list reads "Sheets appear here once you
+  add one from a task."; a sheet is added from a task, never here. The section
+  reads through the page's computer (`environment.configuration.spriteSheets.list`
+  and `.remove`, optional methods) and is absent while that computer does not
+  list the environment's sheets, and on a Local pick.
 - `Model routing` (section id `fallback`, route `/settings/fallback`,
   `panels/fallback-settings-panel.tsx` plus `model-routing/`) The whole
   configuration surface for **automatic provider fallback**. There is no

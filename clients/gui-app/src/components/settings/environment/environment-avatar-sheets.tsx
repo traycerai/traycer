@@ -1,0 +1,206 @@
+/**
+ * Docs: see ../SETTINGS.md (Agents → Avatar sheets).
+ * Update that file whenever this settings surface changes.
+ */
+import { useState, type CSSProperties, type ReactNode } from "react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  SPRITE_ICON_COLORS,
+  spriteSheetGridOf,
+  type EnvironmentSpriteSheet,
+} from "@traycer/protocol/host/environment/sprite-sheets";
+import {
+  useEnvironmentSpriteSheet,
+  useTaskSpriteSheetSource,
+} from "@/components/task-bots/use-task-sprite-sheet-source";
+import { Button } from "@/components/ui/button";
+import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import {
+  SPRITE_SHEETS_LIST_METHOD,
+  useSpriteSheetsListQuery,
+} from "@/hooks/environment/use-sprite-sheet-queries";
+import { useSpriteSheetReadHosts } from "@/hooks/environment/use-sprite-sheet-read-hosts";
+import {
+  SPRITE_SHEETS_REMOVE_METHOD,
+  useSpriteSheetRemove,
+} from "@/hooks/environment/use-sprite-sheet-remove-mutation";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import type { HostRpcRegistry } from "@/lib/host";
+import { spriteCellCrop } from "@/lib/task-bots/sprite-sheet";
+import { reloadSpriteSheetImage } from "@/lib/task-bots/sprite-sheet-images";
+import {
+  useCanEditConfiguration,
+  useConfigurationSource,
+} from "./configuration-source";
+
+/** How many of a sheet's icons its row shows. */
+const PREVIEW_CELLS = 6;
+
+function sheetTitle(fileName: string): string {
+  return spriteSheetGridOf(fileName)?.title ?? fileName;
+}
+
+/**
+ * The environment's avatar sheets, each with Remove for a person who may
+ * change the environment. Sheets are added from a task, never here. Absent
+ * on a Local pick, and while the computer this page reads through does not
+ * list the environment's sheets.
+ */
+export function EnvironmentAvatarSheets(): ReactNode {
+  const source = useConfigurationSource();
+  const environmentId = source.kind === "pool" ? source.environmentId : null;
+  const canEdit = useCanEditConfiguration();
+  // The computer a task's sheet menus ask when no task's session names one.
+  const { client, hostId } = useTaskSpriteSheetSource(null);
+  const listed = useHostSupportsMethod(hostId, {
+    method: SPRITE_SHEETS_LIST_METHOD,
+    environmentId,
+  });
+  const removable = useHostSupportsMethod(hostId, {
+    method: SPRITE_SHEETS_REMOVE_METHOD,
+    environmentId,
+  });
+  const list = useSpriteSheetsListQuery(client, environmentId, listed);
+  const readHosts = useSpriteSheetReadHosts(null, environmentId);
+  const remove = useSpriteSheetRemove(client);
+  const [removing, setRemoving] = useState<string | null>(null);
+  if (environmentId === null || list.data?.outcome !== "listed") return null;
+  const { sheets } = list.data;
+  return (
+    <section
+      aria-labelledby="environment-avatar-sheets-heading"
+      className="flex max-h-2/5 shrink-0 flex-col gap-3 overflow-y-auto border-t border-border/60 p-5"
+    >
+      <div className="flex min-w-0 flex-col gap-1">
+        <h2
+          id="environment-avatar-sheets-heading"
+          className="text-ui-md font-semibold text-foreground"
+        >
+          Avatar sheets
+        </h2>
+        <p className="text-ui-sm text-muted-foreground">
+          The images bots&apos; avatars are cut from.
+        </p>
+      </div>
+      {sheets.length === 0 ? (
+        <p className="text-ui-sm text-muted-foreground">
+          Sheets appear here once you add one from a task.
+        </p>
+      ) : (
+        <ul
+          aria-label="Avatar sheets"
+          className="divide-y divide-border/60 rounded-lg border border-border/60"
+        >
+          {sheets.map((sheet) => (
+            <AvatarSheetRow
+              key={sheet.fileName}
+              environmentId={environmentId}
+              sheet={sheet}
+              readHosts={readHosts}
+              onRemove={
+                canEdit && removable ? () => setRemoving(sheet.fileName) : null
+              }
+              busy={remove.isPending}
+            />
+          ))}
+        </ul>
+      )}
+      <ConfirmDestructiveDialog
+        open={removing !== null}
+        onOpenChange={(open) => {
+          if (!open) setRemoving(null);
+        }}
+        title={removing === null ? "" : `Remove "${sheetTitle(removing)}"?`}
+        description="Bots using this sheet go back to the default icon, and it stops being the sheet for new bots where it was chosen."
+        cascadeSummary={null}
+        actionLabel="Remove"
+        isPending={remove.isPending}
+        blockedReason={null}
+        onConfirm={() => {
+          if (removing === null) return;
+          const fileName = removing;
+          remove.mutate(
+            { environmentId, fileName },
+            {
+              onSettled: () => setRemoving(null),
+              onSuccess: (answer) => {
+                // Marks still drawing the sheet read that it is gone now.
+                if (answer.outcome === "removed") {
+                  void reloadSpriteSheetImage(
+                    environmentId,
+                    fileName,
+                    readHosts,
+                  );
+                }
+              },
+            },
+          );
+        }}
+      />
+    </section>
+  );
+}
+
+function AvatarSheetRow(props: {
+  readonly environmentId: string;
+  readonly sheet: EnvironmentSpriteSheet;
+  readonly readHosts: readonly HostClient<HostRpcRegistry>[];
+  /** `null` for a person who cannot remove the sheet. */
+  readonly onRemove: (() => void) | null;
+  readonly busy: boolean;
+}): ReactNode {
+  const { sheet } = props;
+  const title = sheetTitle(sheet.fileName);
+  const image = useEnvironmentSpriteSheet(
+    props.environmentId,
+    sheet.fileName,
+    props.readHosts,
+  );
+  const cells = Array.from(
+    { length: Math.min(PREVIEW_CELLS, sheet.columns * sheet.rows) },
+    (_, cell) => cell,
+  );
+  return (
+    <li className="flex min-w-0 flex-wrap items-center gap-3 p-3">
+      <span className="min-w-0 flex-1 truncate text-ui-sm">{title}</span>
+      {image === null ? null : (
+        <span
+          aria-hidden="true"
+          data-testid={`avatar-sheet-preview-${sheet.fileName}`}
+          className="flex shrink-0 items-center gap-1"
+        >
+          {cells.map((cell) => {
+            const crop = spriteCellCrop(image.columns, image.rows, cell);
+            return crop === null ? null : (
+              <span
+                key={cell}
+                className="size-6 rounded-md bg-no-repeat [background-color:var(--sprite-color)] [background-image:var(--sprite-image)] [background-position:var(--sprite-position)] [background-size:var(--sprite-size)] [image-rendering:pixelated]"
+                style={
+                  {
+                    "--sprite-color":
+                      SPRITE_ICON_COLORS[cell % SPRITE_ICON_COLORS.length],
+                    "--sprite-image": `url("${image.url}")`,
+                    "--sprite-size": crop.backgroundSize,
+                    "--sprite-position": crop.backgroundPosition,
+                  } as CSSProperties
+                }
+              />
+            );
+          })}
+        </span>
+      )}
+      {props.onRemove === null ? null : (
+        <Button
+          type="button"
+          variant="destructive-ghost"
+          size="sm"
+          disabled={props.busy}
+          aria-label={`Remove ${title}`}
+          onClick={props.onRemove}
+        >
+          Remove
+        </Button>
+      )}
+    </li>
+  );
+}

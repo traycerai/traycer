@@ -78,8 +78,10 @@ import {
 } from "@traycer/protocol/host/environment/move-contracts";
 import { hostEffectiveSettingsReadV10 } from "@traycer/protocol/host/environment/effective-settings-contracts";
 import {
+  environmentConfigurationSpriteSheetsAddV10,
   environmentConfigurationSpriteSheetsListV10,
   environmentConfigurationSpriteSheetsReadV10,
+  environmentConfigurationSpriteSheetsRemoveV10,
   environmentConfigurationSpriteSheetsSetDefaultV10,
 } from "@traycer/protocol/host/environment/sprite-sheets";
 
@@ -662,6 +664,32 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
       versions: {
         0: {
           contract: environmentConfigurationSpriteSheetsReadV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "environment.configuration.spriteSheets.add": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentConfigurationSpriteSheetsAddV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "environment.configuration.spriteSheets.remove": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentConfigurationSpriteSheetsRemoveV10,
           upgradeFromPreviousVersion: null,
         },
       },

@@ -2908,6 +2908,16 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: null,
   },
+  "environment.configuration.spriteSheets.add": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "environment.configuration.spriteSheets.remove": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "environment.configuration.spriteSheets.setDefault": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
