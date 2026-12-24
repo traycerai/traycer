@@ -51,6 +51,12 @@ export interface DesktopTouchViewportMetrics {
   readonly contentHeight: number;
 }
 
+/** An embedded page's element in the page around it. */
+export interface DesktopOuterFrame {
+  readonly sessionId: string | undefined;
+  readonly ownerNodeId: number;
+}
+
 export interface DesktopTouchFramesPort extends PointerFramesPort {
   /** While true Chromium answers no question to the tab's own page. */
   isPageChanging(): boolean;
@@ -181,6 +187,16 @@ export class DesktopTouchFrames {
 
   pinnedRecipient(): DesktopTouchRecipient | null {
     return this.pinned;
+  }
+
+  /** The embedded pages the finger is in, each in the page around it. */
+  pinnedOuterFrames(): readonly DesktopOuterFrame[] {
+    return this.pinnedHops
+      .map(({ parentSessionId, ownerNodeId }) => ({
+        sessionId: parentSessionId,
+        ownerNodeId,
+      }))
+      .reverse();
   }
 
   /** Whether a finger is down, or on its way to the page. */

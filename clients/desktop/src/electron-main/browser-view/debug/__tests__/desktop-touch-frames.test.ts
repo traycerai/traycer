@@ -1780,6 +1780,128 @@ describe("TouchFingers.landAnew", () => {
   });
 });
 
+describe("a second finger after a drag was taken from a page embedded from another site", () => {
+  const first = { id: 1, x: 100, y: 300 };
+  const dragged = { id: 1, x: 100, y: 270 };
+  const second = { id: 2, x: 150, y: 300 };
+
+  /** A drag taken from the embed on a zoomed tab, the page having told `reported`. */
+  async function takenDrag(reported: readonly string[]) {
+    const harness = new TouchSceneHarness(
+      twoOopifScenes().map((document) =>
+        document.frameId === "root" ? { ...document, scale: 2 } : document,
+      ),
+    );
+    await harness.ready();
+    const { session, webContents } = harness;
+    const answer = webContents.debugger.sendCommand;
+    webContents.debugger.sendCommand = async (method, params, sessionId) => {
+      const sent = await answer(method, params, sessionId);
+      const expression = String(params["expression"]);
+      if (method === "Page.createIsolatedWorld")
+        return { executionContextId: 3 };
+      if (method === "DOM.resolveNode") return { object: { objectId: "1" } };
+      if (method === "Runtime.callFunctionOn")
+        return { result: { value: "top" } };
+      if (expression.includes(".turn().then"))
+        return { result: { value: false } };
+      return expression.includes("?.pinchPolicy(")
+        ? { result: { value: { allowed: true, minScale: 1, maxScale: 5 } } }
+        : sent;
+    };
+    await session.setTouchEmulation(true);
+    const send = async (
+      type: TouchCommand["type"],
+      points: ReadonlyArray<typeof first>,
+    ): Promise<void> => {
+      await expect(
+        session.dispatchAround(
+          ROOT_TARGET,
+          touchCommand(type, points),
+          session.inputResetCount(),
+          // The window draws the page at half size.
+          (dispatch) => dispatch(0.5),
+          () => null,
+        ),
+      ).resolves.toMatchObject({ ok: true });
+    };
+    const embed = () => harness.sessionByFrameId.get("oopif-a");
+    const report = (payloads: readonly string[]): void => {
+      for (const payload of payloads)
+        webContents.debugger.emitMessage(
+          "Runtime.bindingCalled",
+          { name: "traycerEmbedScrollReport", payload },
+          embed(),
+        );
+    };
+    /** Without the lifts that only set Chromium's finger count right. */
+    const touches = () =>
+      harness
+        .touchCommands()
+        .filter(({ params }) => params["type"] !== "touchEnd")
+        .map(({ sessionId, params }) => ({
+          sessionId,
+          type: params["type"],
+          touchPoints: params["touchPoints"],
+        }));
+    await send("touchStart", [first]);
+    report(reported);
+    await send("touchMove", [dragged]);
+    const scales = () =>
+      webContents.debugger.commands.filter(
+        ({ method }) => method === "Emulation.setPageScaleFactor",
+      );
+    return { send, report, touches, scales, embed };
+  }
+
+  it.each([
+    { told: "that Chromium took it", reported: ["landed", "taken"] },
+    { told: "only that it landed", reported: ["landed"] },
+  ])(
+    "lands both fingers in the embed in one step after the drag's one cancel, the page having told $told",
+    async ({ reported }) => {
+      const tab = await takenDrag(reported);
+      expect(tab.touches().at(-1)).toMatchObject({
+        sessionId: tab.embed(),
+        type: "touchCancel",
+      });
+      const before = tab.touches().length - 1;
+
+      await tab.send("touchStart", [dragged, second]);
+
+      expect(tab.touches().slice(before)).toEqual([
+        { sessionId: tab.embed(), type: "touchCancel", touchPoints: [] },
+        {
+          sessionId: tab.embed(),
+          type: "touchStart",
+          // The embed starts at (30, 210), and the tab is zoomed to 2.
+          touchPoints: [
+            { id: 0, x: 35, y: 30 },
+            { id: 1, x: 60, y: 45 },
+          ],
+        },
+      ]);
+    },
+  );
+
+  it("zooms the tab for the spread once the embed lets both fingers go", async () => {
+    const tab = await takenDrag(["landed", "taken"]);
+    await tab.send("touchStart", [dragged, second]);
+    const spread = (half: number) =>
+      tab.send("touchMove", [
+        { ...dragged, x: 125 - half },
+        { ...second, x: 125 + half },
+      ]);
+    await spread(50);
+    expect(tab.scales()).toEqual([]);
+
+    tab.report(["landed", "joined", "taken"]);
+    await spread(80);
+
+    expect(tab.scales()).not.toEqual([]);
+  });
+});
+
 describe("the finger count after the debugger puts fingers down", () => {
   const first = { id: 1, x: 40, y: 50 };
   const second = { id: 2, x: 60, y: 50 };
