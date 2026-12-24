@@ -81,7 +81,8 @@ export function SandboxSetupSentVersion(props: {
           <SandboxSetupLineAction
             label="Take back"
             working={action.pendingAction === "take-back"}
-            disabled={!props.decidable || action.isPending}
+            decidable={props.decidable}
+            disabled={action.isPending}
             onPress={() =>
               action.mutate({
                 action: "take-back",

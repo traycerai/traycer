@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { toast } from "sonner";
 
 import { dropHeldPersonReactions } from "@/components/courier/courier-held-reactions";
@@ -69,9 +75,16 @@ export function usePersonReactionsValue(input: {
   // reaction as a typed message. The host is read again at the send in case its
   // line moved since this render.
   const servesReactions = useHostServesPersonReactions(hostId);
+  // Every bubble holds the callback, so what each snapshot renews is read at
+  // the press.
+  const latest = useRef({ settings, chatActions });
+  useLayoutEffect(() => {
+    latest.current = { settings, chatActions };
+  }, [settings, chatActions]);
   const sendReaction = useCallback(
     (reaction: PersonReactionWrite): void => {
-      if (!canSend || viewerUserId === null || settings === null) return;
+      const press = latest.current;
+      if (!canSend || viewerUserId === null || press.settings === null) return;
       if (!hostServesPersonReactions(hostId)) return;
       const installing = agentInstallRefusal();
       if (installing !== null) {
@@ -79,24 +92,16 @@ export function usePersonReactionsValue(input: {
         return;
       }
       const { activeTurn } = store.getState();
-      chatActions.sendMessage({
+      press.chatActions.sendMessage({
         content: personReactionContent(reaction),
         sender: { type: "user", userId: viewerUserId },
-        settings,
+        settings: press.settings,
         attachments: [],
         deliveryPolicy: activeTurn === null ? "auto" : "after_safe_point",
         restore: null,
       });
     },
-    [
-      agentInstallRefusal,
-      canSend,
-      chatActions,
-      hostId,
-      settings,
-      store,
-      viewerUserId,
-    ],
+    [agentInstallRefusal, canSend, hostId, store, viewerUserId],
   );
   // A reaction is never held: one of the viewer's the host parks in a paused
   // queue (a Stop parks the person's queued prompts) is dropped, and its mark

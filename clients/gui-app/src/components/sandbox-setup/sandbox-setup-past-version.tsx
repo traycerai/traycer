@@ -49,6 +49,8 @@ export function SandboxSetupPastVersion(props: {
   readonly evidence: SandboxSetupVersion | null;
   readonly repositories: readonly SandboxSetupRepository[];
   readonly turnOnCount: number;
+  /** Whether the Settings read is at that generation too. */
+  readonly decidable: boolean;
   /** Whether this is where a discard is undone: the proposal's own place. */
   readonly undoable: boolean;
 }) {
@@ -111,6 +113,7 @@ export function SandboxSetupPastVersion(props: {
           <SandboxSetupLineAction
             label="Undo"
             working={action.pendingAction === "restore"}
+            decidable={props.decidable}
             disabled={action.isPending}
             onPress={() =>
               action.mutate({ action: "restore", versionId, turnOnCount })

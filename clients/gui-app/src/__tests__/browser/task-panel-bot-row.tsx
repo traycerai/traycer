@@ -536,7 +536,6 @@ const TEAMMATE_BOTS =
             60,
           ),
         ],
-        { heldParentKind: () => null },
         new Set(),
       )
     : [];

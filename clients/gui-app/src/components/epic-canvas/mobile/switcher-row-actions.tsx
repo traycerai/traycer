@@ -47,7 +47,10 @@ import {
   ArtifactRowExport,
   type ArtifactRowExportAction,
 } from "@/components/epic-canvas/artifact-row-export";
-import { useIndexArtifactExportAvailable } from "@/hooks/epic/use-index-artifact-export";
+import {
+  useIndexArtifactExportAvailability,
+  useIndexArtifactExportRow,
+} from "@/hooks/epic/use-index-artifact-export";
 import {
   countsNestedMarkdown,
   hasNestedMarkdownArtifacts,
@@ -56,10 +59,7 @@ import { LaneArtifactDeleteDialog } from "@/components/epic-canvas/sidebar/lane-
 import { useRemovedWhileOpen } from "@/components/epic-canvas/sidebar/use-removed-while-open";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import {
-  useArtifactPin,
-  type ArtifactPinView,
-} from "@/stores/epics/artifact-index/use-artifact-pin";
+import type { ArtifactPinView } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useEpicDeleteArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import type { ArtifactExportFormat } from "@/lib/artifacts/artifact-export";
 import { useTerminalKillFor } from "@/hooks/terminal/use-terminal-kill-for-mutation";
@@ -137,7 +137,7 @@ interface RowMenuInput {
 
 function rowMenuEntries(
   input: RowMenuInput,
-  exportAvailable: boolean,
+  exportAvailable: { readonly single: boolean; readonly nested: boolean },
 ): ReadonlyArray<SidebarRowMenuEntry> {
   const { nodeId, kind, canMutate, renameRoute, deleteRoute } = input;
   const isTerminal = kind === "terminal";
@@ -155,7 +155,10 @@ function rowMenuEntries(
     id: includeNested ? `export-nested-${format}` : `export-${format}`,
     label: includeNested ? EXPORT_NESTED_LABELS[format] : EXPORT_LABELS[format],
     icon: <FileDown className="size-3.5" />,
-    disabled: input.exportPending || !exportAvailable || !known,
+    disabled:
+      input.exportPending ||
+      !(includeNested ? exportAvailable.nested : exportAvailable.single) ||
+      !known,
     disabledTooltip: null,
     variant: "default",
     testIds: includeNested
@@ -258,7 +261,10 @@ function ProjectedRowMenuItems(props: SwitcherRowMenuItemsProps) {
   );
   return (
     <SidebarDropdownMenuItems
-      entries={rowMenuEntries({ ...input, exportable, exportNested }, true)}
+      entries={rowMenuEntries(
+        { ...input, exportable, exportNested },
+        { single: true, nested: true },
+      )}
     />
   );
 }
@@ -275,8 +281,11 @@ function LaneArtifactMenuItems(
   },
 ) {
   const { input, open } = props;
-  const exportAvailable = useIndexArtifactExportAvailable(props.session);
-  const pin = useArtifactPin(open ? input.nodeId : null, "row");
+  const availability = useIndexArtifactExportAvailability(props.session);
+  const { pin, confirmed } = useIndexArtifactExportRow(
+    props.session,
+    open ? input.nodeId : null,
+  );
   const exportable = useRemovedWhileOpen(pinnedMarkdown(pin), open);
   const descendants = useEpicIndexSubtreeDescendants({
     session: props.session,
@@ -292,7 +301,10 @@ function LaneArtifactMenuItems(
     <SidebarDropdownMenuItems
       entries={rowMenuEntries(
         { ...input, exportable, exportNested },
-        exportAvailable,
+        {
+          single: availability.body && confirmed,
+          nested: availability.plan,
+        },
       )}
     />
   );

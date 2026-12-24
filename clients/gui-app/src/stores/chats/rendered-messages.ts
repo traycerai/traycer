@@ -749,6 +749,7 @@ function completedSteerBadge(
 // Identity-stable empties for the head/tail partition's no-merge fast path.
 const NO_MESSAGES: ReadonlyArray<OpenMessage> = [];
 const NO_RENDERED_MESSAGES: ReadonlyArray<ChatMessageModel> = [];
+const NO_ATTACHMENTS: ChatMessageModel["attachments"] = [];
 const NO_DEDUPLICATED_IMAGE_TARGETS: ReadonlyMap<
   string,
   AssistantMarkdownImageTarget
@@ -2123,7 +2124,7 @@ function buildSetupCardMessage(
       },
     ],
     structuredContent: null,
-    attachments: [],
+    attachments: NO_ATTACHMENTS,
     settings: null,
     createdAt: row.createdAt,
     completedAt: null,
@@ -2170,7 +2171,7 @@ function buildForkedChatLinkMessages(
           },
         ],
         structuredContent: null,
-        attachments: [],
+        attachments: NO_ATTACHMENTS,
         settings: null,
         createdAt: event.timestamp,
         completedAt: null,
@@ -2237,7 +2238,7 @@ function buildImportedChatMarkerMessages(
           },
         ],
         structuredContent: null,
-        attachments: [],
+        attachments: NO_ATTACHMENTS,
         settings: null,
         createdAt: event.timestamp,
         completedAt: null,
@@ -2291,7 +2292,7 @@ function buildNotificationAnchorMessages(
           },
         ],
         structuredContent: null,
-        attachments: [],
+        attachments: NO_ATTACHMENTS,
         settings: null,
         createdAt: event.timestamp,
         completedAt: null,
@@ -2345,7 +2346,7 @@ function buildAutoJudgeUnattendedDenialMessages(
           },
         ],
         structuredContent: null,
-        attachments: [],
+        attachments: NO_ATTACHMENTS,
         settings: null,
         createdAt: event.timestamp,
         completedAt: null,
@@ -2402,7 +2403,7 @@ function buildAutoJudgeNoticeMessages(
           },
         ],
         structuredContent: null,
-        attachments: [],
+        attachments: NO_ATTACHMENTS,
         settings: null,
         createdAt: event.timestamp,
         completedAt: null,
@@ -4073,7 +4074,7 @@ function renderAssistantTurnSlice(
       },
     ),
     structuredContent: null,
-    attachments: [],
+    attachments: NO_ATTACHMENTS,
     settings: null,
     createdAt,
     ...(input.elapsedStartedAt === createdAt
@@ -4897,7 +4898,7 @@ function renderPendingRunIndicator(input: {
       content: "",
       segments: [],
       structuredContent: null,
-      attachments: [],
+      attachments: NO_ATTACHMENTS,
       settings: null,
       // A list anchor, not an instant: it exists to sort this row last. The
       // turn's real start rides `elapsedStartedAt` beside it, which is what
@@ -4956,7 +4957,7 @@ function renderStoppedTurnsWithoutAssistantRecords(
       content: "",
       segments: [],
       structuredContent: null,
-      attachments: [],
+      attachments: NO_ATTACHMENTS,
       settings: null,
       createdAt: stopped.stoppedAt,
       completedAt: stopped.stoppedAt,

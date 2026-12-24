@@ -383,6 +383,73 @@ describe("notifications follow", () => {
     expect(printedIds()).toBe(ids);
   });
 
+  it("prints the setup notices and keeps following", async () => {
+    const run = follow(OPTS);
+    const feed = await nextFeed();
+    send(feed, "");
+
+    const environmentId = "env_00000000000000000000000000";
+    snapshot(feed, [
+      notificationRow(
+        "sent",
+        {
+          updatedAt: 1,
+          epicId: null,
+          chatId: null,
+          kind: "setup.proposal.sent",
+          severity: "needs_action",
+          outcome: "completed",
+          payload: {
+            kind: "setup_proposal_sent",
+            environmentId,
+            versionId: "version-1",
+            actorName: "Ada",
+            repositories: ["web"],
+          },
+        },
+        TITLES,
+      ),
+      notificationRow(
+        "failed",
+        {
+          updatedAt: 2,
+          epicId: null,
+          chatId: null,
+          kind: "setup.image.failed",
+          severity: "failure",
+          outcome: "errored",
+          payload: {
+            kind: "setup_image_failed",
+            environmentId,
+            os: "linux",
+            versionNumber: 4,
+            origin: null,
+          },
+        },
+        TITLES,
+      ),
+    ]);
+    await Promise.race([fake.next("write"), run.done]);
+
+    const lines = stdout
+      .trimEnd()
+      .split("\n")
+      .map((line): unknown => JSON.parse(line));
+    expect(lines).toMatchObject([
+      {
+        event: "setup.proposal.sent",
+        category: "collaboration",
+        body: "For web",
+      },
+      {
+        event: "setup.image.failed",
+        category: "task",
+        body: "Setup v4 is saved, but its image did not build. Nothing has changed on any sand…",
+      },
+    ]);
+    await expect(run.stop()).resolves.toMatchObject({ exitCode: 0 });
+  });
+
   it("dials a dropped feed again at the host's new address, without a word", async () => {
     vi.mocked(resolveEndpoint).mockResolvedValueOnce({
       ...ENDPOINT,

@@ -94,6 +94,7 @@ interface IndexedBulkDeleteDialogProps {
   readonly snapshot: IndexedDeleteSelection;
   readonly returnFocusTo: HTMLElement;
   readonly readHeldTitle: (target: SingleSelectedArtifact) => string | null;
+  readonly selectionIsCurrent: () => boolean;
   readonly onClose: () => void;
   readonly onDeletedSelection: () => void;
 }
@@ -164,8 +165,12 @@ export function IndexedBulkDeleteDialog(props: IndexedBulkDeleteDialogProps) {
     selection: snapshot.selection,
   });
   const restoreAvailable = useDeletedArtifactsAvailable(useEpicSessionHostId());
-  const { deleteSubtrees, isPending: deleting } =
-    useEpicIndexCheckedDelete(session);
+  const {
+    deleteSubtrees,
+    canDelete,
+    requiresCurrentSelection,
+    isPending: deleting,
+  } = useEpicIndexCheckedDelete(session);
   const applyDeleted = useApplyCheckedArtifactDeletes(session.epicId, tabId);
   const working = useRef(false);
   const summary = result.kind === "answer" ? result.summary : null;
@@ -181,9 +186,14 @@ export function IndexedBulkDeleteDialog(props: IndexedBulkDeleteDialogProps) {
       onClose();
       return;
     }
-    const action = deleteSubtrees(authority, summary.subtrees);
+    const action = deleteSubtrees(
+      authority,
+      summary.subtrees,
+      props.selectionIsCurrent,
+    );
     if (action === null) {
-      refresh();
+      if (requiresCurrentSelection && !props.selectionIsCurrent()) onClose();
+      else refresh();
       return;
     }
     working.current = true;
@@ -227,7 +237,14 @@ export function IndexedBulkDeleteDialog(props: IndexedBulkDeleteDialogProps) {
       cascadeSummary={disclosure.cascadeSummary}
       cascadeNestedUnder={disclosure.cascadeNestedUnder}
       actionLabel="Delete"
-      blockedReason={result.kind === "answer" && !titlePending ? null : ""}
+      blockedReason={
+        result.kind === "answer" &&
+        canDelete &&
+        !titlePending &&
+        (!requiresCurrentSelection || props.selectionIsCurrent())
+          ? null
+          : ""
+      }
       isPending={
         deleting ||
         result.kind === "pending" ||

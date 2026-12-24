@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { HtmlSource } from "@traycer/html-source";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type {
@@ -152,7 +153,7 @@ export function FrameCommentPins(props: {
   readonly artifactType: "canvas" | "html";
   readonly ordered: readonly OrderedFrameThread[];
   readonly threads: readonly CommentThreadWire[];
-  readonly source: string | null;
+  readonly source: HtmlSource | null;
   readonly bridge: SandboxBridgeHost | null;
   readonly frame: HTMLIFrameElement | null;
   /** Where a comment's element is in a page that does not have its id. */

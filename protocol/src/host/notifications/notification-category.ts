@@ -26,4 +26,5 @@ export const NOTIFICATION_CATEGORY_BY_HOST_KIND: Readonly<
   "a2a.review.pending": "collaboration",
   "task.move.requested": "collaboration",
   "task.move.ended": "collaboration",
+  "setup.proposal.sent": "collaboration",
 };
