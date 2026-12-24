@@ -219,7 +219,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  useSettingsSearchStore.getState().clearReveal();
+  useSettingsSearchStore.setState({ pendingReveal: null });
   notifyManager.setScheduler(defaultScheduler);
   vi.useRealTimers();
 });

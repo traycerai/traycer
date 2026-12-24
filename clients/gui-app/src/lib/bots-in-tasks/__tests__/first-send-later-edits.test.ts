@@ -76,6 +76,7 @@ describe("an edit made while the first Send is out", () => {
 
     const sending = r.send.sendChatDraft(draft, {
       settings: null,
+      showsAnotherPick: false,
       threadIsAway: false,
       workspaceMode: null,
       flushLocalDraft: async () => {
@@ -109,6 +110,7 @@ describe("an edit made while the first Send is out", () => {
     const markSavedMidFlush = vi.fn();
     await r.send.sendChatDraft(draftMidFlush, {
       settings: null,
+      showsAnotherPick: false,
       threadIsAway: false,
       workspaceMode: null,
       flushLocalDraft: () => Promise.resolve(),
@@ -135,6 +137,7 @@ describe("an edit made while the first Send is out", () => {
     const onFlushErrorWithEdit = vi.fn();
     await r.send.sendChatDraft(draftRejectedWithEdit, {
       settings: null,
+      showsAnotherPick: false,
       threadIsAway: false,
       workspaceMode: null,
       flushLocalDraft: () => Promise.reject(new Error("save failed")),
@@ -165,6 +168,7 @@ describe("an edit made while the first Send is out", () => {
     const onFlushErrorEmpty = vi.fn();
     await r.send.sendChatDraft(draftRejectedEmpty, {
       settings: null,
+      showsAnotherPick: false,
       threadIsAway: false,
       workspaceMode: null,
       flushLocalDraft: () => Promise.reject(new Error("save failed")),

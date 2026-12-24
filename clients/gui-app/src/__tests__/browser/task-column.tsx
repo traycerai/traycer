@@ -39,6 +39,8 @@ import {
   railStackId,
   type RailEntry,
 } from "@/lib/layout/rail";
+import { writeArrangementField } from "@/lib/layout/arrangement-gestures";
+import type { TaskTitleActionId } from "@/lib/layout/layout-arrangement";
 import { applyRail } from "@/lib/layout/rail-view";
 import {
   EpicSessionContext,
@@ -81,6 +83,7 @@ interface TaskColumnProbe {
   readonly showOverflowWithTrailingStack: () => void;
   readonly setActivePanel: (panelId: RailPanelId) => void;
   readonly setWarningStatus: (warning: boolean) => void;
+  readonly setSaving: (saving: boolean) => void;
   readonly setPendingChange: (present: boolean) => void;
   readonly setWorktrees: (count: number) => Promise<void>;
   readonly setRejectedChange: (present: boolean) => void;
@@ -88,6 +91,7 @@ interface TaskColumnProbe {
   readonly setMusicControls: (enabled: boolean) => void;
   readonly setMusicWaitingForLock: (waiting: boolean) => void;
   readonly setTeamSlug: (slug: string | null) => void;
+  readonly setTaskTitleActions: (ids: ReadonlyArray<TaskTitleActionId>) => void;
   readonly openedTiles: () => ReadonlyArray<string>;
 }
 
@@ -143,6 +147,7 @@ if (PAGE_PARAMS.get("theme") === "dark") {
 if (PAGE_PARAMS.get("dir") === "rtl") {
   document.documentElement.dir = "rtl";
 }
+const TASK_TITLE = PAGE_PARAMS.get("title") ?? "Task";
 /** `side=right` puts the column at the window's right edge, after the main area. */
 const COLUMN_SIDE = PAGE_PARAMS.get("side") === "right" ? "right" : "left";
 useAuthStore.setState({
@@ -157,6 +162,11 @@ const runnerHost = createFixtureRunnerHost();
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
   "host.usage.summary": { major: 1, minor: 0 },
+  // `dashboard=1` is a host with task metrics, whose tasks offer Dashboard
+  // in place of Usage.
+  ...(PAGE_PARAMS.get("dashboard") === "1"
+    ? { "host.factory.metrics": { major: 1, minor: 0 } }
+    : {}),
 });
 recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
   "worktree.listAllForHost": { major: 1, minor: 7 },
@@ -207,7 +217,7 @@ function makeMeta(): EarlyMetaEpic {
   return {
     epicLight: {
       id: EPIC_ID,
-      title: "Task",
+      title: TASK_TITLE,
       initialUserPrompt: "",
       ticketCount: 0,
       specCount: 0,
@@ -368,7 +378,9 @@ const BROWSER_CATALOG = {
   refetch: () => undefined,
 };
 
-const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+const VIEW_TAB_ID = useEpicCanvasStore
+  .getState()
+  .openEpicTab(EPIC_ID, TASK_TITLE);
 // The header's chip and title read the task's tab from the strip's own store.
 useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
 
@@ -454,6 +466,18 @@ export function Column(): ReactNode {
         SESSION.store.setState({
           hostTransportStatus: warning ? "reconnecting" : "open",
           hasConnectedOnce: true,
+        });
+      },
+      setSaving: (saving) => {
+        SESSION.store.setState({
+          hostTransportStatus: "open",
+          hasConnectedOnce: true,
+          cloudSyncStatus: "connected",
+          hasFreshCloudSyncStatus: true,
+          hasDirtySnapshotForOpenCycle: true,
+          rootDirty: saving,
+          durabilityStatus: "cloud",
+          localProtection: "armed",
         });
       },
       setPendingChange: (present) => {
@@ -601,6 +625,9 @@ export function Column(): ReactNode {
             hasMore: false,
           },
         );
+      },
+      setTaskTitleActions: (ids) => {
+        writeArrangementField("taskTitleActions", ids);
       },
       openedTiles: () => {
         const tiles: string[] = [];
