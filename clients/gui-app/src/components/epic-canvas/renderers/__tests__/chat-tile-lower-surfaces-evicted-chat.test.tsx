@@ -45,7 +45,7 @@ import {
   resolveChatSandbox,
   type ChatSandboxState,
   type RestingChatSandbox,
-  wakeOf,
+  boxSandboxOf,
 } from "@/lib/sandboxes/chat-sandbox-state";
 import {
   MESSAGE_CONTENT,
@@ -710,6 +710,7 @@ function ResolvedChatLowerSurface(props: {
     reachable: chatSandboxStateHarness.reachable,
     ownedByViewer: true,
     environmentOwned: false,
+    startAsked: false,
   });
   const stateLine = chatSandboxStateLine(view.line, null);
   const footerBlocksComposer =
@@ -867,6 +868,7 @@ describe("the composer of an evicted chat the pool serves", () => {
         reachable: false,
         ownedByViewer: true,
         environmentOwned: false,
+        startAsked: false,
       });
       const stateLine = chatSandboxStateLine(
         view.line,
@@ -1361,10 +1363,11 @@ describe("the composer of an evicted chat the pool serves", () => {
       reachable: false,
       ownedByViewer: true,
       environmentOwned: false,
+      startAsked: false,
     });
     expect(view.line).toMatchObject({ place: "footer", state: RESTING_CHAT });
-    const target = wakeOf(view);
-    if (target === undefined)
+    const target = boxSandboxOf(view);
+    if (target?.kind !== "resting")
       throw new Error("the known configuration did not permit wake");
 
     const BoundRestingComposer = () => {

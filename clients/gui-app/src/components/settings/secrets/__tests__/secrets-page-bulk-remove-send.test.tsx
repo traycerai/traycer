@@ -529,7 +529,7 @@ describe("while the selected secrets are being removed", () => {
     for (const name of ["STRIPE_KEY", "OTHER_KEY"]) {
       const row = rowOf(name);
       expect(row.textContent).toContain("Removing");
-      expect(boxOf(name).hasAttribute("disabled")).toBe(true);
+      expect(boxOf(name).getAttribute("aria-disabled")).toBe("true");
       expect(
         within(row)
           .getByTestId("secret-row-menu")
