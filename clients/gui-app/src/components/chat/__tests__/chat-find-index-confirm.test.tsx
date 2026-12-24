@@ -453,6 +453,7 @@ function renderFind(input: {
     const find = useChatFindController({
       splitLongTurns: true,
       drawnReplyQuote: null,
+      isBotConversationRow: () => false,
       instanceId: TILE_INSTANCE_ID,
       messages: transcript.messages,
       messagesRef,
@@ -547,6 +548,7 @@ function mountRow(
     queuePauseReasonProtocolSupported: support,
     splitLongTurns: true,
     drawnReplyQuote: null,
+    isBotConversationRow: () => false,
   });
   const element = document.createElement("div");
   element.dataset.messageId = message.id;
@@ -2451,6 +2453,7 @@ describe("chat find: census of text the host reads that the transcript does not 
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
         drawnReplyQuote: null,
+        isBotConversationRow: () => false,
       },
     ).flatMap((projectedRow) => projectedRow.units);
     expect(
@@ -2479,6 +2482,7 @@ describe("chat find: census of text the host reads that the transcript does not 
           queuePauseReasonProtocolSupported: null,
           splitLongTurns: true,
           drawnReplyQuote: null,
+          isBotConversationRow: () => false,
         },
       ).flatMap((projectedRow) => projectedRow.units);
       const anyUnitMatches = hydratedUnits.some(

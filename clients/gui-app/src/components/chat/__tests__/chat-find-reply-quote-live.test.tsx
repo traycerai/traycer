@@ -118,6 +118,7 @@ function FindChild(props: {
     backgroundToolBlockIdsRef,
     splitLongTurns: true,
     drawnReplyQuote,
+    isBotConversationRow: () => false,
     getFindCoverageMessage: NO_COVERAGE,
     getFindPlacement: GET_FIND_PLACEMENT,
     requestIndexJump: NO_INDEX_JUMP,

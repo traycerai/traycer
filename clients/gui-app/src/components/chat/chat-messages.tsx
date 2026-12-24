@@ -8494,6 +8494,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
 
   const drawnReplyQuote = useDrawnReplyQuoteReader();
+  const isBotConversationRow = useCallback(
+    (message: ChatMessageModel): boolean =>
+      courierSkin &&
+      (oldHistoryCutNow === null ||
+        !isOldHistoryRow(oldHistoryCutNow, message)),
+    [courierSkin, oldHistoryCutNow],
+  );
   const {
     onRenderedDataChange: onChatFindRenderedDataChange,
     scheduleMountedHighlightSync: scheduleChatFindMountedHighlightSync,
@@ -8503,12 +8510,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     onIndexReadFailed: onChatFindIndexReadFailed,
   } = useChatFindController({
     instanceId,
-    messages,
-    messagesRef,
+    messages: renderedMessages,
+    messagesRef: renderedMessagesRef,
     backgroundToolBlockIds,
     backgroundToolBlockIdsRef,
     splitLongTurns,
     drawnReplyQuote,
+    isBotConversationRow,
     getFindCoverageMessage,
     getFindPlacement,
     requestIndexJump: requestFindIndexJump,

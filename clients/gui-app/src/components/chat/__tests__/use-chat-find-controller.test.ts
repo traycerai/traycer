@@ -176,6 +176,7 @@ describe("useChatFindController - chain-open on reveal", () => {
         controller = useChatFindController({
           splitLongTurns: true,
           drawnReplyQuote: null,
+          isBotConversationRow: () => false,
           instanceId: TILE_INSTANCE_ID,
           messages: currentMessages,
           messagesRef,
@@ -581,6 +582,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
         controller = useChatFindController({
           splitLongTurns: true,
           drawnReplyQuote: null,
+          isBotConversationRow: () => false,
           instanceId: TILE_INSTANCE_ID,
           messages,
           messagesRef,

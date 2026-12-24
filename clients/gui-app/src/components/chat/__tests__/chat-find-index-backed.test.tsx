@@ -493,6 +493,7 @@ function renderFind(input: {
     const find = useChatFindController({
       splitLongTurns: true,
       drawnReplyQuote: null,
+      isBotConversationRow: () => false,
       instanceId: TILE_INSTANCE_ID,
       messages: transcript.messages,
       messagesRef,
@@ -571,6 +572,7 @@ function mountRow(scroller: HTMLElement, message: ChatMessageModel): string {
     queuePauseReasonProtocolSupported: null,
     splitLongTurns: true,
     drawnReplyQuote: null,
+    isBotConversationRow: () => false,
   });
   const element = document.createElement("div");
   element.dataset.messageId = message.id;
