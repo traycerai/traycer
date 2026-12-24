@@ -260,6 +260,8 @@ function RowUnderParent(props: {
           onDeliverySuperseded={callbacks.onDeliverySuperseded}
           replacedFromAdd={0}
           onRowPanelOpenChange={callbacks.onRowPanelOpenChange}
+          selection={null}
+          removing={false}
         />
       </ul>
     </ConfigurationSourceContext.Provider>
@@ -1939,9 +1941,12 @@ describe("useSecretMcpServerNames", () => {
       readonly environmentId: string | null;
       readonly resolved: boolean;
     }) =>
-      renderHook(() => useSecretMcpServerNames(environment, SECRET_ID, true), {
-        wrapper,
-      }).result;
+      renderHook(
+        () => useSecretMcpServerNames(environment, [SECRET_ID], true),
+        {
+          wrapper,
+        },
+      ).result;
 
     const before = serverReads(mounted);
     expect(named({ environmentId: ENV, resolved: false }).current).toEqual([]);

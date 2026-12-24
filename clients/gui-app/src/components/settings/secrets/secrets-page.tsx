@@ -363,9 +363,15 @@ export function SecretsPage(props: SecretsPageProps): ReactNode {
   // One owner for the environment form's focus, across its error, empty and
   // listed states: the section, which every one of them sits in.
   const region = useRef<HTMLElement | null>(null);
+  const header = useRef<HTMLDivElement | null>(null);
   const addSecret = useRef<HTMLButtonElement | null>(null);
   const environment = form === "environment";
-  useSecretsFocusKeeper(region, addSecret, environment);
+  const onSelectionGone = useSecretsFocusKeeper(
+    region,
+    header,
+    addSecret,
+    environment,
+  );
   return (
     <section
       ref={region}
@@ -394,8 +400,11 @@ export function SecretsPage(props: SecretsPageProps): ReactNode {
           accessById={access.accessById}
           accessStale={access.accessStale}
           onRefreshAccess={access.refreshAccess}
+          bulkRemoveMax={writer.bulkRemoveMax}
           onHeaderActionChange={props.onHeaderActionChange}
+          header={header}
           addSecret={addSecret}
+          onSelectionGone={onSelectionGone}
         />
       ) : (
         <ReleasedSecretsList

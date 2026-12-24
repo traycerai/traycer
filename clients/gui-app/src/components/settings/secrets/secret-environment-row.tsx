@@ -31,6 +31,7 @@ import {
   SecretsListRowDate,
   SecretsListRowMenu,
   SecretsListRowOpener,
+  SecretsListRowSelect,
   SecretsListRowState,
   SecretsListRowUnder,
 } from "@/components/settings/secrets/secrets-list-layout";
@@ -45,6 +46,7 @@ import {
   useSecretRemove,
   useSecretVersions,
 } from "@/components/settings/secrets/use-secret-row-actions";
+import type { SecretToRemove } from "@/components/settings/secrets/use-secrets-remove";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -65,6 +67,7 @@ import {
   SECRET_APPLYING_LABEL,
   SECRET_DELIVERY_FAILED_LINE,
   SECRET_REMOVE_NOT_CURRENT,
+  SECRET_REMOVING_LABEL,
   SECRET_REPLACED_LABEL,
   formatSecretUpdatedDate,
   secretRemoveConnectorsLine,
@@ -73,6 +76,21 @@ import {
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 
 type RowPanel = null | "access" | "replace" | "delete";
+
+/** A row's box among the secrets selected to remove together. */
+export interface SecretRowSelection {
+  readonly selected: boolean;
+  /** Why the last Remove of the selected secrets left this one. */
+  readonly line: string | null;
+  /** Add is replacing this key's value. */
+  readonly replacing: boolean;
+  readonly onToggle: (secretId: string) => void;
+  /** What a Remove takes from this row now; null while it can take nothing. */
+  readonly onRemovableChange: (
+    secretId: string,
+    target: SecretToRemove | null,
+  ) => void;
+}
 
 interface SecretEnvironmentRowProps {
   readonly secret: ListedSecret;
@@ -95,6 +113,10 @@ interface SecretEnvironmentRowProps {
   /** Replaces of this key accepted from Add, which this row reports too. */
   readonly replacedFromAdd: number;
   readonly onRowPanelOpenChange: (secretId: string, open: boolean) => void;
+  /** Null where the page offers no selection: the row has no box. */
+  readonly selection: SecretRowSelection | null;
+  /** It is being removed with the others selected. */
+  readonly removing: boolean;
 }
 
 interface RowMenuItem {
@@ -188,6 +210,31 @@ function usePanelReport(
   }, [report, secretId, open]);
 }
 
+/**
+ * Whether the row can be selected to be removed, told to the page in the
+ * commit that changes it, so the page counts and names what its boxes offer.
+ */
+function useRemovable(
+  selection: SecretRowSelection | null,
+  secret: ListedSecret,
+  mode: SecretAccessFields["accessMode"],
+  free: boolean,
+): boolean {
+  const report = selection?.onRemovableChange ?? null;
+  const { secretId, name, currentVersionId: versionId } = secret;
+  const removable = [
+    free,
+    versionId !== null,
+    selection?.replacing === false,
+  ].every(Boolean);
+  useLayoutEffect(() => {
+    if (report === null || versionId === null || !removable) return;
+    report(secretId, { secretId, versionId, name, mode });
+    return () => report(secretId, null);
+  }, [report, secretId, versionId, name, mode, removable]);
+  return removable;
+}
+
 /** Keys that open a menu; a busy "⋯" keeps its focus but does not open. */
 const MENU_OPENING_KEYS = new Set(["Enter", " ", "ArrowDown", "ArrowUp"]);
 
@@ -198,11 +245,13 @@ function holdBusyMenu(event: KeyboardEvent<HTMLButtonElement>): void {
 function rowAttributes(
   secret: ListedSecret,
   mode: "unknown" | SecretAccessFields["accessMode"],
+  removing: boolean,
 ): Readonly<Record<`data-${string}`, string>> {
   return {
     "data-testid": "secret-environment-row",
     "data-secret-name": secret.name,
     "data-secret-mode": mode,
+    ...(removing ? { "data-removing": "" } : {}),
   };
 }
 
@@ -298,14 +347,15 @@ function RowMenu(props: {
  */
 function SecretRowState(props: {
   readonly secretName: string;
-  readonly applying: boolean;
+  /** The write in flight, by its label; null for none. */
+  readonly pending: string | null;
   readonly deliveryFailed: boolean;
   readonly retryDisabled: boolean;
   /** Null where the viewer cannot push again: no Retry is drawn. */
   readonly onRetry: (() => void) | null;
   readonly replaced: boolean;
 }): ReactNode {
-  if (props.applying) {
+  if (props.pending !== null) {
     return (
       <SecretsListRowState subject={props.secretName} tone="muted">
         <AgentSpinningDots
@@ -314,7 +364,7 @@ function SecretRowState(props: {
           variant={undefined}
           tone="muted"
         />
-        {SECRET_APPLYING_LABEL}
+        {props.pending}
       </SecretsListRowState>
     );
   }
@@ -356,9 +406,20 @@ function SecretRowState(props: {
   return null;
 }
 
-/** The row's one line: name, state, date and "⋯". */
+/** What the state slot says of a write in flight; a panel shows its own. */
+function pendingLabel(
+  removing: boolean,
+  holder: "limits" | "replace" | "remove" | null,
+): string | null {
+  if (removing) return SECRET_REMOVING_LABEL;
+  return holder === "limits" ? SECRET_APPLYING_LABEL : null;
+}
+
+/** The row's one line: its box, name, state, date and "⋯". */
 function RowHeader(props: {
-  readonly name: string;
+  readonly secret: ListedSecret;
+  readonly selection: SecretRowSelection | null;
+  readonly removable: boolean;
   readonly expanded: boolean;
   readonly disabled: boolean;
   readonly onToggle: () => void;
@@ -366,15 +427,25 @@ function RowHeader(props: {
   readonly updatedAt: number;
   readonly menu: ReactNode;
 }): ReactNode {
+  const { selection, removable } = props;
+  const { secretId, name } = props.secret;
   return (
     <>
+      {selection === null ? null : (
+        <SecretsListRowSelect
+          name={name}
+          checked={removable ? selection.selected : false}
+          disabled={!removable}
+          onToggle={() => selection.onToggle(secretId)}
+        />
+      )}
       <SecretsListRowOpener
-        name={props.name}
+        name={name}
         code
         muted={false}
         expanded={props.expanded}
         disabled={props.disabled}
-        ariaLabel={`Details for ${props.name}`}
+        ariaLabel={`Details for ${name}`}
         pendingFocus={false}
         testId="secret-row-name"
         onToggle={props.onToggle}
@@ -402,17 +473,19 @@ function UnknownModeRow(props: {
     <SecretsListRow
       tinted={false}
       className={undefined}
-      attributes={rowAttributes(row.secret, "unknown")}
+      attributes={rowAttributes(row.secret, "unknown", false)}
     >
       <RowHeader
-        name={row.secret.name}
+        secret={row.secret}
+        selection={row.selection}
+        removable={false}
         expanded={false}
         disabled
         onToggle={() => undefined}
         state={
           <SecretRowState
             secretName={row.secret.name}
-            applying={false}
+            pending={null}
             deliveryFailed={row.deliveryFailed}
             retryDisabled
             onRetry={readOnly ? null : () => undefined}
@@ -451,32 +524,41 @@ function RetryRefusal(props: { readonly error: string | null }): ReactNode {
 }
 
 /**
- * Under a row without a panel: a refused Retry's reason, and, opened, where
- * the key is sent and how far a replace made here has reached.
+ * Under a row without a panel: a refused Retry's reason, why a Remove of the
+ * selected secrets left it, and, opened, where the key is sent and how far a
+ * replace made here has reached.
  */
 function RowUnderLines(props: {
   readonly expanded: boolean;
   readonly line: string | null;
   readonly replacements: number;
   readonly error: string | null;
+  readonly selection: SecretRowSelection | null;
   readonly client: HostClient<HostRpcRegistry>;
   readonly secret: ListedSecret;
 }): ReactNode {
-  if (!props.expanded && props.error === null) return null;
+  const { expanded, error } = props;
+  const notRemoved = props.selection?.line ?? null;
+  if (!expanded && error === null && notRemoved === null) return null;
+  const refusal =
+    error === null ? "secret-row-not-removed" : "secret-row-retry-refused";
   return (
     <SecretsListRowUnder
-      testId={
-        props.expanded ? "secret-row-expanded" : "secret-row-retry-refused"
-      }
+      testId={expanded ? "secret-row-expanded" : refusal}
       panel={false}
     >
       <div className="-mt-1.5 flex flex-col gap-1.5">
-        {props.error === null ? null : (
+        {error === null ? null : (
           <p role="alert" className="text-ui-xs text-destructive">
-            {props.error}
+            {error}
           </p>
         )}
-        {props.expanded && props.line !== null ? (
+        {notRemoved === null ? null : (
+          <p role="alert" className="text-ui-xs text-warning-foreground">
+            {notRemoved}
+          </p>
+        )}
+        {expanded && props.line !== null ? (
           <p
             className="max-w-[72ch] text-ui-sm wrap-anywhere text-muted-foreground"
             data-testid="secret-row-usage"
@@ -484,7 +566,7 @@ function RowUnderLines(props: {
             {props.line}
           </p>
         ) : null}
-        {props.expanded && props.replacements > 0 ? (
+        {expanded && props.replacements > 0 ? (
           <SecretRotationStatus
             key={props.replacements}
             client={props.client}
@@ -525,7 +607,8 @@ const ACTION_ITEMS: Readonly<
  * One write slot, taken at the press and held until the write settles,
  * covers every write: the menu, the name, Retry and each panel's submit wait
  * on it, so a settling write never closes a panel it did not open and no two
- * writes overlap, however quickly the presses come. A viewer who can no
+ * writes overlap, however quickly the presses come. They wait too while the
+ * key is being removed with the others selected. A viewer who can no
  * longer change the list keeps an open panel with only Cancel working, and
  * gets no Retry. Each write asks again, just before it is sent, whether the
  * row is still writable and mounted; whether the key or its value is still
@@ -566,7 +649,7 @@ function KeyRow(props: {
   // A fixed key's opened line names its connectors; Remove names them for both.
   const servers = useSecretMcpServerNames(
     actions,
-    secret.secretId,
+    [secret.secretId],
     [access.accessMode === "fixed", panel === "delete"].some(Boolean),
   );
   const model = secretKeyRowModel({
@@ -577,8 +660,14 @@ function KeyRow(props: {
   });
   usePanelReport(row.onRowPanelOpenChange, secret.secretId, panel !== null);
   const writable = !row.readOnly && model.actions.length > 0;
-  const writableNow = useLiveFlag(writable);
-  const busy = write.holder !== null;
+  const writableNow = useLiveFlag(writable && !row.removing);
+  const busy = write.holder !== null || row.removing;
+  const removable = useRemovable(
+    row.selection,
+    secret,
+    access.accessMode,
+    writable && !busy,
+  );
 
   // A Retry's refusal stays with Replace or Remove open. The limits editor
   // shows the same field as its own error, so it opens clean and its error
@@ -704,10 +793,12 @@ function KeyRow(props: {
     <SecretsListRow
       tinted={opened}
       className={undefined}
-      attributes={rowAttributes(secret, access.accessMode)}
+      attributes={rowAttributes(secret, access.accessMode, row.removing)}
     >
       <RowHeader
-        name={secret.name}
+        secret={secret}
+        selection={row.selection}
+        removable={removable}
         expanded={opened}
         disabled={!expandable && panel === null}
         onToggle={() => {
@@ -720,7 +811,7 @@ function KeyRow(props: {
         state={
           <SecretRowState
             secretName={secret.name}
-            applying={write.holder === "limits"}
+            pending={pendingLabel(row.removing, write.holder)}
             deliveryFailed={row.deliveryFailed}
             retryDisabled={busy || props.accessStale}
             onRetry={
@@ -755,6 +846,7 @@ function KeyRow(props: {
           line={model.openedLine}
           replacements={replaced}
           error={accessError}
+          selection={row.selection}
           client={row.client}
           secret={secret}
         />

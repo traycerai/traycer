@@ -11,6 +11,7 @@ import {
   listSecrets,
   putSecretAccess,
   readSecretsCapabilities,
+  type SecretsCapabilitiesAnswer,
 } from "@traycer-clients/shared/environment/configuration-secrets-broker";
 import {
   replaceSecretValue,
@@ -21,7 +22,6 @@ import type {
   SandboxSecretAccessConflict,
   SandboxSecretAccessMode,
   SandboxSecretDelivery,
-  SandboxSecretsCapabilitiesResponse,
 } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import {
   EnvironmentCloudError,
@@ -279,11 +279,17 @@ export interface EnvironmentSecretsWriter {
    * is in flight.
    */
   readonly waiting: boolean;
+  /**
+   * How many secrets one request may remove, by the last capabilities answer,
+   * kept through a failed refresh; `null` where a server removes them one at
+   * a time.
+   */
+  readonly bulkRemoveMax: number | null;
 }
 
 interface SecretsCapabilities {
   /** This read's answer; `null` from a server with no capabilities read. */
-  readonly answer: SandboxSecretsCapabilitiesResponse | null;
+  readonly answer: SecretsCapabilitiesAnswer | null;
   /**
    * The server's last explicit word for this sign-in, viewer and environment
    * refused this viewer the right to change keys.
@@ -324,6 +330,12 @@ function useSecretsCapabilitiesRead(
   });
 }
 
+function bulkRemoveMaxOf(
+  capabilities: SecretsCapabilities | undefined,
+): number | null {
+  return capabilities?.answer?.bulkRemove?.max ?? null;
+}
+
 /**
  * Only a capabilities read that succeeded turns the form on: a failed read,
  * or a failed refresh of a cached answer, keeps the released form, as does a
@@ -346,6 +358,7 @@ export function useEnvironmentSecretsWriter(
       canAsk &&
       query.status === "pending" &&
       (query.fetchStatus !== "idle" || naming),
+    bulkRemoveMax: canAsk ? bulkRemoveMaxOf(query.data) : null,
   };
 }
 

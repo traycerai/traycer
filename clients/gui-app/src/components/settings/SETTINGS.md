@@ -1367,6 +1367,26 @@ confirm STRIPE_KEY was saved. Try again." Any other change left unanswered reads
 "Couldn't confirm this change. Try again.", and a check that changes nothing
 "Couldn't check. Try again."
 
+**Removing several secrets.** Where the environment takes keys by name and
+value and its capabilities answer `bulkRemove` (asked with
+`include=enabled,bulk_remove`), a person who may change keys selects rows and
+removes them together (`secrets/use-secrets-selection.ts`,
+`secrets/use-secrets-remove.ts`). Anywhere else the page draws no box. A row's
+box is disabled while its mode is unknown, one of its writes is in flight, it is
+being removed, or GitHub manages the key. Select all sits beside Add secret. The
+bar ("3 selected", Clear, Remove 3 secrets) comes after the list and sticks to
+the foot of the scroller, so no row moves for it. The selection is the page's
+own: it drops keys the list no longer names, survives a failed read, and ends
+with the right to change keys. One confirmation names the keys under the cost of
+each type, and the connectors that use any; what it names and the versions it
+sends are fixed as it opens. It sends `POST …/secrets/remove`, at most
+`bulkRemove.max` keys to a request, one request after another. A removed key
+leaves with the list's next answer. One that stays is selected again with why
+under its row: "Not removed: its value changed.", or what its own Remove would
+say. A lost answer is settled by the list as one Remove's is, which holds only
+because every row a person can select was drawn from that list. Focus goes from
+the bar to Select all, else to the first row left.
+
 **Environment ▸ Retrospective sheet and Stop using Personal.** On a 1.1
 host, Overview shows `Shared by an earlier version` / `This computer stopped
 using Personal on …` / `This computer went back to your own settings.`
