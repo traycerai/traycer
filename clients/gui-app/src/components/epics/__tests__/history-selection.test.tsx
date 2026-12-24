@@ -10,6 +10,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import type { ListTasksCompleteness } from "@traycer/protocol/host/epic/unary-schemas";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeleteTasksDialog } from "@/components/epics/delete-tasks-dialog";
 import { HistorySelectionBar } from "@/components/epics/history-selection-bar";
@@ -81,6 +82,12 @@ const FOXTROT = historyTask("f", "Foxtrot", {});
 const ALL_SIX = [ALPHA, BRAVO, CHARLIE, DELTA, ECHO, FOXTROT];
 const PAGE_ONE = [ALPHA, BRAVO];
 const MORE_PAGES = { hasNextPage: true, hasUnloadedItems: true };
+const COMPLETE: ListTasksCompleteness = {
+  cloudPage: "settled",
+  facets: "server",
+  localRows: "present",
+  sort: "server",
+};
 const TWO_PAGES = [ALPHA, BRAVO, CHARLIE, DELTA];
 
 /** Answers each page walk when the test says, and null once it is aborted. */
@@ -112,7 +119,7 @@ function pageWalk(): PageWalk {
 interface Scenario {
   readonly items: readonly HistoryItem[];
   readonly query: string;
-  readonly cloudPageUnavailable: boolean;
+  readonly completeness: HistorySelectionInput["completeness"];
   readonly history: Partial<HistorySelectionInput["history"]>;
 }
 
@@ -120,7 +127,7 @@ function scenario(overrides: Partial<Scenario>): Scenario {
   return {
     items: [ALPHA, BRAVO, CHARLIE],
     query: "",
-    cloudPageUnavailable: false,
+    completeness: null,
     history: {},
     ...overrides,
   };
@@ -134,7 +141,7 @@ function inputFor(current: Scenario): HistorySelectionInput {
     search: { ...DEFAULT_HISTORY_SEARCH, query: current.query },
     filterUnsupported: null,
     rowsWithheld: false,
-    cloudPageUnavailable: current.cloudPageUnavailable,
+    completeness: current.completeness,
     poolConfigured: false,
     deletePeerId: null,
     history: {
@@ -321,7 +328,15 @@ describe("a selection under a changing list", () => {
     { name: "missing a page", unsettled: { history: MORE_PAGES } },
     {
       name: "missing the cloud's tasks",
-      unsettled: { cloudPageUnavailable: true },
+      unsettled: {
+        completeness: { ...COMPLETE, cloudPage: "unavailable" as const },
+      },
+    },
+    {
+      name: "missing the computer's tasks",
+      unsettled: {
+        completeness: { ...COMPLETE, localRows: "truncated" as const },
+      },
     },
   ])(
     "takes out what a filter hides, once its rows are no longer $name",

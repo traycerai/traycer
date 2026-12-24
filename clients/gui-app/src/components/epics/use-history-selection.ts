@@ -8,6 +8,7 @@ import {
 } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { ListTasksCompleteness } from "@traycer/protocol/host/epic/unary-schemas";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { DeleteTasksDialogProps } from "@/components/epics/delete-tasks-dialog";
 import {
@@ -105,8 +106,8 @@ export interface HistorySelectionInput {
   readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
   /** The filter's rows are withheld, so there is no matching set to select. */
   readonly rowsWithheld: boolean;
-  /** The cloud did not answer, so tasks can match without being listed. */
-  readonly cloudPageUnavailable: boolean;
+  /** What the list says it holds; null while it says nothing. */
+  readonly completeness: ListTasksCompleteness | null;
   readonly poolConfigured: boolean;
   readonly deletePeerId: string | null;
   readonly history: Pick<
@@ -309,7 +310,7 @@ export function useHistorySelection(
     worktreesByEpicId,
     search,
     filterUnsupported,
-    cloudPageUnavailable,
+    completeness,
     poolConfigured,
     deletePeerId,
   } = input;
@@ -527,7 +528,10 @@ export function useHistorySelection(
     isCountPending,
     rowsHidden,
     hasUnloadedItems,
-    cloudPageUnavailable,
+    // The cloud or the computer did not answer for all of its tasks. Those a
+    // filter cannot be checked against are not awaited: it always hides them.
+    completeness?.cloudPage === "unavailable",
+    completeness?.localRows === "truncated",
   ].some(Boolean);
   if (narrowing.key !== matchingSetKey) {
     setNarrowing({ key: matchingSetKey, done: false });

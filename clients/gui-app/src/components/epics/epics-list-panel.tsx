@@ -449,7 +449,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     search,
     filterUnsupported,
     rowsWithheld,
-    cloudPageUnavailable: view.completeness?.cloudPage === "unavailable",
+    completeness: view.completeness,
     poolConfigured,
     deletePeerId,
     history,
