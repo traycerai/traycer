@@ -20,10 +20,7 @@ import { SandboxRowDot } from "@/components/hosts/sandbox-row-dot";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  useRoleMayDestroySandboxes,
-  useSandboxBatchConfirmation,
-} from "@/hooks/sandboxes/use-sandbox-batch-confirmation";
+import { useSandboxBatchConfirmation } from "@/hooks/sandboxes/use-sandbox-batch-confirmation";
 import type {
   SandboxBatchOutcome,
   SandboxBatchResult,
@@ -59,11 +56,7 @@ export function SandboxDestroySelectedDialog(props: {
       },
     ];
   });
-  const batch = useSandboxBatchConfirmation(
-    targets,
-    useRoleMayDestroySandboxes(),
-    onOpenChange,
-  );
+  const batch = useSandboxBatchConfirmation(targets);
   const { results } = batch;
   // With none left to name or to try again, the rows say the rest.
   const allGone = opened.every(({ id }) => {

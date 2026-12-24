@@ -18,6 +18,7 @@ import { createLinuxController } from "../linux";
 import { serviceLabelFor } from "../../label";
 import { SYSTEMD_TIMEOUT_STOP_SECONDS } from "../../spawn-edge-bounds";
 import { CLI_ERROR_CODES } from "../../../runner/errors";
+import type { ServiceController } from "../../index";
 
 describe("cooperative restart and a unit systemd relaunches itself", () => {
   type UnitState = {
@@ -54,20 +55,21 @@ describe("cooperative restart and a unit systemd relaunches itself", () => {
    */
   function unitController(before: UnitState, after: UnitState) {
     const unit = { after };
-    const verbs: string[] = [];
+    /** The `systemctl` verbs that change the unit, in order. */
+    const changes: string[] = [];
     const controller = createLinuxController(async (_command, args) => {
       const current =
         cooperativeShutdown.mock.calls.length === 0 ? before : unit.after;
-      verbs.push(args[1] ?? "");
+      const verb = args[1] ?? "";
+      if (verb !== "show") changes.push(verb);
       let stdout = "";
       if (args.includes("--property=LoadState")) stdout = "loaded";
-      if (args.includes("is-active")) stdout = current.activeState;
       if (args.includes("--property=ActiveState,SubState,InvocationID")) {
         stdout = `ActiveState=${current.activeState}\nSubState=${current.subState}\nInvocationID=${current.invocationId}\n`;
       }
       return { stdout, stderr: "", exitCode: 0 };
     });
-    return { controller, unit, verbs };
+    return { controller, unit, changes };
   }
 
   /** `null` while pending, then `"resolved"` or what it rejected with. */
@@ -84,64 +86,103 @@ describe("cooperative restart and a unit systemd relaunches itself", () => {
     return seen;
   }
 
-  it.each([
-    { label: "waits to relaunch the same run", after: RELAUNCH_WAITING },
-    { label: "already runs the next one", after: RUNNING_B },
-  ])("restarts once the unit $label", async ({ after }) => {
-    const { controller, verbs } = unitController(RUNNING_A, after);
+  const LABEL = serviceLabelFor("dev");
+  const STOP_OPTIONS = { stagedUpdate: false, force: false };
 
-    const restart = observe(controller.restart(serviceLabelFor("dev")));
-    await vi.advanceTimersByTimeAsync(DEADLINE_MS);
+  describe.each([
+    {
+      path: "restart",
+      restartUnit: (controller: ServiceController) => controller.restart(LABEL),
+    },
+    {
+      path: "stopForRestart, then relaunchAfterRestart",
+      restartUnit: async (controller: ServiceController) => {
+        const stopped = await controller.stopForRestart(LABEL, STOP_OPTIONS);
+        await controller.relaunchAfterRestart(LABEL, stopped);
+      },
+    },
+  ])("$path", ({ restartUnit }) => {
+    it.each([
+      { label: "waits to relaunch the same run", after: RELAUNCH_WAITING },
+      {
+        label: "has that relaunch queued, on newer systemd",
+        after: { ...RELAUNCH_WAITING, subState: "auto-restart-queued" },
+      },
+      { label: "already runs the next one", after: RUNNING_B },
+    ])("starts the unit once it $label", async ({ after }) => {
+      const { controller, changes } = unitController(RUNNING_A, after);
 
-    expect(restart.outcome).toBe("resolved");
-    expect(verbs.at(-1)).toBe("start");
-  });
+      const restart = observe(restartUnit(controller));
+      await vi.advanceTimersByTimeAsync(DEADLINE_MS);
 
-  it("fails at the deadline while the run it asked to stop keeps running", async () => {
-    const { controller, verbs } = unitController(RUNNING_A, RUNNING_A);
-
-    const restart = observe(controller.restart(serviceLabelFor("dev")));
-    await vi.advanceTimersByTimeAsync(DEADLINE_MS - 1_000);
-    expect(restart.outcome).toBeNull();
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    expect(restart.outcome).toMatchObject({
-      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      expect(restart.outcome).toBe("resolved");
+      expect(changes).toEqual(["start"]);
     });
-    expect(verbs).not.toContain("start");
-  });
 
-  it("compares no run id when none was read before the stop", async () => {
-    const { controller, unit, verbs } = unitController(
-      { ...RUNNING_A, invocationId: "" },
-      RUNNING_B,
-    );
+    it("starts the unit at once when it was inactive before the stop, the host having run outside it", async () => {
+      const inactive = {
+        activeState: "inactive",
+        subState: "dead",
+        invocationId: "",
+      };
+      const { controller, changes } = unitController(inactive, inactive);
 
-    const restart = observe(controller.restart(serviceLabelFor("dev")));
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(restart.outcome).toBeNull();
-    expect(verbs).not.toContain("start");
+      const restart = observe(restartUnit(controller));
+      await vi.advanceTimersByTimeAsync(0);
 
-    unit.after = RELAUNCH_WAITING;
-    await vi.advanceTimersByTimeAsync(5_000);
-
-    expect(restart.outcome).toBe("resolved");
-    expect(verbs.at(-1)).toBe("start");
-  });
-
-  it("does not take a waiting relaunch for stopped when stopping for a restart", async () => {
-    const { controller } = unitController(RUNNING_A, RELAUNCH_WAITING);
-
-    const stop = observe(
-      controller.stopForRestart(serviceLabelFor("dev"), {
-        stagedUpdate: false,
-        force: false,
-      }),
-    );
-    await vi.advanceTimersByTimeAsync(DEADLINE_MS);
-
-    expect(stop.outcome).toMatchObject({
-      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      expect(restart.outcome).toBe("resolved");
+      expect(changes).toEqual(["start"]);
     });
+
+    it("fails at the deadline while the run it asked to stop keeps running", async () => {
+      const { controller, changes } = unitController(RUNNING_A, RUNNING_A);
+
+      const restart = observe(restartUnit(controller));
+      await vi.advanceTimersByTimeAsync(DEADLINE_MS - 1_000);
+      expect(restart.outcome).toBeNull();
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(restart.outcome).toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      });
+      expect(changes).toEqual([]);
+    });
+
+    it("compares no run id when none was read before the stop", async () => {
+      const { controller, unit, changes } = unitController(
+        { ...RUNNING_A, invocationId: "" },
+        RUNNING_B,
+      );
+
+      const restart = observe(restartUnit(controller));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(restart.outcome).toBeNull();
+      expect(changes).toEqual([]);
+
+      unit.after = RELAUNCH_WAITING;
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(restart.outcome).toBe("resolved");
+      expect(changes).toEqual(["start"]);
+    });
+  });
+
+  // An update's record refuses the relaunched supervisor, which exits 0.
+  it("stopForRestart waits for the unit to go inactive, and owes only a start", async () => {
+    const { controller, unit, changes } = unitController(RUNNING_A, RUNNING_A);
+
+    const stopping = controller.stopForRestart(LABEL, STOP_OPTIONS);
+    const stop = observe(stopping);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(stop.outcome).toBeNull();
+
+    unit.after = { ...RUNNING_A, activeState: "inactive", subState: "dead" };
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(stop.outcome).toBe("resolved");
+
+    const stopped = await stopping;
+    expect(stopped).toEqual({ forcedRecycle: false });
+    await controller.relaunchAfterRestart(LABEL, stopped);
+    expect(changes).toEqual(["start"]);
   });
 });

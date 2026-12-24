@@ -39,7 +39,6 @@ export interface SandboxesSelection {
  */
 export function useSandboxesSelection(input: {
   readonly configurationKey: string;
-  readonly canEdit: boolean;
   /** `null` until they are read: nothing to check a kept tick against. */
   readonly rows: readonly SandboxSummary[] | null;
   /** Every row the list shows, over all its pages. */
@@ -49,7 +48,7 @@ export function useSandboxesSelection(input: {
   /** Whether the shown row at `place` is on the current page. */
   readonly onPage: (place: number) => boolean;
 }): SandboxesSelection {
-  const { configurationKey, canEdit, rows, shownIds, undecidedIds } = input;
+  const { configurationKey, rows, shownIds, undecidedIds } = input;
   const { selectedIds } = useSandboxesPageView(configurationKey);
   const selectable = useMemo(
     () =>
@@ -70,8 +69,7 @@ export function useSandboxesSelection(input: {
 
   // Whatever each is doing now: a lone sandbox that is resuming must not take
   // the column away and bring it back.
-  const offered =
-    canEdit && (rows ?? []).some((row) => row.kind !== "automation");
+  const offered = (rows ?? []).some((row) => row.kind !== "automation");
   const pageIds = shownIds.filter(
     (id, place) => input.onPage(place) && selectable.has(id),
   );
