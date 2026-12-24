@@ -1,8 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
-import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
-import { useEnvironmentReachLine } from "@/components/settings/environment/environment-reach-line";
 import { SkillsLocalSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import { CloudPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
@@ -19,19 +17,9 @@ import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { AddSkillButton } from "./add-skill-button";
-import { AddSkillDialog } from "./add-skill-dialog";
-import { InfoTip } from "./info-tip";
-import {
-  NewSkillsControl,
-  type NewSkillsControlHandle,
-} from "./new-skills-control";
-import {
-  chooseSkillsPick,
-  environmentPickFor,
-  environmentShownBy,
-} from "./open-skills-page";
-import { SkillsForPick } from "./skills-for-pick";
-import { SkillsPicker } from "./skills-picker";
+import { environmentPickFor, environmentShownBy } from "./open-skills-page";
+import { SkillsPage } from "./skills-page";
+import { SkillsPageShell } from "./skills-page-shell";
 
 function pickWithinActiveEnvironment(
   stored: SkillsPick | null,
@@ -50,9 +38,7 @@ function pickWithinActiveEnvironment(
  * Settings ▸ Environment ▸ Skills: scoped strictly to the sidebar's active
  * environment.
  *
- * - On Personal or a Team: shows that environment's cloud Skill Store (and lets
- *   `SkillsPicker` narrow to a task or bot inside that same environment without
- *   jumping across environments).
+ * - On Personal or a Team: shows that environment's cloud Skill Store.
  * - On a Local computer: shows that computer's own provider-folder skills
  *   (`SkillsLocalSettingsPanel`, badged `Local`), never Personal's cloud store.
  */
@@ -189,10 +175,6 @@ function PickedSkillsPage(props: {
       : entry.environmentId === environmentId &&
         entry.ownerKind === "organization",
   );
-  const canAdd = descriptor?.environmentId === environmentId;
-  const [addingIn, setAddingIn] = useState<string | null>(null);
-  const adding = canAdd && addingIn === environmentId;
-  if (addingIn !== null && !adding) setAddingIn(null);
   return (
     <CloudPageFrame
       key={environmentId}
@@ -204,31 +186,6 @@ function PickedSkillsPage(props: {
           : { kind: "team", environmentId }
       }
     >
-      <PickedSkillsPageShell
-        pick={props.pick}
-        canAdd={canAdd}
-        adding={adding}
-        onAdd={() => setAddingIn(environmentId)}
-        onCloseAdd={() => setAddingIn(null)}
-      />
-    </CloudPageFrame>
-  );
-}
-
-function PickedSkillsPageShell(props: {
-  readonly pick: SkillsPick;
-  readonly canAdd: boolean;
-  readonly adding: boolean;
-  readonly onAdd: () => void;
-  readonly onCloseAdd: () => void;
-}): ReactNode {
-  const reachLine = useEnvironmentReachLine(null);
-  const newSkillsControlRef = useRef<NewSkillsControlHandle>(null);
-  return (
-    <SkillsPageShell
-      description={reachLine}
-      actions={<AddSkillButton onAdd={props.canAdd ? props.onAdd : null} />}
-    >
       {props.pick.kind === "bot" ? (
         // Each pick, whoever stored it, is compared with a read made after
         // it: a read older than the pick would put back the bot as it was.
@@ -237,24 +194,12 @@ function PickedSkillsPageShell(props: {
           pick={props.pick}
         />
       ) : null}
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
-        <SkillsPicker pick={props.pick} onPick={chooseSkillsPick} />
-        {props.canAdd ? (
-          <NewSkillsControl
-            environment={props.pick.environment}
-            controlRef={newSkillsControlRef}
-          />
-        ) : null}
-      </div>
-      <SkillsForPick
+      <SkillsPage
+        environment={environment}
         pick={props.pick}
-        onPick={chooseSkillsPick}
-        onChangeNewSkills={() => newSkillsControlRef.current?.open()}
+        canAdd={descriptor?.environmentId === environmentId}
       />
-      {props.adding ? (
-        <AddSkillDialog pick={props.pick} onClose={props.onCloseAdd} />
-      ) : null}
-    </SkillsPageShell>
+    </CloudPageFrame>
   );
 }
 
@@ -287,28 +232,4 @@ function BotPickFollowsItsRow(props: { readonly pick: BotPick }): null {
       useSkillsPickStore.getState().setPick(row);
   }, [row, pick]);
   return null;
-}
-
-function SkillsPageShell(props: {
-  readonly description?: string | null;
-  readonly actions: ReactNode;
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <SettingsPanelShell
-      title="Skills"
-      description={props.description ?? undefined}
-      titleInfo={
-        <InfoTip
-          label="Instructions agents follow for a kind of task."
-          mark="info"
-          side="bottom"
-        />
-      }
-      headerAction={props.actions}
-      bodyClassName="overflow-visible rounded-none border-none bg-transparent"
-    >
-      <div className="flex flex-col gap-4">{props.children}</div>
-    </SettingsPanelShell>
-  );
 }

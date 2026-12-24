@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   appliesToOf,
-  appliesToPick,
   appliesToReason,
   appliesToWire,
   consequenceLine,
@@ -17,6 +16,7 @@ import type { TaskOrBotPlace } from "../skill-store-words";
 const RELEASE_BOT: TaskOrBotPlace = {
   kind: "bot",
   taskId: "task-release",
+  taskName: null,
   chatId: "chat-release",
   name: "Release bot",
   appearance: null,
@@ -25,6 +25,7 @@ const RELEASE_BOT: TaskOrBotPlace = {
 const REVIEW_BOT: TaskOrBotPlace = {
   kind: "bot",
   taskId: "task-review",
+  taskName: null,
   chatId: "chat-review",
   name: "Review bot",
   appearance: null,
@@ -39,6 +40,7 @@ const ROADMAP_TASK: TaskOrBotPlace = {
 const HIDDEN_BOT: TaskOrBotPlace = {
   kind: "bot",
   taskId: "task-secret",
+  taskName: null,
   chatId: "chat-secret",
   name: null,
   appearance: null,
@@ -199,7 +201,7 @@ describe("no change and openable places", () => {
   });
 });
 
-describe("wire shapes, reason and pick defaults", () => {
+describe("wire shapes and reason", () => {
   it("sends bots with taskId and chatId, and omits unnamed places while keeping them in the reason", () => {
     const openedPlaces = [RELEASE_BOT, HIDDEN_BOT] as const;
     const current = appliesToOf([RELEASE_BOT, HIDDEN_BOT]);
@@ -245,31 +247,5 @@ describe("wire shapes, reason and pick defaults", () => {
       { kind: "bot", taskId: "task-release", chatId: "chat-release" },
       { kind: "factory", taskId: "task-roadmap" },
     ]);
-  });
-
-  it("starts from the picked environment, task or bot", () => {
-    const env = { environmentId: "env-acme", name: "Acme", personal: false };
-    expect(appliesToPick({ kind: "environment", environment: env })).toEqual(
-      ENVIRONMENT,
-    );
-    expect(
-      appliesToPick({
-        kind: "bot",
-        taskId: "task-release",
-        chatId: "chat-release",
-        name: "Release bot",
-        appearance: null,
-        taskName: null,
-        environment: env,
-      }),
-    ).toEqual({ kind: "only", places: [RELEASE_BOT] });
-    expect(
-      appliesToPick({
-        kind: "task",
-        taskId: "task-roadmap",
-        name: "Roadmap",
-        environment: env,
-      }),
-    ).toEqual({ kind: "only", places: [ROADMAP_TASK] });
   });
 });

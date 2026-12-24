@@ -11,12 +11,9 @@ import {
 } from "@/components/task-bots/__tests__/chat-mark-fixture";
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
-import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { holdDrawing } from "./diff-drawing-gate";
 import {
-  ACME_PLACE,
   bySource,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
@@ -41,6 +38,7 @@ import {
   waitingChange,
   type ListedSkill,
   type SkillSource,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -363,7 +361,7 @@ describe("Needs approval rows and Variation A header", () => {
     ]);
     mountSkillsPage(shell, "team", "admin");
 
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     // 6 skills waiting across 7 raw versions: badge counts rows, not raw versions.
     expect(
       within(strip).getByTestId("skills-needs-approval-count").textContent,
@@ -414,7 +412,7 @@ describe("Needs approval rows and Variation A header", () => {
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     // 0 ticked: Needs approval + count, disabled Decline/Accept, active Review with an agent, no X / closer look.
     const selectAll = within(strip).getByRole("checkbox", {
@@ -520,7 +518,7 @@ describe("Needs approval rows and Variation A header", () => {
     shell.reviewer = false;
     mountSkillsPage(shell, "team", "editor");
 
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     expect(within(strip).queryAllByRole("checkbox")).toHaveLength(0);
     expect(within(strip).queryByRole("button", { name: "Accept" })).toBeNull();
     expect(within(strip).queryByRole("button", { name: "Decline" })).toBeNull();
@@ -563,7 +561,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(
       within(strip).getByRole("checkbox", {
@@ -617,7 +615,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await tickSkill(user, strip, "review-rules");
     await user.click(within(strip).getByRole("button", { name: "Accept" }));
@@ -643,7 +641,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(
       within(strip).getByRole("checkbox", {
@@ -729,7 +727,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     ]);
     mountSkillsPage(shell, "personal", "owner");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await tickSkill(user, strip, "imported-notes");
     await user.click(within(strip).getByRole("button", { name: "Accept" }));
@@ -755,7 +753,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(
       within(strip).getByRole("checkbox", {
@@ -808,7 +806,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(
       within(strip).getByRole("checkbox", {
@@ -869,7 +867,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(
       within(strip).getByRole("checkbox", {
@@ -903,7 +901,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(
       within(strip).getByRole("checkbox", {
@@ -948,7 +946,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     // Single 2 changes row ticked alone -> Decline both.
     await tickSkill(user, strip, "review-rules");
@@ -1017,7 +1015,7 @@ describe("2 changes competing review dialog", () => {
     const shell = shellWithSettlement([competing]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const dialog = await screen.findByRole("dialog", {
@@ -1077,7 +1075,7 @@ describe("2 changes competing review dialog", () => {
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const dialog = await screen.findByRole("dialog", {
@@ -1111,7 +1109,7 @@ describe("2 changes competing review dialog", () => {
     shell.reviewer = false;
     mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const dialog = await screen.findByRole("dialog", {
@@ -1147,7 +1145,7 @@ describe("2 changes competing review dialog", () => {
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const dialog = await screen.findByRole("dialog", {
@@ -1219,7 +1217,7 @@ describe("2 changes competing review dialog", () => {
     );
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(needsApprovalRowButton(strip, "beta", false));
     const dialog = await screen.findByRole("dialog", { name: "beta" });
@@ -1277,108 +1275,6 @@ describe("2 changes competing review dialog", () => {
 });
 
 describe("Needs approval selection lifecycle and bulk settlement outcomes", () => {
-  it("resets ticked selection when switching picks within the same environment and returning", async () => {
-    const releaseTask = {
-      kind: "factory",
-      taskId: "task-release",
-      name: "Release",
-    } as const;
-    const hotfixTask = {
-      kind: "factory",
-      taskId: "task-hotfix",
-      name: "Hotfix",
-    } as const;
-    const releaseSkill = listedSkill({
-      skillId: "release-skill",
-      shared: "release-v1",
-      mode: "supervised",
-      inUse: {
-        version: "release-v1",
-        name: "release-skill",
-        description: "Release checks.",
-        places: [releaseTask],
-        changedAt: minutesAgo(120),
-      },
-      waiting: [
-        waitingChange({
-          version: "release-w1",
-          name: "release-skill",
-          places: [releaseTask],
-          at: minutesAgo(60),
-        }),
-      ],
-    });
-    const hotfixSkill = listedSkill({
-      skillId: "hotfix-skill",
-      shared: "hotfix-v1",
-      mode: "supervised",
-      inUse: {
-        version: "hotfix-v1",
-        name: "hotfix-skill",
-        description: "Hotfix checks.",
-        places: [hotfixTask],
-        changedAt: minutesAgo(120),
-      },
-      waiting: [
-        waitingChange({
-          version: "hotfix-w1",
-          name: "hotfix-skill",
-          places: [hotfixTask],
-          at: minutesAgo(30),
-        }),
-      ],
-    });
-    mountSkillsPage(
-      shellWithSettlement([releaseSkill, hotfixSkill]),
-      "team",
-      "admin",
-    );
-    const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
-
-    await tickSkill(user, strip, "release-skill");
-    await tickSkill(user, strip, "hotfix-skill");
-    expect(within(strip).getByText("2 selected")).toBeTruthy();
-
-    act(() =>
-      useSkillsPickStore.getState().setPick({
-        kind: "task",
-        taskId: "task-release",
-        name: "Release",
-        environment: ACME_PLACE,
-      }),
-    );
-    await waitFor(() =>
-      expect(
-        queryNeedsApprovalRowButton(strip, "hotfix-skill", false),
-      ).toBeNull(),
-    );
-    expect(within(strip).getByText("Needs approval")).toBeTruthy();
-    expect(
-      within(strip)
-        .getByRole("checkbox", { name: "Select release-skill" })
-        .getAttribute("aria-checked"),
-    ).toBe("false");
-
-    act(() =>
-      useSkillsPickStore.getState().setPick(environmentPick(ACME_PLACE)),
-    );
-    await waitFor(() =>
-      expect(needsApprovalRowButton(strip, "hotfix-skill", false)).toBeTruthy(),
-    );
-    expect(within(strip).getByText("Needs approval")).toBeTruthy();
-    expect(
-      within(strip)
-        .getByRole("checkbox", { name: "Select release-skill" })
-        .getAttribute("aria-checked"),
-    ).toBe("false");
-    expect(
-      within(strip)
-        .getByRole("checkbox", { name: "Select hotfix-skill" })
-        .getAttribute("aria-checked"),
-    ).toBe("false");
-  });
-
   it("prunes a settled skill from selection so a later waiting change on it is not pre-checked", async () => {
     const alpha = ordinaryChangeSkill(
       "alpha",
@@ -1395,7 +1291,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     const shell = shellWithSettlement([alpha, beta]);
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await tickSkill(user, strip, "alpha");
     await tickSkill(user, strip, "beta");
@@ -1453,7 +1349,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     const shell = shellWithSettlement([triage, competing]);
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "review-rules");
@@ -1482,7 +1378,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "review-rules");
@@ -1539,7 +1435,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     };
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(
       within(strip).getByRole("checkbox", {
@@ -1568,7 +1464,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     shell.onWrite = () => ({ status: 409, body: { outcome: "stale" } });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(
       within(strip).getByRole("checkbox", {
@@ -1596,7 +1492,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     shell.onWrite = () => ({ status: 500, body: { code: "internal_error" } });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(
       within(strip).getByRole("checkbox", {
@@ -1676,9 +1572,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
           chosen.userId === activeSignIn.userId,
       );
       const user = userEvent.setup();
-      const strip = await screen.findByRole("region", {
-        name: "Needs approval",
-      });
+      const strip = await openNeedsApproval();
 
       await user.click(
         within(strip).getByRole("checkbox", {
@@ -1716,7 +1610,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const dialog = await screen.findByRole("dialog", {
@@ -1793,7 +1687,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(needsApprovalRowButton(strip, "alpha", false));
     const dialog = await screen.findByRole("dialog", { name: "alpha" });
@@ -1872,7 +1766,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       answered({ outcome: "waiting", skillId: String(operation.skillId) });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(
       within(strip).getByRole("checkbox", {
@@ -1904,7 +1798,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     const shell = shellWithSettlement([triage, customized]);
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "imported-notes");
@@ -1961,7 +1855,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     const shell = shellWithSettlement([triage, customized]);
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "imported-notes");
@@ -2017,7 +1911,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     shell.addVersion("alpha-w2", {}, { name: "alpha", gone: true });
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(
       within(strip).getByRole("checkbox", {
@@ -2091,7 +1985,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     );
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const dialog = await screen.findByRole("dialog", {
@@ -2211,7 +2105,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     await user.click(needsApprovalRowButton(strip, "notes", false));
     const dialog = await screen.findByRole("dialog", { name: "notes" });
 
@@ -2241,9 +2135,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       );
       const { harness } = mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
-      const strip = await screen.findByRole("region", {
-        name: "Needs approval",
-      });
+      const strip = await openNeedsApproval();
 
       await user.click(needsApprovalRowButton(strip, "review-rules", false));
       const dialog = await screen.findByRole("dialog", {
