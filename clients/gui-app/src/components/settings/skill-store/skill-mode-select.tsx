@@ -35,12 +35,18 @@ export function SkillModeSelect<Setting extends SkillSetting>({
   /** The trigger, for a question its choice opens to hand the focus back to. */
   readonly ref?: RefObject<HTMLButtonElement | null>;
 }): ReactNode {
-  // An open list keeps the choices it opened with, so that none moves under the
-  // pointer when a read that adds one is answered.
+  // An open list keeps the values it opened with, so that none moves under the
+  // pointer when a read that adds one is answered. What it says of each, and
+  // whether it is off, stays the newest.
   const [openedWith, setOpenedWith] = useState<typeof props.options | null>(
     null,
   );
-  const options = openedWith ?? props.options;
+  const options =
+    openedWith?.map(
+      (opened) =>
+        props.options.find(({ setting }) => setting === opened.setting) ??
+        opened,
+    ) ?? props.options;
   return (
     <span className="inline-flex max-w-full items-center gap-1.5">
       <Select
