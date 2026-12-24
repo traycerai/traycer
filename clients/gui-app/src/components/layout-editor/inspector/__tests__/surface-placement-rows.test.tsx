@@ -7,7 +7,7 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { RevertButton } from "@/components/layout-editor/inspector/inspector-row";
+import { RevertButton } from "@/components/ui/revert-button";
 import { LayoutFormHostContext } from "@/components/layout-editor/inspector/layout-form-host";
 import {
   ReadingWidthRow,
@@ -830,7 +830,7 @@ describe("the Composer area's Toolbar style row", () => {
   });
 });
 
-describe("<RevertButton /> (inspector-row.tsx)", () => {
+describe("<RevertButton />", () => {
   it("still calls onRevert with no [data-sortable-id]/[data-layout-form-row] row ancestor", () => {
     const onRevert = vi.fn();
     render(<RevertButton onRevert={onRevert} label="Revert something" />);

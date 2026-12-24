@@ -1,6 +1,6 @@
 import { useId, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
-import { RevertButton } from "@/components/layout-editor/inspector/inspector-row";
+import { RevertButton } from "@/components/ui/revert-button";
 import { useLayoutFormHost } from "@/components/layout-editor/inspector/layout-form-host";
 import { RowAvailabilityLine } from "@/components/layout-editor/inspector/rows/row-availability-line";
 import { useSortableRowPadding } from "@/components/layout-editor/inspector/sortable-row-padding";

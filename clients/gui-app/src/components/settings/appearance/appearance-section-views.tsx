@@ -24,6 +24,7 @@ import {
   IconColorsRow,
   PanelAnimationRows,
   PointerCursorsRow,
+  TerminalFontLink,
   ZoomRow,
 } from "@/components/settings/appearance/look-sections";
 import {
@@ -83,6 +84,7 @@ export const APPEARANCE_SECTION_VIEWS: Readonly<
       <>
         <ZoomRow />
         <FontRows />
+        <TerminalFontLink />
       </>,
     ),
   },

@@ -207,4 +207,52 @@ describe("contrast slider", () => {
     });
     expect(contrast()).toBe(100);
   });
+
+  it("lands on the shipped contrast when the arrow is pressed during a drag's save", async () => {
+    const { bridge, contrast } = await openContrast();
+    moveTo(110);
+    await bridge.untilHeld();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Revert Text and border contrast" }),
+    );
+    bridge.release(true);
+    await bridge.untilHeld();
+    bridge.release(true);
+    await waitFor(() => {
+      expect(contrast()).toBe(100);
+      expect(slider().value).toBe("100");
+      expect(screen.getByText("100%")).toBeTruthy();
+    });
+  });
+
+  it("shows the saved contrast again when the arrow's save is refused", async () => {
+    const { bridge, contrast } = await openContrast();
+    moveTo(110);
+    await bridge.untilHeld();
+    bridge.release(true);
+    await waitFor(() => {
+      expect(contrast()).toBe(110);
+    });
+
+    moveTo(120);
+    await bridge.untilHeld();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Revert Text and border contrast" }),
+    );
+    expect(slider().value).toBe("100");
+    expect(
+      screen.queryByRole("button", { name: "Revert Text and border contrast" }),
+    ).toBeNull();
+    bridge.release(true);
+    await bridge.untilHeld();
+    bridge.release(false);
+    await waitFor(() => {
+      expect(contrast()).toBe(120);
+      expect(slider().value).toBe("120");
+      expect(screen.getByText("120%")).toBeTruthy();
+    });
+    expect(
+      screen.getByRole("button", { name: "Revert Text and border contrast" }),
+    ).toBeTruthy();
+  });
 });

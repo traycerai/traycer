@@ -1,6 +1,11 @@
 import { useRef, useState, type ReactNode } from "react";
-import { RotateCcw } from "lucide-react";
+import { ArrowRight, RotateCcw } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
+import {
+  iconColorModeChanged,
+  LIBRARY_ROW_CHANGED,
+  SETTINGS_ROW_CHANGED,
+} from "@/components/settings/appearance/appearance-changes";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { EpicNodeIconColorPicker } from "@/components/settings/controls/node-icon-color-picker";
 import { FontPicker } from "@/components/settings/controls/font-picker";
@@ -26,7 +31,11 @@ import {
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import { trackedSettingSetter, trackSettingChanged } from "@/lib/analytics";
 import type { InstalledFont } from "@/lib/desktop-installed-fonts";
+import { navigateToSettingsAnchor } from "@/lib/settings-navigation";
+import { EMPTY_THEME_LIBRARY } from "@/lib/themes/theme-library-operations";
+import { cn } from "@/lib/utils";
 import { formatZoomPercent } from "@/lib/windows/format-zoom-percent";
+import { useSettingsDensity } from "@/providers/settings-density-context";
 import {
   DEFAULT_CODE_FONT_SIZE,
   DEFAULT_UI_FONT_SIZE,
@@ -43,39 +52,18 @@ import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 /** Until the desktop has listed this machine's fonts. */
 const NO_FONTS: readonly InstalledFont[] = [];
 
+/**
+ * The slider follows the pointer and the arrow keys at once; the theme takes
+ * a contrast only once it is saved. The row shows the last value moved to
+ * until its save settles, then the saved value, which is the previous one if
+ * the save failed. The arrow is one more move, so it outlasts a drag that is
+ * still saving.
+ */
 export function ContrastRow(): ReactNode {
   const contrast = useThemeLibraryStore((state) => state.contrast);
   const setAppearancePreference = useThemeLibraryStore(
     (state) => state.setAppearancePreference,
   );
-  return (
-    <SettingsRow
-      row={APPEARANCE.definitions.contrast}
-      control={
-        <ContrastControl
-          contrast={contrast}
-          setAppearancePreference={setAppearancePreference}
-        />
-      }
-    />
-  );
-}
-
-/**
- * The slider follows the pointer and the arrow keys at once; the theme takes
- * a contrast only once it is saved. The slider shows the last value moved to
- * until its save settles, then the saved value, which is the previous one if
- * the save failed.
- */
-function ContrastControl({
-  contrast,
-  setAppearancePreference,
-}: {
-  contrast: number;
-  setAppearancePreference: (preference: {
-    contrast: number;
-  }) => Promise<boolean>;
-}) {
   const [moved, setMoved] = useState<number | null>(null);
   const latestMove = useRef(0);
   const shown = moved ?? contrast;
@@ -88,21 +76,28 @@ function ContrastControl({
     });
   }
   return (
-    <div className="flex flex-wrap items-center justify-end gap-2">
-      <output className="text-ui-xs tabular-nums">{shown}%</output>
-      <input
-        type="range"
-        aria-label="Text and border contrast"
-        min={70}
-        max={130}
-        value={shown}
-        onChange={(event) => move(Number(event.target.value))}
-        className="accent-primary"
-      />
-      <Button variant="ghost" size="sm" onClick={() => move(100)}>
-        Reset
-      </Button>
-    </div>
+    <SettingsRow
+      row={APPEARANCE.definitions.contrast}
+      onRevert={
+        LIBRARY_ROW_CHANGED.contrast({ contrast: shown })
+          ? () => move(EMPTY_THEME_LIBRARY.contrast)
+          : undefined
+      }
+      control={
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <output className="text-ui-xs tabular-nums">{shown}%</output>
+          <input
+            type="range"
+            aria-label="Text and border contrast"
+            min={70}
+            max={130}
+            value={shown}
+            onChange={(event) => move(Number(event.target.value))}
+            className="accent-primary"
+          />
+        </div>
+      }
+    />
   );
 }
 
@@ -211,13 +206,17 @@ export function FontRows(): ReactNode {
       setAppearancePreference: state.setAppearancePreference,
     })),
   );
+  const ligaturesChanged = useThemeLibraryStore(
+    LIBRARY_ROW_CHANGED.fontLigatures,
+  );
   const fonts = useRunnerInstalledFontsQuery();
   return (
     <>
       <SettingsRow
         row={APPEARANCE.definitions.uiFont}
+        wideControl
         control={
-          <div className="flex flex-col items-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <FontPicker
               value={uiFontFamily}
               onChange={trackedSettingSetter(
@@ -249,8 +248,9 @@ export function FontRows(): ReactNode {
       />
       <SettingsRow
         row={APPEARANCE.definitions.codeFont}
+        wideControl
         control={
-          <div className="flex flex-col items-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <FontPicker
               value={codeFontFamily}
               onChange={trackedSettingSetter(
@@ -282,6 +282,7 @@ export function FontRows(): ReactNode {
       />
       <SettingsRow
         row={APPEARANCE.definitions.promptFont}
+        wideControl
         control={
           <div className="flex flex-wrap justify-end gap-2">
             <FontPicker
@@ -311,6 +312,14 @@ export function FontRows(): ReactNode {
       />
       <SettingsRow
         row={APPEARANCE.definitions.fontLigatures}
+        onRevert={
+          ligaturesChanged
+            ? () =>
+                void preferences.setAppearancePreference({
+                  fontLigatures: EMPTY_THEME_LIBRARY.fontLigatures,
+                })
+            : undefined
+        }
         control={
           <Switch
             checked={preferences.fontLigatures}
@@ -325,22 +334,55 @@ export function FontRows(): ReactNode {
   );
 }
 
+/** The one font that is not here, under the rows: the terminal's. */
+export function TerminalFontLink(): ReactNode {
+  const compact = useSettingsDensity() === "compact";
+  const { section, anchor } = APPEARANCE.definitions.terminalFont;
+  return (
+    <div
+      className={cn(
+        "text-muted-foreground",
+        compact ? "px-4 py-2.5" : "px-5 py-3",
+      )}
+    >
+      <Button
+        type="button"
+        variant="plain-link"
+        size="inline-xs-wrap"
+        onClick={() => {
+          navigateToSettingsAnchor(section, anchor);
+        }}
+      >
+        Terminal font is in Start page & tools
+        <ArrowRight aria-hidden className="size-3.5" />
+      </Button>
+    </div>
+  );
+}
+
 export function PointerCursorsRow(): ReactNode {
   const pointerCursors = useSettingsStore((state) => state.pointerCursors);
   const setPointerCursors = useSettingsStore(
     (state) => state.setPointerCursors,
   );
+  const changed = useSettingsStore(SETTINGS_ROW_CHANGED.pointerCursors);
+  const choose = trackedSettingSetter(
+    "appearance",
+    "pointerCursors",
+    setPointerCursors,
+  );
   return (
     <SettingsRow
       row={APPEARANCE.definitions.pointerCursors}
+      onRevert={
+        changed
+          ? () => choose(useSettingsStore.getInitialState().pointerCursors)
+          : undefined
+      }
       control={
         <Switch
           checked={pointerCursors}
-          onCheckedChange={trackedSettingSetter(
-            "appearance",
-            "pointerCursors",
-            setPointerCursors,
-          )}
+          onCheckedChange={choose}
           aria-label="Show a hand cursor over clickable controls"
         />
       }
@@ -357,10 +399,21 @@ export function PanelAnimationRows(): ReactNode {
       setAppearancePreference: state.setAppearancePreference,
     })),
   );
+  const animationsChanged = useThemeLibraryStore(
+    LIBRARY_ROW_CHANGED.panelAnimations,
+  );
   return (
     <>
       <SettingsRow
         row={APPEARANCE.definitions.panelAnimations}
+        onRevert={
+          animationsChanged
+            ? () =>
+                void preferences.setAppearancePreference({
+                  panelAnimations: EMPTY_THEME_LIBRARY.panelAnimations,
+                })
+            : undefined
+        }
         control={
           <Switch
             checked={preferences.panelAnimations}
@@ -415,26 +468,45 @@ export function IconColorsRow(): ReactNode {
   const resetArtifactIconColors = useSettingsStore(
     (state) => state.resetArtifactIconColors,
   );
+  const modeChanged = useSettingsStore(iconColorModeChanged);
+  const chooseMode = trackedSettingSetter(
+    "appearance",
+    "artifactIconColorMode",
+    setArtifactIconColorMode,
+  );
+  const byType = artifactIconColorMode === "byType";
   return (
     <SettingsRow
       row={APPEARANCE.definitions.artifactIconColors}
+      onRevert={
+        modeChanged
+          ? () =>
+              chooseMode(
+                useSettingsStore.getInitialState().artifactIconColorMode,
+              )
+          : undefined
+      }
       control={
-        <EpicNodeIconColorPicker
-          enabled={artifactIconColorMode === "byType"}
-          onEnabledChange={(enabled) => {
-            trackSettingChanged("appearance", "artifactIconColorMode");
-            setArtifactIconColorMode(enabled ? "byType" : "none");
-          }}
-          colors={artifactIconColors}
-          onChange={(type, color) => {
-            trackSettingChanged("appearance", "artifactIconColors");
-            setArtifactIconColor(type, color);
-          }}
-          onReset={() => {
-            trackSettingChanged("appearance", "artifactIconColors");
-            resetArtifactIconColors();
-          }}
+        <Switch
+          checked={byType}
+          onCheckedChange={(checked) => chooseMode(checked ? "byType" : "none")}
+          aria-label="Color icons by type"
         />
+      }
+      details={
+        byType ? (
+          <EpicNodeIconColorPicker
+            colors={artifactIconColors}
+            onChange={(type, color) => {
+              trackSettingChanged("appearance", "artifactIconColors");
+              setArtifactIconColor(type, color);
+            }}
+            onReset={() => {
+              trackSettingChanged("appearance", "artifactIconColors");
+              resetArtifactIconColors();
+            }}
+          />
+        ) : null
       }
     />
   );

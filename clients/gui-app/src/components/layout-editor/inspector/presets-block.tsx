@@ -11,7 +11,7 @@ import { APPLIED_CARD_CLASS } from "@/components/layout-editor/inspector/applied
 import type { LayoutArrangement } from "@/lib/layout/layout-arrangement";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
-import { RevertButton } from "@/components/layout-editor/inspector/inspector-row";
+import { RevertButton } from "@/components/ui/revert-button";
 import {
   arrangementChangeLine,
   panelChangeLines,
@@ -77,7 +77,8 @@ function setViewChangesOpen(open: boolean): void {
 
 /**
  * The Presets block: one card per preset, the `<Preset> · Modified` status
- * with its View changes list, and the helper saying what Apply keeps.
+ * with its View changes list, and in the editor the helper saying what Apply
+ * keeps.
  *
  * `reveal` brings the block on screen, for the apply toast's View changes: the
  * page picks its Layout presets section, the editor goes back to All settings.
@@ -182,14 +183,12 @@ export function PresetsBlock(props: {
         ) : null}
       </div>
       {open ? <ChangeList id={listId} snapshot={snapshot} /> : null}
-      <p
-        className={cn(
-          "border-t border-border/40 text-pretty text-ui-xs text-muted-foreground",
-          page ? "px-4 py-2.5" : "px-3.5 py-2",
-        )}
-      >
-        {PRESET_HELPER}
-      </p>
+      {/* The page says it under the section's name (`LAYOUT_AREAS`). */}
+      {page ? null : (
+        <p className="border-t border-border/40 px-3.5 py-2 text-pretty text-ui-xs text-muted-foreground">
+          {PRESET_HELPER}
+        </p>
+      )}
     </div>
   );
 }
@@ -538,4 +537,4 @@ export function ResetLayoutButton(): ReactNode {
 }
 
 const RESET_LAYOUT_DESCRIPTION =
-  "Every setting, and where everything sits, goes back to how the app shipped. This includes panel order, stacks, dividers, provider choices and the pinned breakdown.";
+  "Where things sit and how much shows goes back to how the app shipped, including panel order, stacks, dividers, provider choices and the pinned breakdown. Themes and fonts stay.";

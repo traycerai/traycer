@@ -1,5 +1,5 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { useSettingsRowDescriptionId } from "@/components/settings/settings-row-description";
 import { alwaysAvailable } from "@/lib/settings/settings-availability";
@@ -100,13 +100,6 @@ describe("SettingsRow", () => {
     if (controlWrapper === null) {
       throw new Error("expected SettingsRow control wrapper");
     }
-    // Shrink contract: the wrapper caps its own box (max-w-full) AND forces
-    // every direct child to respect that cap via [&>*]:max-w-full. A parent
-    // max-width alone never shrinks a child's explicit width (e.g. w-80) -
-    // only clips/overflows - so the child-targeting selector is required.
-    // shrink-0 alone would still overflow a narrower row on the wrapped line.
-    expect(controlWrapper.className).toContain("max-w-full");
-    expect(controlWrapper.className).toContain("[&>*]:max-w-full");
     expect(controlWrapper.className).toContain("shrink-0");
     expect(controlWrapper.className).toContain("ml-auto");
     expect(controlWrapper.className).toContain("justify-end");
@@ -117,40 +110,6 @@ describe("SettingsRow", () => {
       labelBlock.compareDocumentPosition(controlWrapper) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-  });
-
-  it("clamps a wider-than-row control with max-w-full on SettingsRow's control wrapper", () => {
-    // Regression for the pre-fix bug: a w-80 control (the real offender shape
-    // used by the artifact-icon-colors picker) kept overflowing after wrap when
-    // only shrink-0 was present. The clamp lives on SettingsRow's own wrapper
-    // (max-w-full + [&>*]:max-w-full) - the child keeps its fixed-width class
-    // in markup; the wrapper forces max-width:100% onto that child via CSS.
-    render(
-      <SettingsRow
-        row={ROWS.definitions.wideControl}
-        control={
-          <div className="w-80" data-testid="overflow-risk-control">
-            wide
-          </div>
-        }
-      />,
-    );
-
-    const control = screen.getByTestId("overflow-risk-control");
-    const controlWrapper = control.parentElement;
-    if (controlWrapper === null) {
-      throw new Error("expected SettingsRow control wrapper");
-    }
-    // Assert against SettingsRow's wrapper, not the wide child itself.
-    expect(controlWrapper).not.toBe(control);
-    expect(controlWrapper.className).toContain("max-w-full");
-    expect(controlWrapper.className).toContain("[&>*]:max-w-full");
-    expect(controlWrapper.className).toContain("shrink-0");
-    expect(controlWrapper.className).toContain("ml-auto");
-    // Child markup still declares w-80; the wrapper's [&>*]:max-w-full is what
-    // constrains it at layout time (jsdom has no layout - assert the class).
-    expect(control.className).toContain("w-80");
-    expect(control.className).not.toContain("max-w-full");
   });
 
   it("floors the label below md so a wide control takes its own line", () => {
@@ -436,6 +395,28 @@ describe("SettingsRow", () => {
       expect(label.textContent).toBe("Open links");
     });
   }
+
+  it("draws a revert button named from the label and calls it once", () => {
+    const onRevert = vi.fn();
+    const view = render(
+      <SettingsRow
+        row={ROWS.definitions.someLabel}
+        onRevert={onRevert}
+        control={<span>Value</span>}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Revert Some label" }));
+    expect(onRevert).toHaveBeenCalledTimes(1);
+    view.rerender(
+      <SettingsRow
+        row={ROWS.definitions.someLabel}
+        control={<span>Value</span>}
+      />,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Revert Some label" }),
+    ).toBeNull();
+  });
 });
 
 /** Stands in for a real settings control that opts into the description. */

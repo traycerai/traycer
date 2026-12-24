@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from "react";
-import { RevertButton } from "@/components/layout-editor/inspector/inspector-row";
+import { RevertButton } from "@/components/ui/revert-button";
 import { useLayoutFormHost } from "@/components/layout-editor/inspector/layout-form-host";
 import { RegionDisplayControl } from "@/components/layout-editor/inspector/region-controls";
 import { UsageProfilesList } from "@/components/layout-editor/inspector/usage-profiles";

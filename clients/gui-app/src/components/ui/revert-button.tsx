@@ -3,7 +3,10 @@ import { RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 
-/** The revert glyph every layout row, group header and preset draws (L-20). */
+/**
+ * The arrow beside a changed setting's name that puts it back: every Settings
+ * and layout-form row, group header and preset draws this one.
+ */
 export function RevertButton(props: {
   readonly onRevert: () => void;
   readonly label: string;
@@ -39,7 +42,9 @@ export function RevertButton(props: {
  * re-render nothing here can observe.
  */
 function keepFocusInRow(button: HTMLElement): void {
-  const row = button.closest("[data-sortable-id], [data-layout-form-row]");
+  const row = button.closest(
+    "[data-sortable-id], [data-layout-form-row], [data-settings-row]",
+  );
   if (row === null) return;
   const next = [
     ...row.querySelectorAll<HTMLElement>(

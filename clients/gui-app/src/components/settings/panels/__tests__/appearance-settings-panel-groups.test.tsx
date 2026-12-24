@@ -351,7 +351,10 @@ function goToArea(label: string): void {
       screen.getByRole("tab", { name: "Start page & tools" }),
     );
   }
-  fireEvent.mouseDown(screen.getByRole("tab", { name: label }));
+  // A section that holds a change says so in its name.
+  fireEvent.mouseDown(
+    screen.getByRole("tab", { name: new RegExp(`^${label}(, changed)?$`) }),
+  );
 }
 
 function areaPanel(label: string): HTMLElement {

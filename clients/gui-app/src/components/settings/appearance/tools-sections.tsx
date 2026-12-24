@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { SETTINGS_ROW_CHANGED } from "@/components/settings/appearance/appearance-changes";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { FontPicker } from "@/components/settings/controls/font-picker";
 import { NullableFontSizeInput } from "@/components/settings/controls/nullable-font-size-input";
@@ -15,7 +16,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { useRunnerInstalledFontsQuery } from "@/hooks/runner/use-runner-installed-fonts-query";
 import { useEffectiveTerminalFont } from "@/hooks/settings/use-effective-terminal-font";
-import { trackedSettingSetter, trackSettingChanged } from "@/lib/analytics";
+import { trackedSettingSetter } from "@/lib/analytics";
 import {
   isOfficeViewChoice,
   OFFICE_VIEW_CHOICES,
@@ -62,6 +63,18 @@ export function TerminalSection(): ReactNode {
   );
   const setTerminalCursorBlink = useSettingsStore(
     (state) => state.setTerminalCursorBlink,
+  );
+  const cursorChanged = useSettingsStore(SETTINGS_ROW_CHANGED.terminalCursor);
+  const chooseCursor = trackedSettingSetter<TerminalCursorStyle>(
+    "appearance",
+    "terminalCursorStyle",
+    setTerminalCursorStyle,
+  );
+  const blinkChanged = useSettingsStore(SETTINGS_ROW_CHANGED.blinkCursor);
+  const chooseBlink = trackedSettingSetter(
+    "appearance",
+    "terminalCursorBlink",
+    setTerminalCursorBlink,
   );
   const fonts = useRunnerInstalledFontsQuery();
   const compact = useSettingsDensity() === "compact";
@@ -110,27 +123,35 @@ export function TerminalSection(): ReactNode {
             />
             <SettingsRow
               row={APPEARANCE.definitions.terminalCursor}
+              onRevert={
+                cursorChanged
+                  ? () =>
+                      chooseCursor(
+                        useSettingsStore.getInitialState().terminalCursorStyle,
+                      )
+                  : undefined
+              }
               control={
                 <TerminalCursorStylePicker
                   value={terminalCursorStyle}
-                  onChange={trackedSettingSetter<TerminalCursorStyle>(
-                    "appearance",
-                    "terminalCursorStyle",
-                    setTerminalCursorStyle,
-                  )}
+                  onChange={chooseCursor}
                 />
               }
             />
             <SettingsRow
               row={APPEARANCE.definitions.blinkCursor}
+              onRevert={
+                blinkChanged
+                  ? () =>
+                      chooseBlink(
+                        useSettingsStore.getInitialState().terminalCursorBlink,
+                      )
+                  : undefined
+              }
               control={
                 <Switch
                   checked={terminalCursorBlink}
-                  onCheckedChange={trackedSettingSetter(
-                    "appearance",
-                    "terminalCursorBlink",
-                    setTerminalCursorBlink,
-                  )}
+                  onCheckedChange={chooseBlink}
                   aria-label="Blink terminal cursor"
                 />
               }
@@ -234,16 +255,26 @@ export function WorkerOfficeViewRow(): ReactNode {
   const setAgentOfficeDefaultView = useSettingsStore(
     (state) => state.setAgentOfficeDefaultView,
   );
+  const changed = useSettingsStore(SETTINGS_ROW_CHANGED.agentOfficeDefaultView);
+  const choose = trackedSettingSetter(
+    "appearance",
+    "agentOfficeDefaultView",
+    setAgentOfficeDefaultView,
+  );
   return (
     <SettingsRow
       row={APPEARANCE.definitions.agentOfficeDefaultView}
+      onRevert={
+        changed
+          ? () =>
+              choose(useSettingsStore.getInitialState().agentOfficeDefaultView)
+          : undefined
+      }
       control={
         <Select
           value={agentOfficeDefaultView}
           onValueChange={(value) => {
-            if (!isOfficeViewChoice(value)) return;
-            trackSettingChanged("appearance", "agentOfficeDefaultView");
-            setAgentOfficeDefaultView(value);
+            if (isOfficeViewChoice(value)) choose(value);
           }}
         >
           <SelectTrigger

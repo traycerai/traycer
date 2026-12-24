@@ -305,7 +305,7 @@ export const LAYOUT_MEMBERS = {
     search: { contributesTo: "resetLayout" },
     label: "Reset layout",
     description:
-      "Every setting, and where everything sits, goes back to how the app shipped.",
+      "Where things sit and how much shows goes back to how the app shipped. Themes and fonts stay.",
     availableWhen: alwaysAvailable,
     keywords: [],
   },

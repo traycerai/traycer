@@ -99,6 +99,8 @@ describe("<AppearanceSettingsPanel /> zoom control", () => {
         screen.getByRole("combobox", { name: "Display zoom" }).textContent,
       ).toContain("125%");
     });
+    // Zoom is the computer's own, so no section counts it as a change.
+    expect(screen.queryByRole("tab", { name: /, changed$/ })).toBeNull();
   });
 
   it("hides the Display zoom row without the desktop bridge", () => {

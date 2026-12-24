@@ -16,6 +16,7 @@ import {
 } from "@/components/layout-editor/inspector/presets-block";
 import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
 import { LAYOUT_PRESET_IDS, PRESET_LABELS } from "@/lib/layout/layout-presets";
+import { EMPTY_THEME_LIBRARY } from "@/lib/themes/theme-library-operations";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { DEFAULT_SIDEBAR_WIDTH_PX } from "@/stores/epics/left-panel-store";
@@ -23,6 +24,8 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 
 const toast = vi.hoisted(() => Object.assign(vi.fn(), { dismiss: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
@@ -32,6 +35,8 @@ beforeEach(() => {
   useLayoutStore.setState({
     ...DEFAULT_LAYOUT_SNAPSHOT,
   });
+  useSettingsStore.setState(useSettingsStore.getInitialState(), true);
+  useThemeLibraryStore.setState(EMPTY_THEME_LIBRARY);
   useLayoutEditorStore.getState().endSession();
   toast.mockClear();
   toast.dismiss.mockClear();
@@ -226,6 +231,31 @@ describe("Reset layout's confirm, in both hosts (L-20, P-6)", () => {
       );
     },
   );
+});
+
+describe("Reset layout and what is not layout", () => {
+  it("leaves the themes and the fonts as they are", () => {
+    useSettingsStore.setState({ uiFontFamily: "Inter", codeFontSize: 14 });
+    useThemeLibraryStore.setState({
+      selected: { light: null, dark: "dracula" },
+      promptFontSize: 18,
+      contrast: 110,
+    });
+    const settings = useSettingsStore.getState();
+    const library = useThemeLibraryStore.getState();
+    act(() => {
+      useLayoutStore.getState().setArrangement({
+        ...DEFAULT_ARRANGEMENT,
+        sidebarSide: "right",
+      });
+    });
+    render(<ResetLayoutButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Reset layout…" }));
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
+    expect(useSettingsStore.getState()).toBe(settings);
+    expect(useThemeLibraryStore.getState()).toBe(library);
+  });
 });
 
 describe("Reset layout… tracks resetWouldChange, not just the visible dot (item 6)", () => {
@@ -436,5 +466,24 @@ describe("a preset's miniature of the task's side column", () => {
     expect(
       name.compareDocumentPosition(icon) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).not.toBe(0);
+  });
+});
+
+describe("what a preset replaces", () => {
+  it("says what a preset replaces in the inspector and not on the page", () => {
+    const { rerender } = render(<PresetsBlock reveal={() => undefined} />);
+    expect(
+      screen.getByText(/Applying a preset replaces display and style choices/),
+    ).toBeTruthy();
+    rerender(
+      <LayoutFormHostContext value="page">
+        <PresetsBlock reveal={() => undefined} />
+      </LayoutFormHostContext>,
+    );
+    expect(
+      screen.queryByText(
+        /Applying a preset replaces display and style choices/,
+      ),
+    ).toBeNull();
   });
 });

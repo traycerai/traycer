@@ -183,6 +183,16 @@ export const DEFAULT_EPIC_NODE_ICON_COLORS: EpicNodeIconColors = {
   file: "#94a3b8",
   terminal: "#94a3b8",
 };
+
+/** Whether any kind has a color of its own. By value: a saved set is a copy. */
+export function hasCustomEpicNodeIconColors(
+  colors: EpicNodeIconColors,
+): boolean {
+  return EPIC_NODE_KINDS.some(
+    (kind) => colors[kind] !== DEFAULT_EPIC_NODE_ICON_COLORS[kind],
+  );
+}
+
 function createEpicNodeIconColors(
   getColor: (kind: EpicNodeKind) => string,
 ): EpicNodeIconColors {

@@ -1,7 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
-import { RevertButton } from "@/components/layout-editor/inspector/inspector-row";
+import { RevertButton } from "@/components/ui/revert-button";
 import { useLayoutUsage } from "@/components/layout-editor/inspector/use-layout-usage";
 import {
   OrderGroupHeader,

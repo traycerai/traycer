@@ -439,7 +439,7 @@ test.describe("in the dialog", () => {
   for (const { width, height, textSize, owner } of [
     { width: 1000, height: 450, textSize: 15, owner: "page" },
     { width: 1200, height: 500, textSize: 20, owner: "page" },
-    { width: 1200, height: 864, textSize: 15, owner: "rows" },
+    { width: 1200, height: 700, textSize: 15, owner: "rows" },
   ]) {
     test(`a wheel reaches the last row at ${String(width)}x${String(height)}, text size ${String(textSize)}`, async () => {
       const page = dialog();
@@ -933,5 +933,145 @@ test.describe("the theme tiles", () => {
     await expectStacked(page);
     await expectNamesWhole(page);
     await page.close();
+  });
+});
+
+/** An element's width, and the room its settings row has for it. */
+function widthInRow(
+  node: Locator,
+): Promise<{ readonly width: number; readonly room: number }> {
+  return node.evaluate((element) => {
+    const row = element.closest("[data-settings-row]");
+    if (row === null) throw new Error("the element is in no settings row");
+    const { paddingLeft, paddingRight } = getComputedStyle(row);
+    return {
+      width: element.getBoundingClientRect().width,
+      room:
+        row.clientWidth -
+        Number.parseFloat(paddingLeft) -
+        Number.parseFloat(paddingRight),
+    };
+  });
+}
+
+test.describe("a settings row's control", () => {
+  const dialog = sharedPage("kind=settings&section=appearance", 1500);
+  let phonePage: Page | null = null;
+
+  test.beforeAll(async ({ browser }) => {
+    phonePage = await browser.newPage({
+      baseURL: test.info().project.use.baseURL,
+      viewport: { width: 390, height: 844 },
+      reducedMotion: "reduce",
+    });
+    for (const page of [dialog(), phonePage]) {
+      await page.route("**/start-page/wallpapers/v1.json", (route) =>
+        route.fulfill({
+          json: {
+            version: 1,
+            wallpapers: Array.from({ length: 8 }, (_, index) => ({
+              id: `paper-${String(index)}`,
+              title: `Paper ${String(index)}`,
+              full: { path: "full.webp", sha256: "0".repeat(64), bytes: 1 },
+              thumb: { path: "thumb.webp" },
+            })),
+          },
+        }),
+      );
+    }
+    await phonePage.goto(
+      `${fixture("settings-modal-only")}?phone=1&path=/settings/appearance`,
+    );
+    await phonePage.waitForFunction(
+      () => window.__settingsModalOnly?.ready === true,
+    );
+  });
+  test.afterAll(async () => {
+    await phonePage?.close();
+  });
+
+  /** The dialog at its three sizes, then the phone's page, at `section`. */
+  async function atEachSize(
+    section: string,
+    check: (page: Page, width: number) => Promise<void>,
+  ): Promise<void> {
+    if (phonePage === null) throw new Error("the phone page did not open");
+    for (const { page, width, height } of [
+      { page: dialog(), width: 1500, height: 1080 },
+      { page: dialog(), width: 1200, height: 864 },
+      { page: dialog(), width: 900, height: 800 },
+      { page: phonePage, width: 390, height: 844 },
+    ]) {
+      await setWindow(page, width, height, 15);
+      await openSection(page, section);
+      await check(page, width);
+      expect(await misfits(page), `${String(width)}px wide`).toEqual([]);
+    }
+  }
+
+  test("a font's picker and size share the name's line, or stand under it", async () => {
+    await atEachSize("typography", async (page, width) => {
+      for (const font of ["Interface font", "Code font", "Prompt font"]) {
+        const row = page.locator("[data-settings-row]", {
+          has: page.getByRole("button", { name: font, exact: true }),
+        });
+        const words = await boxOf(row.locator("> :first-child"));
+        const name = await boxOf(row.getByText(font, { exact: true }));
+        for (const control of [
+          await boxOf(row.getByRole("button", { name: font, exact: true })),
+          await boxOf(row.getByRole("spinbutton")),
+        ]) {
+          const place = `${font}, ${String(width)}px wide`;
+          if (width === 1500) {
+            expect(control.y, place).toBeLessThan(name.y + name.height);
+          } else {
+            expect(control.y, place).toBeGreaterThanOrEqual(
+              words.y + words.height,
+            );
+          }
+        }
+      }
+    });
+  });
+
+  test("the wallpapers and the icon colors fill their row", async () => {
+    for (const { section, item } of [
+      { section: "startPage", item: "Paper 0" },
+      { section: "iconColors", item: "Agent icon color" },
+    ]) {
+      await atEachSize(section, async (page, width) => {
+        const grid = page
+          .locator("[data-settings-row] .grid")
+          .filter({ has: page.getByLabel(item, { exact: true }) });
+        await expect(grid).toBeVisible();
+        const { width: filled, room } = await widthInRow(grid);
+        expect(
+          Math.abs(filled - room),
+          `${section}, ${String(width)}px wide`,
+        ).toBeLessThanOrEqual(1);
+      });
+    }
+  });
+
+  test("a control keeps the limit it sets, and one without a limit stops at the row", async () => {
+    await atEachSize("workerOffice", async (page) => {
+      const picker = page.getByRole("combobox", {
+        name: "Worker office default view",
+      });
+      expect((await boxOf(picker)).width).toBeCloseTo(8 * 15, 0);
+      await picker.evaluate((node) => {
+        const wide = document.createElement("div");
+        wide.dataset.testid = "wide-control";
+        wide.style.cssText = "flex: none; width: 200vw; height: 1px";
+        node.before(wide);
+      });
+      const wide = page.getByTestId("wide-control");
+      const { width, room } = await widthInRow(wide);
+      await wide.evaluate((node) => {
+        node.remove();
+      });
+      expect(width).toBeLessThanOrEqual(room + 1);
+      expect(width).toBeGreaterThan(8 * 15);
+    });
   });
 });

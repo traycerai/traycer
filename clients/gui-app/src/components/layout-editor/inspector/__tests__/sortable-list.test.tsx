@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { armLayoutDrag } from "@/components/layout-editor/canvas/drag-engine";
 import { LayoutFormHostContext } from "@/components/layout-editor/inspector/layout-form-host";
 import { InspectorShell } from "@/components/layout-editor/inspector/inspector-shell";
-import { RevertButton } from "@/components/layout-editor/inspector/inspector-row";
+import { RevertButton } from "@/components/ui/revert-button";
 import { RegionDisplayControl } from "@/components/layout-editor/inspector/region-controls";
 import {
   BARE_ROW,

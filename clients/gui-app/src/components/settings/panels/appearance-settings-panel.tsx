@@ -7,6 +7,7 @@ import {
 } from "@/components/layout-editor/inspector/layout-areas";
 import { LayoutFormHostContext } from "@/components/layout-editor/inspector/layout-form-host";
 import { LayoutUsageProvider } from "@/components/layout-editor/inspector/provider-limit-windows";
+import { useAppearanceSectionChanged } from "@/components/settings/appearance/appearance-changes";
 import { APPEARANCE_SECTION_VIEWS } from "@/components/settings/appearance/appearance-section-views";
 import {
   APPEARANCE_TABS,
@@ -87,6 +88,7 @@ export function AppearanceSettingsPanel(): ReactNode {
     if (root !== null && isVisible(root)) pickSection("presets");
   };
   const layoutArea = layoutAreaOf(section);
+  const sectionChanged = useAppearanceSectionChanged();
 
   const renderTab = (entry: AppearanceTab): ReactNode =>
     entry.id === "layout" ? (
@@ -109,7 +111,7 @@ export function AppearanceSettingsPanel(): ReactNode {
         tab={entry}
         section={section}
         onPick={pickSection}
-        isChanged={neverChanged}
+        isChanged={sectionChanged}
       />
     );
 
@@ -280,11 +282,6 @@ function LayoutTabSections(
 /** `section` as one of the layout form's areas, or `null` on another tab. */
 function layoutAreaOf(section: AppearanceSectionId): LayoutAreaId | null {
   return LAYOUT_AREAS.find((area) => area.id === section)?.id ?? null;
-}
-
-/** Look and Start page & tools show no dot. */
-function neverChanged(): boolean {
-  return false;
 }
 
 /** The section a landing on this page is in. */
