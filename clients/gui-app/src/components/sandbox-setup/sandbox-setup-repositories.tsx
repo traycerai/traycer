@@ -63,7 +63,9 @@ function repositoryRows(
     };
   });
   const approvedKeys = new Set(
-    versions.flatMap(({ approved }) => approved.map(sandboxSetupRepositoryKey)),
+    platforms.flatMap(({ settings }) =>
+      (settings.approved?.repositories ?? []).map(sandboxSetupRepositoryKey),
+    ),
   );
   const rows = new Map<string, RepositoryRow>();
   const place = (
@@ -241,8 +243,9 @@ interface RepositoryActionsProps {
 }
 
 function RepositoryActions(props: RepositoryActionsProps) {
-  const { state } = props.row;
-  if (state === "Waiting" || state === "Removing") return null;
+  const { state, failedBuild, removable } = props.row;
+  const empty = failedBuild === undefined && !removable;
+  if (empty || state === "Removing") return null;
   return <RepositoryMenu {...props} />;
 }
 

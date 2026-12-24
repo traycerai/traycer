@@ -5854,6 +5854,17 @@ describe("the setup's repositories", () => {
     expect(actionsButton(widget)).toBeNull();
   });
 
+  it("offers no Remove for a repository only a platform with no approved setup runs", async () => {
+    serveBoth(linux, { ...linux, approved: null, running: [widget] });
+    renderSettings(queryClient());
+
+    await screen.findByRole("tab", { name: "Windows" });
+    const listed = await repositoryRow(widget);
+    expect(within(listed).getByText("Included")).toBeTruthy();
+    expect(actionsButton(widget)).toBeNull();
+    expect(actionsButton(both)).toBeTruthy();
+  });
+
   function EditablePage() {
     const setup = useSandboxSetupTab(environmentId);
     return (
@@ -5871,18 +5882,18 @@ describe("the setup's repositories", () => {
     { who: "a viewer", canEdit: false },
   ])("offers $who changes only with the right to edit", async ({ canEdit }) => {
     serve("settings", {
-      ...platformBody({ ...linux, approved: null, running: [widget] }),
+      ...platformBody({ ...linux, approved: null, running: [] }),
       canEdit,
     });
-    state.accountResponses.set("windows-settings", missingRoute);
+    serve("windows-settings", { ...platformBody(linux), canEdit });
     render(
       <QueryClientProvider client={queryClient()}>
         <EditablePage />
       </QueryClientProvider>,
     );
 
-    await repositoryRow(widget);
-    expect(actionsButton(widget) !== null).toBe(canEdit);
+    await repositoryRow(both);
+    expect(actionsButton(both) !== null).toBe(canEdit);
     for (const name of ["Add repository", "Set up with an agent"])
       expect(screen.queryByRole("button", { name }) !== null).toBe(canEdit);
   });
