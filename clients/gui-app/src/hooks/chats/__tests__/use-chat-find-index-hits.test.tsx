@@ -120,6 +120,7 @@ describe("useChatFindIndexHits", () => {
     ]);
     expect(result.current).toMatchObject({
       kind: "ready",
+      corpus: "conversation",
       hits: [HIT],
       pages: 3,
       more: true,

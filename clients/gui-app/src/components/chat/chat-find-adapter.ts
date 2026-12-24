@@ -451,10 +451,12 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
    * candidate is read before the step may land on it (see
    * {@link settlePendingRead}); a press in the same direction while one is
    * being read waits for it, since skipping an unread candidate could skip a
-   * real match.
+   * real match. With no counted stop to start from, either key starts at the
+   * newest candidate, the one nearest the reader, and walks back.
    */
-  private step(direction: 1 | -1): void {
+  private step(pressed: 1 | -1): void {
     if (this.snapshot.query.length === 0) return;
+    const direction = this.stops.length === 0 ? -1 : pressed;
     const cancelling = this.pendingRead !== null;
     if (this.pendingRead !== null) {
       if (this.pendingRead.direction === direction) {
@@ -1241,6 +1243,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     return chatFindIndexCoverageMessage(
       unread,
       answer.kind === "ready" && answer.more,
+      answer.kind === "ready" ? answer.corpus : "transcript",
     );
   }
 

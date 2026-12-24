@@ -1455,6 +1455,68 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
     expect(adapter.getSnapshot()).toMatchObject({ current: 1, total: 1 });
   });
 
+  it.each(["next", "previous"] as const)(
+    "with no loaded match, %s starts at the newest older hit and walks back",
+    async (key) => {
+      const host = hostFixture(
+        fakeFind([
+          { messageId: "u-near", createdAt: 20, text: "near needle" },
+          { messageId: "u-far", createdAt: 10, text: "far needle" },
+        ]),
+      );
+      const find = renderFind({
+        initial: transcriptOf(
+          [
+            userSpec("u-far", 10, "far needle", false),
+            userSpec("u-near", 20, "near needle", false),
+            userSpec("u-new", 100, "nothing here", true),
+          ],
+          null,
+        ),
+        client: host.client,
+        queryClient: host.queryClient,
+        scroller,
+        requestIndexJump,
+        requestIndexRead,
+        support: null,
+      });
+      const adapter = find.getAdapter();
+      act(() => {
+        void adapter.search({
+          requestId: 1,
+          query: "needle",
+          matchCase: false,
+        });
+      });
+      await waitFor(() => {
+        expect(adapter.getSnapshot().coverageMessage).toBe(
+          CAVEAT_MAY_MATCH_MANY(2),
+        );
+      });
+
+      act(() => {
+        void adapter[key]();
+      });
+      expect(requestIndexRead).toHaveBeenLastCalledWith({
+        messageId: "u-near",
+        target: "u-near",
+      });
+      // The same key again waits for that read rather than starting another.
+      act(() => {
+        void adapter[key]();
+      });
+      expect(requestIndexRead).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        find.getController().onIndexReadFailed("u-near");
+      });
+      expect(requestIndexRead).toHaveBeenLastCalledWith({
+        messageId: "u-far",
+        target: "u-far",
+      });
+    },
+  );
+
   it("F14-13: a fresh search re-treats a previously-failed candidate as an unread candidate again", async () => {
     const host = hostFixture(
       fakeFind([
