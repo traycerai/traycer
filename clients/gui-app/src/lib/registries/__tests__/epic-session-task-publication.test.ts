@@ -1,4 +1,4 @@
-import { act, waitFor } from "@testing-library/react";
+import { act } from "@testing-library/react";
 import { artifactSubscribeServerFrameSchemaV15 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { epicStateSubscribeServerFrameSchemaV20 } from "@traycer/protocol/host/epic/state-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
@@ -120,6 +120,11 @@ it("keeps a mounted unacknowledged edit while publication selects the paged pair
   const v2 = epicStateSubscribeServerFrameSchemaV20.parse(
     poolStateLaneSnapshot(publishedEpoch, "Published task"),
   );
+  const indexReady = Promise.withResolvers<void>();
+  const stopWaitingForIndex = controller.subscribe(() => {
+    if (current().artifactIndexSession !== null) indexReady.resolve();
+  });
+  onTestFinished(stopWaitingForIndex);
   await act(async () => {
     successor.status.onConnectionStatus("open", null, null, null);
     successor.status.onPairSupport?.(true);
@@ -135,7 +140,8 @@ it("keeps a mounted unacknowledged edit while publication selects the paged pair
     successor.state.onV2Frame?.(v2);
     await secondWorker.flush();
   });
-  await waitFor(() => expect(current().artifactIndexSession).not.toBeNull());
+  await indexReady.promise;
+  stopWaitingForIndex();
   expect(index.sessions).toHaveLength(1);
   expect(current().handle?.store.getState().artifactRecordMode).toMatchObject({
     pair: "state2Index1",
