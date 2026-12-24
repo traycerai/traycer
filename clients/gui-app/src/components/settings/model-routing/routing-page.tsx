@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
+import { v4 as uuidv4 } from "uuid";
 import type { TierCandidate } from "@traycer/protocol/host/fallback-policy";
 import type { GuiHarnessId } from "@traycer/protocol/host/agent/shared";
 import { ConfigurationConflict } from "@/components/settings/environment/configuration-conflict";
@@ -37,7 +38,6 @@ interface RoutingPageProps {
 }
 
 const UNDO_SHOWN_MS = 8_000;
-const UNDO_TOAST_ID = "model-routing-undo";
 const SAVED_SHOWN_MS = 2_000;
 
 type RoutingTab = "tiers" | "steps";
@@ -116,6 +116,10 @@ function ReadyRoutingPage(
   const [testing, setTesting] = useState(false);
   const [testPick, setTestPick] = useState<TierCandidate | null>(null);
   const testId = useId();
+  // One toast per page, under an id no other page shares: the toaster takes a
+  // toast away some frames after it is told to, and must not take the next
+  // page's with it.
+  const [undoToastId] = useState(() => `model-routing-undo-${uuidv4()}`);
   const testButton = useRef<HTMLButtonElement | null>(null);
   const tabBody = useRef<HTMLDivElement | null>(null);
 
@@ -127,10 +131,10 @@ function ReadyRoutingPage(
   useEffect(() => {
     // A failed or lost save already put the deleted thing back.
     if (status.kind === "failed" || status.kind === "conflict")
-      toast.dismiss(UNDO_TOAST_ID);
-  }, [status]);
+      toast.dismiss(undoToastId);
+  }, [status, undoToastId]);
   // The undo edits this page's draft, so it goes when the page does.
-  useEffect(() => () => void toast.dismiss(UNDO_TOAST_ID), []);
+  useEffect(() => () => void toast.dismiss(undoToastId), [undoToastId]);
 
   const harnessIds = [
     ...new Set(
@@ -267,7 +271,7 @@ function ReadyRoutingPage(
                   selectedKey={selectedKey}
                   onSelect={setSelectedKey}
                   onEdit={edit}
-                  onUndoable={offerUndo}
+                  onUndoable={(undo) => offerUndo(undoToastId, undo)}
                   onShowSteps={() => setTab("steps")}
                 />
               </TabsContent>
@@ -289,9 +293,9 @@ function ReadyRoutingPage(
   );
 }
 
-function offerUndo(undo: RoutingUndo): void {
+function offerUndo(toastId: string, undo: RoutingUndo): void {
   toast(undo.text, {
-    id: UNDO_TOAST_ID,
+    id: toastId,
     duration: UNDO_SHOWN_MS,
     action: {
       label: "Undo",

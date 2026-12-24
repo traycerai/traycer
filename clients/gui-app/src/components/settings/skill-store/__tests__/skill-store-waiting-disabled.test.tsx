@@ -18,6 +18,8 @@ import {
   SkillStoreShell,
   UNAVAILABLE_WHILE_WAITING,
   botRow,
+  byBot,
+  bySource,
   chooseSkillMode,
   environmentRow,
   expectRemoveOffForWaiting,
@@ -26,6 +28,7 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPage,
+  openModeSelect,
   openMoreMenu,
   tooltipOf,
   unmountSkillsPage,
@@ -236,6 +239,177 @@ function openTooltipOf(item: HTMLElement): string | null {
     ? null
     : (document.getElementById(tooltipId)?.textContent ?? null);
 }
+
+describe("what the dropdown says of what waits", () => {
+  const PROPOSAL = waitingChange({ version: "notes-w1", name: "notes" });
+  const SECOND_PROPOSAL = waitingChange({
+    version: "notes-w2",
+    name: "notes",
+    by: byBot("Release bot"),
+  });
+  const IN_PERSONAL = waitingChange({
+    version: "notes-w3",
+    name: "notes",
+    environment: { kind: "user", name: "Dana" },
+  });
+  const UPDATE = waitingChange({
+    version: "notes-u1",
+    name: "notes",
+    by: bySource("acme/skills"),
+  });
+  const IMPORTED: ListedSkill["source"] = listedSkill({
+    skillId: "notes",
+    source: { kind: "repo", label: "acme/skills", customized: false },
+  }).source;
+
+  it.each([
+    {
+      case: "nothing more while nothing waits",
+      fields: { mode: "supervised", waiting: [] },
+      expected: [
+        "Self-evolving Agents change it at once.",
+        "Supervised Nothing changes until an admin accepts it.",
+        "Frozen Agents can't change it.",
+      ],
+    },
+    {
+      case: "that Self-evolving puts the one change in use",
+      fields: { mode: "supervised", waiting: [PROPOSAL] },
+      expected: [
+        "Self-evolving Agents change it at once. The change that waits is then in use.",
+        "Supervised Nothing changes until an admin accepts it.",
+        "Frozen Agents can't change it.",
+      ],
+    },
+    {
+      case: "so before what it says of the repository's updates",
+      fields: { mode: "supervised", waiting: [PROPOSAL], source: IMPORTED },
+      expected: [
+        "Auto-update Always the repository's version. An agent's change waits for an admin.",
+        "Supervised Nothing changes until an admin accepts it, an update from acme/skills included.",
+        "Self-evolving Agents change it at once. The change that waits is then in use. An update from acme/skills waits for an admin.",
+        "Frozen Agents can't change it, and no update from acme/skills arrives.",
+      ],
+    },
+    {
+      case: "nothing more while only the repository's update waits",
+      fields: { mode: "supervised", waiting: [UPDATE], source: IMPORTED },
+      expected: [
+        "Auto-update Always the repository's version. An agent's change waits for an admin.",
+        "Supervised Nothing changes until an admin accepts it, an update from acme/skills included.",
+        "Self-evolving Agents change it at once. An update from acme/skills waits for an admin.",
+        "Frozen Agents can't change it, and no update from acme/skills arrives.",
+      ],
+    },
+    {
+      case: "that a removal has to be decided first",
+      fields: { mode: "supervised", waiting: [{ ...PROPOSAL, gone: true }] },
+      expected: [
+        "(off) Self-evolving Decide on what waits first.",
+        "Supervised Nothing changes until an admin accepts it.",
+        "Frozen Agents can't change it.",
+      ],
+    },
+    {
+      case: "that several changes have to be decided first",
+      fields: { mode: "frozen", waiting: [PROPOSAL, SECOND_PROPOSAL] },
+      expected: [
+        "(off) Self-evolving Decide on what waits first.",
+        "Supervised Nothing changes until an admin accepts it.",
+        "Frozen Agents can't change it.",
+      ],
+    },
+    {
+      case: "on Self-evolving, that every other setting takes the change out of use",
+      fields: { mode: "self_evolving", waiting: [PROPOSAL] },
+      expected: [
+        "Self-evolving Agents change it at once.",
+        "Supervised Nothing changes until an admin accepts it. The change in use then stops until an admin accepts it.",
+        "Frozen Agents can't change it. The change in use then stops until an admin accepts it.",
+      ],
+    },
+    {
+      case: "on Self-evolving, the same of several changes",
+      fields: { mode: "self_evolving", waiting: [PROPOSAL, SECOND_PROPOSAL] },
+      expected: [
+        "Self-evolving Agents change it at once.",
+        "Supervised Nothing changes until an admin accepts it. The changes in use then stop until an admin accepts them.",
+        "Frozen Agents can't change it. The changes in use then stop until an admin accepts them.",
+      ],
+    },
+    {
+      case: "on Self-evolving, where the change is in use when that is only in a member's Personal",
+      fields: { mode: "self_evolving", waiting: [IN_PERSONAL] },
+      expected: [
+        "Self-evolving Agents change it at once.",
+        "Supervised Nothing changes until an admin accepts it. The change in use in a member's Personal then stops until an admin accepts it.",
+        "Frozen Agents can't change it. The change in use in a member's Personal then stops until an admin accepts it.",
+      ],
+    },
+    {
+      case: "on Self-evolving, nothing more while only the repository's update waits",
+      fields: { mode: "self_evolving", waiting: [UPDATE], source: IMPORTED },
+      expected: [
+        "Auto-update Always the repository's version. An agent's change waits for an admin.",
+        "Supervised Nothing changes until an admin accepts it, an update from acme/skills included.",
+        "Self-evolving Agents change it at once. An update from acme/skills waits for an admin.",
+        "Frozen Agents can't change it, and no update from acme/skills arrives.",
+      ],
+    },
+  ] satisfies ReadonlyArray<{
+    readonly case: string;
+    readonly fields: Partial<ListedSkill>;
+    readonly expected: readonly string[];
+  }>)("says $case", async ({ fields, expected }) => {
+    mountSkillsPage(shellOf(notes("v1", fields)), "team", "admin");
+    const listbox = openModeSelect(await openNotes(userEvent.setup()));
+
+    const said = within(listbox)
+      .getAllByRole("option")
+      .map((option) => {
+        const off = option.getAttribute("aria-disabled") === "true";
+        const [name, line] = Array.from(
+          option.querySelectorAll("span span span"),
+          (part) => part.textContent,
+        );
+        return `${off ? "(off) " : ""}${name} ${line}`;
+      });
+    expect(said).toEqual(expected);
+  });
+});
+
+describe("the dropdown while it is open", () => {
+  it("turns Self-evolving off, saying why, once two changes wait", async () => {
+    const skill = notes("v1", { mode: "supervised", waiting: [] });
+    const shell = shellOf(skill);
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const listbox = openModeSelect(await openNotes(userEvent.setup()));
+    const selfEvolving = within(listbox).getByRole("option", {
+      name: /^Self-evolving/,
+    });
+    expect(selfEvolving.getAttribute("aria-disabled")).toBeNull();
+
+    await serverMovesOnTo(shell, harness, {
+      ...skill,
+      waiting: [
+        waitingChange({ version: "notes-w1", name: "notes" }),
+        waitingChange({
+          version: "notes-w2",
+          name: "notes",
+          by: byBot("Release bot"),
+        }),
+      ],
+    });
+
+    await waitFor(() =>
+      expect(selfEvolving.getAttribute("aria-disabled")).toBe("true"),
+    );
+    expect(
+      within(selfEvolving).getByText("Decide on what waits first."),
+    ).toBeTruthy();
+    expect(screen.getByRole("listbox")).toBe(listbox);
+  });
+});
 
 describe("the pointer over an item of the ⋯ menu", () => {
   it("leaves Remove unfocused and unlit under a mouse while a change waits, and shows its tooltip", async () => {

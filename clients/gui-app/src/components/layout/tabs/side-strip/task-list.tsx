@@ -110,8 +110,6 @@ import {
 import {
   groupInputFromTask,
   groupTaskList,
-  listTitleNamesSection,
-  taskListTitle,
   mergeVisibleSectionOrder,
   reorderGlobalCloudPinsForSection,
   type TaskListEnvironmentOption,
@@ -342,13 +340,8 @@ export function TaskList(props: {
     return map;
   }, [openEpicIds, workingCounts]);
   const drawn = useMemo(
-    () =>
-      drawnSections(
-        model.sections,
-        foldedSectionKeys,
-        !listTitleNamesSection(groupBy, model.sections),
-      ),
-    [foldedSectionKeys, groupBy, model.sections],
+    () => drawnSections(model.sections, foldedSectionKeys),
+    [foldedSectionKeys, model.sections],
   );
   const headedSectionKeys = useMemo(
     () =>
@@ -505,11 +498,7 @@ export function TaskList(props: {
   };
   return (
     <>
-      <TaskListHeader
-        title={taskListTitle(groupBy, model.sections)}
-        count={drawnCount}
-        onNewTask={controller.onNewTab}
-      />
+      <TaskListHeader count={drawnCount} onNewTask={controller.onNewTab} />
       <div
         ref={setScrollerNode}
         role="tablist"
@@ -608,12 +597,6 @@ interface PinnedEntry {
 interface DrawnSection {
   readonly key: string;
   readonly heading: TaskListHeading | null;
-  /**
-   * Whether the heading is drawn. Without it the section keeps its place in
-   * the tree, so its rows keep their nodes as a second section comes and goes,
-   * and it never folds: nothing would unfold it.
-   */
-  readonly headerDrawn: boolean;
   readonly folded: boolean;
   /** How many rows the section holds (pinned + non-draft unpinned). */
   readonly count: number;
@@ -626,18 +609,15 @@ interface DrawnSection {
 function drawnSections(
   sections: readonly TaskListSection<TaskListTabRow, PinnedEntry>[],
   foldedKeys: readonly string[],
-  headersDrawn: boolean,
 ): readonly DrawnSection[] {
   return sections.map((section) => {
-    const headerDrawn = section.heading !== null && headersDrawn;
-    const folded = headerDrawn && foldedKeys.includes(section.key);
+    const folded = section.heading !== null && foldedKeys.includes(section.key);
     const hidden = folded
       ? [...section.pinnedEntries.map((entry) => entry.row), ...section.rows]
       : [];
     return {
       key: section.key,
       heading: section.heading,
-      headerDrawn,
       folded,
       count:
         section.pinnedEntries.length +
@@ -1656,9 +1636,7 @@ function TaskListSectionBlock(props: {
   return (
     <section
       data-task-list-section={section.key}
-      data-task-list-section-headed={
-        section.headerDrawn ? section.key : undefined
-      }
+      data-task-list-section-headed={section.key}
       data-section-dragging={isDraggingSection ? true : undefined}
       className={cn(
         "group/panel-section relative flex min-h-0 flex-col",
@@ -1673,25 +1651,22 @@ function TaskListSectionBlock(props: {
         edge="before"
         visible={dropEdge === "before"}
       />
-      {section.headerDrawn ? (
-        <TaskListSectionHeader
-          section={{
-            key: section.key,
-            heading: section.heading,
-            folded: section.folded,
-            count: section.count,
-            hidden: section.hidden,
-          }}
-          context={context}
-        />
-      ) : null}
+      <TaskListSectionHeader
+        section={{
+          key: section.key,
+          heading: section.heading,
+          folded: section.folded,
+          count: section.count,
+          hidden: section.hidden,
+        }}
+        context={context}
+      />
       {showBody ? (
         <div
           data-strip-section-scroll={stacked ? "" : undefined}
           data-task-list-section-body={section.key}
           className={cn(
-            "flex flex-col gap-0.5 px-2 pb-2",
-            section.headerDrawn ? "pt-0.5" : "pt-1.5",
+            "flex flex-col gap-0.5 px-2 pt-0.5 pb-2",
             stacked &&
               "no-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-y-contain",
           )}

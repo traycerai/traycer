@@ -1,11 +1,22 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { MoreHorizontal, XIcon } from "lucide-react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { ExternalLink, MoreHorizontal, XIcon } from "lucide-react";
 import {
   useSkillHistoryQuery,
+  useSkillRepositoriesQuery,
   useSkillVersionQuery,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import {
+  AgentSpinningDots,
+  MutedAgentSpinner,
+} from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -27,43 +38,58 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   changeableSkill,
+  updateToTake,
   useSkillAppliesTo,
   useSkillRemove,
   useSkillSetMode,
+  useSkillTakeUpdate,
   useSkillWriteOnItsWay,
 } from "@/hooks/skill-store/use-skill-store-writes";
+import { useOpenLink } from "@/lib/links/open-link";
 import {
   skillIsCustomized,
+  skillIsFollowed,
+  skillSettingOf,
   skillSourceOf,
   type Author,
   type SkillDerivation,
   type SkillMode,
   type SkillOwner,
+  type SkillPullRequest,
+  type SkillSetting,
   type SkillSource,
   type SkillWithCopy,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
   authorName,
+  authorNameInLine,
   ownerEnvironmentName,
+  skillModeLabel,
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { RestoreButton } from "./deleted-skills-tab";
 import {
   DERIVED_FROM_TOOLTIP,
+  LOCK_TOOLTIP_MEMBER,
   UNAVAILABLE_WHILE_WAITING,
   customizedMark,
   derivedFromLine,
-  followAgainAction,
-  followAgainDescription,
-  followAgainTitle,
+  followedSkillOptions,
+  pullRequestLine,
   removeDescription,
   removeTitle,
   removedLine,
+  skillModeOptions,
   sourceMark,
+  takeAgainDescription,
+  takeAgainTitle,
   waitingLine,
+  whileInUse,
+  whileWaiting,
   type SkillMark,
+  type SkillSettingOption,
 } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
 import { SkillHistory, SkillHistoryTab } from "./skill-history-tab";
@@ -119,14 +145,13 @@ export function SkillDialog(props: {
     name: skill.inUse.name,
     base: skill.shared ?? skill.inUse.version,
   };
-  const source = skillSourceOf(skill);
   const setMode = useSkillSetMode(props.environmentId, skill);
+  const options = useSkillSettingOptions(props.environmentId, skill);
   const remove = useSkillRemove(props.environmentId, target);
   const writing = useSkillWriteOnItsWay(skill.skillId);
   return (
     <SkillDialogView
       name={skill.inUse.name}
-      description={skill.inUse.description}
       marks={copyMarks(
         skill,
         history.data?.derivedFrom ?? null,
@@ -137,15 +162,24 @@ export function SkillDialog(props: {
       }
       reviewer={skill.reviewer}
       personal={skill.owner.kind === "user"}
-      mode={skill.mode}
-      source={source}
-      customized={skillIsCustomized(skill)}
-      waiting={skill.waiting.at(0)}
+      setting={skillSettingOf(skill)}
+      options={options}
+      editedFrom={
+        skill.reviewer && skillIsCustomized(skill) ? skillSourceOf(skill) : null
+      }
+      waiting={skill.waiting.length > 0}
       pending={writing}
-      modePending={setMode.isPending}
-      canRemove={changeable !== null}
+      settingPending={setMode.isPending}
+      canRemove={changeable !== null && !skillIsFollowed(skill)}
       removalBase={target.base}
       removeDescription={removeDescription(skill)}
+      lines={
+        <SkillOpenChanges
+          environmentId={props.environmentId}
+          skill={skill}
+          onReview={props.onReview}
+        />
+      }
       files={
         <SkillFilesTab
           environmentId={props.environmentId}
@@ -162,9 +196,8 @@ export function SkillDialog(props: {
       }
       opensOnHistory={props.historyAt !== null}
       onClose={props.onClose}
-      onReview={props.onReview}
-      onSetMode={(mode, onSettled) => {
-        setMode.mutate(mode, { onSettled });
+      onSet={(setting, onSettled) => {
+        setMode.mutate(setting, { onSettled });
       }}
       onRemove={(base, done) => {
         remove.mutate(base, {
@@ -176,9 +209,40 @@ export function SkillDialog(props: {
 }
 
 /**
- * "Applies to" of a skill with a copy in use, offered as Remove is. It is set
- * from the skill's own environment: a team's skill listed in Personal is
- * still the team's.
+ * What the skill's dropdown offers. Whether Traycer may raise pull requests in
+ * a followed skill's repository is asked of the skill's own environment, which
+ * follows it, and only for the reviewer, who alone can choose.
+ */
+function useSkillSettingOptions(
+  pageEnvironmentId: string,
+  skill: SkillWithCopy,
+): readonly SkillSettingOption<SkillSetting>[] {
+  const source = skillSourceOf(skill);
+  const followed = skillIsFollowed(skill) ? source : null;
+  const repositories = useSkillRepositoriesQuery(
+    followed !== null && skill.reviewer
+      ? (skill.owner.environmentId ?? pageEnvironmentId)
+      : null,
+  );
+  if (followed === null) {
+    const options = skillModeOptions(source, skill.owner.kind === "user");
+    return skill.mode === "self_evolving"
+      ? whileInUse(options, skill.waiting, skill.owner)
+      : whileWaiting(options, skill.waiting);
+  }
+  const mayPropose =
+    repositories.data?.some(
+      (repository) =>
+        repository.mayPropose &&
+        repository.skills.some(({ skillId }) => skillId === skill.skillId),
+    ) ?? false;
+  return followedSkillOptions(followed, mayPropose || skill.agentsPropose);
+}
+
+/**
+ * "Applies to" of a skill with a copy in use, offered as Remove is; on a
+ * followed skill, only to its reviewer. It is set from the skill's own
+ * environment: a team's skill listed in Personal is still the team's.
  */
 function CopyAppliesTo(props: {
   readonly pageEnvironmentId: string;
@@ -203,13 +267,18 @@ function CopyAppliesTo(props: {
       places={skill.inUse.places}
       base={base}
       disabled={base === null || writing}
-      waiting={base !== null && skill.waiting.length > 0}
+      unavailable={base === null ? null : appliesToUnavailable(skill)}
       pending={apply.isPending}
       onApply={(appliesTo, { base, places }) => {
         if (base !== null) apply.mutate({ appliesTo, base, places });
       }}
     />
   );
+}
+
+function appliesToUnavailable(skill: SkillWithCopy): string | null {
+  if (skillIsFollowed(skill) && !skill.reviewer) return LOCK_TOOLTIP_MEMBER;
+  return skill.waiting.length > 0 ? UNAVAILABLE_WHILE_WAITING : null;
 }
 
 /** Marks beside an opened skill's name: source chip, Customized (when edited), and derivation link. */
@@ -240,30 +309,29 @@ function importedMarks(
 
 type SkillDialogViewProps = {
   readonly name: string;
-  /** Null for a version saved before descriptions were kept; may hold line breaks. */
-  readonly description: string | null;
   readonly marks: SkillMarks;
   /** "Applies to", beside the name. */
   readonly appliesTo: ReactNode;
   readonly reviewer: boolean;
   readonly personal: boolean;
-  readonly mode: SkillMode;
-  readonly source: SkillSource | null;
-  readonly customized: boolean;
-  readonly waiting: WaitingChange | undefined;
+  readonly setting: SkillSetting;
+  readonly options: readonly SkillSettingOption<SkillSetting>[];
+  /** The repository whose version Auto-update puts in place of edits made here; null where there are none, or the person may not set it. */
+  readonly editedFrom: SkillSource | null;
+  readonly waiting: boolean;
   readonly pending: boolean;
-  readonly modePending: boolean;
+  readonly settingPending: boolean;
   /** Remove applies to the skill; while a change waits it is drawn off and says so. */
   readonly canRemove: boolean;
   readonly removalBase: string;
   readonly removeDescription: string;
+  readonly lines: ReactNode;
   readonly files: ReactNode;
   readonly history: ReactNode;
   /** History is shown first rather than the Skill tab. */
   readonly opensOnHistory: boolean;
   readonly onClose: () => void;
-  readonly onReview: (change: WaitingChange) => void;
-  readonly onSetMode: (mode: SkillMode, onSettled: () => void) => void;
+  readonly onSet: (setting: SkillSetting, onSettled: () => void) => void;
   readonly onRemove: (base: string, done: (written: boolean) => void) => void;
 };
 
@@ -271,15 +339,16 @@ function SkillDialogLayer(props: {
   readonly name: string;
   readonly personal: boolean;
   readonly pending: boolean;
-  readonly modePending: boolean;
+  readonly settingPending: boolean;
   readonly removeDescription: string;
   readonly removal: { readonly base: string } | null;
   readonly showRemoval: boolean;
-  readonly followSource: SkillSource | null;
+  readonly takeAgainFrom: SkillSource | null;
+  readonly settingSelect: RefObject<HTMLButtonElement | null>;
   readonly onCancelRemoval: () => void;
   readonly onConfirmRemoval: (base: string) => void;
-  readonly onCancelFollow: () => void;
-  readonly onConfirmFollow: () => void;
+  readonly onCancelTakeAgain: () => void;
+  readonly onConfirmTakeAgain: () => void;
 }): ReactNode {
   return (
     <>
@@ -299,14 +368,15 @@ function SkillDialogLayer(props: {
             props.onConfirmRemoval(props.removal.base);
         }}
       />
-      {props.followSource !== null ? (
-        <FollowAgainDialog
-          source={props.followSource}
+      {props.takeAgainFrom !== null ? (
+        <TakeAgainDialog
+          source={props.takeAgainFrom}
           personal={props.personal}
           disabled={props.pending}
-          pending={props.modePending}
-          onCancel={props.onCancelFollow}
-          onConfirm={props.onConfirmFollow}
+          pending={props.settingPending}
+          settingSelect={props.settingSelect}
+          onCancel={props.onCancelTakeAgain}
+          onConfirm={props.onConfirmTakeAgain}
         />
       ) : null}
     </>
@@ -318,61 +388,48 @@ function SkillDialogView(props: SkillDialogViewProps): ReactNode {
   const [removal, setRemoval] = useState<{ readonly base: string } | null>(
     null,
   );
-  const canRemoveNow = props.canRemove && props.waiting === undefined;
+  const canRemoveNow = props.canRemove && !props.waiting;
   const showRemoval = removal !== null && canRemoveNow;
   if (removal !== null && !showRemoval) setRemoval(null);
-  const [confirmFollow, setConfirmFollow] = useState(false);
-  const canConfirmFollow =
-    props.reviewer && props.customized && props.source !== null;
-  const showConfirmFollow = confirmFollow && canConfirmFollow;
-  if (confirmFollow && !showConfirmFollow) setConfirmFollow(false);
+  const [askTakeAgain, setAskTakeAgain] = useState(false);
+  const settingSelect = useRef<HTMLButtonElement>(null);
+  if (askTakeAgain && props.editedFrom === null) setAskTakeAgain(false);
   const remove = (base: string): void =>
     props.onRemove(base, (written) => {
       setRemoval(null);
       if (written) props.onClose();
     });
-  const handleSelectMode = (next: SkillMode): void => {
-    if (next === props.mode) return;
-    if (next === "auto_update" && canConfirmFollow) {
-      setConfirmFollow(true);
-      return;
-    }
-    props.onSetMode(next, () => {});
+  const choose = (next: SkillSetting): void => {
+    if (next === "auto_update" && props.editedFrom !== null)
+      setAskTakeAgain(true);
+    else props.onSet(next, () => {});
   };
-  const followSource = showConfirmFollow ? props.source : null;
   return (
     <SkillDialogFrame
       name={props.name}
-      description={props.description}
       marks={props.marks}
       appliesTo={props.appliesTo}
       controls={
         <>
           <SkillModeSelect
-            value={props.mode}
-            source={props.source}
-            personal={props.personal}
+            ref={settingSelect}
+            value={props.setting}
+            options={props.options}
             disabled={props.pending}
             memberReadOnly={!props.reviewer}
-            pending={props.modePending}
+            pending={props.settingPending}
             ariaLabel="Skill setting"
-            onChange={handleSelectMode}
+            onChange={choose}
           />
           <SkillDialogMenu
             canRemove={props.canRemove}
-            waiting={props.waiting !== undefined}
+            waiting={props.waiting}
             disabled={props.pending}
             onRemove={() => setRemoval({ base: props.removalBase })}
           />
         </>
       }
-      line={
-        <SkillWaitingLine
-          waiting={props.waiting}
-          reviewer={props.reviewer}
-          onReview={props.onReview}
-        />
-      }
+      lines={props.lines}
       files={props.files}
       history={props.history}
       opensOnHistory={props.opensOnHistory}
@@ -382,16 +439,17 @@ function SkillDialogView(props: SkillDialogViewProps): ReactNode {
           name={props.name}
           personal={props.personal}
           pending={props.pending}
-          modePending={props.modePending}
+          settingPending={props.settingPending}
           removeDescription={props.removeDescription}
           removal={removal}
           showRemoval={showRemoval}
-          followSource={followSource}
+          takeAgainFrom={askTakeAgain ? props.editedFrom : null}
+          settingSelect={settingSelect}
           onCancelRemoval={() => setRemoval(null)}
           onConfirmRemoval={remove}
-          onCancelFollow={() => setConfirmFollow(false)}
-          onConfirmFollow={() => {
-            props.onSetMode("auto_update", () => setConfirmFollow(false));
+          onCancelTakeAgain={() => setAskTakeAgain(false)}
+          onConfirmTakeAgain={() => {
+            props.onSet("auto_update", () => setAskTakeAgain(false));
           }}
         />
       }
@@ -423,11 +481,10 @@ export function RemovedSkillDialog(props: {
   return (
     <SkillDialogFrame
       name={skill.name}
-      description={null}
       marks={{ chips: [], derivedFrom: null }}
       appliesTo={null}
       controls={null}
-      line={
+      lines={
         <SkillDialogStrip
           action={
             restore === null ? null : (
@@ -471,25 +528,23 @@ function RemovedLine(props: {
   readonly at: number;
 }): ReactNode {
   const age = useCompactRelativeTime(props.at);
-  return removedLine(authorName(props.by), age);
+  return removedLine(authorNameInLine(props.by), age);
 }
 
 /**
- * An opened skill: its name and marks with `controls` beside them, its
- * description, a `line` under it, and its Skill and History tabs, showing
+ * An opened skill: its name and marks with `controls` beside them, what is
+ * open on it as `lines` under them, and its Skill and History tabs, showing
  * History first when `opensOnHistory`; one with no `history` has no tab for
  * it. `layer`: a dialog raised over it,
  * such as Remove's question.
  */
 export function SkillDialogFrame(props: {
   readonly name: string;
-  /** Null for a version saved before descriptions were kept; may hold line breaks. */
-  readonly description: string | null;
   readonly marks: SkillMarks;
   /** "Applies to", beside the name; null where it cannot be changed. */
   readonly appliesTo: ReactNode;
   readonly controls: ReactNode;
-  readonly line: ReactNode;
+  readonly lines: ReactNode;
   readonly files: ReactNode;
   readonly history: ReactNode | null;
   readonly opensOnHistory: boolean;
@@ -510,36 +565,32 @@ export function SkillDialogFrame(props: {
         className="flex h-[min(86dvh,calc(100dvh-2rem))] w-[min(92vw,52rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,52rem,var(--safe-area-width))]"
         onOpenAutoFocus={focusPanelRatherThanAppliesTo}
       >
-        <div className="flex min-w-0 shrink-0 flex-col gap-1 py-3 ps-4 pe-3">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2">
-            <div className="flex min-w-0 flex-1 basis-full flex-wrap items-center gap-x-2.5 gap-y-1 sm:basis-0">
-              <DialogTitle className="max-w-full min-w-0 truncate">
-                {props.name}
-              </DialogTitle>
-              {props.appliesTo}
-              <SkillMarksView marks={props.marks} />
-            </div>
-            <div className="ms-auto flex shrink-0 items-center gap-1.5">
-              {props.controls}
-              <DialogClose asChild>
-                <Button
-                  type="button"
-                  variant="muted"
-                  size="icon-sm"
-                  aria-label="Close"
-                >
-                  <XIcon />
-                </Button>
-              </DialogClose>
-            </div>
+        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 py-3 ps-4 pe-3">
+          <div className="flex min-w-0 flex-1 basis-full flex-wrap items-center gap-x-2.5 gap-y-1 sm:basis-0">
+            <DialogTitle className="max-w-full min-w-0 truncate">
+              {props.name}
+            </DialogTitle>
+            {props.appliesTo}
+            <SkillMarksView marks={props.marks} />
           </div>
-          {props.description === null ? null : (
-            <p className="max-h-[25dvh] overflow-y-auto whitespace-pre-line wrap-anywhere text-muted-foreground">
-              {props.description}
-            </p>
-          )}
+          <div className="ms-auto flex shrink-0 items-center gap-1.5">
+            {props.controls}
+            <DialogClose asChild>
+              <Button
+                type="button"
+                variant="muted"
+                size="icon-sm"
+                aria-label="Close"
+              >
+                <XIcon />
+              </Button>
+            </DialogClose>
+          </div>
         </div>
-        {props.line}
+        {/* Several can be open at once, and the text under them keeps its room. */}
+        <div className="max-h-[25dvh] shrink-0 overflow-y-auto">
+          {props.lines}
+        </div>
         <SkillDialogTabs
           files={props.files}
           history={props.history}
@@ -596,19 +647,24 @@ function SkillMarkChip(props: SkillMark): ReactNode {
       align="center"
     >
       {/* A tab stop, so a tooltip shows on keyboard focus too. */}
-      <Badge variant="muted" tabIndex={props.tooltip === null ? undefined : 0}>
+      <Badge
+        variant="muted"
+        wrap
+        tabIndex={props.tooltip === null ? undefined : 0}
+      >
         {props.label}
       </Badge>
     </TooltipWrapper>
   );
 }
 
-/** Confirmation when switching a Customized sourced skill back to Follows <source>. */
-function FollowAgainDialog(props: {
+/** Asked before Auto-update replaces the edits made here with the repository's version. */
+function TakeAgainDialog(props: {
   readonly source: SkillSource;
   readonly personal: boolean;
   readonly disabled: boolean;
   readonly pending: boolean;
+  readonly settingSelect: RefObject<HTMLButtonElement | null>;
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
 }): ReactNode {
@@ -623,13 +679,18 @@ function FollowAgainDialog(props: {
         layout="banded"
         showCloseButton={false}
         className="flex w-[min(92vw,28rem)] flex-col sm:max-w-md"
+        onCloseAutoFocus={(event) => {
+          // The list whose choice asked is gone by now.
+          event.preventDefault();
+          props.settingSelect.current?.focus();
+        }}
       >
         <div className="flex flex-col gap-1.5 p-5">
           <DialogTitle className="wrap-anywhere">
-            {followAgainTitle(props.source)}
+            {takeAgainTitle(props.source)}
           </DialogTitle>
           <DialogDescription className="wrap-anywhere">
-            {followAgainDescription(props.source, props.personal)}
+            {takeAgainDescription(props.source, props.personal)}
           </DialogDescription>
         </div>
         <DialogFooter>
@@ -649,7 +710,7 @@ function FollowAgainDialog(props: {
             onClick={props.onConfirm}
           >
             {props.pending ? <MutedAgentSpinner /> : null}
-            {followAgainAction(props.source)}
+            {skillModeLabel("auto_update")}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -779,21 +840,58 @@ function SkillMenuItem(
   );
 }
 
-/** The change waiting on the skill, as one line under its description. */
-function SkillWaitingLine(props: {
-  readonly waiting: WaitingChange | undefined;
-  readonly reviewer: boolean;
+/** What is open on the skill: the first change waiting here, then each pull request waiting in its repository. */
+function SkillOpenChanges(props: {
+  readonly environmentId: string;
+  readonly skill: SkillWithCopy;
   readonly onReview: (change: WaitingChange) => void;
 }): ReactNode {
-  const { waiting } = props;
-  if (waiting === undefined) return null;
+  const { skill } = props;
+  const waiting = skill.waiting.at(0);
+  const pullRequests = skillIsFollowed(skill) ? skill.pullRequests : [];
+  return (
+    <>
+      {waiting === undefined ? null : (
+        <SkillWaitingLine
+          environmentId={props.environmentId}
+          skill={skill}
+          waiting={waiting}
+          onReview={() => props.onReview(waiting)}
+        />
+      )}
+      {pullRequests.map((pullRequest) => (
+        <SkillPullRequestLine
+          key={pullRequest.number}
+          pullRequest={pullRequest}
+        />
+      ))}
+    </>
+  );
+}
+
+function SkillWaitingLine(props: {
+  readonly environmentId: string;
+  readonly skill: SkillWithCopy;
+  readonly waiting: WaitingChange;
+  readonly onReview: () => void;
+}): ReactNode {
+  const { skill, waiting } = props;
   const publisher = sourceUpdateName(waiting);
+  const update = updateToTake(skill);
   return (
     <SkillDialogStrip
       action={
-        <Button type="button" size="sm" onClick={() => props.onReview(waiting)}>
-          {props.reviewer ? "Review" : "View"}
-        </Button>
+        update === null ? (
+          <Button type="button" size="sm" onClick={props.onReview}>
+            {skill.reviewer ? "Review" : "View"}
+          </Button>
+        ) : (
+          <TakeUpdateButton
+            environmentId={props.environmentId}
+            skill={skill}
+            update={update}
+          />
+        )
       }
     >
       {publisher !== null
@@ -803,7 +901,79 @@ function SkillWaitingLine(props: {
   );
 }
 
-/** A line under the description, and what the person can do about it. */
+/**
+ * The update's line goes once it is taken, and its button with it. While the
+ * write is out it is `aria-disabled`, not `disabled`, which would drop the
+ * focus: the button keeps it, and as it goes hands it to the skill's dialog.
+ * Otherwise the Settings dialog behind would take it.
+ */
+function TakeUpdateButton(props: {
+  readonly environmentId: string;
+  readonly skill: SkillWithCopy;
+  readonly update: WaitingChange;
+}): ReactNode {
+  const take = useSkillTakeUpdate(props.environmentId, props.skill);
+  const writing = useSkillWriteOnItsWay(props.skill.skillId);
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const node = button.current;
+    return () => {
+      if (node === document.activeElement)
+        node?.closest<HTMLElement>('[role="dialog"]')?.focus();
+    };
+  }, []);
+  return (
+    <Button
+      ref={button}
+      type="button"
+      size="sm"
+      aria-disabled={writing || undefined}
+      className="aria-disabled:opacity-50"
+      onClick={() => {
+        if (!writing) take.mutate(props.update);
+      }}
+    >
+      {take.isPending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+          tone="inherit"
+        />
+      ) : null}
+      Take update
+    </Button>
+  );
+}
+
+function SkillPullRequestLine(props: {
+  readonly pullRequest: SkillPullRequest;
+}): ReactNode {
+  const { by, number, url } = props.pullRequest;
+  const openLink = useOpenLink();
+  return (
+    <SkillDialogStrip
+      action={
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label={`View pull request #${String(number)}`}
+          onClick={(event) => {
+            void openLink(url, "github", event);
+          }}
+        >
+          <ExternalLink aria-hidden />
+          View
+        </Button>
+      }
+    >
+      {pullRequestLine(authorName(by), number)}
+    </SkillDialogStrip>
+  );
+}
+
+/** A line under the name, and what the person can do about it. */
 function SkillDialogStrip(props: {
   readonly children: ReactNode;
   readonly action: ReactNode;

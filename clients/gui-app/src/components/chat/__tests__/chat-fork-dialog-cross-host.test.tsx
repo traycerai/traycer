@@ -20,6 +20,10 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -748,6 +752,44 @@ function selectedHostScopeHostId(): string | null {
   return scope?.kind === "selected" ? scope.hostId : null;
 }
 
+function mayPickAtDispatch(hostId: string): boolean | undefined {
+  const scope = dialogMocks.lastWorkspace?.hostScope;
+  return scope?.kind === "selected"
+    ? scope.canPickAtDispatch?.(hostId)
+    : undefined;
+}
+
+/** The computers list, whose `hostId` row reports `version` once told to. */
+function listReporting(
+  hostId: string,
+  version: string,
+): { readonly report: () => void } {
+  let reported = false;
+  const listeners = new Set<() => void>();
+  installHostConnectionRegistrySource({
+    directory: {
+      findById: (id) => {
+        const entry = dialogMocks.directoryHosts.find(
+          (host) => host.hostId === id,
+        );
+        if (entry === undefined) return null;
+        return reported && id === hostId ? { ...entry, version } : entry;
+      },
+      onDirectoryChanged: (listener) => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      },
+    },
+    leases: null,
+  });
+  return {
+    report: () => {
+      reported = true;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 function advertiseSourcePublication(): void {
   recordNegotiatedHostManifest(TAB_HOST_ID, {
     "epic.createChat": { major: 1, minor: 1 },
@@ -844,6 +886,7 @@ describe("ChatForkDialog cross-host routing", () => {
 
   afterEach(() => {
     resetNegotiatedManifests();
+    resetHostConnectionRegistryForTest();
     useWorktreeIntentStagingStore.getState().resetForTests();
     useSeededWorkspaceSnapshotStore.getState().resetForTests();
     useSelectionAuthorityStore.getState().reset();
@@ -989,6 +1032,35 @@ describe("ChatForkDialog cross-host routing", () => {
     // old host.
     expect(selectedUnselectableExceptHostId()).toBeNull();
   });
+
+  it.each([
+    ["another computer", UNKNOWN_HOST_ID, "Unknown host"],
+    ["the chat's own computer", TAB_HOST_ID, "Tab host"],
+  ])(
+    "refuses %s, already chosen, once it is known to need an update",
+    (_which, hostId, label) => {
+      const list = listReporting(hostId, "1.5.4");
+      renderDialog(forkTarget({}), ignoreOpenChange);
+      fireEvent.click(screen.getByTestId(`fork-host-${hostId}`));
+      fillTitle();
+      expect(forkButton().disabled).toBe(false);
+      expect(mayPickAtDispatch(hostId)).toBe(true);
+
+      act(() => {
+        list.report();
+      });
+
+      expect(selectedHostScopeHostId()).toBe(hostId);
+      expect(selectedRefusalWord(hostId)).toBe("needs update");
+      expect(mayPickAtDispatch(hostId)).toBe(false);
+      expect(forkButton().disabled).toBe(true);
+      expect(
+        screen.getByText(
+          `${label} runs an older Traycer. Update Traycer there to use it from here.`,
+        ),
+      ).toBeTruthy();
+    },
+  );
 
   it("folders staged against host A never reach a submit against host B", async () => {
     seedHostSlot(TAB_HOST_ID, "/repo/on-tab");

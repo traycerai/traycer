@@ -10,6 +10,7 @@ import {
 import type { ReactNode } from "react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import {
+  hashKey,
   QueryClient,
   QueryClientProvider,
   queryOptions,
@@ -112,6 +113,22 @@ const PROJECTION_STAMP_IS_HEAD: ArtifactProjection = {
   },
 };
 
+/** The stamped files, under the instant the task gave them afterwards. */
+const PROJECTION_STAMP_FILES_ARE_HEAD: ArtifactProjection = {
+  ...PROJECTION,
+  head: {
+    files: {
+      "index.html": {
+        sha256: STAMP_SHA,
+        byteLength: 100,
+        mediaType: "text/html",
+        status: "published",
+      },
+    },
+    capturedAt: 2_000,
+  },
+};
+
 const EMPTY_ARTIFACTS: ArtifactsSlice = { byId: {}, allIds: [] };
 const EMPTY_DELETED: DeletedArtifactsSlice = { byId: {}, allIds: [] };
 
@@ -175,6 +192,8 @@ vi.mock("@/components/html-artifact/html-artifact-download-button", () => ({
 // runs for real.
 const historyMocks = vi.hoisted(() => ({
   page: null as EpicListHtmlArtifactVersionsResponse | null,
+  /** Answers any read with a cursor. */
+  olderPage: null as EpicListHtmlArtifactVersionsResponse | null,
 }));
 const commentsFlag = vi.hoisted(() => ({ enabled: true }));
 const NO_COMMENT_THREADS = vi.hoisted(() => []);
@@ -190,12 +209,20 @@ vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
 }));
 vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/host/use-host-query")>()),
-  useHostQuery: (args: { readonly options: { readonly enabled: boolean } }) => {
-    const page = historyMocks.page;
+  // The entry the newest page is filed under below, which an older page reads
+  // the current version's number from.
+  useHostQueryEntryHash: () => hashKey(["artifact-row-test-history", null]),
+  useHostQuery: (args: {
+    readonly params: { readonly before: string | undefined };
+    readonly options: { readonly enabled: boolean };
+  }) => {
+    const { before } = args.params;
+    const page =
+      before === undefined ? historyMocks.page : historyMocks.olderPage;
     if (page === null) throw new Error("This test fed no version history.");
     return useQuery(
       queryOptions({
-        queryKey: ["artifact-row-test-history"],
+        queryKey: ["artifact-row-test-history", before ?? null],
         queryFn: () => Promise.resolve(page),
         initialData: page,
         staleTime: Infinity,
@@ -364,6 +391,7 @@ beforeEach(() => {
   expandMocks.openTile.mockClear();
   expandMocks.coarsePointer.current = false;
   historyMocks.page = null;
+  historyMocks.olderPage = null;
   commentsFlag.enabled = true;
 });
 
@@ -1071,6 +1099,110 @@ describe("<ArtifactRow />", () => {
         "Expand",
       ]);
       expect(commentsButton(raiseCard()).disabled).toBe(true);
+    });
+
+    it("reads a capture with the head's files as the current version, though the task timed it differently", () => {
+      serveArtifact(PROJECTION_STAMP_FILES_ARE_HEAD);
+      historyMocks.page = historyOf([savedVersion(1, STAMP_SHA, 100, 2_000)]);
+      renderTaskRow(makeArtifactReadClient(neverRespond));
+
+      expect(versionButtonLabel()).toBe("HTML version history: Latest");
+      fireEvent.click(screen.getByRole("button", { name: "Open in panel" }));
+      expect(lastOpenedIntent().node).not.toHaveProperty("htmlVersion");
+      expect(commentsButton(raiseCard()).disabled).toBe(false);
+    });
+
+    it("numbers an older capture by the listed version with its files when none has its instant", async () => {
+      serveArtifact(PROJECTION_WITH_HEAD);
+      historyMocks.page = historyOf([
+        V3,
+        savedVersion(2, STAMP_SHA, 100, 1_200),
+        savedVersion(1, OTHER_SHA, 20, 500),
+      ]);
+      renderTaskRow(makeArtifactReadClient(neverRespond));
+
+      expect(versionButtonLabel()).toBe("HTML version history: v2 of 3");
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: /HTML version history/ }));
+
+      expect(
+        screen.getByRole("menuitemradio", { checked: true }).textContent,
+      ).toContain("Version 2");
+      expect(
+        screen.queryByRole("menuitemradio", { name: /Saved version/ }),
+      ).toBeNull();
+    });
+
+    it("numbers the capture by the version nearest it in time when several have its files", () => {
+      serveArtifact(PROJECTION_WITH_HEAD);
+      // One sha under three numbers, so each row needs an id of its own.
+      historyMocks.page = historyOf([
+        savedVersion(4, HEAD_SHA, HEAD_BYTES_LENGTH, 2_000),
+        { ...savedVersion(3, STAMP_SHA, 100, 1_900), id: "3".repeat(64) },
+        { ...savedVersion(2, STAMP_SHA, 100, 1_100), id: "2".repeat(64) },
+        { ...savedVersion(1, STAMP_SHA, 100, 200), id: "1".repeat(64) },
+      ]);
+      renderTaskRow(makeArtifactReadClient(neverRespond));
+
+      expect(versionButtonLabel()).toBe("HTML version history: v2 of 4");
+    });
+
+    it("calls a capture whose files no listed version has a saved version", () => {
+      serveArtifact(PROJECTION_WITH_HEAD);
+      historyMocks.page = historyOf([V3, V2]);
+      renderTaskRow(makeArtifactReadClient(neverRespond));
+
+      expect(versionButtonLabel()).toBe("HTML version history: Saved version");
+    });
+
+    async function showOlderCardVersions(user: UserEvent): Promise<void> {
+      await user.click(
+        screen.getByRole("button", { name: /HTML version history/ }),
+      );
+      await user.click(
+        screen.getByRole("menuitem", { name: "Older versions" }),
+      );
+      await screen.findByRole("menuitemradio", { name: /Version 1/ });
+    }
+
+    it("keeps the number the newest page gives the capture while an older page is on show", async () => {
+      serveArtifact(PROJECTION_WITH_HEAD);
+      historyMocks.page = {
+        ...historyOf([V3, savedVersion(2, STAMP_SHA, 100, 1_200)]),
+        nextCursor: V2.id,
+      };
+      historyMocks.olderPage = {
+        ...historyOf([savedVersion(1, OTHER_SHA, 20, 500)]),
+        currentVersionNumber: V3.versionNumber,
+      };
+      renderTaskRow(makeArtifactReadClient(neverRespond));
+      expect(versionButtonLabel()).toBe("HTML version history: v2 of 3");
+      const user = userEvent.setup();
+
+      await showOlderCardVersions(user);
+
+      expect(
+        screen.getByRole("menuitemradio", { checked: true }).textContent,
+      ).toContain("Version 2");
+      await user.keyboard("{Escape}");
+      expect(versionButtonLabel()).toBe("HTML version history: v2 of 3");
+    });
+
+    it("does not renumber the capture from an older page that holds its files", async () => {
+      serveArtifact(PROJECTION_WITH_HEAD);
+      historyMocks.page = { ...historyOf([V3, V2]), nextCursor: V2.id };
+      historyMocks.olderPage = {
+        ...historyOf([savedVersion(1, STAMP_SHA, 100, 500)]),
+        currentVersionNumber: V3.versionNumber,
+      };
+      renderTaskRow(makeArtifactReadClient(neverRespond));
+      const user = userEvent.setup();
+
+      await showOlderCardVersions(user);
+      await user.keyboard("{Escape}");
+
+      expect(versionButtonLabel()).toBe("HTML version history: Saved version");
     });
 
     it("inserts only the artifact mention chip into the same chat after the existing draft", () => {

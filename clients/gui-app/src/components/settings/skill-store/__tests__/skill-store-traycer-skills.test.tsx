@@ -105,7 +105,7 @@ describe("Traycer's skills on the Skills page", () => {
     },
   );
 
-  it("open on their text, marked Built-in, with Remove and nothing else to set", async () => {
+  it("open on their text, marked Built-in, with no description under the name and nothing to set, only Remove", async () => {
     mountSkillsPage(
       shellWithTraycers(traycerSkill({ name: "traycer-review" })),
       "team",
@@ -118,7 +118,7 @@ describe("Traycer's skills on the Skills page", () => {
     expect(
       await within(dialog).findByText("traycer-review's text."),
     ).toBeTruthy();
-    expect(within(dialog).getByText("What traycer-review does.")).toBeTruthy();
+    expect(within(dialog).queryByText("What traycer-review does.")).toBeNull();
     expect(within(dialog).getByText("Built-in")).toBeTruthy();
     expect(within(dialog).queryByText("Customized")).toBeNull();
     expect(
@@ -202,7 +202,7 @@ describe("Traycer's skills on the Skills page", () => {
 
     const erased = rowUnderDeleted("traycer-erased");
     expect(await tooltipOf(within(erased).getByText("Someone"))).toBe(
-      "Removed by Someone, 1h ago. A deleted account.",
+      "Removed by someone, 1h ago. A deleted account.",
     );
     // Nobody removed the one that arrived off, so it names nobody.
     const arrived = rowUnderDeleted("traycer-arrived");

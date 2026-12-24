@@ -1,5 +1,7 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useLayoutEffect,
   useRef,
   useState,
@@ -49,6 +51,7 @@ import {
   NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW,
   WAITING_FOR_AN_ADMIN,
   authorName,
+  authorNameInLine,
   ownerEnvironmentName,
   possessive,
   reviewSelectedWaitingPrompt,
@@ -66,6 +69,7 @@ import {
   alreadyRemovedLine,
   changeFrom,
   customizedMark,
+  skillModeOptions,
   sourceMark,
   whyLine,
   type SkillMark,
@@ -82,6 +86,13 @@ import {
 import { SkillVersionComparison } from "./skill-version-comparison";
 import type { OpenOverList, ReviewSteps } from "./skill-open-selection";
 import { unavailableAria } from "./unavailable-aria";
+import { useFocusAfterClose } from "./use-focus-after-close";
+
+/**
+ * Closes the review for the chat its request was written into. Closing it any
+ * other way goes back to the skill it was opened from.
+ */
+const LeaveReview = createContext<() => void>(() => {});
 
 /**
  * One skill's waiting review, for its reviewer to end with Decline or Accept;
@@ -102,8 +113,11 @@ export function SkillChangeReviewDialog(props: {
   /** The reviewer's Accept or Decline landed. */
   readonly onDecided: () => void;
   readonly onClose: () => void;
+  /** The person went on to a chat about it. */
+  readonly onLeave: () => void;
 }): ReactNode {
   const content = useRef<HTMLDivElement>(null);
+  const focusAfterClose = useFocusAfterClose();
   const skillKey = props.skill.skillId;
   const focusedSkill = useRef(skillKey);
   useLayoutEffect(() => {
@@ -179,6 +193,7 @@ export function SkillChangeReviewDialog(props: {
           event.preventDefault();
           content.current?.focus();
         }}
+        onCloseAutoFocus={focusAfterClose}
         layout="banded"
         showCloseButton={false}
         aria-describedby={undefined}
@@ -193,7 +208,9 @@ export function SkillChangeReviewDialog(props: {
         />
         {/* Each skill or change is read and drawn afresh. The header stays, so
             a step leaves focus on the stepper. */}
-        {reviewBody}
+        <LeaveReview.Provider value={props.onLeave}>
+          {reviewBody}
+        </LeaveReview.Provider>
       </DialogContent>
     </Dialog>
   );
@@ -219,7 +236,7 @@ function ReviewDialogHeader(props: {
     headerLead = `Update from ${singleSource}`;
   } else {
     headerLead = changeFrom(
-      authorName(props.change.by),
+      authorNameInLine(props.change.by),
       isNewSkill(props.skill),
     );
   }
@@ -232,11 +249,16 @@ function ReviewDialogHeader(props: {
         <DialogTitle className="max-w-[45%] min-w-0 shrink-0 truncate">
           {skillName(props.skill)}
         </DialogTitle>
-        {source === null ? null : <HeaderMark mark={sourceMark(source)} />}
+        {source === null ? null : (
+          <HeaderMark mark={sourceMark(source)} className="min-w-0 shrink" />
+        )}
         {source !== null &&
         source.customized &&
         (competing || singleSource !== null) ? (
-          <HeaderMark mark={customizedMark(source, props.skill.mode)} />
+          <HeaderMark
+            mark={customizedMark(source, props.skill.mode)}
+            className="shrink-0"
+          />
         ) : null}
         <span className="flex min-w-0 items-center overflow-hidden text-muted-foreground">
           <span className="min-w-0 truncate">{headerLead}</span>
@@ -275,7 +297,10 @@ function ReviewDialogHeader(props: {
   );
 }
 
-function HeaderMark(props: { readonly mark: SkillMark }): ReactNode {
+function HeaderMark(props: {
+  readonly mark: SkillMark;
+  readonly className: string;
+}): ReactNode {
   return (
     <TooltipWrapper
       label={props.mark.tooltip}
@@ -283,8 +308,8 @@ function HeaderMark(props: { readonly mark: SkillMark }): ReactNode {
       sideOffset={undefined}
       align="center"
     >
-      <Badge variant="muted" className="shrink-0">
-        {props.mark.label}
+      <Badge variant="muted" className={props.className}>
+        <span className="truncate">{props.mark.label}</span>
       </Badge>
     </TooltipWrapper>
   );
@@ -638,8 +663,10 @@ function CompetingNewSkillReview(props: {
               <span className="text-muted-foreground">{ONCE_ACCEPTED}</span>
               <SkillModeSelect
                 value={mode}
-                source={skillSourceOf(props.skill)}
-                personal={props.skill.owner.kind === "user"}
+                options={skillModeOptions(
+                  skillSourceOf(props.skill),
+                  props.skill.owner.kind === "user",
+                )}
                 disabled={props.writing}
                 memberReadOnly={!props.skill.reviewer}
                 pending={false}
@@ -709,7 +736,7 @@ function CompetingFooter(props: {
   ]);
   const declineLabel =
     props.changes.length === 2 ? "Decline both" : "Decline all";
-  const acceptLabel = `Accept ${possessive(authorName(props.change.by))}`;
+  const acceptLabel = `Accept ${possessive(authorNameInLine(props.change.by))}`;
   return (
     <DialogFooter className="flex-row flex-wrap items-center justify-end gap-2">
       <Button
@@ -728,7 +755,6 @@ function CompetingFooter(props: {
         quiet={false}
         disabled={props.writing}
         availableTooltip="Opens a new chat with the request written."
-        onClose={props.onClose}
       />
       <Button
         type="button"
@@ -1116,8 +1142,10 @@ function NewSkillReviewSummary(props: {
           <span className="text-muted-foreground">{ONCE_ACCEPTED}</span>
           <SkillModeSelect
             value={props.mode}
-            source={skillSourceOf(props.skill)}
-            personal={props.skill.owner.kind === "user"}
+            options={skillModeOptions(
+              skillSourceOf(props.skill),
+              props.skill.owner.kind === "user",
+            )}
             disabled={false}
             memberReadOnly={!props.skill.reviewer}
             pending={false}
@@ -1221,7 +1249,6 @@ function ReviewerFooter(props: {
           quiet
           disabled={writing}
           availableTooltip={null}
-          onClose={props.onClose}
         />
       )}
       <TooltipWrapper
@@ -1248,7 +1275,6 @@ function ReviewerFooter(props: {
           quiet={false}
           disabled={unavailable}
           availableTooltip="Opens a new chat with the request written."
-          onClose={props.onClose}
         />
       ) : null}
       <TooltipWrapper
@@ -1298,9 +1324,9 @@ function AgentReviewAction(props: {
   readonly quiet: boolean;
   readonly disabled: boolean;
   readonly availableTooltip: string | null;
-  readonly onClose: () => void;
 }): ReactNode {
   const agentReview = useSkillAgentReview();
+  const leave = useContext(LeaveReview);
   if (agentReview.hidden) return null;
   const noComputerReason =
     !props.disabled && !agentReview.available
@@ -1311,7 +1337,7 @@ function AgentReviewAction(props: {
     (!props.disabled && agentReview.available ? props.availableTooltip : null);
   const start = (): void => {
     if (props.disabled || !agentReview.available) return;
-    if (agentReview.launch(props.request)) props.onClose();
+    if (agentReview.launch(props.request)) leave();
   };
   return (
     <TooltipWrapper

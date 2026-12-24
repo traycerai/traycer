@@ -20,9 +20,11 @@ import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
  * out-raced. Drop targets need no gate: they are unreachable with no drag in
  * flight.
  *
- * The exception is a drag whose listeners live on a dedicated handle rather
- * than the row (the queued-message reorder grip). Pressing a grip is explicit
- * drag intent and cannot be a scroll, so those sources stay enabled.
+ * Two kinds of source stay enabled. A drag whose listeners live on a dedicated
+ * handle rather than the row (the queued-message reorder grip): pressing a
+ * grip is explicit drag intent and cannot be a scroll. And a task panel bot or
+ * thread row, which a finger drags only after holding it still
+ * (`EpicCanvasTouchSensor`): a press that moves first is still the scroll.
  *
  * This answers "does this DEVICE offer drag", which is the question an
  * affordance asks - a grab cursor and a draggable role are properties of the

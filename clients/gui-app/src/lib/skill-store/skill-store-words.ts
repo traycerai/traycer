@@ -5,9 +5,10 @@ import {
   type Author,
   type ListedSkill,
   type SkillInUse,
-  type SkillMode,
+  type SkillNotRaised,
   type SkillOwner,
   type SkillPlace,
+  type SkillSetting,
   type SkillSource,
   type WaitingChange,
 } from "./skill-store-answers";
@@ -35,21 +36,52 @@ export function frozenLockTooltip(source: SkillSource | null): string {
   return `Frozen. ${frozenDescription(source)}`;
 }
 
-/** What the page calls each mode: the one place that names them. */
-export function skillModeLabel(
-  mode: SkillMode,
-  source: SkillSource | null,
-): string {
-  switch (mode) {
+/** What the page calls each setting: the one place that names them. */
+export function skillModeLabel(setting: SkillSetting): string {
+  switch (setting) {
     case "auto_update":
-      // A skill with no repository to follow keeps what it has, as Supervised does.
-      return source === null ? "Supervised" : `Follows ${source.label}`;
+      return "Auto-update";
+    case "auto_update_proposing":
+      return "Auto-update, agents propose";
     case "self_evolving":
       return "Self-evolving";
     case "supervised":
       return "Supervised";
     case "frozen":
       return "Frozen";
+  }
+}
+
+/** Why a skill cannot be set to Self-evolving while a removal, or several changes, wait on it. */
+export const DECIDE_FIRST = "Decide on what waits first.";
+
+/** A skill's name that another skill in the environment has, in Add skill. */
+export const NAME_ALREADY_HERE = "Already here. Rename it in the file.";
+
+/** Why the pull request for the skill `name`, added by hand, was not opened. */
+export function whyNotRaised(
+  { repository, problem }: SkillNotRaised,
+  name: string,
+): string {
+  switch (problem.kind) {
+    case "github":
+      return `GitHub didn't take the pull request: ${problem.cause}.`;
+    case "no_write_access":
+      return `Traycer can't write to ${repository}.`;
+    case "changed_there":
+      return `Someone else changed ${problem.file} in pull request #${String(problem.number)}. Change it there.`;
+    case "file_refused":
+      return `A pull request can't change ${problem.file}. Remove it from the skill.`;
+    case "name_taken":
+      return problem.in === "environment"
+        ? NAME_ALREADY_HERE
+        : `${repository} already has a skill named ${name}. Rename it in the file.`;
+    case "already_proposed":
+      return `Your pull request #${String(problem.number)} in ${repository} already adds ${name}. Change it there.`;
+    case "already_merged":
+      return `Your pull request #${String(problem.number)} was merged. ${name} will be here soon.`;
+    case "busy":
+      return `A pull request for ${name} is being opened. Try again in a moment.`;
   }
 }
 
@@ -64,10 +96,19 @@ export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
  * erased account.
  */
 export function authorName(author: Author): string {
+  return givenName(author) ?? (authorIsAgent(author) ? "A bot" : "Someone");
+}
+
+/** The same after other words, as in "Proposed by a bot". */
+export function authorNameInLine(author: Author): string {
+  return givenName(author) ?? (authorIsAgent(author) ? "a bot" : "someone");
+}
+
+function givenName(author: Author): string | null {
   if (author.source !== null) return author.source;
-  if (author.agent !== null) return author.agent.name ?? "A bot";
-  if (author.bot !== null) return author.bot.name ?? "A bot";
-  return author.person ?? "Someone";
+  if (author.agent !== null) return author.agent.name;
+  if (author.bot !== null) return author.bot.name;
+  return author.person;
 }
 
 /** An agent made it, so its name carries the bot mark. */
@@ -215,7 +256,7 @@ export function competingChangePhrase(
 ): string {
   const source = sourceUpdateName(change);
   if (source !== null) return `${possessive(source)} update`;
-  const who = possessive(authorName(change.by));
+  const who = possessive(authorNameInLine(change.by));
   if (isNewSkill(skill)) return `${who} new skill`;
   if (change.gone) return `${who} removal`;
   return `${who} change`;

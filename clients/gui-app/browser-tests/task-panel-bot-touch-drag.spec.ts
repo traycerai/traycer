@@ -1,0 +1,194 @@
+// A finger on the Bots list of a phone. A press that moves at once is the
+// list's scroll; a press held still opens the row's menu and lifts the row, and
+// a move from there drags it. The input is Chrome's own, through CDP, because
+// whether a touch becomes a scroll, a long press or a drag is decided by the
+// real browser. The fixture page and its probe are the mouse spec's
+// (`task-panel-bot-reorder.spec.ts`).
+import {
+  expect,
+  test,
+  type CDPSession,
+  type Locator,
+  type Page,
+} from "@playwright/test";
+import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+
+const EPIC_ID = "bot-reorder-task";
+const BOT_A = "bot-reorder-a";
+const BOT_B = "bot-reorder-b";
+const THREAD_ID = "bot-reorder-thread";
+/** The hold that opens a row's menu and lifts the row. */
+const HOLD_MS = 700;
+
+interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+test.use({
+  viewport: { width: 390, height: 740 },
+  isMobile: true,
+  hasTouch: true,
+});
+
+async function openList(page: Page): Promise<CDPSession> {
+  await page.goto(`${fixture("task-panel-bot-reorder")}?served=0`);
+  await page.waitForFunction(
+    () => window.__taskPanelBotReorderProbe?.ready === true,
+  );
+  await page.evaluate(() =>
+    window.__taskPanelBotReorderProbe?.pushServedOrder([], "1"),
+  );
+  await expect(botRow(page, BOT_B)).toBeVisible();
+  await expect(threadRow(page)).toBeVisible();
+  await nextFrames(page, 2);
+  return page.context().newCDPSession(page);
+}
+
+function botRow(page: Page, id: string): Locator {
+  return page.locator(
+    `[data-testid="task-panel-bot-row"][data-chat-id="${id}"]`,
+  );
+}
+
+function threadRow(page: Page): Locator {
+  return page
+    .getByTestId("task-panel-thread-row")
+    .filter({ hasText: "Alpha thread" });
+}
+
+async function press(cdp: CDPSession, at: Point): Promise<void> {
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: at.x, y: at.y, id: 1 }],
+  });
+}
+
+async function slide(cdp: CDPSession, from: Point, to: Point): Promise<void> {
+  const steps = 6;
+  for (let step = 1; step <= steps; step += 1) {
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [
+        {
+          x: from.x + ((to.x - from.x) * step) / steps,
+          y: from.y + ((to.y - from.y) * step) / steps,
+          id: 1,
+        },
+      ],
+    });
+  }
+}
+
+async function lift(cdp: CDPSession): Promise<void> {
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+}
+
+/** Holds a finger on the row until its menu is up and the row has lifted. */
+async function hold(page: Page, cdp: CDPSession, row: Locator): Promise<Point> {
+  const at = await centreOf(row);
+  await press(cdp, at);
+  await expect(page.getByRole("menu")).toBeVisible();
+  await expect(row).toHaveClass(/opacity-60/);
+  return at;
+}
+
+function moves(page: Page): Promise<readonly unknown[]> {
+  return page.evaluate(() => window.__taskPanelBotReorderProbe?.moves() ?? []);
+}
+
+function savedOrders(
+  page: Page,
+): Promise<ReadonlyArray<ReadonlyArray<string>>> {
+  return page.evaluate(() =>
+    (window.__taskPanelBotReorderProbe?.saves() ?? []).map(
+      (save) => save.entries,
+    ),
+  );
+}
+
+test("a swipe that moves at once neither drags the row nor opens its menu", async ({
+  page,
+}) => {
+  const cdp = await openList(page);
+  const row = threadRow(page);
+  const at = await centreOf(row);
+  await page.clock.install();
+
+  await press(cdp, at);
+  await slide(cdp, at, { x: at.x, y: at.y - 60 });
+  // The finger stays down past the hold, which is the claim: it moved first.
+  await page.clock.fastForward(HOLD_MS + 200);
+
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(row).not.toHaveClass(/opacity-60/);
+  await lift(cdp);
+  expect(await moves(page)).toEqual([]);
+});
+
+test("a thread held, then dragged onto another bot, moves there", async ({
+  page,
+}) => {
+  const cdp = await openList(page);
+  const from = await hold(page, cdp, threadRow(page));
+
+  await slide(cdp, from, await centreOf(botRow(page, BOT_B)));
+
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.getByTestId("thread-parent-highlight")).toBeVisible();
+  await lift(cdp);
+  await expect
+    .poll(() => moves(page))
+    .toEqual([
+      {
+        epicId: EPIC_ID,
+        chatId: THREAD_ID,
+        newParentId: BOT_B,
+        threadAction: "move",
+      },
+    ]);
+});
+
+test("a thread held and let go without moving keeps its menu and moves nothing", async ({
+  page,
+}) => {
+  const cdp = await openList(page);
+  await hold(page, cdp, threadRow(page));
+
+  await lift(cdp);
+
+  await expect(threadRow(page)).not.toHaveClass(/opacity-60/);
+  await expect(page.getByRole("menu")).toBeVisible();
+  expect(await moves(page)).toEqual([]);
+  expect(await savedOrders(page)).toEqual([]);
+});
+
+test("a bot held, then dragged above another, saves the new order", async ({
+  page,
+}) => {
+  const cdp = await openList(page);
+  const from = await hold(page, cdp, botRow(page, BOT_B));
+  const target = await botRow(page, BOT_A).boundingBox();
+  if (target === null) throw new Error("target bot row has no layout box");
+
+  await slide(cdp, from, {
+    x: target.x + target.width / 2,
+    y: target.y + 2,
+  });
+
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(
+    page.getByTestId("task-panel-bot-order-drop-line"),
+  ).toBeVisible();
+  await lift(cdp);
+  await expect.poll(() => savedOrders(page)).toHaveLength(1);
+  const [entries] = await savedOrders(page);
+  expect(
+    entries.filter(
+      (entry) => entry === `me:${BOT_A}` || entry === `me:${BOT_B}`,
+    ),
+  ).toEqual([`me:${BOT_B}`, `me:${BOT_A}`]);
+});

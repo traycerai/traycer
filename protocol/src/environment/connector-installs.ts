@@ -2,6 +2,8 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 export const GITHUB_CONNECT_CAPABILITY = "github-connect";
+/** This app opens a Microsoft sign-in that asks for the organization. */
+export const TEAMS_SIGN_IN_FIRST_CAPABILITY = "teams-sign-in-first";
 /** The app uses connector returns. The dashboard can still offer its token form. */
 export const CONNECTOR_RETURN_CAPABILITY = "connector-return";
 
@@ -117,6 +119,12 @@ export const githubPersonUnlinkResponseSchema = lazySchema(() =>
 export const githubPersonUnlinkResponseReaderSchema = lazySchema(() =>
   githubPersonUnlinkResponseSchema.strip(),
 );
+const githubUnlinkEnvironmentsReaderSchema = lazySchema(() =>
+  z.object({
+    names: z.array(z.string().min(1)),
+    count: z.number().int().nonnegative(),
+  }),
+);
 /** `GET /api/v3/user/github/link`: null while the person has no usable link. */
 export const githubPersonLinkResponseReaderSchema = lazySchema(() =>
   z.object({
@@ -124,6 +132,11 @@ export const githubPersonLinkResponseReaderSchema = lazySchema(() =>
       .object({
         login: z.string().min(1).nullable(),
         version: githubSelectionVersion,
+        /** Where bots and sandboxes lose GitHub with it. Older servers don't
+         * send it. */
+        environments: githubUnlinkEnvironmentsReaderSchema
+          .optional()
+          .catch(undefined),
       })
       .nullable(),
   }),
@@ -552,6 +565,28 @@ export const GITHUB_ACCOUNT_COPY = {
 export const GITHUB_UNLINK_COST =
   "Unlinks it in every environment. Bots and sandboxes lose access through it.";
 
+/**
+ * What the Unlink question says it ends: the environments the server names, and
+ * how many more there are. Without any it stays general.
+ */
+export function githubUnlinkCost(
+  environments:
+    | { readonly names: readonly string[]; readonly count: number }
+    | undefined,
+): string {
+  if (!environments?.count) return GITHUB_UNLINK_COST;
+  const { names, count } = environments;
+  const places = [...names];
+  const unnamed = count - names.length;
+  if (unnamed > 0)
+    places.push(
+      `${unnamed}${names.length ? " more" : ""} environment${unnamed === 1 ? "" : "s"}`,
+    );
+  const last = places.pop();
+  const list = places.length ? `${places.join(", ")} and ${last}` : last;
+  return `Bots and sandboxes in ${list} lose access through it.`;
+}
+
 export const GITHUB_CONNECT_COPY = {
   failed: "Couldn't connect",
   browserFailed: "Couldn't open your browser. Try again.",
@@ -690,6 +725,28 @@ const environmentConnectorSummaryReaderSchema = lazySchema(() =>
 export type EnvironmentConnectorSummary = z.infer<
   typeof environmentConnectorSummarySchema
 >;
+
+export type ConnectorServiceConnection =
+  | "connected"
+  | "partly_connected"
+  | "not_connected";
+
+/**
+ * How much of a service is connected. A null part is not offered. A part that
+ * waits for approval is held without being connected, so a service with one
+ * is partly connected.
+ */
+export function connectorServiceConnection(
+  connector: EnvironmentConnectorSummary,
+): ConnectorServiceConnection {
+  const parts = [connector.tools, connector.events].flatMap((part) =>
+    part === null ? [] : [part.status],
+  );
+  if (parts.every((status) => status === "connected")) return "connected";
+  return parts.some((status) => status !== "disconnected")
+    ? "partly_connected"
+    : "not_connected";
+}
 
 export const environmentConnectorsResponseSchema = lazySchema(() =>
   z.strictObject({

@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
+  createEvent,
   fireEvent,
   render,
   screen,
@@ -51,6 +52,7 @@ import {
 import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
 import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import { LONG_PRESS_MS } from "@/components/epic-canvas/sidebar/use-row-menu-press";
 import { readActiveDragSource } from "@/components/epic-canvas/dnd/root-dnd-collision";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import {
@@ -258,7 +260,11 @@ function Row(props: {
     props.rowKind === "bot"
       ? powers !== "set-aside" && !props.chat.pendingMove
       : powers !== "set-aside";
-  const { setNodeRef: dragRef, onPointerDown } = useTaskPanelChatDrag({
+  const {
+    setNodeRef: dragRef,
+    onPointerDown,
+    onTouchStart,
+  } = useTaskPanelChatDrag({
     epicId: EPIC_ID,
     viewTabId: VIEW_TAB_ID,
     sessionHostId: HOST_ID,
@@ -270,6 +276,7 @@ function Row(props: {
     <button
       ref={dragRef}
       onPointerDown={onPointerDown}
+      onTouchStart={onTouchStart}
       type="button"
       data-testid={`row-${props.chat.id}`}
     >
@@ -351,7 +358,7 @@ function messageBoxElement(): HTMLElement {
 }
 
 /** Presses a row and moves past the activation distance. */
-function startDrag(chatId: string): void {
+function startDrag(chatId: string, pointerType: "mouse" | "pen"): void {
   messageBoxElement();
   const row = screen.getByTestId(`row-${chatId}`);
   act(() => {
@@ -359,6 +366,7 @@ function startDrag(chatId: string): void {
       pointerId: 1,
       isPrimary: true,
       button: 0,
+      pointerType,
       clientX: 10,
       clientY: 10,
     });
@@ -444,7 +452,7 @@ describe("a task panel row dragged to a message box", () => {
         }));
       });
 
-      startDrag(BOT_ID);
+      startDrag(BOT_ID, "mouse");
       await moveOverMessageBox();
 
       expect(screen.getByTestId("drag-overlay-marker").textContent).toContain(
@@ -467,7 +475,7 @@ describe("a task panel row dragged to a message box", () => {
 
   it("mentions the row's chat, with the drag overlay up while it moves", async () => {
     const { editor } = await renderHarness();
-    startDrag(BOT_ID);
+    startDrag(BOT_ID, "mouse");
     await moveOverMessageBox();
     expect(screen.getByTestId("drag-overlay-marker").textContent).toContain(
       "Builder",
@@ -481,7 +489,7 @@ describe("a task panel row dragged to a message box", () => {
 
   it("uses the payload kept from drag start once the row unmounts mid-drag (archived)", async () => {
     const { editor, controls } = await renderHarness();
-    startDrag(THREAD_ID);
+    startDrag(THREAD_ID, "mouse");
     expect(keptSourceForLastActive()).toMatchObject({
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: THREAD_ID,
@@ -506,7 +514,7 @@ describe("a task panel row dragged to a message box", () => {
   it("mentions a bot dropped on a message box on another host", async () => {
     messageBoxHostId = "host-2";
     const { editor } = await renderHarness();
-    startDrag(BOT_ID);
+    startDrag(BOT_ID, "mouse");
     expect(keptSourceForLastActive()).toMatchObject({
       kind: SIDEBAR_NODE_DND_TYPE,
       hostId: HOST_ID,
@@ -527,7 +535,7 @@ describe("a task panel row dragged to a message box", () => {
 
   it("clears the kept payload on cancel, and a second drag carries its own", async () => {
     const { editor, controls } = await renderHarness();
-    startDrag(BOT_ID);
+    startDrag(BOT_ID, "mouse");
     expect(keptSourceForLastActive()).toMatchObject({
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: BOT_ID,
@@ -544,7 +552,7 @@ describe("a task panel row dragged to a message box", () => {
       fireEvent.pointerUp(document, { pointerId: 1, clientX: 30, clientY: 10 });
     });
 
-    startDrag(THREAD_ID);
+    startDrag(THREAD_ID, "mouse");
     expect(keptSourceForLastActive()).toMatchObject({
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: THREAD_ID,
@@ -565,7 +573,7 @@ describe("a task panel row dragged to a message box", () => {
 
   it("clears the kept payload when the provider unmounts mid-drag", async () => {
     await renderHarness();
-    startDrag(BOT_ID);
+    startDrag(BOT_ID, "mouse");
     expect(keptSourceForLastActive()).toMatchObject({
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: BOT_ID,
@@ -576,6 +584,55 @@ describe("a task panel row dragged to a message box", () => {
     });
     cleanup();
     expect(keptSourceForLastActive()).toBeNull();
+  });
+});
+
+describe("a task panel row on a touch-primary device", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("starts no drag for a pen's press and move, which is the list's scroll", async () => {
+    touch.pointer = true;
+    await renderHarness();
+
+    startDrag(BOT_ID, "pen");
+
+    expect(screen.queryByTestId("drag-overlay-marker")).toBeNull();
+  });
+
+  it("drags on a mouse's press", async () => {
+    touch.pointer = true;
+    await renderHarness();
+
+    startDrag(BOT_ID, "mouse");
+
+    expect(screen.getByTestId("drag-overlay-marker").textContent).toContain(
+      "Builder",
+    );
+    release();
+  });
+
+  it("drags once a finger has held it", async () => {
+    touch.pointer = true;
+    await renderHarness();
+    const row = screen.getByTestId(`row-${BOT_ID}`);
+    const finger = { identifier: 1, target: row, clientX: 10, clientY: 10 };
+    const press = createEvent.touchStart(row);
+    // jsdom builds a plain array from the init's touches, without `TouchList.item`.
+    Object.defineProperty(press, "touches", {
+      value: Object.assign([finger], { item: () => finger }),
+    });
+    vi.useFakeTimers();
+
+    fireEvent(row, press);
+    act(() => {
+      vi.advanceTimersByTime(LONG_PRESS_MS);
+    });
+
+    expect(screen.getByTestId("drag-overlay-marker").textContent).toContain(
+      "Builder",
+    );
+    fireEvent.touchEnd(row, { touches: [], changedTouches: [finger] });
+    vi.runOnlyPendingTimers();
   });
 });
 

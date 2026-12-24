@@ -5,7 +5,7 @@ import type {
   WorkItemStatus,
   WorkItemSummary,
 } from "@traycer/protocol/host/factory-dashboard";
-import { formatCount } from "@/lib/factory-dashboard/factory-dashboard-model";
+import { formatCount } from "@/lib/factory-dashboard/factory-metric-value";
 
 const KIND_NAMES: Readonly<Record<FactoryWorkItemKind, string>> = {
   pull_request: "Pull request",

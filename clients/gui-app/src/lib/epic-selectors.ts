@@ -110,6 +110,7 @@ import type {
   OpenEpicStoreHandle,
   SnapshotFetchError,
 } from "@/stores/epics/open-epic/store";
+import { chatRetractionReason } from "@/stores/epics/open-epic/chat-retraction";
 import type { ChatMigrationSlice } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type {
   HeldArtifactBody,
@@ -3061,28 +3062,13 @@ export function useEpicChatRetraction(
   hostId: string,
   ownerUserId: string | null,
 ): ChatRecordRemovalReason | null {
-  return useMaybeEpicStore((s) => {
-    if (chatId === null) return null;
-    if (!Object.hasOwn(s.chatRetractions, chatId)) return null;
-    const byHost = s.chatRetractions[chatId];
-    if (!Object.hasOwn(byHost, hostId)) return null;
-    const byOwner = byHost[hostId];
-    if (ownerUserId !== null) {
-      return Object.hasOwn(byOwner, ownerUserId) ? byOwner[ownerUserId] : null;
-    }
-    if (Object.hasOwn(s.chats.byId, chatId)) {
-      const live = s.chats.byId[chatId];
-      if (live.hostId === hostId && live.userId !== null) {
-        return Object.hasOwn(byOwner, live.userId)
-          ? byOwner[live.userId]
-          : null;
-      }
-    }
-    const reasons = Object.values(byOwner);
-    if (reasons.length === 0) return null;
-    const first = reasons[0];
-    return reasons.every((reason) => reason === first) ? first : null;
-  }, null);
+  return useMaybeEpicStore(
+    (s) =>
+      chatId === null
+        ? null
+        : chatRetractionReason(s, { chatId, hostId, ownerUserId }),
+    null,
+  );
 }
 
 /**

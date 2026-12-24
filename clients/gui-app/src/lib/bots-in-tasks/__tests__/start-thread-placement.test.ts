@@ -5,8 +5,16 @@
 import "./start-thread-stubs";
 import { describe, expect, it } from "vitest";
 import { untilClockless } from "@/__tests__/until-clockless";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { HostFleetEntry } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  listedComputerEntry,
+  stoppedSandboxEntry,
+} from "@/lib/host/test-support/listed-computer-entries";
 import {
   BOT_ID,
   OTHER_HOST_ID,
@@ -30,6 +38,35 @@ async function pickForTask(hostId: string): Promise<void> {
   useSurfaceHostSelectionStore
     .getState()
     .setSelection(newConversationSurfaceKey(TASK_ID), hostId);
+}
+
+/** The account's computers list. */
+async function listComputers(
+  entries: ReadonlyArray<HostDirectoryEntry>,
+): Promise<void> {
+  const { installHostConnectionRegistrySource } =
+    await import("@traycer-clients/shared/host-client/host-connection-registry");
+  installHostConnectionRegistrySource({
+    directory: {
+      findById: (hostId) =>
+        entries.find((entry) => entry.hostId === hostId) ?? null,
+      onDirectoryChanged: () => ({ dispose: () => undefined }),
+    },
+    leases: null,
+  });
+}
+
+/** The computers list, with the Traycer each computer last reported. */
+function reportVersions(
+  versions: Readonly<Record<string, string>>,
+): Promise<void> {
+  return listComputers(
+    Object.entries(versions).map(([hostId, version]) => ({
+      ...mockRemoteHostEntry,
+      hostId,
+      version,
+    })),
+  );
 }
 
 /** Presses New bot and reads the computer of its tab and its stored draft. */
@@ -141,6 +178,75 @@ describe("the computer New bot opens on", () => {
       tab: OTHER_HOST_ID,
       draft: OTHER_HOST_ID,
     });
+  });
+
+  it("passes over the only bots' computer while it needs an update", async () => {
+    const app = await boot();
+    await reportVersions({
+      [app.taskHostId]: "2.0.8",
+      [OTHER_HOST_ID]: "1.5.4",
+    });
+    app.putRows([() => chatRow(BOT_ID, {}, OTHER_HOST_ID)]);
+
+    expect(await newBotHosts(app)).toEqual({
+      tab: app.taskHostId,
+      draft: app.taskHostId,
+    });
+  });
+
+  it("passes over a picked computer while it needs an update, and returns to it once updated", async () => {
+    const app = await boot();
+    await reportVersions({
+      [app.taskHostId]: "2.0.8",
+      [OTHER_HOST_ID]: "1.5.5",
+    });
+    await pickForTask(OTHER_HOST_ID);
+    expect((await newBotHosts(app)).draft).toBe(app.taskHostId);
+
+    await reportVersions({
+      [app.taskHostId]: "2.0.8",
+      [OTHER_HOST_ID]: "2.0.8",
+    });
+    app.createTaskBot();
+    const tabs = await app.draftTabsOpen(2);
+
+    expect(tabs.map(({ ref }) => ref.hostId).toSorted()).toEqual(
+      [app.taskHostId, OTHER_HOST_ID].toSorted(),
+    );
+  });
+
+  it("keeps a sleeping sandbox that last reported an older Traycer, since waking it updates it", async () => {
+    const app = await boot();
+    await listComputers([
+      stoppedSandboxEntry(
+        listedComputerEntry(OTHER_HOST_ID, "Sandbox", "offline"),
+      ),
+    ]);
+    app.putRows([() => chatRow(BOT_ID, {}, OTHER_HOST_ID)]);
+
+    expect((await newBotHosts(app)).draft).toBe(OTHER_HOST_ID);
+  });
+
+  it("keeps a computer behind this app that it still talks to", async () => {
+    const app = await boot();
+    await reportVersions({
+      [app.taskHostId]: "2.0.8",
+      [OTHER_HOST_ID]: "2.0.0",
+    });
+    app.putRows([() => chatRow(BOT_ID, {}, OTHER_HOST_ID)]);
+
+    expect((await newBotHosts(app)).draft).toBe(OTHER_HOST_ID);
+  });
+
+  it("is chosen as before when every computer needs an update", async () => {
+    const app = await boot();
+    await reportVersions({
+      [app.taskHostId]: "1.5.4",
+      [OTHER_HOST_ID]: "1.5.4",
+    });
+    app.putRows([() => chatRow(BOT_ID, {}, OTHER_HOST_ID)]);
+
+    expect((await newBotHosts(app)).draft).toBe(OTHER_HOST_ID);
   });
 });
 

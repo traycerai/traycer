@@ -27,12 +27,14 @@ import {
   skillFilesSchema,
   skillHistorySchema,
   skillListSchema,
+  skillRepositoriesSchema,
   skillVersionSchema,
   type DeletedSkill,
   type SkillActivity,
   type SkillFiles,
   type SkillHistory,
   type SkillList,
+  type SkillRepository,
   type SkillVersion,
 } from "@/lib/skill-store/skill-store-answers";
 import {
@@ -446,6 +448,47 @@ export function useDeletedSkillsQuery(
     "changing",
     (answer) => answer === null,
   );
+}
+
+/** The repositories the environment has skills from; a null `environmentId` reads nothing. */
+export function useSkillRepositoriesQuery(
+  environmentId: string | null,
+): UseQueryResult<readonly SkillRepository[]> {
+  return useSkillStoreRead(
+    (userId) => skillStoreQueryKeys.repositories(userId, environmentId),
+    environmentId === null
+      ? null
+      : async (auth, userId) => {
+          const answer = await readSkillStore(
+            { auth, environmentId, userId },
+            "repository/list",
+            {},
+            skillRepositoriesSchema,
+          );
+          return answer.repositories;
+        },
+    "changing",
+    null,
+  );
+}
+
+/**
+ * The skills in use here from one repository, as `useSkillRepositoriesQuery`
+ * holds them at the moment of asking: once a follow is written, the answer
+ * read after it, before any render shows it.
+ */
+export function useSkillsOfRepository(
+  environmentId: string,
+): (sourceId: string) => readonly string[] {
+  const { userId } = useSkillStoreViewer();
+  const queryClient = useQueryClient();
+  return (sourceId) =>
+    queryClient
+      .getQueryData<readonly SkillRepository[]>(
+        skillStoreQueryKeys.repositories(userId, environmentId),
+      )
+      ?.find((repository) => repository.sourceId === sourceId)
+      ?.skills.map((skill) => skill.skillId) ?? [];
 }
 
 /**

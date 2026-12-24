@@ -1,13 +1,13 @@
 import type { ReactNode } from "react";
-import { Bot } from "lucide-react";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import type { Author } from "@/lib/skill-store/skill-store-answers";
 import {
-  authorIsAgent,
   authorName,
+  authorNameInLine,
   authorWhere,
 } from "@/lib/skill-store/skill-store-words";
+import { AuthorChatMark } from "./author-chat-mark";
 import { AuthorPicture } from "./author-picture";
 
 /**
@@ -48,9 +48,7 @@ export function RemovedBy(props: {
       <span className="flex min-w-0 items-center text-ui-xs whitespace-nowrap text-muted-foreground">
         <span aria-hidden className="flex min-w-0 items-center">
           <span className="flex min-w-0 items-center gap-0.5">
-            {authorIsAgent(props.by) ? (
-              <Bot className="size-3 shrink-0" aria-hidden />
-            ) : null}
+            <AuthorChatMark author={props.by} />
             <span className="min-w-0 truncate">{authorName(props.by)}</span>
           </span>
           <span className="shrink-0 tabular-nums">&nbsp;·&nbsp;{age}</span>
@@ -79,7 +77,7 @@ function whoDidIt(
   age: string,
 ): string {
   const where = authorWhere(by);
-  return `${event} by ${authorName(by)}, ${ageInSentence(age)}.${where === null ? "" : ` ${where}`}`;
+  return `${event} by ${authorNameInLine(by)}, ${ageInSentence(age)}.${where === null ? "" : ` ${where}`}`;
 }
 
 /** "4h ago"; a change old enough to be told by its date keeps the date. */

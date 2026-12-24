@@ -120,16 +120,21 @@ function shownCardVersion(
           outsideReferences: true,
         }
       : {
-          selected: selectedHtmlVersion(
-            {
-              manifest: {
-                files: stamp.manifest.files,
-                capturedAt: stamp.manifest.capturedAt,
+          // A capture can hold files the task got only later, under an
+          // instant of its own. So its files decide whether it is the
+          // current version.
+          selected: artifactManifestsEqual(
+            stamp.manifest,
+            location.artifact.head ?? null,
+          )
+            ? null
+            : {
+                manifest: {
+                  files: stamp.manifest.files,
+                  capturedAt: stamp.manifest.capturedAt,
+                },
+                entryPath: location.entryPath,
               },
-              entryPath: location.entryPath,
-            },
-            projectedHtmlArtifactSelection(location.artifact),
-          ),
           manifest: state.manifest,
           entryPath: null,
           outsideReferences: false,

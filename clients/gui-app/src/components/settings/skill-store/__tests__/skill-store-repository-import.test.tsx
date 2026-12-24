@@ -238,7 +238,7 @@ describe("Add skill from a repository", () => {
     expect(findButton.hasAttribute("disabled")).toBe(false);
   });
 
-  it("scans a public branch repo, disables Already here and reserved traycer- skills, presets Applies to and Changes, and highlights all imported rows", async () => {
+  it("scans a public branch repo, disables Already here and reserved traycer- skills, presets Applies to, starts the setting on Auto-update, and highlights all imported rows", async () => {
     const shell = new SkillStoreShell();
     shell.newSkillsMode = "supervised";
     shell.onRepositoryScan = () =>
@@ -352,26 +352,26 @@ describe("Add skill from a repository", () => {
     ).toBeTruthy();
     expect(within(dialog).queryByText("Everywhere")).toBeNull();
 
-    // Changes presets to how new skills start here, and offers all four modes for a branch source.
-    const changes = labeledModeSelectOf(dialog, "Changes");
-    expect(modeValue(changes)).toBe("Supervised");
-    await user.click(changes);
+    // An import starts on Auto-update, though new skills here start Supervised.
+    const setting = labeledModeSelectOf(dialog, "Skill setting");
+    expect(modeValue(setting)).toBe("Auto-update");
+    expect(within(dialog).queryByText("Changes")).toBeNull();
+    await user.click(setting);
     expect(
-      await screen.findByRole("option", { name: /^Follows acme\/skills/ }),
+      await screen.findByRole("option", { name: /^Auto-update/ }),
     ).toBeTruthy();
-    expect(screen.getAllByRole("option")).toHaveLength(4);
-    expect(screen.getByRole("option", { name: /^Self-evolving/ })).toBeTruthy();
-    expect(screen.getByRole("option", { name: /^Supervised/ })).toBeTruthy();
-    expect(screen.getByRole("option", { name: /^Frozen/ })).toBeTruthy();
-    await user.click(
-      screen.getByRole("option", { name: /^Follows acme\/skills/ }),
-    );
-    expect(modeValue(labeledModeSelectOf(dialog, "Changes"))).toBe(
-      "Follows acme/skills",
-    );
+    expect(
+      screen.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual([
+      expect.stringMatching(/^Auto-update/),
+      expect.stringMatching(/^Supervised/),
+      expect.stringMatching(/^Self-evolving/),
+      expect.stringMatching(/^Frozen/),
+    ]);
+    await user.keyboard("{Escape}");
 
     await user.click(
-      within(dialog).getByRole("button", { name: "Import 2 skills" }),
+      within(dialog).getByRole("button", { name: "Add 2 skills" }),
     );
 
     await findNotice("Imported 2 skills.");
@@ -405,13 +405,14 @@ describe("Add skill from a repository", () => {
     ).toBe(true);
   });
 
-  it("shows the pinned commit note, starts a pinned import Frozen, and never offers it Follows, in the import dialog or the opened skill", async () => {
+  it("shows the pinned commit note, starts a pinned import Frozen, and never offers it Follow or Auto-update, in the import dialog or the opened skill", async () => {
     const shell = new SkillStoreShell();
     shell.onRepositoryScan = () =>
       answered({
         outcome: "ok",
         source: PINNED_SCAN_SOURCE,
         truncated: false,
+        mayPropose: true,
         skills: [
           {
             name: "pinned-lint",
@@ -467,18 +468,21 @@ describe("Add skill from a repository", () => {
         "Taken at commit 1234567. It will not update.",
       ),
     ).toBeTruthy();
-    const importChanges = labeledModeSelectOf(dialog, "Changes");
-    expect(modeValue(importChanges)).toBe("Frozen");
-    await user.click(importChanges);
+    expect(
+      within(dialog).queryByRole("radiogroup", { name: "Follow or import" }),
+    ).toBeNull();
+    const setting = labeledModeSelectOf(dialog, "Skill setting");
+    expect(modeValue(setting)).toBe("Frozen");
+    await user.click(setting);
     expect(screen.getAllByRole("option")).toHaveLength(3);
-    expect(screen.queryByRole("option", { name: /^Follows/ })).toBeNull();
+    expect(screen.queryByRole("option", { name: /^Auto-update/ })).toBeNull();
     expect(screen.getByRole("option", { name: /^Self-evolving/ })).toBeTruthy();
     expect(screen.getByRole("option", { name: /^Supervised/ })).toBeTruthy();
     expect(screen.getByRole("option", { name: /^Frozen/ })).toBeTruthy();
     await user.keyboard("{Escape}");
 
     await user.click(
-      within(dialog).getByRole("button", { name: "Import 1 skill" }),
+      within(dialog).getByRole("button", { name: "Add 1 skill" }),
     );
     await findNotice("Imported 1 skill.");
     expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
@@ -492,7 +496,7 @@ describe("Add skill from a repository", () => {
     const detailChanges = modeSelectOf(skillDialog);
     await user.click(detailChanges);
     expect(screen.getAllByRole("option")).toHaveLength(3);
-    expect(screen.queryByRole("option", { name: /^Follows/ })).toBeNull();
+    expect(screen.queryByRole("option", { name: /^Auto-update/ })).toBeNull();
   });
 
   it.each([
@@ -509,7 +513,7 @@ describe("Add skill from a repository", () => {
       sent: "frozen",
     },
   ] as const)(
-    "locks Changes to $shown with member tooltip and says Sent for approval when a member imports a skill $taken where new skills start Supervised",
+    "locks the setting to $shown with member tooltip and says Sent for approval when a member imports a skill $taken where new skills start Supervised",
     async ({ source, shown, sent }) => {
       const shell = new SkillStoreShell();
       shell.reviewer = false;
@@ -549,17 +553,17 @@ describe("Add skill from a repository", () => {
       await submitRepoInput(user, dialog, "acme/skills");
       await within(dialog).findByText("member-import");
 
-      const changes = labeledModeSelectOf(dialog, "Changes");
-      expect(modeValue(changes)).toBe(shown);
-      expect(changes.hasAttribute("disabled")).toBe(true);
-      const tip = modeTooltipTriggerOf(changes);
+      const setting = labeledModeSelectOf(dialog, "Skill setting");
+      expect(modeValue(setting)).toBe(shown);
+      expect(setting.hasAttribute("disabled")).toBe(true);
+      const tip = modeTooltipTriggerOf(setting);
       if (tip === null) {
-        throw new Error("Expected member-only tooltip trigger on Changes.");
+        throw new Error("Expected member-only tooltip trigger on the setting.");
       }
       expect(await tooltipOf(tip)).toBe("Only admins change this.");
 
       await user.click(
-        within(dialog).getByRole("button", { name: "Import 1 skill" }),
+        within(dialog).getByRole("button", { name: "Add 1 skill" }),
       );
 
       await findNotice("Sent for approval");
@@ -592,7 +596,7 @@ describe("Add skill from a repository", () => {
     });
 
     expect(
-      within(dialog).getByRole("button", { name: "Import 1 skill" }),
+      within(dialog).getByRole("button", { name: "Add 1 skill" }),
     ).toBeTruthy();
     expect(within(dialog).queryByText("dropped-notes")).toBeNull();
   });
@@ -650,6 +654,9 @@ describe("Add skill from a repository", () => {
     const limitNotice =
       "Up to 64 skills can be imported at once. Deselect one to choose another.";
     expect(within(dialog).getByText(limitNotice)).toBeTruthy();
+    expect(
+      within(dialog).getByRole("button", { name: "Add 64 skills" }),
+    ).toBeTruthy();
     expect(first.getAttribute("aria-checked")).toBe("true");
     expect(first.hasAttribute("disabled")).toBe(false);
     expect(last.getAttribute("aria-checked")).toBe("false");
@@ -749,16 +756,90 @@ describe("Add skill from a repository", () => {
     await submitRepoInput(user, dialog, "acme/skills");
 
     await user.click(
-      await within(dialog).findByRole("button", { name: "Import 1 skill" }),
+      await within(dialog).findByRole("button", { name: "Add 1 skill" }),
     );
 
-    const notice = await findNotice("Couldn't import these skills.");
-    expect(within(notice).getByText(cause)).toBeTruthy();
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      `Couldn't import these skills. ${cause}`,
+    );
+  });
+
+  it("counts what is ticked of all that can come, and ticks at most 64 or none with the header's box", async () => {
+    const shell = new SkillStoreShell();
+    shell.onRepositoryScan = () =>
+      answered({
+        outcome: "ok",
+        source: BRANCH_SCAN_SOURCE,
+        truncated: false,
+        skills: Array.from({ length: 90 }, (_, index) => skillAt(index)),
+      });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+    await submitRepoInput(user, dialog, "acme/skills");
+    const found = await within(dialog).findByRole("group", {
+      name: "Skills found",
+    });
+    const boxes = within(found).getAllByRole("checkbox");
+    const rows = boxes.slice(1);
+    const ticked = () =>
+      rows.filter((box) => box.getAttribute("aria-checked") === "true").length;
+    const header = (name: "Select all" | "Clear selection") =>
+      within(found).getByRole("checkbox", { name });
+
+    expect(within(found).getByText("64 of 90")).toBeTruthy();
+    expect(ticked()).toBe(64);
+
+    await user.click(header("Clear selection"));
+    expect(within(found).getByText("0 of 90")).toBeTruthy();
+    expect(ticked()).toBe(0);
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "Add 0 skills" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    for (const row of rows.slice(0, 3)) await user.click(row);
+    expect(within(found).getByText("3 of 90")).toBeTruthy();
+
+    await user.click(header("Clear selection"));
+    await user.click(header("Select all"));
+    expect(within(found).getByText("64 of 90")).toBeTruthy();
+    expect(ticked()).toBe(64);
+  });
+
+  it("imports the skills here, with no pull request, while new skills made in Traycer become pull requests", async () => {
+    const shell = new SkillStoreShell();
+    shell.newSkillsIn = { sourceId: "source-1" };
+    shell.repositories = [{ owner: "acme", repo: "home", skills: [] }];
+    shell.onRepositoryScan = () => answered(SCANNED_DEPLOY_CHECKS);
+    shell.onRepositoryImport = () =>
+      answered({ outcome: "imported", skills: [], skipped: [] });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+    await submitRepoInput(user, dialog, "acme/skills");
+
+    const add = await within(dialog).findByRole("button", {
+      name: "Add 1 skill",
+    });
+    expect(within(dialog).queryByText(/pull request/i)).toBeNull();
+    await user.click(add);
+
+    // None came: each was here by the time of the import.
+    expect(
+      await findNotice("All selected skills are already here."),
+    ).toBeTruthy();
+    expect(shell.callsTo("repository/import")).toHaveLength(1);
+    expect(shell.writes()).toEqual([]);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
+    });
   });
 });
 
 describe("imported skill mode transitions and history restore confirmations", () => {
-  it("asks Follow acme/skills again? when switching a Customized imported skill back to Follows, and switches an untouched one immediately", async () => {
+  it("asks Take acme/skills's version again? when switching a Customized imported skill back to Auto-update, and switches an untouched one immediately", async () => {
     const customizedSkill = importedSkill({
       skillId: "imp-custom",
       name: "custom-deploy",
@@ -812,15 +893,10 @@ describe("imported skill mode transitions and history restore confirmations", ()
     const customDialog = await screen.findByRole("dialog", {
       name: "custom-deploy",
     });
-    await chooseMode(
-      user,
-      customDialog,
-      "Skill setting",
-      "Follows acme/skills",
-    );
+    await chooseMode(user, customDialog, "Skill setting", "Auto-update");
 
     const confirmDialog = await screen.findByRole("dialog", {
-      name: "Follow acme/skills again?",
+      name: "Take acme/skills's version again?",
     });
     expect(
       within(confirmDialog).getByText(
@@ -832,25 +908,22 @@ describe("imported skill mode transitions and history restore confirmations", ()
     );
     expect(shell.writes()).toEqual([]);
 
-    await chooseMode(
-      user,
-      customDialog,
-      "Skill setting",
-      "Follows acme/skills",
-    );
+    await chooseMode(user, customDialog, "Skill setting", "Auto-update");
     const confirmAgain = await screen.findByRole("dialog", {
-      name: "Follow acme/skills again?",
+      name: "Take acme/skills's version again?",
     });
     await user.click(
-      within(confirmAgain).getByRole("button", { name: "Follow acme/skills" }),
+      within(confirmAgain).getByRole("button", { name: "Auto-update" }),
     );
-    await findNotice("Set to Follows acme/skills.");
+    await findNotice(
+      "Set to Auto-update. The edits made here stay in History.",
+    );
     expect(shell.writes()).toEqual([
       {
         kind: "set_mode",
         skillId: "imp-custom",
         mode: "auto_update",
-        reason: "Switched to Follows acme/skills",
+        reason: "Set to Auto-update",
       },
     ]);
 
@@ -862,10 +935,12 @@ describe("imported skill mode transitions and history restore confirmations", ()
     const cleanDialog = await screen.findByRole("dialog", {
       name: "clean-deploy",
     });
-    await chooseMode(user, cleanDialog, "Skill setting", "Follows acme/skills");
+    await chooseMode(user, cleanDialog, "Skill setting", "Auto-update");
 
     expect(
-      screen.queryByRole("dialog", { name: "Follow acme/skills again?" }),
+      screen.queryByRole("dialog", {
+        name: "Take acme/skills's version again?",
+      }),
     ).toBeNull();
     await waitFor(() => {
       expect(shell.writes()).toHaveLength(2);
@@ -874,7 +949,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
       kind: "set_mode",
       skillId: "imp-clean",
       mode: "auto_update",
-      reason: "Switched to Follows acme/skills",
+      reason: "Set to Auto-update",
     });
   });
 
@@ -901,7 +976,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
       historyVersion({
         version: "src-v2",
         by: bySource("acme/skills"),
-        reason: "Set to Follows acme/skills",
+        reason: "Set to Auto-update",
         at: minutesAgo(30),
         customized: false,
       }),
@@ -1390,9 +1465,6 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     const user = userEvent.setup();
 
     const strip = await openNeedsApproval();
-    expect(
-      within(strip).getByTestId("skills-needs-approval-count").textContent,
-    ).toBe("1 waiting");
     expect(within(strip).getByText("2 changes")).toBeTruthy();
     expect(needsApprovalRowButtons(strip, false)).toHaveLength(1);
 

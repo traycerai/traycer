@@ -1,9 +1,7 @@
 import { useEffect, useEffectEvent, type ReactNode } from "react";
+import { connectorServiceConnection } from "@traycer/protocol/environment/connector-installs";
 import { Button } from "@/components/ui/button";
-import {
-  connectorServiceConnected,
-  useConnectorServices,
-} from "@/hooks/environment/use-connector-services";
+import { useConnectorServices } from "@/hooks/environment/use-connector-services";
 import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
 import { useRereadOnReturn } from "@/hooks/environment/use-reread-after-add-to-team";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -65,7 +63,9 @@ export function BotAddToTeam(props: {
   useRereadOnReturn(pendingUrl !== undefined, services.refetch);
   const shown = services.isSuccess && services.isViewAllowed();
   const added =
-    shown && teams !== undefined && connectorServiceConnected(teams);
+    shown &&
+    teams !== undefined &&
+    connectorServiceConnection(teams) === "connected";
   const onAdded = useEffectEvent(props.onAdded);
   useEffect(() => {
     if (added) onAdded();

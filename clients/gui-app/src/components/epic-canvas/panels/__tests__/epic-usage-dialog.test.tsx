@@ -564,7 +564,7 @@ async function flushInteraction(): Promise<void> {
 }
 
 describe("<EpicUsageDialog />", () => {
-  it("does not dispatch model usage for card-selected detail until Overview", async () => {
+  it("does not dispatch model usage for card-selected detail until All usage", async () => {
     const user = userEvent.setup();
     act(() => openSandboxUsageFromCard("epic-1", "sandbox-a", "Alpha"));
     mocks.selectedSandboxId =
@@ -588,7 +588,8 @@ describe("<EpicUsageDialog />", () => {
       expect(observed[0]?.isActive()).toBe(false);
     });
     expect(modelHandler).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: /^Overview$/ }));
+    await user.click(screen.getByRole("button", { name: "All usage" }));
+    expect(mocks.overviewAction).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(modelHandler).toHaveBeenCalledTimes(1));
     expect(await screen.findByTestId("usage-cost-figure")).toBeDefined();
   });
@@ -610,7 +611,9 @@ describe("<EpicUsageDialog />", () => {
       screen.getByText("Loading sandbox usage…").closest('[role="status"]'),
     ).not.toBeNull();
     expect(screen.queryByText("Sandbox usage unavailable.")).toBeNull();
-    expect(screen.queryByText("Total unavailable")).toBeNull();
+    expect(
+      within(screen.getByTestId("task-sandbox-usage")).queryByRole("table"),
+    ).toBeNull();
     await act(async () => {
       pending.resolve({
         window: { fromAtMs: 0, toAtMs: 1 },
@@ -710,6 +713,9 @@ describe("<EpicUsageDialog />", () => {
     expect(
       screen.getByText("Loading sandbox usage…").closest('[role="status"]'),
     ).not.toBeNull();
+    expect(
+      screen.getByRole("heading", { name: "Sandboxes · Loading…" }),
+    ).toBeDefined();
     expect(screen.getByRole("button", { name: "Alpha" })).toBe(button);
     expect(document.activeElement).toBe(button);
     expect(screen.queryByText("$1.25")).toBeNull();
@@ -724,7 +730,7 @@ describe("<EpicUsageDialog />", () => {
     expect(document.activeElement).toBe(button);
   });
 
-  it("keeps task row order when the report lists sandboxes in reverse during refresh", async () => {
+  it("keeps the largest-first row order while its report refreshes", async () => {
     mocks.sandboxRows = [
       sandboxSummaryFixture({
         id: "sandbox-a",
@@ -778,7 +784,7 @@ describe("<EpicUsageDialog />", () => {
       throw new Error("sandbox rows do not share a table body");
     const rows = alphaRow.parentElement;
     const before = Array.from(rows.children);
-    expect(before.indexOf(alphaRow)).not.toBe(before.indexOf(betaRow));
+    expect(before).toEqual([betaRow, alphaRow]);
     let refresh: Promise<void> | undefined;
     act(() => {
       refresh = queryClient.invalidateQueries({
@@ -799,9 +805,7 @@ describe("<EpicUsageDialog />", () => {
     expect(screen.getByRole("button", { name: "Beta" }).closest("tr")).toBe(
       betaRow,
     );
-    const during = Array.from(rows.children);
-    expect(during.indexOf(alphaRow)).toBe(before.indexOf(alphaRow));
-    expect(during.indexOf(betaRow)).toBe(before.indexOf(betaRow));
+    expect(Array.from(rows.children)).toEqual(before);
     await act(async () => {
       pending.resolve({
         window: { fromAtMs: 0, toAtMs: 1 },
@@ -817,6 +821,93 @@ describe("<EpicUsageDialog />", () => {
       betaRow,
     );
   });
+
+  it("moves focus to the row of the sandbox left through All usage", async () => {
+    const user = userEvent.setup();
+    mocks.sandboxRows = [
+      sandboxSummaryFixture({
+        id: "sandbox-a",
+        hostId: "host-a",
+        displayName: "Alpha",
+      }),
+      sandboxSummaryFixture({
+        id: "sandbox-b",
+        hostId: "host-b",
+        displayName: "Beta",
+      }),
+    ];
+    mocks.taskHosts = ["host-a", "host-b"];
+    mocks.selectedSandboxId = "sandbox-b";
+    const { rerender } = renderDialog(usageSummaryResponse, () => ({
+      window: { fromAtMs: 0, toAtMs: 1 },
+      coverage: "complete",
+      sandboxes: ["sandbox-a", "sandbox-b"].map((sandboxId) => ({
+        sandboxId,
+        settledAmountMc: 1250,
+        awakeMinutes: 35,
+        suspendedMinutes: 8,
+        lifetimeAwakeMinutes: 900,
+        days: [],
+      })),
+    }));
+    mocks.overviewAction.mockImplementation(() => {
+      mocks.selectedSandboxId = null;
+      rerender();
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("selected-sandbox-lifetime").textContent).toBe(
+        "900 min",
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "All usage" }));
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Beta" }),
+    );
+  });
+
+  it("keeps the list expanded after a sandbox's detail closes, with focus on its row", async () => {
+    const user = userEvent.setup();
+    const dollars = [11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+    mocks.sandboxRows = dollars.map((amount) =>
+      sandboxSummaryFixture({
+        id: `sandbox-${String(amount)}`,
+        hostId: `host-${String(amount)}`,
+        displayName: `Box ${String(amount)}`,
+      }),
+    );
+    mocks.taskHosts = dollars.map((amount) => `host-${String(amount)}`);
+    const { rerender } = renderDialog(usageSummaryResponse, () => ({
+      window: { fromAtMs: 0, toAtMs: 1 },
+      coverage: "complete",
+      sandboxes: dollars.map((amount) => ({
+        sandboxId: `sandbox-${String(amount)}`,
+        settledAmountMc: amount * 1000,
+        awakeMinutes: 1,
+        suspendedMinutes: 0,
+        lifetimeAwakeMinutes: 1,
+        days: [],
+      })),
+    }));
+    mocks.overviewAction.mockImplementation(() => {
+      mocks.selectedSandboxId = null;
+      rerender();
+    });
+    await screen.findByRole("heading", { name: "Sandboxes · $66.00" });
+    expect(screen.queryByRole("button", { name: "Box 1" })).toBeNull();
+    await user.click(screen.getByTestId("task-sandbox-usage-show-more"));
+    await user.click(screen.getByRole("button", { name: "Box 1" }));
+    mocks.selectedSandboxId =
+      useSandboxUsageNavigation.getState().request?.sandboxId ?? null;
+    expect(mocks.selectedSandboxId).toBe("sandbox-1");
+    rerender();
+    await screen.findByTestId("selected-sandbox-lifetime");
+    await user.click(screen.getByRole("button", { name: "All usage" }));
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Box 1" }),
+    );
+    expect(screen.queryByTestId("task-sandbox-usage-show-more")).toBeNull();
+  });
+
   it("defaults to the last 7 days", async () => {
     const handler = vi.fn(
       (_request: UsageSummaryRequest): UsageSummaryResponse =>
@@ -892,15 +983,6 @@ describe("<EpicUsageDialog />", () => {
       windowDays: 30,
     });
     expect(screen.getByText("1h 10m")).toBeDefined();
-    await user.click(screen.getByRole("button", { name: /^Sandboxes$/ }));
-    expect(useSandboxUsageNavigation.getState().request).toEqual({
-      epicId: "epic-1",
-      sandboxId: "sandbox-a",
-      name: "Alpha",
-      origin: "task",
-      viewerId: "user-fixture-1",
-    });
-    act(() => useSandboxUsageNavigation.setState({ request: null }));
     await user.click(screen.getByRole("button", { name: "Alpha" }));
     expect(useSandboxUsageNavigation.getState().request).toEqual({
       epicId: "epic-1",
@@ -955,7 +1037,6 @@ describe("<EpicUsageDialog />", () => {
       const summary = heading.closest("section");
       if (summary === null) throw new Error("missing sandbox summary");
       expect(screen.getByRole("button", { name: "Alpha" })).toBeDefined();
-      expect(within(summary).getByText("Total unavailable")).toBeDefined();
       if (coverage === "partial")
         expect(
           within(summary).getByText("Sandbox charges are still catching up."),
@@ -1026,9 +1107,8 @@ describe("<EpicUsageDialog />", () => {
     expect(
       screen.queryByRole("heading", { name: "Sandboxes · $1.25" }),
     ).toBeNull();
-    expect(
-      screen.getByRole("heading", { name: "Sandboxes · Unavailable" }),
-    ).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Sandboxes" })).toBeDefined();
+    expect(screen.getByText("Sandbox usage unavailable.")).toBeDefined();
     act(() => {
       mocks.endpointAvailable = true;
       for (const listener of listeners) listener();
@@ -1040,7 +1120,6 @@ describe("<EpicUsageDialog />", () => {
     expect(
       screen.getByText("Loading sandbox usage…").closest('[role="status"]'),
     ).not.toBeNull();
-    expect(screen.queryByText("Total unavailable")).toBeNull();
     await act(async () => {
       pending.resolve({
         window: { fromAtMs: 0, toAtMs: 1 },
@@ -1103,10 +1182,8 @@ describe("<EpicUsageDialog />", () => {
     expect(
       screen.getByText("Loading sandbox usage…").closest('[role="status"]'),
     ).not.toBeNull();
-    expect(screen.queryByText("Total unavailable")).toBeNull();
     expect(screen.queryByText("Former sandbox")).toBeNull();
     expect(screen.queryByText("$6.25")).toBeNull();
-    expect(screen.queryByText("$8.75*")).toBeNull();
     await act(async () => {
       pending.resolve({
         window: { fromAtMs: 0, toAtMs: 1 },
@@ -1118,7 +1195,6 @@ describe("<EpicUsageDialog />", () => {
     expect(
       await screen.findByRole("heading", { name: "Sandboxes · $1.25" }),
     ).toBeDefined();
-    expect(await screen.findByText("$3.75*")).toBeDefined();
   });
 
   it("revalidates a prior A report after membership changes A to B to A", async () => {
@@ -1184,7 +1260,6 @@ describe("<EpicUsageDialog />", () => {
     expect(
       screen.queryByRole("heading", { name: "Sandboxes · $1.25" }),
     ).toBeNull();
-    expect(screen.queryByText("Total unavailable")).toBeNull();
     await act(async () => {
       pending.resolve({
         window: { fromAtMs: 0, toAtMs: 1 },
@@ -1218,15 +1293,9 @@ describe("<EpicUsageDialog />", () => {
     const { queryClient } = renderDialog(usageSummaryResponse, handler);
     await waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    const heading = screen.getByRole("heading", {
-      name: "Sandboxes · Unavailable",
-    });
-    const summary = heading.closest("section");
-    if (summary === null) throw new Error("missing sandbox summary");
-    expect(within(summary).getByText("Total unavailable")).toBeDefined();
-    expect(within(summary).queryByText("$1.25")).toBeNull();
-    expect(within(summary).queryByText("unknown-sandbox")).toBeNull();
-    expect(within(summary).queryAllByRole("row")).toHaveLength(1);
+    expect(screen.queryByTestId("task-sandbox-usage")).toBeNull();
+    expect(screen.queryByText("$1.25")).toBeNull();
+    expect(screen.queryByText("unknown-sandbox")).toBeNull();
   });
 
   it("includes an attached ended sandbox's charges alongside an active sandbox without offering ended navigation", async () => {
@@ -1270,9 +1339,8 @@ describe("<EpicUsageDialog />", () => {
     expect(
       await screen.findByRole("heading", { name: "Sandboxes · $3.25" }),
     ).toBeDefined();
-    expect(await screen.findByText("$5.75*")).toBeDefined();
     expect(screen.queryByRole("button", { name: "Ended sandbox" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: /^Sandboxes$/ }));
+    await user.click(screen.getByRole("button", { name: "Alpha" }));
     expect(useSandboxUsageNavigation.getState().request).toMatchObject({
       sandboxId: "sandbox-a",
       origin: "task",
@@ -1304,14 +1372,9 @@ describe("<EpicUsageDialog />", () => {
     if (summary === null) throw new Error("missing sandbox summary");
     expect(within(summary).getByText("$1.25")).toBeDefined();
     expect(within(summary).queryAllByRole("button")).toHaveLength(0);
-    expect(
-      screen
-        .getByRole("button", { name: /^Sandboxes$/ })
-        .hasAttribute("disabled"),
-    ).toBe(true);
   });
 
-  it("includes attached ended-only charges while keeping navigation disabled", async () => {
+  it("includes attached ended-only charges without offering navigation", async () => {
     mocks.sandboxRows = [
       sandboxSummaryFixture({
         id: "sandbox-old",
@@ -1338,13 +1401,7 @@ describe("<EpicUsageDialog />", () => {
     expect(
       await screen.findByRole("heading", { name: "Sandboxes · $1.25" }),
     ).toBeDefined();
-    expect(await screen.findByText("$3.75*")).toBeDefined();
     expect(screen.queryByRole("button", { name: "Ended sandbox" })).toBeNull();
-    expect(
-      screen
-        .getByRole("button", { name: /^Sandboxes$/ })
-        .hasAttribute("disabled"),
-    ).toBe(true);
   });
 
   it.each(["denied", "unknown"] as const)(
@@ -1376,20 +1433,12 @@ describe("<EpicUsageDialog />", () => {
         ],
       }));
       await screen.findByTestId("usage-cost-figure");
-      expect(
-        screen.getByRole("heading", { name: "Sandboxes · Unavailable" }),
-      ).toBeDefined();
-      expect(screen.getByText("Total unavailable")).toBeDefined();
+      expect(screen.queryByTestId("task-sandbox-usage")).toBeNull();
       expect(screen.queryByText("$1.25")).toBeNull();
-      expect(
-        screen
-          .getByRole("button", { name: /^Sandboxes$/ })
-          .hasAttribute("disabled"),
-      ).toBe(true);
     },
   );
 
-  it("keeps verified task rows visible with unavailable charges when reporting is down", async () => {
+  it("shows only the heading and status for a listed sandbox when reporting is down", async () => {
     mocks.sandboxRows = [
       sandboxSummaryFixture({
         id: "sandbox-a",
@@ -1400,81 +1449,119 @@ describe("<EpicUsageDialog />", () => {
     mocks.taskHosts = ["host-a"];
     renderDialog(usageSummaryResponse, undefined);
     await screen.findByText("Sandbox usage unavailable.");
-    const name = await screen.findByRole("button", { name: "Alpha" });
-    const row = name.closest("tr");
-    if (row === null) throw new Error("missing sandbox summary row");
-    expect(within(row).getAllByText("Unavailable")).toHaveLength(3);
-    expect(within(row).queryByText("$0.00")).toBeNull();
+    const section = screen.getByTestId("task-sandbox-usage");
+    expect(
+      within(section).getByRole("heading", { name: "Sandboxes" }),
+    ).toBeDefined();
+    expect(within(section).queryByRole("table")).toBeNull();
   });
 
-  it("opens a verified task sandbox even when sandbox billing is unavailable", async () => {
+  it.each([
+    { label: "no sandbox", charges: [] },
+    { label: "idle sandboxes only", charges: [0, 0] },
+  ])("draws no sandbox section for a task with $label", async ({ charges }) => {
+    const ids = charges.map((_, index) => `sandbox-${String(index)}`);
+    mocks.sandboxRows = ids.map((id) =>
+      sandboxSummaryFixture({ id, hostId: `host-${id}`, displayName: id }),
+    );
+    mocks.taskHosts = ids.map((id) => `host-${id}`);
+    const handler = vi.fn((): SandboxUsageResponse => ({
+      window: { fromAtMs: 0, toAtMs: 1 },
+      coverage: "complete",
+      sandboxes: charges.map((settledAmountMc, index) => ({
+        sandboxId: `sandbox-${String(index)}`,
+        settledAmountMc,
+        awakeMinutes: 1,
+        suspendedMinutes: 0,
+        lifetimeAwakeMinutes: 1,
+        days: [],
+      })),
+    }));
+    const { queryClient } = renderDialog(usageSummaryResponse, handler);
+    await screen.findByTestId("usage-cost-figure");
+    await waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByTestId("task-sandbox-usage")).toBeNull();
+    expect(screen.queryByText("No sandbox usage in this period.")).toBeNull();
+  });
+
+  it("lists charged sandboxes largest first, leaves idle ones out, and shows the rest on Show more", async () => {
     const user = userEvent.setup();
-    mocks.sandboxRows = [
+    // Twelve charged sandboxes in no particular order, among two idle ones.
+    const dollars = [3, 11, 0, 7, 1, 12, 5, 9, 2, 0, 10, 4, 8, 6];
+    mocks.sandboxRows = dollars.map((amount, index) =>
       sandboxSummaryFixture({
-        id: "sandbox-a",
-        hostId: "host-a",
-        displayName: "Alpha",
+        id: `sandbox-${String(index)}`,
+        hostId: `host-${String(index)}`,
+        displayName:
+          amount === 0 ? `Idle ${String(index)}` : `Box ${String(amount)}`,
       }),
-    ];
-    mocks.taskHosts = ["host-a"];
-    renderDialog(usageSummaryResponse, undefined);
-    await screen.findByText("Sandbox usage unavailable.");
-    const button = screen.getByRole("button", {
-      name: /^Sandboxes$/,
-    });
-    expect(button.hasAttribute("disabled")).toBe(false);
-    await user.click(button);
-    expect(useSandboxUsageNavigation.getState().request).toMatchObject({
-      epicId: "epic-1",
-      sandboxId: "sandbox-a",
-      name: "Alpha",
-      origin: "task",
-    });
-  });
-
-  it.each(["unresolved", "unbound"] as const)(
-    "does not navigate to an %s task sandbox when billing is unavailable",
-    async (state) => {
-      mocks.sandboxRows = [
-        sandboxSummaryFixture({
-          id: "sandbox-a",
-          hostId: "host-a",
-          displayName: "Alpha",
-        }),
-      ];
-      mocks.taskHosts = [];
-      mocks.taskHostsResolved = state !== "unresolved";
-      renderDialog(usageSummaryResponse, undefined);
-      await screen.findByText("Sandbox usage unavailable.");
-      expect(
-        screen
-          .getByRole("button", { name: /^Sandboxes$/ })
-          .hasAttribute("disabled"),
-      ).toBe(true);
-      expect(useSandboxUsageNavigation.getState().request).toBeNull();
-    },
-  );
-
-  it("shows the empty sandbox state and model-only total when task membership is resolved", async () => {
-    mocks.taskHosts = [];
+    );
+    mocks.taskHosts = dollars.map((_, index) => `host-${String(index)}`);
     renderDialog(usageSummaryResponse, () => ({
       window: { fromAtMs: 0, toAtMs: 1 },
       coverage: "complete",
-      sandboxes: [],
+      sandboxes: dollars.map((amount, index) => ({
+        sandboxId: `sandbox-${String(index)}`,
+        settledAmountMc: amount * 1000,
+        awakeMinutes: 1,
+        suspendedMinutes: 0,
+        lifetimeAwakeMinutes: 1,
+        days: [],
+      })),
     }));
-    const heading = await screen.findByRole("heading", { name: "Sandboxes" });
-    const summary = heading.closest("section");
-    if (summary === null) throw new Error("missing sandbox summary");
+    await screen.findByRole("heading", { name: "Sandboxes · $78.00" });
+    const section = screen.getByTestId("task-sandbox-usage");
+    const names = () =>
+      within(section)
+        .getAllByRole("button", { name: /^(Box|Idle) / })
+        .map((button) => button.textContent);
+    const largestFirst = [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map(
+      (amount) => `Box ${String(amount)}`,
+    );
+    expect(names()).toEqual(largestFirst.slice(0, 10));
+    await user.click(screen.getByTestId("task-sandbox-usage-show-more"));
+    expect(names()).toEqual(largestFirst);
+    expect(screen.queryByTestId("task-sandbox-usage-show-more")).toBeNull();
+  });
+
+  it("keeps a charged sandbox out of the model figure and lists it below", async () => {
+    mocks.sandboxRows = [
+      sandboxSummaryFixture({
+        id: "sandbox-a",
+        hostId: "host-a",
+        displayName: "Alpha",
+      }),
+    ];
+    mocks.taskHosts = ["host-a"];
+    renderDialog(usageSummaryResponse, () => ({
+      window: { fromAtMs: 0, toAtMs: 1 },
+      coverage: "complete",
+      sandboxes: [
+        {
+          sandboxId: "sandbox-a",
+          settledAmountMc: 1250,
+          awakeMinutes: 35,
+          suspendedMinutes: 8,
+          lifetimeAwakeMinutes: 900,
+          days: [],
+        },
+      ],
+    }));
+    await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
+    const figure = await screen.findByTestId("usage-cost-figure");
+    expect(screen.getByText("Models")).toBeDefined();
+    expect(within(figure).getByText(/\$2\.50/)).toBeDefined();
+    expect(screen.queryByText(/\$3\.75/)).toBeNull();
+    const section = screen.getByTestId("task-sandbox-usage");
     expect(
-      within(summary).getByText("No sandbox usage in this period."),
+      within(section).getByText(
+        "A sandbox shared with other tasks shows its full charge.",
+      ),
     ).toBeDefined();
-    expect(await within(summary).findByText("$2.50*")).toBeDefined();
-    expect(within(summary).queryByRole("table")).toBeNull();
-    expect(
-      screen
-        .getByRole("button", { name: /^Sandboxes$/ })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+    expect(figure.compareDocumentPosition(section)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
   });
 
   it.each(["unresolved", "denied"] as const)(
@@ -1521,9 +1608,7 @@ describe("<EpicUsageDialog />", () => {
         expect(observed[0]?.isActive()).toBe(false);
       });
       expect(handler).not.toHaveBeenCalled();
-      expect(
-        screen.getByRole("heading", { name: "Sandboxes · Unavailable" }),
-      ).toBeDefined();
+      expect(screen.queryByTestId("task-sandbox-usage")).toBeNull();
       mocks.taskHostsResolved = true;
       mocks.taskHostsDenied = false;
       act(() => rerender());
@@ -1533,40 +1618,6 @@ describe("<EpicUsageDialog />", () => {
       expect(handler).toHaveBeenCalledTimes(1);
     },
   );
-
-  it("keeps the combined total unavailable while task membership is unresolved", async () => {
-    mocks.taskHosts = [];
-    mocks.taskHostsResolved = false;
-    renderDialog(usageSummaryResponse, () => ({
-      window: { fromAtMs: 0, toAtMs: 1 },
-      coverage: "complete",
-      sandboxes: [],
-    }));
-    await screen.findByTestId("usage-cost-figure");
-    const heading = screen.getByRole("heading", { name: "Sandboxes" });
-    const summary = heading.closest("section");
-    if (summary === null) throw new Error("missing sandbox summary");
-    expect(within(summary).getByText("Total unavailable")).toBeDefined();
-    expect(
-      within(summary).getByText("No sandbox usage in this period."),
-    ).toBeDefined();
-    expect(within(summary).queryByText("$2.50*")).toBeNull();
-  });
-
-  it("disables the Sandboxes navigation when the authorized report has no rows", async () => {
-    renderDialog(usageSummaryResponse, () => ({
-      window: { fromAtMs: 0, toAtMs: 1 },
-      coverage: "complete",
-      sandboxes: [],
-    }));
-    await screen.findByText("No sandbox usage in this period.");
-    expect(screen.getByRole("heading", { name: "Sandboxes" })).toBeDefined();
-    const button = screen.getByRole("button", {
-      name: /^Sandboxes$/,
-    });
-    expect(button.hasAttribute("disabled")).toBe(true);
-    expect(useSandboxUsageNavigation.getState().request).toBeNull();
-  });
 
   it("does not offer task navigation to a bot-style caller", async () => {
     mocks.taskNavigation = false;
@@ -1588,9 +1639,16 @@ describe("<EpicUsageDialog />", () => {
       ],
     }));
     await screen.findByText("Alpha");
-    expect(screen.queryByRole("navigation", { name: "Task usage" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Alpha" })).toBeNull();
     expect(useSandboxUsageNavigation.getState().request).toBeNull();
+  });
+
+  it("offers no way back from selected detail without an overview callback", async () => {
+    mocks.taskNavigation = false;
+    mocks.selectedSandboxId = "sandbox-a";
+    renderDialog(usageSummaryResponse, undefined);
+    await screen.findByTestId("selected-sandbox-lifetime");
+    expect(screen.queryByRole("button", { name: "All usage" })).toBeNull();
   });
 
   it.each([
@@ -1623,7 +1681,7 @@ describe("<EpicUsageDialog />", () => {
     },
   );
 
-  it("shows the partial combined total and catching-up message to a report-only bot caller", async () => {
+  it("shows the partial sandbox total and catching-up message to a report-only bot caller", async () => {
     mocks.taskNavigation = false;
     mocks.sandboxRows = [
       sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
@@ -1647,144 +1705,19 @@ describe("<EpicUsageDialog />", () => {
     });
     const summary = heading.closest("section");
     if (summary === null) throw new Error("missing sandbox summary");
-    expect(within(summary).getByText("$3.75*")).toBeDefined();
     expect(
       within(summary).getByText("Sandbox charges are still catching up."),
     ).toBeDefined();
   });
 
-  it("shows the report-only empty state despite an unrelated account sandbox", async () => {
-    mocks.taskNavigation = false;
-    mocks.sandboxRows = [
-      sandboxSummaryFixture({
-        id: "unrelated-sandbox",
-        hostId: "host-outside-task",
-        displayName: "Unrelated",
-      }),
-    ];
-    renderDialog(usageSummaryResponse, () => ({
-      window: { fromAtMs: 0, toAtMs: 1 },
-      coverage: "complete",
-      sandboxes: [],
-    }));
-
-    await screen.findByText("No sandbox usage in this period.");
-    const heading = await screen.findByRole("heading", { name: "Sandboxes" });
-    const summary = heading.closest("section");
-    if (summary === null) throw new Error("missing sandbox summary");
-    expect(
-      within(summary).getByText("No sandbox usage in this period."),
-    ).toBeDefined();
-    expect(within(summary).queryByText("Unrelated")).toBeNull();
-    expect(
-      within(summary).queryByText("Sandbox usage unavailable."),
-    ).toBeNull();
-    expect(within(summary).queryByRole("table")).toBeNull();
-  });
-
-  it.each([
-    { label: "partial", coverage: "partial" as const },
-    { label: "unavailable", coverage: "unavailable" as const },
-  ])(
-    "preserves $label report behavior with a nonempty account list and no task rows",
-    async ({ coverage }) => {
-      mocks.taskNavigation = true;
-      mocks.taskHosts = [];
-      mocks.sandboxRows = [
-        sandboxSummaryFixture({
-          id: "unrelated-sandbox",
-          hostId: "host-outside-task",
-          displayName: "Unrelated",
-        }),
-      ];
-      renderDialog(usageSummaryResponse, () => ({
-        window: { fromAtMs: 0, toAtMs: 1 },
-        coverage,
-        sandboxes: [],
-      }));
-
-      const heading = await screen.findByRole("heading", {
-        name: "Sandboxes · Unavailable",
-      });
-      const summary = heading.closest("section");
-      if (summary === null) throw new Error("missing sandbox summary");
-      await within(summary).findByText(
-        coverage === "partial"
-          ? "Sandbox charges are still catching up."
-          : "Sandbox usage unavailable.",
-      );
-      expect(
-        within(summary).queryByText("No sandbox usage in this period."),
-      ).toBeNull();
-      if (coverage === "partial") {
-        expect(
-          within(summary).getByText("Sandbox charges are still catching up."),
-        ).toBeDefined();
-      } else {
-        expect(
-          within(summary).getByText("Sandbox usage unavailable."),
-        ).toBeDefined();
-      }
-    },
-  );
-
-  it.each([
-    {
-      label: "failed list retaining cached empty rows",
-      list: "failed" as const,
-      coverage: "unavailable" as const,
-      status: "Sandbox usage unavailable.",
-    },
-    {
-      label: "refetching list retaining cached empty rows",
-      list: "fetching" as const,
-      coverage: "partial" as const,
-      status: "Sandbox charges are still catching up.",
-    },
-    {
-      label: "stale list retaining cached empty rows",
-      list: "stale" as const,
-      coverage: "unavailable" as const,
-      status: "Sandbox usage unavailable.",
-    },
-  ])(
-    "does not infer an empty report-only task from a $label",
-    async ({ list, coverage, status }) => {
-      mocks.taskNavigation = false;
-      mocks.sandboxRows = [];
-      mocks.sandboxListError = list === "failed";
-      mocks.sandboxListRetainsCachedData = list === "failed";
-      mocks.sandboxListFetching = list === "fetching";
-      mocks.sandboxListStale = list === "stale";
-      renderDialog(usageSummaryResponse, () => ({
-        window: { fromAtMs: 0, toAtMs: 1 },
-        coverage,
-        sandboxes: [],
-      }));
-
-      const statusNode = await screen.findByText(status);
-      const summary = statusNode.closest("section");
-      if (summary === null) throw new Error("missing sandbox summary");
-      expect(
-        within(summary).queryByText("No sandbox usage in this period."),
-      ).toBeNull();
-      expect(
-        within(summary).queryByRole("heading", {
-          name: "Sandboxes · $0.00",
-        }),
-      ).toBeNull();
-    },
-  );
-
-  it("keeps a report-only task loading with an empty list until a partial charge report arrives", async () => {
+  it("draws no sandbox section for a report-only task until its charges arrive", async () => {
     mocks.taskNavigation = false;
     mocks.sandboxRows = [];
     const pending = Promise.withResolvers<SandboxUsageResponse>();
     const handler = vi.fn(() => pending.promise);
     renderDialog(usageSummaryResponse, handler);
     await waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText("Loading sandbox usage…")).toBeDefined();
-    expect(screen.queryByText("No sandbox usage in this period.")).toBeNull();
+    expect(screen.queryByTestId("task-sandbox-usage")).toBeNull();
 
     await act(async () => {
       pending.resolve({
@@ -1812,9 +1745,6 @@ describe("<EpicUsageDialog />", () => {
     expect(
       within(summary).getByText("Sandbox charges are still catching up."),
     ).toBeDefined();
-    expect(
-      within(summary).queryByText("No sandbox usage in this period."),
-    ).toBeNull();
   });
 
   it("withholds a report-only task charge when its endpoint becomes unavailable", async () => {
@@ -1843,46 +1773,15 @@ describe("<EpicUsageDialog />", () => {
     mocks.endpointAvailable = false;
     act(() => rerender());
 
-    await screen.findByText("Sandbox usage unavailable.");
-    expect(
-      screen.queryByRole("heading", { name: "Sandboxes · $1.25" }),
-    ).toBeNull();
-    expect(screen.queryByText("No sandbox usage in this period.")).toBeNull();
-  });
-
-  it("shows an empty report-only task state after a failed report with an empty account list", async () => {
-    mocks.taskNavigation = false;
-    mocks.sandboxRows = [];
-    renderDialog(usageSummaryResponse, () =>
-      Promise.reject(
-        new HostRpcError({
-          code: "FORBIDDEN",
-          message: "Access denied",
-          requestId: "sandbox-read",
-          method: "host.usage.sandboxSummary",
-          fatalDetails: null,
-        }),
-      ),
+    await waitFor(() =>
+      expect(screen.queryByTestId("task-sandbox-usage")).toBeNull(),
     );
-
-    await screen.findByText("No sandbox usage in this period.");
-    const heading = await screen.findByRole("heading", { name: "Sandboxes" });
-    const summary = heading.closest("section");
-    if (summary === null) throw new Error("missing sandbox summary");
-    expect(
-      within(summary).getByText("No sandbox usage in this period."),
-    ).toBeDefined();
-    expect(
-      within(summary).queryByText("Sandbox usage unavailable."),
-    ).toBeNull();
-    expect(within(summary).queryByRole("table")).toBeNull();
   });
 
-  it("shows the task empty state after a failed report with a successfully empty account list", async () => {
-    mocks.taskNavigation = true;
+  it("draws no sandbox section when reporting fails and the task lists no sandbox", async () => {
     mocks.taskHosts = [];
     mocks.sandboxRows = [];
-    renderDialog(usageSummaryResponse, () =>
+    const { queryClient } = renderDialog(usageSummaryResponse, () =>
       Promise.reject(
         new HostRpcError({
           code: "FORBIDDEN",
@@ -1894,109 +1793,10 @@ describe("<EpicUsageDialog />", () => {
       ),
     );
 
-    await screen.findByText("No sandbox usage in this period.");
-    const heading = await screen.findByRole("heading", { name: "Sandboxes" });
-    const summary = heading.closest("section");
-    if (summary === null) throw new Error("missing sandbox summary");
-    expect(
-      within(summary).queryByText("Sandbox usage unavailable."),
-    ).toBeNull();
-    expect(within(summary).queryByRole("table")).toBeNull();
-  });
-
-  it.each(["partial", "unavailable"] as const)(
-    "shows the report-only empty state for %s coverage with an empty account list",
-    async (coverage) => {
-      mocks.taskNavigation = false;
-      mocks.sandboxRows = [];
-      renderDialog(usageSummaryResponse, () => ({
-        window: { fromAtMs: 0, toAtMs: 1 },
-        coverage,
-        sandboxes: [],
-      }));
-
-      await screen.findByText("No sandbox usage in this period.");
-      const heading = await screen.findByRole("heading", {
-        name: "Sandboxes",
-      });
-      const summary = heading.closest("section");
-      if (summary === null) throw new Error("missing sandbox summary");
-      expect(
-        within(summary).queryByText("Sandbox usage unavailable."),
-      ).toBeNull();
-      expect(within(summary).queryByRole("table")).toBeNull();
-    },
-  );
-
-  it("shows the task empty state for a complete report when task rows are unavailable", async () => {
-    mocks.taskNavigation = true;
-    mocks.sandboxListError = true;
-    renderDialog(usageSummaryResponse, () => ({
-      window: { fromAtMs: 0, toAtMs: 1 },
-      coverage: "complete",
-      sandboxes: [],
-    }));
-
-    await screen.findByText("No sandbox usage in this period.");
-    const heading = await screen.findByRole("heading", { name: "Sandboxes" });
-    const summary = heading.closest("section");
-    if (summary === null) throw new Error("missing sandbox summary");
-    expect(
-      within(summary).getByText("No sandbox usage in this period."),
-    ).toBeDefined();
-    expect(
-      within(summary).queryByText("Sandbox usage unavailable."),
-    ).toBeNull();
-    expect(within(summary).queryByRole("table")).toBeNull();
-  });
-
-  it("uses the confirmed empty account list when task-host lookup is denied", async () => {
-    mocks.taskNavigation = true;
-    mocks.taskHostsDenied = true;
-    mocks.sandboxRows = [];
-    const sandboxHandler = vi.fn((): SandboxUsageResponse => ({
-      window: { fromAtMs: 0, toAtMs: 1 },
-      coverage: "complete",
-      sandboxes: [],
-    }));
-    renderDialog(usageSummaryResponse, sandboxHandler);
-
-    await screen.findByText("No sandbox usage in this period.");
-    const heading = await screen.findByRole("heading", { name: "Sandboxes" });
-    const summary = heading.closest("section");
-    if (summary === null) throw new Error("missing sandbox summary");
-    expect(
-      within(summary).queryByText("Sandbox usage unavailable."),
-    ).toBeNull();
-    expect(within(summary).queryByRole("table")).toBeNull();
-    expect(sandboxHandler).not.toHaveBeenCalled();
-  });
-
-  it("does not offer a navigation target from unavailable reporting coverage", async () => {
-    const handler = vi.fn((): SandboxUsageResponse => ({
-      window: { fromAtMs: 0, toAtMs: 1 },
-      coverage: "unavailable",
-      sandboxes: [
-        {
-          sandboxId: "sandbox-a",
-          settledAmountMc: 1250,
-          awakeMinutes: 1,
-          suspendedMinutes: 0,
-          lifetimeAwakeMinutes: 900,
-          days: [],
-        },
-      ],
-    }));
-    const { queryClient } = renderDialog(usageSummaryResponse, handler);
-    await waitFor(() => expect(handler).toHaveBeenCalled());
+    await screen.findByTestId("usage-cost-figure");
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(
-      screen
-        .getByRole("button", { name: /^Sandboxes$/ })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-    expect(screen.getByText("Sandbox usage unavailable.")).toBeDefined();
-    expect(useSandboxUsageNavigation.getState().request).toBeNull();
+    expect(screen.queryByTestId("task-sandbox-usage")).toBeNull();
+    expect(screen.queryByText("Sandbox usage unavailable.")).toBeNull();
   });
 
   it("does not pass lifetime minutes from an unavailable report into selected detail", async () => {
@@ -2791,6 +2591,7 @@ describe("<EpicUsageDialog />", () => {
         total: { count, denominator },
         freshness: { ingestedThroughAt: null, lagging: false },
         captureFromAt: null,
+        turnsWithoutCost: null,
       };
     }
 
@@ -2801,6 +2602,9 @@ describe("<EpicUsageDialog />", () => {
         window: usageSummaryResponse().summary.window,
         asOfAt: Date.parse("2026-08-10T00:00:00Z"),
         results: request.queries.map((query): FactoryMetricResult => {
+          // Cost per delivery, the one pair the inherited dashboard sends.
+          if (query.per !== null)
+            return okMetric(query.queryId, 328_760_000, 11, []);
           switch (query.metric) {
             case "messages.received":
               return okMetric(query.queryId, 7, null, [
@@ -2834,6 +2638,10 @@ describe("<EpicUsageDialog />", () => {
               };
             case "work.openDefects":
               return okMetric(query.queryId, 2, null, []);
+            case "usage.cost":
+            case "usage.tokens":
+            case "usage.turns":
+              throw new Error("No inherited widget counts usage alone");
           }
         }),
       };
@@ -2870,6 +2678,47 @@ describe("<EpicUsageDialog />", () => {
       await screen.findByTestId("factory-widget-messages");
       expect(screen.queryByTestId("factory-widget-inputs")).toBeNull();
       expect(screen.queryByTestId("factory-widget-iterations")).toBeNull();
+    });
+
+    it("shows the four headline figures first and hides cost per delivery under a label filter", async () => {
+      const { metrics } = serveFactory(() => DEFAULT_CONFIG);
+      renderSurface("dashboard", usageSummaryResponse, undefined);
+
+      const cost = await screen.findByTestId("factory-widget-costPerDelivery");
+      await waitFor(() => {
+        expect(within(cost).getByTestId("factory-stat-value").textContent).toBe(
+          "$29.89",
+        );
+      });
+      expect(
+        screen
+          .getAllByTestId(/^factory-widget-[A-Za-z]+$/)
+          .slice(0, 4)
+          .map((widget) => widget.getAttribute("data-testid")),
+      ).toEqual([
+        "factory-widget-headlineDeliveries",
+        "factory-widget-costPerDelivery",
+        "factory-widget-headlineDefectRate",
+        "factory-widget-revisedItems",
+      ]);
+
+      startInteractionClock();
+      submitWebFilter();
+      await flushInteraction();
+
+      expect(
+        within(screen.getByTestId("factory-widget-costPerDelivery")).getByText(
+          "Not shown with a label filter.",
+        ),
+      ).toBeDefined();
+      expect(metrics).toHaveBeenCalledTimes(2);
+      expect(
+        firstArgAt(metrics.mock.calls, 1).queries.filter((query) =>
+          [query.metric, query.per].some((metric) =>
+            metric?.startsWith("usage."),
+          ),
+        ),
+      ).toEqual([]);
     });
 
     it("states the defect rate as a fraction and names the cohort it counts", async () => {
@@ -3347,6 +3196,23 @@ describe("<EpicUsageDialog />", () => {
       expect(screen.queryByTestId("usage-cost-figure")).toBeNull();
       expect(screen.queryByTestId("factory-widget-usage")).toBeNull();
       expect(screen.queryByTestId("epic-usage-copy-image")).toBeNull();
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Usage" }));
+      await screen.findByTestId("usage-cost-figure");
+      fireEvent.mouseDown(screen.getByTestId("usage-metric-tokens"));
+      fireEvent.mouseDown(screen.getByTestId("usage-chart-groupby-model"));
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Work" }));
+      expect(screen.queryByTestId("usage-cost-figure")).toBeNull();
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Usage" }));
+      await screen.findByTestId("usage-cost-figure");
+      expect(
+        screen
+          .getByTestId("usage-chart-groupby-model")
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(
+        screen.getByTestId("usage-metric-tokens").getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(screen.getByTestId("epic-usage-copy-image")).toBeDefined();
     });
 
     it("switches the messages widget to internal without a new metrics request", async () => {

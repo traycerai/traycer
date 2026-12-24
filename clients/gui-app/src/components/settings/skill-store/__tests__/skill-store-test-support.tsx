@@ -62,6 +62,8 @@ export type SavedByAgent = {
 /** The answers of `contract.md`, as the server sends them. */
 export type Author = {
   readonly person: string | null;
+  /** The person's picture; absent from a server from before it was sent. */
+  readonly avatarUrl?: string | null;
   /**
    * The bot that made it, by its chat and its saved look (null for none); the
    * name, the look and, from a server before they were sent, the chat are
@@ -141,30 +143,84 @@ export type SkillMode =
 /** The modes an environment can start its new skills on. */
 export type NewSkillsMode = "self_evolving" | "supervised";
 
+/** What a skill's dropdown sets: a mode, or Auto-update with agents proposing. */
+export type SkillSetting = SkillMode | "auto_update_proposing";
+
+/** Where a skill from a repository is changed: here (imported) or there (followed). */
+export type SkillHome = "traycer" | "git";
+
 export type SkillSourceRef = {
   readonly label: string;
+  /** A server from before it was sent leaves it out, which reads as imported. */
+  readonly home?: SkillHome;
   readonly refKind: "branch" | "pinned";
   readonly ref: string;
   readonly commitSha: string;
   readonly subpath: string;
   readonly settled: string;
-  readonly home?: "git" | "traycer";
 };
 
 export type SkillSource =
   | {
       readonly kind: "repo";
       readonly label: string;
+      readonly home?: SkillHome;
       readonly customized?: boolean;
-      /** "git" for a followed repository, "traycer" for an imported one; a server from before it was sent leaves it out. */
-      readonly home?: "git" | "traycer";
     }
   | SkillSourceRef;
+
+/** A pull request still open on a followed skill, as the list sends it. */
+export type PullRequest = {
+  readonly number: number;
+  readonly url: string;
+  readonly by: Author;
+  readonly at: number;
+};
+
+/** A row of `repository/list`, as far as the app reads it. */
+export type RepositoryRow = {
+  readonly sourceId?: string;
+  readonly owner?: string;
+  readonly repo?: string;
+  /** `pinned`: the import was taken at a tag or a commit. */
+  readonly refKind?: "branch" | "pinned";
+  readonly ref?: string;
+  readonly subpath?: string;
+  /** Null for a repository that skills were only imported from. */
+  readonly follow?: { readonly newSkillsFolder?: string } | null;
+  readonly mayPropose?: boolean;
+  /** Null where GitHub has not said; a server from before it was sent leaves it out. */
+  readonly isPublic?: boolean | null;
+  readonly skills: readonly { readonly skillId: string }[];
+  /** How many skills it held when last read; left out, nobody has counted them. */
+  readonly skillsHeld?: number | null;
+  /** Null while a check is owed, and for a pinned one. */
+  readonly lastCheckedAt?: number | null;
+  readonly failure?: {
+    readonly kind: string;
+    readonly message: string;
+  } | null;
+};
+
+/** What the server always says of a repository, for the fields a case leaves out. */
+const UNFOLLOWED_REPOSITORY = {
+  sourceId: "source-1",
+  owner: "acme",
+  repo: "skills",
+  refKind: "branch",
+  ref: "main",
+  subpath: "",
+  follow: null,
+  lastCheckedAt: null,
+  failure: null,
+};
 
 export type ListedSkill = {
   readonly skillId: string;
   readonly owner: Owner;
   readonly mode: SkillMode;
+  readonly agentsPropose?: boolean;
+  readonly pullRequests?: readonly PullRequest[];
   readonly customized?: boolean;
   /** Optional external repo source metadata for imported skills. */
   readonly source?: SkillSource | null;
@@ -353,6 +409,8 @@ export function byBotChat(
 
 /** One change that took effect, as `activity` sends it. */
 type ActivityChangeEntry = {
+  /** The version it made; null when it left nothing of the skill here. */
+  readonly version: string | null;
   readonly before: string | null;
   readonly at: number;
   readonly change:
@@ -373,6 +431,7 @@ type ActivityChangeEntry = {
  */
 export function activityChange(fields: {
   readonly at: number;
+  readonly version?: string | null;
   readonly before?: string | null;
   readonly kind?: "created" | "removed" | "restored" | "changed";
   readonly text?: boolean;
@@ -382,7 +441,10 @@ export function activityChange(fields: {
   readonly told?: boolean;
 }): ActivityChangeEntry {
   const kind = fields.kind ?? "changed";
+  // A removal leaves nothing here, so the store names no version for it.
+  const made = kind === "removed" ? null : "after";
   return {
+    version: fields.version === undefined ? made : fields.version,
     before: fields.before === undefined ? "before" : fields.before,
     at: fields.at,
     change:
@@ -392,6 +454,69 @@ export function activityChange(fields: {
     by: fields.by ?? byBot("Integration head"),
     mine: fields.mine ?? false,
     told: fields.told ?? true,
+  };
+}
+
+/**
+ * One decision on a proposed change, as `activity` sends it: unless a case says
+ * otherwise, Ada's on Scout's. A skill's name is its id.
+ */
+export function skillDecision(fields: {
+  readonly at: number;
+  readonly kind: "new" | "change" | "removal" | "restore" | "update";
+  readonly outcome: "accepted" | "declined";
+  readonly skillId: string;
+  readonly request?: string;
+  readonly before?: string | null;
+  readonly version?: string | null;
+  readonly by?: Author;
+  readonly askedBy?: Author;
+  readonly mine?: boolean;
+}) {
+  const held = fields.kind === "new" ? null : "before";
+  // A removal has no text of its own, accepted or declined.
+  const made = fields.kind === "removal" ? null : "after";
+  return {
+    request:
+      fields.request ?? `${fields.skillId}:${fields.kind}:${fields.outcome}`,
+    at: fields.at,
+    outcome: fields.outcome,
+    kind: fields.kind,
+    skillId: fields.skillId,
+    name: fields.skillId,
+    owner: { kind: "team", name: "Acme" },
+    before: fields.before === undefined ? held : fields.before,
+    version: fields.version === undefined ? made : fields.version,
+    by: fields.by ?? byPerson("Ada"),
+    askedBy: fields.askedBy ?? byBot("Scout"),
+    mine: fields.mine ?? false,
+  };
+}
+
+/** One thing that happened to pull request `number` of `acme/skills`, as `activity` sends it. */
+export function pullRequestEvent(fields: {
+  readonly at: number;
+  readonly kind: "raised" | "merged" | "closed";
+  readonly number: number;
+  readonly skillId: string | null;
+  readonly name: string;
+  readonly by: Author;
+  readonly mine?: boolean;
+}): {
+  readonly mine?: boolean;
+  readonly at: number;
+  readonly kind: "raised" | "merged" | "closed";
+  readonly number: number;
+  readonly skillId: string | null;
+  readonly name: string;
+  readonly by: Author;
+  readonly repository: string;
+  readonly url: string;
+} {
+  return {
+    ...fields,
+    repository: "acme/skills",
+    url: `https://github.com/acme/skills/pull/${String(fields.number)}`,
   };
 }
 
@@ -580,6 +705,17 @@ export class SkillStoreShell {
   skillsIn = new Map<string, ListedSkill[]>();
   reviewer = true;
   newSkillsMode: NewSkillsMode = "self_evolving";
+  /** The followed repository new skills are raised in; null while they are made in Traycer. */
+  newSkillsIn: {
+    readonly sourceId: string;
+    readonly folder?: string | null;
+  } | null = null;
+  /** What `repository/list` answers. */
+  repositories: RepositoryRow[] = [];
+  followedSkillsPropose = false;
+  /** Off, the environment's agents have no skill tools. */
+  skillsOn = true;
+  laterTraycerSkillsOn = true;
   /** Traycer's skills as the environment has them; `traycer-skill` turns one on or off. */
   traycerSkills: TraycerSkill[] = [];
   /**
@@ -622,7 +758,11 @@ export class SkillStoreShell {
   onRepositoryImport: (body: Record<string, unknown>) => ShellAnswer = () =>
     answered({ outcome: "imported", skills: [], skipped: [] });
   onRepositoryCheck: (body: Record<string, unknown>) => ShellAnswer = () =>
-    answered({ outcome: "checked" });
+    answered({ failures: [] });
+  onRepositoryStop: (body: Record<string, unknown>) => ShellAnswer = () =>
+    answered({ outcome: "stopped" });
+  onRepositoryFollow: (body: Record<string, unknown>) => ShellAnswer = () =>
+    answered({ added: 0, sourceId: "source-1" });
   /**
    * What `activity` answers for one environment. The default is that nothing
    * changed. A case replaces it to answer the period, or the read after the
@@ -635,6 +775,10 @@ export class SkillStoreShell {
     readonly readAt: number;
     readonly seenUpTo: number | null;
     readonly skills: readonly unknown[];
+    /** What happened to pull requests; a case that leaves it out has none. */
+    readonly pullRequests?: readonly unknown[];
+    /** What admins decided; a case that leaves it out has none. */
+    readonly decisions?: readonly unknown[];
   } = () => ({
     readAt: Date.now(),
     seenUpTo: null,
@@ -781,21 +925,50 @@ export class SkillStoreShell {
     }
     if (route === "repository/import") return this.onRepositoryImport(body);
     if (route === "repository/check") return this.onRepositoryCheck(body);
-    if (
-      route === "repository/list" ||
-      route === "repository/follow" ||
-      route === "repository/stop"
-    )
-      throw new Error(`No screen sends ${route}.`);
+    if (route === "repository/list")
+      return answered({
+        repositories: this.repositories.map((row) => ({
+          ...UNFOLLOWED_REPOSITORY,
+          ...row,
+        })),
+      });
+    if (route === "repository/follow") return this.onRepositoryFollow(body);
+    if (route === "repository/stop") return this.onRepositoryStop(body);
     if (route === "write") return this.onWrite(recordOf(body.operation));
     if (route === "seen") return answered({ seenUpTo: Number(body.upTo) });
-    if (route === "new-skills") {
-      this.newSkillsMode =
-        body.mode === "supervised" ? "supervised" : "self_evolving";
-      return answered({ mode: this.newSkillsMode });
+    if (route === "new-skills") return this.newSkillsAnswer(body);
+    if (route === "switch") {
+      this.skillsOn = body.on === true;
+      return answered({ on: this.skillsOn });
+    }
+    if (route === "later-traycer-skills") {
+      this.laterTraycerSkillsOn = body.enabled === true;
+      return answered({ enabled: this.laterTraycerSkillsOn });
     }
     if (route === "traycer-skill") return this.traycerSkillAnswer(body);
     return this.personReadAnswer(route, body);
+  }
+
+  /** The store takes only what changes, and answers all three. */
+  private newSkillsAnswer(body: Record<string, unknown>): ShellAnswer {
+    // Left out, a setting stays as it is.
+    if (body.mode === "supervised" || body.mode === "self_evolving")
+      this.newSkillsMode = body.mode;
+    if (body.createdIn === null) this.newSkillsIn = null;
+    else if (body.createdIn !== undefined) {
+      const { sourceId, folder } = recordOf(body.createdIn);
+      this.newSkillsIn = {
+        sourceId: String(sourceId),
+        folder: typeof folder === "string" ? folder : null,
+      };
+    }
+    if (typeof body.followedSkillsPropose === "boolean")
+      this.followedSkillsPropose = body.followedSkillsPropose;
+    return answered({
+      mode: this.newSkillsMode,
+      createdIn: this.newSkillsIn,
+      followedSkillsPropose: this.followedSkillsPropose,
+    });
   }
 
   /** A removal is recorded as the person signed in; a restore clears it. */
@@ -828,6 +1001,10 @@ export class SkillStoreShell {
             this.skills,
           reviewer: this.reviewer,
           newSkillsMode: this.newSkillsMode,
+          newSkillsIn: this.newSkillsIn,
+          followedSkillsPropose: this.followedSkillsPropose,
+          skillsOn: this.skillsOn,
+          laterTraycerSkillsOn: this.laterTraycerSkillsOn,
           traycerSkills: this.traycerSkills,
         });
       case "deleted":
@@ -1271,6 +1448,25 @@ export async function openNeedsApproval(): Promise<HTMLElement> {
   return screen.findByRole("region", { name: "Needs approval" });
 }
 
+/** The Settings tab, once it has drawn what the store holds. */
+export async function openSettingsTab(): Promise<void> {
+  await openPageTab("Settings");
+  await screen.findByRole("switch", { name: "Skills" });
+}
+
+/** What a select offers, top to bottom, closed again. */
+export async function optionsOf(
+  user: UserEvent,
+  select: HTMLElement,
+): Promise<string[]> {
+  await user.click(select);
+  const options = screen
+    .getAllByRole("option")
+    .map((option) => option.textContent);
+  await user.keyboard("{Escape}");
+  return options;
+}
+
 const NEEDS_APPROVAL_HEADER_BUTTONS: ReadonlySet<string> = new Set([
   "Decline",
   "Accept",
@@ -1286,9 +1482,7 @@ export function needsApprovalRowButtons(
   return within(strip)
     .queryAllByRole("button", { hidden })
     .filter(
-      (button) =>
-        button.getAttribute("aria-label") !== "An admin decides." &&
-        !NEEDS_APPROVAL_HEADER_BUTTONS.has(button.textContent.trim()),
+      (button) => !NEEDS_APPROVAL_HEADER_BUTTONS.has(button.textContent.trim()),
     );
 }
 
@@ -1451,7 +1645,7 @@ export function closeModeSelect(): void {
 }
 
 /** Opens the skill's setting dropdown and commits `mode` via keyboard. */
-export function chooseSkillMode(dialog: HTMLElement, mode: SkillMode): void {
+export function chooseSkillMode(dialog: HTMLElement, mode: SkillSetting): void {
   const listbox = openModeSelect(dialog);
   const option = within(listbox).getByTestId(`skill-mode-option-${mode}`);
   fireEvent.focus(option);

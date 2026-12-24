@@ -240,38 +240,24 @@ describe("changing the skill setting", () => {
     },
   );
 
-  it.each([
-    {
-      released: 1,
-      notice: "Set to Self-evolving. The waiting change is now in use.",
-    },
-    {
-      released: 3,
-      notice: "Set to Self-evolving. 3 waiting changes are now in use.",
-    },
-  ])(
-    "says what setting Self-evolving put into use when $released change(s) were waiting",
-    async ({ released, notice }) => {
-      const shell = shellWith(notes({ mode: "supervised", waiting: [CHANGE] }));
-      shell.onWrite = () =>
-        answered({
-          outcome: "mode_set",
-          skillId: "notes",
-          mode: "self_evolving",
-          held: [],
-          released: Array.from({ length: released }, () => ({
-            environmentName: "Acme",
-          })),
-        });
-      mountSkillsPage(shell, "team", "admin");
-      const user = userEvent.setup();
-      const dialog = await openSkill(user);
+  it("says that setting Self-evolving put the waiting change into use", async () => {
+    const shell = shellWith(notes({ mode: "supervised", waiting: [CHANGE] }));
+    shell.onWrite = () =>
+      answered({
+        outcome: "mode_set",
+        skillId: "notes",
+        mode: "self_evolving",
+        held: [],
+        released: [{ environmentName: "Acme" }],
+      });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openSkill(user);
 
-      chooseSkillMode(dialog, "self_evolving");
+    chooseSkillMode(dialog, "self_evolving");
 
-      await findNotice(notice);
-    },
-  );
+    await findNotice("Set to Self-evolving. The waiting change is now in use.");
+  });
 
   it("leaves the setting where it was and says it could not update when the server refuses", async () => {
     const shell = shellWith(notes({}));
@@ -484,6 +470,11 @@ describe("every failure is said with what failed and why", () => {
       cause: "no longer the person's own",
       answer: { status: 403, body: { code: "skill_personal_reviewer_only" } },
       line: "Only an admin can do this.",
+    },
+    {
+      cause: "made a viewer meanwhile",
+      answer: { status: 403, body: { code: "skill_reads_only" } },
+      line: "Only admins and editors change skills.",
     },
     {
       cause: "any other refusal",
@@ -728,10 +719,58 @@ describe("while a write is on its way", () => {
     await user.click(await findListRow("notes"));
     const dialog = await screen.findByRole("dialog");
 
-    expect(modeSelectOf(dialog).hasAttribute("disabled")).toBe(true);
+    expect(modeSelectOf(dialog).getAttribute("aria-disabled")).toBe("true");
+    await user.click(modeSelectOf(dialog));
+    expect(screen.queryByRole("listbox")).toBeNull();
 
     release();
     await findNotice("Declined");
+  });
+
+  it("says to decide first when the store refuses Self-evolving, and leaves the setting as it was", async () => {
+    const shell = shellWith(notes({ mode: "supervised" }));
+    shell.onWrite = () => ({
+      status: 409,
+      body: { code: "skill_decide_first" },
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const dialog = await openSkill(userEvent.setup());
+
+    chooseSkillMode(dialog, "self_evolving");
+
+    const notice = await findNotice("Couldn't update notes.");
+    expect(
+      within(notice).getByText("Decide on what waits first."),
+    ).toBeTruthy();
+    expect(modeLabelOf(dialog)).toBe("Supervised");
+  });
+
+  it("keeps the focus on the setting while the chosen one is on its way", async () => {
+    const shell = shellWith(notes({ mode: "supervised" }));
+    shell.onWrite = () => {
+      shell.skills = [notes({ mode: "frozen" })];
+      return answered({
+        outcome: "mode_set",
+        skillId: "notes",
+        mode: "frozen",
+        held: [],
+        released: [],
+      });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const dialog = await openSkill(userEvent.setup());
+    const release = shell.hold("write");
+
+    chooseSkillMode(dialog, "frozen");
+
+    await waitFor(() => {
+      expect(modeSelectOf(dialog).getAttribute("aria-disabled")).toBe("true");
+      expect(document.activeElement).toBe(modeSelectOf(dialog));
+    });
+
+    release();
+    await findNotice("Set to Frozen.");
+    expect(document.activeElement).toBe(modeSelectOf(dialog));
   });
 });
 

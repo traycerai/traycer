@@ -104,10 +104,15 @@ function SandboxTileStateFrameInRuntime(props: {
   // awake sandbox or not. Only the overlay and `inert` vary.
   const waking =
     useIsMutatingOf({ mutationKey: sandboxMutationKeys.wake(hostId) }) > 0;
+  const catchingUp =
+    useIsMutatingOf({ mutationKey: sandboxMutationKeys.wakeCatchUp(hostId) }) >
+    0;
   const sandboxTile = props.chat === null && facts !== null;
   const summary =
     useSandboxRow("hostId", sandboxTile ? hostId : null, sandboxTile) ?? null;
-  const stateOverlay = sandboxTile ? listedTileOverlay(facts, summary) : null;
+  const stateOverlay = sandboxTile
+    ? listedTileOverlay(facts, summary, catchingUp)
+    : null;
   const overlay = wakingOverlay(stateOverlay, waking);
   // A sandbox's own state comes first: asleep or frozen, it is not answering.
   const doorCover = useTileDoorCover(hostId);
@@ -145,10 +150,18 @@ function SandboxTileStateFrameInRuntime(props: {
   );
 }
 
+/**
+ * `catchingUp`: this window's wake just landed and the directory is still
+ * being read up to it. Only then is an awake row newer than the directory's
+ * word; at any other time it can be the row from before the last sleep.
+ */
 function listedTileOverlay(
   facts: RemoteHostSandboxFacts,
   summary: SandboxSummary | null,
+  catchingUp: boolean,
 ): SandboxTileOverlay | null {
+  if (catchingUp && summary?.state === "awake")
+    return sandboxTileOverlay(summary.state, facts.frozen || summary.frozen);
   if (summary !== null && sandboxCapacityWait(summary) !== null)
     return sandboxTileOverlay(summary.state, false);
   return sandboxTileOverlay(facts.state, facts.frozen);

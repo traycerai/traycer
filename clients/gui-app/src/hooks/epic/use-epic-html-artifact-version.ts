@@ -127,7 +127,7 @@ export function useHtmlArtifactVersion(props: {
   });
   const [before, setBefore] = useState<string | undefined>(undefined);
   const liveSelection = props.live;
-  const selectedVersion = selectedHtmlVersion(props.pinned, liveSelection);
+  const pinned = selectedHtmlVersion(props.pinned, liveSelection);
   const list = {
     epicId: props.epicId,
     artifactId: props.artifactId,
@@ -143,16 +143,28 @@ export function useHtmlArtifactVersion(props: {
     cacheKeyIdentity,
   });
   const placeholderData = useVersionPagePlaceholder(firstPageHash);
+  const enabled =
+    availability === "available" && viewTabId !== null && props.html;
   const history = useHostQuery({
     client,
     method: "epic.listHtmlArtifactVersions",
     params: { ...list, before },
     cacheKeyIdentity,
-    options: {
-      enabled: availability === "available" && viewTabId !== null && props.html,
-      placeholderData,
-    },
+    options: { enabled, placeholderData },
   });
+  // The newest page says which version a pin stands for, whatever page is on
+  // show: an older one can hold other versions with the pin's files.
+  const newest = useHostQuery({
+    client,
+    method: "epic.listHtmlArtifactVersions",
+    params: { ...list, before: undefined },
+    cacheKeyIdentity,
+    options: { enabled },
+  });
+  const selectedVersion = selectedHtmlVersion(
+    listedHtmlVersionWithFiles(pinned, newest.data?.versions ?? []),
+    liveSelection,
+  );
   const selectedVersionNumber = numberForHtmlSelection(
     selectedVersion,
     history.data?.versions ?? [],
@@ -235,6 +247,43 @@ function numberForHtmlSelection(
     selection.versionNumber ??
     null
   );
+}
+
+/**
+ * The listed version a pin stands for. A chat card can capture files before
+ * the task has them, under an instant of its own, so a pin the list does not
+ * name is the listed version with the same files that is nearest in time. A
+ * pin that carries a number was picked from the list and stays as it is.
+ */
+function listedHtmlVersionWithFiles(
+  pinned: HtmlArtifactVersionSelection | null,
+  versions: readonly HtmlArtifactVersion[],
+): HtmlArtifactVersionSelection | null {
+  if (pinned === null || pinned.versionNumber !== undefined) return pinned;
+  const identity = htmlArtifactVersionIdentity(pinned);
+  const files = htmlArtifactFilesIdentity(pinned);
+  let nearest: HtmlArtifactVersion | null = null;
+  for (const version of versions) {
+    if (htmlArtifactVersionIdentity(version) === identity) return pinned;
+    if (htmlArtifactFilesIdentity(version) !== files) continue;
+    if (
+      nearest === null ||
+      Math.abs(version.manifest.capturedAt - pinned.manifest.capturedAt) <
+        Math.abs(nearest.manifest.capturedAt - pinned.manifest.capturedAt)
+    )
+      nearest = version;
+  }
+  return nearest ?? pinned;
+}
+
+/** Equal for two versions that serve the same files from the same page. */
+function htmlArtifactFilesIdentity(
+  version: HtmlArtifactVersionSelection,
+): string {
+  return htmlArtifactVersionIdentity({
+    ...version,
+    manifest: { ...version.manifest, capturedAt: 0 },
+  });
 }
 
 /** The number the listed versions give `selection`, when they list it. */

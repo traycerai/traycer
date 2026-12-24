@@ -118,11 +118,13 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 const taskState = vi.hoisted(
   (): {
     chats: ChatsSlice;
+    chatRetractions: Record<string, never>;
     artifacts: ArtifactsSlice;
     deletedArtifacts: DeletedArtifactsSlice;
     chatMigration: ChatMigrationSlice;
   } => ({
     chats: { allIds: [], byId: {} },
+    chatRetractions: {},
     artifacts: { allIds: [], byId: {} },
     deletedArtifacts: { allIds: [], byId: {} },
     chatMigration: {

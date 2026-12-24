@@ -7,10 +7,12 @@
  * the contexts wired right + isActive mirrors ActiveTabBody".
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { use } from "react";
 import type { ReactNode } from "react";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { tileSavedWithMark } from "@/components/task-bots/__tests__/chat-mark-fixture";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   pane,
   TEST_HOST_ID,
@@ -419,6 +421,35 @@ describe("HostedChatSurfaceContextBridge", () => {
     render(<HostedChatSurfaceContextBridge environment={environment} />);
 
     expect(capture.lastMobileHeaderChatId).toBeNull();
+  });
+
+  it("renders the chat again for a new name, and not for a mark its tab learnt", () => {
+    const environment = buildEnvironment({
+      canvasActivity: { tabSelected: true, canvasPaneActive: true },
+    });
+    render(<HostedChatSurfaceContextBridge environment={environment} />);
+    const rendered = capture.renderTileCalls;
+    const storeTile = (tile: EpicCanvasTileRef) => {
+      act(() => {
+        useEpicCanvasStore.setState((state) => ({
+          canvasByTabId: {
+            ...state.canvasByTabId,
+            [VIEW_TAB_ID]: {
+              root: pane(PANE_ID, [INSTANCE_ID]),
+              activePaneId: PANE_ID,
+              tilesByInstanceId: { [INSTANCE_ID]: tile },
+              sizesByGroupId: {},
+            },
+          },
+        }));
+      });
+    };
+    const marked = tileSavedWithMark(CHAT_NODE, { kind: "thread" });
+
+    storeTile(marked);
+    expect(capture.renderTileCalls).toBe(rendered);
+    storeTile({ ...marked, name: "Renamed chat" });
+    expect(capture.renderTileCalls).toBeGreaterThan(rendered);
   });
 
   it("computes isActive = role!==null && tabSelected && canvasPaneActive (true case)", () => {

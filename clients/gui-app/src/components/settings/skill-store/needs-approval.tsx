@@ -1,6 +1,11 @@
-import { Fragment, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Sparkles, XIcon } from "lucide-react";
-import { UnreadCountBadge } from "@/components/notifications/unread-count-badge";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,6 +32,7 @@ import {
   skillIsCustomized,
   skillName,
   type SkillInUse,
+  type SkillList,
   type SkillPlace,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -38,7 +44,6 @@ import {
   possessive,
   reviewAllWaitingPrompt,
   reviewSelectedWaitingPrompt,
-  skillModeLabel,
   sourceUpdateName,
   waitingRowKindLabel,
   waitingSkillSummary,
@@ -46,11 +51,13 @@ import {
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { AuthorChatMark } from "./author-chat-mark";
-import { InfoTip } from "./info-tip";
+import { focusOpenTab } from "./focus-open-tab";
+import { headerCheckboxState } from "./header-checkbox-state";
 import { CUSTOMIZED, customizedMark } from "./skill-dialog-words";
 import type { WaitingRow } from "./skill-list-model";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { unavailableAria } from "./unavailable-aria";
+import { useFocusAfterClose } from "./use-focus-after-close";
 
 type BulkConfirmKind = "accept" | "decline";
 
@@ -153,15 +160,6 @@ function nonEmptyPlaces(
   return places.length === 0 ? null : [places[0], ...places.slice(1)];
 }
 
-function headerCheckboxState(
-  selectableCount: number,
-  selectedCount: number,
-): boolean | "indeterminate" {
-  if (selectedCount === 0) return false;
-  if (selectableCount > 0 && selectedCount === selectableCount) return true;
-  return "indeterminate";
-}
-
 function acceptTargetsFor(
   rows: readonly WaitingRow[],
   newSkillsMode: NewSkillsMode,
@@ -186,15 +184,16 @@ function declineTargetsFor(rows: readonly WaitingRow[]): SkillBulkSettleInput {
 }
 
 /**
- * What the Needs approval tab holds: one row per skill
- * with waiting changes, fixed-height Variation A action header, single-dialog
- * bulk confirmation for risky/competing cases, and folderless "Review with an
- * agent" launch.
+ * The Needs approval panel: one row per skill with waiting changes. An admin
+ * settles several at once from the header, asked first where that would drop
+ * or replace something, or goes through them with an agent; a member only
+ * reads. Its name and how many wait are the tab's to say.
  */
 export function NeedsApproval(props: {
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
   readonly newSkillsMode: NewSkillsMode;
+  readonly newSkillsIn: SkillList["newSkillsIn"];
   readonly onChangeNewSkills: () => void;
   readonly onOpenReview: (row: WaitingRow) => void;
 }): ReactNode {
@@ -205,8 +204,10 @@ export function NeedsApproval(props: {
       </p>
     );
   const selectableRows = props.rows.filter((row) => row.skill.reviewer);
+  // New skills raised in a repository do not wait here, whatever their mode.
   const explainsNewSkills =
     props.newSkillsMode === "supervised" &&
+    props.newSkillsIn === null &&
     props.rows.some((row) => isNewSkill(row.skill));
   if (selectableRows.length === 0) {
     return (
@@ -238,8 +239,7 @@ function NeedsApprovalNewSkillsLine(props: {
 }): ReactNode {
   return (
     <p className="px-3 pb-1.5 text-ui-xs text-muted-foreground wrap-anywhere">
-      New skills in {props.environmentName} start{" "}
-      {skillModeLabel("supervised", null)}, so new ones wait here.
+      New skills in {props.environmentName} wait for approval.
       {props.onChange === null ? null : (
         <>
           {" "}
@@ -271,21 +271,9 @@ function MemberNeedsApproval(props: {
       aria-label="Needs approval"
       className="@container/approval flex min-w-0 flex-col overflow-hidden rounded-lg border border-border/60 bg-foreground/3"
     >
-      <div className="flex h-12 shrink-0 items-center gap-2 px-3">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span className="truncate text-ui-sm font-semibold">
-            Needs approval
-          </span>
-          <UnreadCountBadge
-            count={props.rows.length}
-            size="sm"
-            testId="skills-needs-approval-count"
-            corner={null}
-            noun="waiting"
-          />
-          <InfoTip label="An admin decides." mark="info" side="top" />
-        </div>
-      </div>
+      <p className="px-3 py-2 text-ui-xs text-muted-foreground">
+        An admin decides.
+      </p>
       {props.explainsNewSkills ? (
         <NeedsApprovalNewSkillsLine
           environmentName={props.environmentName}
@@ -438,7 +426,6 @@ function AdminNeedsApproval(props: {
       className="@container/approval flex min-w-0 flex-col overflow-hidden rounded-lg border border-border/60 bg-foreground/3"
     >
       <AdminNeedsApprovalHeader
-        rowsCount={rows.length}
         selectableCount={selectableRows.length}
         selectedCount={selectedRows.length}
         bulkBusy={bulkBusy}
@@ -497,7 +484,6 @@ function AdminNeedsApproval(props: {
 }
 
 function AdminNeedsApprovalHeader(props: {
-  readonly rowsCount: number;
   readonly selectableCount: number;
   readonly selectedCount: number;
   readonly bulkBusy: boolean;
@@ -514,56 +500,66 @@ function AdminNeedsApprovalHeader(props: {
     props.selectableCount,
     props.selectedCount,
   );
+  const boxWords = hasSelection
+    ? "Clear selection"
+    : "Select all waiting changes";
   const noComputerReason =
     !props.bulkBusy && !props.agentAvailable
       ? NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW
       : null;
   const agentTooltip =
     noComputerReason ?? (props.bulkBusy ? null : "Review with an agent");
+  // `aria-disabled`, not `disabled`, which would drop the keyboard's focus once
+  // a press leaves nothing ticked.
+  const settleOff = !hasSelection || props.bulkBusy || undefined;
+  const header = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = header.current;
+    // With nothing left to decide the header goes, and the button that has the
+    // focus with it.
+    return () => {
+      if (node?.contains(document.activeElement)) focusOpenTab(node);
+    };
+  }, []);
 
   return (
-    <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-1.5 @min-[26rem]/approval:h-12 @min-[26rem]/approval:flex-nowrap @min-[26rem]/approval:py-0">
-      <div className="flex min-w-0 basis-full items-center gap-2 @min-[26rem]/approval:flex-1 @min-[26rem]/approval:basis-auto">
+    <div
+      ref={header}
+      className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-1.5"
+    >
+      <div className="flex items-center gap-2">
         <TooltipWrapper
-          label={hasSelection ? "Clear selection" : null}
+          // Never null: a label that comes and goes makes the box anew, and the
+          // keyboard loses its place on it.
+          label={boxWords}
           side="top"
           sideOffset={undefined}
           align="start"
         >
-          <Checkbox
-            checked={headerChecked}
-            disabled={props.bulkBusy}
-            aria-label={
-              hasSelection ? "Clear selection" : "Select all waiting changes"
-            }
-            onCheckedChange={props.onHeaderCheckbox}
-          />
+          {/* The tooltip sets a `data-state` of its own, which on the box itself
+              would replace the one its fill is drawn by. */}
+          <span className="flex">
+            <Checkbox
+              checked={headerChecked}
+              disabled={props.bulkBusy}
+              aria-label={boxWords}
+              onCheckedChange={props.onHeaderCheckbox}
+            />
+          </span>
         </TooltipWrapper>
         {hasSelection ? (
-          <span className="truncate text-ui-sm font-semibold tabular-nums">
+          <span className="text-ui-sm font-semibold tabular-nums">
             {props.selectedCount} selected
           </span>
-        ) : (
-          <>
-            <span className="truncate text-ui-sm font-semibold">
-              Needs approval
-            </span>
-            <UnreadCountBadge
-              count={props.rowsCount}
-              size="sm"
-              testId="skills-needs-approval-count"
-              corner={null}
-              noun="waiting"
-            />
-          </>
-        )}
+        ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         <Button
           type="button"
           variant="outline"
           size="sm"
-          disabled={!hasSelection || props.bulkBusy}
+          aria-disabled={settleOff}
+          className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
           onClick={props.onDecline}
         >
           {props.pendingChoice === "decline" ? <MutedAgentSpinner /> : null}
@@ -573,7 +569,8 @@ function AdminNeedsApprovalHeader(props: {
           type="button"
           variant={hasSelection ? "default" : "outline"}
           size="sm"
-          disabled={!hasSelection || props.bulkBusy}
+          aria-disabled={settleOff}
+          className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
           onClick={props.onAccept}
         >
           {props.pendingChoice === "accept" ? <MutedAgentSpinner /> : null}
@@ -832,6 +829,7 @@ function BulkSettleConfirmDialog(props: {
     !props.pending && !props.agentAvailable
       ? NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW
       : null;
+  const focusAfterClose = useFocusAfterClose();
 
   return (
     <Dialog
@@ -841,6 +839,7 @@ function BulkSettleConfirmDialog(props: {
       }}
     >
       <DialogContent
+        onCloseAutoFocus={focusAfterClose}
         layout="banded"
         showCloseButton={false}
         aria-describedby={undefined}
