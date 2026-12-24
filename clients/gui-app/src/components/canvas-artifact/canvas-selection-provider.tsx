@@ -10,6 +10,7 @@ import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-ena
 import {
   ownsAnchoredDraft,
   useAnchoredDraftStore,
+  takeDraftTurn,
   yieldOpenDraft,
 } from "@/stores/comments/anchored-draft-store";
 import {
@@ -262,6 +263,9 @@ export function CanvasSelectionProvider(
       pickedWhileCommenting.current = registry.view?.commenting === true;
       const servedSha256 = entry.sha256;
       const sequence = ++requestSequence.current;
+      // Held from the press: the page answers later, and a comment started in
+      // any view meanwhile is the one that was asked for last.
+      const holdsTurn = takeDraftTurn(epicId);
       const generation = useCanvasSelectionStore
         .getState()
         .beginPick(selectionOwner, artifactId, path);
@@ -292,7 +296,11 @@ export function CanvasSelectionProvider(
         useCanvasSelectionStore
           .getState()
           .completePick(selectionOwner, generation, selection);
-        if (selection !== null && registry.view?.tool === "comment")
+        if (
+          selection !== null &&
+          registry.view?.tool === "comment" &&
+          holdsTurn()
+        )
           openComment(selection);
       });
     },
@@ -383,12 +391,29 @@ export function CanvasSelectionProvider(
       },
       onLeaveCommentMode: leaveCommentMode,
       onPaneComment: (point) => {
-        if (!commentsEnabled || !yieldOpenDraft(epicId, false)) return;
-        // A pick whose answer is still on its way would open its element's
-        // box in place of this one.
+        if (!commentsEnabled) return;
+        const { byEpicId, setDraft } = useAnchoredDraftStore.getState();
+        const current = byEpicId[epicId];
+        // The same item clicked again keeps its comment; the box comes to the
+        // click.
+        const kept =
+          point.on !== null &&
+          ownsAnchoredDraft(current, owner) &&
+          current.artifactId === artifactId &&
+          current.anchor.kind === "canvas-point" &&
+          current.anchor.noteId === point.on.noteId
+            ? current
+            : null;
+        if (!yieldOpenDraft(epicId, kept !== null)) return;
+        // The comment is on this spot now, so no element stays picked for it.
         dropElement();
         useCommentThreadsStore.getState().setActiveThread(epicId, null);
-        useAnchoredDraftStore.getState().setDraft(epicId, {
+        const rect = { ...point.screen, width: 0, height: 0 };
+        if (kept !== null) {
+          setDraft(epicId, { ...kept, rect });
+          return;
+        }
+        setDraft(epicId, {
           draftId: crypto.randomUUID(),
           ...owner,
           artifactId,
@@ -404,7 +429,7 @@ export function CanvasSelectionProvider(
           quotedText: point.on?.quote ?? "",
           selection: null,
           retargeted: false,
-          rect: { ...point.screen, width: 0, height: 0 },
+          rect,
         });
       },
       renderCanvasPins: (page, viewport, notes) => (

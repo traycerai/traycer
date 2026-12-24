@@ -27,6 +27,7 @@ import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { CommentSidebarPanel } from "@/components/comments";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
 import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixture";
@@ -144,6 +145,13 @@ interface PlayProbe {
   readonly serve: (url: string) => Promise<ServedFile>;
   /** Adds the canvas-point thread (`THREAD_POINT`) to the epic's threads. */
   readonly addPointThread: () => void;
+  /**
+   * Adds a thread on a drawn item, saved at board A's top left corner, which
+   * is where its pin would be if it did not go by the item.
+   */
+  readonly addItemThread: (noteId: string, threadId: string) => void;
+  /** What the open new-comment box is anchored to, or null with none open. */
+  readonly draftAnchor: () => unknown;
   /** Adds a second thread on board A's `name` element, the one `THREAD_A` is on. */
   readonly addSecondThreadOnBoardA: () => void;
   /** Makes board B's thread older than board A's, against their page order. */
@@ -650,6 +658,23 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
 probeWindow.__playProbe = {
   ready: true,
   serve: (url) => artifactBridge.serve(url),
+  addItemThread: (noteId, threadId) =>
+    epicHandle.store.setState((state) => {
+      const threads = state.commentThreads.byArtifactId[ARTIFACT_ID] ?? [];
+      const thread: CommentThreadWire = {
+        ...THREAD_POINT,
+        threadId,
+        createdAt: 100 + threads.length,
+        data: { ...THREAD_POINT.data, x: 0, y: 0, noteId },
+      };
+      return {
+        commentThreads: {
+          byArtifactId: { [ARTIFACT_ID]: [...threads, thread] },
+        },
+      };
+    }),
+  draftAnchor: () =>
+    useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor ?? null,
   addPointThread: () =>
     epicHandle.store.setState((state) => ({
       commentThreads: {

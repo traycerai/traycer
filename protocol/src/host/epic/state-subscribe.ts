@@ -1265,6 +1265,9 @@ export const epicStateSubscribeServerFrameSchemaV18 = lazySchema(() =>
     ])
     .superRefine(refineDeltaCarriesChange),
 );
+export type EpicStateSubscribeServerFrameV18 = z.infer<
+  typeof epicStateSubscribeServerFrameSchemaV18
+>;
 export const epicStateSubscribeV18 = defineStreamRpcContract({
   method: "epic.state.subscribe",
   schemaVersion: { major: 1, minor: 8 } as const,

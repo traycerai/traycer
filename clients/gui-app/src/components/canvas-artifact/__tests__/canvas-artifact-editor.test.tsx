@@ -1760,6 +1760,43 @@ describe("CanvasArtifactEditor placing items", () => {
       ).toEqual(banded.map((type) => `note:${type}`));
     },
   );
+
+  // A line of no length, or a mark of no width, shows no ink: a comment there
+  // is for what is under it. An arrow of no length still paints its head.
+  it.each([
+    {
+      where: "with the select tool",
+      arm: () => undefined,
+      banded: ["unstroked-box", "line-of-no-length", "arrow-of-no-length"],
+    },
+    {
+      where: "in comment mode",
+      arm: () => pressCanvasKey("KeyC"),
+      banded: ["arrow-of-no-length"],
+    },
+  ])(
+    "bands a mark that shows no ink to be picked, not commented on: $where",
+    ({ arm, banded }) => {
+      const { store } = mountEditorWithEvents(
+        canvasFrameEvents({ commentsEnabled: true }),
+      );
+      const noLength = { x: 40, y: 40, x2: 40, y2: 40 };
+      act(() => {
+        store.addNote("unstroked-box", { type: "rect", size: 0 });
+        store.addNote("line-of-no-length", { type: "line", ...noLength });
+        store.addNote("arrow-of-no-length", { type: "arrow", ...noLength });
+      });
+
+      arm();
+
+      expect(
+        Array.from(
+          document.querySelectorAll("[data-id^='note:'] [pointer-events]"),
+          (band) => band.closest("[data-id]")?.getAttribute("data-id"),
+        ),
+      ).toEqual(banded.map((id) => `note:${id}`));
+    },
+  );
 });
 
 describe("CanvasArtifactEditor revealing a canvas point", () => {

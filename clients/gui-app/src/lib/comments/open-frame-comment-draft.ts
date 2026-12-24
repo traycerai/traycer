@@ -16,6 +16,7 @@ import {
   type AnchoredCommentDraft,
   type AnchoredDraftOwner,
   ownsAnchoredDraft,
+  takeDraftTurn,
   useAnchoredDraftStore,
   yieldOpenDraft,
 } from "@/stores/comments/anchored-draft-store";
@@ -143,8 +144,9 @@ export async function openFrameCommentDraft(
     useAnchoredDraftStore.getState().byEpicId[args.epicId]?.submitting === true
   )
     return null;
+  const holdsTurn = takeDraftTurn(args.epicId);
   const target = await literalCommentSelection(args.selection, args.bridge);
-  if (!args.isCurrent()) return null;
+  if (!holdsTurn() || !args.isCurrent()) return null;
   if (target === null)
     return "This element has no container in the page. Comment on the whole page instead.";
   const { selection, retargeted } = target;
@@ -158,7 +160,7 @@ export async function openFrameCommentDraft(
       args.queryClient,
     ),
   ]);
-  if (!args.isCurrent()) return null;
+  if (!holdsTurn() || !args.isCurrent()) return null;
   const anchor = commentAnchorForSelection(
     selection,
     described?.textSnapshot?.content ?? null,

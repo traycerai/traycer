@@ -323,10 +323,20 @@ const NOTE_QUOTE_NAMES = {
 } as const;
 const NOTE_QUOTE_MAX_LENGTH = 80;
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+/**
+ * What a quote leaves out: half an emoji and other codes that are no character,
+ * marks that turn the text around them, and marks that show nothing. Those that
+ * join characters into one, as in a family emoji, are not among them.
+ */
+const NOT_SHOWN =
+  /[\p{Cs}\p{Noncharacter_Code_Point}\p{Bidi_Control}\u00AD\u200B\u2060-\u206F\uFFF9-\uFFFB]/gu;
 /** A drawn item as a comment quotes it, the way one quotes an element (`button "Pay now"`). */
 export function canvasNoteQuote(note: CanvasNote): string {
   const name = NOTE_QUOTE_NAMES[note.type ?? "sticky"];
-  const words = (note.text ?? "").replace(/[\s\p{Cc}]+/gu, " ").trim();
+  const words = (note.text ?? "")
+    .replace(NOT_SHOWN, "")
+    .replace(/[\s\p{Cc}]+/gu, " ")
+    .trim();
   // Cut between graphemes, so an emoji or an accented letter is never split.
   let cut = 0;
   for (const { index, segment } of GRAPHEMES.segment(words)) {

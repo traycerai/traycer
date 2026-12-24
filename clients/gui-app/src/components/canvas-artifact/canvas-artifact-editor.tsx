@@ -37,7 +37,10 @@ import type {
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
-import type { CanvasLayoutStorePort } from "./canvas-layout-store";
+import type {
+  CanvasLayoutStorePort,
+  CanvasRemoteDrag,
+} from "./canvas-layout-store";
 import { useCanvasLayoutState } from "./use-canvas-layout";
 import {
   boardFrame,
@@ -75,6 +78,7 @@ import {
   FrameFullscreenContext,
   FrameCommentPortalContext,
 } from "@/components/comments/frame-comment-surface-context";
+import { pinStackDrop } from "@/lib/comments/stack-comment-pins";
 import { cn } from "@/lib/utils";
 import { CanvasCursors } from "./canvas-presence";
 import { useCanvasPointer } from "./use-canvas-pointer";
@@ -570,33 +574,42 @@ export function CanvasArtifactEditor(props: CanvasArtifactEditorProps) {
   );
 }
 
+interface RemoteDrags {
+  readonly remoteBoardDrags: ReadonlyMap<string, CanvasDragItemWire>;
+  readonly remoteNoteDrags: ReadonlyMap<string, CanvasDragItemWire>;
+}
+
+function remoteDragsOn(
+  page: string,
+  drags: readonly CanvasRemoteDrag[],
+): RemoteDrags {
+  const boards = new Map<string, CanvasDragItemWire>();
+  const notes = new Map<string, CanvasDragItemWire>();
+  const onPage = drags
+    .filter((drag) => drag.page === page)
+    .sort((a, b) => a.updatedAtMs - b.updatedAtMs);
+  for (const drag of onPage) {
+    for (const item of drag.items) {
+      if (item.kind === "board") boards.set(item.id, item);
+      else notes.set(item.id, item);
+    }
+  }
+  return { remoteBoardDrags: boards, remoteNoteDrags: notes };
+}
+
 function useRemoteCanvasPresence(
   presence: CanvasLayoutStorePort["presence"],
   page: string,
-): {
-  readonly remoteBoardDrags: ReadonlyMap<string, CanvasDragItemWire>;
-  readonly remoteNoteDrags: ReadonlyMap<string, CanvasDragItemWire>;
-} {
+): RemoteDrags {
   const remotePresence = useSyncExternalStore(
     presence.subscribe,
     presence.getSnapshot,
     presence.getSnapshot,
   );
-  return useMemo(() => {
-    const boards = new Map<string, CanvasDragItemWire>();
-    const notes = new Map<string, CanvasDragItemWire>();
-    const onPage = remotePresence.drags
-      .filter((drag) => drag.page === page)
-      .slice()
-      .sort((a, b) => a.updatedAtMs - b.updatedAtMs);
-    for (const drag of onPage) {
-      for (const item of drag.items) {
-        if (item.kind === "board") boards.set(item.id, item);
-        else notes.set(item.id, item);
-      }
-    }
-    return { remoteBoardDrags: boards, remoteNoteDrags: notes };
-  }, [remotePresence.drags, page]);
+  return useMemo(
+    () => remoteDragsOn(page, remotePresence.drags),
+    [remotePresence.drags, page],
+  );
 }
 
 function resolveBoardNodePosition(
@@ -1213,8 +1226,9 @@ function CanvasEditorSurface({
       return next;
     });
   }, [playingBoard]);
-  const revealCanvasPoint = useCallback(
-    (pageId: string, x: number, y: number): boolean => {
+  /** Centers what is drawn `drop` screen pixels below a spot of the canvas. */
+  const revealBelow = useCallback(
+    (pageId: string, spot: CanvasPoint, drop: number): boolean => {
       // A vanished page keeps the sidebar thread where it is: no silent
       // relocation to another page.
       if (flow === null || !snapshot.pages.some((item) => item.id === pageId))
@@ -1227,6 +1241,8 @@ function CanvasEditorSurface({
       setChosenPage(pageId);
       cancelWheelSettlement();
       const zoom = Math.min(1, viewport.zoom);
+      const { x } = spot;
+      const y = spot.y + drop / zoom;
       if (activeFullscreen !== null) {
         closeFullscreen();
         // While fullscreen, onMove ignores the flow's viewport events, so
@@ -1260,23 +1276,36 @@ function CanvasEditorSurface({
       setViewport,
     ],
   );
+  const revealCanvasPoint = useCallback(
+    (pageId: string, x: number, y: number): boolean =>
+      revealBelow(pageId, { x, y }, 0),
+    [revealBelow],
+  );
   const noteIds = useMemo(
     () => new Set(Object.keys(snapshot.notes)),
     [snapshot.notes],
   );
   const revealNote = useCallback(
-    (noteId: string): boolean => {
+    (noteId: string, pinsAbove: number): boolean => {
       if (!Object.hasOwn(snapshot.notes, noteId)) return false;
       const note = snapshot.notes[noteId];
-      const frame = shownNoteFrame(note, undefined, undefined);
-      const spot = notePinSpot({ note, frame });
-      return revealCanvasPoint(
-        note.page ?? snapshot.pages.at(0)?.id ?? "",
-        spot.x,
-        spot.y,
+      const notePage = note.page ?? snapshot.pages.at(0)?.id ?? "";
+      // Read at the press: someone else can be moving the item, and its pin is
+      // drawn where they have it.
+      const { drags } = store.presence.getSnapshot();
+      const { remoteNoteDrags } = remoteDragsOn(notePage, drags);
+      const frame = shownNoteFrame(
+        note,
+        undefined,
+        remoteNoteDrags.get(noteId),
+      );
+      return revealBelow(
+        notePage,
+        notePinSpot({ note, frame }),
+        pinStackDrop(pinsAbove),
       );
     },
-    [snapshot, revealCanvasPoint],
+    [snapshot, store.presence, revealBelow],
   );
   const revealCommentBoard = useCallback(
     (path: string): boolean => {

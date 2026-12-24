@@ -28,7 +28,10 @@ import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-stor
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { deriveFrameCommentPositions } from "@/lib/comments/frame-comment-positions";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
-import { stackPinsOnOneSpot } from "@/lib/comments/stack-comment-pins";
+import {
+  PIN_STACK_STEP_REM,
+  stackPinsOnOneSpot,
+} from "@/lib/comments/stack-comment-pins";
 import {
   canvasQueryKeys,
   canvasSourceAuthority,
@@ -47,7 +50,10 @@ import {
 } from "@/stores/comments/pending-comment-store";
 import { cn } from "@/lib/utils";
 import { CANVAS_UNSTRETCH_CLASS } from "./canvas-wheel";
-import { useOrderedFrameThreads } from "@/components/comments/use-ordered-frame-threads";
+import {
+  orderFrameThreads,
+  useOrderedFrameThreads,
+} from "@/components/comments/use-ordered-frame-threads";
 import { ToolbarActionButton } from "@/editor-core/toolbar/toolbar-action-button";
 import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
@@ -423,10 +429,8 @@ export function CanvasCommentPointPins(props: {
               {
                 left: box.x * viewport.zoom + viewport.x,
                 top: box.y * viewport.zoom + viewport.y,
-                // A pin is size-6 (1.5rem): each one sits a pin and a 0.25rem
-                // gap below the one before it.
-                "--canvas-pin-drop": `${stacked * 1.75}rem`,
-                "--canvas-pin-spot": `100% ${stacked * -1.75}rem`,
+                "--canvas-pin-drop": `${stacked * PIN_STACK_STEP_REM}rem`,
+                "--canvas-pin-spot": `100% ${stacked * -PIN_STACK_STEP_REM}rem`,
               } as CSSProperties
             }
             onPointerDown={(event) => event.stopPropagation()}
@@ -441,6 +445,21 @@ export function CanvasCommentPointPins(props: {
         );
       })}
     </div>
+  );
+}
+
+/** How many pins the canvas stacks over an opened thread's own on its item. */
+function pinsAbove(
+  { threadId, data }: CommentThreadWire,
+  threads: readonly CommentThreadWire[],
+): number {
+  const onItem = threads.filter(
+    (other) =>
+      other.data.noteId === data.noteId &&
+      (!other.resolved || other.threadId === threadId),
+  );
+  return orderFrameThreads(onItem).findIndex(
+    ({ thread }) => thread.threadId === threadId,
   );
 }
 
@@ -532,10 +551,11 @@ export function CanvasCommentIndex(props: {
         const thread = threads?.find(
           (candidate) => candidate.threadId === threadId,
         );
-        if (thread === undefined) return false;
+        if (threads === null || thread === undefined) return false;
         if (thread.data.anchorKind === "canvas-point") {
           const { noteId, page, x, y } = thread.data;
-          if (noteId !== undefined) return view.revealNote(noteId);
+          if (noteId !== undefined)
+            return view.revealNote(noteId, pinsAbove(thread, threads));
           return page !== undefined && x !== undefined && y !== undefined
             ? view.revealCanvasPoint(page, x, y)
             : false;

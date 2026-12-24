@@ -1,6 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { draw, markNode } from "./support/canvas-draw.ts";
+import {
+  centreOf,
+  fixture,
+  nextFrames,
+  type Point,
+} from "./support/fixtures.ts";
 
 // Browser regressions for canvas Play and fullscreen: claims jsdom cannot
 // decide because they depend on the SAME iframe document surviving the
@@ -15,6 +21,8 @@ test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 interface PlayProbe {
   readonly ready: boolean;
   readonly addPointThread: () => void;
+  readonly addItemThread: (noteId: string, threadId: string) => void;
+  readonly draftAnchor: () => unknown;
   readonly addSecondThreadOnBoardA: () => void;
   readonly makeBoardBThreadOlder: () => void;
   readonly seedSidebarPinLayout: () => void;
@@ -3137,5 +3145,219 @@ test.describe("the pointer over a canvas board", () => {
     await page.getByRole("button", { name: "Hand (H)" }).click();
     await expect.poll(() => cursorAt(page, emptyCanvas)).toBe("grab");
     expect(await cursorAt(page, title)).toBe("grab");
+  });
+});
+
+test.describe("comments on items drawn on the canvas", () => {
+  async function idOfNode(node: Locator): Promise<string> {
+    const id = await node.getAttribute("data-id");
+    if (id === null) throw new Error("the node has no id");
+    return id.replace(/^note:/, "");
+  }
+
+  async function addThread(
+    page: Page,
+    noteId: string,
+    threadId: string,
+  ): Promise<void> {
+    await page.evaluate(
+      ([note, thread]) =>
+        (window as ProbeWindow).__playProbe?.addItemThread(note, thread),
+      [noteId, threadId] as const,
+    );
+  }
+
+  function draftAnchor(page: Page): Promise<unknown> {
+    return page.evaluate(
+      () => (window as ProbeWindow).__playProbe?.draftAnchor() ?? null,
+    );
+  }
+
+  function pinOf(page: Page, threadId: string): Locator {
+    return page.locator(`[data-comment-pin="${threadId}"]`);
+  }
+
+  /** A pin hangs to the left of its spot, so the spot is its top right. */
+  async function spotOf(pin: Locator): Promise<Point> {
+    const box = await boxOf(pin);
+    return { x: box.x + box.width, y: box.y };
+  }
+
+  async function cornerOf(node: Locator): Promise<Point> {
+    const box = await boxOf(node);
+    return { x: box.x + box.width, y: box.y };
+  }
+
+  async function distance(pin: Locator, node: Locator): Promise<number> {
+    const spot = await spotOf(pin);
+    const corner = await cornerOf(node);
+    return Math.hypot(spot.x - corner.x, spot.y - corner.y);
+  }
+
+  function expectAt(spot: Point, expected: Point): void {
+    expect(Math.abs(spot.x - expected.x)).toBeLessThan(2);
+    expect(Math.abs(spot.y - expected.y)).toBeLessThan(2);
+  }
+
+  /**
+   * Whether the mark paints under a point of the screen, to a quarter pixel. A
+   * pen stroke is a filled outline; the other marks paint only their line.
+   */
+  function paintsAt(node: Locator, point: Point): Promise<boolean> {
+    return node
+      .locator("svg > line, svg > path, svg > ellipse")
+      .first()
+      .evaluate((shape, { x, y }) => {
+        if (!(shape instanceof SVGGeometryElement)) return false;
+        const drawing = shape.ownerSVGElement;
+        if (drawing === null) return false;
+        const box = drawing.getBoundingClientRect();
+        const units = drawing.viewBox.baseVal;
+        const slack = [-0.25, 0, 0.25];
+        return slack.some((across) =>
+          slack.some((down) => {
+            const inDrawing = {
+              x: ((x + across - box.left) * units.width) / box.width,
+              y: ((y + down - box.top) * units.height) / box.height,
+            };
+            return shape instanceof SVGPathElement
+              ? shape.isPointInFill(inDrawing)
+              : shape.isPointInStroke(inDrawing);
+          }),
+        );
+      }, point);
+  }
+
+  test("in comment mode a rectangle is commented on by its line, and the board by a press inside it", async ({
+    page,
+  }) => {
+    await open(page);
+    const name = await pointOnBoard(page, "A", '[data-tid="name"]');
+    await draw(page, "rect", [
+      { x: name.x - 60, y: name.y - 25 },
+      { x: name.x + 60, y: name.y + 25 },
+    ]);
+    const noteId = await idOfNode(markNode(page, "rect"));
+    await page.keyboard.press("c");
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
+
+    await page.mouse.click(name.x - 59, name.y);
+    await expect
+      .poll(() => draftAnchor(page))
+      .toMatchObject({ kind: "canvas-point", noteId, label: "rectangle" });
+    await page.getByRole("button", { name: "Cancel" }).click();
+
+    await page.mouse.click(name.x, name.y);
+    await expect
+      .poll(() => draftAnchor(page))
+      .toMatchObject({
+        kind: "element",
+        artboard: "boards/a.html",
+        elementId: "name",
+      });
+  });
+
+  test("a comment's pin sits on its item, where the item's kind has it", async ({
+    page,
+  }) => {
+    await open(page);
+    // All below the boards, on blank canvas.
+    await draw(page, "rect", [
+      { x: 100, y: 450 },
+      { x: 220, y: 540 },
+    ]);
+    await draw(page, "oval", [
+      { x: 280, y: 450 },
+      { x: 420, y: 540 },
+    ]);
+    // Level, so the middle of its box is not on it.
+    await draw(page, "line", [
+      { x: 460, y: 500 },
+      { x: 580, y: 500 },
+    ]);
+    // Let go in the middle of a fast sweep, which the painted stroke trails.
+    const release = { x: 640, y: 470 };
+    await draw(page, "pen", [{ x: 840, y: 450 }, { x: 780, y: 540 }, release]);
+    for (const mark of ["rect", "oval", "line", "pen"] as const)
+      await addThread(page, await idOfNode(markNode(page, mark)), mark);
+
+    // The top right corner of a box.
+    expectAt(
+      await spotOf(pinOf(page, "rect")),
+      await cornerOf(markNode(page, "rect")),
+    );
+
+    const middle = await spotOf(pinOf(page, "line"));
+    expectAt(middle, { x: 520, y: 500 });
+    expect(await paintsAt(markNode(page, "line"), middle)).toBe(true);
+
+    const end = await spotOf(pinOf(page, "pen"));
+    expect(await paintsAt(markNode(page, "pen"), end)).toBe(true);
+    expect(Math.hypot(end.x - release.x, end.y - release.y)).toBeLessThan(30);
+
+    // The top right of an oval's own curve.
+    const curve = await spotOf(pinOf(page, "oval"));
+    const box = await boxOf(markNode(page, "oval"));
+    expect(curve.x).toBeGreaterThan(box.x + box.width * 0.75);
+    expect(curve.y).toBeLessThan(box.y + box.height * 0.25);
+    expect(await paintsAt(markNode(page, "oval"), curve)).toBe(true);
+  });
+
+  test("a comment's pin follows its item while it is dragged and resized", async ({
+    page,
+  }) => {
+    await open(page);
+    await draw(page, "rect", [
+      { x: 300, y: 450 },
+      { x: 420, y: 540 },
+    ]);
+    const rect = markNode(page, "rect");
+    await addThread(page, await idOfNode(rect), "rect");
+    const pin = pinOf(page, "rect");
+    const drawn = await boxOf(rect);
+
+    // By its line, and still held.
+    await page.mouse.move(301, 500);
+    await page.mouse.down();
+    await page.mouse.move(401, 560, { steps: 5 });
+    await expect
+      .poll(async () => (await boxOf(rect)).x - drawn.x)
+      .toBeGreaterThan(60);
+    await expect.poll(() => distance(pin, rect)).toBeLessThan(2);
+    await page.mouse.up();
+
+    const moved = await boxOf(rect);
+    const corner = await centreOf(
+      rect.locator(".react-flow__resize-control.handle.bottom.right"),
+    );
+    await page.mouse.move(corner.x, corner.y);
+    await page.mouse.down();
+    await page.mouse.move(corner.x + 70, corner.y + 30, { steps: 5 });
+    await expect
+      .poll(async () => (await boxOf(rect)).width - moved.width)
+      .toBeGreaterThan(40);
+    await expect.poll(() => distance(pin, rect)).toBeLessThan(2);
+    await page.mouse.up();
+  });
+
+  test("a second comment on an item sits below the first, which stays put", async ({
+    page,
+  }) => {
+    await open(page);
+    await draw(page, "rect", [
+      { x: 300, y: 450 },
+      { x: 420, y: 540 },
+    ]);
+    const noteId = await idOfNode(markNode(page, "rect"));
+    await addThread(page, noteId, "first");
+    const alone = await boxOf(pinOf(page, "first"));
+
+    await addThread(page, noteId, "second");
+
+    const first = await boxOf(pinOf(page, "first"));
+    const second = await boxOf(pinOf(page, "second"));
+    expectAt(first, alone);
+    expect(second.x).toBeCloseTo(first.x, 0);
+    expect(second.y).toBeGreaterThanOrEqual(first.y + first.height);
   });
 });

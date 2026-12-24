@@ -1,3 +1,15 @@
+/** How much lower each pin of a stack sits: a pin (1.5rem) and a 0.25rem gap. */
+export const PIN_STACK_STEP_REM = 1.75;
+
+/** How far below its spot, in screen pixels, a pin with others over it hangs. */
+export function pinStackDrop(pinsAbove: number): number {
+  if (pinsAbove === 0) return 0;
+  const rem = Number.parseFloat(
+    getComputedStyle(document.documentElement).fontSize,
+  );
+  return pinsAbove * PIN_STACK_STEP_REM * rem;
+}
+
 /**
  * Comments on one thing share its pin's spot, so their pins would hide each
  * other. Each later pin there steps down, lowest number on top, so a new

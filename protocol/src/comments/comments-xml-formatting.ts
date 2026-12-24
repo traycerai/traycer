@@ -108,27 +108,8 @@ function serializeThread(
   const lines = [`<thread ${attrs}>`];
   const quotedText = thread.data.quotedText?.trim() ?? "";
 
-  // A canvas-point thread is pinned to a spot on the canvas itself, or to an
-  // item drawn there; carry the page and canvas-space coordinates, and the
-  // item's key under `notes`, so the reader knows what it points at.
-  if (
-    thread.data.anchorKind === "canvas-point" &&
-    thread.data.page !== undefined &&
-    thread.data.x !== undefined &&
-    thread.data.y !== undefined
-  ) {
-    const pointAttrs = [
-      attribute("page", thread.data.page),
-      attribute("x", String(Math.round(thread.data.x))),
-      attribute("y", String(Math.round(thread.data.y))),
-      thread.data.noteId === undefined
-        ? null
-        : attribute("note", thread.data.noteId),
-    ]
-      .filter((value): value is string => value !== null)
-      .join(" ");
-    lines.push(`<canvas_point ${pointAttrs}/>`);
-  }
+  const canvasPoint = canvasPointAttributes(thread.data);
+  if (canvasPoint !== null) lines.push(`<canvas_point ${canvasPoint}/>`);
 
   if (quotedText.length > 0) {
     const quotedSectionAttrs = [
@@ -172,6 +153,28 @@ function serializeThread(
   return lines.join("\n");
 }
 
+/**
+ * What a comment on the canvas itself points at: a spot, by its page and
+ * canvas-space coordinates, or an item drawn there, by its key under `notes`
+ * alone. The spot clicked on an item is wrong as soon as the item moves.
+ */
+function canvasPointAttributes({
+  anchorKind,
+  noteId,
+  page,
+  x,
+  y,
+}: CommentThreadWire["data"]): string | null {
+  if (anchorKind !== "canvas-point") return null;
+  if (noteId !== undefined) return idAttribute("note", noteId);
+  if (page === undefined || x === undefined || y === undefined) return null;
+  return [
+    idAttribute("page", page),
+    attribute("x", String(Math.round(x))),
+    attribute("y", String(Math.round(y))),
+  ].join(" ");
+}
+
 // Legacy comments were persisted before author handles were guaranteed at
 // write time; fall back to the stable user id (as `user_id=`, mirroring what
 // the GUI shows) so the model always gets an attribution signal instead of an
@@ -192,17 +195,44 @@ function attribute(name: string, value: string): string {
   return `${name}="${escapeXmlAttribute(value)}"`;
 }
 
+/**
+ * A key of `canvas.json`, which can be any string, for the reader to look up
+ * there. One that XML cannot carry is given as the JSON string that names it in
+ * the file, under a `_json` name: a stand-in character would look like a key
+ * and match none.
+ */
+function idAttribute(name: string, id: string): string {
+  if (id.search(NOT_IN_XML) === -1) return attribute(name, id);
+  const json = JSON.stringify(id).replace(
+    NOT_IN_XML,
+    (character) =>
+      `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+  return attribute(`${name}_json`, json);
+}
+
 function isoTimestamp(value: number): string {
   return new Date(value).toISOString();
 }
 
+/** What an XML document cannot hold, written out or as a reference. */
+const NOT_IN_XML =
+  /[^\t\n\r\u{20}-\u{D7FF}\u{E000}-\u{FFFD}\u{10000}-\u{10FFFF}]/gu;
+
 function escapeXmlText(value: string): string {
   return value
+    .replace(NOT_IN_XML, "\uFFFD")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
 }
 
 function escapeXmlAttribute(value: string): string {
-  return escapeXmlText(value).replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+  return (
+    escapeXmlText(value)
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&apos;")
+      // A reader turns these into spaces unless they are references.
+      .replace(/[\t\n\r]/g, (space) => `&#${space.charCodeAt(0)};`)
+  );
 }

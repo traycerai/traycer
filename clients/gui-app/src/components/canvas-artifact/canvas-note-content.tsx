@@ -5,7 +5,7 @@ import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { focusCanvasAround } from "@/lib/canvas-page";
 import { cn } from "@/lib/utils";
 import { CanvasImage } from "./canvas-image";
-import { penOutline } from "./canvas-geometry";
+import { lineEnds, ovalCurve, penOutline } from "./canvas-geometry";
 import { noteDimensions } from "./canvas-model";
 /**
  * The band laid over a mark's ink to take the pointer for it, `width` canvas
@@ -26,15 +26,6 @@ function inkGrab(width: number) {
 }
 // An arrow's head is this many times as wide as its line.
 const ARROW_HEAD_WIDTH = 6;
-function lineAxis(
-  start: number,
-  end: number | undefined,
-  size: number,
-): { start: number; end: number } {
-  const endpoint = end ?? start + size;
-  const origin = Math.min(start, endpoint);
-  return { start: start - origin, end: endpoint - origin };
-}
 function CanvasLine({
   note,
   grabWidth,
@@ -44,17 +35,10 @@ function CanvasLine({
 }) {
   const markerId = useId();
   const { width, height } = noteDimensions(note);
-  const horizontal = lineAxis(note.x ?? 0, note.x2, note.w ?? 200);
-  const vertical = lineAxis(note.y ?? 0, note.y2, note.h ?? 160);
   const color = note.color ?? "var(--foreground)";
   const stroke = note.size ?? 2;
   const painted = note.type === "arrow" ? stroke * ARROW_HEAD_WIDTH : stroke;
-  const ends = {
-    x1: horizontal.start,
-    y1: vertical.start,
-    x2: horizontal.end,
-    y2: vertical.end,
-  };
+  const ends = lineEnds(note);
   return (
     <svg
       className="h-full w-full overflow-visible"
@@ -124,12 +108,7 @@ function CanvasShape({
     height: Math.max(1, height - 2),
     rx: 4,
   };
-  const oval = {
-    cx: width / 2,
-    cy: height / 2,
-    rx: Math.max(1, width / 2 - 2),
-    ry: Math.max(1, height / 2 - 2),
-  };
+  const oval = ovalCurve(note);
   return (
     <svg
       className="h-full w-full overflow-visible"

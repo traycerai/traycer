@@ -551,7 +551,8 @@ function reportCommentingView(
 ): void {
   act(() =>
     provider.events().onCanvasView?.({
-      tool: "select",
+      // As the editor reports it: comment mode is the armed tool.
+      tool: commenting ? "comment" : "select",
       play: false,
       playedBoard: null,
       commenting,
@@ -629,6 +630,107 @@ describe("CanvasSelectionProvider comment mode", () => {
     expect(
       useCommentThreadsStore.getState().activeByEpicId[EPIC_ID],
     ).toBeNull();
+  });
+
+  // The board's page answers a click a moment later. A comment started on a
+  // drawn item in the meantime keeps its box.
+  it("keeps a drawn item's comment box when an earlier board pick answers late", async () => {
+    commentsFlag.enabled = true;
+    const provider = mountProvider("artifact-a");
+    reportCommentingView(provider, true, vi.fn<(enabled: boolean) => void>());
+    const pick = provider.pick();
+
+    act(() =>
+      provider.events().onPaneComment?.({
+        screen: { x: 300, y: 200 },
+        canvas: { x: 40, y: -12 },
+        page: "flow",
+        on: { noteId: "note-7", quote: "rectangle" },
+      }),
+    );
+    await answer(pick, element("div.late"));
+
+    expect(
+      useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor,
+    ).toMatchObject({ kind: "canvas-point", noteId: "note-7" });
+    expect(selectedSelector()).toBeNull();
+  });
+
+  describe("a board pick answered after a comment was started in another view", () => {
+    /** A view whose pick can become a comment box, once the page describes it. */
+    function commentingOnBoard(
+      description: Promise<CanvasElement | null>,
+    ): MountedProvider {
+      commentsFlag.enabled = true;
+      const provider = mountProvider("artifact-a");
+      vi.spyOn(provider.host, "describeElement").mockReturnValue(description);
+      act(() => {
+        provider.events().onFrame?.(BOARD, document.createElement("iframe"));
+      });
+      reportCommentingView(provider, true, vi.fn<(enabled: boolean) => void>());
+      return provider;
+    }
+
+    function commentOnItemElsewhere(): void {
+      const other = mountProvider("artifact-b");
+      act(() =>
+        other.events().onPaneComment?.({
+          screen: { x: 300, y: 200 },
+          canvas: { x: 40, y: -12 },
+          page: "flow",
+          on: { noteId: "note-7", quote: "rectangle" },
+        }),
+      );
+    }
+
+    /**
+     * Lets everything the page has answered reach the draft store. No step
+     * after an answer waits on anything but a resolved promise, so all of them
+     * have run by the next task.
+     */
+    async function settle(): Promise<void> {
+      await act(
+        () =>
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, 0);
+          }),
+      );
+    }
+
+    function expectCommentElsewhereKept(): void {
+      expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toMatchObject({
+        artifactId: "artifact-b",
+        anchor: { kind: "canvas-point", noteId: "note-7" },
+      });
+    }
+
+    it("leaves that comment's box when the page answers the press late", async () => {
+      const provider = commentingOnBoard(Promise.resolve(null));
+      const pick = provider.pick();
+
+      commentOnItemElsewhere();
+      await answer(pick, element("div.late"));
+      await settle();
+
+      expectCommentElsewhereKept();
+    });
+
+    it("leaves that comment's box when the pick was still being made ready", async () => {
+      let answerDescription: (value: CanvasElement | null) => void = () =>
+        undefined;
+      const provider = commentingOnBoard(
+        new Promise((resolve) => {
+          answerDescription = resolve;
+        }),
+      );
+      await answer(provider.pick(), element("div.picked"));
+
+      commentOnItemElsewhere();
+      act(() => answerDescription(null));
+      await settle();
+
+      expectCommentElsewhereKept();
+    });
   });
 
   it("turns comment mode off on Escape, alongside the selection - composer lifecycle, not the editor's own state", () => {

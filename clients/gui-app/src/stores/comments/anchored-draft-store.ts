@@ -128,10 +128,26 @@ export function yieldOpenDraft(
   );
 }
 
+const draftTurns = new Map<string, symbol>();
+
+/**
+ * Takes the task's turn to open a draft, for an opener that waits for its page
+ * between the press and the box. The answer tells whether the turn still
+ * holds: it ends as soon as anything else in the task, in whichever view, asks
+ * for a draft or opens one, so a late answer never replaces a newer box.
+ */
+export function takeDraftTurn(epicId: string): () => boolean {
+  const turn = Symbol("draft turn");
+  draftTurns.set(epicId, turn);
+  return () => draftTurns.get(epicId) === turn;
+}
+
 export const useAnchoredDraftStore = create<AnchoredDraftState>((set) => ({
   byEpicId: {},
-  setDraft: (epicId, draft) =>
-    set((state) => ({ byEpicId: { ...state.byEpicId, [epicId]: draft } })),
+  setDraft: (epicId, draft) => {
+    takeDraftTurn(epicId);
+    set((state) => ({ byEpicId: { ...state.byEpicId, [epicId]: draft } }));
+  },
   updateDraft: (epicId, draftId, patch) =>
     set((state) => {
       const current = state.byEpicId[epicId];
@@ -145,6 +161,7 @@ export const useAnchoredDraftStore = create<AnchoredDraftState>((set) => ({
     }),
   clearDrafts: () => {
     openDraftDiscards.clear();
+    draftTurns.clear();
     set({ byEpicId: {} });
   },
   clearDraft: (epicId, draftId) =>

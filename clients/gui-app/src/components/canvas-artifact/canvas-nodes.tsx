@@ -15,6 +15,7 @@ import {
   type OnResizeEnd,
 } from "@xyflow/react";
 import { Focus, Play, Square } from "lucide-react";
+import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Input } from "@/components/ui/input";
@@ -31,6 +32,7 @@ import {
   type CanvasFlowNode,
   type CanvasNodeActions,
 } from "./canvas-node-context";
+import { showsInk } from "./canvas-geometry";
 import {
   BOARD_HEADER_HEIGHT,
   boardFrame,
@@ -433,6 +435,15 @@ export const CanvasBoardNode = memo(function CanvasBoardNode({
   );
 });
 
+/**
+ * The select tool picks a mark and a comment-mode press comments on it; no
+ * other press does anything to it. A mark that shows no ink can still be
+ * picked, to delete it, but keeps no comment from what is under it.
+ */
+function pressActsOnInk(note: CanvasNote, actions: CanvasNodeActions): boolean {
+  return actions.selectionEnabled && (!actions.commentMode || showsInk(note));
+}
+
 export const CanvasNoteNode = memo(function CanvasNoteNode({
   id,
   data,
@@ -489,10 +500,8 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
       <CanvasNoteContent
         note={note}
         imageSource={imageSource}
-        // The select tool picks a mark and a comment-mode press comments on
-        // it; no other press does anything to it.
         inkGrabWidth={
-          actions.selectionEnabled ? INK_GRAB_SCREEN_WIDTH / zoom : null
+          pressActsOnInk(note, actions) ? INK_GRAB_SCREEN_WIDTH / zoom : null
         }
         viewOnly={readOnly}
         editing={editing}
