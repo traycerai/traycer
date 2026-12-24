@@ -12,6 +12,7 @@ import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cl
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import { useSandboxRows } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
 import { useOptionalHostClient } from "@/lib/host";
@@ -79,7 +80,8 @@ export interface GettingStartedFacts {
   readonly providerSetUp: boolean | null;
   readonly hasTask: boolean;
   readonly hasSecret: boolean;
-  readonly hasSecondPersonalComputer: boolean;
+  /** Two hosts run Personal, computers or sandboxes. */
+  readonly hasSecondHost: boolean;
   readonly sandboxStaged: boolean;
   readonly creditsAboveZero: boolean;
   /** Where this computer's own settings stand against Personal. */
@@ -112,7 +114,7 @@ function stepIsDone(
     case "move":
       return facts.thisComputersMove === "moved";
     case "install":
-      return facts.hasSecondPersonalComputer;
+      return facts.hasSecondHost;
     case "credits":
       return facts.creditsAboveZero;
   }
@@ -210,9 +212,19 @@ export function useGettingStartedFacts(): GettingStartedFacts {
   const { tasks } = useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, {
     enabled: true,
   });
-  // Complete once a second computer runs Personal: the computers Personal
-  // reaches, not the account's host list.
+  // Complete once a second host runs Personal: the hosts Personal reaches, not
+  // the account's host list. A sandbox counts once the sandbox list says it is
+  // not the Automations host, which no person sets up.
   const running = useHostsRunningPersonal(true);
+  const sandboxes = useSandboxRows().data ?? [];
+  const countedSandboxIds = new Set(
+    sandboxes
+      .filter((sandbox) => sandbox.kind !== "automation")
+      .map((sandbox) => sandbox.hostId),
+  );
+  const countedHosts = running.hosts.filter(
+    (host) => host.kind === "personal" || countedSandboxIds.has(host.hostId),
+  );
   const user = useAuthUser().data ?? null;
   const staged = useStagedSandboxInThisWindow();
   // The move is about THIS computer, not the host this window happens to be
@@ -226,8 +238,7 @@ export function useGettingStartedFacts(): GettingStartedFacts {
       : providers.data !== undefined && providerSetUp(providers.data.providers),
     hasTask: tasks.length > 0,
     hasSecret: secrets.data?.secrets.some((secret) => !secret.revoked) === true,
-    hasSecondPersonalComputer:
-      running.hosts.filter((host) => host.kind === "personal").length >= 2,
+    hasSecondHost: countedHosts.length >= 2,
     sandboxStaged: sandboxIsStagedInThisWindow(staged),
     creditsAboveZero: (sandboxBalanceMc(user) ?? 0) > 0,
     thisComputersMove,

@@ -5,7 +5,7 @@ import {
   type HostInstallRecord,
 } from "@traycer/protocol/config/installation";
 import { currentBootId } from "@traycer/protocol/config/boot-id";
-import { executableMatches } from "../host-version/file-sha256";
+import { executableState } from "../host-version/file-sha256";
 import { encodeInstallGeneration } from "../host-version/install-generation";
 import {
   advanceParkSequenceUnderLock,
@@ -211,7 +211,7 @@ export type UpdateMaintenanceExemption =
 export interface SupervisorRelaunchInstalledIdentity {
   readonly installedVersion: string;
   readonly installGeneration: string;
-  /** `executableMatches` of the installed executable; reads the whole file. */
+  /** The installed executable is `whole`; reads the entire file. */
   readonly executableMatches: () => Promise<boolean>;
 }
 
@@ -242,8 +242,11 @@ export function supervisorRelaunchInstalledIdentityOf(
   return {
     installedVersion: record.version,
     installGeneration: encodeInstallGeneration(record),
-    executableMatches: () =>
-      executableMatches(record.executablePath, record.executableSha256),
+    executableMatches: async () =>
+      (await executableState(
+        record.executablePath,
+        record.executableSha256,
+      )) === "whole",
   };
 }
 

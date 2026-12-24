@@ -1244,10 +1244,10 @@ describe("<SandboxTileStateFrame />", () => {
 });
 
 describe("<SandboxTileStateFrame /> on a computer that refuses this account", () => {
-  function setWindowHost(hostId: string): void {
+  function setWindowHost(hostId: string, targetHostId: string): void {
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      targetHostId: hostId,
+      targetHostId,
       effectiveHostId: hostId,
       servingPeer: { kind: "computer", hostId },
       noPeerPresentation: null,
@@ -1267,7 +1267,7 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
       registryItem("personal"),
       "wss://relay.example.test",
     );
-    setWindowHost("window-host");
+    setWindowHost("window-host", "window-host");
   });
   afterEach(() => {
     useSelectionAuthorityStore.getState().reset();
@@ -1333,6 +1333,20 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
     expect(tileButtons()).toEqual([]);
   });
 
+  it("covers a tile of a computer the window only tries while its own is away, when nobody is signed in there", () => {
+    act(() => setWindowHost(HOST_ID, "window-host"));
+    noteHostDoorState({
+      hostId: HOST_ID,
+      kind: "nobody-signed-in",
+      detail: null,
+    });
+    renderFrame(null);
+
+    expect(screen.getByTestId("tile-door-cover").dataset.kind).toBe(
+      "nobody-signed-in",
+    );
+  });
+
   it("covers the tile with two lines and no button when the computer's remote door says nobody is signed in there", () => {
     appHostDoorObserver(HOST_ID).refused({
       code: "UNAUTHORIZED",
@@ -1364,7 +1378,7 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
   });
 
   it("leaves the tile to the window's own cover when its computer is the window's", () => {
-    setWindowHost(HOST_ID);
+    setWindowHost(HOST_ID, HOST_ID);
     noteHostDoorState({ hostId: HOST_ID, kind: "not-a-member", detail: null });
     renderFrame(null);
 
