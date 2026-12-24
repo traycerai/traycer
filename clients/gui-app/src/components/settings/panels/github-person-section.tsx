@@ -3,7 +3,7 @@ import { ConnectorRevisionConflictError } from "@traycer-clients/shared/environm
 import {
   GITHUB_ACCOUNT_COPY,
   GITHUB_CONNECT_COPY,
-  GITHUB_UNLINK_COST,
+  githubUnlinkCost,
   type GithubPersonLink,
 } from "@traycer/protocol/environment/connector-installs";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -107,7 +107,7 @@ function LinkedGithub({
             ? GITHUB_ACCOUNT_COPY.unlinkTitle
             : GITHUB_ACCOUNT_COPY.unlinkTitleFor(link.login)
         }
-        description={GITHUB_UNLINK_COST}
+        description={githubUnlinkCost(link.environments)}
         actionLabel={GITHUB_ACCOUNT_COPY.confirmUnlink}
         isPending={busy}
         cascadeSummary={null}
