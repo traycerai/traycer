@@ -684,6 +684,19 @@ function RepositoryScanFeedback(props: {
       </div>
     );
   }
+  if (result.outcome === "empty" && result.unreadable.length > 0)
+    return (
+      <div
+        role="alert"
+        className="flex max-h-[30dvh] flex-col gap-1 overflow-y-auto text-ui-xs text-destructive"
+      >
+        {result.unreadable.map(({ file, message: why }) => (
+          <p key={file} className="wrap-anywhere">
+            {why}
+          </p>
+        ))}
+      </div>
+    );
   let message =
     "No skills found here. A skill folder needs a SKILL.md with a name and a description.";
   if (result.outcome === "unsupported_host") {

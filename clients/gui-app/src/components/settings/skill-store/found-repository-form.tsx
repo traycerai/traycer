@@ -19,6 +19,7 @@ import {
   type SkillRepositorySource,
   type SkillSetting,
   type SkillSource,
+  type UnreadableSkill,
 } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
@@ -152,6 +153,7 @@ export function FoundRepositoryForm(props: {
         ) : null}
         <SkillsFound
           skills={skills}
+          unreadable={found.unreadable}
           ticked={follows ? null : ticked}
           disabled={pending}
           onTicked={setTicked}
@@ -484,6 +486,7 @@ function NewSkillsHereTick(props: {
  */
 function SkillsFound(props: {
   readonly skills: readonly ScannedRepositorySkill[];
+  readonly unreadable: readonly UnreadableSkill[];
   readonly ticked: ReadonlySet<string> | null;
   readonly disabled: boolean;
   readonly onTicked: (ticked: ReadonlySet<string>) => void;
@@ -559,6 +562,14 @@ function SkillsFound(props: {
             </label>
           );
         })}
+        {props.unreadable.map(({ file, message }) => (
+          <p
+            key={file}
+            className="px-3 py-2.5 text-ui-xs text-muted-foreground wrap-anywhere"
+          >
+            {message}
+          </p>
+        ))}
       </div>
     </div>
   );
