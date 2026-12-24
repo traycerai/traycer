@@ -102,8 +102,10 @@ export function SettingsModalContent(
           data-settings-panel-pane
           className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
         >
+          {/* The id asked for, not the page it resolves to: a retired one
+              also names the tab to open there. */}
           <SettingsPanelForSection
-            section={section === "host" ? requested : section}
+            section={section === shown ? requested : section}
           />
         </div>
       </div>

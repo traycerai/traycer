@@ -125,7 +125,10 @@ import {
 import { SANDBOXES_CANT_BE_CREATED } from "@/lib/sandboxes/sandbox-strings";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
-import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
+import {
+  SettingsModalContent,
+  SettingsPanelForSection,
+} from "@/components/settings/settings-modal-content";
 import { Route as MachineSetupRoute } from "@/routes/settings.machine-setup";
 import {
   createMemoryHistory,
@@ -388,6 +391,9 @@ vi.mock(
 // test here stands up.
 vi.mock("@/components/settings/environment/environment-pick-upkeep", () => ({
   EnvironmentPickUpkeep: () => null,
+}));
+vi.mock("@/components/settings/settings-sidebar", () => ({
+  SettingsSidebar: () => null,
 }));
 vi.mock(
   "@/components/settings/personal/personal-page-frame",
@@ -4526,9 +4532,16 @@ describe("<SandboxesSettingsPanel />", () => {
         },
       },
       {
-        way: "a remembered Machine setup section",
+        way: "a tab remembering Machine setup",
         open: (): Promise<void> => {
           renderUi(<SettingsPanelForSection section="machine-setup" />);
+          return Promise.resolve();
+        },
+      },
+      {
+        way: "the modal remembering Machine setup",
+        open: (): Promise<void> => {
+          renderUi(<SettingsModalContent section="machine-setup" />);
           return Promise.resolve();
         },
       },
