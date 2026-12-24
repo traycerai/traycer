@@ -12,6 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   useConfirmedSkillList,
   useDeletedSkillsQuery,
+  useRereadSkillStoreEachRound,
   useRereadSkillStoreOnFocus,
   useSkillListQuery,
   type SkillListAnswer,
@@ -39,6 +40,7 @@ import { NeedsApproval } from "./needs-approval";
 import { SkillListRead } from "./skill-list-read";
 import { SkillListTab } from "./skill-list-tab";
 import {
+  ALL_OPEN,
   NO_TICKS,
   OPENING_VIEW,
   type SkillListView,
@@ -59,6 +61,7 @@ import {
   type ReviewSteps,
   type ShownOverList,
 } from "./skill-open-selection";
+import { viewForBot } from "./skill-table-model";
 import { RemovedSkillDialog, SkillDialog } from "./skill-dialog";
 import { SkillsPageShell } from "./skills-page-shell";
 import { SkillsSettingsTab } from "./skills-settings-tab";
@@ -67,11 +70,7 @@ import { useAskedPage } from "./use-asked-page";
 import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
 import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
-import {
-  skillsPickKey,
-  type SkillsPick,
-  type SkillsPickEnvironment,
-} from "@/lib/skill-store/skills-pick";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import type {
   DeletedSkill,
   SkillDerivation,
@@ -99,12 +98,11 @@ type SkillsPageTab = (typeof TABS)[number];
 
 /**
  * The Skills page of one environment: the header, its tabs, and the dialogs
- * opened over them. `pick` narrows only what the Skills tab lists. `canAdd` is
- * false until the person is known to have the environment.
+ * opened over them. `canAdd` is false until the person is known to have the
+ * environment.
  */
 export function SkillsPage(props: {
   readonly environment: SkillsPickEnvironment;
-  readonly pick: SkillsPick;
   readonly canAdd: boolean;
 }): ReactNode {
   const { environment } = props;
@@ -115,14 +113,6 @@ export function SkillsPage(props: {
   const failed = lists.status === "failed";
   const [tab, setTab] = useState<SkillsPageTab>("skills");
   const [view, setView] = useState<SkillListView>(OPENING_VIEW);
-  // A new pick starts on Skills with nothing searched.
-  const pickKey = skillsPickKey(props.pick);
-  const [shownPick, setShownPick] = useState(pickKey);
-  if (shownPick !== pickKey) {
-    setShownPick(pickKey);
-    setView(OPENING_VIEW);
-    setTab("skills");
-  }
   const selection = usePageSelection({
     environmentId,
     listState: lists.listState,
@@ -140,9 +130,14 @@ export function SkillsPage(props: {
     selection.clear();
   };
   const addSkill = useAddSkillOpen(props.canAdd);
-  const pageOpen = useAskedPage(environmentId, (asked) =>
-    showTab(asked.opens === "activity" ? "activity" : "needs-approval"),
-  );
+  const pageOpen = useAskedPage(environmentId, ({ opens }) => {
+    if (typeof opens === "string") {
+      showTab(opens === "activity" ? "activity" : "needs-approval");
+      return;
+    }
+    setView(viewForBot(opens.skillsOf));
+    showTab("skills");
+  });
   const page = useNeedsApprovalFromTop(pageOpen);
   /**
    * Shows a tab from inside another one. The pressed control goes with its own
@@ -155,9 +150,14 @@ export function SkillsPage(props: {
       .item(TABS.indexOf(shownTab))
       .focus();
   };
-  /** Opens the list from elsewhere on the page, with these ticks and nothing searched. */
+  /** Opens the list from elsewhere on the page, with these ticks, nothing searched and no heading folded. */
   const showList = (ticks: SkillTicks) => {
-    setView((current) => ({ ...current, search: "", ticks }));
+    setView((current) => ({
+      ...current,
+      search: "",
+      ticks,
+      folding: ALL_OPEN,
+    }));
     moveToTab("skills");
   };
   return (
@@ -196,13 +196,18 @@ export function SkillsPage(props: {
         </TabsList>
         <TabsContent value="skills">
           <SkillListTab
-            pick={props.pick}
+            environment={environment}
             rows={read?.rows}
             failed={failed}
             onRetry={lists.reread}
             view={view}
-            onSearch={(search) => setView({ ...view, search })}
-            onOpen={openManually}
+            onView={setView}
+            onOpen={(opened) => {
+              // What it opens on is the newest there is, not what the last
+              // round left in the list.
+              lists.reread();
+              openManually(opened);
+            }}
           />
         </TabsContent>
         <TabsContent value="needs-approval">
@@ -323,6 +328,7 @@ function useSkillLists(environment: SkillsPickEnvironment) {
     queryClient.getQueryState<readonly DeletedSkill[] | null>(deletedKey),
   );
   useRereadSkillStoreOnFocus(environmentId);
+  useRereadSkillStoreEachRound(environmentId);
   const answer = list.data ?? null;
   // Null until the list has answered, and when it was refused.
   const read: ReadList | null =

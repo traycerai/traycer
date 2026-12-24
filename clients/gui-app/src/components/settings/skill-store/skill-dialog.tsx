@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { ExternalLink, MoreHorizontal, XIcon } from "lucide-react";
 import {
   useSkillHistoryQuery,
@@ -6,7 +13,10 @@ import {
   useSkillVersionQuery,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import {
+  AgentSpinningDots,
+  MutedAgentSpinner,
+} from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -75,6 +85,8 @@ import {
   takeAgainDescription,
   takeAgainTitle,
   waitingLine,
+  whileInUse,
+  whileWaiting,
   type SkillMark,
   type SkillSettingOption,
 } from "./skill-dialog-words";
@@ -211,8 +223,12 @@ function useSkillSettingOptions(
       ? (skill.owner.environmentId ?? pageEnvironmentId)
       : null,
   );
-  if (followed === null)
-    return skillModeOptions(source, skill.owner.kind === "user");
+  if (followed === null) {
+    const options = skillModeOptions(source, skill.owner.kind === "user");
+    return skill.mode === "self_evolving"
+      ? whileInUse(options, skill.waiting)
+      : whileWaiting(options, skill.waiting);
+  }
   const mayPropose =
     repositories.data?.some(
       (repository) =>
@@ -327,6 +343,7 @@ function SkillDialogLayer(props: {
   readonly removal: { readonly base: string } | null;
   readonly showRemoval: boolean;
   readonly takeAgainFrom: SkillSource | null;
+  readonly settingSelect: RefObject<HTMLButtonElement | null>;
   readonly onCancelRemoval: () => void;
   readonly onConfirmRemoval: (base: string) => void;
   readonly onCancelTakeAgain: () => void;
@@ -356,6 +373,7 @@ function SkillDialogLayer(props: {
           personal={props.personal}
           disabled={props.pending}
           pending={props.settingPending}
+          settingSelect={props.settingSelect}
           onCancel={props.onCancelTakeAgain}
           onConfirm={props.onConfirmTakeAgain}
         />
@@ -373,6 +391,7 @@ function SkillDialogView(props: SkillDialogViewProps): ReactNode {
   const showRemoval = removal !== null && canRemoveNow;
   if (removal !== null && !showRemoval) setRemoval(null);
   const [askTakeAgain, setAskTakeAgain] = useState(false);
+  const settingSelect = useRef<HTMLButtonElement>(null);
   if (askTakeAgain && props.editedFrom === null) setAskTakeAgain(false);
   const remove = (base: string): void =>
     props.onRemove(base, (written) => {
@@ -392,6 +411,7 @@ function SkillDialogView(props: SkillDialogViewProps): ReactNode {
       controls={
         <>
           <SkillModeSelect
+            ref={settingSelect}
             value={props.setting}
             options={props.options}
             disabled={props.pending}
@@ -423,6 +443,7 @@ function SkillDialogView(props: SkillDialogViewProps): ReactNode {
           removal={removal}
           showRemoval={showRemoval}
           takeAgainFrom={askTakeAgain ? props.editedFrom : null}
+          settingSelect={settingSelect}
           onCancelRemoval={() => setRemoval(null)}
           onConfirmRemoval={remove}
           onCancelTakeAgain={() => setAskTakeAgain(false)}
@@ -625,7 +646,11 @@ function SkillMarkChip(props: SkillMark): ReactNode {
       align="center"
     >
       {/* A tab stop, so a tooltip shows on keyboard focus too. */}
-      <Badge variant="muted" tabIndex={props.tooltip === null ? undefined : 0}>
+      <Badge
+        variant="muted"
+        wrap
+        tabIndex={props.tooltip === null ? undefined : 0}
+      >
         {props.label}
       </Badge>
     </TooltipWrapper>
@@ -638,6 +663,7 @@ function TakeAgainDialog(props: {
   readonly personal: boolean;
   readonly disabled: boolean;
   readonly pending: boolean;
+  readonly settingSelect: RefObject<HTMLButtonElement | null>;
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
 }): ReactNode {
@@ -652,6 +678,11 @@ function TakeAgainDialog(props: {
         layout="banded"
         showCloseButton={false}
         className="flex w-[min(92vw,28rem)] flex-col sm:max-w-md"
+        onCloseAutoFocus={(event) => {
+          // The list whose choice asked is gone by now.
+          event.preventDefault();
+          props.settingSelect.current?.focus();
+        }}
       >
         <div className="flex flex-col gap-1.5 p-5">
           <DialogTitle className="wrap-anywhere">
@@ -869,6 +900,12 @@ function SkillWaitingLine(props: {
   );
 }
 
+/**
+ * The update's line goes once it is taken, and its button with it. While the
+ * write is out it is `aria-disabled`, not `disabled`, which would drop the
+ * focus: the button keeps it, and as it goes hands it to the skill's dialog.
+ * Otherwise the Settings dialog behind would take it.
+ */
 function TakeUpdateButton(props: {
   readonly environmentId: string;
   readonly skill: SkillWithCopy;
@@ -876,14 +913,33 @@ function TakeUpdateButton(props: {
 }): ReactNode {
   const take = useSkillTakeUpdate(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const node = button.current;
+    return () => {
+      if (node === document.activeElement)
+        node?.closest<HTMLElement>('[role="dialog"]')?.focus();
+    };
+  }, []);
   return (
     <Button
+      ref={button}
       type="button"
       size="sm"
-      disabled={writing}
-      onClick={() => take.mutate(props.update)}
+      aria-disabled={writing || undefined}
+      className="aria-disabled:opacity-50"
+      onClick={() => {
+        if (!writing) take.mutate(props.update);
+      }}
     >
-      {take.isPending ? <MutedAgentSpinner /> : null}
+      {take.isPending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+          tone="inherit"
+        />
+      ) : null}
       Take update
     </Button>
   );
@@ -901,6 +957,7 @@ function SkillPullRequestLine(props: {
           type="button"
           variant="outline"
           size="sm"
+          aria-label={`View pull request #${String(number)}`}
           onClick={(event) => {
             void openLink(url, "github", event);
           }}

@@ -14,10 +14,8 @@ import {
   teamEnvironments,
 } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import {
   ACME_PLACE,
   ENVIRONMENT_ID,
@@ -101,7 +99,6 @@ describe("the Skills page as Settings mounts it", () => {
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "team", environmentId: ACME_PLACE.environmentId },
     });
-    useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
     const { Wrapper } = harness;
 
     render(

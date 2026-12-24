@@ -51,7 +51,7 @@ describe("NotificationsMobileSheet", () => {
     expect(await screen.findByTestId("notifications-center")).not.toBeNull();
   });
 
-  it.each(["rail", "expanded"] as const)(
+  it.each(["hidden", "expanded"] as const)(
     "draws nothing where the strip stands at level 1 (%s)",
     (form) => {
       render(

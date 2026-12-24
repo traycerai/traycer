@@ -1,10 +1,10 @@
 import * as React from "react";
 import {
   MOBILE_PHONE_PORTRAIT_WIDTH_LIMIT_PX,
-  mobileExpandedStripFits,
+  mobileSidebarFits,
+  mobileSidebarStartsOpen,
   resolveMobileLayoutForm,
   type MobileLayoutForm,
-  type MobileSidebar,
   type MobileTileCount,
 } from "@/lib/layout/mobile-layout-form";
 import {
@@ -12,7 +12,6 @@ import {
   subscribeToSafeAreaInsets,
 } from "@/lib/safe-area-insets";
 import { getMobileAppPlatform, isPhoneLayoutOnly } from "@/lib/mobile-app";
-import { readStatusColumn, useStatusColumn } from "@/lib/layout/status-column";
 import { useDockedSidebarStore } from "@/stores/layout/docked-sidebar-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 
@@ -105,8 +104,10 @@ function readShellContentWidthServerSnapshot(): number {
 }
 
 export interface MobileLayoutReading extends MobileLayoutForm {
-  /** Whether the expanded strip fits, so that the person's choice can draw. */
-  readonly expandedFits: boolean;
+  /** Whether the sidebar fits beside the open tiles, so its button docks it. */
+  readonly sidebarFits: boolean;
+  /** Whether this screen starts with the sidebar open and keeps the choice. */
+  readonly sidebarStartsOpen: boolean;
 }
 
 /**
@@ -117,11 +118,6 @@ export function useMobileLayoutForm(
   openTiles: MobileTileCount,
 ): MobileLayoutReading {
   return useMobileLayoutFormWhen(openTiles, true);
-}
-
-function sidebarOf(statusColumn: boolean, docked: boolean): MobileSidebar {
-  if (!statusColumn) return "none";
-  return docked ? "docked" : "hidden";
 }
 
 function subscribeToNothing(_onChange: () => void): () => void {
@@ -164,17 +160,20 @@ export function useMobileLayoutFormWhen(
     enabled ? readCollapsed : readPhonePortraitServerSnapshot,
     enabled ? readInitialCollapsed : readPhonePortraitServerSnapshot,
   );
-  const statusColumn = useStatusColumn();
   const docked = useDockedSidebarStore((state) => state.docked);
+  const sidebarStartsOpen = mobileSidebarStartsOpen({ contentWidth, portrait });
   const form = resolveMobileLayoutForm({
     contentWidth,
     phonePortrait,
     portrait,
-    stripPreference: collapsed ? "rail" : "expanded",
-    sidebar: sidebarOf(statusColumn, docked),
+    sidebarOpen: sidebarStartsOpen ? !collapsed : docked,
     openTiles,
   });
-  return { ...form, expandedFits: mobileExpandedStripFits(contentWidth) };
+  return {
+    ...form,
+    sidebarFits: mobileSidebarFits({ contentWidth, portrait, openTiles }),
+    sidebarStartsOpen,
+  };
 }
 
 /**
@@ -184,18 +183,13 @@ export function useMobileLayoutFormWhen(
  */
 export function readMobileTwoTilesFit(): boolean {
   if (!isPhoneLayoutOnly()) return false;
-  const strip = useSideTabStripStore.getState();
   return (
     resolveMobileLayoutForm({
       contentWidth: readShellContentWidth(),
       phonePortrait: readPhonePortrait(),
       portrait: readScreenPortrait(),
-      stripPreference:
-        (strip.dragCollapsed ?? strip.collapsed) ? "rail" : "expanded",
-      sidebar: sidebarOf(
-        readStatusColumn(),
-        useDockedSidebarStore.getState().docked,
-      ),
+      // An open sidebar that does not fit beside two tiles makes way for them.
+      sidebarOpen: false,
       openTiles: 2,
     }).tiles === 2
   );

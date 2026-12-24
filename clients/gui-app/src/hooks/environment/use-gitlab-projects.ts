@@ -16,7 +16,9 @@ import type {
   GitlabProjectChoicesResponse,
   GitlabProjectsResponse,
   GitlabProjectsSaveBody,
+  GitlabProjectsSaveResponse,
 } from "@traycer/protocol/environment/gitlab-projects";
+import { refreshGitlabProjectReads } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
 import {
@@ -132,12 +134,12 @@ interface GitlabProjectsSave {
 /** `mayWrite` is asked again just before the request leaves. */
 export function useGitlabProjectsSave(
   mayWrite: () => boolean,
-): UseMutationResult<GitlabProjectsResponse, Error, GitlabProjectsSave> {
+): UseMutationResult<GitlabProjectsSaveResponse, Error, GitlabProjectsSave> {
   const queries = useQueryClient();
   const press = useCloudSavePress();
   const viewerId = useCloudChatViewerId();
   return usePressCapturedMutation<
-    GitlabProjectsResponse,
+    GitlabProjectsSaveResponse,
     Error,
     GitlabProjectsSave,
     PressedCloudSave
@@ -157,6 +159,7 @@ export function useGitlabProjectsSave(
         },
       ),
     onSuccess: async (answer, save) => {
+      if ("inUse" in answer) return;
       const key = gitlabProjectsKey(save.environmentId, viewerId);
       // A count read sent before the save would put the old number back.
       await queries.cancelQueries({ queryKey: key });
@@ -170,6 +173,10 @@ export function useGitlabProjectsSave(
           ? connectorServicesScopeKey(save.environmentId, viewerId)
           : gitlabProjectsKey(save.environmentId, viewerId),
       });
+    },
+    onSettled: (answer) => {
+      if (answer === undefined || !("inUse" in answer))
+        void refreshGitlabProjectReads(queries);
     },
   });
 }

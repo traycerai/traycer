@@ -1,9 +1,11 @@
 import {
   gitlabProjectChoicesResponseReaderSchema,
   gitlabProjectsResponseReaderSchema,
+  gitlabProjectsSaveResponseReaderSchema,
   type GitlabProjectChoicesResponse,
   type GitlabProjectsResponse,
   type GitlabProjectsSaveBody,
+  type GitlabProjectsSaveResponse,
 } from "@traycer/protocol/environment/gitlab-projects";
 import {
   EnvironmentCloudError,
@@ -78,7 +80,8 @@ export async function readGitlabProjectChoices(
 }
 
 /**
- * Answers the count the save leaves on. The handle goes back as it was read
+ * Answers the count the save leaves on, or which projects are still in use when
+ * it has to be agreed to first. The handle goes back as it was read
  * and the server checks the body, so a list a later server offers can still
  * be saved.
  */
@@ -86,7 +89,7 @@ export async function saveGitlabProjects(
   cloud: EnvironmentCloud,
   environmentId: string,
   save: GitlabProjectsSaveBody,
-): Promise<GitlabProjectsResponse> {
+): Promise<GitlabProjectsSaveResponse> {
   const answer = await sendSettings(
     cloud,
     "POST",
@@ -96,5 +99,5 @@ export async function saveGitlabProjects(
   if (!cloud.onOriginSignIn())
     throw new EnvironmentCloudError("no_response", SETTINGS_REFUSED_MESSAGE);
   refuse(answer, ["revision_conflict", "connector_sign_in_required"]);
-  return parseSettings(answer, gitlabProjectsResponseReaderSchema);
+  return parseSettings(answer, gitlabProjectsSaveResponseReaderSchema);
 }

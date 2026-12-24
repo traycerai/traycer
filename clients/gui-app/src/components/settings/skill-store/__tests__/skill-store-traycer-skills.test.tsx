@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   RELEASE_BOT,
-  RELEASE_BOT_PICK,
   TEAM_OWNER,
   WHOLE_ENVIRONMENT,
   skillOn,
@@ -14,11 +13,11 @@ import {
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
+  drawnIn,
   findListRow,
   findNotice,
   minutesAgo,
   mountSkillsPage,
-  mountSkillsPageForPick,
   mountSkillsPageWithHandlers,
   openMoreMenu,
   tooltipOf,
@@ -95,10 +94,13 @@ describe("Traycer's skills on the Skills page", () => {
         "environment.host.list": () => ({ hosts: [] }),
       });
 
-      expect(await findListRow("traycer-debate")).toBeTruthy();
-      expect(await findListRow("traycer-housekeeping")).toBeTruthy();
+      for (const name of ["traycer-debate", "traycer-housekeeping"]) {
+        // Its source, and in place of a time.
+        expect(
+          within(await findListRow(name)).getAllByText("Traycer"),
+        ).toHaveLength(2);
+      }
       const list = screen.getByRole("tabpanel", { name: /^Skills/ });
-      expect(within(list).getByText("From Traycer · built-in")).toBeTruthy();
       expect(within(list).queryByText(/computer|online/i)).toBeNull();
     },
   );
@@ -345,7 +347,7 @@ describe("a copy of one of Traycer's skills", () => {
     ).toBeNull();
   });
 
-  it("under the same name for a bot is that bot's skill: it replaces Traycer's there, and removing it leaves Traycer's", async () => {
+  it("under the same name for a bot is that bot's skill: both are listed, and removing it leaves Traycer's", async () => {
     const shell = shellWithTraycers(traycerSkill({ name: "traycer-review" }));
     shell.skills = [skillOn(TEAM_OWNER, "traycer-review", [RELEASE_BOT])];
     shell.addVersion(
@@ -360,19 +362,19 @@ describe("a copy of one of Traycer's skills", () => {
         body: { outcome: "live", skillId: "traycer-review", version: "gone" },
       };
     };
-    mountSkillsPageForPick(shell, RELEASE_BOT_PICK, "admin", {});
+    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await waitFor(() => {
       expect(
         screen.getAllByRole("button", { name: /^traycer-review/ }),
       ).toHaveLength(2);
     });
-    // The bot's own group comes before what reaches it from outside.
+    // Newest first, so Traycer's, which has no time, stands last.
     const [own, traycers] = screen.getAllByRole("button", {
       name: /^traycer-review/,
     });
-    expect(within(own).queryByText("not in use")).toBeNull();
-    expect(within(traycers).getByText("not in use")).toBeTruthy();
+    expect(within(own).getByText("Release bot")).toBeTruthy();
+    expect(drawnIn(traycers, "All of Acme")).toBeTruthy();
 
     await user.click(own);
     const dialog = await screen.findByRole("dialog", {
@@ -391,8 +393,10 @@ describe("a copy of one of Traycer's skills", () => {
       ).toHaveLength(1);
     });
     expect(
-      screen.getByRole("button", { name: /^traycer-review/ }).textContent,
-    ).toContain("Built-in");
+      within(
+        screen.getByRole("button", { name: /^traycer-review/ }),
+      ).getAllByText("Traycer"),
+    ).toHaveLength(2);
     expect(shell.writes()).toEqual([
       {
         kind: "delete",

@@ -27,7 +27,6 @@ export const SKILLS_ROUTES = [
   "repository/check",
   "repository/list",
   "repository/follow",
-  "repository/change",
   "repository/stop",
 ] as const;
 

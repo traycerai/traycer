@@ -34,6 +34,7 @@ export function DecidedApprovalLine(props: {
       icon={decision.approved ? Check : X}
       tone={decision.approved ? "success" : "destructive"}
       verdict={decision.approved ? "Allowed once" : "Denied"}
+      verdictKind="words"
       subject={summary}
       mono
       at={null}

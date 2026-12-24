@@ -23,6 +23,11 @@ export type GitlabProjectsResponse = z.infer<
   typeof gitlabProjectsResponseSchema
 >;
 
+/** What a project is called where nobody can read its name. Never stored as one. */
+export function unnamedGitlabProject(id: string): string {
+  return `Project ${id}`;
+}
+
 /** `name` is the project's full path, such as `acme/web`. */
 const gitlabProjectChoiceSchema = lazySchema(() =>
   z.strictObject({
@@ -69,13 +74,51 @@ const gitlabProjectSelectionSchema = lazySchema(() =>
   ]),
 );
 
-/** Saves the ticks of the list `handle` names. The answer is `gitlabProjectsResponseSchema`. */
+/**
+ * Saves the ticks of the list `handle` names. `agreed` is what the person saw
+ * when they agreed to take unticked projects from the bots that use them: the
+ * projects and the number of bots, none and 0 at first. A client that leaves
+ * it out can't ask, so a project in use stays on.
+ */
 export const gitlabProjectsSaveBodySchema = lazySchema(() =>
   z.strictObject({
     handle,
     projects: gitlabProjectSelectionSchema,
+    agreed: z
+      .strictObject({
+        projectIds: z.array(projectId).max(GITLAB_PROJECT_CHOICES_LIMIT),
+        bots: z.number().int().nonnegative(),
+      })
+      .optional(),
   }),
 );
 export type GitlabProjectsSaveBody = z.infer<
   typeof gitlabProjectsSaveBodySchema
+>;
+
+/** The unticked projects that bots still use, and how many bots do. */
+const gitlabProjectsInUseSchema = lazySchema(() =>
+  z.strictObject({
+    projectIds: z.array(projectId).min(1),
+    bots: z.number().int().positive(),
+  }),
+);
+export type GitlabProjectsInUse = z.infer<typeof gitlabProjectsInUseSchema>;
+
+/** With `inUse` nothing was saved: bots use a project the save takes off, and
+ * `agreed` leaves out that project or some of the bots. */
+export const gitlabProjectsSaveResponseSchema = lazySchema(() =>
+  z.union([
+    gitlabProjectsResponseSchema,
+    z.strictObject({ inUse: gitlabProjectsInUseSchema }),
+  ]),
+);
+export const gitlabProjectsSaveResponseReaderSchema = lazySchema(() =>
+  z.union([
+    gitlabProjectsResponseReaderSchema,
+    z.object({ inUse: gitlabProjectsInUseSchema.strip() }),
+  ]),
+);
+export type GitlabProjectsSaveResponse = z.infer<
+  typeof gitlabProjectsSaveResponseSchema
 >;

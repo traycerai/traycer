@@ -1425,6 +1425,7 @@ import {
   type ChatTranscriptJumpRequest,
 } from "@/stores/chats/chat-transcript-jump-store";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
+import { useSubagentOpenStore } from "@/stores/chats/subagent-open-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -17189,13 +17190,56 @@ describe("<ChatTile />", () => {
       ).toBeNull();
     }
 
-    it("keeps a paused message in the queue and does not say Sending for it", async () => {
+    it("shows a held human message in the conversation", async () => {
       await openWith([waitingPrompt("paused", { status: "paused" })]);
 
-      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
-      expectHeldQueueRow();
-      expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
+      expectNoQueueBlock("held message");
+      expect(waitingBars()).toHaveLength(0);
+      expect(
+        screen.getByText("Held", { selector: '[aria-hidden="true"]' }),
+      ).toBeTruthy();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Cancel held message" }),
+      );
+      expect(chatHarness.sent.at(-1)).toMatchObject({
+        kind: "queueCancel",
+        queueItemId: "queue-paused",
+      });
     });
+
+    it.each(["owner", "viewer"] as const)(
+      "shows a held send once on its saved row for the %s",
+      async (access) => {
+        await openWith([]);
+        const saved = hostUserMessage();
+        act(() =>
+          emitChatSnapshotWithMessages({
+            callbacks: chatHarness.callbacks(),
+            access,
+            queueItems: [
+              waitingPrompt("saved", {
+                status: "paused",
+                messageId: saved.messageId,
+              }),
+            ],
+            settings: QUEUED_SETTINGS,
+            messages: [saved],
+            activeTurn: null,
+          }),
+        );
+        await settleLegendList();
+        expectNoQueueBlock("saved held send");
+        expect(
+          screen.getAllByText("Held", { selector: '[aria-hidden="true"]' }),
+        ).toHaveLength(1);
+        expect(screen.getAllByText("Host chat content").length).toBeGreaterThan(
+          0,
+        );
+        expect(
+          screen.queryAllByRole("button", { name: "Cancel held message" }),
+        ).toHaveLength(access === "owner" ? 1 : 0);
+      },
+    );
 
     it("offers legacy Resume only when the complete transcript index excludes the queued prompt", async () => {
       const messageId = "persisted-legacy-prompt";
@@ -17206,6 +17250,7 @@ describe("<ChatTile />", () => {
         targetTurnId: null,
       });
       await openWith([]);
+      act(() => setCourierDetailedView(CHAT_ARTIFACT.id, true));
       const frame = poolWindowedSnapshot({ canAct: true });
       act(() => {
         chatHarness.callbacks().onWindowedSnapshot({
@@ -17304,31 +17349,25 @@ describe("<ChatTile />", () => {
       expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
     });
 
-    it("keeps an agent's paused message in the queue and does not say Sending for it", async () => {
+    it("hides a paused agent message in the conversation", async () => {
       await openWith([{ ...AGENT_PROMPT, status: "paused" }]);
 
-      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
-      expectHeldQueueRow();
+      expectNoQueueBlock("held agent message");
       expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
     });
 
-    it("splits a mixed queue: the person's waiting messages are sent messages, the person's paused message stays a row, an agent's waiting message is drawn nowhere", async () => {
+    it("keeps all three human sends in the conversation and hides the agent row", async () => {
       await openWith([
         ...TWO_WAITING,
         AGENT_PROMPT,
         waitingPrompt("paused", { status: "paused", createdAt: 5 }),
       ]);
 
-      const rows = screen.getAllByTestId("queued-message-row");
-      expect(rows).toHaveLength(1);
-      // The one row is the person's paused message: it names no sender, as an
-      // agent's message does.
-      expect(
-        within(rows[0]).queryByTestId("queued-message-sender-badge"),
-      ).toBeNull();
-      expect(within(rows[0]).queryByText("Reviewer")).toBeNull();
-      expectHeldQueueRow();
+      expectNoQueueBlock("mixed queue");
       expect(waitingBars()).toHaveLength(2);
+      expect(
+        screen.getAllByRole("button", { name: "Cancel held message" }),
+      ).toHaveLength(1);
     });
 
     function shellOutput(
@@ -17403,7 +17442,7 @@ describe("<ChatTile />", () => {
       }
     });
 
-    it("keeps shell output in a paused queue as a paused row", async () => {
+    it("shows paused shell output only in Detailed view", async () => {
       await openWith([shellOutput("shell-a", {})]);
       act(() => {
         chatHarness.callbacks().onQueueChanged({
@@ -17419,6 +17458,9 @@ describe("<ChatTile />", () => {
         });
       });
 
+      await settleLegendList();
+      expectNoQueueBlock("paused shell output");
+      act(() => setCourierDetailedView(CHAT_ARTIFACT.id, true));
       await waitFor(() => {
         expect(screen.getByTestId("queued-message-rows")).toBeTruthy();
       });
@@ -17528,7 +17570,28 @@ describe("<ChatTile />", () => {
       expect(screen.queryAllByText("Queued prompt").length).toBeGreaterThan(0);
     });
 
-    it("draws a paused person send as a row and lets go of it the moment the host pops it", async () => {
+    it("shows a pending send as held only while the whole queue is paused", async () => {
+      await openWith([]);
+      const items = [NEXT_TURN_WAITING];
+      emitQueue({ status: "paused", pausedReason: "user", items });
+      await settleLegendList();
+
+      expectNoQueueBlock("whole queue paused");
+      expect(waitingBars()).toHaveLength(0);
+      expect(
+        screen.getByRole("button", { name: "Cancel held message" }),
+      ).toBeTruthy();
+
+      emitQueue({ status: "running", items });
+      await settleLegendList();
+
+      expect(
+        screen.queryByRole("button", { name: "Cancel held message" }),
+      ).toBeNull();
+      expect(waitingBars()).toHaveLength(1);
+    });
+
+    it("keeps a held person send in the transcript through queue handoff", async () => {
       await openWith([]);
       emitQueue({
         status: "paused",
@@ -17537,12 +17600,19 @@ describe("<ChatTile />", () => {
       });
       await settleLegendList();
 
-      expect(screen.getByTestId("queued-message-rows")).toBeTruthy();
-      expectHeldQueueRow();
+      expectNoQueueBlock("paused send");
+      expect(
+        screen.getByRole("button", { name: "Cancel held message" }),
+      ).toBeTruthy();
 
       emitQueue({ status: "idle", items: [] });
 
+      await settleLegendList();
       expectNoQueueBlock("popped while paused");
+      expect(
+        screen.queryByRole("button", { name: "Cancel held message" }),
+      ).toBeNull();
+      expect(waitingBars()).toHaveLength(1);
     });
 
     it("still draws the person's waiting message in the conversation while shell output waiting beside it draws no queue block", async () => {
@@ -18275,6 +18345,148 @@ describe("<ChatTile />", () => {
         chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id)
       ],
     ).toBeUndefined();
+  });
+
+  it("lands a request jump on the card of the open request it names", async () => {
+    useToolOpenStore.getState().reset(CHAT_ARTIFACT.instanceId);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
+
+    act(() => {
+      useChatTranscriptJumpStore
+        .getState()
+        .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+          kind: "request",
+          requestId: "request-1",
+        });
+    });
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        activeTurn: null,
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // The card's row is here, but nothing says yet that it is the request's.
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[key],
+    ).not.toBeUndefined();
+
+    act(() => {
+      chatHarness.callbacks().onRequestFrame({
+        kind: "requestOpened",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        request: {
+          kind: "secret",
+          id: "request-1",
+          blockId: "next-steps-block",
+          responders: "owner",
+          settlement: null,
+          payload: { name: "API_TOKEN" },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        useToolOpenStore
+          .getState()
+          .openIds.has(
+            scopedChatOpenId(CHAT_ARTIFACT.instanceId, "next-steps-block"),
+          ),
+      ).toBe(true);
+    });
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[key],
+    ).toBeUndefined();
+  });
+
+  it("opens the closed subagents around a request it lands on", async () => {
+    useSubagentOpenStore.getState().reset(CHAT_ARTIFACT.instanceId);
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    const base = subagentAssistantMessage();
+    if (base.role !== "assistant") throw new Error("expected an assistant row");
+    const card = base.blocks[0];
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [
+          hostUserMessage(),
+          {
+            ...base,
+            blocks: [
+              card,
+              {
+                ...card,
+                blockId: "nested-subagent",
+                parentBlockId: SUBAGENT_BLOCK_ID,
+              },
+              toolCallBlockSchema.parse({
+                type: "tool_call",
+                blockId: "nested-request-block",
+                parentBlockId: "nested-subagent",
+                status: "completed",
+                timestamp: 3,
+                startedAt: 3,
+                toolName: "Bash",
+                error: null,
+                agentMessageSend: null,
+                agentMessageReceipt: null,
+              }),
+            ],
+          },
+        ],
+        activeTurn: null,
+      });
+    });
+    await settleLegendList();
+    const requestCard = () =>
+      document.querySelector('[data-block-id="nested-request-block"]');
+    expect(
+      document.querySelector("[data-subagent-open-as-chat]"),
+    ).not.toBeNull();
+    expect(requestCard()).toBeNull();
+
+    act(() => {
+      chatHarness.callbacks().onRequestFrame({
+        kind: "requestOpened",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        request: {
+          kind: "secret",
+          id: "request-1",
+          blockId: "nested-request-block",
+          responders: "owner",
+          settlement: null,
+          payload: { name: "API_TOKEN" },
+        },
+      });
+      useChatTranscriptJumpStore
+        .getState()
+        .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+          kind: "request",
+          requestId: "request-1",
+        });
+    });
+
+    await waitFor(() => {
+      expect(requestCard()).not.toBeNull();
+    });
   });
 
   it("routes a cold block jump through the pool and scrolls when its row arrives", async () => {

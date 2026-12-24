@@ -60,6 +60,7 @@ import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import { foldBackgroundEventRows } from "@/stores/chats/background-event-fold";
+import { foldTraycerNoticeRows } from "@/stores/chats/traycer-notice-fold";
 import {
   composerTurnStatus,
   resolvedTurnStatus,
@@ -107,7 +108,7 @@ import { BotsViewProviders } from "./chat-scroll-model-bots";
  * environment, stream-flush coordinator and memory accountant - is fed by a
  * host double, and its state is projected to `ChatMessages` the way
  * `ChatTileSessionViewBody` does it (`useRenderedMessages` →
- * `withholdUnpaintedRows` → `foldBackgroundEventRows` →
+ * `withholdUnpaintedRows` → `foldBackgroundEventRows` → `foldTraycerNoticeRows` →
  * `buildPinnedTodoRenderState`), with the props `ChatSessionMessagesSurface`
  * passes: the window, the viewport and find reports wired to the store, its
  * baseline epoch, hydration sequence and cold-rewritten ids.
@@ -2141,7 +2142,11 @@ function WindowedFixtureBody(): ReactElement {
   }, [state]);
   const unfolded = useMemo(() => withholdUnpaintedRows(rendered), [rendered]);
   const painted = useMemo(
-    () => foldBackgroundEventRows(unfolded, transcriptWindow),
+    () =>
+      foldTraycerNoticeRows(
+        foldBackgroundEventRows(unfolded, transcriptWindow),
+        transcriptWindow,
+      ),
     [unfolded, transcriptWindow],
   );
   const activeTurnId = state.activeTurn?.turnId ?? null;

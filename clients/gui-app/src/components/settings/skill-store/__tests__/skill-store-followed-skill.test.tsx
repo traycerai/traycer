@@ -131,15 +131,14 @@ async function expectOffered(
   dialog: HTMLElement,
   expected: readonly string[],
 ): Promise<void> {
-  const listbox = openModeSelect(dialog);
+  // An open list keeps the choices it opened with.
   await waitFor(() => {
-    expect(
-      within(listbox)
-        .getAllByRole("option")
-        .map((option) => option.textContent),
-    ).toEqual(expected);
+    const offered = within(openModeSelect(dialog))
+      .getAllByRole("option")
+      .map((option) => option.textContent);
+    closeModeSelect();
+    expect(offered).toEqual(expected);
   });
-  closeModeSelect();
 }
 
 function appliesToOf(dialog: HTMLElement): HTMLElement {
@@ -194,17 +193,41 @@ describe("a followed skill's setting", () => {
     await expectOffered(dialog, [AUTO_UPDATE, FROZEN]);
   });
 
-  it("offers two values while whether Traycer may propose is not read yet, and proposing once it is", async () => {
+  it("offers two values while whether Traycer may propose is not read yet, keeps to them in an open list, and offers proposing in the next", async () => {
     const shell = shellFollowing(followedSkill({}), MAY_PROPOSE);
     const release = shell.hold("repository/list");
-    mountSkillsPage(shell, "team", "admin");
+    const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
     const dialog = await openDeploy(user);
-    await expectOffered(dialog, [AUTO_UPDATE, FROZEN]);
+    const openList = openModeSelect(dialog);
     release();
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    expect(
+      within(openList)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual([AUTO_UPDATE, FROZEN]);
+    closeModeSelect();
 
     await expectOffered(dialog, [AUTO_UPDATE, PROPOSING, FROZEN]);
+  });
+
+  it("turns proposing off in an open list once Traycer may no longer write to the repository", async () => {
+    const shell = shellFollowing(followedSkill({}), MAY_PROPOSE);
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const dialog = await openDeploy(userEvent.setup());
+    await expectOffered(dialog, [AUTO_UPDATE, PROPOSING, FROZEN]);
+    const proposing = within(openModeSelect(dialog)).getByRole("option", {
+      name: /^Auto-update, agents propose/,
+    });
+
+    shell.repositories = READ_ONLY;
+    await act(() => harness.queryClient.invalidateQueries());
+
+    await waitFor(() =>
+      expect(proposing.getAttribute("aria-disabled")).toBe("true"),
+    );
   });
 
   it("offers two values where the repositories could not be read", async () => {
@@ -420,8 +443,11 @@ describe("pull requests open on a followed skill", () => {
         first.compareDocumentPosition(second) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
-      const views = within(dialog).getAllByRole("button", { name: "View" });
-      expect(views).toHaveLength(2);
+      const views = within(dialog).getAllByRole("button", { name: /^View/ });
+      expect(views.map((view) => view.getAttribute("aria-label"))).toEqual([
+        "View pull request #12",
+        "View pull request #15",
+      ]);
       for (const view of views)
         expect(view.querySelector("svg.lucide-external-link")).not.toBeNull();
       expect(

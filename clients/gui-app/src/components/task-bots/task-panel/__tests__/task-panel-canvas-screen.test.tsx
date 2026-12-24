@@ -307,9 +307,10 @@ describe("TaskPanelCanvasScreenProvider", () => {
     expect(screen.getByTestId("standalone-front-bot").textContent).toBe(BOT.id);
     expect(screen.getByTestId("panel-front-bot").textContent).toBe(BOT.id);
 
-    viewport.width = 900;
-    viewport.height = 800;
-    root.getBoundingClientRect = () => new DOMRect(0, 0, 900, 800);
+    // Too narrow for two tiles even with the sidebar hidden.
+    viewport.width = 760;
+    viewport.height = 700;
+    root.getBoundingClientRect = () => new DOMRect(0, 0, 760, 700);
     fireEvent.click(screen.getByTestId("standalone-refresh"));
     fireEvent.click(screen.getByTestId("panel-refresh"));
 

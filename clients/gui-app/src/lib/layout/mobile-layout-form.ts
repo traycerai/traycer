@@ -1,7 +1,4 @@
-import {
-  SIDE_STRIP_DEFAULT_WIDTH_PX,
-  SIDE_STRIP_RAIL_WIDTH_PX,
-} from "@/components/layout/tabs/side-strip/side-strip-tokens";
+import { SIDE_STRIP_DEFAULT_WIDTH_PX } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 
 /**
  * The one width rule of the phone shell: what level 1 (the tasks and Tracy)
@@ -27,11 +24,11 @@ const MOBILE_COLUMN_WIDTH_PX = 256;
  */
 const MOBILE_COLUMN_MIN_WIDTH_PX = 220;
 
-/** The desktop strip's rail, which is what draws here. */
-const MOBILE_RAIL_WIDTH_PX = SIDE_STRIP_RAIL_WIDTH_PX;
+/** Chosen: narrower than this, the shell draws phone portrait's form. */
+const MOBILE_SIDEBAR_FORMS_MIN_WIDTH_PX = 444;
 
 /** The desktop strip expanded, at its default width. */
-const MOBILE_EXPANDED_STRIP_WIDTH_PX = SIDE_STRIP_DEFAULT_WIDTH_PX;
+const MOBILE_SIDEBAR_WIDTH_PX = SIDE_STRIP_DEFAULT_WIDTH_PX;
 
 /**
  * Measured: the widest phone viewport in portrait is 466, and the next panel
@@ -41,18 +38,12 @@ const MOBILE_EXPANDED_STRIP_WIDTH_PX = SIDE_STRIP_DEFAULT_WIDTH_PX;
  */
 export const MOBILE_PHONE_PORTRAIT_WIDTH_LIMIT_PX = 467;
 
-/** The person's own choice between the two strips, where both fit. */
-export type MobileStripPreference = "expanded" | "rail";
-
 /**
- * What the open Duo on its side does with level 1, or `"none"` on every other
- * screen: `"hidden"` off screen until it is asked for, `"docked"` beside the
- * content.
+ * `"expanded"` is the sidebar beside the content, `"hidden"` the same sidebar
+ * off screen and taking no width. A touch screen has no strip of icons between
+ * the two.
  */
-export type MobileSidebar = "none" | "hidden" | "docked";
-
-/** `"hidden"` is the expanded strip, off screen and taking no width. */
-export type MobileLevel1Form = "drawer" | "rail" | "expanded" | "hidden";
+export type MobileLevel1Form = "drawer" | "expanded" | "hidden";
 
 export type MobileLevel2Form =
   | "bar"
@@ -71,8 +62,8 @@ export interface MobileLayoutFormInput {
   readonly phonePortrait: boolean;
   /** The screen held upright, whatever its width. */
   readonly portrait: boolean;
-  readonly stripPreference: MobileStripPreference;
-  readonly sidebar: MobileSidebar;
+  /** Whether the person has the sidebar open, which draws only where it fits. */
+  readonly sidebarOpen: boolean;
   /** How many tiles the person has open; `tiles` answers how many of them show. */
   readonly openTiles: MobileTileCount;
 }
@@ -83,41 +74,45 @@ export interface MobileLayoutForm {
   readonly tiles: MobileTileCount;
 }
 
-/** The expanded strip takes the row only where it leaves a column and a pane beside it. */
-export function mobileExpandedStripFits(contentWidth: number): boolean {
+/**
+ * Whether the screen has room for the sidebar, a column and a pane at once, as a
+ * tablet on its side does. There the sidebar starts open and the person's
+ * choice is kept; on every other screen it starts hidden.
+ */
+export function mobileSidebarStartsOpen(input: {
+  readonly contentWidth: number;
+  readonly portrait: boolean;
+}): boolean {
   return (
-    contentWidth >=
-    MOBILE_EXPANDED_STRIP_WIDTH_PX +
-      MOBILE_COLUMN_WIDTH_PX +
-      MOBILE_PANE_MIN_WIDTH_PX
+    !input.portrait &&
+    input.contentWidth >=
+      MOBILE_SIDEBAR_WIDTH_PX +
+        MOBILE_COLUMN_WIDTH_PX +
+        MOBILE_PANE_MIN_WIDTH_PX
   );
 }
 
-const LEVEL1_WIDTH_PX: Record<MobileLevel1BesideContent, number> = {
-  rail: MOBILE_RAIL_WIDTH_PX,
-  expanded: MOBILE_EXPANDED_STRIP_WIDTH_PX,
+/**
+ * Whether the sidebar fits beside every tile the person has open. The second
+ * tile is the later ask, so the sidebar makes way for it; upright, where one
+ * tile shows whatever is open, it has only that one to fit beside.
+ */
+export function mobileSidebarFits(input: {
+  readonly contentWidth: number;
+  readonly portrait: boolean;
+  readonly openTiles: MobileTileCount;
+}): boolean {
+  const tiles = input.portrait ? 1 : input.openTiles;
+  return (
+    input.contentWidth >=
+    MOBILE_SIDEBAR_WIDTH_PX + tiles * MOBILE_PANE_MIN_WIDTH_PX
+  );
+}
+
+const LEVEL1_WIDTH_PX: Record<Exclude<MobileLevel1Form, "drawer">, number> = {
+  expanded: MOBILE_SIDEBAR_WIDTH_PX,
   hidden: 0,
 };
-
-type MobileLevel1BesideContent = Exclude<MobileLevel1Form, "drawer">;
-
-/**
- * Two tiles and the docked sidebar do not fit the Duo together, and the second
- * tile is the later ask, so the sidebar hides while two are open.
- */
-function level1BesideContent(
-  input: MobileLayoutFormInput,
-): MobileLevel1BesideContent {
-  if (input.sidebar !== "none") {
-    return input.sidebar === "docked" && input.openTiles === 1
-      ? "expanded"
-      : "hidden";
-  }
-  return input.stripPreference === "expanded" &&
-    mobileExpandedStripFits(input.contentWidth)
-    ? "expanded"
-    : "rail";
-}
 
 /** Level 2 beside one tile: the widest column that leaves the pane its minimum. */
 function level2BesideOneTile(
@@ -135,10 +130,10 @@ function level2BesideOneTile(
 }
 
 /**
- * A second tile needs two panes beside whichever strip draws, and
+ * A second tile needs two panes, beside the sidebar where that is open, and
  * the column makes way for it at every width: while two tiles show, level 2 is
- * the menu. Below the rail and one pane nothing fits beside the content, which
- * is phone portrait's form whatever the orientation.
+ * the menu. A narrow enough window draws phone portrait's form whatever the
+ * orientation.
  *
  * Upright, one tile shows whatever the width: the second keeps its slot for
  * the turn back onto the side, and the person reads the first alone meanwhile.
@@ -149,13 +144,11 @@ export function resolveMobileLayoutForm(
   input: MobileLayoutFormInput,
 ): MobileLayoutForm {
   const { contentWidth, phonePortrait, portrait, openTiles } = input;
-  if (
-    phonePortrait ||
-    contentWidth < MOBILE_RAIL_WIDTH_PX + MOBILE_PANE_MIN_WIDTH_PX
-  ) {
+  if (phonePortrait || contentWidth < MOBILE_SIDEBAR_FORMS_MIN_WIDTH_PX) {
     return { level1: "drawer", level2: "bar", tiles: 1 };
   }
-  const level1 = level1BesideContent(input);
+  const level1 =
+    input.sidebarOpen && mobileSidebarFits(input) ? "expanded" : "hidden";
   const level1Width = LEVEL1_WIDTH_PX[level1];
   if (
     openTiles === 2 &&

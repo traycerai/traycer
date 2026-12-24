@@ -25,6 +25,7 @@ import {
   type SkillRepositoryScanAnswer,
   type SkillWritten,
 } from "./skill-store-answers";
+import { DECIDE_FIRST } from "./skill-store-words";
 import {
   skillPlacesAnswerSchema,
   type SkillPlacesAnswer,
@@ -90,6 +91,7 @@ const EXPLAINED_REFUSALS: ReadonlyMap<string, string> = new Map([
     "skill_source_followed",
     "It is followed already. Its new skills come by themselves.",
   ],
+  ["skill_decide_first", DECIDE_FIRST],
 ]);
 
 interface SkillStoreAnswer {
@@ -191,7 +193,6 @@ export async function readSkillStore<T>(
     | "repository/import"
     | "repository/check"
     | "repository/follow"
-    | "repository/change"
     | "repository/stop"
   >,
   fields: object,

@@ -15,10 +15,10 @@ import {
   listedSkill,
   minutesAgo,
   modeLabelOf,
+  modeSelectOf,
   mountSkillsPage,
   openModeSelect,
   SkillStoreShell,
-  tooltipOf,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -486,9 +486,7 @@ describe("sourced repository skills", () => {
     const user = userEvent.setup();
 
     const row = await findListRow("repo-deploy");
-    expect(await tooltipOf(within(row).getByText("From acme/skills"))).toBe(
-      "Imported from acme/skills.",
-    );
+    expect(within(row).getByText("acme/skills")).toBeTruthy();
     expect(within(row).queryByLabelText("Frozen")).toBeNull();
 
     await user.click(row);
@@ -549,6 +547,7 @@ describe("sourced repository skills", () => {
       },
     ]);
     await waitFor(() => expect(modeLabelOf(dialog)).toBe("Auto-update"));
+    expect(document.activeElement).toBe(modeSelectOf(dialog));
     expect(within(dialog).queryByText("Customized")).toBeNull();
     const rowAfter = await findListRow("repo-deploy");
     expect(within(rowAfter).queryByText("Customized")).toBeNull();
@@ -591,7 +590,7 @@ describe("sourced repository skills", () => {
       const user = userEvent.setup();
 
       const row = await findListRow("repo-untouched");
-      expect(within(row).getByText("From acme/skills")).toBeTruthy();
+      expect(within(row).getByText("acme/skills")).toBeTruthy();
       expect(within(row).queryByText("Customized")).toBeNull();
 
       await user.click(row);

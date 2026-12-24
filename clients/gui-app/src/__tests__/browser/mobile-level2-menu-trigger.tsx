@@ -1,4 +1,3 @@
-import { StripNotifications } from "@/components/layout/tabs/side-strip/side-strip-nav-rows";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
 import { useState } from "react";
@@ -131,9 +130,6 @@ function RailFixture() {
   const [selected, setSelected] = useState("");
   return (
     <>
-      <nav>
-        <StripNotifications inbox={null} />
-      </nav>
       <MobileHeaderControls tabId="fixture-tab">
         <RateLimitIconButton form="glyph" />
         <ResourceMonitorPopover

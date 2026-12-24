@@ -86,6 +86,7 @@ export const BOT_TARGET = {
   fork: null,
   anchorTitle: null,
   anchorText: null,
+  startMessage: null,
 } as const;
 export const THREAD_TARGET = {
   ...BOT_TARGET,

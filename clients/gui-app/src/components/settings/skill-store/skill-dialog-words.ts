@@ -7,6 +7,11 @@ import type {
   SkillWithCopy,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
+import {
+  DECIDE_FIRST,
+  frozenDescription,
+  sourceUpdateName,
+} from "@/lib/skill-store/skill-store-words";
 
 /**
  * The sentences the skill and review dialogs build from values. Several were
@@ -59,18 +64,21 @@ export const NAME_IS_TRAYCERS =
 /** The tooltip on what a member sees and only an admin changes. */
 export const LOCK_TOOLTIP_MEMBER = "Only admins change this.";
 
-/** One choice of a skill's dropdown, and the line under its name. */
+/** One choice of a skill's dropdown, and the line under its name: what it means, or why it is off. */
 export interface SkillSettingOption<Setting extends SkillSetting> {
   readonly setting: Setting;
   readonly description: string;
+  readonly off: boolean;
 }
 
 function option<Setting extends SkillSetting>(
   setting: Setting,
   description: string,
 ): SkillSettingOption<Setting> {
-  return { setting, description };
+  return { setting, description, off: false };
 }
+
+const AGENTS_AT_ONCE = "Agents change it at once.";
 
 /**
  * What a skill made here or imported can be set to: Auto-update only when it
@@ -83,9 +91,9 @@ export function skillModeOptions(
   const acceptor = personal ? "you accept" : "an admin accepts";
   if (source === null)
     return [
-      option("self_evolving", "Agents change it at once."),
+      option("self_evolving", AGENTS_AT_ONCE),
       option("supervised", `Nothing changes until ${acceptor} it.`),
-      option("frozen", "Agents can't change it."),
+      option("frozen", frozenDescription(source)),
     ];
   const waiter = personal ? "you" : "an admin";
   return [
@@ -99,10 +107,61 @@ export function skillModeOptions(
     ),
     option(
       "self_evolving",
-      `Agents change it at once. An update from ${source.label} waits for ${waiter}.`,
+      `${AGENTS_AT_ONCE} An update from ${source.label} waits for ${waiter}.`,
     ),
-    option("frozen", frozenWithSource(source)),
+    option("frozen", frozenDescription(source)),
   ];
+}
+
+/**
+ * The same with what waits on the skill. Self-evolving puts a change that
+ * waits alone in use, and leaves a repository's update waiting. It is off
+ * while there is something to decide first: a removal, or several at once.
+ * The change is named before the repository's update, or it would read as it.
+ */
+export function whileWaiting(
+  options: readonly SkillSettingOption<SkillMode>[],
+  waiting: readonly WaitingChange[],
+): readonly SkillSettingOption<SkillMode>[] {
+  const change = waiting.at(0);
+  if (change === undefined) return options;
+  const off = waiting.length > 1 || change.gone;
+  if (!off && sourceUpdateName(change) !== null) return options;
+  return options.map((each) =>
+    each.setting === "self_evolving"
+      ? {
+          ...each,
+          off,
+          description: off
+            ? DECIDE_FIRST
+            : each.description.replace(
+                AGENTS_AT_ONCE,
+                `${AGENTS_AT_ONCE} The change that waits is then in use.`,
+              ),
+        }
+      : each,
+  );
+}
+
+/**
+ * The same for a skill on Self-evolving, where a change is in use while it
+ * waits: every other setting takes it out of use until it is accepted.
+ */
+export function whileInUse(
+  options: readonly SkillSettingOption<SkillMode>[],
+  waiting: readonly WaitingChange[],
+): readonly SkillSettingOption<SkillMode>[] {
+  const inUse = waiting.filter((change) => sourceUpdateName(change) === null);
+  if (inUse.length === 0) return options;
+  const then =
+    inUse.length === 1
+      ? "The change in use then waits."
+      : "The changes in use then wait.";
+  return options.map((each) =>
+    each.setting === "self_evolving"
+      ? each
+      : { ...each, description: `${each.description} ${then}` },
+  );
 }
 
 /**
@@ -124,12 +183,8 @@ export function followedSkillOptions(
           ),
         ]
       : []),
-    option("frozen", frozenWithSource(source)),
+    option("frozen", frozenDescription(source)),
   ];
-}
-
-function frozenWithSource(source: SkillSource): string {
-  return `Agents can't change it, and no update from ${source.label} arrives.`;
 }
 
 /** The question before Auto-update replaces the edits made here to an imported skill. */
