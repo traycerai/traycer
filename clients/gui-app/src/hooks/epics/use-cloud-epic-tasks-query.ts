@@ -38,6 +38,7 @@ import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   useCloudEpicTasksPagesStore,
   cloudEpicTasksHasPendingKeptReopen,
+  cloudEpicTasksHasPendingReopen,
   cloudEpicTasksHasPendingResetReopen,
   cloudEpicTasksPageIdentity,
   cloudEpicTasksPageGeneration,
@@ -71,6 +72,12 @@ import {
   releaseLocalFirstRevalidation,
   type LocalFirstRevalidationLease,
 } from "@/lib/cloud-epic-tasks-query/local-first-revalidation-coordinator";
+import {
+  claimPageReadOnShow,
+  listenForSharedPageReads,
+  readPageForActivity,
+} from "@/lib/cloud-epic-tasks-query/activity-page-read";
+import { subscribeDocumentVisibility } from "@/lib/dom/document-visibility";
 import { historyReadCrossedDelete } from "@/lib/cloud-epic-tasks-query/history-read-fence";
 import { queryKeys, uiQueryKeys } from "@/lib/query-keys";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
@@ -204,8 +211,10 @@ export interface CloudEpicTasksQueryResult {
    * The activity reconciliation's refresh, under the same refusals as
    * `refetch`. On the Recent order it keeps the pages loaded with "Show more"
    * and the rows the new first page displaces; on any other it is `refetch`.
+   * A hidden window may take the page another window read since `notBefore`;
+   * see `readPageForActivity`.
    */
-  readonly refetchKeepingPages: () => Promise<unknown>;
+  readonly refetchKeepingPages: (notBefore: number) => Promise<unknown>;
   /**
    * The local-first revalidation leg is outstanding: the rendered first page is
    * a renderable LOCAL snapshot whose cloud half has not landed.
@@ -1037,22 +1046,56 @@ export function useCloudEpicTasksQueryForClient(
   }, [identity, initialLegRefused, mayDispatchInitialLegNow, queryRefetch]);
 
   const keepsPages = cloudEpicTasksRequestKeepsPages(effectiveRequest);
-  const refetchKeepingPages = useCallback(() => {
-    if (initialLegRefused || !mayDispatchInitialLegNow()) {
-      return Promise.resolve(undefined);
-    }
-    if (!keepsPages) {
-      endCloudEpicTasksKeptPagesRead(identity);
-      return queryRefetch();
-    }
-    return readCloudEpicTasksFirstPageKeepingPages(identity, queryRefetch);
-  }, [
-    identity,
-    initialLegRefused,
-    keepsPages,
-    mayDispatchInitialLegNow,
-    queryRefetch,
-  ]);
+  const refetchKeepingPages = useCallback(
+    (notBefore: number) => {
+      if (initialLegRefused || !mayDispatchInitialLegNow()) {
+        return Promise.resolve(undefined);
+      }
+      if (!keepsPages || hostId === null || userId === null) {
+        endCloudEpicTasksKeptPagesRead(identity);
+        return queryRefetch();
+      }
+      return readPageForActivity({
+        queryClient,
+        queryKey: cloudEpicTasksQueryKey(hostId, userId, effectiveRequest),
+        identity,
+        notBefore,
+        // The pages behind the first one follow only this window's own reads.
+        mayTakeShared: () =>
+          mayDispatchInitialLegNow() &&
+          !isFetchingNextPage &&
+          !cloudEpicTasksHasPendingReopen(identity) &&
+          (
+            useCloudEpicTasksPagesStore.getState().pagesByIdentity[identity] ??
+            EMPTY_PAGES
+          ).length === 0,
+        read: () =>
+          mayDispatchInitialLegNow()
+            ? readCloudEpicTasksFirstPageKeepingPages(identity, queryRefetch)
+            : Promise.resolve(undefined),
+      });
+    },
+    [
+      effectiveRequest,
+      hostId,
+      identity,
+      initialLegRefused,
+      isFetchingNextPage,
+      keepsPages,
+      mayDispatchInitialLegNow,
+      queryClient,
+      queryRefetch,
+      userId,
+    ],
+  );
+  useEffect(() => {
+    listenForSharedPageReads();
+    const readOnShow = (): void => {
+      if (claimPageReadOnShow(identity)) void refetchKeepingPages(Date.now());
+    };
+    readOnShow();
+    return subscribeDocumentVisibility(readOnShow);
+  }, [identity, refetchKeepingPages]);
 
   if (filterUnsupported !== null) {
     return {

@@ -21,9 +21,9 @@ import {
 } from "@/hooks/home/use-history-query";
 import {
   observeOwnHistoryRecordChange,
-  requestHistoryListRead,
   useOptimisticActivityHistoryItems,
 } from "@/hooks/home/use-optimistic-activity-history-items";
+import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCloudEpicTasksPagesStore } from "@/stores/epics/cloud-epic-tasks-pages-store";
 
@@ -246,8 +246,6 @@ async function settleActivityRefresh(result: {
   if (currentUserId === null) throw new Error("Expected a signed-in user");
   act(() => {
     observeOwnHistoryRecordChange(currentUserId, "page-one-a", Date.now() + 1);
-    // The page holds this task, so its time alone would not be read at once.
-    requestHistoryListRead(currentUserId);
   });
   await act(async () => {
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
@@ -263,31 +261,33 @@ async function settleActivityRefresh(result: {
   });
 }
 
-describe("history pages across an activity refresh", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    useCloudEpicTasksPagesStore.setState({
-      pagesByIdentity: {},
-      generationByIdentity: {},
-      identitiesWithDisplacedRowsPage: new Set<string>(),
-      deletedEpicIdsByScope: {},
-    });
-    useAuthStore.setState({
-      status: "signed-in",
-      profile: {
-        userId: USER_ID,
-        userName: "Test User",
-        email: "test@example.com",
-      },
-      contextMetadata: { userId: USER_ID, username: "test-user" },
-      shareableTeams: [],
-      subscriptionStatus: null,
-    });
-    recordNegotiatedHostManifest(HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 11 },
-    });
-    serveFirstPage(FIRST_PAGE);
+function prepareHistory(): void {
+  vi.clearAllMocks();
+  useCloudEpicTasksPagesStore.setState({
+    pagesByIdentity: {},
+    generationByIdentity: {},
+    identitiesWithDisplacedRowsPage: new Set<string>(),
+    deletedEpicIdsByScope: {},
   });
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: USER_ID,
+      userName: "Test User",
+      email: "test@example.com",
+    },
+    contextMetadata: { userId: USER_ID, username: "test-user" },
+    shareableTeams: [],
+    subscriptionStatus: null,
+  });
+  recordNegotiatedHostManifest(HOST_ID, {
+    "epic.listTasks": { major: 1, minor: 11 },
+  });
+  serveFirstPage(FIRST_PAGE);
+}
+
+describe("history pages across an activity refresh", () => {
+  beforeEach(prepareHistory);
 
   afterEach(() => {
     cleanup();
@@ -455,5 +455,104 @@ describe("history pages across an activity refresh", () => {
       "page-two-a",
       "page-two-b",
     ]);
+  });
+});
+
+describe("history in a hidden window across an activity refresh", () => {
+  const channelName = "traycer-gui-app:task-list-page-reads:v1";
+  let otherWindow: BroadcastChannel;
+  let heard: Record<string, unknown>[];
+
+  beforeEach(() => {
+    prepareHistory();
+    heard = [];
+    otherWindow = new BroadcastChannel(channelName);
+    otherWindow.addEventListener("message", (event: MessageEvent<unknown>) => {
+      if (typeof event.data === "object") heard.push({ ...event.data });
+    });
+  });
+
+  afterEach(() => {
+    otherWindow.close();
+    setDesktopWindowOnScreen(true);
+    cleanup();
+    vi.useRealTimers();
+    resetNegotiatedManifests();
+  });
+
+  /** Says what a second window would, for the list this one has just read. */
+  async function secondWindowReads(ids: readonly string[]): Promise<void> {
+    await waitFor(() => {
+      expect(heard.length).toBeGreaterThan(0);
+    });
+    otherWindow.postMessage({
+      ...heard[0],
+      // The refresh begins one debounce after the save asks for it.
+      beganAt: Date.now() + DEBOUNCE_MS,
+      page: { tasks: ids.map(taskLight), hasMore: false },
+    });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+  }
+
+  async function refreshOnce(
+    currentUserId: string | null,
+    at: number,
+  ): Promise<void> {
+    if (currentUserId === null) throw new Error("Expected a signed-in user");
+    vi.useFakeTimers({ now: Date.now() });
+    act(() => {
+      observeOwnHistoryRecordChange(currentUserId, "page-one-a", at);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+    });
+    vi.useRealTimers();
+  }
+
+  it("shows the page another window read, and reads its own once it is shown", async () => {
+    const { result, listedIds } = await mountHistory();
+    const userId = result.current.history.currentUserId;
+    await refreshOnce(userId, Date.now() + 1);
+    await secondWindowReads(["from-the-other-window"]);
+    const readsBefore = mockHostClient.request.mock.calls.length;
+
+    act(() => {
+      setDesktopWindowOnScreen(false);
+    });
+    await refreshOnce(userId, Date.now() + 2);
+
+    await waitFor(() => {
+      expect(listedIds()).toEqual(["from-the-other-window"]);
+    });
+    expect(mockHostClient.request.mock.calls.length).toBe(readsBefore);
+
+    act(() => {
+      setDesktopWindowOnScreen(true);
+    });
+    await waitFor(() => {
+      expect(listedIds()).toEqual(["page-one-a", "page-one-b"]);
+    });
+    expect(mockHostClient.request.mock.calls.length).toBe(readsBefore + 1);
+  });
+
+  it("reads for itself while pages from Show more are loaded", async () => {
+    const { result, listedIds } = await mountWithTwoPagesLoaded();
+    const userId = result.current.history.currentUserId;
+    await refreshOnce(userId, Date.now() + 1);
+    await secondWindowReads(["from-the-other-window"]);
+    const loaded = [...listedIds()].sort();
+    const readsBefore = mockHostClient.request.mock.calls.length;
+
+    act(() => {
+      setDesktopWindowOnScreen(false);
+    });
+    await refreshOnce(userId, Date.now() + 2);
+
+    await waitFor(() => {
+      expect(mockHostClient.request.mock.calls.length).toBe(readsBefore + 1);
+    });
+    expect([...listedIds()].sort()).toEqual(loaded);
   });
 });

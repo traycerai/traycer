@@ -1,0 +1,325 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
+import type {
+  ListTaskLight,
+  ListTasksResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
+
+// The module only needs the page check from here; the real file would load the
+// whole query graph again for every window below.
+vi.mock("@/lib/cloud-epic-tasks-query/query", () => ({
+  isListTasksResponse: (value: unknown): boolean =>
+    typeof value === "object" && value !== null && "tasks" in value,
+}));
+
+const QUERY_KEY = ["task-list"];
+const IDENTITY = "pool|user|recent";
+const START = new Date("2026-12-24T09:00:00Z").getTime();
+
+/** Delivers to every other channel of the name, as between windows. */
+class FakeBroadcastChannel {
+  static readonly open = new Set<FakeBroadcastChannel>();
+  private readonly listeners = new Set<(event: { data: unknown }) => void>();
+  constructor(readonly name: string) {
+    FakeBroadcastChannel.open.add(this);
+  }
+  addEventListener(
+    _type: string,
+    listener: (event: { data: unknown }) => void,
+  ): void {
+    this.listeners.add(listener);
+  }
+  postMessage(data: unknown): void {
+    for (const other of FakeBroadcastChannel.open) {
+      if (other === this || other.name !== this.name) continue;
+      for (const listener of other.listeners) {
+        listener({ data: structuredClone(data) });
+      }
+    }
+  }
+}
+
+interface FakeLockOptions {
+  readonly signal?: AbortSignal;
+  readonly ifAvailable?: boolean;
+}
+
+/** One exclusive queue per name, shared by every window. */
+class FakeLocks {
+  private readonly held = new Set<string>();
+  private readonly waiting = new Map<string, Array<() => void>>();
+
+  async request(
+    name: string,
+    options: FakeLockOptions,
+    run: (lock: object | null) => unknown,
+  ): Promise<unknown> {
+    if (this.held.has(name)) {
+      if (options.ifAvailable === true) return run(null);
+      await new Promise<void>((resolve, reject) => {
+        const queue = this.waiting.get(name) ?? [];
+        this.waiting.set(name, queue);
+        queue.push(resolve);
+        options.signal?.addEventListener("abort", () => {
+          const place = queue.indexOf(resolve);
+          if (place === -1) return;
+          queue.splice(place, 1);
+          reject(new DOMException("aborted", "AbortError"));
+        });
+      });
+    }
+    this.held.add(name);
+    try {
+      return await run({});
+    } finally {
+      this.held.delete(name);
+      this.waiting.get(name)?.shift()?.();
+    }
+  }
+}
+
+function taskLight(id: string): ListTaskLight {
+  return {
+    epic: {
+      light: {
+        id,
+        title: id,
+        initialUserPrompt: "",
+        ticketCount: 0,
+        specCount: 0,
+        storyCount: 0,
+        reviewCount: 0,
+        status: "draft",
+        createdAt: 0,
+        updatedAt: 0,
+        createdBy: "user",
+        version: "1.0.0",
+      },
+      permission: null,
+      repos: [],
+      workspaces: [],
+      roomInfo: null,
+    },
+    phase: null,
+    pinned: false,
+  };
+}
+
+function page(id: string): ListTasksResponse {
+  return { tasks: [taskLight(id)], hasMore: false };
+}
+
+/** A window of its own: its own copy of the modules, cache and visibility. */
+async function openWindow(onScreen: boolean) {
+  vi.resetModules();
+  const visibility = await import("@/lib/dom/document-visibility");
+  const reads = await import("@/lib/cloud-epic-tasks-query/activity-page-read");
+  visibility.setDesktopWindowOnScreen(onScreen);
+  reads.listenForSharedPageReads();
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(QUERY_KEY, page("first"), {
+    updatedAt: START - 60_000,
+  });
+  const serve = vi.fn(() => Promise.resolve(page("served")));
+  const refresh = (input: {
+    readonly notBefore: number;
+    readonly mayTakeShared: boolean;
+  }) =>
+    reads.readPageForActivity({
+      queryClient,
+      queryKey: QUERY_KEY,
+      identity: IDENTITY,
+      notBefore: input.notBefore,
+      mayTakeShared: () => input.mayTakeShared,
+      read: async () => {
+        queryClient.setQueryData(QUERY_KEY, await serve());
+        return { status: "success" };
+      },
+    });
+  return {
+    queryClient,
+    serve,
+    refresh,
+    refreshSince: (notBefore: number) =>
+      refresh({ notBefore, mayTakeShared: true }),
+    show: () => visibility.setDesktopWindowOnScreen(true),
+    readsOnShow: () => reads.claimPageReadOnShow(IDENTITY),
+    listed: () =>
+      queryClient
+        .getQueryData<ListTasksResponse>(QUERY_KEY)
+        ?.tasks.map((task) => task.epic?.light?.id),
+  };
+}
+
+describe("a task list read for hidden windows", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: START });
+    vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+    vi.stubGlobal("navigator", { locks: new FakeLocks() });
+  });
+
+  afterEach(() => {
+    FakeBroadcastChannel.open.clear();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("is sent by one of several hidden windows and shown by all of them", async () => {
+    const windows = [
+      await openWindow(false),
+      await openWindow(false),
+      await openWindow(false),
+    ];
+
+    const outcomes = await Promise.all(
+      windows.map((each) => each.refreshSince(START)),
+    );
+
+    expect(windows.map((each) => each.serve.mock.calls.length)).toEqual([
+      1, 0, 0,
+    ]);
+    expect(windows.map((each) => each.listed())).toEqual([
+      ["served"],
+      ["served"],
+      ["served"],
+    ]);
+    expect(outcomes.map((outcome) => outcome?.status)).toEqual([
+      "success",
+      "success",
+      "success",
+    ]);
+  });
+
+  it("a window that can be seen always reads for itself and never waits", async () => {
+    const hidden = await openWindow(false);
+    const seen = await openWindow(true);
+    hidden.serve.mockReturnValue(new Promise(() => undefined));
+    void hidden.refreshSince(START);
+
+    await seen.refreshSince(START);
+    await seen.refreshSince(START);
+
+    expect(seen.serve).toHaveBeenCalledTimes(2);
+    expect(seen.readsOnShow()).toBe(false);
+  });
+
+  it("a hidden window waits for the read a seen window has under way", async () => {
+    const seen = await openWindow(true);
+    const hidden = await openWindow(false);
+    const answer = Promise.withResolvers<ListTasksResponse>();
+    seen.serve.mockReturnValue(answer.promise);
+
+    const seenRead = seen.refreshSince(START);
+    await vi.advanceTimersByTimeAsync(200);
+    const hiddenRead = hidden.refreshSince(START);
+    await vi.advanceTimersByTimeAsync(200);
+    answer.resolve(page("seen"));
+    await Promise.all([seenRead, hiddenRead]);
+
+    expect(hidden.serve).not.toHaveBeenCalled();
+    expect(hidden.listed()).toEqual(["seen"]);
+  });
+
+  it("reads again once shown after taking another window's page", async () => {
+    const first = await openWindow(false);
+    const second = await openWindow(false);
+    await first.refreshSince(START);
+    await second.refreshSince(START);
+
+    expect(second.readsOnShow()).toBe(false);
+    first.show();
+    second.show();
+
+    expect(first.readsOnShow()).toBe(false);
+    expect(second.readsOnShow()).toBe(true);
+    expect(second.readsOnShow()).toBe(false);
+  });
+
+  it.each([
+    {
+      why: "the answer began before the change it is for",
+      after: 0,
+      arrange: () => ({ notBefore: START + 1, mayTakeShared: true }),
+    },
+    {
+      why: "the answer is too old",
+      after: 5_001,
+      arrange: () => ({ notBefore: START, mayTakeShared: true }),
+    },
+    {
+      why: "the window has more pages loaded",
+      after: 0,
+      arrange: () => ({ notBefore: START, mayTakeShared: false }),
+    },
+    {
+      why: "the list was changed here after the answer began",
+      after: 10,
+      arrange: (queryClient: QueryClient) => {
+        queryClient.setQueryData(QUERY_KEY, page("renamed here"));
+        return { notBefore: START, mayTakeShared: true };
+      },
+    },
+    {
+      why: "the list was marked out of date here",
+      after: 0,
+      arrange: (queryClient: QueryClient) => {
+        void queryClient.invalidateQueries({ queryKey: QUERY_KEY });
+        return { notBefore: START, mayTakeShared: true };
+      },
+    },
+  ])("a hidden window reads for itself when $why", async (example) => {
+    const other = await openWindow(false);
+    const hidden = await openWindow(false);
+    await other.refreshSince(START);
+    await vi.advanceTimersByTimeAsync(example.after);
+
+    await hidden.refresh(example.arrange(hidden.queryClient));
+
+    expect(hidden.serve).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not hand on a page that still waits for its cloud half", async () => {
+    const other = await openWindow(false);
+    const hidden = await openWindow(false);
+    other.serve.mockResolvedValue({
+      ...page("local"),
+      completeness: {
+        cloudPage: "pending",
+        facets: "partial",
+        localRows: "present",
+        sort: "loaded-union",
+      },
+    });
+    await other.refreshSince(START);
+
+    await hidden.refreshSince(START);
+
+    expect(hidden.serve).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not wait for ever behind a read that never ends", async () => {
+    const stuck = await openWindow(false);
+    const hidden = await openWindow(false);
+    stuck.serve.mockReturnValue(new Promise(() => undefined));
+    void stuck.refreshSince(START);
+
+    const read = hidden.refreshSince(START);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await read;
+
+    expect(hidden.serve).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads at once when it is shown while it waits", async () => {
+    const stuck = await openWindow(false);
+    const hidden = await openWindow(false);
+    stuck.serve.mockReturnValue(new Promise(() => undefined));
+    void stuck.refreshSince(START);
+    const read = hidden.refreshSince(START);
+
+    hidden.show();
+    await read;
+
+    expect(hidden.serve).toHaveBeenCalledTimes(1);
+  });
+});

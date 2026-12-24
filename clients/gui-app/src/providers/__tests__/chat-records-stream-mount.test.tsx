@@ -139,12 +139,9 @@ vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
   useStreamHostId: () => streamState.hostId,
 }));
 
-const { observeOwnHistoryRecordChange, requestHistoryListRead } = vi.hoisted(
-  () => ({
-    observeOwnHistoryRecordChange: vi.fn(),
-    requestHistoryListRead: vi.fn(),
-  }),
-);
+const { observeOwnHistoryRecordChange } = vi.hoisted(() => ({
+  observeOwnHistoryRecordChange: vi.fn(),
+}));
 
 // The real module with its one recording edge spied, so the History bump is
 // read off the call the mount actually makes.
@@ -158,11 +155,7 @@ vi.mock(
     observeOwnHistoryRecordChange.mockImplementation(
       actual.observeOwnHistoryRecordChange,
     );
-    return {
-      ...actual,
-      observeOwnHistoryRecordChange,
-      requestHistoryListRead,
-    };
+    return { ...actual, observeOwnHistoryRecordChange };
   },
 );
 
@@ -340,7 +333,6 @@ beforeEach(() => {
 afterEach(() => {
   useAuthStore.getState().setSignedOut();
   observeOwnHistoryRecordChange.mockClear();
-  requestHistoryListRead.mockClear();
   cleanup();
   posted.length = 0;
   vi.unstubAllGlobals();
@@ -1306,34 +1298,6 @@ describe("<ChatRecordsStreamMount /> the History edge of a team host's chat", ()
       "epic-1",
       77,
     );
-  });
-
-  it("asks for a list read when a chat is new or changed computer, not when it is saved again", () => {
-    signedInOnOwnStream("user-b");
-    render(<MountUnderQueries />);
-    const save = (updatedAt: number, originHostId: string): void => {
-      emit(
-        {
-          kind: "upsert",
-          epicId: "epic-1",
-          record: record({
-            chatId: "own-chat",
-            ownerUserId: "user-b",
-            originHostId,
-            updatedAt,
-          }),
-        },
-        STAMP,
-      );
-    };
-
-    save(77, "host-A");
-    expect(requestHistoryListRead).toHaveBeenCalledTimes(1);
-    save(78, "host-A");
-    expect(requestHistoryListRead).toHaveBeenCalledTimes(1);
-    save(79, "host-B");
-    expect(requestHistoryListRead).toHaveBeenCalledTimes(2);
-    expect(observeOwnHistoryRecordChange).toHaveBeenCalledTimes(3);
   });
 
   it("does not attribute a team row the stream answered for the previous account to the account signed in at delivery", () => {
