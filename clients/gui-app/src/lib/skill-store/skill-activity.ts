@@ -198,7 +198,7 @@ export function decisionSaid(decision: SkillDecision): string {
 
 /** What a run of changes did to the skill. A save that edited it and moved it did both. */
 export function runWords(run: ChangeRun): string {
-  const { change } = run[0];
+  const [{ change, by }] = run;
   if (run.length > 1)
     return run[run.length - 1].change.kind === "created"
       ? "Created and edited"
@@ -212,7 +212,9 @@ export function runWords(run: ChangeRun): string {
       return "Restored";
     case "changed":
       return [
-        ...(change.text ? ["Edited"] : []),
+        ...(change.text
+          ? [by.source === null ? "Edited" : `Updated from ${by.source}`]
+          : []),
         ...(change.places ? ["Applies to changed"] : []),
       ].join(" · ");
   }
