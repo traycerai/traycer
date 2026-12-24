@@ -147,7 +147,7 @@ describe("the New skills control on the Skills page", () => {
     { start: "supervised", current: "Supervised" },
     { start: "self_evolving", current: "Self-evolving" },
   ] as const)(
-    "removes the header More menu and shows an admin New skills in Acme ($current) on the picker row with Self-evolving first and Supervised second",
+    "removes the header More menu and shows an admin New skills in Acme ($current) on the picker row with Supervised first and Self-evolving second",
     async ({ start, current }) => {
       const shell = new SkillStoreShell();
       shell.newSkillsMode = start;
@@ -170,21 +170,21 @@ describe("the New skills control on the Skills page", () => {
       const options = within(menu).getAllByRole("menuitemradio");
       expect(options).toHaveLength(2);
       const [first, second] = options;
-      expect(within(first).getByText("Self-evolving")).toBeTruthy();
+      expect(within(first).getByText("Supervised")).toBeTruthy();
       expect(
-        within(first).getByText("Agents use a new skill at once."),
-      ).toBeTruthy();
-      expect(first.getAttribute("aria-checked")).toBe(
-        String(start === "self_evolving"),
-      );
-      expect(within(second).getByText("Supervised")).toBeTruthy();
-      expect(
-        within(second).getByText(
+        within(first).getByText(
           "A new skill waits for an admin before any agent uses it.",
         ),
       ).toBeTruthy();
-      expect(second.getAttribute("aria-checked")).toBe(
+      expect(first.getAttribute("aria-checked")).toBe(
         String(start === "supervised"),
+      );
+      expect(within(second).getByText("Self-evolving")).toBeTruthy();
+      expect(
+        within(second).getByText("Agents use a new skill at once."),
+      ).toBeTruthy();
+      expect(second.getAttribute("aria-checked")).toBe(
+        String(start === "self_evolving"),
       );
     },
   );
@@ -326,6 +326,32 @@ describe("the New skills control on the Skills page", () => {
       expect(await findOption(from, false)).toBeTruthy();
     },
   );
+
+  it("opens by keyboard on Supervised, so Enter without moving keeps a Supervised team Supervised", async () => {
+    const shell = new SkillStoreShell();
+    shell.newSkillsMode = "supervised";
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    (await findNewSkillsTrigger("Acme", "Supervised")).focus();
+    await user.keyboard("{Enter}");
+    const supervised = await findOption("Supervised", true);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(supervised);
+    });
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+    expect(shell.callsTo("new-skills")).toEqual([]);
+
+    await openNewSkillsDropdown(user, "Acme", "Supervised");
+    await user.click(await findOption("Self-evolving", false));
+    await findNotice("New skills start Self-evolving");
+    expect(shell.callsTo("new-skills")).toMatchObject([
+      { body: { mode: "self_evolving" } },
+    ]);
+  });
 
   it("sends no request when an admin picks the already-selected option", async () => {
     const shell = new SkillStoreShell();

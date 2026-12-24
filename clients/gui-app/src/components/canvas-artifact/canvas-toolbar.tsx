@@ -10,8 +10,6 @@ import {
   StickyNote,
   Type,
   Minus,
-  Undo2,
-  Redo2,
 } from "lucide-react";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Button } from "@/components/ui/button";
@@ -106,52 +104,22 @@ export function CanvasViewControls(props: {
       className="flex items-center gap-0.5 rounded-lg border bg-popover p-1 shadow-sm"
     >
       {props.trailing}
-      {props.viewOnly || props.commenting === true ? null : (
-        <>
-          <TooltipWrapper
-            label={`Undo · ${formatChordForDisplay("mod+z")}`}
-            side="top"
-            sideOffset={undefined}
-            align={undefined}
-          >
-            <span>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Undo"
-                disabled={!props.canUndo}
-                onClick={props.undo}
-              >
-                <Undo2 />
-              </Button>
-            </span>
-          </TooltipWrapper>
-          <TooltipWrapper
-            label={`Redo · ${formatChordForDisplay("mod+shift+z")}`}
-            side="top"
-            sideOffset={undefined}
-            align={undefined}
-          >
-            <span>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Redo"
-                disabled={!props.canRedo}
-                onClick={props.redo}
-              >
-                <Redo2 />
-              </Button>
-            </span>
-          </TooltipWrapper>
-        </>
-      )}
-      <ZoomMenu zoom={props.zoom} />
+      <ZoomMenu
+        {...props}
+        viewOnly={props.viewOnly || props.commenting === true}
+      />
     </div>
   );
 }
 
-function ZoomMenu(props: { readonly zoom: CanvasZoomModel }) {
+function ZoomMenu(props: {
+  readonly viewOnly: boolean;
+  readonly undo: () => void;
+  readonly redo: () => void;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+  readonly zoom: CanvasZoomModel;
+}) {
   const { zoom } = props;
   const percent = useSyncExternalStore(zoom.seen.subscribe, () =>
     Math.round(zoom.seen.current().zoom * 100),
@@ -195,6 +163,23 @@ function ZoomMenu(props: { readonly zoom: CanvasZoomModel }) {
             {preset * 100}%
           </DropdownMenuItem>
         ))}
+        {props.viewOnly ? null : (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem disabled={!props.canUndo} onSelect={props.undo}>
+              Undo
+              <DropdownMenuShortcut>
+                {formatChordForDisplay("mod+z")}
+              </DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={!props.canRedo} onSelect={props.redo}>
+              Redo
+              <DropdownMenuShortcut>
+                {formatChordForDisplay("mod+shift+z")}
+              </DropdownMenuShortcut>
+            </DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

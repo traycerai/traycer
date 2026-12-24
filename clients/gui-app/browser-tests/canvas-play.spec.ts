@@ -529,10 +529,7 @@ test.describe("board full view expanded over the window", () => {
       throw new Error("the label, its button or the viewport has no box");
     expect(label.y).toBeGreaterThanOrEqual(0);
     expect(label.x).toBeGreaterThanOrEqual(0);
-    // The label is placed on a whole pixel and its width is not one.
-    expect(Math.floor(label.x + label.width)).toBeLessThanOrEqual(
-      viewport.width,
-    );
+    expect(label.x + label.width).toBeLessThanOrEqual(viewport.width);
     expect(label.y + label.height).toBeLessThanOrEqual(viewport.height);
     // `side="top"` has no room above the header, so the label flips below it
     // instead of covering the button it names.

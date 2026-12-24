@@ -30,6 +30,12 @@ import { formatUnreadCount } from "@/lib/notifications/unread-count";
 const BADGE_HIDDEN = { opacity: 0, scale: 0.9 } as const;
 const BADGE_PRESENT = { opacity: 1, scale: 1 } as const;
 const BADGE_TRANSITION = { duration: 0.14, ease: "easeOut" } as const;
+/**
+ * Where a count sits: the bell's upper right, clear of its body. One too wide
+ * for the room before History grows back over the bell.
+ */
+const COUNT_SLOT =
+  "pointer-events-none absolute -top-1.5 -right-0.5 left-3 flex justify-end";
 
 /**
  * Top-level notifications trigger in the app header. Shows tasks and actionable
@@ -117,13 +123,11 @@ export function NotificationsBell() {
               className="size-4 text-muted-foreground group-hover/button:text-foreground"
               aria-hidden
             />
-            {/* A count sits on the bell's upper right, clear of its body. One
-                too wide for the room before History grows back over the bell. */}
-            <span className="pointer-events-none absolute -top-1.5 -right-0.5 left-3 flex justify-end">
-              <AnimatePresence initial={false}>
-                {mark === "needsYou" ? (
+            {/* A slot each, so a count leaving never moves the one arriving. */}
+            <AnimatePresence initial={false}>
+              {mark === "needsYou" ? (
+                <span key="needs-you-badge" className={COUNT_SLOT}>
                   <m.span
-                    key="needs-you-badge"
                     data-testid="notifications-needs-you-badge"
                     aria-hidden
                     initial={badgeInitial}
@@ -137,10 +141,11 @@ export function NotificationsBell() {
                       testId="notifications-needs-you-count"
                     />
                   </m.span>
-                ) : null}
-                {mark === "attention" && bellState.kind === "attention" ? (
+                </span>
+              ) : null}
+              {mark === "attention" && bellState.kind === "attention" ? (
+                <span key="attention-badge" className={COUNT_SLOT}>
                   <m.span
-                    key="attention-badge"
                     data-testid="notifications-attention-badge"
                     aria-hidden
                     initial={badgeInitial}
@@ -154,9 +159,9 @@ export function NotificationsBell() {
                       testId="notifications-attention-count"
                     />
                   </m.span>
-                ) : null}
-              </AnimatePresence>
-            </span>
+                </span>
+              ) : null}
+            </AnimatePresence>
             {mark === "quietDot" && (
               <span
                 data-testid="notifications-quiet-dot"

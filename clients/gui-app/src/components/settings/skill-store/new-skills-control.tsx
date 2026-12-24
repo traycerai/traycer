@@ -147,18 +147,6 @@ export function NewSkillsControl({
               }}
             >
               <DropdownMenuRadioItem
-                value="self_evolving"
-                disabled={disabled}
-                className="items-start"
-              >
-                <span className="flex min-w-0 flex-col">
-                  <span>{skillModeLabel("self_evolving", null)}</span>
-                  <span className="text-ui-xs text-pretty text-muted-foreground">
-                    Agents use a new skill at once.
-                  </span>
-                </span>
-              </DropdownMenuRadioItem>
-              <DropdownMenuRadioItem
                 value="supervised"
                 disabled={disabled}
                 className="items-start"
@@ -167,6 +155,18 @@ export function NewSkillsControl({
                   <span>{skillModeLabel("supervised", null)}</span>
                   <span className="text-ui-xs text-pretty text-muted-foreground">
                     {supervisedDescription}
+                  </span>
+                </span>
+              </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem
+                value="self_evolving"
+                disabled={disabled}
+                className="items-start"
+              >
+                <span className="flex min-w-0 flex-col">
+                  <span>{skillModeLabel("self_evolving", null)}</span>
+                  <span className="text-ui-xs text-pretty text-muted-foreground">
+                    Agents use a new skill at once.
                   </span>
                 </span>
               </DropdownMenuRadioItem>

@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PermissionsPicker } from "@/components/home/pickers/permissions-picker";
 import type { AutoJudgeBilling } from "@/lib/auto-mode/auto-judge-billing";
@@ -525,7 +526,7 @@ describe("<PermissionsPicker /> - removed modes notice", () => {
     ).toBe(
       "Supervised and Auto-accept edits are gone. Auto replaces them: it runs routine commands and asks you about risky ones.",
     );
-    // Read with the menu's name, since focus starts on the first choice.
+    // Read with the menu's name, since focus starts past it, on Got it.
     expect(screen.getByRole("menu").getAttribute("aria-describedby")).toBe(
       screen.getByTestId("removed-permission-modes-notice").id,
     );
@@ -543,6 +544,25 @@ describe("<PermissionsPicker /> - removed modes notice", () => {
     renderPicker({ value: "auto" });
     openMenu();
     expect(screen.queryByTestId("removed-permission-modes-notice")).toBeNull();
+  });
+
+  it("opens by keyboard on Got it, so Enter without moving changes no mode", async () => {
+    useSettingsStore.setState({ defaultPermissionWasRemoved: true });
+    const onChange = vi.fn();
+    renderPicker({ value: "auto", onChange });
+    const user = userEvent.setup();
+
+    screen.getByRole("button").focus();
+    await user.keyboard("{Enter}");
+    const gotIt = await screen.findByRole("menuitem", { name: "Got it" });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(gotIt);
+    });
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it("says nothing to a person who never used a removed mode", () => {

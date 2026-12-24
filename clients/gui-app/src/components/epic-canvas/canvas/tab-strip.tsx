@@ -536,8 +536,10 @@ export function TabStrip(props: TabStripProps) {
             className="hidden md:inline-flex"
             aria-label="New tab"
             data-testid="tab-strip-new-tab"
-            // While the task opens a press does nothing, but the button looks
-            // as it will once it is open.
+            // While the task opens a press does nothing and assistive tech is
+            // told so, but the button looks as it will once it is open.
+            aria-disabled={readOnly || undefined}
+            retainEnabledAppearance={presentation?.kind !== "failed"}
             disabledReason={
               presentation?.kind === "failed" ? "Task is not ready" : null
             }
