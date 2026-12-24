@@ -104,6 +104,7 @@ function pins(onActivate: (threadId: string) => void, box: CanvasBox | null) {
       bridge={createBridge(box)}
       frame={document.createElement("iframe")}
       locateWithoutId={() => null}
+      onUnplaced={() => undefined}
       onActivate={onActivate}
     />
   );
@@ -131,6 +132,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -215,6 +217,103 @@ describe("<FrameCommentPins />", () => {
     });
   });
 
+  it("does not call a comment unplaced for a page that gave way before answering", async () => {
+    vi.useFakeTimers();
+    const questions: Array<{ readonly id: unknown }> = [];
+    const bridge = new SandboxBridgeHost({
+      document: {
+        kind: "served",
+        canvas: true,
+        nonce: "n",
+        forwardedShortcuts: [],
+        pages: {
+          treePath: "site",
+          onNavigate: () => undefined,
+          onPageMissing: () => undefined,
+          onPageUnreachable: () => undefined,
+        },
+      },
+      hostContext: {
+        theme: "light",
+        styles: { variables: {} },
+        displayMode: "inline",
+        availableDisplayModes: ["inline"],
+        platform: "desktop",
+      },
+      hostVersion: "9.9.9",
+      post: (message) => {
+        if (
+          typeof message === "object" &&
+          message !== null &&
+          "method" in message &&
+          message.method === "traycer/canvas/element-box" &&
+          "id" in message
+        )
+          questions.push({ id: message.id });
+      },
+      events: {
+        onStatus: () => undefined,
+        onSize: () => undefined,
+        onOpenLink: () => Promise.resolve(true),
+        onShortcut: () => undefined,
+        onRequestTeardown: () => undefined,
+        onScrollGesture: () => undefined,
+        onWheel: () => undefined,
+      },
+      appRequests: null,
+    });
+    const openPage = (): void => {
+      bridge.frameLoaded();
+      bridge.receive({
+        jsonrpc: "2.0",
+        method: "traycer/notifications/document-ready",
+        params: { nonce: "n", height: 100 },
+      });
+    };
+    /** The page's answer to the newest box question. */
+    const answer = (box: CanvasBox | null) =>
+      act(async () => {
+        bridge.receive({
+          jsonrpc: "2.0",
+          id: questions.at(-1)?.id,
+          result: { box, nonce: "n" },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    const onUnplaced = vi.fn<(threadIds: readonly string[]) => void>();
+    openPage();
+    render(
+      <FrameCommentPins
+        epicId={EPIC_ID}
+        artifactId={ARTIFACT_ID}
+        artifactType="html"
+        ordered={ordered}
+        threads={[openThread]}
+        source={SOURCE}
+        bridge={bridge}
+        frame={document.createElement("iframe")}
+        locateWithoutId={() => null}
+        onUnplaced={onUnplaced}
+        onActivate={() => undefined}
+      />,
+    );
+    expect(questions).toHaveLength(1);
+
+    // The next page is ready before the old one's question has settled.
+    await act(async () => {
+      openPage();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(bridge.status).toBe("ready");
+    expect(onUnplaced).not.toHaveBeenCalled();
+
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(questions).toHaveLength(2);
+    await answer(null);
+    expect(onUnplaced.mock.calls).toEqual([[["open"]]]);
+    bridge.dispose();
+  });
+
   // Pins step down only from a pin already on their spot: threads on two
   // different elements keep their own corners.
   it("leaves pins on different elements where their elements are", async () => {
@@ -239,6 +338,7 @@ describe("<FrameCommentPins />", () => {
         bridge={bridge}
         frame={document.createElement("iframe")}
         locateWithoutId={() => null}
+        onUnplaced={() => undefined}
         onActivate={() => undefined}
       />,
     );

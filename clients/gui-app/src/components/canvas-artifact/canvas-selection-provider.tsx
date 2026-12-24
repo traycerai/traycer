@@ -530,6 +530,7 @@ export function CanvasSelectionProvider(
       },
       onStatus: (path, status) => {
         parent?.onStatus(path, status);
+        registry.setCrashed(path, status === "crashed");
         const bridge = registry.get(path).bridge;
         const current = useCanvasSelectionStore.getState().selection;
         if (

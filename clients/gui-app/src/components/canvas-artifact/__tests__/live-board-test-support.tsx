@@ -29,6 +29,7 @@ import {
 } from "@/components/sandbox/__tests__/served-page-test-support";
 import { CommentSidebar } from "@/components/comments/comment-sidebar";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   composerEditorAt,
@@ -56,6 +57,7 @@ import type { CanvasSelection } from "../canvas-selection-store";
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { canvasElement } from "./canvas-edit-test-support";
 import { answerTextEdit } from "./canvas-host-edit-test-support";
+import type { CanvasDrawnItems } from "../canvas-model";
 import {
   EditProbe,
   LiveBoardStage,
@@ -347,7 +349,11 @@ export class LivePage {
     });
   }
 
+  /** The page's tile is not laid out, so everything in it measures nothing. */
+  concealed = false;
+
   private box(element: PageElement) {
+    if (this.concealed) return { x: 0, y: 0, width: 0, height: 0 };
     const x = this.elements.indexOf(element) * 100;
     return { x, y: 0, width: 50, height: 20 };
   }
@@ -425,6 +431,7 @@ export interface LiveCanvasView {
   readonly playedBoard: string | null;
   readonly commenting: boolean;
   readonly order: readonly string[];
+  readonly drawn: CanvasDrawnItems;
 }
 
 export interface LiveBoards {
@@ -459,6 +466,19 @@ export interface LiveBoards {
   readonly listInPanel: (viewTabId: string | null) => void;
   /** Whether this tile's pane is the one on screen, as it is when opened. */
   readonly setPaneVisible: (visible: boolean) => void;
+  /**
+   * Whether this tile is its pane's front tab, as it is when opened. A covered
+   * tab is hidden either without a layout, so its pages measure nothing, or
+   * only from view, so they measure as before.
+   */
+  readonly setTabFront: (
+    front: boolean,
+    hidden: "display-none" | "visibility-hidden",
+  ) => void;
+  /** Whether the computer refuses to serve a page mounted from now on. */
+  readonly refuseMounts: (refused: boolean) => void;
+  /** A comment on a spot of a canvas page: picked, written and sent. */
+  readonly commentOnSpot: (page: string, text: string) => Promise<void>;
   /** Closes this tile. */
   readonly close: () => void;
   /** Opens the closed tile again; its pages load until `serve`. */
@@ -539,6 +559,15 @@ async function openSurfaces(
   const pages = new Map<string, LivePage>();
   const pageKey = (tile: string, path: string): string => `${tile} ${path}`;
   const host = runnerHost();
+  const bridge = host.sandboxArtifacts;
+  if (bridge === null) throw new Error("no artifact server");
+  const serveMount = bridge.register.bind(bridge);
+  let mountsRefused = false;
+  vi.spyOn(bridge, "register").mockImplementation((...args) =>
+    mountsRefused
+      ? Promise.reject(new Error("The mount was refused."))
+      : serveMount(...args),
+  );
   // The sender reads lists again in the app's own client.
   onTestFinished(() => queryClient.clear());
   const events = new Map<string, CanvasFrameEvents>();
@@ -568,6 +597,7 @@ async function openSurfaces(
   let panelTab: string | null = null;
   const hiddenTiles = new Set<string>();
   const closedTiles = new Set<string>();
+  const coveredTiles = new Set<string>();
   const tree = (shown: ReadonlyMap<string, readonly string[]>) => (
     <QueryClientProvider client={queryClient}>
       <RunnerHostContext.Provider value={host}>
@@ -581,28 +611,32 @@ async function openSurfaces(
                   key={tile}
                   value={!hiddenTiles.has(tile)}
                 >
-                  <div data-surface={tile}>
-                    <CanvasSelectionProvider
-                      epicId={EPIC_ID}
-                      artifactId={ARTIFACT_ID}
-                      artifactTitle="Canvas"
-                      artifactType="canvas"
-                      hostId={HOST_ID}
-                      viewTabId="tab-1"
-                      draftOwner={tile}
-                    >
-                      <LiveBoardStage
-                        paths={shown.get(tile) ?? []}
-                        sourceOf={(path) =>
-                          files.source(path, heads.get(path) ?? "")
-                        }
-                        navigationOf={(path) => navigations.get(path) ?? null}
-                        onEvents={onEvents.get(tile) ?? (() => undefined)}
-                        editing={editing}
-                        store={store}
-                      />
-                    </CanvasSelectionProvider>
-                  </div>
+                  <TabBodySelectedContext.Provider
+                    value={!coveredTiles.has(tile)}
+                  >
+                    <div data-surface={tile}>
+                      <CanvasSelectionProvider
+                        epicId={EPIC_ID}
+                        artifactId={ARTIFACT_ID}
+                        artifactTitle="Canvas"
+                        artifactType="canvas"
+                        hostId={HOST_ID}
+                        viewTabId="tab-1"
+                        draftOwner={tile}
+                      >
+                        <LiveBoardStage
+                          paths={shown.get(tile) ?? []}
+                          sourceOf={(path) =>
+                            files.source(path, heads.get(path) ?? "")
+                          }
+                          navigationOf={(path) => navigations.get(path) ?? null}
+                          onEvents={onEvents.get(tile) ?? (() => undefined)}
+                          editing={editing}
+                          store={store}
+                        />
+                      </CanvasSelectionProvider>
+                    </div>
+                  </TabBodySelectedContext.Provider>
                 </PaneVisibilityContext.Provider>
               ),
             )}
@@ -698,6 +732,7 @@ async function openSurfaces(
       playedBoard: null,
       commenting,
       order: paths,
+      drawn: { pages: [""], boards: paths },
     });
   };
   for (const tile of tiles) setCommenting(tile, true);
@@ -712,6 +747,14 @@ async function openSurfaces(
         eventsOf(tile).onEditPointer(path, { x: index * 100, y: 0 });
       });
     };
+    const send = (text: string): void => {
+      typeIntoEditor(composerEditorAt(0), text);
+      fireEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: /^Comment/,
+        }),
+      );
+    };
     const press = async (
       path: string,
       index: number,
@@ -719,12 +762,7 @@ async function openSurfaces(
     ): Promise<void> => {
       pointAt(path, index);
       await until(() => expect(screen.getByRole("dialog")).toBeDefined());
-      typeIntoEditor(composerEditorAt(0), text);
-      fireEvent.click(
-        within(screen.getByRole("dialog")).getByRole("button", {
-          name: /^Comment/,
-        }),
-      );
+      send(text);
     };
     const serveReplacement = async (path: string): Promise<void> => {
       const waiting = Array.from(boardOf(tile, path).querySelectorAll("iframe"))
@@ -766,6 +804,27 @@ async function openSurfaces(
         if (visible) hiddenTiles.delete(tile);
         else hiddenTiles.add(tile);
         view.rerender(tree(shown));
+      },
+      setTabFront: (front, hidden) => {
+        if (front) coveredTiles.delete(tile);
+        else coveredTiles.add(tile);
+        for (const path of paths)
+          page(path).concealed = !front && hidden === "display-none";
+        view.rerender(tree(shown));
+      },
+      refuseMounts: (refused) => {
+        mountsRefused = refused;
+      },
+      commentOnSpot: async (spotPage, text) => {
+        act(() => {
+          eventsOf(tile).onPaneComment?.({
+            screen: { x: 300, y: 200 },
+            canvas: { x: 40, y: 12 },
+            page: spotPage,
+          });
+        });
+        await until(() => expect(screen.getByRole("dialog")).toBeDefined());
+        send(text);
       },
       close: () => {
         closedTiles.add(tile);

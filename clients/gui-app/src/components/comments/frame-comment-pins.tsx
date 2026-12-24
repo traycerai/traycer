@@ -212,8 +212,10 @@ export function FrameCommentPins(props: {
         return;
       }
       pending = true;
-      // A page still loading answers every box with none.
-      const loaded = bridge.status !== "loading";
+      // A page still loading answers every box with none, and so does one that
+      // gives way to the next page before its answers are in.
+      const measuredPage =
+        bridge.status === "loading" ? null : bridge.servedDocumentGeneration();
       void readPinBoxes(bridge, present, locateWithoutId, () => active)
         .then((measured) => {
           const container = layer.current;
@@ -225,7 +227,11 @@ export function FrameCommentPins(props: {
           // Pins stay on the canvas whatever the mode, so most measurements
           // find them where they were: those render nothing.
           setPins((previous) => (samePins(previous, next) ? previous : next));
-          if (loaded) onUnplaced(unplacedThreads(present, measured));
+          if (
+            measuredPage !== null &&
+            bridge.servedDocumentGeneration() === measuredPage
+          )
+            onUnplaced(unplacedThreads(present, measured));
         })
         .catch(() => {
           // A replacement frame will start a new measurement cycle.

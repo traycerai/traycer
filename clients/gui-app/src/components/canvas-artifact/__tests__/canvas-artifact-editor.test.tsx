@@ -3131,6 +3131,36 @@ describe("an expanded canvas is the same editor the tile rendered", () => {
     });
   });
 
+  describe("the view it publishes", () => {
+    it("names a board without a file in its order, but not among the drawn ones", () => {
+      const onCanvasView = vi.fn<(view: CanvasCommentView | null) => void>();
+      render(
+        <TooltipProvider>
+          <CanvasArtifactEditor
+            artifactId={ARTIFACT_ID}
+            store={storeFromFixture(file)}
+            user={{ name: "Ada", color: "#112233" }}
+            sourceForBoard={() => null}
+            boardFiles={new Set([HOME, DETAILS])}
+            frameEvents={canvasFrameEvents({
+              commentsEnabled: true,
+              onCanvasView,
+            })}
+            liveSlotBudget={0}
+            boardByteLengths={null}
+          />
+        </TooltipProvider>,
+      );
+
+      const view = onCanvasView.mock.calls.at(-1)?.[0];
+      expect(view?.order).toContain(CHECKOUT);
+      expect(view?.drawn).toEqual({
+        pages: ["page-1", "page-2"],
+        boards: [HOME, DETAILS],
+      });
+    });
+  });
+
   describe("the Pages popover", () => {
     it("opens inside the raised surface and takes the first Escape, leaving the second to lower the surface", async () => {
       const user = userEvent.setup();

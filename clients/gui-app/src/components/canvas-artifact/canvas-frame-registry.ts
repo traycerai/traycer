@@ -1,5 +1,5 @@
 import { HtmlSource } from "@traycer/html-source";
-import type { CanvasTool } from "./canvas-model";
+import type { CanvasDrawnItems, CanvasTool } from "./canvas-model";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
@@ -29,6 +29,8 @@ export interface CanvasSelectionFrame {
     readonly authority: number | null;
   } | null;
   readonly page: string | null;
+  /** Its page failed to load, or stopped working. */
+  readonly crashed: boolean;
   /**
    * The comments whose element the loaded page does not have, as last
    * measured, so no pin can mark their place.
@@ -43,6 +45,7 @@ const EMPTY_FRAME: CanvasSelectionFrame = {
   sha256: null,
   adoptedText: null,
   page: null,
+  crashed: false,
   unplacedComments: [],
 };
 
@@ -83,6 +86,8 @@ export interface CanvasCommentView {
   readonly commenting: boolean;
   readonly setCommenting: (enabled: boolean) => void;
   readonly order: readonly string[];
+  /** `order` also names a board whose file is gone, which is not drawn. */
+  readonly drawn: CanvasDrawnItems;
   readonly sourceForBoard: (path: string) => SandboxSource | null;
   readonly revealBoard: (path: string) => boolean;
   /** Shows a canvas-point pin's page and centers its spot, once. */
@@ -175,6 +180,9 @@ export class CanvasFrameRegistry {
       this.adoptedTexts = updated;
     }
     this.changed();
+  }
+  setCrashed(path: string, crashed: boolean): void {
+    if (this.get(path).crashed !== crashed) this.update(path, { crashed });
   }
   setUnplacedComments(path: string, threadIds: readonly string[]): void {
     const { unplacedComments: previous } = this.get(path);

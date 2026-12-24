@@ -820,6 +820,7 @@ describe("a failed comment and the phone's drawer", () => {
       commenting: false,
       setCommenting: () => undefined,
       order: [],
+      drawn: { pages: [""], boards: [] },
       sourceForBoard: () => null,
       revealBoard: () => false,
       revealCanvasPoint: () => false,

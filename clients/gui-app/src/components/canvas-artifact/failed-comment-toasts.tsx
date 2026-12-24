@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useId, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
-import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-thread";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -50,12 +50,16 @@ function hasPinPlace(
 ): boolean | null {
   const { view } = registry;
   if (view === null) return null;
-  if (data.anchorKind === "canvas-point") return !view.play;
+  const { anchorKind, page, artboard } = data;
+  if (anchorKind === "canvas-point")
+    return !view.play && page !== undefined && view.drawn.pages.includes(page);
+  if (artboard === undefined) return false;
+  const { crashed, unplacedComments } = registry.get(artboard);
   return (
-    data.artboard !== undefined &&
-    view.order.includes(data.artboard) &&
-    boardPinsShown(view, data.artboard) &&
-    !registry.get(data.artboard).unplacedComments.includes(threadId)
+    view.drawn.boards.includes(artboard) &&
+    boardPinsShown(view, artboard) &&
+    !crashed &&
+    !unplacedComments.includes(threadId)
   );
 }
 
@@ -100,7 +104,7 @@ function FailedCommentToast(props: {
   const listed = usePendingCommentListed(viewTabId, threadId);
   const mobile = useIsMobileViewport();
   const sidebarCollapsed = useMainPanelCollapsed(viewTabId);
-  const onScreen = usePaneVisible();
+  const onScreen = useTileBodyVisible();
   const isActiveTile = useIsActiveEpicArtifact(viewTabId, artifactId);
   const { openTile } = useEpicTileNavigation();
   const activate = useActivateCommentThread(scope);
