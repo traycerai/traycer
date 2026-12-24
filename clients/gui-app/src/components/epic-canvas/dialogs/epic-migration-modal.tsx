@@ -35,12 +35,15 @@ const BODY_RUNNING = "This usually takes under a minute.";
 const BODY_RUNNING_LONG =
   "This is taking longer than usual. You can work in other tasks meanwhile.";
 const RUNNING_LONG_MS = 60_000;
+const TOO_LARGE = "TOO_LARGE";
 const FAILURE_MESSAGES = {
   SOURCE: "This task couldn't be read. Try again.",
   BINDING: "This task changed while it was being updated. Try again.",
   OBJECT: "One of this task's files couldn't be loaded. Try again.",
   CHAT: "One of this task's conversations couldn't be moved. Try again.",
   PUBLISH: "The updated task couldn't be saved. Try again.",
+  [TOO_LARGE]:
+    "This task is too large to update. It can still be opened in the previous version.",
 };
 const BODY_ERROR =
   "Something interrupted the migration. Your data is safe - you can retry now.";
@@ -72,7 +75,7 @@ const STEP_ORDER: ReadonlyArray<StepDefinition> = [
  *   - `migration.status === "running"`   → in-pane blocking modal, step
  *     indicator + determinate bar on the active Upload step.
  *   - `migration.status === "error"`     → same in-pane shell, error copy +
- *     Retry / Close buttons.
+ *     Retry / Close buttons. No Retry for a task that is too large.
  *   - `migration.status === "not-allowed"` → same shell, viewer copy + a single
  *     Close-tab button (no Retry: this caller can never perform the migration).
  */
@@ -139,7 +142,7 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
         message={
           ownValue(FAILURE_MESSAGES, migration.failureCode ?? "") ?? BODY_ERROR
         }
-        onRetry={handleRetry}
+        onRetry={migration.failureCode === TOO_LARGE ? null : handleRetry}
         onClose={handleClose}
       />
     );
@@ -248,7 +251,8 @@ function RunningBody(props: RunningBodyProps): ReactNode {
 
 interface ErrorBodyProps {
   readonly message: string;
-  readonly onRetry: () => void;
+  /** Null when trying again can't help. */
+  readonly onRetry: (() => void) | null;
   readonly onClose: () => void;
 }
 
@@ -276,13 +280,15 @@ function ErrorBody(props: ErrorBodyProps): ReactNode {
           presentation="text"
           className={undefined}
         />
-        <Button
-          type="button"
-          onClick={props.onRetry}
-          data-testid="epic-migration-retry-button"
-        >
-          Retry
-        </Button>
+        {props.onRetry !== null && (
+          <Button
+            type="button"
+            onClick={props.onRetry}
+            data-testid="epic-migration-retry-button"
+          >
+            Retry
+          </Button>
+        )}
       </div>
     </>
   );

@@ -146,13 +146,19 @@ describe("<EpicMigrationModal />", () => {
   });
 
   it.each([
-    ["OBJECT", "One of this task's files couldn't be loaded. Try again."],
-    ["SOURCE", "This task couldn't be read. Try again."],
+    ["OBJECT", "One of this task's files couldn't be loaded. Try again.", true],
+    ["SOURCE", "This task couldn't be read. Try again.", true],
     [
       "provider detail containing private task data",
       "Something interrupted the migration. Your data is safe - you can retry now.",
+      true,
     ],
-  ])("uses only app copy for failure %s", (failureCode, message) => {
+    [
+      "TOO_LARGE",
+      "This task is too large to update. It can still be opened in the previous version.",
+      false,
+    ],
+  ])("uses only app copy for failure %s", (failureCode, message, canRetry) => {
     useDesktopDialogStore.setState({ reportIssueAvailable: true });
     epicSelectorsMockState.migration = {
       status: "error",
@@ -173,7 +179,9 @@ describe("<EpicMigrationModal />", () => {
     expect(screen.queryByText(failureCode)).toBeNull();
     expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
-    expect(screen.getByTestId("epic-migration-retry-button")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" }) !== null).toBe(
+      canRetry,
+    );
   });
 
   it("renders the viewer 'not allowed' state with a Close-tab button and no Retry", () => {
