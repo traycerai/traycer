@@ -1263,9 +1263,9 @@ in one line (`skills-off-note.tsx`). Under the switch:
   row each for those followed and imported. How a skill is set is changed on the
   skill, never on its repository's row.
 
-Only an admin changes any of it; anyone else sees the values, off. One change at
-a time (`useSkillSettingsChanging`): a change of how new skills start sends
-along the mode that is set.
+Only an admin changes any of it; anyone else sees the values, off. A change sends
+only what the person changed, and changes go one after the other: a control stays
+on while it saves, so that it keeps the keyboard.
 
 Each provider keeps its MCP tab. On Personal or a team it switches the
 configuration's servers for that provider (an MCP server's `offFor`) and lists,
