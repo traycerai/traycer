@@ -4,7 +4,9 @@ import type {
   OpenChatRangeResponse,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
+  isOrdinalSeated,
   provenRangePart,
+  retireRows,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
@@ -317,6 +319,43 @@ describe("provenRangePart", () => {
         rowIds: answer.rowIds.slice(run.from, run.to),
       });
       expect(seated).toBe(window.rowCount - tail);
+    });
+  });
+
+  it("fills the rest of a partly seated turn from the copy already seated", () => {
+    withHarness(HELD_LINE, (harness) => {
+      const host = hostTranscript("none", OVER_ONE_FRAME);
+      harness.deliverRange(hostHeldAnswer(host, openAtSavedRow(harness, host)));
+      const from = SAVED_ROW + 1;
+      const to = OLD_TURN_ROWS.toOrdinal;
+      const window = retireRows(
+        harness.handle.store.getState().transcriptWindow,
+        Array.from({ length: to - from }, (_, at) => from + at),
+      );
+      expect(isOrdinalSeated(window, SAVED_ROW)).toBe(true);
+      expect(isOrdinalSeated(window, from)).toBe(false);
+      const whole = wholeAnswer(host);
+      const { part } = provenRangePart(
+        window,
+        {
+          ...whole,
+          fromOrdinal: SAVED_ROW,
+          rowIds: whole.rowIds.slice(SAVED_ROW),
+          messages: whole.messages.map((message) =>
+            message.messageId === "old-turn"
+              ? { ...message, timestamp: message.timestamp - 1 }
+              : message,
+          ),
+        },
+        null,
+      );
+      expect(part?.fromOrdinal).toBe(from);
+      expect(part?.rowIds).toEqual(
+        expect.arrayContaining(whole.rowIds.slice(from, to)),
+      );
+      expect(
+        part?.messages.find(({ messageId }) => messageId === "old-turn"),
+      ).toEqual(oldTurnOf(host));
     });
   });
 
