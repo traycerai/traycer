@@ -548,8 +548,6 @@ const activityChangeSchema = z.object({
   ]),
   /** Who made it; for an accepted change, who asked for it. */
   by: authorSchema,
-  /** The reviewer who accepted it; null for a change nobody had to accept. */
-  approvedBy: z.string().nullable().default(null),
   /** The person made it by hand or accepted it, so it is never new to them. */
   mine: z.boolean(),
   /** It counts for the person's bell line. */
@@ -594,8 +592,35 @@ const pullRequestEventSchema = z.object({
 export type PullRequestEvent = z.infer<typeof pullRequestEventSchema>;
 
 /**
+ * An admin's decision on a change that waited. One press can settle several,
+ * each a decision of its own at the same moment. An accepted one that changed
+ * what is used here is also among its skill's `changes`, at that moment.
+ */
+const skillDecisionSchema = z.object({
+  /** The version that was asked for: which decision this is. */
+  request: z.string(),
+  at: z.number(),
+  outcome: z.enum(["accepted", "declined"]),
+  kind: z.enum(["new", "change", "removal", "update"]),
+  skillId: z.string(),
+  name: z.string(),
+  owner: ownerSchema,
+  /** The version the admin decided against; null for a new skill. */
+  before: z.string().nullable(),
+  /** What accepting it made, or the text that was declined; null for a removal. */
+  version: z.string().nullable(),
+  /** The admin, with their agent when it carried the decision. */
+  by: authorSchema,
+  askedBy: authorSchema,
+  /** The person decided it themselves. */
+  mine: z.boolean(),
+});
+export type SkillDecision = z.infer<typeof skillDecisionSchema>;
+
+/**
  * `activity`: each skill changed after the read's start, newest change first,
- * and what happened to pull requests since then, newest first.
+ * and what happened to pull requests and what admins decided since then, each
+ * newest first.
  * `readAt` is the store's clock when it read, what the person's seen moment
  * moves to once they have looked; `seenUpTo` is that moment, null when they
  * never looked.
@@ -605,6 +630,7 @@ export const skillActivitySchema = z.object({
   seenUpTo: z.number().nullable(),
   skills: z.array(activitySkillSchema),
   pullRequests: z.array(pullRequestEventSchema).default([]),
+  decisions: z.array(skillDecisionSchema).default([]),
 });
 export type SkillActivity = z.infer<typeof skillActivitySchema>;
 

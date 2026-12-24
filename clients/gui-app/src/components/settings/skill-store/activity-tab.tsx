@@ -22,33 +22,38 @@ import {
   ACTIVITY_PERIODS,
   OPENING_PERIOD,
   SINCE_SEEN,
-  acceptedFrom,
-  changeRuns,
+  decidedBy,
+  decidedFrom,
+  decisionWords,
   endsRemoved,
-  isNewSince,
   noChangesIn,
-  runBy,
   runWords,
   viewOf,
+  viewOfDecision,
+  whatHappened,
   type ActivityPeriod,
+  type SkillRun,
 } from "@/lib/skill-store/skill-activity";
 import type {
-  ActivitySkill,
   Author,
   PullRequestEvent,
   SkillActivity,
+  SkillDecision,
 } from "@/lib/skill-store/skill-store-answers";
 import { authorName, authorWhere } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import {
   ActivityChangeDialog,
-  type SkillRun,
   type ViewedChange,
 } from "./activity-change-dialog";
 import { AuthorPicture } from "./author-picture";
 import { InfoTip } from "./info-tip";
 import { RowsNearScreen } from "./rows-near-screen";
+import {
+  DECLINED_DIFF_HEADINGS,
+  HISTORY_DIFF_HEADINGS,
+} from "./skill-dialog-words";
 import type { ListRow } from "./skill-list-model";
 import { SkillListRead } from "./skill-list-read";
 import type { OpenOverList } from "./skill-open-selection";
@@ -59,9 +64,9 @@ const NEVER_SEEN = Number.NEGATIVE_INFINITY;
 
 /**
  * The Activity tab: a row for each thing that happened over the chosen period,
- * newest first: a change to a skill of the environment, whoever made it, and a
- * pull request raised, merged or closed. A dot marks a row that is new to the
- * person.
+ * newest first: a change to a skill of the environment, whoever made it, one an
+ * admin accepted or declined, and a pull request raised, merged or closed. A dot
+ * marks a row that is new to the person.
  */
 export function ActivityTab(props: {
   readonly environment: SkillsPickEnvironment;
@@ -77,54 +82,55 @@ export function ActivityTab(props: {
   });
   const look = useActivityLook(environmentId, read);
   const [viewing, setViewing] = useState<ViewedChange | null>(null);
-  const skills = (look.shown?.answer.skills ?? []).filter(appliesHere);
   // A Skills listing read before a removal can still hold the skill's row: a
   // skill the period left removed opens nothing.
   const removed = new Set(
-    skills.filter(endsRemoved).map((skill) => skill.skillId),
+    look.shown?.answer.skills.filter(endsRemoved).map((skill) => skill.skillId),
   );
   const listed = listedOpens(props.rows ?? []);
   const opensFor = (skillId: string): OpenOverList | null =>
     removed.has(skillId) ? null : (listed.get(skillId) ?? null);
-  const newAfter = look.shown?.newAfter ?? NEVER_SEEN;
-  const happened: Happened[] = [
-    ...skills.flatMap((skill) =>
-      changeRuns(skill.changes).map((run) => ({
-        at: run[0].at,
-        isNew: run.some((change) => isNewSince(change, newAfter)),
-        changed: { skill, run },
-      })),
-    ),
-    ...(look.shown?.answer.pullRequests ?? []).map((event) => ({
-      at: event.at,
-      isNew: isNewSince(event, newAfter),
-      event,
-    })),
-  ].sort((a, b) => b.at - a.at);
-  const rows = happened.map((each, index) =>
-    "changed" in each ? (
-      <ChangeRow
-        key={`${each.changed.skill.skillId}:${String(each.at)}`}
-        rowIndex={FIRST_ROW_INDEX + index}
-        changed={each.changed}
-        isNew={each.isNew}
-        opens={opensFor(each.changed.skill.skillId)}
-        onOpen={props.onOpen}
-        onView={setViewing}
-      />
-    ) : (
+  const happened =
+    look.shown === null
+      ? []
+      : whatHappened(look.shown.answer, look.shown.newAfter);
+  const rows = happened.map((each, index) => {
+    const row = {
+      rowIndex: FIRST_ROW_INDEX + index,
+      isNew: each.isNew,
+      onOpen: props.onOpen,
+    };
+    if ("saved" in each)
+      return (
+        <ChangeRow
+          key={`${each.saved.skill.skillId}:${String(each.at)}`}
+          {...row}
+          changed={each.saved}
+          opens={opensFor(each.saved.skill.skillId)}
+          onView={setViewing}
+        />
+      );
+    if ("decision" in each)
+      return (
+        <DecisionRow
+          key={each.decision.request}
+          {...row}
+          decision={each.decision}
+          opens={opensFor(each.decision.skillId)}
+          onView={setViewing}
+        />
+      );
+    return (
       <PullRequestRow
         key={`${each.event.url}:${each.event.kind}`}
-        rowIndex={FIRST_ROW_INDEX + index}
+        {...row}
         event={each.event}
-        isNew={each.isNew}
         opens={
           each.event.skillId === null ? null : opensFor(each.event.skillId)
         }
-        onOpen={props.onOpen}
       />
-    ),
-  );
+    );
+  });
   return (
     <div className="flex flex-col gap-3">
       <ActivityToolbar
@@ -155,12 +161,6 @@ export function ActivityTab(props: {
     </div>
   );
 }
-
-/** One thing that happened: to a skill, or to a pull request. */
-type Happened = {
-  readonly at: number;
-  readonly isNew: boolean;
-} & ({ readonly changed: SkillRun } | { readonly event: PullRequestEvent });
 
 /** The answer on screen, and the moment after which a change is new to the person. */
 interface ShownActivity {
@@ -227,11 +227,6 @@ function listedOpens(
       row.skill === null ? [] : [[row.skill.skillId, row.opens] as const],
     ),
   );
-}
-
-/** A skill reaches an agent of the environment, or did before it was removed. */
-function appliesHere(skill: ActivitySkill): boolean {
-  return skill.places.length > 0;
 }
 
 function ActivityToolbar(props: {
@@ -334,6 +329,7 @@ function ChangeRow(props: {
   readonly onView: (viewed: ViewedChange) => void;
 }): ReactNode {
   const { skill, run } = props.changed;
+  const [{ by, at }] = run;
   const view = viewOf(run);
   return (
     <ActivityRow
@@ -343,20 +339,75 @@ function ChangeRow(props: {
       opens={props.opens}
       onOpen={props.onOpen}
       happened={runWords(run)}
-      who={<Who author={runBy(run)} lead={null} note={acceptedFrom(run)} />}
-      at={run[0].at}
+      who={<Who author={by} lead={null} note={null} />}
+      at={at}
     >
       {view === null ? null : (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => props.onView({ skill, run, view })}
-        >
-          View
-        </Button>
+        <ViewButton
+          onPress={() =>
+            props.onView({
+              skill,
+              said: `${runWords(run)} · ${authorName(by)}`,
+              at,
+              view,
+              headings: HISTORY_DIFF_HEADINGS,
+            })
+          }
+        />
       )}
     </ActivityRow>
+  );
+}
+
+/** A change an admin accepted or declined; View shows what they decided on. */
+function DecisionRow(props: {
+  readonly rowIndex: number;
+  readonly decision: SkillDecision;
+  readonly isNew: boolean;
+  readonly opens: OpenOverList | null;
+  readonly onOpen: (selection: OpenOverList) => void;
+  readonly onView: (viewed: ViewedChange) => void;
+}): ReactNode {
+  const { decision } = props;
+  const accepted = decision.outcome === "accepted";
+  const admin = decidedBy(decision);
+  const from = decidedFrom(decision);
+  const view = viewOfDecision(decision);
+  return (
+    <ActivityRow
+      rowIndex={props.rowIndex}
+      isNew={props.isNew}
+      name={decision.name}
+      opens={props.opens}
+      onOpen={props.onOpen}
+      happened={decisionWords(decision)}
+      who={<Who author={admin} lead={null} note={`${from}.`} />}
+      at={decision.at}
+    >
+      {view === null ? null : (
+        <ViewButton
+          onPress={() =>
+            props.onView({
+              skill: decision,
+              said: `${from} · ${accepted ? "Accepted" : "Declined"} by ${authorName(admin)}`,
+              at: decision.at,
+              view,
+              headings: accepted
+                ? HISTORY_DIFF_HEADINGS
+                : DECLINED_DIFF_HEADINGS,
+            })
+          }
+        />
+      )}
+    </ActivityRow>
+  );
+}
+
+function ViewButton(props: { readonly onPress: () => void }): ReactNode {
+  return (
+    <Button type="button" variant="ghost" size="sm" onClick={props.onPress}>
+      View
+    </Button>
   );
 }
 
@@ -489,9 +540,7 @@ function NewDot(props: { readonly words: string }): ReactNode {
 
 /**
  * The Activity label's dot, while another tab is open: something the tab would
- * mark as new. A change someone else made to a skill of the environment, or
- * what happened to a pull request, unless they raised it, after they last
- * looked.
+ * mark as new since they last looked.
  */
 export function ActivityTabDot(props: {
   readonly environmentId: string;
@@ -499,14 +548,8 @@ export function ActivityTabDot(props: {
 }): ReactNode {
   const sinceSeen = useSkillActivityQuery(props.environmentId, SINCE_SEEN);
   if (props.activityOpen || !sinceSeen.data) return null;
-  const { skills, pullRequests } = sinceSeen.data;
-  const anyNew =
-    pullRequests.some((event) => !event.mine) ||
-    skills.some(
-      (skill) =>
-        appliesHere(skill) && skill.changes.some((change) => !change.mine),
-    );
-  if (!anyNew) return null;
+  if (!whatHappened(sinceSeen.data, NEVER_SEEN).some(({ isNew }) => isNew))
+    return null;
   return <NewDot words="New changes since you last looked" />;
 }
 

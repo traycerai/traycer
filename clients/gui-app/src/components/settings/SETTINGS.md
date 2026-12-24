@@ -1232,13 +1232,14 @@ again every three minutes while it is on screen, when the window gets the
 focus, and when a skill is opened.
 
 Activity (`skill-store/activity-tab.tsx`) is one table: a row for each thing that
-happened in the period, a change to a skill or a pull request raised, merged or
-closed, newest first by time only. Saves one bot or person made of one skill in
-a row on one day are one row (`changeRuns`). A dot marks what is new to the
-person and moves nothing. Every row of a pull request names who proposed it,
-since nobody knows who merged or closed it. Needs approval
-(`skill-store/needs-approval.tsx`) holds no heading or count of its own: its tab
-says both.
+happened in the period, a change to a skill, a change an admin accepted or
+declined, or a pull request raised, merged or closed, newest first by time only
+(`whatHappened`). Saves one bot or person made of one skill in a row on one day
+are one row. A dot marks what is new to the person and moves nothing. A decision
+names the admin, and hovering over the name and View say whose change it was.
+Every row of a pull request names who proposed it, since nobody knows who merged
+or closed it. Needs approval (`skill-store/needs-approval.tsx`) holds no heading
+or count of its own: its tab says both.
 
 Each provider keeps its MCP tab. On Personal or a team it switches the
 configuration's servers for that provider (an MCP server's `offFor`) and lists,

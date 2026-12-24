@@ -3,6 +3,8 @@ import type {
   ActivitySkill,
   Author,
   PullRequestEvent,
+  SkillActivity,
+  SkillDecision,
 } from "./skill-store-answers";
 import { authorName } from "./skill-store-words";
 
@@ -45,23 +47,95 @@ export function endsRemoved(skill: ActivitySkill): boolean {
   return skill.changes[0].change.kind === "removed" && skill.now === null;
 }
 
-/** What one row tells of a skill, newest first: one change, or several saves in a row. */
-export type ChangeRun = ActivitySkill["changes"];
+/** One thing that happened in an environment's skills: a row of Activity. */
+export type Happened = {
+  readonly at: number;
+  readonly isNew: boolean;
+} & (
+  | { readonly saved: SkillRun }
+  | { readonly decision: SkillDecision }
+  | { readonly event: PullRequestEvent }
+);
+
+/** What one row tells of a skill's saves, and the skill. */
+export interface SkillRun {
+  readonly skill: ActivitySkill;
+  readonly run: ChangeRun;
+}
+
+/**
+ * Everything the answer tells, newest first. `newAfter`: the moment after
+ * which something is new to the person.
+ */
+export function whatHappened(
+  answer: SkillActivity,
+  newAfter: number,
+): Happened[] {
+  const { skills, decisions, pullRequests } = answer;
+  return [
+    ...skills.filter(appliesHere).flatMap((skill) =>
+      changeRuns(
+        skill.changes,
+        decisions
+          .filter((decision) => decision.skillId === skill.skillId)
+          .map((decision) => decision.at),
+      ).map((run) => ({
+        at: run[0].at,
+        isNew: run.some((change) => isNewSince(change, newAfter)),
+        saved: { skill, run },
+      })),
+    ),
+    ...decisions.map((decision) => ({
+      at: decision.at,
+      isNew: isNewSince(decision, newAfter),
+      decision,
+    })),
+    ...pullRequests.map((event) => ({
+      at: event.at,
+      isNew: isNewSince(event, newAfter),
+      event,
+    })),
+  ].sort((a, b) => b.at - a.at);
+}
+
+/** A skill reaches an agent of the environment, or did before it was removed. */
+function appliesHere(skill: ActivitySkill): boolean {
+  return skill.places.length > 0;
+}
+
+/** The person has not seen this: it is not their own, and came after `newAfter`. */
+function isNewSince(
+  happened: Pick<ActivityChange, "mine" | "at">,
+  newAfter: number,
+): boolean {
+  return !happened.mine && happened.at > newAfter;
+}
+
+/** One change, or several saves in a row, newest first. */
+type ChangeRun = ActivitySkill["changes"];
 
 /**
  * A skill's changes as Activity's rows, newest first. Saves one bot or person
  * made of the skill in a row on one day are one run, which its creation can
- * start.
+ * start and an admin's decision on the skill (`decidedAt`) ends. A change an
+ * admin accepted has its decision's row instead.
  */
-export function changeRuns(changes: ActivitySkill["changes"]): ChangeRun[] {
+function changeRuns(
+  changes: ActivitySkill["changes"],
+  decidedAt: readonly number[],
+): ChangeRun[] {
   const [newest, ...older] = changes;
   const runs: [ActivityChange, ...ActivityChange[]][] = [[newest]];
   for (const change of older) {
     const run = runs[runs.length - 1];
-    if (isNextSave(run[run.length - 1], change)) run.push(change);
+    const later = run[run.length - 1];
+    const decidedBetween = decidedAt.some(
+      (at) => change.at <= at && at <= later.at,
+    );
+    if (!decidedBetween && isNextSave(later, change)) run.push(change);
     else runs.push([change]);
   }
-  return runs;
+  return runs.filter(([change]) => !decidedAt.includes(change.at));
 }
 
 /** `later` is the same maker's next save after `earlier`, on the same day of the reader's. */
@@ -81,58 +155,42 @@ function isPlainEdit({ change }: ActivityChange): boolean {
 }
 
 /**
- * Who alone made a change, to know their next one by. Null when a reviewer
- * decided on it too, for a repository, whose updates are each a version of its
- * own, and for a maker whose name the reader is not told: joining would tell
- * them which of the unnamed ones are the same.
+ * Who made a change, to know their next one by. Null for a repository, whose
+ * updates are each a version of its own, and for a maker whose name the reader
+ * is not told: joining would tell them which of the unnamed ones are the same.
  */
-function knownMaker({ by, approvedBy }: ActivityChange): string | null {
-  if (approvedBy !== null || by.source !== null) return null;
+function knownMaker({ by }: ActivityChange): string | null {
+  if (by.source !== null) return null;
   if (by.agent !== null) return by.agent.name === null ? null : by.agent.chatId;
   if (by.bot !== null) return by.bot.name === null ? null : by.bot.chatId;
   return by.person;
 }
 
-/** What an admin accepted, as Needs approval calls it. A change of where it applies is a Change. */
-function acceptedKind({ change, before, by }: ActivityChange): string {
-  if (change.kind === "removed") return "Removal";
-  // Also a new skill that was in use here while the other environments waited.
-  if (before === null) return "New skill";
-  return by.source === null ? "Change" : "Update";
+/** What was decided on, as Needs approval calls it. A change of where it applies is a Change. */
+const DECIDED_KINDS = {
+  new: "New skill",
+  change: "Change",
+  removal: "Removal",
+  update: "Update",
+} as const;
+
+export function decisionWords({ kind, outcome }: SkillDecision): string {
+  return `${DECIDED_KINDS[kind]} ${outcome}`;
 }
 
-/**
- * Who a row names: the admin for a change they accepted, which happened when
- * they did, and else who made it.
- */
-export function runBy(run: ChangeRun): Author {
-  const { by, approvedBy } = run[0];
-  return approvedBy === null
-    ? by
-    : {
-        person: approvedBy,
-        avatarUrl: null,
-        bot: null,
-        source: null,
-        agent: null,
-      };
+/** What was decided on and whose it was, which the row leaves out for the admin's name. */
+export function decidedFrom({ kind, askedBy }: SkillDecision): string {
+  return `${DECIDED_KINDS[kind]} from ${authorName(askedBy)}`;
 }
 
-/**
- * What an admin accepted and whose it was, which the row leaves out for the
- * admin's name. Null for a run nobody had to accept.
- */
-export function acceptedFrom(run: ChangeRun): string | null {
-  const [change] = run;
-  return change.approvedBy === null
-    ? null
-    : `${acceptedKind(change)} from ${authorName(change.by)}`;
+/** The admin who decided, even when their agent carried the decision. */
+export function decidedBy({ by }: SkillDecision): Author {
+  return { ...by, bot: null, agent: null };
 }
 
 /** What a run of changes did to the skill. A save that edited it and moved it did both. */
 export function runWords(run: ChangeRun): string {
-  const { change, approvedBy } = run[0];
-  if (approvedBy !== null) return `${acceptedKind(run[0])} accepted`;
+  const { change } = run[0];
   if (run.length > 1)
     return run[run.length - 1].change.kind === "created"
       ? "Created and edited"
@@ -173,12 +231,20 @@ export function viewOf(run: ChangeRun): ChangeView | null {
   return leftNothing && before !== null ? { before, after: null } : null;
 }
 
-/** The person has not seen this: it is not their own, and came after `newAfter`. */
-export function isNewSince(
-  happened: Pick<ActivityChange | PullRequestEvent, "mine" | "at">,
-  newAfter: number,
-): boolean {
-  return !happened.mine && happened.at > newAfter;
+/**
+ * What View shows of a decision: what the admin decided on beside what they
+ * decided against, or only the skill before a removal they accepted. Null for a
+ * declined removal, which left the skill as it was.
+ */
+export function viewOfDecision({
+  outcome,
+  before,
+  version,
+}: SkillDecision): ChangeView | null {
+  if (version !== null) return { before, after: version };
+  return outcome === "accepted" && before !== null
+    ? { before, after: null }
+    : null;
 }
 
 /** The bell's line for one environment, and its newest change's time. */
