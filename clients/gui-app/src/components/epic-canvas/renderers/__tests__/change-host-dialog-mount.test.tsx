@@ -385,6 +385,52 @@ describe("the Change host dialog of a task tab", () => {
     );
   });
 
+  it("moves a chat open in two task tabs once, to the host picked last", async () => {
+    harness.directory = [
+      ...harness.directory,
+      personalSandbox("host-mini", "Mini", "awake"),
+    ];
+    harness.sandboxes = [
+      ...harness.sandboxes,
+      sandboxRow("host-mini", {
+        displayName: "Mini",
+        state: "awake",
+        environmentId: PERSONAL_ENVIRONMENT_ID,
+      }),
+    ];
+    const reached = Promise.withResolvers<boolean>();
+    harness.reach.mockReturnValue(reached.promise);
+    openChatTab(TAB_ID);
+    openChatTab("tab-2");
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ChangeHostDialogMount tabId={TAB_ID} />
+        <ChangeHostDialogMount tabId="tab-2" />
+      </QueryClientProvider>,
+    );
+    act(() => requestDialog(CHAT));
+    fireEvent.click(screen.getByRole("option", { name: /Box/ }));
+    fireEvent.click(button("Move"));
+
+    // The second tab can name another source, as after a failed move.
+    act(() =>
+      requestDialog({ ...CHAT, tabId: "tab-2", sourceHostId: "host-gone" }),
+    );
+    fireEvent.click(button("Browse all hosts"));
+    fireEvent.click(screen.getByRole("option", { name: /Mini/ }));
+    fireEvent.click(button("Move"));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+
+    await answer(reached);
+
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(harness.reach).toHaveBeenCalledTimes(1);
+    expect(harness.reach.mock.calls[0]).toEqual([
+      SANDBOX_HOST_ID,
+      expect.objectContaining({ aborted: true }),
+    ]);
+  });
+
   it.each([
     { changed: "chat", next: { ...CHAT, chatId: "chat-2" } },
     {

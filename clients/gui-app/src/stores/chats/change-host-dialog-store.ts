@@ -24,9 +24,22 @@ export const useChangeHostDialogStore = create<ChangeHostDialogState>()(() => ({
   byTabId: {},
 }));
 
+/**
+ * Another task tab's dialog for the same chat goes, whatever source it names: a
+ * move still waiting there would move the chat a second time.
+ */
 export function openChangeHost(request: ChangeHostRequest): void {
+  const { epicId, chatId, tabId } = request.chat;
   useChangeHostDialogStore.setState(({ byTabId }) => ({
-    byTabId: { ...byTabId, [request.chat.tabId]: request },
+    byTabId: {
+      ...Object.fromEntries(
+        Object.entries(byTabId).filter(
+          ([, open]) =>
+            open?.chat.epicId !== epicId || open.chat.chatId !== chatId,
+        ),
+      ),
+      [tabId]: request,
+    },
   }));
 }
 
