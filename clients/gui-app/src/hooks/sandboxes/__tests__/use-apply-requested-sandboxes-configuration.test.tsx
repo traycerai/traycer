@@ -11,9 +11,9 @@ import {
   filterSandboxesList,
   requestSandboxesPageConfiguration,
   resetSandboxesPage,
-  selectSandboxes,
   selectSandboxesListPage,
   selectSandboxesTab,
+  selectSandboxes,
   useSandboxesPageStore,
 } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";

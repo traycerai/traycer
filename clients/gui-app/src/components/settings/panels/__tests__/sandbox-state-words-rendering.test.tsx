@@ -21,9 +21,6 @@ vi.mock("@/components/settings/settings-panel-shell", () => ({
 vi.mock("@/components/settings/panels/sandbox-defaults-section", () => ({
   SandboxDefaultsSection: () => null,
 }));
-vi.mock("@/components/hosts/sandbox-confirm-dialogs", () => ({
-  SandboxDestroyAllIdleDialog: () => null,
-}));
 vi.mock("@/components/hosts/sandbox-reported-sessions", () => ({
   SandboxSessionPillBadge: () => null,
 }));
