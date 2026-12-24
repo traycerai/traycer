@@ -78,6 +78,7 @@ function messageMatch(input: {
     title: `title-${input.chatId}`,
     lifecycleState: "active",
     updatedAt: Date.now(),
+    mark: null,
     matchCount: 1,
     best: messageHit({ messageId: `${input.chatId}-m1` }),
     messages: [],

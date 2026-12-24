@@ -54,6 +54,7 @@ import {
 } from "@traycer/protocol/host/index";
 import type { Editor } from "@tiptap/react";
 import { NodeSelection, type Transaction } from "@tiptap/pm/state";
+import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import type {
   CreateCommentThreadRequest,
   CreateCommentThreadResponse,
@@ -432,6 +433,7 @@ vi.mock(
 
 function statusSnapshot(
   permissionRole: "editor" | "viewer" | "owner",
+  cloudSyncStatus: "connected" | "disconnected",
 ): EpicStatusSnapshotFrame {
   const parsed = epicStatusSubscribeServerFrameSchemaV11.parse({
     kind: "snapshot",
@@ -439,7 +441,7 @@ function statusSnapshot(
     authorityEpoch: EPOCH,
     securityEpoch: 1,
     permissionRole,
-    cloudSyncStatus: "connected",
+    cloudSyncStatus,
     durability: "cloud",
     dirty: false,
     migration: null,
@@ -502,6 +504,8 @@ interface BodyRig {
   ): ReplayedBody;
   /** The status lane names the epoch bodies attach under. */
   announceEpoch(permissionRole: "editor" | "viewer" | "owner"): Promise<void>;
+  /** The host reports that it has no connection to the cloud, and serves on. */
+  cloudAway(): Promise<void>;
   holdTransport(): Promise<void>;
   disconnect(artifactId: string): Promise<void>;
   recoverRecords(): Promise<void>;
@@ -864,8 +868,17 @@ function createBodyRig(
       await act(async () => {
         liveStatus().onConnectionStatus("open", null, null, null);
         liveState().onConnectionStatus("open", null, null, null);
-        liveStatus().onSnapshot(statusSnapshot(permissionRole), true);
+        liveStatus().onSnapshot(
+          statusSnapshot(permissionRole, "connected"),
+          true,
+        );
         liveState().onSnapshot(stateSnapshot());
+        await settle();
+      });
+    },
+    async cloudAway(): Promise<void> {
+      await act(async () => {
+        liveStatus().onSnapshot(statusSnapshot("editor", "disconnected"), true);
         await settle();
       });
     },
@@ -926,7 +939,7 @@ function createBodyRig(
       await act(async () => {
         liveStatus().onConnectionStatus("open", null, null, null);
         liveState().onConnectionStatus("open", null, null, null);
-        liveStatus().onSnapshot(statusSnapshot("owner"), true);
+        liveStatus().onSnapshot(statusSnapshot("owner", "connected"), true);
         liveState().onSnapshot(stateSnapshot());
         await settle();
       });
@@ -1253,7 +1266,7 @@ async function applyBodyTextReplacement({
   }
   await waitFor(() => expect(observedTransactions).toHaveLength(1));
   const transaction = observedTransactions[0];
-  expect(transaction.getMeta("y-sync$")).not.toBeUndefined();
+  expect(transaction.getMeta(ySyncPluginKey)).not.toBeUndefined();
   expect(transaction.steps.map((step) => step.constructor.name)).toEqual([
     "ReplaceStep",
   ]);
@@ -1292,7 +1305,9 @@ async function applyRemoteBodyMutation(
   }
   try {
     await waitFor(() => expect(observedTransactions).toHaveLength(1));
-    expect(observedTransactions[0]?.getMeta("y-sync$")).not.toBeUndefined();
+    expect(
+      observedTransactions[0]?.getMeta(ySyncPluginKey),
+    ).not.toBeUndefined();
   } finally {
     editor.off("transaction", onTransaction);
   }
@@ -1337,7 +1352,7 @@ async function replaceImageAtom(
   }
   await waitFor(() => expect(observedTransactions).toHaveLength(1));
   const transaction = observedTransactions[0];
-  expect(transaction.getMeta("y-sync$")).not.toBeUndefined();
+  expect(transaction.getMeta(ySyncPluginKey)).not.toBeUndefined();
   expect(transaction.steps.map((step) => step.constructor.name)).toEqual([
     "ReplaceStep",
   ]);
@@ -2823,6 +2838,12 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         const pasteImage = (): void => {
           pasteImages([new File([tinyPng], "shot.png", { type: "image/png" })]);
         };
+        const dropImage = (): boolean =>
+          fireEvent.drop(screen.getByTestId("editor-content"), {
+            dataTransfer: clipboard({}, [
+              new File([tinyPng], "shot.png", { type: "image/png" }),
+            ]),
+          });
         return {
           rig,
           editor: body,
@@ -2837,6 +2858,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           notifyController,
           pasteImage,
           pasteImages,
+          dropImage,
           holdTask,
           subscribe,
         };
@@ -2905,6 +2927,47 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           { src: "images/shot.png", textBefore: "hello" },
         ]);
       });
+
+      it("an image dropped while the reconnecting strip shows is inserted once the move ends, and committed on the new server", async () => {
+        const m = await mountMovable(plainSeed());
+        m.editor.commands.setTextSelection(6);
+        m.move();
+        expect(m.dropImage()).toBe(false);
+        m.endMove();
+
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledTimes(1),
+        );
+        expect(m.prepares.map((p) => [p.server, p.reconnecting])).toEqual([
+          ["server-b", false],
+        ]);
+        expect(images(m.editor)).toMatchObject([
+          { src: "images/shot.png", textBefore: "hello" },
+        ]);
+      });
+
+      it.each(["paste", "drop"] as const)(
+        "takes a %s while the host has no connection to the cloud",
+        async (gesture) => {
+          const m = await mountMovable(plainSeed());
+          await m.rig.cloudAway();
+          expect(m.rig.handle.store.getState().cloudSyncStatus).toBe(
+            "disconnected",
+          );
+          m.editor.commands.setTextSelection(6);
+          if (gesture === "paste") m.pasteImage();
+          else m.dropImage();
+
+          await waitFor(() =>
+            expect(imageOperations.commit).toHaveBeenCalledTimes(1),
+          );
+          expect(m.prepares.map((p) => p.server)).toEqual(["server-a"]);
+          expect(images(m.editor)).toMatchObject([
+            { src: "images/shot.png", textBefore: "hello" },
+          ]);
+          expect(reportableErrorToast).not.toHaveBeenCalled();
+        },
+      );
 
       async function mountJournaledBody(seed: HostBodySeed) {
         const m = await mountMovable(seed);

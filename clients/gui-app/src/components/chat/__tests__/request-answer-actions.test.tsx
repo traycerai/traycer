@@ -164,7 +164,12 @@ describe("question answer bubble actions", () => {
     expect(threadCalls.createBotThread).toHaveBeenCalledWith(
       SCOPE.taskId,
       SCOPE.botChatId,
-      { messageId: "request-answer:q1", at: NOW + 10, text: "US dollars" },
+      {
+        messageId: "request-answer:q1",
+        at: NOW + 10,
+        text: "US dollars",
+        from: "person",
+      },
       null,
     );
   });

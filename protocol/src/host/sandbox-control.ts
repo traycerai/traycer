@@ -249,6 +249,12 @@ export interface SandboxSummary {
   /** Why it failed, as the guest reported it, when `guestConfigured` is false. */
   readonly guestConfigFailureReason: string | null;
   /**
+   * The free disk space in MiB while under 10% of the disk is free, as its
+   * host last reported it; `null` while there is room, absent from a server
+   * before the field.
+   */
+  readonly lowDiskFreeMb?: number | null;
+  /**
    * The wake phase its host last reported in the heartbeat (see
    * {@link SANDBOX_HEARTBEAT_PHASES}); `null` before any report and from a
    * server that predates the secrets broker.
@@ -595,6 +601,7 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     frozenAt: z.number().nullable().default(null),
     guestConfigured: z.boolean().nullable().default(null),
     guestConfigFailureReason: z.string().nullable().default(null),
+    lowDiskFreeMb: z.number().nonnegative().nullable().optional(),
     // The same tolerance for the two secrets-broker fields. `routes` also
     // reads as `null` when it does not parse (a route state newer than this
     // build): one unreadable route must not fail the row, and with it the
@@ -721,8 +728,7 @@ export const sandboxAutomationOpenResponseSchema: z.ZodType<SandboxAutomationOpe
 /**
  * `POST /api/sandboxes/:id/{suspend,resume,stop,start}` (`200` at rest,
  * `202` still moving): the row where the operation left it, which need not be
- * the verb's own state (a suspend whose purge found the guest unreachable
- * lands `stopped`).
+ * the verb's own state (a suspend that joined a stop lands `stopped`).
  */
 export interface SandboxLifecycleVerbResponse {
   readonly sandbox: SandboxSummary;
@@ -1245,6 +1251,30 @@ export const SANDBOX_START_SLOT_UNAVAILABLE =
   "start:firecracker-node-slot-unavailable";
 export const SANDBOX_RESUME_SLOT_UNAVAILABLE =
   "resume:firecracker-node-slot-unavailable";
+
+/**
+ * The sentence for a wake refused for lack of room, or null for another
+ * failure. It names the files only: a refused Resume can have given up the
+ * memory.
+ */
+export function sandboxNoRoomMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return failureCode === SANDBOX_START_SLOT_UNAVAILABLE ||
+    failureCode === SANDBOX_RESUME_SLOT_UNAVAILABLE
+    ? "No room to start this sandbox right now. Its files are safe."
+    : null;
+}
+
+/** The sentence for a Suspend the sandbox never answered, or null for another failure. */
+export function sandboxSuspendUnansweredMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return failureCode === "suspend-unanswered"
+    ? "The sandbox didn't answer, so it stays awake. Try again, or stop it."
+    : null;
+}
+
 export const SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT =
   "sandbox_transition_conflict";
 export const SANDBOX_REFUSAL_CODE_BUSY = "sandbox_busy";

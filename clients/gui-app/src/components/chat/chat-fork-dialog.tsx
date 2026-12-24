@@ -379,7 +379,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   // different message must not inherit the last fork's machine any more than it
   // inherits the last fork's name. A target carrying an `initialHostId` (the
   // host-switch gesture) starts on that host instead of the tab's, and a tab
-  // on a computer that runs an older Traycer starts on this window's.
+  // on a computer that can't take the fork starts on this window's.
   if (open !== dialogState.open) {
     setDialogState({
       open,
@@ -888,7 +888,11 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     modelResolved,
     hasStagedPreselection: stagedIntentForKey !== null,
     createPending: createChat.isPending || attachEnvironment.isPending,
-    hostClientResolved: selectedHostClient !== null,
+    // An unlisted computer still gets a client, but one that names no host, so
+    // the press would send nothing. A staged sandbox is not listed yet.
+    hostClientResolved:
+      selectedHostClient !== null &&
+      (forkStage !== null || directoryHostIds.includes(selectedHostId)),
     forkProfileRemoved,
     forkAccountUnresolved,
     // Not a host-build fact any more, and the name says so. This one boolean

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Check } from "lucide-react";
+import { Check, Minus } from "lucide-react";
 import { LIST_ROW_HOVER_CLASS } from "@/components/ui/list-row";
 import { MiddleTruncatedText } from "@/components/ui/middle-truncated-text";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -32,11 +32,14 @@ export function FilterOption(props: {
   readonly count: number | undefined;
   readonly leadingIcon: ReactNode | undefined;
   readonly trailing: ReactNode | undefined;
-  readonly checked: boolean;
+  /** "mixed" where only some of what the option stands for is ticked. */
+  readonly checked: boolean | "mixed";
   readonly disabled: boolean | undefined;
   readonly onToggle: () => void;
 }): ReactNode {
   const disabled = props.disabled === true;
+  const ticked = props.checked !== false;
+  const Tick = props.checked === "mixed" ? Minus : Check;
   return (
     <button
       type="button"
@@ -54,10 +57,10 @@ export function FilterOption(props: {
         aria-hidden="true"
         className={cn(
           "flex size-4 shrink-0 items-center justify-center rounded-sm border border-control-border text-primary-foreground",
-          props.checked && "border-primary bg-primary",
+          ticked && "border-primary bg-primary",
         )}
       >
-        {props.checked ? <Check className="size-3" /> : null}
+        {ticked ? <Tick className="size-3" /> : null}
       </span>
       {props.leadingIcon ?? null}
       <TooltipWrapper

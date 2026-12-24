@@ -10,10 +10,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import type {
-  EnvironmentConnectorSummary,
-  EnvironmentConnectorsResponse,
-} from "@traycer/protocol/environment/connector-installs";
+import type { EnvironmentConnectorsResponse } from "@traycer/protocol/environment/connector-installs";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { signInReadMeta, subscribeSignInMoved } from "@/lib/auth/sign-in-moves";
@@ -557,16 +554,6 @@ function connectorServicesKey(identity: {
   ] as const;
 }
 
-/** Every offered part must be connected; a null part is unavailable. */
-export function connectorServiceConnected(
-  connector: EnvironmentConnectorSummary,
-): boolean {
-  return (
-    (connector.tools === null || connector.tools.status === "connected") &&
-    (connector.events === null || connector.events.status === "connected")
-  );
-}
-
 function renderedServicesAnswer(input: {
   readonly environmentId: string | null;
   readonly stored: ConnectorServicesAnswer | undefined;
@@ -627,6 +614,8 @@ export interface ConnectorServicesResult {
   readonly isError: boolean;
   readonly isSuccess: boolean;
   readonly isFetching: boolean;
+  /** False while the answer is one another view had read before this one. */
+  readonly isFetchedAfterMount: boolean;
   readonly accessRefused: boolean;
   readonly isViewAllowed: () => boolean;
   readonly fetchStatus: "fetching" | "paused" | "idle";
@@ -787,6 +776,7 @@ export function useConnectorServices(
     isError: result.isError,
     isSuccess: result.isSuccess,
     isFetching: result.isFetching,
+    isFetchedAfterMount: result.isFetchedAfterMount,
     accessRefused,
     isViewAllowed,
     fetchStatus: result.fetchStatus,

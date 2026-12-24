@@ -44,6 +44,8 @@ import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
+  isGitlabProjectCount,
+  isGitlabProjectRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys";
 import {
@@ -101,6 +103,8 @@ export type BotTriggerSaveResult =
 export type BotSettingsFieldWrite = {
   readonly field: string;
   readonly write: () => Promise<boolean>;
+  /** Called after the Save's last write. */
+  readonly reread: () => Promise<void>;
 };
 
 const TRIGGERS_FIELD = "Triggers";
@@ -205,6 +209,8 @@ export function useBotTriggers(input: {
   readonly newId: () => string;
   /** Defaults to true so a caller that is not the settings dialog can edit. */
   readonly canEdit?: boolean;
+  /** Drops every held edit except the removal of a trigger. */
+  readonly removalsOnly: boolean;
 }): BotTriggersController {
   const { bot, services, now, newId } = input;
   const viewer = useBotConnectorViewer();
@@ -274,13 +280,14 @@ export function useBotTriggers(input: {
     savingRef.current = false;
     saveGenerationRef.current += 1;
   });
-  const draft = reconcileHeld(held, read, {
+  const reconciled = reconcileHeld(held, read, {
     stamp,
     client: viewer.client,
     settled,
     descriptorsFetching: descriptors.isFetching,
     planned,
   });
+  const draft = input.removalsOnly ? onlyRemovals(reconciled) : reconciled;
   if (draft !== held) setHeld(draft);
   const shown = shownDrafts(read.owned, draft.touches, draft.pruned);
   const ready = read.phase === "ready" && settled;
@@ -368,6 +375,7 @@ export function useBotTriggers(input: {
           {
             field: TRIGGERS_FIELD,
             write: async () => (await save()) === "saved",
+            reread: () => rereadGitlabProjects(queryClient, draft),
           },
         ]
       : [],
@@ -548,6 +556,24 @@ function emptyHeld(stamp: string, client: BotConnectorSettingsClient): Held {
     staleConfirm: false,
     newDrafts: {},
     adding: null,
+  };
+}
+
+/** The same draft when it holds nothing else, so a render settles on it. */
+function onlyRemovals(held: Held): Held {
+  const touches = Object.entries(held.touches);
+  const newDrafts = Object.entries(held.newDrafts);
+  const removals = touches.filter(([, touch]) => touch.removed);
+  const untouched = newDrafts.filter(([, draft]) => !hasNewDraftEdit(draft));
+  if (
+    removals.length === touches.length &&
+    untouched.length === newDrafts.length
+  )
+    return held;
+  return {
+    ...held,
+    touches: Object.fromEntries(removals),
+    newDrafts: Object.fromEntries(untouched),
   };
 }
 
@@ -1246,6 +1272,22 @@ function refreshBindings(io: WriteIO): Promise<void> {
   return refreshBotConnectorReads(io.queryClient, {
     // Pausing, editing or removing a rule can change a chat receipt too.
     queryKey: botConnectorQueryKeys.bindings(io.scope, io.bot),
+  });
+}
+
+/** A GitLab trigger's save can connect its project. */
+async function rereadGitlabProjects(
+  queryClient: QueryClient,
+  { touches, newDrafts }: Held,
+): Promise<void> {
+  const changed = [
+    ...Object.values(touches),
+    ...Object.values(newDrafts).filter(hasNewDraftEdit),
+  ];
+  if (!changed.some(({ provider }) => provider === "gitlab")) return;
+  await refreshBotConnectorReads(queryClient, {
+    predicate: ({ queryKey }) =>
+      isGitlabProjectRead(queryKey) || isGitlabProjectCount(queryKey),
   });
 }
 

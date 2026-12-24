@@ -1,7 +1,10 @@
 import { useRef } from "react";
 import { MessageSquare, Plus } from "lucide-react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
-import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  ConnectorBindingDetails,
+  ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
 import { TriggerServiceList } from "@/components/task-bots/bot-triggers/trigger-service-list";
 import { ConnectorLoadFailed } from "@/components/task-bots/connector-load-failed";
@@ -23,10 +26,13 @@ export function BotTriggersSection(props: {
   readonly bot: ConnectorBotKey | null;
   readonly sandboxRemoved?: boolean;
   readonly saveMode: "button" | "none";
+  /** Whether a trigger's GitLab project is off the Connectors list. */
+  readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
   readonly onConnectors: (provider: ConnectorProviderId) => void;
 }) {
   const { controller } = props;
   const { adding, setAdding } = controller;
+  const sandboxRemoved = props.sandboxRemoved === true;
   const bot = props.bot;
   const justPicked = useRef<string | null>(null);
   const viewer = useBotConnectorViewer();
@@ -44,10 +50,11 @@ export function BotTriggersSection(props: {
       <TriggerHeading
         onAsk={props.onAsk}
         controller={controller}
+        canAdd={!sandboxRemoved}
         choosing={adding === "choose"}
         onToggle={() => setAdding(adding === "choose" ? null : "choose")}
       />
-      {props.sandboxRemoved === true ? <SandboxRemovedLine /> : null}
+      {sandboxRemoved ? <SandboxRemovedLine /> : null}
       {controller.loadFailed ? (
         <ConnectorLoadFailed
           message="Couldn't load triggers."
@@ -67,7 +74,7 @@ export function BotTriggersSection(props: {
         <NothingToTrigger controller={controller} />
       )}
       <UnavailableEdits controller={controller} />
-      {adding === "choose" && controller.canEdit ? (
+      {adding === "choose" && controller.canEdit && !sandboxRemoved ? (
         <TriggerServiceList
           services={controller.services}
           disabled={controller.saving}
@@ -91,6 +98,8 @@ export function BotTriggersSection(props: {
               service={service}
               bot={bot}
               controller={controller}
+              sandboxRemoved={sandboxRemoved}
+              projectOff={props.projectOff}
               listKey={listKey}
               // The pressed service leaves with the list, so focus moves on.
               newTriggerRef={(node) => {
@@ -191,11 +200,13 @@ function UnavailableEdits(props: {
 function TriggerHeading({
   onAsk,
   controller,
+  canAdd,
   choosing,
   onToggle,
 }: {
   readonly onAsk: (() => void) | null | undefined;
   readonly controller: BotTriggersController;
+  readonly canAdd: boolean;
   readonly choosing: boolean;
   readonly onToggle: () => void;
 }) {
@@ -208,7 +219,8 @@ function TriggerHeading({
           ? "No triggers"
           : "Event triggers"}
       </h2>
-      {controller.canEdit &&
+      {canAdd &&
+      controller.canEdit &&
       controller.services.some((service) => service.provider !== "webhook") ? (
         <div className="flex flex-wrap gap-2">
           {onAsk !== undefined ? (

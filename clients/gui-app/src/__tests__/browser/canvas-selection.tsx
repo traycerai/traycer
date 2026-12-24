@@ -1,17 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
-import { Awareness } from "y-protocols/awareness";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
-import {
-  applyCanvasJson,
-  openCanvasLayout,
-} from "@traycer/protocol/persistence/epic/canvas-layout";
-import type { EpicEditArtboardRequest } from "@traycer/protocol/host/epic/artboard-edit";
 import type { EpicReadArtifactObjectRequest } from "@traycer/protocol/host/epic/artifact-objects";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type {
@@ -26,6 +19,7 @@ import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-ad
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
+import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixture";
 import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canvas-surface-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -49,14 +43,13 @@ import "@/index.css";
 
 /**
  * The canvas proof route's stack, so a click takes the production path: the
- * XYFlow wrapper, the board's edit overlay, the provider's hit test in a real
- * sandbox frame, and the editing panel. A fixture that sets the selection
- * store directly skips exactly the code a Shift-click depends on.
+ * XYFlow wrapper, the board's edit overlay and the provider's hit test in a
+ * real sandbox frame. A fixture that sets the selection store directly skips
+ * exactly the code a click depends on.
  *
  * Boards are served as the Android app serves them: from an `https` address no
  * network answers, which the spec fulfils by asking `__selectionProbe.serve`.
- * The only other fake is the host: it answers the board's source read and
- * records `epic.editArtboard`.
+ * The only other fake is the host, which answers the board's source read.
  */
 const EPIC_ID = "selection-epic";
 const ARTIFACT_ID = "selection-artifact";
@@ -66,12 +59,7 @@ const BOARD_PATH = "boards/home.html";
 const BOARD_TITLE = "Home";
 const BOARD_SHA = "a".repeat(64);
 
-/**
- * `first` and `second` are relative boxes with explicit offsets, so alignment
- * accepts them; `third` is a plain sibling; `elsewhere` lives in another
- * container.
- */
-const BOARD_HTML = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{font:14px sans-serif}main,aside{position:absolute;left:20px;width:300px}main{top:20px}aside{top:220px}p{margin:0 0 8px;height:40px;box-sizing:border-box;padding:8px;background:#cde}.rel{position:relative;left:0;top:0}</style></head><body><main data-tid="group"><p class="rel" data-tid="first">First</p><p class="rel" data-tid="second">Second</p><p data-tid="third">Third</p></main><aside data-tid="other"><p data-tid="elsewhere">Elsewhere</p></aside></body></html>`;
+const BOARD_HTML = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{font:14px sans-serif}main{position:absolute;left:20px;top:20px;width:300px}p{margin:0 0 8px;height:40px;box-sizing:border-box;padding:8px;background:#cde}</style></head><body><main><p data-tid="first">First</p><p data-tid="second">Second</p></main></body></html>`;
 
 interface ServedFile {
   readonly status: number;
@@ -80,15 +68,9 @@ interface ServedFile {
 }
 interface SelectionProbe {
   readonly ready: boolean;
-  /** The kinds of the edit requests the fake host received, oldest first. */
-  readonly editKinds: () => readonly string[];
-  /** The selected element's tid: the inspector sits behind its flag, so the
-   * spec reads the selection itself instead of a panel describing it. */
+  /** The selected element's tid: no panel describes the selection, so the spec
+   * reads the selection itself. */
   readonly selectedTid: () => string | null;
-  /** Elements added to the selection beyond the first. */
-  readonly additionalCount: () => number;
-  /** The note a refused multi-pick leaves, e.g. the same-container rule. */
-  readonly selectionNote: () => string | null;
   /** Answers one request for a mounted board file, as a native handler would. */
   readonly serve: (url: string) => Promise<ServedFile>;
 }
@@ -97,7 +79,6 @@ interface ProbeWindow extends Window {
 }
 const probeWindow: ProbeWindow = window;
 
-const edits: EpicEditArtboardRequest[] = [];
 const boardBytes = new TextEncoder().encode(BOARD_HTML);
 const files: Record<string, ArtifactObjectRef> = {
   [BOARD_PATH]: {
@@ -122,30 +103,26 @@ const artifact: ArtifactProjection = {
   head: { files, capturedAt: 0 },
 };
 
-const doc = new Y.Doc();
-const awareness = new Awareness(doc);
-applyCanvasJson(
-  openCanvasLayout(doc, ARTIFACT_ID),
-  {
-    v: 1,
-    title: "Selection",
-    pages: [{ id: "page", name: "Page" }],
-    boards: {
-      [BOARD_PATH]: {
-        x: 0,
-        y: 0,
-        w: 640,
-        h: 420,
-        title: BOARD_TITLE,
-        page: "page",
-        is_interactive: false,
-      },
+const canvasStore = openProofCanvas(ARTIFACT_ID, {
+  v: 1,
+  title: "Selection",
+  pages: [{ id: "page", name: "Page", pos: "0" }],
+  boards: {
+    [BOARD_PATH]: {
+      x: 0,
+      y: 0,
+      w: 640,
+      h: 420,
+      title: BOARD_TITLE,
+      page: "page",
+      pos: "0",
+      is_interactive: false,
     },
-    notes: {},
-    order: [BOARD_PATH],
   },
-  { baseline: null, protectedBoardPaths: [] },
-);
+  notes: {},
+  order: [BOARD_PATH],
+  extra: {},
+});
 
 useAuthStore
   .getState()
@@ -303,7 +280,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
-      // The editing panel reads the board's source by hash, as it does live.
+      // The edit overlay reads the board's source by hash, as it does live.
       "epic.readArtifactObject": (request: EpicReadArtifactObjectRequest) =>
         request.sha256 === BOARD_SHA
           ? {
@@ -313,26 +290,13 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
               networkPolicy: "https-only",
             }
           : { kind: "unavailable", reason: "missing" },
-      "epic.editArtboard": (request: EpicEditArtboardRequest) => {
-        edits.push(request);
-        return {
-          ok: true,
-          tid: null,
-          sha256After: "c".repeat(64),
-          splices: [],
-        };
-      },
     },
   });
 
 probeWindow.__selectionProbe = {
   ready: true,
-  editKinds: () => edits.map((request) => request.edit.kind),
   selectedTid: () =>
     useCanvasSelectionStore.getState().selection?.element.tid ?? null,
-  additionalCount: () =>
-    useCanvasSelectionStore.getState().additionalElements.length,
-  selectionNote: () => useCanvasSelectionStore.getState().selectionMessage,
   serve: (url) => artifactBridge.serve(url),
 };
 
@@ -393,8 +357,7 @@ createRoot(container).render(
                 <TooltipProvider>
                   <CanvasArtifactFixtureProvider
                     value={{
-                      doc,
-                      awareness,
+                      store: canvasStore,
                       treePath: "canvas-selection",
                       user: { name: "You", color: "#14b8a6" },
                       resolveOutsideReference: () => null,

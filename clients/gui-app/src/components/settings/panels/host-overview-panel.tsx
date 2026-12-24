@@ -54,7 +54,10 @@ import {
   hostPolicyWritable,
   useHostPolicyWriteRoute,
 } from "@/hooks/auth/use-host-policy-write-route";
-import type { HostOverviewTab } from "@/components/settings/panels/host-overview.definitions";
+import {
+  hostOverviewTabFillsPane,
+  type HostOverviewTab,
+} from "@/components/settings/panels/host-overview.definitions";
 import {
   HostOverviewHeaderActions,
   HostOverviewNameAction,
@@ -2185,7 +2188,7 @@ export function HostOverviewPanel(props: {
     />
   );
   const worktreesTab = (
-    <HostOverviewTabSections>
+    <HostOverviewTabSections fillsPane>
       <HostWorktreesTab scope={scope} />
     </HostOverviewTabSections>
   );
@@ -2319,6 +2322,7 @@ export function HostOverviewPanel(props: {
         healthAction={<HostUpdateRequiredSlot host={host} />}
         lifecycleLine={host.isLocalMachine ? <HostLifecycleModeLine /> : null}
         embedded={embedded}
+        fillsPane={hostOverviewTabFillsPane(props.tab)}
       >
         {notices}
         {host.sandbox === null ? null : (

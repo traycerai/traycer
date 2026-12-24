@@ -110,6 +110,8 @@ import {
 import {
   groupInputFromTask,
   groupTaskList,
+  listTitleNamesSection,
+  taskListTitle,
   mergeVisibleSectionOrder,
   reorderGlobalCloudPinsForSection,
   type TaskListEnvironmentOption,
@@ -340,8 +342,13 @@ export function TaskList(props: {
     return map;
   }, [openEpicIds, workingCounts]);
   const drawn = useMemo(
-    () => drawnSections(model.sections, foldedSectionKeys),
-    [foldedSectionKeys, model.sections],
+    () =>
+      drawnSections(
+        model.sections,
+        foldedSectionKeys,
+        !listTitleNamesSection(groupBy, model.sections),
+      ),
+    [foldedSectionKeys, groupBy, model.sections],
   );
   const headedSectionKeys = useMemo(
     () =>
@@ -496,7 +503,11 @@ export function TaskList(props: {
   };
   return (
     <>
-      <TaskListHeader count={drawnCount} onNewTask={controller.onNewTab} />
+      <TaskListHeader
+        title={taskListTitle(groupBy, model.sections)}
+        count={drawnCount}
+        onNewTask={controller.onNewTab}
+      />
       <div
         ref={setScrollerNode}
         role="tablist"
@@ -595,6 +606,12 @@ interface PinnedEntry {
 interface DrawnSection {
   readonly key: string;
   readonly heading: TaskListHeading | null;
+  /**
+   * Whether the heading is drawn. Without it the section keeps its place in
+   * the tree, so its rows keep their nodes as a second section comes and goes,
+   * and it never folds: nothing would unfold it.
+   */
+  readonly headerDrawn: boolean;
   readonly folded: boolean;
   /** How many rows the section holds (pinned + non-draft unpinned). */
   readonly count: number;
@@ -607,16 +624,18 @@ interface DrawnSection {
 function drawnSections(
   sections: readonly TaskListSection<TaskListTabRow, PinnedEntry>[],
   foldedKeys: readonly string[],
+  headersDrawn: boolean,
 ): readonly DrawnSection[] {
   return sections.map((section) => {
-    const isHeaded = section.heading !== null;
-    const folded = isHeaded && foldedKeys.includes(section.key);
+    const headerDrawn = section.heading !== null && headersDrawn;
+    const folded = headerDrawn && foldedKeys.includes(section.key);
     const hidden = folded
       ? [...section.pinnedEntries.map((entry) => entry.row), ...section.rows]
       : [];
     return {
       key: section.key,
       heading: section.heading,
+      headerDrawn,
       folded,
       count:
         section.pinnedEntries.length +
@@ -1612,8 +1631,9 @@ function TaskListSectionBlock(props: {
 }): ReactNode {
   const { section, stacked, context } = props;
   const dropIndicator = context.sectionDrag.dropIndicator;
+  const dropEdge =
+    dropIndicator?.targetKey === section.key ? dropIndicator.edge : null;
   const isDraggingSection = context.sectionDrag.draggingKey === section.key;
-  const hasVisiblePinned = section.pinnedEntries.length > 0;
   const isHeaded = section.heading !== null;
   const showBody = !section.folded;
 
@@ -1626,18 +1646,7 @@ function TaskListSectionBlock(props: {
           !props.first && "border-t border-border/60",
         )}
       >
-        {hasVisiblePinned ? (
-          <SectionPinnedSlice
-            sectionKey={section.key}
-            entries={section.pinnedEntries}
-            context={context}
-          />
-        ) : null}
-        <TaskListLaneRows
-          rows={section.rows}
-          lane={section.key}
-          context={context}
-        />
+        <SectionRows section={section} context={context} />
       </div>
     );
   }
@@ -1645,7 +1654,9 @@ function TaskListSectionBlock(props: {
   return (
     <section
       data-task-list-section={section.key}
-      data-task-list-section-headed={section.key}
+      data-task-list-section-headed={
+        section.headerDrawn ? section.key : undefined
+      }
       data-section-dragging={isDraggingSection ? true : undefined}
       className={cn(
         "group/panel-section relative flex min-h-0 flex-col",
@@ -1658,56 +1669,64 @@ function TaskListSectionBlock(props: {
       <SectionDropIndicatorLine
         sectionKey={section.key}
         edge="before"
-        visible={
-          dropIndicator !== null &&
-          dropIndicator.targetKey === section.key &&
-          dropIndicator.edge === "before"
-        }
+        visible={dropEdge === "before"}
       />
-      <TaskListSectionHeader
-        section={{
-          key: section.key,
-          heading: section.heading,
-          folded: section.folded,
-          count: section.count,
-          hidden: section.hidden,
-        }}
-        context={context}
-      />
+      {section.headerDrawn ? (
+        <TaskListSectionHeader
+          section={{
+            key: section.key,
+            heading: section.heading,
+            folded: section.folded,
+            count: section.count,
+            hidden: section.hidden,
+          }}
+          context={context}
+        />
+      ) : null}
       {showBody ? (
         <div
           data-strip-section-scroll={stacked ? "" : undefined}
           data-task-list-section-body={section.key}
           className={cn(
-            "flex flex-col gap-0.5 px-2 pt-0.5 pb-2",
+            "flex flex-col gap-0.5 px-2 pb-2",
+            section.headerDrawn ? "pt-0.5" : "pt-1.5",
             stacked &&
               "no-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-y-contain",
           )}
         >
-          {hasVisiblePinned ? (
-            <SectionPinnedSlice
-              sectionKey={section.key}
-              entries={section.pinnedEntries}
-              context={context}
-            />
-          ) : null}
-          <TaskListLaneRows
-            rows={section.rows}
-            lane={section.key}
-            context={context}
-          />
+          <SectionRows section={section} context={context} />
         </div>
       ) : null}
       <SectionDropIndicatorLine
         sectionKey={section.key}
         edge="after"
-        visible={
-          dropIndicator !== null &&
-          dropIndicator.targetKey === section.key &&
-          dropIndicator.edge === "after"
-        }
+        visible={dropEdge === "after"}
       />
     </section>
+  );
+}
+
+/** A section's pinned rows, then its unpinned ones. */
+function SectionRows(props: {
+  readonly section: DrawnSection;
+  readonly context: RowContext;
+}): ReactNode {
+  const { section, context } = props;
+  return (
+    <>
+      {section.pinnedEntries.length > 0 ? (
+        <SectionPinnedSlice
+          sectionKey={section.key}
+          entries={section.pinnedEntries}
+          context={context}
+        />
+      ) : null}
+      <TaskListLaneRows
+        rows={section.rows}
+        lane={section.key}
+        context={context}
+      />
+    </>
   );
 }
 

@@ -147,7 +147,10 @@ import {
 } from "@/stores/chats/chat-tab-state-cache";
 import { registerChatTabViewportCapture } from "@/stores/chats/chat-tab-viewport-handoff";
 import { ChatTurnMinimap } from "@/components/chat/chat-turn-minimap";
-import { PlaceholderPaintLogContext } from "@/components/chat/chat-placeholder-paint-log";
+import {
+  BlankPlaceholdersContext,
+  PlaceholderPaintLogContext,
+} from "@/components/chat/chat-placeholder-paint-log";
 import {
   CHAT_TRANSCRIPT_RAIL_ROOM_CLASS,
   CHAT_TRANSCRIPT_RAIL_ROOM_REM,
@@ -160,7 +163,10 @@ import {
 } from "@/components/chat/chat-turn-minimap-logic";
 import { useStopReadingOnNewReply } from "@/hooks/ui/use-read-aloud";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
+import {
+  buildChatActivityTimeline,
+  type ChatActivityTimelineItem,
+} from "@/components/chat/chat-activity-groups";
 import { resolveScrollToEndPillState } from "@/components/chat/chat-scroll-to-end-pill-state";
 import { ScrollToEndPill } from "@/components/chat/scroll-to-end-pill";
 import { endsOnUnsentReply } from "@/components/courier/courier-unsent-reply";
@@ -242,7 +248,6 @@ import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-hos
 import {
   type ChatMessage as ChatMessageModel,
   isUnstoredLocalSend,
-  type MessageSegment,
 } from "@/stores/composer/chat-store";
 import {
   createFallbackAnnouncementObserver,
@@ -338,7 +343,11 @@ import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { movedAssistantTurnPartKey } from "@/stores/chats/assistant-turn-parts";
-import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
+import {
+  assistantRowId,
+  assistantRowTurnKey,
+} from "@traycer/protocol/persistence/chat-transcript/row-projection";
 
 interface ChatMessagesProps {
   taskTitle: string;
@@ -550,7 +559,8 @@ function courierRenderedMessages(input: {
 function useBotTailStart(
   transcript: TranscriptWindow | null,
   populated: boolean,
-): number {
+  drawnEnd: number | null,
+): { readonly tailStart: number; readonly fetchStart: number } {
   const rowCount = transcript?.rowCount ?? 0;
   const gap = useMemo(
     () =>
@@ -565,16 +575,17 @@ function useBotTailStart(
   // epochs. Reserve their space up to the length of the new transcript.
   // A void announces a new length before any range can be planned. If
   // mounted mid-void, only the carried index describes the previous list.
+  // The rows after the last one drawn took no space, so they reserve none.
   const waitingForIndex = populated && transcript?.invalidated;
   const [held, setHeld] = useState(
     waitingForIndex ? transcript.carriedSkeleton.length : start,
   );
   const boundary = Math.min(
     rowCount,
-    waitingForIndex ? held : Math.max(start, held),
+    waitingForIndex ? Math.min(held, drawnEnd ?? held) : Math.max(start, held),
   );
   if (held !== boundary) setHeld(boundary);
-  return boundary;
+  return { tailStart: boundary, fetchStart: start };
 }
 
 const EMPTY_DEPENDENT_OMITTED_ROW_IDS: ReadonlySet<string> = new Set();
@@ -650,6 +661,7 @@ function courierRowView({
   cut,
   transcript,
   tailStart,
+  fetchStart,
   saved,
   exchangePeers,
   omittedRowMemory,
@@ -659,12 +671,15 @@ function courierRowView({
   readonly cut: OldHistoryCut | null;
   readonly transcript: TranscriptWindow | null;
   readonly tailStart: number;
+  /** The store fetches the rows from here on without the viewport. */
+  readonly fetchStart: number;
   readonly saved: SavedChatTabScrollState | null;
   readonly exchangePeers: CourierExchangePeers;
   readonly omittedRowMemory: CourierOmittedRowMemory;
 }): TranscriptRowView {
   const drawnIds = new Set(drawn.map((message) => message.id));
   const withheldRowIds = new Set<string>();
+  const silentLiveRowIds = new Set<string>();
   for (const message of messages) {
     if (drawnIds.has(message.id)) continue;
     // A turn's transient live copy is not its body: the stored turn can hold
@@ -673,6 +688,7 @@ function courierRowView({
       message.persistentMessageId !== null &&
       isTransientLiveAssistantMessageId(message.persistentMessageId)
     ) {
+      silentLiveRowIds.add(message.id);
       continue;
     }
     withheldRowIds.add(message.id);
@@ -698,6 +714,25 @@ function courierRowView({
       (cut?.kind !== "fold" || entry.createdAt >= cut.before));
   const rememberedOmitted = (entry: RowSkeletonEntry): boolean =>
     omittedRowMemory.isOmitted({ entry, transcript, exchangePeers });
+  const isSilentLiveRow = (rowId: string): boolean => {
+    if (silentLiveRowIds.has(rowId)) return true;
+    // The index can name the slices of a turn whose live copy is still whole.
+    const turnKey = assistantRowTurnKey(rowId);
+    return turnKey !== null && silentLiveRowIds.has(assistantRowId(turnKey));
+  };
+  // The store fetches the last rows without the viewport, and a void index
+  // fetches nothing until it is replaced, so in both a placeholder for a turn
+  // whose live copy draws nothing loads no sooner and only flashes.
+  const hidesSilentLiveRow = (
+    entry: RowSkeletonEntry,
+    ordinal: number,
+  ): boolean =>
+    drawn.length > 0 &&
+    isSilentLiveRow(entry.rowId) &&
+    transcript !== null &&
+    (transcript.invalidated ||
+      ordinal >= fetchStart ||
+      ordinal === transcript.rowCount - 1);
   const hidesIndexedRow = (entry: RowSkeletonEntry): boolean =>
     canHide(entry) &&
     (courierHidesUnloadedRow(entry) || rememberedOmitted(entry));
@@ -716,7 +751,10 @@ function courierRowView({
       }
       if (entry === null) return false;
       if (courierHidesUnloadedRow(entry)) return true;
-      return !holdsSavedPlace(entry) && rememberedOmitted(entry);
+      return (
+        !holdsSavedPlace(entry) &&
+        (rememberedOmitted(entry) || hidesSilentLiveRow(entry, ordinal))
+      );
     },
   };
 }
@@ -1818,44 +1856,67 @@ function applyChatKeyboardScroll(
   );
 }
 
-function segmentContainsBlockId(
-  segment: MessageSegment,
-  blockId: string,
-): boolean {
-  if (segment.id === blockId) return true;
-  if (segment.kind === "subagent") {
-    return segment.children.some((child) => child.id === blockId);
-  }
-  if (segment.kind === "file_change_group") {
-    return segment.files.some((file) => file.id === blockId);
-  }
-  return false;
+/** A collapsible drawn around a block, by the id its open state is kept under. */
+interface BlockContainer {
+  readonly kind: "activity_group" | "subagent";
+  readonly id: string;
 }
 
-function activityGroupIdForBlock(
+/**
+ * Every collapsible to open before `blockId` is drawn, outermost first. A
+ * subagent's own card is not one of its containers: it is drawn while closed.
+ */
+function containersOfBlock(
   messages: ReadonlyArray<ChatMessageModel>,
   messageId: string,
-  blockId: string,
+  blockId: string | null,
   promotedToolBlockIds: ReadonlySet<string>,
-): string | null {
+): ReadonlyArray<BlockContainer> {
+  if (blockId === null) return [];
   const message = messages.find((candidate) => candidate.id === messageId);
-  if (message === undefined) return null;
-  const timeline = buildChatActivityTimeline(message.segments, {
-    turnState: message.completedAt === null ? "active" : "complete",
-    promotedToolBlockIds,
-    hideReasoning: !isThinkingShown(),
-  });
+  if (message === undefined) return [];
+  return containersInTimeline(
+    buildChatActivityTimeline(message.segments, {
+      turnState: message.completedAt === null ? "active" : "complete",
+      promotedToolBlockIds,
+      hideReasoning: !isThinkingShown(),
+    }),
+    blockId,
+    false,
+  );
+}
+
+function containersInTimeline(
+  timeline: ReadonlyArray<ChatActivityTimelineItem>,
+  blockId: string,
+  inSubagent: boolean,
+): ReadonlyArray<BlockContainer> {
   for (const item of timeline) {
-    if (item.kind !== "activity_group") continue;
-    if (
-      item.group.segments.some((segment) =>
-        segmentContainsBlockId(segment, blockId),
-      )
-    ) {
-      return item.group.id;
+    if (item.kind === "activity_group") {
+      if (segmentContainsBlockId(item, blockId))
+        return [{ kind: "activity_group", id: item.id }];
+      continue;
     }
+    if (item.kind !== "promoted_subagent") continue;
+    const { segment } = item;
+    if (segment.id === blockId) return [];
+    if (!segmentContainsBlockId(segment, blockId)) continue;
+    return [
+      // A turn draws its subagent under the item's id; a subagent's own
+      // conversation draws a nested one under its block id.
+      { kind: "subagent", id: inSubagent ? segment.id : item.id },
+      ...containersInTimeline(
+        buildChatActivityTimeline(segment.children, {
+          turnState: segment.isStreaming ? "active" : "complete",
+          promotedToolBlockIds: EMPTY_BACKGROUND_TOOL_BLOCK_IDS,
+          hideReasoning: !isThinkingShown(),
+        }),
+        blockId,
+        true,
+      ),
+    ];
   }
-  return null;
+  return [];
 }
 
 /**
@@ -3421,9 +3482,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }
     return omitted.size === 0 ? EMPTY_DEPENDENT_OMITTED_ROW_IDS : omitted;
   }, [projectBotRows, renderedMessages, viewMessages]);
-  const tailStart = useBotTailStart(
+  // Where the list's rows ended before the index was voided.
+  const [drawnEnd, setDrawnEnd] = useState<number | null>(null);
+  const { tailStart, fetchStart } = useBotTailStart(
     projectBotRows ? transcriptWindow : null,
     renderedMessages.length > 0,
+    drawnEnd,
   );
   const rowView = useMemo(
     () =>
@@ -3434,6 +3498,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             cut: oldHistoryCutNow,
             transcript: transcriptWindow,
             tailStart,
+            fetchStart,
             saved: savedForView,
             exchangePeers,
             omittedRowMemory,
@@ -3441,6 +3506,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         : null,
     [
       exchangePeers,
+      fetchStart,
       projectBotRows,
       messages,
       oldHistoryCutNow,
@@ -3464,6 +3530,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         transcriptListRows({
           window: transcriptWindow,
           rendered: renderedMessages,
+          projected: messages,
           splitLongTurns,
           oldHistory:
             oldHistoryCutNow?.kind === "fold"
@@ -3473,6 +3540,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         rowView,
       ),
     [
+      messages,
       oldHistoryCutNow,
       oldHistoryOpen,
       renderedMessages,
@@ -3481,6 +3549,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       transcriptWindow,
     ],
   );
+  if (projectBotRows && transcriptWindow?.invalidated === false) {
+    const last = chatRows.findLast((row) => row.ordinal !== null)?.ordinal;
+    const end = last === undefined || last === null ? null : last + 1;
+    if (drawnEnd !== end) setDrawnEnd(end);
+  }
 
   const firstRowMount = useRef<((row: HTMLElement) => void) | null>(null);
   const foldRow = useRef<HTMLDivElement | null>(null);
@@ -8779,16 +8852,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const messageId =
       request.kind === "boundary" ? request.rowId : request.messageId;
     const blockId = request.kind === "boundary" ? null : request.blockId;
-    const activityGroupId =
-      blockId === null
-        ? null
-        : activityGroupIdForBlock(
-            renderedMessagesRef.current,
-            messageId,
-            blockId,
-            backgroundToolBlockIdsRef.current,
-          );
-    if (activityGroupId !== null) {
+    const containers = containersOfBlock(
+      renderedMessagesRef.current,
+      messageId,
+      blockId,
+      backgroundToolBlockIdsRef.current,
+    );
+    for (const container of containers) {
       // NOT routed through requestMeasuredItemChange: this effect always
       // runs from a layout effect, and flushSync is a documented no-op (with
       // a console warning - "React cannot flush when React is already
@@ -8800,7 +8870,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // scrollToIndex can race a still-collapsed measurement on the first
       // frame. Same tradeoff this call already had; wrapping
       // it added a warning without actually closing the race.
-      activityGroupOpenStore.getState().setOpen(activityGroupId, true);
+      if (container.kind === "subagent")
+        useSubagentOpenStore.getState().setOpen(instanceId, container.id, true);
+      else activityGroupOpenStore.getState().setOpen(container.id, true);
     }
     // A row a closed old-history fold holds is not listed: open the fold, and
     // the landing below lands once its rows are.
@@ -8842,6 +8914,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     closeSubagentDrillIn,
     clearNavigationHighlight,
     courierSkin,
+    instanceId,
     releaseForExplicitNavigation,
     reportScrollRequestCancelled,
     scrollRequest?.requestId,
@@ -8953,50 +9026,59 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       mobileViewport: isMobileViewport,
     });
 
+  const blankPlaceholders =
+    projectBotRows &&
+    scrollMode === "following-end" &&
+    listRows.at(-1)?.kind === "hydrated";
+
   const timeline = (
     <PlaceholderPaintLogContext value={placeholderPaintLog}>
-      <ChatTimeline
-        oldHistory={timelineOldHistory}
-        rows={listRows}
-        rowIndex={listIndex}
-        readerAnchor={readerAnchor}
-        readerAnchorSourceForProp={readerAnchorSource}
-        onReaderAnchorSource={setReaderAnchorSource}
-        onVisibleRowRangeChange={onChatTimelineVisibleRowsChange}
-        taskTitle={taskTitle}
-        backgroundToolBlockIds={backgroundToolBlockIds}
-        getMessageActions={getMessageActions}
-        nextStepActions={nextStepActions}
-        listRef={chatTimelineRef}
-        onScroll={handleScroll}
-        initialScrollAtEnd={initialScrollAtEnd}
-        initialParkAtEnd={initialParkAtEnd}
-        initialScrollIndex={initialScrollIndexAnchor}
-        contentInsetEndAdjustment={endInset}
-        onFollowIntentChange={onFollowIntentChange}
-        onReaderGesture={handleTimelineReaderGesture}
-        onReaderContact={blockReveal.clearReveal}
-        followLatchRef={followLatchRef}
-        isFollowCorrectionSuppressed={isFollowCorrectionSuppressed}
-        resolveSuppressedEndLanding={resolveSuppressedEndLanding}
-        isReattachSuppressed={isReattachSuppressed}
-        isTailOutsideList={isTailOutsideList}
-        isFollowTailRowCurrent={isFollowTailRowCurrent}
-        onFollowProofComplete={completeFollowProof}
-        followIndexedRowCount={transcriptWindow?.rowCount}
-        followOmittedOrdinals={followOmittedOrdinals}
-        isFollowIndexedGapOmitted={isFollowIndexedGapOmitted}
-        isTranscriptWindowInvalidated={transcriptWindow?.invalidated === true}
-        navigationHighlightedMessageId={navigationHighlight?.messageId ?? null}
-        navigationHighlightedBlockId={navigationHighlight?.blockId ?? null}
-        navigationHighlightedGeneration={navigationHighlight?.generation}
-        rowHeightMemory={rowHeightMemory}
-        onItemSizeChanged={onChatTimelineItemSizeChanged}
-        onRowMount={onChatTimelineRowMount}
-        onListMetricsChange={onListMetricsChange}
-        data-testid="chat-messages-scroll"
-        data-scroll-mode={scrollMode}
-      />
+      <BlankPlaceholdersContext value={blankPlaceholders}>
+        <ChatTimeline
+          oldHistory={timelineOldHistory}
+          rows={listRows}
+          rowIndex={listIndex}
+          readerAnchor={readerAnchor}
+          readerAnchorSourceForProp={readerAnchorSource}
+          onReaderAnchorSource={setReaderAnchorSource}
+          onVisibleRowRangeChange={onChatTimelineVisibleRowsChange}
+          taskTitle={taskTitle}
+          backgroundToolBlockIds={backgroundToolBlockIds}
+          getMessageActions={getMessageActions}
+          nextStepActions={nextStepActions}
+          listRef={chatTimelineRef}
+          onScroll={handleScroll}
+          initialScrollAtEnd={initialScrollAtEnd}
+          initialParkAtEnd={initialParkAtEnd}
+          initialScrollIndex={initialScrollIndexAnchor}
+          contentInsetEndAdjustment={endInset}
+          onFollowIntentChange={onFollowIntentChange}
+          onReaderGesture={handleTimelineReaderGesture}
+          onReaderContact={blockReveal.clearReveal}
+          followLatchRef={followLatchRef}
+          isFollowCorrectionSuppressed={isFollowCorrectionSuppressed}
+          resolveSuppressedEndLanding={resolveSuppressedEndLanding}
+          isReattachSuppressed={isReattachSuppressed}
+          isTailOutsideList={isTailOutsideList}
+          isFollowTailRowCurrent={isFollowTailRowCurrent}
+          onFollowProofComplete={completeFollowProof}
+          followIndexedRowCount={transcriptWindow?.rowCount}
+          followOmittedOrdinals={followOmittedOrdinals}
+          isFollowIndexedGapOmitted={isFollowIndexedGapOmitted}
+          isTranscriptWindowInvalidated={transcriptWindow?.invalidated === true}
+          navigationHighlightedMessageId={
+            navigationHighlight?.messageId ?? null
+          }
+          navigationHighlightedBlockId={navigationHighlight?.blockId ?? null}
+          navigationHighlightedGeneration={navigationHighlight?.generation}
+          rowHeightMemory={rowHeightMemory}
+          onItemSizeChanged={onChatTimelineItemSizeChanged}
+          onRowMount={onChatTimelineRowMount}
+          onListMetricsChange={onListMetricsChange}
+          data-testid="chat-messages-scroll"
+          data-scroll-mode={scrollMode}
+        />
+      </BlankPlaceholdersContext>
     </PlaceholderPaintLogContext>
   );
 

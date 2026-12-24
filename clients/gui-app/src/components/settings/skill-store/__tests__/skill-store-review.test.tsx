@@ -7,6 +7,7 @@ import {
   SkillStoreShell,
   answered,
   byBot,
+  bySource,
   byPerson,
   diffLines,
   findNotice,
@@ -19,6 +20,8 @@ import {
   type ListedSkill,
   type Place,
   type WaitingChange,
+  openNeedsApproval,
+  openPageTab,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -61,9 +64,6 @@ function skillWith(
   });
 }
 
-// Traycer's own text, filed by a computer: neither a person nor a bot asked for it.
-const FILED_BY_TRAYCER = { person: null, bot: null, traycer: true };
-
 const CHANGE = waitingChange({
   version: "w1",
   name: "notes",
@@ -94,7 +94,7 @@ function shellWaiting(
 
 async function openReview(user: UserEvent): Promise<HTMLElement> {
   // The longest-waiting skill row is on top of Needs approval.
-  const strip = await screen.findByRole("region", { name: "Needs approval" });
+  const strip = await openNeedsApproval();
   await user.click(needsApprovalRowButtons(strip, false)[0]);
   return screen.findByRole("dialog");
 }
@@ -314,10 +314,7 @@ describe("the review of a change", () => {
       };
 
       /** The skill in use at Scribe alone, with a request filed for the whole environment. */
-      function inUseForScribe(
-        request: WaitingChange,
-        fields: Partial<ListedSkill>,
-      ): SkillStoreShell {
+      function inUseForScribe(request: WaitingChange): SkillStoreShell {
         return shellWaiting([request], {
           inUse: {
             version: "v1",
@@ -326,50 +323,8 @@ describe("the review of a change", () => {
             places: [SCRIBE],
             changedAt: TEN_MINUTES_AGO,
           },
-          ...fields,
         });
       }
-
-      it.each([
-        {
-          title: "puts a built-in's own copy back to Traycer's text",
-          proposed: "Traycer's text.\n",
-          chip: "Only Scribe",
-        },
-        {
-          title: "changes a built-in's own copy to a text of its own",
-          proposed: "A text of our own.\n",
-          chip: "All of Acme",
-        },
-      ])(
-        "shows $chip for a request for the environment that $title",
-        async ({ proposed, chip }) => {
-          const shell = inUseForScribe(
-            waitingChange({
-              version: "w1",
-              name: "notes",
-              places: [{ kind: "environment" }],
-            }),
-            { builtIn: { name: "notes", settled: "traycer-v1" } },
-          );
-          shell.addVersion(
-            "traycer-v1",
-            { "SKILL.md": "Traycer's text.\n" },
-            { name: "notes" },
-          );
-          shell.addVersion("w1", { "SKILL.md": proposed }, { name: "notes" });
-          mountSkillsPage(shell, "team", "admin");
-          const user = userEvent.setup();
-
-          const review = await openReview(user);
-
-          const header = headerOf(review);
-          expect(await within(header).findByText(chip)).toBeTruthy();
-          expect(
-            within(header).queryAllByText(/^(Only |All of |Everywhere)/),
-          ).toHaveLength(1);
-        },
-      );
 
       it("shows where the copy it removes applies for a request that deletes the skill", async () => {
         const shell = inUseForScribe(
@@ -379,7 +334,6 @@ describe("the review of a change", () => {
             gone: true,
             places: [{ kind: "environment" }],
           }),
-          {},
         );
         mountSkillsPage(shell, "team", "admin");
         const user = userEvent.setup();
@@ -604,11 +558,10 @@ describe("deciding", () => {
       },
     ]);
     await waitFor(() => {
-      expect(
-        screen.queryByRole("region", { name: "Needs approval" }),
-      ).toBeNull();
+      expect(screen.getByText("Nothing waits.")).toBeTruthy();
     });
     expect(screen.queryByRole("dialog")).toBeNull();
+    await openPageTab("Skills");
     const row = await screen.findByRole("button", { name: /^notes/ });
     expect(within(row).getByText("now")).toBeTruthy();
     expect(
@@ -648,10 +601,9 @@ describe("deciding", () => {
       },
     ]);
     await waitFor(() => {
-      expect(
-        screen.queryByRole("region", { name: "Needs approval" }),
-      ).toBeNull();
+      expect(screen.getByText("Nothing waits.")).toBeTruthy();
     });
+    await openPageTab("Skills");
     const row = await screen.findByRole("button", { name: /^notes/ });
     expect(within(row).getByText("10m")).toBeTruthy();
   });
@@ -1083,20 +1035,26 @@ describe("deciding", () => {
   });
 });
 
-describe("a change filed by Traycer on a built-in", () => {
-  it("reads Traycer as who asked in the strip and review, without saying the change is in use", async () => {
+describe("an update from the repository a skill was imported from", () => {
+  it("reads the repository as who asked in the strip and review, without saying the change is in use", async () => {
     const shell = shellWaiting(
-      [waitingChange({ version: "w1", name: "notes", by: FILED_BY_TRAYCER })],
-      { builtIn: { name: "notes", settled: "app-1" } },
+      [
+        waitingChange({
+          version: "w1",
+          name: "notes",
+          by: bySource("acme/skills"),
+        }),
+      ],
+      { source: { kind: "repo", label: "acme/skills" } },
     );
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
-    expect(strip.textContent).toMatch(/Traycer\s·\s/);
+    const strip = await openNeedsApproval();
+    expect(strip.textContent).toMatch(/acme\/skills\s·\s/);
 
     await user.click(needsApprovalRowButtons(strip, false)[0]);
 
-    await screen.findByText(/^Update from Traycer/);
+    await screen.findByText(/^Update from acme\/skills/);
     expect(screen.queryByText(/Already in use/)).toBeNull();
   });
 });

@@ -24,6 +24,10 @@ import type {
   SlackChannelRefusal,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
+  useBotSlackApp,
+  type BotSlackApp,
+} from "@/hooks/bot-connectors/use-bot-slack-app";
+import {
   BotConnectorSettingsError,
   botConnectorReadsOf,
   refreshBotConnectorReads,
@@ -80,6 +84,9 @@ export interface BotSettingsFieldWrite {
     | "install";
   readonly activatesDestination?: boolean;
   readonly write: () => Promise<boolean>;
+  /** Asks again what the write may have moved. Called after the Save's last
+   * write, because the others need settled reads. */
+  readonly reread?: () => Promise<void>;
 }
 
 /** A channel row as the form shows it: stored, or added and not yet saved. */
@@ -124,7 +131,6 @@ type HandleEdit = {
   readonly text: string;
 };
 
-type ChannelPanel = "add" | BotChannelProvider | null;
 type ChannelEdit = TouchedPicks | "removed";
 type ChannelEdits = Readonly<Record<string, ChannelEdit>>;
 
@@ -134,13 +140,10 @@ type ChannelEdits = Readonly<Record<string, ChannelEdit>>;
  * Only changes Save has not landed are held.
  */
 interface Draft {
-  readonly panel:
-    | "add"
-    | null
-    | {
-        readonly provider: BotChannelProvider;
-        readonly installKey: string | null;
-      };
+  readonly panel: {
+    readonly provider: BotChannelProvider;
+    readonly installKey: string | null;
+  } | null;
   readonly unavailable: readonly BotChannelProvider[];
   readonly rulesInstallKey: string | null;
   readonly installs: Partial<Record<BotChannelProvider, BotChannelUpdate>>;
@@ -161,8 +164,8 @@ interface Draft {
 export interface BotChannelsForm {
   readonly unavailable: readonly BotChannelProvider[];
   readonly discardUnavailable: () => void;
-  readonly panel: ChannelPanel;
-  readonly setPanel: (panel: ChannelPanel) => void;
+  readonly panel: BotChannelProvider | null;
+  readonly setPanel: (panel: BotChannelProvider | null) => void;
   readonly installs: Draft["installs"];
   readonly setInstall: (
     entry: ConnectedBotChannel,
@@ -171,7 +174,9 @@ export interface BotChannelsForm {
   readonly claimUrl: string | null;
   readonly bot: ConnectorBotKey;
   readonly canEdit: boolean;
+  /** The chat apps, without Slack where the bot has a Slack app of its own. */
   readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
+  readonly slackApp: BotSlackApp;
   /**
    * Telegram's Connect was pressed in this window for this bot and sign-in:
    * the channels read is sent again every few seconds until Telegram reads
@@ -238,6 +243,21 @@ function emptyDraft(stamp: string, client: BotConnectorSettingsClient): Draft {
     audienceEdit: null,
   };
 }
+
+function onlyRemovals(draft: Draft): Draft {
+  return {
+    ...draft,
+    installs: Object.fromEntries(
+      Object.entries(draft.installs).filter(([, edit]) => !edit.enabled),
+    ),
+    edits: Object.fromEntries(
+      Object.entries(draft.edits).filter(([, edit]) => edit === "removed"),
+    ),
+    added: [],
+    handleEdit: null,
+    audienceEdit: null,
+  };
+}
 function channelsFormSave(args: {
   readonly canEdit: boolean;
   readonly channelsErrored: boolean;
@@ -265,6 +285,20 @@ function channelsFormSave(args: {
   return writes;
 }
 
+/** The list names a bot's own Slack app as a handle, for older apps. */
+function withoutOwnSlack(
+  channels: UseQueryResult<ReadonlyArray<BotChannel>>,
+  slackApp: BotSlackApp,
+): UseQueryResult<ReadonlyArray<BotChannel>> {
+  if (!slackApp.own) return channels;
+  const others = (all: ReadonlyArray<BotChannel>) =>
+    all.filter((entry) => entry.provider !== "slack");
+  if (channels.isSuccess) return { ...channels, data: others(channels.data) };
+  if (channels.isRefetchError)
+    return { ...channels, data: others(channels.data) };
+  return channels;
+}
+
 /**
  * The bot's Channels section: available providers, Slack settings and who
  * may message the bot. Server reads use the bot's full key. Edits wait for
@@ -282,6 +316,8 @@ export function useBotChannelsForm(args: {
   /** The bot's look as saved, whose picture a Connect sends when needed. */
   readonly saved: SavedBotLook;
   readonly canEdit: boolean;
+  /** Drops every held edit except turning a channel off or removing one. */
+  readonly removalsOnly: boolean;
 }): BotChannelsForm {
   const { bot } = args;
   const viewer = useBotConnectorViewer();
@@ -289,22 +325,40 @@ export function useBotChannelsForm(args: {
   const queryClient = useQueryClient();
   const stamp = draftStamp(bot, viewer);
   const claim = useClaimableChannels(bot, stamp, viewer, canEdit);
-  const { channels } = claim;
+  const sendPicture = (
+    saved: SavedBotLook,
+    wanted: () => boolean,
+  ): Promise<void> =>
+    sendBotPicture({ queryClient, viewer, bot, saved, wanted });
+  // Slack is turned on only after this, so the press alone decides that the
+  // picture is wanted.
+  const connectPicture = (): Promise<void> =>
+    sendPicture(args.saved, () => true);
+  const slackApp = useBotSlackApp({
+    bot,
+    botName: args.botName,
+    stamp,
+    canEdit,
+    channels: claim.channels.data,
+    connectPicture,
+  });
+  const channels = withoutOwnSlack(claim.channels, slackApp);
   const slack = connectedSlack(channels.data);
   const installKey = slack?.installKey ?? null;
   const bindings = useSlackChannelBindingsQuery(bot, installKey);
   const options = useSlackChannelOptionsQuery(bot, installKey);
   const audience = useBotAudienceQuery(
     bot,
-    channelOffered(args.mentionRows, channels.data),
+    channelOffered(args.mentionRows, claim.channels.data),
   );
 
-  const { draft, update, updateLater, discardUnavailable } = useChannelDraft(
-    viewer,
-    stamp,
-    channels,
-    { rows: args.mentionRows === true, open: args.mentionOpen },
-  );
+  const {
+    draft: held,
+    update,
+    updateLater,
+    discardUnavailable,
+  } = useChannelDraft(viewer, stamp, channels, args.mentionOpen);
+  const draft = args.removalsOnly ? onlyRemovals(held) : held;
   const channelList = readStatusOf(bindings);
   const audienceRead = readStatusOf(audience);
   const audienceValue =
@@ -318,16 +372,7 @@ export function useBotChannelsForm(args: {
   const slackEdit = installs.slack;
   const handle = handleDraft(slack, draft, args.botName);
   const rename = slackEdit === undefined ? handle.rename : null;
-  const sendPicture = (
-    saved: SavedBotLook,
-    wanted: () => boolean,
-  ): Promise<void> =>
-    sendBotPicture({ queryClient, viewer, bot, saved, wanted });
-  // Slack is turned on only after this, so the press alone decides that the
-  // picture is wanted.
-  const installMutation = useBotChannelUpdateMutation(bot, () =>
-    sendPicture(args.saved, () => true),
-  );
+  const installMutation = useBotChannelUpdateMutation(bot, connectPicture);
   const context: WriteContext = {
     viewer,
     queryClient,
@@ -389,28 +434,21 @@ export function useBotChannelsForm(args: {
     bot,
     canEdit,
     ...claim,
+    channels,
+    slackApp,
     unavailable: draft.unavailable,
     discardUnavailable,
-    panel:
-      draft.panel === null || draft.panel === "add"
-        ? draft.panel
-        : draft.panel.provider,
+    panel: draft.panel?.provider ?? null,
     setPanel: (panel) =>
       updateLater((current) => ({
         ...current,
-        panel:
-          panel === null || panel === "add"
-            ? panel
-            : { provider: panel, installKey: null },
+        panel: panel === null ? null : { provider: panel, installKey: null },
       })),
     installs,
     setInstall: (entry, edit) =>
       update((current) => {
         const next = { ...current.installs };
-        if (
-          edit === null ||
-          (edit.enabled === entry.enabled && !("scopeKey" in edit))
-        )
+        if (edit === null || edit.enabled === entry.enabled)
           delete next[entry.provider];
         else next[entry.provider] = edit;
         if (entry.provider === "slack" && edit?.enabled === false) {
@@ -1526,7 +1564,7 @@ function useChannelDraft(
   viewer: BotConnectorViewer,
   stamp: string,
   channels: UseQueryResult<readonly BotChannel[]>,
-  mentions: MentionPanels,
+  mentionOpen: boolean,
 ) {
   const { client } = viewer;
   const owns = (candidate: Draft): boolean =>
@@ -1548,7 +1586,7 @@ function useChannelDraft(
   const checked = reconcilePanel(
     channels.isSuccess ? markUnavailable(draft, channels.data) : draft,
     channels,
-    mentions,
+    mentionOpen,
   );
   if (checked !== draft) setHeld(checked);
   // Keep unavailable choices in the held draft. Never apply them to the
@@ -1570,23 +1608,6 @@ function channelOffered(
   return Boolean(channels?.length) || mentionRows === true;
 }
 
-interface MentionPanels {
-  /** Mention rows are listed, so Add channel keeps an anchor. */
-  readonly rows: boolean;
-  readonly open: boolean;
-}
-
-export function hasInstalledRow(
-  entry: BotChannel,
-  installs: Draft["installs"],
-): entry is ConnectedBotChannel {
-  return (
-    entry.state === "connected" &&
-    (entry.provider === "telegram" ||
-      (installs[entry.provider]?.enabled ?? entry.enabled))
-  );
-}
-
 // A menu belongs to the install it opened on. Retire it independently of
 // any edits, including when a failed refresh leaves old data in the cache.
 // The editor shows one menu at a time: an open mention menu, including one a
@@ -1594,19 +1615,13 @@ export function hasInstalledRow(
 function reconcilePanel(
   draft: Draft,
   channels: UseQueryResult<readonly BotChannel[]>,
-  mentions: MentionPanels,
+  mentionOpen: boolean,
 ): Draft {
   const { panel } = draft;
   if (panel === null) return draft;
-  if (mentions.open) return { ...draft, panel: null };
+  if (mentionOpen) return { ...draft, panel: null };
   if (channels.isPending) return draft;
   if (channels.isError) return { ...draft, panel: null };
-  if (panel === "add") {
-    const hasAnchor =
-      mentions.rows ||
-      channels.data.some((entry) => hasInstalledRow(entry, draft.installs));
-    return hasAnchor ? draft : { ...draft, panel: null };
-  }
   const { provider, installKey } = panel;
   const entry = channels.data.find((item) => item.provider === provider);
   if (

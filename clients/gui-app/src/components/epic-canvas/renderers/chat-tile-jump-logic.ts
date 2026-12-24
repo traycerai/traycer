@@ -1,8 +1,11 @@
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { TranscriptRowLocator } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
-import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import type {
+  ChatMessage as ChatMessageModel,
+  MessageSegment,
+} from "@/stores/composer/chat-store";
 import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import type {
   ChatApprovalState,
@@ -191,15 +194,10 @@ function personReplyAnchor(
     readonly text: string;
   }> = [];
   const visit = (rowId: string, node: SegmentBlockNode): void => {
-    if (
-      "kind" in node &&
-      node.kind === "tool" &&
-      node.agentMessageSend !== null &&
-      node.agentMessageSend.receiverAgentId === COURIER_PERSON_RECIPIENT &&
-      node.status === "completed" &&
-      node.error === null
-    ) {
-      const text = node.agentMessageSend.message.trim();
+    const message =
+      "kind" in node && node.kind === "tool" ? personMessageOf(node) : null;
+    if (message !== null && message.reached) {
+      const text = message.text.trim();
       if (text.length > 0) {
         sends.push({ messageId: rowId, blockId: node.id, text });
       }
@@ -262,6 +260,58 @@ export function receiptAnchorBlockId(
       node.agentMessageReceipt !== null &&
       node.agentMessageReceipt.messageId === messageId
     ) {
+      return node.id;
+    }
+    for (const child of segmentBlockChildren(node)) {
+      const found = visit(child);
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  for (const message of messages) {
+    for (const segment of message.segments) {
+      const found = visit(segment);
+      if (found !== null) return found;
+    }
+  }
+  return null;
+}
+
+/**
+ * A `request` target as the block that draws the request, or the target
+ * unchanged while nothing held names that block. `openBlockId` is the block
+ * the chat's open requests give, which places a card whose row is cold; a
+ * request already answered is found by the stamp on its rendered card.
+ */
+export function resolveRequestJumpTarget(
+  messages: ReadonlyArray<ChatMessageModel>,
+  target: ChatTranscriptJumpTarget,
+  openBlockId: string | null,
+): ChatTranscriptJumpTarget {
+  if (target.kind !== "request") return target;
+  const blockId =
+    openBlockId ?? stampedRequestBlockId(messages, target.requestId);
+  return blockId === null ? target : { kind: "block", blockId };
+}
+
+function requestIdOfSegment(segment: MessageSegment): string | null {
+  switch (segment.kind) {
+    case "tool":
+    case "approval":
+      return segment.request?.requestId ?? null;
+    case "file_change":
+      return segment.request?.stamp.requestId ?? null;
+    default:
+      return null;
+  }
+}
+
+function stampedRequestBlockId(
+  messages: ReadonlyArray<ChatMessageModel>,
+  requestId: string,
+): string | null {
+  const visit = (node: SegmentBlockNode): string | null => {
+    if ("kind" in node && requestIdOfSegment(node) === requestId) {
       return node.id;
     }
     for (const child of segmentBlockChildren(node)) {
@@ -429,6 +479,9 @@ export function coldJumpOrdinal(
     case "first-message":
       return transcriptWindow.skeleton[0] === undefined ? null : 0;
     case "end":
+      return null;
+    // Its block is not known yet; once it is, the target is that `block`.
+    case "request":
       return null;
     case "approval":
       // Composer-pending tool/file-edit approvals never reach here with a

@@ -8,6 +8,7 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import {
+  useEpicAwaitsConversion,
   useEpicChatBackupHasNoCloudTask,
   useRegisteredEpicActiveAgentIds,
 } from "@/lib/epic-selectors";
@@ -89,12 +90,14 @@ export function useEpicChatBackupStatus(
   // disabled rather than the result discarded: there is nothing worth polling
   // for while the answer is known to be structural.
   const noCloudTask = useEpicChatBackupHasNoCloudTask();
+  // The host refuses this read until the task is converted.
+  const awaitsConversion = useEpicAwaitsConversion();
   const query = useHostQuery({
     cacheKeyIdentity: undefined,
     client,
     method: "epic.chatBackupStatus",
     params: { epicId },
-    options: { poll: true, enabled: !noCloudTask },
+    options: { poll: true, enabled: !noCloudTask && !awaitsConversion },
   });
   const workingChatIds = useRegisteredEpicActiveAgentIds(epicId);
   const chatsById = useEpicChatProjections(epicId);

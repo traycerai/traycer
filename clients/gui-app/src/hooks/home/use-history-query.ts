@@ -163,10 +163,17 @@ function useHistoryTaskContexts(
       : authorizedComputerId;
   // History's identity includes unverified sessions for local rows. The
   // context lookup can spend cloud authority, so it needs the actual verdict.
-  return useEpicGetTaskContexts(taskIds, userId, {
-    enabled: cloudAuthorized && peerId !== null,
+  const enabled = cloudAuthorized && peerId !== null;
+  const contexts = useEpicGetTaskContexts(taskIds, userId, {
+    enabled,
     hostId: peerId,
   });
+  return {
+    ...contexts,
+    // A query's own `refetch` runs a disabled lookup too, and with no computer
+    // serving that lookup can only fail.
+    refresh: enabled && taskIds.length > 0 ? contexts.refetch : null,
+  };
 }
 
 function useHistoryCreatedSortAvailable(
@@ -614,13 +621,17 @@ export function useHistoryQuery(
     worktreesByEpicId,
   ]);
 
+  const refreshContexts = taskContexts.refresh;
   const refetch = useCallback(async () => {
     const [tasks] = await Promise.all([
       refetchCloudTasks(),
       organization?.refresh(),
+      authorizesCloudCapability(useAuthStore.getState().status)
+        ? refreshContexts?.()
+        : undefined,
     ]);
     return tasks;
-  }, [refetchCloudTasks, organization]);
+  }, [refetchCloudTasks, organization, refreshContexts]);
   const isHydratingSearchMatches =
     (isPullRequestNumberQuery && activityIndex.isFetching) ||
     taskContexts.isFetching;

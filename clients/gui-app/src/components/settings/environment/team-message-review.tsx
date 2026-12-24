@@ -27,8 +27,7 @@ import {
 } from "@/hooks/environment/team/use-a2a-screening-policy-query";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
-import { messageReviewEditorSupported } from "@/lib/a2a-review/message-review-gate";
-import { openA2aReviewQueue } from "@/lib/a2a-review/open-a2a-review-queue";
+import { InlineReviewQueue } from "@/components/a2a-review/a2a-review-queue-dialog";
 import { useConfigurationSource } from "./configuration-source";
 import { ConfigurationConflict } from "./configuration-conflict";
 import { ConfigurationReadFailed } from "./team-read-failed";
@@ -62,7 +61,7 @@ const MODE_DESCRIPTION: Readonly<Record<EnvironmentA2aScreeningMode, string>> =
 const utf8 = new TextEncoder();
 
 /**
- * A team environment's review queue and, in development builds, its policy
+ * A team's review queue and its policy
  * editor, for current Admins with a verified session. The editor belongs to
  * one session in one environment: a sign-out, another account, the
  * same account signed in again, a regained cloud verdict, or another
@@ -91,10 +90,6 @@ export function TeamMessageReview(): ReactNode {
       >
         {null}
       </SettingsPanelShell>
-    );
-  if (!messageReviewEditorSupported())
-    return (
-      <MessageReviewSection environmentId={source.environmentId} body={null} />
     );
   return (
     <MessageReviewBlock
@@ -298,7 +293,18 @@ function MessageReviewBlock(props: {
     body = (
       <ConfigurationReadFailed page="message review" onRetry={read.retry} />
     );
-  return <MessageReviewSection environmentId={environmentId} body={body} />;
+  return (
+    <SettingsPanelShell
+      title="Message review"
+      wide
+      bodyClassName="flex flex-col gap-5 overflow-visible rounded-none border-none bg-transparent"
+    >
+      <div className="flex flex-col gap-4 rounded-xl border border-border/60 bg-card/40 p-4 @container">
+        {body}
+      </div>
+      <InlineReviewQueue environmentId={environmentId} />
+    </SettingsPanelShell>
+  );
 }
 
 function MessageReviewEditor(props: {
@@ -352,52 +358,56 @@ function MessageReviewEditor(props: {
   return (
     <>
       {state.conflict ? <ConfigurationConflict changedBy={null} /> : null}
-      <div className="flex flex-col gap-2">
-        <SettingsSegmentedControl
-          value={policy.mode}
-          options={modeOptions(policy.mode, props.canChooseAuto)}
-          ariaLabel="Message review"
-          disabled={pending}
-          onChange={(mode) => send(policy.revision, { kind: "mode", mode })}
-        />
-        {pending && mutation.variables.change.kind === "mode" ? (
-          <span
-            role="status"
-            className="flex items-center gap-1 text-ui-xs text-muted-foreground"
-          >
-            <MutedAgentSpinner />
-            Saving review mode…
-          </span>
-        ) : null}
-        <p className="text-ui-xs text-muted-foreground">
-          {MODE_DESCRIPTION[policy.mode]}
-        </p>
-        <p className="text-ui-xs text-muted-foreground">
-          Auto counts toward your team's usual AI usage. Admins review messages
-          it flags, is unsure about, or can't check.
-        </p>
-        {props.canChooseAuto ? null : (
+      <div className="grid gap-4 @3xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+        <div className="flex flex-col gap-2">
+          <SettingsSegmentedControl
+            value={policy.mode}
+            options={modeOptions(policy.mode, props.canChooseAuto)}
+            ariaLabel="Message review"
+            disabled={pending}
+            onChange={(mode) => send(policy.revision, { kind: "mode", mode })}
+          />
+          {pending && mutation.variables.change.kind === "mode" ? (
+            <span
+              role="status"
+              className="flex items-center gap-1 text-ui-xs text-muted-foreground"
+            >
+              <MutedAgentSpinner />
+              Saving review mode…
+            </span>
+          ) : null}
           <p className="text-ui-xs text-muted-foreground">
-            Auto isn't available to turn on right now.
+            {MODE_DESCRIPTION[policy.mode]}
           </p>
-        )}
+          <p className="text-ui-xs text-muted-foreground">
+            Auto counts toward your team's usual AI usage. Admins review
+            messages it flags, is unsure about, or can't check.
+          </p>
+          {props.canChooseAuto ? null : (
+            <p className="text-ui-xs text-muted-foreground">
+              Auto isn't available to turn on right now.
+            </p>
+          )}
+        </div>
+        <InstructionsField
+          view={view}
+          pending={pending}
+          saving={savingInstructions}
+          canReset={policy.guide !== null}
+          onChange={(text) =>
+            setState((current) => ({
+              ...current,
+              draft: editedDraft(policy, current.draft, text),
+            }))
+          }
+          onSave={() =>
+            send(view.revision, { kind: "guide", guide: view.text })
+          }
+          onReset={() =>
+            setResetting({ revision: policy.revision, guide: policy.guide })
+          }
+        />
       </div>
-      <InstructionsField
-        view={view}
-        pending={pending}
-        saving={savingInstructions}
-        canReset={policy.guide !== null}
-        onChange={(text) =>
-          setState((current) => ({
-            ...current,
-            draft: editedDraft(policy, current.draft, text),
-          }))
-        }
-        onSave={() => send(view.revision, { kind: "guide", guide: view.text })}
-        onReset={() =>
-          setResetting({ revision: policy.revision, guide: policy.guide })
-        }
-      />
       <UnsavedInstructions text={state.unsaved} />
       {state.issue === null ? null : (
         <p role="status" className="text-ui-sm text-muted-foreground">
@@ -499,32 +509,5 @@ function UnsavedInstructions(props: {
         data-testid="team-message-review-unsaved"
       />
     </div>
-  );
-}
-
-function MessageReviewSection(props: {
-  readonly environmentId: string;
-  readonly body: ReactNode;
-}): ReactNode {
-  return (
-    <SettingsPanelShell
-      title="Message review"
-      bodyClassName="overflow-visible rounded-none border-none bg-transparent"
-      headerAction={
-        <Button
-          type="button"
-          onClick={() =>
-            openA2aReviewQueue({
-              hostId: null,
-              environmentId: props.environmentId,
-            })
-          }
-        >
-          Open review queue
-        </Button>
-      }
-    >
-      {props.body}
-    </SettingsPanelShell>
   );
 }

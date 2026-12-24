@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { NoMatchState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import {
   settleUsageBotSettings,
   openUsageBotSettings,
@@ -115,8 +116,10 @@ export function ConnectorCatalogueRow(
     !props.canEdit || (attempt?.state.kind === "failed" && props.connected)
       ? null
       : attempt;
+  // A failed attempt took nothing from the row: its line joins the rest.
+  const idle = !connection || connection.state.kind === "failed";
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-border/60 p-3">
+    <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 rounded-lg border border-border/60 p-3">
       <span className="flex min-w-0 grow items-center gap-3">
         <ConnectorMark name={props.name} catalogueId={props.catalogueId} />
         <span className="flex min-w-0 flex-col">
@@ -129,14 +132,15 @@ export function ConnectorCatalogueRow(
         </span>
       </span>
       {props.connected && !connection ? (
-        <span role="status">Connected</span>
+        <span role="status" className="sr-only">
+          Connected
+        </span>
       ) : null}
-      {connection ? (
-        <ConnectorReturnControls view={connection} />
-      ) : (
+      {idle ? (
         <ConnectorUsage service={props.service} usage={props.usage} />
-      )}
-      {!connection || connection.state.kind === "failed" ? props.actions : null}
+      ) : null}
+      {connection ? <ConnectorReturnControls view={connection} /> : null}
+      {idle ? props.actions : null}
     </div>
   );
 }
@@ -186,11 +190,7 @@ function UsageDisclosure(props: {
       >
         <span aria-hidden="true" className="flex items-center gap-0.5">
           {bots.slice(0, 3).map((bot) => (
-            <BotMascot
-              key={usageBotKey(bot)}
-              chatId={bot.botChatId}
-              appearance={null}
-            />
+            <UsageBotMascot key={usageBotKey(bot)} bot={bot} size="xs" />
           ))}
         </span>
         {bots.length === 1 ? "1 bot" : bots.length + " bots"}
@@ -198,6 +198,33 @@ function UsageDisclosure(props: {
       </Button>
       {expanded ? <UsageBotList {...props} /> : null}
     </>
+  );
+}
+
+/** An open task's own row is newer than the picture the usage read carried. */
+function UsageBotMascot(props: {
+  readonly bot: ConnectorUsageBot;
+  readonly size: "xs" | "sm";
+}): ReactNode {
+  const { bot, size } = props;
+  return (
+    <OpenTaskChatMark
+      epicId={bot.taskId}
+      chat={{
+        chatId: bot.botChatId,
+        ownerUserId: bot.botOwnerKey,
+        hostId: null,
+      }}
+      className="size-3.5"
+      mascotSize={size}
+      fallback={
+        <BotMascot
+          chatId={bot.botChatId}
+          appearance={bot.appearance ?? null}
+          size={size}
+        />
+      }
+    />
   );
 }
 
@@ -248,7 +275,7 @@ function UsageBotList(props: {
           key={usageBotKey(bot)}
           className="flex min-w-0 items-center gap-2 py-2"
         >
-          <BotMascot chatId={bot.botChatId} appearance={null} size="sm" />
+          <UsageBotMascot bot={bot} size="sm" />
           <span className="min-w-0 flex-1 truncate text-ui-sm">
             {bot.title}
           </span>

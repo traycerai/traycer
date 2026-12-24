@@ -90,12 +90,69 @@ import {
  * admitted, on any move of its sign-in.
  */
 export function A2aReviewQueueDialogHost(): ReactNode {
+  const narrow = useIsNarrowWindow();
+  return <QueueOpening owner={null} narrow={narrow} />;
+}
+
+/** A notification can take over the queue. Resume with fresh reads on close. */
+export function InlineReviewQueue({
+  environmentId,
+}: {
+  readonly environmentId: string;
+}): ReactNode {
+  const [owner] = useState(() => Symbol());
+  const occupied = useA2aReviewQueueStore(
+    (state) => state.target !== null && state.target.inlineOwner !== owner,
+  );
+  const ref = useRef<HTMLDivElement>(null);
+  const [narrow, setNarrow] = useState(true);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (node === null) return;
+    // Settings can share the window with two sidebars or sit inside a sheet.
+    const measure = () => setNarrow(node.clientWidth < 720);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    if (occupied || useA2aReviewQueueStore.getState().target !== null) return;
+    useA2aReviewQueueStore
+      .getState()
+      .open({ environmentId, hostId: null, inlineOwner: owner });
+    return () => {
+      const state = useA2aReviewQueueStore.getState();
+      if (state.target?.inlineOwner === owner) state.close();
+    };
+  }, [environmentId, occupied, owner]);
+  return (
+    <div
+      ref={ref}
+      data-testid="inline-review-queue"
+      className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border/60 bg-card/40"
+    >
+      <QueueOpening owner={owner} narrow={narrow} />
+    </div>
+  );
+}
+
+function QueueOpening({
+  owner,
+  narrow,
+}: {
+  readonly owner: symbol | null;
+  readonly narrow: boolean;
+}): ReactNode {
   const target = useA2aReviewQueueStore((state) => state.target);
   const openingId = useA2aReviewQueueStore((state) => state.openingId);
   const viewerId = useA2aReviewQueueStore((state) => state.viewerId);
   const lifetime = useA2aReviewQueueStore((state) => state.signal);
-  return target === null || lifetime === null ? null : (
-    <A2aReviewQueueDialog
+  return target === null ||
+    lifetime === null ||
+    (target.inlineOwner ?? null) !== owner ? null : (
+    <ReviewQueue
+      narrow={narrow}
       key={openingId}
       target={target}
       openingId={openingId}
@@ -273,10 +330,11 @@ function QueueHeader(props: { readonly teamLabel: string | null }): ReactNode {
 }
 
 /**
- * What the dialog shows under its title: the desk while the queue answers,
+ * Shared by Settings and notifications: the desk while the queue answers,
  * else the state it is in, with the session's counts once it was refused.
  */
 function QueueContent(props: {
+  readonly inline: boolean;
   readonly view: A2aReviewQueueView;
   readonly summary: A2aReviewSessionCounts;
   readonly refreshing: boolean;
@@ -286,21 +344,25 @@ function QueueContent(props: {
   ) => ReactNode;
 }): ReactNode {
   const { view } = props;
-  if (view.kind === "ready") return props.renderDesk(view);
+  if (view.kind === "ready") {
+    const desk = props.renderDesk(view);
+    return props.inline ? (
+      <div className="flex h-[68dvh] min-h-0 flex-col">{desk}</div>
+    ) : (
+      desk
+    );
+  }
   return (
-    <>
-      <QueueStateMessage
-        view={view}
-        summary={
-          view.kind === "refused"
-            ? a2aReviewSessionSummary(props.summary, view.reason)
-            : null
-        }
-        retrying={props.refreshing}
-        onRetry={props.onRefresh}
-      />
-      <DialogFooter showCloseButton />
-    </>
+    <QueueStateMessage
+      view={view}
+      summary={
+        view.kind === "refused"
+          ? a2aReviewSessionSummary(props.summary, view.reason)
+          : null
+      }
+      retrying={props.refreshing}
+      onRetry={props.onRefresh}
+    />
   );
 }
 
@@ -420,7 +482,8 @@ function stateCopy(
   }
 }
 
-function A2aReviewQueueDialog(props: {
+function ReviewQueue(props: {
+  readonly narrow: boolean;
   readonly target: A2aReviewQueueTarget;
   readonly openingId: number;
   /** The viewer this opening was admitted for; `null` until admitted. */
@@ -438,7 +501,8 @@ function A2aReviewQueueDialog(props: {
   const listSupport = useHostMethodSupport(hostId, "a2aReview.list");
   const readSupport = useHostMethodSupport(hostId, "a2aReview.read");
   const decideSupport = useHostMethodSupport(hostId, "a2aReview.decide");
-  const narrow = useIsNarrowWindow();
+  const { narrow } = props;
+  const inline = props.target.inlineOwner !== undefined;
   // Once any call is refused the queue stops answering for this person until
   // it is opened again: nothing is read, and only counts are kept. A list,
   // read or decide answer latches it in the store as it arrives
@@ -573,6 +637,41 @@ function A2aReviewQueueDialog(props: {
     for (const page of list.queries) void page.refetch();
   };
 
+  const content = (
+    <QueueContent
+      inline={inline}
+      view={view}
+      summary={sessionCounts}
+      refreshing={refreshing}
+      onRefresh={refresh}
+      renderDesk={(ready) => (
+        <A2aReviewQueueDesk
+          ready={ready}
+          desk={desk}
+          naming={names.naming}
+          environmentLabels={names.environmentLabels}
+          bodies={bodyStates(readIds, reads)}
+          onRetryBody={(reviewId) => {
+            void readsById.get(reviewId)?.refetch();
+          }}
+          narrow={narrow}
+          canDecide={decideSupport === true}
+          pendingDecision={
+            decide.isPending ? decide.variables.request.decision : null
+          }
+          inline={inline}
+          settingsHint={!inline && names.settingsHint}
+          refreshing={refreshing}
+          onRefresh={refresh}
+          onLoadMore={() => {
+            desk.dispatch({ type: "earmark", index: list.answers.length });
+            list.loadMore();
+          }}
+        />
+      )}
+    />
+  );
+  if (inline) return content;
   return (
     <Dialog
       open
@@ -590,36 +689,8 @@ function A2aReviewQueueDialog(props: {
         data-testid="a2a-review-queue-dialog"
       >
         <QueueHeader teamLabel={names.teamLabel} />
-        <QueueContent
-          view={view}
-          summary={sessionCounts}
-          refreshing={refreshing}
-          onRefresh={refresh}
-          renderDesk={(ready) => (
-            <A2aReviewQueueDesk
-              ready={ready}
-              desk={desk}
-              naming={names.naming}
-              environmentLabels={names.environmentLabels}
-              bodies={bodyStates(readIds, reads)}
-              onRetryBody={(reviewId) => {
-                void readsById.get(reviewId)?.refetch();
-              }}
-              narrow={narrow}
-              canDecide={decideSupport === true}
-              pendingDecision={
-                decide.isPending ? decide.variables.request.decision : null
-              }
-              settingsHint={names.settingsHint}
-              refreshing={refreshing}
-              onRefresh={refresh}
-              onLoadMore={() => {
-                desk.dispatch({ type: "earmark", index: list.answers.length });
-                list.loadMore();
-              }}
-            />
-          )}
-        />
+        {content}
+        {view.kind !== "ready" ? <DialogFooter showCloseButton /> : null}
       </DialogContent>
     </Dialog>
   );

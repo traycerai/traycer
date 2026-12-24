@@ -311,6 +311,7 @@ function SampleRailTile(props: {
       buttonRef={ref}
       handleListeners={undefined}
       panelId={leftPanelIdForRailRegion(props.regionId)}
+      attentionPanelIds={[leftPanelIdForRailRegion(props.regionId)]}
       label={props.label}
       orientation="horizontal"
       active={props.active}

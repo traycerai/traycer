@@ -42,7 +42,6 @@ import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
 import type { OpenChatSubscribeWindowedServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { SandboxAppRequestHandler } from "@/lib/sandbox/bridge-host";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { resetChatAttachmentHostSupport } from "@/lib/attachments/use-chat-image-fetcher";
 import {
@@ -264,7 +263,6 @@ type AcceptedUserMessage = Extract<
 
 // One hash per case: a resolved hash is served from the app-wide image cache.
 const CLOUD_IMAGE_HASH = "c".repeat(64);
-const OLDER_CLOUD_IMAGE_HASH = "d".repeat(64);
 const LIVE_IMAGE_HASH = "e".repeat(64);
 const MOVED_IMAGE_HASH = "9".repeat(64);
 const POOL_BYTES_BASE64 = "AQID";
@@ -532,7 +530,6 @@ async function openChat(input: {
   readonly snapshotMessages: readonly SnapshotMessage[];
   readonly poolHandlers: Parameters<ReadAtRestPeers["setPoolHandlers"]>[0];
   /** A hash the task document's attachment map holds. */
-  readonly documentHash: string | null;
   /** What a live computer answers; `null` keeps it offline. */
   readonly computerHandlers:
     | Parameters<ReadAtRestPeers["setComputerHandlers"]>[0]
@@ -553,17 +550,6 @@ async function openChat(input: {
   );
   if (input.serving.state !== "at-rest") {
     await ownerComesBack(mounted, input.serving, POOL_VIEWER_ACCESS);
-  }
-  const { documentHash } = input;
-  if (documentHash !== null) {
-    __getOpenEpicRegistryForTests()
-      .peek(EPIC_ID)
-      ?.store.setState({
-        readAttachmentBytes: (hash) =>
-          Promise.resolve(
-            hash === documentHash ? new Uint8Array([9, 9]) : null,
-          ),
-      });
   }
   for (const message of input.messages) {
     appendMessage(streams[streams.length - 1].callbacks, message);
@@ -651,7 +637,6 @@ describe("a chat read from Traycer cloud: its images", () => {
     poolServes(["epic.readChatAttachment"]);
     const { peers } = await openChat({
       serving: AT_REST,
-      documentHash: null,
       computerHandlers: null,
       messages: [userMessageWithImage(CLOUD_IMAGE_HASH)],
       snapshotMessages: [],
@@ -667,33 +652,6 @@ describe("a chat read from Traycer cloud: its images", () => {
     expect(attachmentRequestsTo(peers.computer)).toEqual([]);
   });
 
-  it("falls back to the task document's copy after one cloud request when an older cloud lacks the method", async () => {
-    poolServes(["epic.readChatAttachment"]);
-    const { peers } = await openChat({
-      serving: AT_REST,
-      computerHandlers: null,
-      messages: [userMessageWithImage(OLDER_CLOUD_IMAGE_HASH)],
-      snapshotMessages: [],
-      documentHash: OLDER_CLOUD_IMAGE_HASH,
-      poolHandlers: {
-        "epic.readChatAttachment": () => {
-          throw new HostRpcError({
-            code: "E_HOST_UNSUPPORTED",
-            message: "epic.readChatAttachment is not served by this host",
-            requestId: "req-pool",
-            method: "epic.readChatAttachment",
-            fatalDetails: null,
-          });
-        },
-      },
-    });
-    await waitFor(() => {
-      expect(renderedImage()).not.toBeNull();
-    });
-    expect(attachmentRequestsTo(peers.pool)).toHaveLength(1);
-    expect(attachmentRequestsTo(peers.computer)).toEqual([]);
-  });
-
   it("keeps reading from the owner computer while it serves the chat live", async () => {
     poolServes(["epic.readChatAttachment"]);
     recordNegotiatedHostManifest(COMPUTER_ENTRY.hostId, {
@@ -701,7 +659,6 @@ describe("a chat read from Traycer cloud: its images", () => {
     });
     const { peers } = await openChat({
       serving: OWNER_LIVE,
-      documentHash: null,
       messages: [userMessageWithImage(LIVE_IMAGE_HASH)],
       snapshotMessages: [],
       poolHandlers: readImageFromPool(),
@@ -724,7 +681,6 @@ describe("a chat read from Traycer cloud: its files and diffs", () => {
     saved.saveBlobToDisk.mockResolvedValue(null);
     const { peers } = await openChat({
       serving: AT_REST,
-      documentHash: null,
       computerHandlers: null,
       messages: [userMessageWithFile()],
       snapshotMessages: [],
@@ -755,7 +711,6 @@ describe("a chat read from Traycer cloud: its files and diffs", () => {
     computerIs("unreachable");
     const { peers } = await openChat({
       serving: AT_REST,
-      documentHash: null,
       computerHandlers: null,
       messages: [],
       snapshotMessages: [assistantMessageWithFileChange()],
@@ -783,7 +738,6 @@ describe("a chat read from Traycer cloud: its files and diffs", () => {
     tabHostState.hostId = POOL_HOST_ID;
     await openChat({
       serving: AT_REST,
-      documentHash: null,
       computerHandlers: null,
       messages: [],
       snapshotMessages: [assistantMessageWithFileChange()],
@@ -803,7 +757,6 @@ describe("a chat read from Traycer cloud: its files and diffs", () => {
   async function openFileChangeRow(): Promise<Opened> {
     const opened = await openChat({
       serving: AT_REST,
-      documentHash: null,
       computerHandlers: null,
       messages: [],
       snapshotMessages: [assistantMessageWithFileChange()],
@@ -851,7 +804,6 @@ describe("a chat that moves between Traycer cloud and its computer", () => {
     });
     const { mounted, peers } = await openChat({
       serving: AT_REST,
-      documentHash: null,
       computerHandlers: readImageFromPool(),
       messages: [userMessageWithImage(MOVED_IMAGE_HASH)],
       snapshotMessages: [],
@@ -896,7 +848,6 @@ describe("an MCP App in a chat the cloud serves while its computer is reachable"
   it("sends the app's call to the computer, and draws no offline notice", async () => {
     const { peers } = await openChat({
       serving: AT_REST,
-      documentHash: null,
       computerHandlers: {
         "chat.mcpApp.callTool": () => ({
           kind: "result",
@@ -1058,7 +1009,6 @@ describe("a feedback draft in a chat Traycer cloud serves", () => {
   async function openDraftAtRest(): Promise<Opened> {
     const opened = await openChat({
       serving: AT_REST,
-      documentHash: null,
       computerHandlers: null,
       messages: [],
       snapshotMessages: [assistantMessageWithFeedbackDraft()],
@@ -1347,7 +1297,6 @@ describe("a chat link in a tile bound to Traycer cloud", () => {
     tabHostState.hostId = POOL_HOST_ID;
     await openChat({
       serving: AT_REST,
-      documentHash: null,
       computerHandlers: null,
       messages: [],
       snapshotMessages: [assistantMessageWithArtifactLink()],

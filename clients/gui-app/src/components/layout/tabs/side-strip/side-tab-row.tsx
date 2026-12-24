@@ -24,6 +24,7 @@ import { SideTabMeter, type SideTabLiveAgents } from "./agent-meter";
 import { TaskCountPings, type TaskCounts } from "./count-ping";
 import type { RailBadgeKind } from "./rail-badge-kind";
 import {
+  SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_ACCENT_BAR_CLASS,
   SIDE_TAB_ACCENT_MORE_CLASS,
   SIDE_TAB_ACCENT_MORE_DOT_CLASS,
@@ -49,10 +50,7 @@ import {
 } from "./side-strip-tokens";
 import { UnreadWord } from "./unread-word";
 import { useTouchPress } from "./use-touch-press";
-import {
-  LIST_ROW_HOVER_CLASS,
-  LIST_ROW_SELECTED_CLASS,
-} from "@/components/ui/list-row";
+import { LIST_ROW_HOVER_CLASS } from "@/components/ui/list-row";
 export type SideTabRowVariant = "expanded" | "collapsed";
 
 /**
@@ -409,7 +407,7 @@ function expandedFill(
   const half = props.shape !== "row";
   if (props.active) {
     return cn(
-      half ? SIDE_SPLIT_HALF_FOCUSED_CLASS : LIST_ROW_SELECTED_CLASS,
+      half ? SIDE_SPLIT_HALF_FOCUSED_CLASS : SIDE_TAB_ACTIVE_CLASS,
       "text-foreground",
     );
   }

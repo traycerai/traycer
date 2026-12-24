@@ -32,12 +32,10 @@ import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-trans
 import { hostSupportsPublicationRedirectRevision } from "@/hooks/chats/use-chat-publication-targets";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useEpicAwaitsConversion } from "@/lib/epic-selectors";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import {
-  GUI_PROJECTS_EPIC_DOC_REPLICA,
-  isChatVisibleToUser,
-} from "@/stores/epics/open-epic/projection-helpers";
+import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 // Publication-target entries can outlive any one record-list query. A new
@@ -105,6 +103,8 @@ interface ListDispatch {
   readonly refsSeq: number;
   readonly refsViewerGeneration: number;
   readonly generation: string;
+  // The generation without its gaps: what a pending snapshot must match.
+  readonly source: string;
   readonly sentStamp: boolean;
   readonly viewerUserId: string;
   // A first request can learn its own version from the opening handshake.
@@ -378,10 +378,9 @@ export function useEpicSyncChatRecords(
   // not projecting.
   const client = useEpicSessionHostClient();
   const handle = useMaybeOpenEpicHandle();
-  // `hasDocReplica` decides whether the host serves the doc-resident
-  // remainder - see `GUI_PROJECTS_EPIC_DOC_REPLICA`. Declared by us because
-  // only we know it: the host would have to infer it from `epic.subscribe`'s
-  // negotiated major, which this method's own version cannot see.
+  const awaitsConversion = useEpicAwaitsConversion();
+  // `hasDocReplica: false` asks the host to serve the doc-resident chats too:
+  // this app holds no copy of the task document to read them from.
   //
   // `knownRevision: null` here is the QUERY KEY's value, not the payload's:
   // the stamp is replaced per dispatch through `buildRequest` below, and it
@@ -394,7 +393,7 @@ export function useEpicSyncChatRecords(
   const params = useMemo(
     () => ({
       epicId,
-      hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
+      hasDocReplica: false,
       knownRevision: null,
     }),
     [epicId],
@@ -475,6 +474,12 @@ export function useEpicSyncChatRecords(
     [recovery],
   );
   const firstOpen = useProjectedRecordCounter(subscribeToStore, readFirstOpen);
+  // Read live by a retry and by the edges below, which a disabled query does
+  // not stop: the host still refuses the list, and its end asks anyway.
+  const readAwaitsConversion = useCallback(
+    () => store !== null && store.getState().migration.status !== "idle",
+    [store],
+  );
   const refetchOnEdge = useRef<(() => Promise<unknown>) | null>(null);
   useEffect(() => {
     if (store === null || recovery === null) return;
@@ -508,14 +513,17 @@ export function useEpicSyncChatRecords(
       void refetchOnEdge.current?.();
     });
   }, [readListVersion, store]);
-  const readGeneration = useCallback(
+  const readSource = useCallback(
     (): string =>
       [
         invalidationsByHost.get(invalidationKey(hostId)) ?? 0,
         recovery?.reconnects ?? 0,
-        recovery?.gaps ?? 0,
       ].join(":"),
     [hostId, recovery],
+  );
+  const readGeneration = useCallback(
+    (): string => [readSource(), recovery?.gaps ?? 0].join(":"),
+    [readSource, recovery],
   );
   const readSnapshotFacts = useCallback(
     () => snapshotFacts(readGeneration(), readListVersion()),
@@ -541,7 +549,10 @@ export function useEpicSyncChatRecords(
     // minor, and `@1.2`'s schema has no `knownRevision` to project it into.
     buildRequest: (base) => ({ ...base, knownRevision: stampToSend() }),
     options: {
-      enabled: epicId.length > 0 && viewerUserId.length > 0,
+      // The host refuses the list until the task is converted. Turning the query
+      // on when that is done asks at once, not at the next poll.
+      enabled:
+        !awaitsConversion && epicId.length > 0 && viewerUserId.length > 0,
       staleTime: 10_000,
       // Each answer has a new sequence. The store shares unchanged rows.
       structuralSharing: false,
@@ -552,7 +563,9 @@ export function useEpicSyncChatRecords(
       // only thing left refreshing the list is a window-focus refetch.
       poll: true,
       retry: (failureCount, error) =>
-        error.code !== "E_HOST_UNSUPPORTED" && failureCount < 2,
+        error.code !== "E_HOST_UNSUPPORTED" &&
+        !readAwaitsConversion() &&
+        failureCount < 2,
     },
     // Runs immediately before the RPC is dispatched - see
     // `ChatRecordListAnswer`. A push delta that lands while this request is
@@ -573,6 +586,7 @@ export function useEpicSyncChatRecords(
         refsSeq: state.chatRecordRefs.seq,
         refsViewerGeneration: state.chatRecordRefs.viewerGeneration,
         generation,
+        source: readSource(),
         version,
         discovering: version === null && !sentStamp,
         errorFacts: [snapshotFacts(generation, version), readFirstOpen()].join(
@@ -625,21 +639,28 @@ export function useEpicSyncChatRecords(
   const refetchList = query.refetch;
   useEffect(() => {
     refetchOnEdge.current = () => {
-      // With cached data, refetch normally cancels the pending read. Join
-      // another tab's snapshot for this same edge, but replace an older one.
+      if (readAwaitsConversion()) return Promise.resolve();
+      // With cached data, refetch normally cancels the pending read. Join a
+      // pending snapshot of the same source, but replace any other read. A
+      // gap newer than that snapshot is read once more after its answer.
+      // Cancelling cannot recall an answer the host already wrote, so with
+      // the thousands of chats a converted task announces, replacing the
+      // read at every gap queued whole lists until the host ran out of memory.
       const request = store === null ? undefined : latestDispatch.get(store);
       const sameSnapshot =
         request !== undefined &&
         !request.sentStamp &&
         request.viewerUserId === viewerUserId &&
         request.refsViewerGeneration === readRefsViewerGeneration() &&
-        snapshotFacts(request.generation, request.version) ===
-          readSnapshotFacts();
+        snapshotFacts(request.source, request.version) ===
+          snapshotFacts(readSource(), readListVersion());
       return refetchList({ cancelRefetch: !sameSnapshot });
     };
   }, [
+    readAwaitsConversion,
+    readListVersion,
     readRefsViewerGeneration,
-    readSnapshotFacts,
+    readSource,
     refetchList,
     store,
     viewerUserId,
@@ -685,7 +706,10 @@ export function useEpicSyncChatRecords(
     void refetchOnEdge.current?.();
   }, [erroredAt, firstOpen, readFirstOpen, readSnapshotFacts, store]);
   const recordListAuthoritative = query.isSuccess;
-  const recordListFailed = query.isError;
+  // A refusal of a task that is being converted is not a failed list: the
+  // query asks again when the conversion ends. Marked failed, it would open
+  // the task on its remembered artifact before that answer.
+  const recordListFailed = query.isError && !awaitsConversion;
   // A failed list read keeps negotiated or last-known redirect support for
   // this viewer so the failed-list gate can still read known IDs.
   useEffect(() => {
@@ -693,7 +717,7 @@ export function useEpicSyncChatRecords(
     // A render whose verdict belongs to rows the store has since emptied for
     // a viewer change writes nothing; the render for the current rows does.
     if (refsViewerGeneration !== readRefsViewerGeneration()) return;
-    if (recordListFailed || recordListAuthoritative) {
+    if (recordListFailed || recordListAuthoritative || awaitsConversion) {
       store?.getState().setChatRecordListFailed(recordListFailed);
     }
     if (recordListFailed && store !== null) {
@@ -710,6 +734,7 @@ export function useEpicSyncChatRecords(
   }, [
     recordListFailed,
     recordListAuthoritative,
+    awaitsConversion,
     hostId,
     readRefsViewerGeneration,
     refsViewerGeneration,
@@ -748,10 +773,10 @@ export function useEpicSyncChatRecords(
       );
       store.getState().markChatRecordListAuthoritative();
     }
-    // A reconnect or a version change while this request was out, before
-    // a first answer existed, joined the pending request instead of asking
-    // again (a query with no data refetches by joining). Ask once more now,
-    // under the facts as they stand, which sends no stamp.
+    // A gap while this request was out joined it instead of asking again. So
+    // did a reconnect or a version change before a first answer existed (a
+    // query with no data refetches by joining). Ask once more now, under the
+    // facts as they stand, which sends no stamp.
     if (
       answer.snapshotFacts !== null &&
       answer.snapshotFacts !== readSnapshotFacts()

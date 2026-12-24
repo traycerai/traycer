@@ -1411,7 +1411,11 @@ export function Fixture(): ReactElement {
     <LayoutOverrideContext value={TIMESTAMPS_LAYOUT}>
       <CourierSkinContext value={COURIER}>
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-canvas text-foreground">
-          <div data-testid="probe-run-state" className="sr-only">
+          <div
+            data-testid="probe-run-state"
+            data-queue-status={state.queue.status}
+            className="sr-only"
+          >
             {composerStatus ?? "none"}
           </div>
           <div className="flex min-h-0 flex-1 flex-col">

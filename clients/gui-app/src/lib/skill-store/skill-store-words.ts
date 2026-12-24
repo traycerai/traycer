@@ -5,9 +5,9 @@ import {
   type Author,
   type ListedSkill,
   type SkillInUse,
-  type SkillMode,
   type SkillOwner,
   type SkillPlace,
+  type SkillSetting,
   type SkillSource,
   type WaitingChange,
 } from "./skill-store-answers";
@@ -23,22 +23,25 @@ export function sayChangedWhileLooking(): void {
   });
 }
 
-/** The frozen lock's tooltip, on a row. */
-export const FROZEN_LOCK_TOOLTIP = "Frozen. Agents can't change it.";
-
-/** Display name of a skill's update source: "Traycer" for built-ins, or the repo label. */
-export function sourceDisplayName(source: SkillSource): string {
-  return source.kind === "built_in" ? "Traycer" : source.label;
+/** What Frozen does. `source` is the repository whose updates the skill can take, which stop as well. */
+export function frozenDescription(source: SkillSource | null): string {
+  return source === null
+    ? "Agents can't change it."
+    : `Agents can't change it, and no update from ${source.label} arrives.`;
 }
 
-/** What the page calls each mode: the one place that names them. */
-export function skillModeLabel(
-  mode: SkillMode,
-  source: SkillSource | null,
-): string {
-  switch (mode) {
+/** The lock on a frozen skill's row, on hover. */
+export function frozenLockTooltip(source: SkillSource | null): string {
+  return `Frozen. ${frozenDescription(source)}`;
+}
+
+/** What the page calls each setting: the one place that names them. */
+export function skillModeLabel(setting: SkillSetting): string {
+  switch (setting) {
     case "auto_update":
-      return `Follows ${source === null ? "Traycer" : sourceDisplayName(source)}`;
+      return "Auto-update";
+    case "auto_update_proposing":
+      return "Auto-update, agents propose";
     case "self_evolving":
       return "Self-evolving";
     case "supervised":
@@ -48,18 +51,20 @@ export function skillModeLabel(
   }
 }
 
+/** Why a skill cannot be set to Self-evolving while a removal, or several changes, wait on it. */
+export const DECIDE_FIRST = "Decide on what waits first.";
+
 /** Shown in a review dialog footer when the person is not the reviewer. */
 export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
 
 /**
- * Who asked for or made something: Traycer for its own text, else the agent
- * whose call made it (its bot's, for something saved before agents were
+ * Who asked for or made something: the repository whose text it is, else the
+ * agent whose call made it (its bot's, for something saved before agents were
  * recorded), or the person. An agent's name does not arrive when the person
  * cannot open its chat, nor a person's when they have no display name or an
  * erased account.
  */
 export function authorName(author: Author): string {
-  if (author.traycer) return "Traycer";
   if (author.source !== null) return author.source;
   if (author.agent !== null) return author.agent.name ?? "A bot";
   if (author.bot !== null) return author.bot.name ?? "A bot";
@@ -74,7 +79,7 @@ export function authorIsAgent(author: Author): boolean {
 /**
  * Where the author works, as the line after their name says it: a bot's task,
  * a worker's bot and task, a chat the person cannot open, or a deleted
- * account. Null where the name says it all: a person, Traycer, or a bot
+ * account. Null where the name says it all: a person, a repository, or a bot
  * saved before agents were recorded.
  */
 export function authorWhere(author: Author): string | null {
@@ -91,8 +96,7 @@ export function authorWhere(author: Author): string | null {
   }
   if (author.bot !== null)
     return author.bot.name === null ? "In a chat you can't open." : null;
-  if (author.traycer || author.source !== null || author.person !== null)
-    return null;
+  if (author.source !== null || author.person !== null) return null;
   return "A deleted account.";
 }
 
@@ -101,7 +105,7 @@ export function authorWhere(author: Author): string | null {
  * with the one task or bot it applies to when it applies to only one.
  */
 interface RequestWords {
-  /** New skill, Change, Where it applies, Removal, or Traycer's Update. */
+  /** New skill, Change, Where it applies, Removal, or a repository's Update. */
   readonly action: string;
   /**
    * Who asked, then "in <task>" or "for <bot>": "Release bot · for Docs bot".
@@ -129,7 +133,7 @@ function requestWords(skill: ListedSkill, change: WaitingChange): RequestWords {
 }
 
 function requestAction(skill: ListedSkill, change: WaitingChange): string {
-  if (change.by.traycer || change.by.source !== null) return "Update";
+  if (sourceUpdateName(change) !== null) return "Update";
   if (isNewSkill(skill)) return "New skill";
   if (change.gone) return "Removal";
   // Where it applies only when that is all it changes: a change of both, or
@@ -139,30 +143,15 @@ function requestAction(skill: ListedSkill, change: WaitingChange): string {
     : "Change";
 }
 
-/** Whether a waiting change is an upstream update from Traycer or a repository source. */
-export function isSourceUpdate(change: WaitingChange): boolean {
-  return change.by.traycer || change.by.source !== null;
-}
-
-/** Publisher label of an upstream update ("Traycer" or "owner/repo"), or null for local changes. */
-export function sourceUpdatePublisher(change: WaitingChange): string | null {
-  if (change.by.traycer) return "Traycer";
-  return change.by.source;
-}
-
 /** The bell's line under a waiting change's skill. */
 export function requestLine(skill: ListedSkill, change: WaitingChange): string {
   const { action, from } = requestWords(skill, change);
   return `${action} · ${from}`;
 }
 
-/**
- * The source name of an upstream update (`Traycer` for a built-in update or
- * `owner/repo` for a repository source update), or null for an agent's or
- * person's change.
- */
+/** The repository (`owner/repo`) a waiting update comes from, or null for an agent's or person's change. */
 export function sourceUpdateName(change: WaitingChange): string | null {
-  return sourceUpdatePublisher(change);
+  return change.by.source;
 }
 
 /** Possessive form used on review tabs, Accept buttons, and bulk warnings. */
@@ -220,7 +209,7 @@ export function waitingSkillSummary(
   return `${skillName(skill)} (${waitingRowPromptKind(skill, changes)})`;
 }
 
-/** Phrase naming one side of a competing `2 changes` warning (e.g. `Release bot's change`, `Traycer's update`). */
+/** Phrase naming one side of a competing `2 changes` warning (e.g. `Release bot's change`, `acme/skills's update`). */
 export function competingChangePhrase(
   skill: ListedSkill,
   change: WaitingChange,

@@ -1,5 +1,7 @@
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
-import { useMemo, useState, type ReactNode } from "react";
+import { DashboardRequestContext } from "./dashboard-request-context";
+import { DashboardRequest } from "./dashboard-request";
+import { use, useMemo, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { FACTORY_WORK_LABEL_FILTER_MAX } from "@traycer/protocol/host/factory-dashboard";
 import type {
@@ -28,7 +30,12 @@ import {
 } from "@/lib/factory-dashboard/factory-dashboard-model";
 import type { MetricsWindow } from "@/lib/factory-dashboard/factory-work-figures";
 
-import type { DashboardWidgetConfig } from "@/lib/factory-dashboard/factory-dashboard-layout";
+import {
+  factoryWidgetSpanClass,
+  type DashboardWidgetConfig,
+} from "@/lib/factory-dashboard/factory-dashboard-layout";
+import { cn } from "@/lib/utils";
+import { MessageSquarePlus } from "lucide-react";
 
 interface FactoryDashboardProps {
   readonly epicId: string;
@@ -39,6 +46,8 @@ interface FactoryDashboardProps {
   /** `null` while the task's configuration is unread or unreadable. */
   readonly config: FactoryDashboardConfig | null;
   readonly widgets: readonly DashboardWidgetConfig[];
+  /** The button that toggles widget selection, drawn beside the filter. */
+  readonly requestTool: ReactNode;
   readonly itemsSupported: boolean;
   /** `host.work.items.read`: work rows open into their history. */
   readonly readSupported: boolean;
@@ -47,6 +56,7 @@ interface FactoryDashboardProps {
 }
 
 export function FactoryDashboard(props: FactoryDashboardProps): ReactNode {
+  const target = use(DashboardRequestContext);
   const { widgets } = props;
   const [labelFilter, setLabelFilter] = useState<readonly FactoryWorkLabel[]>(
     [],
@@ -82,15 +92,46 @@ export function FactoryDashboard(props: FactoryDashboardProps): ReactNode {
   return (
     <div className="flex flex-col gap-3" data-testid="factory-dashboard">
       <div className="flex flex-wrap items-center gap-2">
-        <FactoryLabelFilter labels={labelFilter} onChange={setLabelFilter} />
-        <FreshnessNote
-          note={freshnessNote(factoryFreshness(answered.results.values()))}
-        />
-        <RestoreDefaults
-          client={props.client}
-          config={props.config}
-          hostId={props.hostId}
-        />
+        {target !== null ? (
+          <div
+            className={
+              target.selecting
+                ? "flex min-w-0 flex-1 flex-wrap items-center gap-2"
+                : "hidden"
+            }
+          >
+            <span role="status" className="flex-1 text-ui-sm text-primary">
+              Select a widget or the whole dashboard.
+            </span>
+            <DashboardRequest widget={null} />
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={target.cancelSelection}
+            >
+              Cancel
+            </Button>
+          </div>
+        ) : null}
+        <div
+          className={
+            target?.selecting
+              ? "hidden"
+              : "flex min-w-0 flex-1 flex-wrap items-center gap-2"
+          }
+        >
+          <FactoryLabelFilter labels={labelFilter} onChange={setLabelFilter} />
+          <FreshnessNote
+            note={freshnessNote(factoryFreshness(answered.results.values()))}
+          />
+          <RestoreDefaults
+            client={props.client}
+            config={props.config}
+            hostId={props.hostId}
+          />
+        </div>
+        {props.requestTool}
       </div>
       {widgets.length === 0 ? (
         <p className="text-muted-foreground">
@@ -118,6 +159,32 @@ export function FactoryDashboard(props: FactoryDashboardProps): ReactNode {
             }
           />
         ))}
+        {target === null || target.selecting ? null : (
+          <section
+            className={cn(
+              "flex min-w-0 flex-col items-start gap-2 rounded-lg border border-dashed border-border/60 p-3",
+              factoryWidgetSpanClass(4),
+            )}
+            aria-label="Change this dashboard"
+            data-testid="factory-dashboard-ask-slot"
+          >
+            <h3 className="text-ui-sm font-medium text-foreground">
+              Want a different chart?
+            </h3>
+            <p className="text-ui-xs text-muted-foreground">
+              A bot can add, change, resize or remove any chart here.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={target.startSelection}
+            >
+              <MessageSquarePlus />
+              Ask a bot
+            </Button>
+          </section>
+        )}
       </div>
     </div>
   );

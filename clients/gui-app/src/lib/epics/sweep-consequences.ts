@@ -1,7 +1,14 @@
-import { describeReviewReasons } from "@traycer-clients/shared/worktree/classify-worktree";
+import {
+  classifyWorktreeTier,
+  describeReviewReasons,
+} from "@traycer-clients/shared/worktree/classify-worktree";
 import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-busy-holders";
 import type { EpicSweepWorktreeRow } from "@/hooks/epic/use-epic-sweep-worktree-candidates-query";
+import { sweepEligibleTier } from "@/lib/worktree/sweep-candidates";
 import { formatUnknownHolderConsequence } from "@/lib/worktree/teardown-holder-copy";
+
+export const SWEEP_UNCHECKED_COPY =
+  "Nothing was removed — the selected worktrees couldn't be checked.";
 
 /**
  * How a row is NAMED to a person - the branch when there is one, else the
@@ -108,13 +115,69 @@ export function sharedRowHint(
 }
 
 export function unprovenRowHint(row: EpicSweepWorktreeRow): string {
-  const reasons = describeReviewReasons(row.entry);
+  const reasons = describeReviewReasons({ ...row.entry, inUse: false });
   if (reasons.length === 0) {
     return "Review before removing. Changes could be lost.";
   }
   const joined = reasons.join("; ");
   const punctuated = joined.endsWith(".") ? joined : `${joined}.`;
   return `Review before removing: ${punctuated}`;
+}
+
+/**
+ * Whether removing this worktree may lose work. A row carries one note, and
+ * `in-use` and `shared` come before `not-landed`, so the note alone does not
+ * say; this reads the facts the note is not showing.
+ */
+function mayLoseWork(row: EpicSweepWorktreeRow): boolean {
+  return !sweepEligibleTier(
+    classifyWorktreeTier({ ...row.entry, inUse: false }),
+  );
+}
+
+/**
+ * Whether what the person agreed to for a worktree still covers what a fresh
+ * check found there. Agreeing to stop work in an in-use worktree covers
+ * whatever is running when the delete runs, and more of the unlanded work the
+ * review already warned about. A loss or an affected Task the person was not
+ * shown is never covered.
+ */
+export function consentCoversRow(
+  consented: EpicSweepWorktreeRow,
+  fresh: EpicSweepWorktreeRow,
+  selectedEpicIds: ReadonlySet<string>,
+): boolean {
+  if (fresh.note === "in-use" && consented.note !== "in-use") return false;
+  const shown = new Set(distinctExternalEpicIds([consented], selectedEpicIds));
+  if (
+    distinctExternalEpicIds([fresh], selectedEpicIds).some(
+      (epicId) => !shown.has(epicId),
+    )
+  ) {
+    return false;
+  }
+  if (!mayLoseWork(fresh)) return true;
+  if (!mayLoseWork(consented)) return false;
+  // Another branch at the same path is other work, which was not shown.
+  if (fresh.entry.branch !== consented.entry.branch) return false;
+  if (consented.note === "in-use") return true;
+  // The hint does not count commits on a branch whose PR is open or closed.
+  return (
+    unprovenRowHint(fresh) === unprovenRowHint(consented) &&
+    fresh.entry.uncommittedCount <= consented.entry.uncommittedCount &&
+    aheadWithinConsent(fresh, consented)
+  );
+}
+
+/** A `null` count is unknown, not zero, so it cannot stand in for a known one. */
+function aheadWithinConsent(
+  fresh: EpicSweepWorktreeRow,
+  consented: EpicSweepWorktreeRow,
+): boolean {
+  const freshAhead = fresh.entry.branchStatus?.ahead ?? null;
+  const consentedAhead = consented.entry.branchStatus?.ahead ?? null;
+  if (freshAhead === null) return consentedAhead === null;
+  return freshAhead <= (consentedAhead ?? 0);
 }
 
 export function selectAllCountCopy(input: {
@@ -182,6 +245,7 @@ export interface SweepReviewSnapshot {
 
 export function captureReviewSnapshot(
   rows: ReadonlyArray<EpicSweepWorktreeRow>,
+  selectedEpicIds: ReadonlySet<string>,
   deferred:
     | {
         readonly pendingUncertain: readonly string[];
@@ -194,9 +258,9 @@ export function captureReviewSnapshot(
   );
   return {
     paths: rows.map((row) => row.entry.worktreePath),
-    unproven: rows.filter((row) => row.note === "not-landed"),
+    unproven: rows.filter(mayLoseWork),
     inUse: rows.filter((row) => row.note === "in-use"),
-    shared: rows.filter((row) => row.note === "shared"),
+    shared: rows.filter((row) => externalOwnerCount(row, selectedEpicIds) > 0),
     all: rows,
     disclosedHolders,
     branchNames: rows.flatMap((row) =>

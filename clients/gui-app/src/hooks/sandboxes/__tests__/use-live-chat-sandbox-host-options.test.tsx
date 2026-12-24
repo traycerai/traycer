@@ -470,6 +470,7 @@ it.each(["forward", "reverse"])(
           bindingResolved: true,
           onBindingCommitted: null,
           onMoveToHost: () => undefined,
+          readOnly: false,
         }}
       />
     );

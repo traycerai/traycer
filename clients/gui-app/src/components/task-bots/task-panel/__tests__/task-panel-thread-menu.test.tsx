@@ -145,6 +145,7 @@ vi.mock("@/hooks/epic/use-epic-session-host-client", () => {
 vi.mock("@/hooks/host/use-older-host-update", () => ({
   useOlderHostUpdate: () => ({
     update: () => undefined,
+    stopWork: null,
     pending: false,
     writable: true,
     remotePending: false,
@@ -519,7 +520,6 @@ function entryId(kind: MenuKind, entry: string, chatId: string): string {
 const THREAD_MENU = [
   "Rename",
   "Share with task",
-  "Move thread…",
   "Make bot…",
   "Archive",
   "Delete",
@@ -601,7 +601,8 @@ it("on touch, excludes descendants and moves to a thread of another bot", async 
   );
 });
 
-it("focuses the inline destination picker when moving by keyboard", async () => {
+it("on touch, focuses the inline destination picker when moving by keyboard", async () => {
+  pointer.coarse = true;
   warmTaskWith([bot("other", "Engineering", {})]);
   renderTab("bots", false);
   const user = userEvent.setup();
@@ -622,30 +623,6 @@ it("focuses the inline destination picker when moving by keyboard", async () => 
   );
   expect(screen.queryByRole("combobox", { name: "Move thread to" })).toBeNull();
   expect(sends.placement).not.toHaveBeenCalled();
-});
-
-it("moves an archived desktop row inline because it cannot drag", async () => {
-  showArchived(true);
-  renderTab("bots", false);
-  await openMore("t-old");
-  await userEvent.click(
-    await screen.findByRole("menuitem", { name: "Move thread…" }),
-  );
-  const picker = await screen.findByRole("combobox", {
-    name: "Move thread to",
-  });
-  expect(
-    within(picker).queryByRole("option", { name: /Retired bot/ }),
-  ).toBeNull();
-  await userEvent.selectOptions(picker, LIVE);
-  expect(sends.placement).toHaveBeenCalledWith(
-    expect.objectContaining({
-      chatId: "t-old",
-      newParentId: LIVE,
-      threadAction: "move",
-    }),
-    expect.anything(),
-  );
 });
 
 it("dismisses promotion when edit permission is lost", async () => {
@@ -695,7 +672,6 @@ describe.each<MenuKind>(["more", "context"])(
       expect(entryLabels()).toEqual([
         "Rename",
         "Make private",
-        "Move thread…",
         "Make bot…",
         "Archive",
         "Delete",
@@ -1096,7 +1072,6 @@ describe("Show archived in the Bots tab", () => {
     expect(entryLabels()).toEqual([
       "Rename",
       "Share with task",
-      "Move thread…",
       "Make bot…",
       "Restore",
       "Delete",
@@ -1525,7 +1500,6 @@ describe("Show archived lists every archived thread, titled or not", () => {
       expect(entryLabels()).toEqual([
         "Rename",
         "Share with task",
-        "Move thread…",
         "Make bot…",
         "Restore",
         "Delete",
@@ -1571,7 +1545,6 @@ describe("Show archived lists every archived thread, titled or not", () => {
     expect(entryLabels()).toEqual([
       "Rename",
       "Share with task",
-      "Move thread…",
       "Make bot…",
       "Restore",
       "Delete",

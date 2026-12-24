@@ -563,7 +563,11 @@ describe("per state", () => {
   it.each([
     [
       "start:firecracker-node-slot-unavailable",
-      "No room to start this sandbox right now. Try again in a few minutes.",
+      "No room to start this sandbox right now. Its files are safe.",
+    ],
+    [
+      "resume:firecracker-node-slot-unavailable",
+      "No room to start this sandbox right now. Its files are safe.",
     ],
     [
       "start:provider-timeout",
@@ -896,6 +900,10 @@ describe("per state", () => {
     ["canary", "The sandbox couldn't connect to Traycer."],
     ["guest-runtime-unavailable", "Sandbox setup isn't available right now."],
     [
+      "disk-full",
+      "This sandbox's disk is full. Agents can't start here until you free up space.",
+    ],
+    [
       "<b>broker</b> unreachable",
       "Settings did not apply. Agents can't start here until they do.",
     ],
@@ -920,6 +928,33 @@ describe("per state", () => {
     expect(
       screen.queryByTestId("sandbox-card-guest-config-failure"),
     ).toBeNull();
+  });
+
+  it.each([
+    [{ lowDiskFreeMb: 3072 }, "3 GB"],
+    [{ lowDiskFreeMb: 400 }, "400 MB"],
+    [{ lowDiskFreeMb: 0 }, "less than 100 MB"],
+  ])("warns of an almost full disk: %o", (overrides, left) => {
+    renderCard(sandboxOf("suspended", false, overrides));
+    expect(screen.getByTestId("sandbox-card-low-disk").textContent).toBe(
+      `This sandbox's disk is almost full: ${left} left.`,
+    );
+  });
+
+  it.each([
+    ["there is room", { lowDiskFreeMb: null }],
+    ["the server doesn't say", {}],
+    [
+      "the disk is full",
+      {
+        lowDiskFreeMb: 0,
+        guestConfigured: false,
+        guestConfigFailureReason: "disk-full",
+      },
+    ],
+  ])("shows no almost-full warning when %s", (_when, overrides) => {
+    renderCard(sandboxOf("awake", false, overrides));
+    expect(screen.queryByTestId("sandbox-card-low-disk")).toBeNull();
   });
 
   // The day the notice names is pinned where it is formatted, against both
@@ -1688,7 +1723,7 @@ describe("verbs", () => {
 
     expect(
       await screen.findByText(
-        /No room to start this sandbox right now\. Try again in a few minutes\./,
+        /No room to start this sandbox right now\. Its files are safe\./,
       ),
     ).toBeTruthy();
   });
@@ -1704,7 +1739,7 @@ describe("verbs", () => {
 
     expect(
       await screen.findByText(
-        /No room to start this sandbox right now\. Try again in a few minutes\./,
+        /No room to start this sandbox right now\. Its files are safe\./,
       ),
     ).toBeTruthy();
   });
@@ -2464,6 +2499,10 @@ describe("secrets section", () => {
       ["guest-config", "Sandbox settings couldn't be applied."],
       ["canary", "The sandbox couldn't connect to Traycer."],
       ["guest-runtime-unavailable", "Sandbox setup isn't available right now."],
+      [
+        "disk-full",
+        "This sandbox's disk is full. Agents can't start here until you free up space.",
+      ],
       [null, "Settings did not apply. Agents can't start here until they do."],
       [
         "unknown-step",

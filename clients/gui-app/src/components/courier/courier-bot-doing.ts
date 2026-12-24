@@ -1,7 +1,8 @@
 import { activityToolKind } from "@traycer/protocol/host/agent/gui/activity-step-label";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { isSendToPerson } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { isPersonReplyToolName } from "@/lib/chat/traycer-tool-name";
 import type {
   ChatMessage,
   MessageSegment,
@@ -149,8 +150,11 @@ function toolCallDoing(
   receiverKind: (chatId: string) => ChatTitleKind,
 ): CourierBotDoing {
   const send = segment.agentMessageSend;
+  // The host may write the message as a block of its own once it accepts the
+  // call, so an open call is known by its name. Older hosts stamp the call.
+  if (isPersonReplyToolName(segment.toolName)) return "writingToYou";
   if (send === null) return toolDoing(segment.toolName);
-  if (send.receiverAgentId === COURIER_PERSON_RECIPIENT) return "writingToYou";
+  if (isSendToPerson(send)) return "writingToYou";
   switch (receiverKind(send.receiverAgentId)) {
     case "agent":
       return "messagingWorker";

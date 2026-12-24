@@ -48,7 +48,7 @@ const environmentMethods = [
  * The environment a computer serves, from a binding answer this app already
  * holds: the pool's (`environment.binding.read`) or the computer's own
  * (`environment.host.read`). Read only for a team computer, which answers its
- * own environment's Guide and Skills and nothing else account-wide; `null`
+ * own environment's skill uploads and nothing else account-wide; `null`
  * until such an answer is cached, so those calls stay on the pool until then.
  */
 function cachedServedEnvironmentId(hostId: string): string | null {

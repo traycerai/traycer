@@ -1873,6 +1873,45 @@ describe("ChatForkDialog cross-host routing", () => {
     expect(selectedHostScopeHostId()).toBe(TAB_HOST_ID);
   });
 
+  describe("a chat on another person's computer", () => {
+    // Another person's computer is in no list of this person's.
+    beforeEach(() => {
+      dialogMocks.directoryHosts = [directoryEntry(OTHER_HOST_ID, "Own host")];
+    });
+
+    it("starts on this window's computer and forks there", async () => {
+      mountTestSelectionAuthority({
+        hosts: [
+          {
+            hostId: OTHER_HOST_ID,
+            kind: "local",
+            teamOwned: false,
+            route: "relay" as const,
+          },
+        ],
+        localHostId: OTHER_HOST_ID,
+        readyComputers: [OTHER_HOST_ID],
+      });
+      renderDialog(forkTarget({}), ignoreOpenChange);
+
+      expect(selectedHostScopeHostId()).toBe(OTHER_HOST_ID);
+      const request = await submitFork();
+      expect(request.hostId).toBe(OTHER_HOST_ID);
+      expect(dialogMocks.lastCreateClient).toBe(OTHER_HOST_CLIENT);
+    });
+
+    it("holds Fork until an own computer is picked while none serves the window", () => {
+      renderDialog(forkTarget({}), ignoreOpenChange);
+      fillTitle();
+
+      expect(selectedHostScopeHostId()).toBe(TAB_HOST_ID);
+      expect(forkButton().disabled).toBe(true);
+
+      fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
+      expect(forkButton().disabled).toBe(false);
+    });
+  });
+
   it("a null-boundary target preselected onto a remote host submits a latest-boundary forkSource carrying the source owner", async () => {
     dialogMocks.cloneOwnerReturn = "owner-abc";
     const remoteLatestTarget = forkTarget({

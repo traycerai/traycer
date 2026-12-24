@@ -26,6 +26,7 @@ import type { PreSnapshotRetryEvidence } from "@/stores/chats/chat-session-store
 import type { ChatOwnerRetryScope } from "@/stores/chats/chat-tile-load-waits";
 import { tileDeadMessage, tileHostName } from "./tile-host-load-copy";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 import { chatNoun } from "@/lib/display-title";
 
 /**
@@ -451,6 +452,26 @@ export interface ChatPreContentView {
 
 const KEEPS_RETRYING = "This keeps retrying on its own.";
 
+/**
+ * The host is up and retrying, but nobody answers where the chat's text is.
+ * Silent under a strip, which already says what the chat waits for.
+ */
+function cloudUnreachableDetail(
+  axes: ChatPreContentAxes,
+  input: ChatPreContentInput,
+  host: string,
+): string | null {
+  if (
+    axes.strip !== "none" ||
+    input.session?.retries?.code !== "CHAT_EVICTED_UNREACHABLE"
+  ) {
+    return null;
+  }
+  const device =
+    input.hostKind === "local" ? "This device" : sentenceCase(host);
+  return `${device} can't reach the cloud right now. ${KEEPS_RETRYING}`;
+}
+
 export function describeChatPreContent(
   input: ChatPreContentInput,
 ): ChatPreContentView {
@@ -462,7 +483,7 @@ export function describeChatPreContent(
   switch (kind) {
     case "failed":
     case "failed-host-update":
-      return failedView(kind, fatalCloseOf(input), hasHandle, input.chatKind);
+      return failedView(kind, fatalCloseOf(input), input);
     case "host-gone":
       return hostGoneView(input, axes, host, code);
     case "taking-too-long":
@@ -492,7 +513,10 @@ export function describeChatPreContent(
         kind,
         headline: "Loading conversation…",
         detail:
-          axes.elapsed === "early" ? null : loadingDetail(axes.evidence, host),
+          axes.elapsed === "early"
+            ? null
+            : (cloudUnreachableDetail(axes, input, host) ??
+              loadingDetail(axes.evidence, host)),
         settled: false,
         spinner: true,
         layout: "plain",
@@ -559,14 +583,9 @@ function stalledView(
 function failedView(
   kind: "failed" | "failed-host-update",
   fatal: ChatTileFatalDetails,
-  hasHandle: boolean,
-  chatKind: ChatTitleKind,
+  input: ChatPreContentInput,
 ): ChatPreContentView {
-  const copy = describeFatalCopy(
-    fatal,
-    kind === "failed-host-update",
-    chatKind,
-  );
+  const copy = describeFatalCopy(fatal, kind === "failed-host-update", input);
   return {
     kind,
     headline: copy.paneTitle,
@@ -575,7 +594,7 @@ function failedView(
     spinner: false,
     layout: "card",
     offersHostUpdate: copy.offersHostUpdate,
-    offersTryAgain: hasHandle && copy.offersTryAgain,
+    offersTryAgain: input.session !== null && copy.offersTryAgain,
     offersReport: true,
     code: fatal.code,
   };
@@ -600,7 +619,7 @@ export function chatPreContentReport(
       title: describeFatalCopy(
         fatalClose,
         chatPreContentAxes(input).fatal === "host-update",
-        input.chatKind,
+        input,
       ).reportTitle,
       message: "The agent could not be opened.",
       code: fatalClose.code,
@@ -743,9 +762,22 @@ function takingTooLongDetail(
   if (axes.host === "starting" || axes.host === "unknown") {
     return `${Host} hasn't answered yet. ${KEEPS_RETRYING}`;
   }
+  return (
+    cloudUnreachableDetail(axes, input, host) ??
+    liveHostDetail(evidence, input.session, host)
+  );
+}
+
+/** Arm 4's second line while the host is up, by what the stream has shown. */
+function liveHostDetail(
+  evidence: Exclude<ChatPreContentEvidence, "stalled-closed">,
+  session: ChatPreContentSession | null,
+  host: string,
+): string {
+  const Host = sentenceCase(host);
   switch (evidence) {
     case "refused":
-      return `${Host} has not opened it after ${describeAttempts(input.session?.retries?.count ?? 0)}. ${KEEPS_RETRYING}`;
+      return `${Host} has not opened it after ${describeAttempts(session?.retries?.count ?? 0)}. ${KEEPS_RETRYING}`;
     case "silent":
       return `${Host} is connected but hasn't sent it yet. It will appear here as soon as it arrives.`;
     case "connecting":
@@ -808,14 +840,18 @@ interface ChatTileFatalCopy {
 function describeFatalCopy(
   details: ChatTileFatalDetails,
   offersHostUpdate: boolean,
-  chatKind: ChatTitleKind,
+  { chatKind, hostLabel }: Pick<ChatPreContentInput, "chatKind" | "hostLabel">,
 ): ChatTileFatalCopy {
   // The reason's `CODE: ` prefix repeats the code the report carries.
   const reason = details.reason.replace(/^[A-Z_]+:\s*/, "");
   if (offersHostUpdate) {
     return {
       paneTitle: HOST_UPDATE_SKEW_COPY.title,
-      detail: reason,
+      // An incompatible host's reason is a list of internal method names.
+      detail:
+        details.code === "INCOMPATIBLE"
+          ? olderComputerNotice(hostLabel, chatKind)
+          : reason,
       reportTitle: HOST_UPDATE_SKEW_COPY.title,
       offersHostUpdate: true,
       offersTryAgain: true,
@@ -833,12 +869,30 @@ function describeFatalCopy(
   }
   return {
     paneTitle: `This ${chatNoun(chatKind)} could not be opened.`,
-    // An index state is not an actionable reason for the reader.
-    detail: details.code === "CHAT_INDEX_UNAVAILABLE" ? null : reason,
+    detail: fatalDetail(details.code, reason, hostLabel),
     reportTitle: "This agent could not be opened",
     offersHostUpdate: false,
     offersTryAgain: true,
   };
+}
+
+/** The second line of a plain verdict: the host's reason, where it helps. */
+function fatalDetail(
+  code: string,
+  reason: string,
+  hostLabel: string | null,
+): string | null {
+  switch (code) {
+    // An index state is not an actionable reason for the reader.
+    case "CHAT_INDEX_UNAVAILABLE":
+      return null;
+    // The host's reason names ids. It answers a missing chat and one the
+    // reader may not see alike, so the words must cover both.
+    case "CHAT_NOT_VISIBLE":
+      return `It isn't on ${tileHostName(hostLabel)}, or you don't have access to it.`;
+    default:
+      return reason;
+  }
 }
 
 // A collaborator can copy shared history but cannot move someone else's chat.

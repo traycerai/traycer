@@ -18,8 +18,7 @@ export interface VersionChange {
   readonly files: readonly ChangedSkillFile[];
   /**
    * `SKILL.md` on both sides, whether or not it changed, which History shows
-   * with every version; null when the later version removes the skill, or
-   * nothing is in use here to compare with.
+   * with every version; null when the later version removes the skill.
    */
   readonly entryFile: ChangedSkillFile | null;
   readonly gone: boolean;
@@ -45,24 +44,14 @@ export type ComparedChange =
 /**
  * The comparison of two versions of one skill, each read by itself so the
  * review knows when the change is on screen. `beforeVersion` is null where
- * there is nothing before (the first version, or a new skill's empty Now);
- * `afterVersion` is null where nothing is in use here now (Activity's Now of
- * a removed skill), which reads as a removal.
+ * there is nothing before (the first version, or a new skill's empty Now).
  */
 export function useComparedChange(input: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly beforeVersion: string | null;
-  readonly afterVersion: string | null;
+  readonly afterVersion: string;
   readonly keepPlaces: boolean;
-  /**
-   * A team's or a person's own copy of a built-in. A version of it that
-   * changes the text too moves it nowhere: a change overrides Traycer's text
-   * only where it applies, and every other agent keeps Traycer's own, so
-   * neither a change made for some agents nor its undoing takes the
-   * built-in from anyone.
-   */
-  readonly builtInCopy: boolean;
 }): ComparedChange {
   const before = useSkillVersionQuery(
     input.environmentId,
@@ -83,34 +72,27 @@ export function useComparedChange(input: {
       },
     };
   if (
-    (input.afterVersion !== null && after.data === undefined) ||
+    after.data === undefined ||
     (input.beforeVersion !== null && before.data === undefined)
   )
     return { kind: "reading" };
   return {
     kind: "read",
-    change: changeBetween(
-      before.data ?? null,
-      after.data ?? null,
-      input.keepPlaces,
-      input.builtInCopy,
-    ),
+    change: changeBetween(before.data ?? null, after.data, input.keepPlaces),
   };
 }
 
 function changeBetween(
   before: SkillVersion | null,
-  after: SkillVersion | null,
+  after: SkillVersion,
   keepPlaces: boolean,
-  builtInCopy: boolean,
 ): VersionChange {
   const live = before === null || before.gone ? null : before;
-  const liveAfter = after === null || after.gone ? null : after;
+  const liveAfter = after.gone ? null : after;
   const kept =
     live !== null && liveAfter !== null ? { from: live, to: liveAfter } : null;
-  const files = changedSkillFiles(before, after);
   return {
-    files,
+    files: changedSkillFiles(before, after),
     entryFile:
       liveAfter === null
         ? null
@@ -123,7 +105,7 @@ function changeBetween(
     removes: live !== null && liveAfter === null,
     renamedTo:
       kept !== null && kept.from.name !== kept.to.name ? kept.to.name : null,
-    moved: placesMoved(kept, keepPlaces || (builtInCopy && files.length > 0)),
+    moved: placesMoved(kept, keepPlaces),
     restores: before !== null && before.gone && liveAfter !== null,
   };
 }

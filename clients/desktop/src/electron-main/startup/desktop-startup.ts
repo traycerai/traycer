@@ -1421,7 +1421,21 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     }),
   );
   installScreenMonitor((reason, topology) => {
+    bridge.refreshBrowserDisplayScale();
     bridge.fanOut(RunnerHostEvent.displayTopologyChange, { reason, topology });
+  });
+  bridge.disposeFns.push(
+    createdZoomController.onChange(() => {
+      bridge.refreshBrowserDisplayScale();
+    }),
+  );
+  // A window dragged to a display of another scale changes no display.
+  const refreshMovedWindowScale = (): void => {
+    bridge.refreshBrowserDisplayScale();
+  };
+  windowRegistry.on("moved", refreshMovedWindowScale);
+  bridge.disposeFns.push(() => {
+    windowRegistry.off("moved", refreshMovedWindowScale);
   });
   // Every window gets the stream; AppKit already routed the wheel ticks to
   // the window under the pointer, and the renderer only claims a sequence

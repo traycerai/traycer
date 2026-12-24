@@ -27,8 +27,6 @@
  * One helper, not a pattern to copy. A second wiring is a second harness to
  * keep honest, and the two would drift in exactly the places that matter.
  */
-import type * as Y from "yjs";
-import type { Awareness } from "y-protocols/awareness";
 import type { CommandSendFailure } from "@traycer-clients/shared/replica-runtime";
 import type { RuntimeWorkerPort } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
 import type { EpicReplicaRuntime } from "../runtime/epic-replica-runtime";
@@ -102,20 +100,6 @@ export interface OpenedStoreForTest extends OpenEpicStoreHandle {
    * worker would.
    */
   holdMainFramesFrom(matches: (message: unknown) => boolean): () => void;
-  /**
-   * The root replica's live doc and awareness, from the IN-PROCESS worker.
-   *
-   * These left `OpenEpicStoreHandle` because production's runtime is on
-   * another thread and a `Y.Doc` cannot cross it. They are here because this
-   * harness BUILT the runtime in this thread - a suite reading a doc it
-   * constructed itself is not production reaching across a boundary, and
-   * seeding through it is how these suites have always driven the replica.
-   *
-   * Named `doc` and `awareness` so a migrating suite's assertion lines do not
-   * move; the construction line is the only thing that changes.
-   */
-  readonly doc: Y.Doc;
-  readonly awareness: Awareness;
   /**
    * The composed replica runtime itself, and the port the bridge reaches it by.
    *
@@ -307,6 +291,7 @@ function openStoreOver(
       onBodyCutCoverage: (coverage) =>
         bodyTarget?.onBodyCutCoverage?.(coverage),
       onBodyOffered: (offered) => bodyTarget?.onBodyOffered?.(offered),
+      onPlacedRefused: (refused) => bodyTarget?.onPlacedRefused?.(refused),
       applyDocUpdate: (docKey, update, docGuid, attachment) => {
         bodyTarget?.applyDocUpdate(docKey, update, docGuid, attachment);
       },
@@ -371,30 +356,6 @@ function openStoreOver(
     flush: () => inProcessWorker.flush(),
     holdMainFramesFrom: (matches) =>
       inProcessWorker.holdMainFramesFrom(matches),
-    // ADDED here, not carried by the spread above: `doc` and `awareness` are
-    // not members of `OpenEpicStoreHandle` at all - they left that interface
-    // when the runtime moved into the worker, and this harness is the only
-    // caller still holding the composed runtime directly, so it is the only
-    // one that can offer them.
-    //
-    // GETTERS rather than captured values, because the runtime REPLACES the
-    // replica underneath them - a viewer downgrade, a fresh snapshot, an
-    // authority-epoch change - and driving exactly those replacements is what
-    // these suites are for. Reading `runtime.doc` once here would hand a suite
-    // a doc that is destroyed the moment it exercises the behaviour it was
-    // written to cover, with the live one unreachable and no assertion able to
-    // tell the difference.
-    get doc(): Y.Doc {
-      return runtime.doc;
-    },
-    get awareness(): Awareness {
-      return runtime.awareness;
-    },
-    // A plain value, not a getter, and the asymmetry with `doc`/`awareness`
-    // above is the point: those two are REPLACED when the replica is (a viewer
-    // downgrade, a fresh snapshot), which is why they must be re-read. The
-    // composition itself is not - `installEpicRuntimeCore` builds it once per
-    // bootstrap and this harness bootstraps once.
     runtime,
     workerPort: worker.port,
   };

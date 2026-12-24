@@ -108,8 +108,11 @@ vi.mock("@/hooks/chats/use-chat-search-message-hits", () => ({
     return testState.status;
   },
 }));
-vi.mock("@/hooks/chats/use-chat-search-task-titles", () => ({
-  useChatSearchTaskTitles: () => new Map([["epic-1", "Listed task"]]),
+vi.mock("@/hooks/chats/use-chat-search-tasks", () => ({
+  useChatSearchTasks: () =>
+    new Map([
+      ["epic-1", { title: "Listed task", kind: null, appearance: null }],
+    ]),
 }));
 // Expanding a group renders this, and the real one issues a chat-scoped query
 // that needs a QueryClient and a live host. The section's contract with it is
@@ -178,6 +181,7 @@ function messageMatch(
     title: `Chat ${chatId}`,
     lifecycleState: "active",
     updatedAt: 1_700_000_000_000,
+    mark: null,
     matchCount,
     best: messageHit(`${chatId}-m1`),
     messages: [],
@@ -192,6 +196,7 @@ function titleMatch(chatId: string): ChatSearchChatMatch {
     title: `Chat ${chatId}`,
     lifecycleState: "active",
     updatedAt: 1_700_000_000_000,
+    mark: null,
     titleHighlights: [],
     messageMatchCount: 3,
   };

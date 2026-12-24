@@ -612,6 +612,65 @@ describe("The MCP servers page", () => {
     ).toBeTruthy();
   });
 
+  it("removes a server that was switched off with only the server DELETE, after the switch's PATCH and item DELETE", async () => {
+    negotiateMethods(ALL_METHODS);
+    let enabled = true;
+    let removed = false;
+    const item = { key: "github", revision: 4, toolToggles: {}, offFor: [] };
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...handlers({
+        servers: () =>
+          removed
+            ? []
+            : [
+                declaredServer({
+                  serverId: "srv-1",
+                  name: "github",
+                  item: enabled ? item : null,
+                }),
+              ],
+        hostServers: [],
+      }),
+      "environment.configuration.items.delete": () => {
+        enabled = false;
+        return { outcome: "saved", revision: null };
+      },
+      "environment.configuration.mcpServers.delete": () => {
+        removed = true;
+        return { outcome: "saved", reason: null };
+      },
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await screen.findByText("Enabled · http · all providers");
+    const fetchStart = harness.cloudRequests.length;
+
+    await userEvent.click(screen.getByRole("switch", { name: "github" }));
+    expect(
+      await screen.findByText("http · disabled · no provider uses it"),
+    ).toBeTruthy();
+    await openRemoveForGithub();
+    const remove = within(await screen.findByRole("dialog")).getByRole(
+      "button",
+      { name: "Remove server" },
+    );
+    await waitFor(() => expect(remove).toHaveProperty("disabled", false));
+    await userEvent.click(remove);
+
+    await waitFor(() =>
+      expect(screen.queryByRole("switch", { name: "github" })).toBeNull(),
+    );
+    expect(
+      authnWritesSince(harness, fetchStart).map(({ method, path }) => [
+        method,
+        path,
+      ]),
+    ).toEqual([
+      ["PATCH", "/api/v3/environments/env-a/mcp-servers/srv-1"],
+      ["DELETE", "/api/v3/environments/env-a/items/mcp_server"],
+      ["DELETE", "/api/v3/environments/env-a/mcp-servers/srv-1"],
+    ]);
+  });
+
   it("keeps the server enabled when authn refuses its revision-guarded item DELETE", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountSignedInTeamPage(poolSource("editor"), {

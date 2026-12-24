@@ -1,4 +1,4 @@
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { lexer, type MarkedToken, type Token, type Tokens } from "marked";
 import {
@@ -353,7 +353,7 @@ function chatFindUnitsForMessage(
 
   // Every message Traycer sends the agent draws as a line that is
   // `data-find-skip`: a person's answer as the request's settled line, any
-  // other as "Told the agent".
+  // other in `TraycerNotices`.
   if (
     message.role === "user" &&
     message.agentSenderInfo?.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID
@@ -619,7 +619,7 @@ function segmentSearchUnits(
         text: markdownToChatSearchText(segment.agentMessageSend.message),
         // A message to the person is plain text, with no card to open.
         owningChain:
-          segment.agentMessageSend.receiverAgentId === COURIER_PERSON_RECIPIENT
+          personMessageOf(segment) !== null
             ? parentChain
             : [
                 ...parentChain,

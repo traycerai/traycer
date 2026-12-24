@@ -1,4 +1,3 @@
-import { BotAttentionBell } from "./bot-attention-bell";
 import { use, useState, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { addBotAction } from "@/components/task-bots/task-panel-actions";
@@ -71,19 +70,14 @@ export function BotsRailAdd(props: RailBodyProps): ReactNode {
   const addBot = addBotAction;
   const folded = use(PanelSectionFoldedContext);
   const searching = use(TaskBotsSearchingContext)?.searching === true;
-  if (searching) return null;
+  if (addBot === null || folded || searching) return null;
   return (
-    <>
-      <BotAttentionBell />
-      {addBot === null || folded ? null : (
-        <RailHeaderAdd
-          label="Add a bot"
-          onClick={() => {
-            addBot(props.epicId);
-          }}
-        />
-      )}
-    </>
+    <RailHeaderAdd
+      label="Add a bot"
+      onClick={() => {
+        addBot(props.epicId);
+      }}
+    />
   );
 }
 

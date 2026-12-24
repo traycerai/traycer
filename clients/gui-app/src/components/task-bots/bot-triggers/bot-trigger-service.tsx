@@ -9,6 +9,7 @@ import type {
   ConnectorBotKey,
   ConnectorBindingDetails,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import { PROJECT_OFF_NOTE } from "@/components/task-bots/bot-channels/mention-model";
 import { BotWebhookEndpoint } from "@/components/task-bots/bot-triggers/bot-webhook-endpoint";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -30,6 +31,7 @@ import {
   canPauseBinding,
   shownLabel,
   triggerParameterLabel,
+  unnamedPlace,
   withParameter,
   withTriggerToggled,
   type BotTriggerServiceAdvertisement,
@@ -96,14 +98,23 @@ function useTriggerDraftScopeEffects(args: {
 function triggerServiceChrome(
   service: BotTriggerServiceAdvertisement,
   scope: BotTriggerScopeOptions,
-  canEdit: boolean,
-  optionsClosed: boolean,
+  controller: BotTriggersController,
+  sandboxRemoved: boolean,
 ) {
+  const optionsClosed = scope.status === "not_connected";
+  const inactive = !service.connected || optionsClosed || !controller.canEdit;
+  const removeDisabled = controller.saving || inactive;
   return {
-    inactive: !service.connected || optionsClosed || !canEdit,
+    removeDisabled,
+    editDisabled: removeDisabled || sandboxRemoved,
+    allowPause: controller.supportsPause && !optionsClosed && !sandboxRemoved,
+    showWebhook:
+      service.provider === "webhook" &&
+      !(sandboxRemoved && service.installKey === null),
     showConnectors:
+      !sandboxRemoved &&
       linksToConnectors(service.provider) &&
-      (!service.connected || scope.status === "not_connected"),
+      (!service.connected || optionsClosed),
     ...serviceLabels(service),
   };
 }
@@ -112,15 +123,26 @@ export function BotTriggerService(props: {
   readonly service: BotTriggerServiceAdvertisement;
   readonly bot: ConnectorBotKey;
   readonly controller: BotTriggersController;
+  /** Only removing still works once the bot's sandbox is gone. */
+  readonly sandboxRemoved: boolean;
+  readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
   readonly listKey: string;
   readonly newTriggerRef: Ref<HTMLDivElement>;
   readonly onConnectors: (provider: ConnectorProviderId) => void;
 }) {
-  const { service, controller } = props;
+  const { service, controller, sandboxRemoved } = props;
   const { ready, draftKey, newDraft, scope, places, optionsClosed } =
     useTriggerServiceScope(props.bot, service, controller);
-  const { inactive, showConnectors, provider, account, serviceName } =
-    triggerServiceChrome(service, scope, controller.canEdit, optionsClosed);
+  const {
+    removeDisabled,
+    editDisabled,
+    allowPause,
+    showWebhook,
+    showConnectors,
+    provider,
+    account,
+    serviceName,
+  } = triggerServiceChrome(service, scope, controller, sandboxRemoved);
   const rows = controller.bindings.filter(
     (binding) =>
       bindingBelongsToCard(binding, service) &&
@@ -132,14 +154,9 @@ export function BotTriggerService(props: {
       ),
   );
   const adding =
-    isPicked(controller.adding, service) ||
+    (!sandboxRemoved && isPicked(controller.adding, service)) ||
     (newDraft !== null && hasNewDraftEdit(newDraft));
-  if (
-    !adding &&
-    rows.length === 0 &&
-    service.provider !== "webhook" &&
-    !optionsClosed
-  )
+  if (!adding && rows.length === 0 && !showWebhook && !optionsClosed)
     return null;
   return (
     <div
@@ -164,10 +181,11 @@ export function BotTriggerService(props: {
           </Button>
         ) : null}
       </div>
-      {service.provider === "webhook" ? (
+      {showWebhook ? (
         <BotWebhookEndpoint
           bot={props.bot}
           canEdit={controller.canEdit}
+          canCreate={!sandboxRemoved}
           pending={controller.webhookPending}
           setAwaitingDisplay={controller.setWebhookAwaitingDisplay}
           installKey={service.installKey}
@@ -183,16 +201,16 @@ export function BotTriggerService(props: {
             key={binding.id}
             binding={binding}
             allowPause={
-              controller.supportsPause &&
-              !optionsClosed &&
-              canPauseBinding(service, binding.triggers)
+              allowPause && canPauseBinding(service, binding.triggers)
                 ? canPauseBinding(service, draft.triggers)
                 : false
             }
             draft={draft}
+            projectOff={props.projectOff(binding)}
             descriptor={service.descriptor}
             options={places}
-            disabled={controller.saving || inactive}
+            disabled={editDisabled}
+            removeDisabled={removeDisabled}
             listKey={props.listKey}
             onDraft={controller.setExisting}
           />
@@ -242,16 +260,18 @@ function ExistingTrigger(props: {
   readonly binding: ConnectorBindingDetails;
   readonly allowPause: boolean;
   readonly draft: ExistingBindingDraft;
+  readonly projectOff: boolean;
   readonly descriptor: ConnectorBindingSchema;
   readonly options: BotTriggerScopeOptions["options"];
   readonly disabled: boolean;
+  readonly removeDisabled: boolean;
   readonly listKey: string;
   readonly onDraft: (draft: ExistingBindingDraft) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const { binding, draft, descriptor } = props;
   const webhook = binding.provider === "webhook";
-  const label = scopeLabel(webhook, props.options, draft.scopeKey);
+  const label = scopeLabel(binding.provider, props.options, draft.scopeKey);
   const mentions = mixedMentions(descriptor, binding);
   return (
     <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-border/60 p-3">
@@ -262,6 +282,11 @@ function ExistingTrigger(props: {
           descriptor={descriptor}
           label={label}
         />
+        {props.projectOff ? (
+          <span className="text-ui-xs text-muted-foreground">
+            {PROJECT_OFF_NOTE}
+          </span>
+        ) : null}
         {draft.paused ? (
           <span className="text-ui-xs text-muted-foreground">Paused</span>
         ) : null}
@@ -280,7 +305,7 @@ function ExistingTrigger(props: {
             type="button"
             size="xs"
             variant="outline"
-            disabled={props.disabled}
+            disabled={props.removeDisabled}
             aria-expanded={editing}
             onClick={() => setEditing(!editing)}
           >
@@ -310,7 +335,8 @@ function ExistingTrigger(props: {
             size="xs"
             variant="destructive-ghost"
             className="self-start"
-            disabled={props.disabled}
+            // Keeping the mention is an edit, so it is locked as the others are.
+            disabled={mentions === null ? props.removeDisabled : props.disabled}
             data-testid={`bot-trigger-remove-${draft.bindingId}`}
             onClick={() =>
               props.onDraft(
@@ -416,7 +442,10 @@ function ScopePicker(props: {
     scopeKey !== null &&
     scopeKey !== ALL_SCOPE &&
     !known
-      ? [{ key: scopeKey, label: scopeKey }, ...places]
+      ? [
+          { key: scopeKey, label: unnamedPlace(props.provider, scopeKey) },
+          ...places,
+        ]
       : places;
   // A place whose name could not be read shows the prompt, not a blank.
   const shown = options.find((option) => option.key === scopeKey);
@@ -440,7 +469,10 @@ function ScopePicker(props: {
           <SelectContent>
             {options.map((option) => (
               <SelectItem key={option.key} value={option.key}>
-                {shownLabel(option.label, option.key)}
+                {shownLabel(
+                  option.label,
+                  unnamedPlace(props.provider, option.key),
+                )}
               </SelectItem>
             ))}
           </SelectContent>
@@ -812,13 +844,13 @@ function mixedMentions(
 }
 
 function scopeLabel(
-  webhook: boolean,
+  provider: ConnectorProviderId,
   options: BotTriggerScopeOptions["options"],
   key: string,
 ): string {
-  if (webhook) return "Incoming webhook";
+  if (provider === "webhook") return "Incoming webhook";
   const match = options.find((option) => option.key === key);
-  return shownLabel(match?.label ?? key, key);
+  return shownLabel(match?.label ?? "", unnamedPlace(provider, key));
 }
 
 function TriggerSummary({

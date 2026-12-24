@@ -184,8 +184,9 @@ function readMarks(row: Locator): Promise<MarksReading> {
       Array.from(marks.querySelectorAll<HTMLElement>(selector)).filter(
         (part) => part.closest("[inert]") === null,
       );
+    // The fold compares whole pixels, so a line can pass its room by under one.
     const within = (inner: DOMRect, outer: DOMRect): boolean =>
-      inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5;
+      inner.left >= outer.left - 1 && inner.right <= outer.right + 1;
     const markBox = marks.getBoundingClientRect();
     const word = drawn('[data-testid="bot-activity-word"]').at(0);
     const time = drawn('[data-testid="bot-activity-time"]').at(0);

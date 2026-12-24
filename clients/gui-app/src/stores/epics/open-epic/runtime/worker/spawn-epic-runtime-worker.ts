@@ -47,6 +47,7 @@ import {
   type AttachmentId,
   type BodyCutCoverage,
   type BodyOffered,
+  type BodyPlacedRefused,
   type LaneUnaryOutcome,
   type LaneUnaryRequest,
   type WriteCommandOutcome,
@@ -63,6 +64,7 @@ import {
   NO_TRANSFER,
   takeBytesForTransfer,
 } from "@traycer-clients/shared/replica-runtime/worker/transferable-bytes";
+import { noteChangedRows } from "../changed-rows";
 import { createProjectionTableDecoder } from "./projection-table-wire";
 import { createMainAccountingBridge } from "./main-accounting-bridge";
 import {
@@ -133,6 +135,7 @@ export interface EpicRuntimeBodyReturnTarget {
   readonly onWorkerLost?: () => void;
   readonly onBodyCutCoverage?: (coverage: BodyCutCoverage) => void;
   readonly onBodyOffered?: (offered: BodyOffered) => void;
+  readonly onPlacedRefused?: (refused: BodyPlacedRefused) => void;
   applyDocUpdate(
     docKey: string,
     update: Uint8Array,
@@ -316,6 +319,32 @@ export interface EpicRuntimeWorkerHandle {
   dispose(): void;
 }
 
+/** What became of the edits this window sent for one body. */
+function reportSentBody(
+  body: EpicRuntimeBodyReturnTarget,
+  event: Extract<
+    WorkerToMainEvent,
+    {
+      readonly kind:
+        | "body/cuts-covered"
+        | "body/offered"
+        | "body/placed-refused";
+    }
+  >,
+): void {
+  switch (event.kind) {
+    case "body/cuts-covered":
+      body.onBodyCutCoverage?.(event);
+      return;
+    case "body/offered":
+      body.onBodyOffered?.(event);
+      return;
+    case "body/placed-refused":
+      body.onPlacedRefused?.(event);
+      return;
+  }
+}
+
 export function spawnEpicRuntimeWorker<TProjection>(
   options: SpawnEpicRuntimeWorkerOptions<TProjection>,
 ): EpicRuntimeWorkerHandle {
@@ -376,7 +405,7 @@ export function spawnEpicRuntimeWorker<TProjection>(
   // The one reducer for this worker's projection stream, constructed here so
   // there can be no second one.
   const projections = createRuntimeProjectionOrdering(options.projection);
-  const decodeTables = createProjectionTableDecoder();
+  const decodeTables = createProjectionTableDecoder(noteChangedRows);
 
   // Turns the worker's byte pushes back into calls on the real books, and
   // answers the accountant's synchronous reads from the snapshot each push
@@ -546,10 +575,9 @@ export function spawnEpicRuntimeWorker<TProjection>(
         );
         return;
       case "body/cuts-covered":
-        options.body.onBodyCutCoverage?.(event);
-        return;
       case "body/offered":
-        options.body.onBodyOffered?.(event);
+      case "body/placed-refused":
+        reportSentBody(options.body, event);
         return;
       case "body/awareness-in":
         options.body.applyAwareness(

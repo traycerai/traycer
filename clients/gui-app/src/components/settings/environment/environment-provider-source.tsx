@@ -160,6 +160,7 @@ import {
   EnvironmentLocalSignIns,
   type EnvironmentAccountDropdown,
 } from "./environment-local-sign-ins";
+import { EnvironmentProfileLaunchCommand } from "./environment-profile-launch-command";
 import {
   computerProviderState,
   environmentLocalSignInStatus,
@@ -482,6 +483,15 @@ function EnvironmentProviders(
       onSignInProfile={onSignInRateLimitProfile}
     />
   );
+  const renderLaunchCommand = (rowKey: string): ReactNode => (
+    <EnvironmentProfileLaunchCommand
+      key={`${providerId}:${rowKey}`}
+      providerId={providerId}
+      rowKey={rowKey}
+      profileRowsById={profileRowsById}
+      computers={computers}
+    />
+  );
   const noProfiles = hasNoEnvironmentProfiles({
     personal,
     profileRowsCount: profileRows.length,
@@ -534,6 +544,7 @@ function EnvironmentProviders(
       })}
       matchedHostProfile={matchedHostProfile}
       renderProfileLimits={renderSelectedProfileLimits}
+      renderLaunchCommand={renderLaunchCommand}
       onOutcome={onOutcome}
     />
   );
@@ -573,6 +584,7 @@ function EnvironmentProviders(
       onOutcome={onOutcome}
       matchedHostProfile={matchedHostProfile}
       renderProfileLimits={renderSelectedProfileLimits}
+      renderLaunchCommand={renderLaunchCommand}
       noProfiles={noProfiles}
       hostMenu={hostMenu}
     />
@@ -667,7 +679,9 @@ function EnvironmentProviders(
           canEdit={canEditSignIns}
           signInRequest={signInRequest}
           personalLogin={personalLogin}
+          profileRows={profileRows}
           profileRowsById={profileRowsById}
+          onOutcome={onOutcome}
           onCloseLocal={() => setSignInRequest(null)}
           onClosePersonal={() => setPersonalLogin(null)}
           onAddAsNew={(hostId) =>
@@ -1233,6 +1247,7 @@ function EnvironmentProviderTabSection(props: {
   ) => void;
   readonly matchedHostProfile: (rowKey: string) => ProviderProfile | null;
   readonly renderProfileLimits: (rowKey: string) => ReactNode;
+  readonly renderLaunchCommand: (rowKey: string) => ReactNode;
   readonly noProfiles: boolean;
   readonly hostMenu: EnvironmentPackHostMenu | null;
 }): ReactNode {
@@ -1255,6 +1270,7 @@ function EnvironmentProviderTabSection(props: {
               onSignInHandled={props.onSignInHandled}
               matchedHostProfile={props.matchedHostProfile}
               renderProfileLimits={props.renderProfileLimits}
+              renderLaunchCommand={props.renderLaunchCommand}
               onOutcome={props.onOutcome}
               fallback={props.profiles}
             />
@@ -1464,7 +1480,11 @@ function ProviderSignInDialogs(props: {
   readonly canEdit: boolean;
   readonly signInRequest: TeamSignInRequest | null;
   readonly personalLogin: PersonalProfileLoginRequest | null;
+  readonly profileRows: readonly AccountProfileRow<ConfigurationItem>[];
   readonly profileRowsById: ReadonlyMap<string, string>;
+  readonly onOutcome: (
+    result: EnvironmentConfigurationItemWriteResponse,
+  ) => void;
   readonly onCloseLocal: () => void;
   readonly onClosePersonal: () => void;
   readonly onAddAsNew: (hostId: string) => void;
@@ -1489,7 +1509,9 @@ function ProviderSignInDialogs(props: {
           computers={computers}
           request={personalLogin}
           environmentId={source.environmentId}
+          profileRows={props.profileRows}
           profileRowsById={props.profileRowsById}
+          onOutcome={props.onOutcome}
           onClose={props.onClosePersonal}
           onAddAsNew={props.onAddAsNew}
           onSignedIn={props.onSignedIn}

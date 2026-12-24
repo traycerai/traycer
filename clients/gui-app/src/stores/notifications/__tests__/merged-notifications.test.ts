@@ -6,14 +6,9 @@ import type {
   HostNotificationsCloudFeedRowV113,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
-  type NotificationEntry,
-  NOTIFICATION_EVENT_TYPES,
-} from "@traycer/protocol/notifications/notification-entry";
-import {
   appLocalFeedId,
   rowFromAppLocalEntry,
   rowFromCloudFeedRow,
-  rowFromGlobalEntry,
   rowFromHostEntry,
 } from "@/stores/notifications/merged-notifications";
 import { classifyNotificationLifecycle } from "@/lib/notifications/notification-lifecycle";
@@ -21,6 +16,7 @@ import { notificationSummaryContribution } from "@/lib/notifications/dropped-not
 import { EVERY_SEVERITY_COUNTED } from "@/lib/notifications/notification-count-gate";
 import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
 import type { HostNotificationFeedEntry } from "@/stores/notifications/host-notifications-store";
+import { collabInviteRow } from "./collab-invite-row-fixture";
 
 function hostEntry(
   id: string,
@@ -45,23 +41,6 @@ function hostEntry(
       chatTitle: "Deploy checkout fix",
       taskTitle: "Checkout notifications",
       approvalId: "approval-1",
-    },
-  };
-}
-
-function globalEntry(
-  id: string,
-  createdAt: number,
-  readAt: number | null,
-): NotificationEntry {
-  return {
-    id,
-    createdAt,
-    readAt,
-    event: {
-      kind: NOTIFICATION_EVENT_TYPES.INVITED,
-      epicId: "epic-1",
-      actorName: "Alice",
     },
   };
 }
@@ -538,10 +517,14 @@ describe("merged notifications feed", () => {
     });
   });
 
-  it("splits global notification titles from their collaboration context", () => {
-    expect(rowFromGlobalEntry(globalEntry("global", 10, null))).toMatchObject({
-      title: "Alice invited you to a task",
-      body: "Collaboration",
+  it("shows a feed invitation title with its collaboration context", () => {
+    expect(
+      rowFromCloudFeedRow(
+        collabInviteRow({ entryId: "global", epicId: "epic-1", readAt: null }),
+      ),
+    ).toMatchObject({
+      title: "Roadmap",
+      body: "Alice invited you to a task",
     });
   });
 
@@ -747,7 +730,12 @@ describe("merged notifications feed", () => {
     expect(rowFromHostEntry(requestWaiting)).toMatchObject({
       title: "Checkout notifications",
       hostKind: "request.opened",
-      payload: { kind: "chat", epicId: "epic-1", chatId: "chat-1" },
+      payload: {
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        requestId: "request-1",
+      },
     });
     expect(rowFromHostEntry(approvalResolved)).toMatchObject({
       title: "Checkout notifications",
@@ -933,7 +921,6 @@ describe("merged notifications feed", () => {
       payload: { kind: "chat", epicId: "epic-1", chatId: "chat-1" },
       hostKind: null,
       appLocalKind: "stream.transport.error",
-      globalEntry: null,
       severity: "failure",
       outcome: null,
       resolvedAt: null,
@@ -974,8 +961,10 @@ describe("merged notifications feed", () => {
     });
   });
 
-  it("projects global category as collaboration, with an invitation as the one attention-grade event", () => {
-    const invited = rowFromGlobalEntry(globalEntry("global", 10, null));
+  it("projects a feed invitation as the attention-grade collaboration event", () => {
+    const invited = rowFromCloudFeedRow(
+      collabInviteRow({ entryId: "global", epicId: "epic-1", readAt: null }),
+    );
     expect(invited).toMatchObject({
       category: "collaboration",
       resolvedAt: null,
@@ -986,16 +975,30 @@ describe("merged notifications feed", () => {
       tier: "invitation",
     });
 
-    const commented = rowFromGlobalEntry({
-      ...globalEntry("comment", 11, null),
-      event: {
-        kind: NOTIFICATION_EVENT_TYPES.COMMENT_ADDED,
+    const commented = rowFromCloudFeedRow({
+      entryId: "comment",
+      originHostId: "00000000-0000-0000-0000-000000000000",
+      coalesceKey: "collab:comment:threadCreated:thread-1",
+      entry: {
+        id: "comment",
+        updatedAt: 11,
+        readAt: null,
+        kind: "collab.thread.created",
+        sourceRef: null,
+        severity: "info",
+        outcome: "completed",
         epicId: "epic-1",
-        artifactType: "spec",
-        artifactId: "artifact-1",
-        threadId: "thread-1",
-        actorName: "Alice",
+        chatId: null,
+        payload: {
+          kind: "collab_thread_created",
+          epicId: "epic-1",
+          artifactType: "spec",
+          artifactId: "artifact-1",
+          threadId: "thread-1",
+          actorName: "Alice",
+        },
       },
+      presentation: { epicTitle: "Roadmap", chatTitle: null },
     });
     expect(commented).toMatchObject({
       category: "collaboration",
@@ -1238,29 +1241,12 @@ describe("merged notifications feed", () => {
   });
 
   describe("collaboration cloud rows", () => {
-    it("projects collab.invited as a collaboration invitation excluded from unread and attention counts", () => {
-      const feedRow: HostNotificationsCloudFeedRowV111 = {
+    it("projects collab.invited as a collaboration invitation counted as unread and attention", () => {
+      const feedRow = collabInviteRow({
         entryId: "collab-invite-1",
-        originHostId: "00000000-0000-0000-0000-000000000000",
-        coalesceKey: "collab:access:epic-1",
-        entry: {
-          id: "collab-invite-1",
-          updatedAt: 100,
-          readAt: null,
-          kind: "collab.invited",
-          sourceRef: null,
-          severity: "needs_action",
-          outcome: "completed",
-          epicId: "epic-1",
-          chatId: null,
-          payload: {
-            kind: "collab_invited",
-            epicId: "epic-1",
-            actorName: "Alice",
-          },
-        },
-        presentation: { epicTitle: "Roadmap", chatTitle: null },
-      };
+        epicId: "epic-1",
+        readAt: null,
+      });
 
       const row = rowFromCloudFeedRow(feedRow);
       expect(row.category).toBe("collaboration");
@@ -1271,7 +1257,7 @@ describe("merged notifications feed", () => {
       });
       expect(
         notificationSummaryContribution(feedRow.entry, EVERY_SEVERITY_COUNTED),
-      ).toEqual({ unread: 0, attention: 0 });
+      ).toEqual({ unread: 1, attention: 1 });
     });
 
     it("projects collab.thread.created as a recent artifact collaboration row counted toward unread", () => {

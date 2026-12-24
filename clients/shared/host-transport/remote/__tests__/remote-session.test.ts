@@ -21,6 +21,7 @@ import { cursorStreamRegistry } from "./cursor-stream-registry";
 import { staticKeyHex } from "../../../test-fixtures/pq-public-keys";
 import { deflateSync } from "fflate";
 import {
+  checkCompatibility,
   defineFallbackMethodDegrade,
   defineFloorAwareVersionedRpcRegistry,
   defineRpcContract,
@@ -81,6 +82,10 @@ import {
   type MuxFrameTypeValue,
   type QosClassValue,
 } from "@traycer/protocol/host-transport/mux";
+import {
+  STATUS_ONLY_FLOOR_MANIFEST,
+  STATUS_ONLY_METHOD,
+} from "@traycer/protocol/host/status-only-floor";
 import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback-tunnel";
 import {
   isTargetAnswer,
@@ -926,9 +931,9 @@ describe("RemoteSession client identity", () => {
       };
       const target = { ...mockRemoteHostEntry, hostId: "host-1" };
       const current = accountWideManifestFixtures().current;
-      if (current.size !== 21) {
+      if (current.size !== 18) {
         throw new Error(
-          "the current account-wide host manifest must have 21 methods",
+          "the current account-wide host manifest must have 18 methods",
         );
       }
       if (hostLine.minimumEpoch === 3) {
@@ -1587,6 +1592,46 @@ describe("RemoteSession terminal close notification", () => {
         expect(closedEvents).toBe(1);
         expect(revalidate).not.toHaveBeenCalled();
         expect(relay.errors).toEqual([]);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "reads a 1.5.4 host's refusal as that computer needing the update",
+    async () => {
+      // A 1.5.4 host's own check: its floor against what this client requires.
+      const refusal = checkCompatibility(
+        hostRpcRegistry,
+        STATUS_ONLY_FLOOR_MANIFEST,
+        {
+          [STATUS_ONLY_METHOD]: STATUS_ONLY_FLOOR_MANIFEST[STATUS_ONLY_METHOD],
+        },
+        "host",
+      );
+      if (refusal.ok) throw new Error("expected a 1.5.4 host to refuse");
+      expect(refusal.details.reason).toContain("epic.createTuiAgent");
+      const relay = new FakeRelayHost();
+      relay.decideOpen = () => ({ kind: "fatal", details: refusal.details });
+      const session = buildSession(
+        relay,
+        new MutableBearerLease("valid-token", "user-1"),
+        null,
+      );
+      try {
+        session.start();
+        await vi.waitFor(() => expect(session.isClosed()).toBe(true), WAIT);
+        expect(session.terminalFatal()).toEqual({
+          ...refusal.details,
+          reason:
+            "That computer runs an older Traycer. Update Traycer there to use it from here.",
+          upgradeGuidance: {
+            clientShouldUpgrade: false,
+            hostShouldUpgrade: true,
+          },
+        });
       } finally {
         session.close();
       }

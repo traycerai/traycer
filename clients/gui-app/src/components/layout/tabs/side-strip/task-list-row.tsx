@@ -27,6 +27,7 @@ import { SideTabMeter, type SideTabLiveAgents } from "./agent-meter";
 import { TaskCountPings } from "./count-ping";
 import { SideTabFailedChip } from "./side-tab-failed-chip";
 import {
+  SIDE_TAB_ACTIVE_CLASS,
   SELECTED_NAME_CLASS,
   SIDE_TAB_CARD_OPEN_CLASS,
   SIDE_TAB_SESSION_ACTIVE_CLASS,
@@ -46,10 +47,7 @@ import {
 import type { TaskFailures } from "./task-failures";
 import { UnreadWord } from "./unread-word";
 import { useTouchPress } from "./use-touch-press";
-import {
-  LIST_ROW_HOVER_CLASS,
-  LIST_ROW_SELECTED_CLASS,
-} from "@/components/ui/list-row";
+import { LIST_ROW_HOVER_CLASS } from "@/components/ui/list-row";
 import { NeedsYouDot } from "@/components/needs-you-dot";
 import { MessageSquareQuestionMark } from "@/components/notifications/message-square-question-mark";
 
@@ -619,7 +617,7 @@ function rowFill(selected: boolean, session: "active" | "rest" | null): string {
   if (session === "active") {
     return cn(SIDE_TAB_SESSION_ACTIVE_CLASS, SESSION_TAB_LABEL_CLASS);
   }
-  return selected ? LIST_ROW_SELECTED_CLASS : LIST_ROW_HOVER_CLASS;
+  return selected ? SIDE_TAB_ACTIVE_CLASS : LIST_ROW_HOVER_CLASS;
 }
 
 /** A row's classes: on the row, on its frame, and on its name. */

@@ -117,6 +117,24 @@ export const githubPersonUnlinkResponseSchema = lazySchema(() =>
 export const githubPersonUnlinkResponseReaderSchema = lazySchema(() =>
   githubPersonUnlinkResponseSchema.strip(),
 );
+/** `GET /api/v3/user/github/link`: null while the person has no usable link. */
+export const githubPersonLinkResponseReaderSchema = lazySchema(() =>
+  z.object({
+    link: z
+      .object({
+        login: z.string().min(1).nullable(),
+        version: githubSelectionVersion,
+      })
+      .nullable(),
+  }),
+);
+export type GithubPersonLink = NonNullable<
+  z.infer<typeof githubPersonLinkResponseReaderSchema>["link"]
+>;
+/** `DELETE /api/v3/user/github/link`: false when there was no link to end. */
+export const githubPersonLinkDeleteResponseReaderSchema = lazySchema(() =>
+  z.object({ unlinked: z.boolean() }),
+);
 
 export const slackConnectorInstallStartResponseSchema = lazySchema(() =>
   z.strictObject({
@@ -423,12 +441,19 @@ const eventsReaderSchema = lazySchema(() =>
     regularEventsReaderSchema,
   ]),
 );
+const teamsAddUrl = lazySchema(() =>
+  authorizationUrl.refine((value) =>
+    hasOrigin(value, "https://teams.microsoft.com"),
+  ),
+);
 const connectorBaseSchema = lazySchema(() =>
   z.strictObject({
     catalogueId: z.string().min(1),
     tools: toolsSchema.nullable(),
     events: eventsSchema.nullable(),
     actionSnapshot: connectorServiceActionSnapshotSchema,
+    /** Opens Microsoft Teams on adding the app to a team. Teams row only. */
+    teamsAddUrl: teamsAddUrl.optional(),
   }),
 );
 function hasConsistentConnector(connector: {
@@ -647,6 +672,7 @@ const environmentConnectorSummaryReaderSchema = lazySchema(() =>
         tools: toolsReaderSchema.nullable(),
         events: eventsReaderSchema.nullable(),
         actionSnapshot: connectorServiceActionSnapshotReaderSchema,
+        teamsAddUrl: teamsAddUrl.optional().catch(undefined),
       })
       .refine(hasConsistentConnector),
     githubSummarySchema
@@ -664,6 +690,28 @@ const environmentConnectorSummaryReaderSchema = lazySchema(() =>
 export type EnvironmentConnectorSummary = z.infer<
   typeof environmentConnectorSummarySchema
 >;
+
+export type ConnectorServiceConnection =
+  | "connected"
+  | "partly_connected"
+  | "not_connected";
+
+/**
+ * How much of a service is connected. A null part is not offered. A part that
+ * waits for approval is held without being connected, so a service with one
+ * is partly connected.
+ */
+export function connectorServiceConnection(
+  connector: EnvironmentConnectorSummary,
+): ConnectorServiceConnection {
+  const parts = [connector.tools, connector.events].flatMap((part) =>
+    part === null ? [] : [part.status],
+  );
+  if (parts.every((status) => status === "connected")) return "connected";
+  return parts.some((status) => status !== "disconnected")
+    ? "partly_connected"
+    : "not_connected";
+}
 
 export const environmentConnectorsResponseSchema = lazySchema(() =>
   z.strictObject({

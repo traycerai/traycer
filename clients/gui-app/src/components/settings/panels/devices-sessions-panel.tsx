@@ -19,6 +19,7 @@ import {
   TabletSmartphone,
   Terminal,
 } from "lucide-react";
+import { GithubPersonSection } from "@/components/settings/panels/github-person-section";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { HostSettingsDisclosure } from "./host-settings-disclosure";
@@ -348,7 +349,14 @@ export function DevicesSessionsPanel() {
         title="Sessions"
         description="Review where your account is signed in and remove access you no longer recognize."
       >
-        <div className="flex flex-col">
+        {/* Focusable, so the keyboard stays here when a section leaves. */}
+        <div
+          role="group"
+          aria-label="Sessions"
+          tabIndex={-1}
+          className="flex flex-col outline-none"
+        >
+          <GithubPersonSection />
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border/60 px-5 py-4">
             <div className="min-w-0 space-y-1">
               <h2 className="text-ui font-medium">Signed-in sessions</h2>

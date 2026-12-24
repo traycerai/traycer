@@ -39,6 +39,7 @@ import {
   splitConnectionManifest,
   SERVES_EVERY_INSTALLED_MAJOR,
 } from "@traycer/protocol/framework/capability-manifest";
+import { readHostRefusal } from "@traycer/protocol/host/older-host-refusal";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   HOST_TUNNEL_OPEN_METHOD,
@@ -51,6 +52,7 @@ import {
   checkStreamMethodCompatibility,
 } from "@traycer/protocol/framework/stream-compat";
 import { isOlderVersion } from "@traycer/protocol/framework/compat-helpers";
+import { remoteCodeForLog } from "@traycer/protocol/framework/remote-code-for-log";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   clockSkewStreamReason,
@@ -70,6 +72,7 @@ import type { IStreamWebSocketFactory } from "../stream-websocket";
 import type {
   IStreamSession,
   StreamCloseReason,
+  StreamSignInVerdict,
   StreamConnectionStatus,
   StreamFrameEnvelope,
 } from "../stream-session";
@@ -200,6 +203,7 @@ import { PLAIN_MUX_CHANNEL, type MuxChannel } from "./mux-channel";
 import {
   RelaySocket,
   type RelayKillReason,
+  RELAY_CLIENT_CLOSE_REASONS,
   RELAY_RELINK_CLOSE_CODE,
   RELAY_RELINK_CLOSE_REASON,
   type RelayLegEnd,
@@ -3545,7 +3549,7 @@ export class RemoteSession<
         this.dialAttemptId(generation),
         "indeterminate",
       );
-      this.goTerminalFatal(provision.fatal);
+      this.goTerminalFatal(provision.fatal, null);
       return;
     }
     // No grant (signed out / revoked / transient CS failure): stay in backoff.
@@ -5174,7 +5178,7 @@ export class RemoteSession<
       "client",
     );
     if (!compat.ok) {
-      this.goTerminalFatal(compat.details);
+      this.goTerminalFatal(compat.details, null);
       return;
     }
     // Set with the manifest, before either capability publish below: a tunnel
@@ -6926,12 +6930,15 @@ export class RemoteSession<
       return;
     }
     if (reason === "revoked") {
-      this.goTerminalFatal({
-        code: "UNAUTHORIZED",
-        reason: "Host access was revoked",
-        incompatibleMethods: null,
-        upgradeGuidance: null,
-      });
+      this.goTerminalFatal(
+        {
+          code: "UNAUTHORIZED",
+          reason: "Host access was revoked",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+        null,
+      );
       return;
     }
     if (reason === "suspended") {
@@ -6956,7 +6963,13 @@ export class RemoteSession<
       // still `not-host-evidence`, still `indeterminate`.
       this.raiseReconnectBackoffToMax();
     }
-    this.handleConnectionLost(generation, `peer-gone:${reason}`, provenance);
+    // The cause is logged, closes the leg and becomes the next dial's `prev`,
+    // so it names the reason only from the known set.
+    this.handleConnectionLost(
+      generation,
+      `peer-gone:${relayKillReasonForCause(reason)}`,
+      provenance,
+    );
   }
 
   /**
@@ -7535,7 +7548,7 @@ export class RemoteSession<
       this.handleUnauthorizedSessionFatal(generation, details, auth);
       return;
     }
-    this.goTerminalFatal(details);
+    this.goTerminalFatal(readHostRefusal(details), null);
   }
 
   /**
@@ -7626,11 +7639,15 @@ export class RemoteSession<
       // revalidation was in flight.
       return;
     }
+    if (typeof outcome === "object") {
+      this.goTerminalFatal(details, { signIn: outcome.signIn });
+      return;
+    }
     if (
       outcome === "rejected" ||
       (outcome === "local-plane-retained" && this.dial.kind !== "local")
     ) {
-      this.goTerminalFatal(details);
+      this.goTerminalFatal(details, null);
       return;
     }
     if (outcome === "local-plane-retained") {
@@ -7642,7 +7659,7 @@ export class RemoteSession<
         this.noProgressUnauthorizedReconnects >=
         MAX_NO_PROGRESS_UNAUTHORIZED_RECONNECTS
       ) {
-        this.goTerminalFatal(details);
+        this.goTerminalFatal(details, null);
         return;
       }
       const retryInMs = this.scheduleReconnectForFailedGeneration(
@@ -7710,7 +7727,7 @@ export class RemoteSession<
         this.noProgressUnauthorizedReconnects >=
         MAX_NO_PROGRESS_UNAUTHORIZED_RECONNECTS
       ) {
-        this.goTerminalFatal(details);
+        this.goTerminalFatal(details, null);
         return;
       }
     } else {
@@ -7902,14 +7919,19 @@ export class RemoteSession<
     }
   }
 
-  private goTerminalFatal(details: FatalErrorDetails): void {
+  private goTerminalFatal(
+    details: FatalErrorDetails,
+    signInVerdict: StreamSignInVerdict | null,
+  ): void {
     if (this.phase === "closed") {
       return;
     }
     // One-shot, not throttled: terminal means the loop is OVER, so the
-    // absence of further retry lines must not read as recovery.
+    // absence of further retry lines must not read as recovery. The reason
+    // is the other end's text: it reaches the person through the errors
+    // below, and this line gives only its length.
     console.warn(
-      `[remote-session] remote session (host ${this.options.hostId}) closed terminally: ${details.code}: ${details.reason}`,
+      `[remote-session] remote session (host ${this.options.hostId}) closed terminally: code=${remoteCodeForLog(details.code)} reasonChars=${details.reason.length}`,
     );
     this.terminalFatalDetails = details;
     this.phase = "closed";
@@ -7924,7 +7946,13 @@ export class RemoteSession<
     this.teardownConnection("session-fatal", false);
     for (const stream of this.subscriptions.values()) {
       this.traffic?.end(stream.streamId, true);
-      stream.goFatal(details);
+      if (signInVerdict === null) stream.goFatal(details);
+      else
+        stream.notifyStatus(
+          "closed",
+          { kind: "fatalError", details, signInVerdict },
+          null,
+        );
     }
     this.subscriptions.clear();
     this.rejectAllPendingUnary(
@@ -9953,6 +9981,30 @@ function attachGrantExpiresAt(grant: AttachGrant, requestedAt: number): number {
 }
 
 /**
+ * A close reason as the log carries it: named when this client wrote it. One
+ * the other end sent can be any text, so it reads `other` with its length.
+ */
+function closeReasonForLog(reason: string): string {
+  if (reason === "") return "";
+  return RELAY_CLIENT_CLOSE_REASONS.has(reason)
+    ? ` reason=${reason}`
+    : ` reason=other reasonChars=${reason.length}`;
+}
+
+/** A relay kill reason that costs the connection, or `other` for one this build does not know. */
+function relayKillReasonForCause(reason: RelayKillReason): string {
+  switch (reason) {
+    case "reauth_timeout":
+    case "host_gone":
+    case "policy_violation":
+    case "session_reset":
+      return reason;
+    default:
+      return "other";
+  }
+}
+
+/**
  * A `DialFailureLog` cause for a relay-socket close. The browser WebSocket
  * strips the discriminating fault: a DNS failure (the outage this logging was
  * written for was a relay hostname with NO DNS record), a refused/blocked
@@ -9966,8 +10018,7 @@ function describeSocketClose(
   phase: SessionPhase,
   info: { readonly code: number; readonly reason: string },
 ): string {
-  const reason = info.reason === "" ? "" : ` reason=${info.reason}`;
-  const base = `the relay socket closed (code=${info.code}${reason})`;
+  const base = `the relay socket closed (code=${info.code}${closeReasonForLog(info.reason)})`;
   if (phase === "connecting") {
     return `${base} before attach_ack - a DNS failure, a refused/blocked connection, and a relay-rejected upgrade (bad or wrong-environment grant) all look exactly like this`;
   }

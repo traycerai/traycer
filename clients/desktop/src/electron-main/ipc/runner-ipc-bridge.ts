@@ -666,6 +666,11 @@ export interface IpcHostController {
     versionPolicy: ConvergeReadyVersionPolicy,
   ): Promise<GuardedMutationOutcome<ConvergeReadyOk>>;
   stageLatest(): Promise<void>;
+  /**
+   * Keeps trying the update this app's start could not finish, while the host
+   * it found is too old for this app and has work in progress.
+   */
+  followLaunchUpdate?(outcome: GuardedMutationOutcome<unknown>): void;
   applyStaged(
     trigger: ApplyStagedTrigger,
     force: boolean,
@@ -1324,6 +1329,10 @@ export class RunnerIpcBridge {
    */
   deliverTrayEpicSelected(epicId: string): void {
     this.deliverToOwnedOrMru(epicId, RunnerHostEvent.trayEpicSelected, epicId);
+  }
+
+  refreshBrowserDisplayScale(): void {
+    this.browserViewManager?.refreshDisplayScale();
   }
 
   /** The menu's reload of a page shown as a browser tab; false for any other. */

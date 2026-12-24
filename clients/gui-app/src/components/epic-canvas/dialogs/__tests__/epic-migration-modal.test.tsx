@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 
 interface EpicSelectorsMockState {
   migration: EpicMigrationSlice;
@@ -41,6 +42,7 @@ describe("<EpicMigrationModal />", () => {
     };
     epicSelectorsMockState.retryMigration = vi.fn();
     navigateMock.mockReset();
+    useDesktopDialogStore.setState({ reportIssueAvailable: false });
   });
 
   it("renders the epic-open migration blocker in-place under the epic pane", () => {
@@ -84,6 +86,94 @@ describe("<EpicMigrationModal />", () => {
     expect(shell.getAttribute("inert")).toBe("");
     expect(shell.getAttribute("aria-hidden")).toBe("true");
     expect(tabButton.getAttribute("inert")).toBeNull();
+  });
+
+  it("shows Prepare while waiting for a connection without showing the time estimate", () => {
+    epicSelectorsMockState.migration = {
+      status: "running",
+      phase: "prepare",
+      chunksDone: 0,
+      chunksTotal: 1,
+      waitingForConnection: true,
+    };
+
+    render(
+      <div data-testid="epic-pane" className="relative">
+        <div data-testid="epic-shell" data-epic-shell-root="true" />
+        <EpicMigrationModal tabId="tab-a" />
+      </div>,
+    );
+
+    expect(screen.getByText("Waiting for a connection")).toBeTruthy();
+    expect(screen.getByText("Prepare")).toBeTruthy();
+    expect(screen.queryByText("This usually takes under a minute.")).toBeNull();
+    expect(screen.getByTestId("epic-shell").getAttribute("inert")).toBe("");
+  });
+
+  it("says after a minute that it takes longer than usual, across its steps", () => {
+    vi.useFakeTimers();
+    const running = {
+      status: "running",
+      phase: "prepare",
+      chunksDone: 0,
+      chunksTotal: 1,
+    } as const;
+    const usual = "This usually takes under a minute.";
+    const longer =
+      "This is taking longer than usual. You can work in other tasks meanwhile.";
+    epicSelectorsMockState.migration = running;
+    const { rerender } = render(<EpicMigrationModal tabId="tab-a" />);
+
+    act(() => {
+      vi.advanceTimersByTime(59_999);
+    });
+    expect(screen.getByText(usual)).toBeTruthy();
+    epicSelectorsMockState.migration = { ...running, phase: "upload" };
+    rerender(<EpicMigrationModal tabId="tab-a" />);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(screen.getByText(longer)).toBeTruthy();
+    expect(screen.queryByText(usual)).toBeNull();
+
+    epicSelectorsMockState.migration = {
+      ...running,
+      waitingForConnection: true,
+    };
+    rerender(<EpicMigrationModal tabId="tab-a" />);
+    expect(screen.getByText("Waiting for a connection")).toBeTruthy();
+    expect(screen.queryByText(longer)).toBeNull();
+  });
+
+  it.each([
+    ["OBJECT", "One of this task's files couldn't be loaded. Try again."],
+    ["SOURCE", "This task couldn't be read. Try again."],
+    [
+      "provider detail containing private task data",
+      "Something interrupted the migration. Your data is safe - you can retry now.",
+    ],
+  ])("uses only app copy for failure %s", (failureCode, message) => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    epicSelectorsMockState.migration = {
+      status: "error",
+      phase: null,
+      chunksDone: 0,
+      chunksTotal: 0,
+      failureCode,
+    };
+
+    render(
+      <div data-testid="epic-pane" className="relative">
+        <div data-testid="epic-shell" data-epic-shell-root="true" />
+        <EpicMigrationModal tabId="tab-a" />
+      </div>,
+    );
+
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.queryByText(failureCode)).toBeNull();
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
+    expect(screen.getByTestId("epic-migration-retry-button")).toBeTruthy();
   });
 
   it("renders the viewer 'not allowed' state with a Close-tab button and no Retry", () => {

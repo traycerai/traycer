@@ -54,7 +54,7 @@ function skeletonChunkFrame(extra: Record<string, number>) {
 describe("chat.subscribe registry: 1.19 installed, 1.18 still installed", () => {
   it("binds 1.19 and the lines around it below the current head", () => {
     const line = hostStreamRpcRegistry["chat.subscribe"][1];
-    expect(line.latestMinor).toBe(68);
+    expect(line.latestMinor).toBe(69);
     expect(line.versions[23].contract).toBe(chatSubscribeV123);
     expect(line.versions[22].contract).toBe(chatSubscribeV122);
     expect(line.versions[21].contract).toBe(chatSubscribeV121);

@@ -1,12 +1,15 @@
 import { useId, useState, type ReactNode, type RefObject } from "react";
 import {
+  Bot,
   ChevronDown,
   Globe,
+  Layers,
   Search,
   User,
   Users,
   type LucideIcon,
 } from "lucide-react";
+import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { NoMatchState } from "@/components/ui/empty-state";
@@ -43,7 +46,6 @@ import {
   type SkillsPickEnvironment,
 } from "@/lib/skill-store/skills-pick";
 import { InfoTip } from "./info-tip";
-import { LoadFailed, Loading, PickIcon } from "./skills-picker";
 import { unavailableAria } from "./unavailable-aria";
 
 /** Each search goes to the server, so typing sends one once the person pauses. */
@@ -58,11 +60,9 @@ const NEXT_PAGE_MARGIN_PX = 36;
  * a field of Add skill, named by the field's label. The caller holds whether
  * it is open. The panel starts from `appliesTo`. `appliesNow` is where the
  * skill applies now, from which the panel says who loses it; null for a
- * skill not added yet, which nobody has. `othersKeepTraycers` is true for a
- * built-in changed by its owner: the agents a narrowing leaves out keep
- * Traycer's own, so no line says they lose it. `trigger` names the button,
- * where a question asked after the panel closes returns the keyboard.
- * `unavailable`, in place of `disabled`, draws the button off and says why
+ * skill not added yet, which nobody has. `trigger` names the button, where a
+ * question asked after the panel closes returns the keyboard. `unavailable`,
+ * in place of `disabled`, draws the button off and says why
  * (`unavailableAria`): it stays focusable so the tooltip shows, and opens
  * nothing.
  */
@@ -73,7 +73,6 @@ export function AppliesToPopover({
   readonly environment: SkillsPickEnvironment;
   readonly appliesTo: AppliesTo;
   readonly appliesNow: AppliesTo | null;
-  readonly othersKeepTraycers: boolean;
   readonly place: "header" | { readonly labelledBy: string };
   readonly trigger: RefObject<HTMLButtonElement | null> | null;
   readonly open: boolean;
@@ -140,7 +139,6 @@ export function AppliesToPopover({
             environment={props.environment}
             start={props.appliesTo}
             appliesNow={props.appliesNow}
-            othersKeepTraycers={props.othersKeepTraycers}
             disabled={props.disabled || props.unavailable !== null}
             onCancel={() => props.onOpenChange(false)}
             onApply={props.onApply}
@@ -162,7 +160,6 @@ function AppliesToPanel(props: {
   readonly environment: SkillsPickEnvironment;
   readonly start: AppliesTo;
   readonly appliesNow: AppliesTo | null;
-  readonly othersKeepTraycers: boolean;
   readonly disabled: boolean;
   readonly onCancel: () => void;
   readonly onApply: (appliesTo: AppliesTo) => void;
@@ -174,7 +171,7 @@ function AppliesToPanel(props: {
   const [search, setSearch] = useState("");
   const query = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS);
   const line =
-    selection === null || props.appliesNow === null || props.othersKeepTraycers
+    selection === null || props.appliesNow === null
       ? null
       : consequenceLine(props.appliesNow, selection, environment.name);
   const onTick = (box: AppliesToBox, ticked: boolean): void =>
@@ -345,7 +342,7 @@ function TaskAndBotBoxes(props: {
                   props.onTick(place, checked === true)
                 }
               />
-              <PickIcon pick={row} />
+              <PlaceIcon kind={place.kind} />
               <span className="min-w-0 flex-1 truncate">
                 {skillsPickName(row)}
               </span>
@@ -357,6 +354,35 @@ function TaskAndBotBoxes(props: {
       {places.isFetchNextPageError ? (
         <LoadFailed onRetry={() => void places.fetchNextPage()} />
       ) : null}
+    </div>
+  );
+}
+
+function PlaceIcon(props: { readonly kind: "factory" | "bot" }): ReactNode {
+  const className = "size-4 shrink-0 text-muted-foreground";
+  return props.kind === "bot" ? (
+    <Bot aria-hidden className={className} />
+  ) : (
+    <Layers aria-hidden className={className} />
+  );
+}
+
+function Loading(): ReactNode {
+  return (
+    <p
+      role="status"
+      className="flex items-center gap-2 px-2 py-2 text-muted-foreground"
+    >
+      <MutedAgentSpinner />
+      Loading…
+    </p>
+  );
+}
+
+function LoadFailed(props: { readonly onRetry: () => void }): ReactNode {
+  return (
+    <div className="px-2 py-2">
+      <TeamReadFailed message="Couldn't load." onRetry={props.onRetry} />
     </div>
   );
 }

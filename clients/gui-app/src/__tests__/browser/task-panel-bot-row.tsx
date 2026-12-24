@@ -21,21 +21,24 @@ import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import {
+  slackAppRefusalSchema,
+  type SlackAppState,
+} from "@traycer/protocol/environment/connector-slack-app";
 import type {
+  BotChannel,
   ConnectedBotChannel,
   ConnectorBindingDetails,
   SlackConnectedChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
+  ConnectorChatMention,
+  ConnectorGitlabConnected,
   ConnectorMentionChoice,
   ConnectorMentionNameResponse,
 } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
-import {
-  createNotificationIndicatorsStore,
-  NotificationIndicatorsContext,
-} from "@/components/notifications/notification-indicator-context";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import { NewTerminalPicker } from "@/components/epic-canvas/sidebar/new-terminal-picker";
@@ -62,6 +65,7 @@ import { MobileOpenTabsMenu } from "@/components/epic-canvas/mobile/mobile-open-
 import { TaskHoverCard } from "@/components/layout/tabs/side-strip/task-hover-card";
 import { TaskListInDrawerContext } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
+import { NotificationIndicatorsProvider } from "@/components/notifications/notification-indicators-provider";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
@@ -281,24 +285,6 @@ const STATE_REPLIED_ID = "bot-state-replied";
 const STATE_IDLE_ID = "bot-state-idle";
 const STATE_WORKING_BOTH_ID = "bot-state-working-both";
 const STATE_WAITING_BOTH_ID = "bot-state-waiting-both";
-
-/** The two bots that say "Replied" each hold a message the person has not read. */
-const UNREAD_REPLY = {
-  pendingApproval: false,
-  pendingInterview: false,
-  pendingFork: false,
-  unreadFailure: false,
-  unreadDone: true,
-  unreadCount: 1,
-};
-const REPLIED = {
-  epics: {},
-  chats: { [STATE_REPLIED_ID]: UNREAD_REPLY, [SURFACE_BOT_ID]: UNREAD_REPLY },
-};
-const INDICATORS = createNotificationIndicatorsStore({
-  ...REPLIED,
-  byOriginHostId: { [HOST_ID]: REPLIED },
-});
 
 function stateBot(
   id: string,
@@ -553,6 +539,7 @@ const TEAMMATE_BOTS =
           ),
         ],
         { artifactIds: [] },
+        new Set(),
       )
     : [];
 if (TEAMMATES !== null) {
@@ -573,11 +560,41 @@ document.addEventListener(
   { capture: true },
 );
 
+/**
+ * A reply the person has not read, as the bot's host reports it: what a row in
+ * the Bots list and on the phone's open-tabs menu says Replied for.
+ */
+const UNREAD_REPLY = {
+  pendingFork: false,
+  pendingApproval: false,
+  pendingInterview: false,
+  unreadFailure: false,
+  unreadDone: true,
+  unreadCount: 1,
+};
+const INDICATOR_ANSWER = {
+  epics: {},
+  chats: {
+    [STATE_REPLIED_ID]: UNREAD_REPLY,
+    [SURFACE_BOT_ID]: UNREAD_REPLY,
+  },
+};
+/** The answer as the surfaces read it: for any host, and under the bots' own. */
+const INDICATORS = {
+  ...INDICATOR_ANSWER,
+  byOriginHostId: { [HOST_ID]: INDICATOR_ANSWER },
+};
+
 const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-panel-bot-row",
   extra: {
+    "host.notifications.indicatorState": () => ({
+      ...INDICATOR_ANSWER,
+      complete: true,
+      copyDelta: null,
+    }),
     "host.status": () => ({
       ready: true,
       hostVersion: "2.0.0",
@@ -765,10 +782,6 @@ if (SURFACE !== null) {
       ),
     },
   });
-  // The person last saw this bot before it replied.
-  useThreadReadStore.setState({
-    byChatId: { [STATE_REPLIED_ID]: { lastSeenAt: 1 } },
-  });
 } else {
   SESSION.store.setState({
     chats: {
@@ -844,6 +857,12 @@ const WITH_SETTINGS_DIALOG = new URLSearchParams(window.location.search).has(
   "settings-dialog",
 );
 const SETTINGS_CHANNELS = PARAMS.get("settings-channels");
+/**
+ * `&settings-slack-app=<state>` gives the bot its own Slack app in that state;
+ * a refusal's name gives a bot without one, refused for that reason.
+ * `&settings-slack-app-name=<name>` is what a connected app is called.
+ */
+const SETTINGS_SLACK_APP = PARAMS.get("settings-slack-app");
 const SETTINGS_NAME_TAKEN = PARAMS.has("settings-name-taken");
 const SETTINGS_NAME_UPDATE_TAKEN = PARAMS.has("settings-name-update-taken");
 const SLACK_INSTALL_KEY = "11111111-1111-4111-8111-111111111111";
@@ -941,6 +960,34 @@ const SLACK_CHANNEL_OPTIONS = Array.from(
     label: slackChannelLabel(index),
   }),
 );
+const SLACK_APP_KEY = "44444444-4444-4444-8444-444444444444";
+const SLACK_APP_STATES: readonly SlackAppState[] = [
+  { state: "unavailable" },
+  { state: "sign_in" },
+  { state: "none", refusal: null },
+  { state: "creating", installKey: SLACK_APP_KEY },
+  { state: "waiting", installKey: SLACK_APP_KEY },
+  {
+    state: "install",
+    installKey: SLACK_APP_KEY,
+    url: "https://slack.com/oauth/v2/authorize",
+  },
+  {
+    state: "connected",
+    installKey: SLACK_APP_KEY,
+    name: PARAMS.get("settings-slack-app-name") ?? "Relay Check",
+    openUrl: "https://slack.com/app_redirect?app=A1&team=T1",
+  },
+];
+function slackAppOf(name: string | null): SlackAppState {
+  const refusal = slackAppRefusalSchema.safeParse(name);
+  if (refusal.success) return { state: "none", refusal: refusal.data };
+  return (
+    SLACK_APP_STATES.find(({ state }) => state === name) ?? {
+      state: "unavailable",
+    }
+  );
+}
 const SLACK_CONNECTED: SlackConnectedChannel = {
   provider: "slack",
   state: "connected",
@@ -950,6 +997,85 @@ const SLACK_CONNECTED: SlackConnectedChannel = {
   groupId: "slack-team-1",
   refusal: null,
 };
+/** `settings-channels=every`: each kind of row the Channels list draws. */
+const EVERY_SERVICE = SETTINGS_CHANNELS === "every";
+const EVERY_CHANNEL: BotChannel[] = [
+  SLACK_CONNECTED,
+  {
+    provider: "discord",
+    state: "connected",
+    installKey: "discord-1",
+    enabled: false,
+  },
+  { provider: "telegram", state: "not_connected" },
+  {
+    provider: "teams",
+    state: "connected",
+    installKey: "teams-1",
+    enabled: false,
+  },
+];
+const EVERY_CHAT_MENTION: ConnectorChatMention[] = (
+  ["discord", "teams"] as const
+).map((provider) => ({
+  provider,
+  installKey: `${provider}-1`,
+  state: "everywhere",
+  names: [
+    {
+      installKey: `${provider}-1`,
+      scopeKey: null,
+      mentionName: "Release helper",
+      workspaceKey: (provider === "discord" ? "d" : "e").repeat(64),
+      workspaceLabel: "Traycer",
+      followsDisplayName: true,
+    },
+  ],
+}));
+const EVERY_GITLAB_PROJECT: ConnectorGitlabConnected[] = [
+  {
+    installKey: GITLAB_INSTALL_KEY,
+    scopeKey: "project:2",
+    label: "acme/website",
+    state: "setting-up",
+  },
+  {
+    installKey: GITLAB_INSTALL_KEY,
+    scopeKey: "project:3",
+    label: "acme/legacy",
+    state: "plan",
+  },
+];
+const EVERY_DESCRIPTOR: ConnectorTriggerDescriptor[] = [
+  {
+    ...LINEAR_DESCRIPTOR,
+    provider: "github",
+    bindingSchema: {
+      ...LINEAR_DESCRIPTOR.bindingSchema,
+      mentionScope: {
+        key: "all",
+        label: "All repositories",
+        narrowKind: "repo",
+      },
+    },
+  },
+  { ...LINEAR_DESCRIPTOR, installs: [] },
+  GITLAB_DESCRIPTOR,
+  { ...LINEAR_DESCRIPTOR, provider: "jira" },
+];
+const EVERY_MENTION: ConnectorMentionChoice[] = [
+  {
+    ...LINEAR_MENTION,
+    provider: "github",
+    state: "narrowed",
+    scopes: [
+      { installKey: LINEAR_INSTALL_KEY, scopeKey: "channel:C1" },
+      { installKey: LINEAR_INSTALL_KEY, scopeKey: "channel:C2" },
+    ],
+  },
+  GITLAB_MENTION,
+  { ...LINEAR_MENTION, provider: "jira", state: "removed", names: [] },
+];
 const TEAMS_DISABLED: ConnectedBotChannel = {
   provider: "teams",
   state: "connected",
@@ -995,14 +1121,15 @@ function connectorMentionAnswer(
       let mentions: ConnectorMentionChoice[] = [];
       if (SETTINGS_MENTIONS === "gitlab") mentions = [GITLAB_MENTION];
       else if (SETTINGS_MENTIONS === "linear") mentions = [LINEAR_MENTION];
+      if (EVERY_SERVICE) mentions = EVERY_MENTION;
       return {
         kind: "ok",
         answer: {
           op: request.op,
           mentions,
           gitlabProjects: null,
-          chatMentions: null,
-          gitlabConnected: null,
+          chatMentions: EVERY_SERVICE ? EVERY_CHAT_MENTION : null,
+          gitlabConnected: EVERY_SERVICE ? EVERY_GITLAB_PROJECT : null,
         },
       };
     }
@@ -1051,6 +1178,14 @@ function connectorMentionAnswer(
 function connectorDescriptorAnswer(
   request: Extract<BotConnectorSettingsRequest, { op: "descriptors.list" }>,
 ): BotConnectorSettingsResult {
+  if (EVERY_SERVICE)
+    return {
+      kind: "ok",
+      answer: {
+        op: request.op,
+        descriptors: { providers: EVERY_DESCRIPTOR },
+      },
+    };
   if (SETTINGS_MENTIONS === null) return { kind: "not_found" };
   if (SETTINGS_MENTIONS === "gitlab") {
     return {
@@ -1067,6 +1202,13 @@ function connectorDescriptorAnswer(
   };
 }
 
+function connectorChannels(): BotChannel[] {
+  if (EVERY_SERVICE) return EVERY_CHANNEL;
+  return SETTINGS_CHANNELS === null
+    ? [{ provider: "slack", state: "not_connected" }]
+    : [SLACK_CONNECTED, TEAMS_DISABLED];
+}
+
 /**
  * The bot's connector settings as the server answers them for a bot whose
  * Slack is not connected yet, on a server without the trigger descriptors
@@ -1081,10 +1223,7 @@ function connectorAnswer(
         kind: "ok",
         answer: {
           op: request.op,
-          channels:
-            SETTINGS_CHANNELS === null
-              ? [{ provider: "slack", state: "not_connected" }]
-              : [SLACK_CONNECTED, TEAMS_DISABLED],
+          channels: connectorChannels(),
         },
       };
     case "bindings.list":
@@ -1117,6 +1256,11 @@ function connectorAnswer(
       return { kind: "not_found" };
     case "webhook.get":
       return { kind: "ok", answer: { op: request.op, webhook: null } };
+    case "slack-app.get":
+      return {
+        kind: "ok",
+        answer: { op: request.op, slackApp: slackAppOf(SETTINGS_SLACK_APP) },
+      };
     case "descriptors.list":
       return connectorDescriptorAnswer(request);
     case "mentions.list":
@@ -1409,7 +1553,7 @@ export function BotRowFixture(): ReactNode {
               className="h-dvh bg-canvas p-4 text-canvas-foreground"
               data-mobile-shell-touch-scope={DRAWER ? "" : undefined}
             >
-              <NotificationIndicatorsContext value={INDICATORS}>
+              <NotificationIndicatorsProvider indicators={INDICATORS}>
                 {TEAMMATES === null ? (
                   <SurfaceBody />
                 ) : (
@@ -1417,7 +1561,7 @@ export function BotRowFixture(): ReactNode {
                     <SurfaceBody />
                   </TeammateTaskBotsContext>
                 )}
-              </NotificationIndicatorsContext>
+              </NotificationIndicatorsProvider>
             </div>
           </TaskPanelDrawerContext>
           {WITH_SETTINGS_DIALOG ? (

@@ -1085,19 +1085,23 @@ describe("mountSelectionAuthorityBridge", () => {
         authority.clock.advance(HOST_STANDING_BOUND_MS + 60_000);
         expect(session.isClosed()).toBe(false);
         relay.hostAvailable = true;
+        let recovered = false;
         const returned = new Promise<void>((resolve) => {
           const off = session.subscribeAvailabilityRecovered(() => {
             off();
+            recovered = true;
             resolve();
           });
-          // The standing watchdog may have the session mid-redial.
-          void vi.waitFor(
-            () => {
-              relay.sendHostAttachment("host_attached");
-            },
-            { timeout: 5_000 },
-          );
         });
+        // The standing watchdog may have the session mid-redial, and that
+        // redial can recover it alone. A poll left running would go on into the
+        // next file and move that file's fake clock.
+        await vi.waitFor(
+          () => {
+            if (!recovered) relay.sendHostAttachment("host_attached");
+          },
+          { timeout: 5_000 },
+        );
         await returned;
         expect(authority.engine.snapshot().servingPeer).toEqual({
           kind: "pool",

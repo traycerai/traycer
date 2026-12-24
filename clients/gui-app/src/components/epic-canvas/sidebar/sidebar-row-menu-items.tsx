@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import {
   ContextMenuItem,
   ContextMenuSeparator,
@@ -42,16 +42,25 @@ interface SidebarRowMenuSeparatorEntry {
 }
 
 export type SidebarRowMenuEntry =
+  | {
+      readonly kind: "submenu";
+      readonly id: string;
+      readonly render: (surface: "dropdown" | "context") => ReactNode;
+    }
   | SidebarRowMenuItemEntry
   | SidebarRowMenuSeparatorEntry;
 
 export function SidebarDropdownMenuItems(props: {
   readonly entries: ReadonlyArray<SidebarRowMenuEntry>;
 }) {
-  return props.entries.map((entry) =>
-    entry.kind === "separator" ? (
-      <DropdownMenuSeparator key={entry.id} />
-    ) : (
+  return props.entries.map((entry) => {
+    if (entry.kind === "separator") {
+      return <DropdownMenuSeparator key={entry.id} />;
+    }
+    if (entry.kind === "submenu") {
+      return <Fragment key={entry.id}>{entry.render("dropdown")}</Fragment>;
+    }
+    return (
       <DropdownMenuItem
         key={entry.id}
         {...itemStateProps(entry)}
@@ -62,17 +71,21 @@ export function SidebarDropdownMenuItems(props: {
         {entry.icon}
         {entry.label}
       </DropdownMenuItem>
-    ),
-  );
+    );
+  });
 }
 
 export function SidebarContextMenuItems(props: {
   readonly entries: ReadonlyArray<SidebarRowMenuEntry>;
 }) {
-  return props.entries.map((entry) =>
-    entry.kind === "separator" ? (
-      <ContextMenuSeparator key={entry.id} />
-    ) : (
+  return props.entries.map((entry) => {
+    if (entry.kind === "separator") {
+      return <ContextMenuSeparator key={entry.id} />;
+    }
+    if (entry.kind === "submenu") {
+      return <Fragment key={entry.id}>{entry.render("context")}</Fragment>;
+    }
+    return (
       <ContextMenuItem
         key={entry.id}
         {...itemStateProps(entry)}
@@ -83,8 +96,8 @@ export function SidebarContextMenuItems(props: {
         {entry.icon}
         {entry.label}
       </ContextMenuItem>
-    ),
-  );
+    );
+  });
 }
 
 /**

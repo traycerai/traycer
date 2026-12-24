@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
-import { findTextMatches } from "@/lib/find-engine/find-text";
+import { findTextMatches } from "@traycer/protocol/common/find-text";
 import { RangeHighlighter } from "@/lib/find-engine/range-highlighter";
 
 /** Marks `query` wherever the text under `rootRef` says it, whatever its case. */

@@ -1,11 +1,14 @@
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
-import { memo, useRef, type ReactNode } from "react";
+import { memo, use, useRef, type ReactNode } from "react";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
 import { placeholderRowHeight } from "@/components/chat/chat-transcript-placeholder-height";
-import { usePlaceholderPaintLog } from "@/components/chat/chat-placeholder-paint-log";
+import {
+  BlankPlaceholdersContext,
+  usePlaceholderPaintLog,
+} from "@/components/chat/chat-placeholder-paint-log";
 import type { ChatTranscriptRowHeightMemory } from "@/components/chat/chat-transcript-row-height-memory";
 
 /**
@@ -60,7 +63,8 @@ function ChatTranscriptPlaceholderRowImpl({
 }: ChatTranscriptPlaceholderRowProps): React.JSX.Element {
   const readingWidth = useReadingWidthStyle();
   const rowRef = useRef<HTMLDivElement>(null);
-  usePlaceholderPaintLog(rowRef, entry, ordinal);
+  const blank = use(BlankPlaceholdersContext);
+  usePlaceholderPaintLog(rowRef, entry, ordinal, !blank);
   const height =
     heightMemory === null
       ? placeholderRowHeight(entry)
@@ -133,6 +137,7 @@ function ChatTranscriptPlaceholderRowImpl({
           "flex flex-col",
           distributeThroughTallRow ? "h-full justify-around" : "gap-2",
           "w-full",
+          blank && "invisible",
         )}
       >
         {loadingContent}

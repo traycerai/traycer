@@ -55,7 +55,6 @@ import {
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
 import { useEnvironmentMembersPages } from "@/hooks/environment/use-environment-members-list";
-import { environmentStatusQueryOptions } from "@/hooks/environment/use-registered-host-environment-statuses";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -442,6 +441,9 @@ function handlePickerAcceptanceRequest(rawBody: unknown) {
 /** How many of the next environment-list reads the account's directory refuses. */
 let failedListReads = 0;
 
+/** While set, the computer's status read answers only once this resolves. */
+let heldStatusRead: PromiseWithResolvers<void> | null = null;
+
 function mountPickerAndCardHarness(input: {
   readonly localHostId: string;
   readonly probeHostId: string | null;
@@ -468,13 +470,17 @@ function mountPickerAndCardHarness(input: {
     hostId: TEST_HOST_ID,
     handlers: {
       "host.effectiveSettings.read": () => input.initialSnapshot,
-      "environment.status": () =>
-        environmentStatusFixture({
+      "environment.status": () => {
+        const status = environmentStatusFixture({
           principal: input.isLocalStatus ? null : { kind: "personal" },
           planes: input.isLocalStatus
             ? { records: "local", broker: "local", room: "local" }
             : { records: "moved", broker: "moved", room: "moved" },
-        }),
+        });
+        return heldStatusRead === null
+          ? status
+          : heldStatusRead.promise.then(() => status);
+      },
       "environment.previewLocalFacts": () => ({
         activeTurns: 0,
         terminals: 0,
@@ -616,6 +622,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   failedListReads = 0;
+  heldStatusRead = null;
   resetNegotiatedManifests();
   boundary.client = null;
   boundary.auth = null;
@@ -1470,7 +1477,9 @@ describe("<MoveDestinationPicker />", () => {
     "waits for both reads before showing an empty Personal when %s answers first",
     async (first) => {
       failedListReads = 1;
-      const harness = mountPickerAndCardHarness({
+      const statusRead = Promise.withResolvers<void>();
+      heldStatusRead = statusRead;
+      mountPickerAndCardHarness({
         localHostId: TEST_HOST_ID,
         probeHostId: TEST_HOST_ID,
         registeredHosts: [],
@@ -1479,7 +1488,6 @@ describe("<MoveDestinationPicker />", () => {
           hostScopeOptionFixture({
             hostId: TEST_HOST_ID,
             name: TEST_HOST_NAME,
-            connectable: false,
           }),
           hostScopeOptionFixture({
             hostId: TEST_OTHER_HOST_ID,
@@ -1509,18 +1517,7 @@ describe("<MoveDestinationPicker />", () => {
         isLocalStatus: true,
       });
 
-      const answerStatus = (): void => {
-        act(() => {
-          harness.queryClient.setQueryData(
-            environmentStatusQueryOptions(null, TEST_HOST_ID, false).queryKey,
-            environmentStatusFixture({
-              principal: null,
-              planes: { records: "local", broker: "local", room: "local" },
-            }),
-          );
-        });
-      };
-      if (first === "status") answerStatus();
+      if (first === "status") statusRead.resolve();
       openFor({ hostId: TEST_HOST_ID, from: "local", to: null });
 
       const card = screen.getByTestId("local-upgrade-card");
@@ -1553,7 +1550,7 @@ describe("<MoveDestinationPicker />", () => {
       ).toBeNull();
       if (first === "directory") {
         expectUnresolved();
-        answerStatus();
+        statusRead.resolve();
       }
       await within(personal).findByText("No hosts yet");
       await within(card).findByText("No hosts yet");

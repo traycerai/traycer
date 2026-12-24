@@ -1173,13 +1173,13 @@ describe("useStripTabItem through a bare presentation", () => {
     expect(screen.getByText("Task permissions are unavailable")).toBeTruthy();
   });
 
-  it.each(["rail", "drawer"] as const)(
+  it.each(["sidebar", "drawer"] as const)(
     "keeps unavailable Rename absent in the phone %s",
     async (form) => {
       const row = <BareRow input={makeInput()} />;
       await renderInApp(
-        form === "rail" ? (
-          <MobileStripFormContext.Provider value="rail">
+        form === "sidebar" ? (
+          <MobileStripFormContext.Provider value="expanded">
             {row}
           </MobileStripFormContext.Provider>
         ) : (

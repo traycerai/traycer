@@ -18,6 +18,7 @@ import { Focus, Play, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Input } from "@/components/ui/input";
+import { focusCanvasAround } from "@/lib/canvas-page";
 import { cn } from "@/lib/utils";
 import { CANVAS_UNSTRETCH_CLASS } from "./canvas-wheel";
 import { CanvasBoardFrame } from "./canvas-frame";
@@ -141,8 +142,11 @@ function CanvasBoardButtons({
 }) {
   return (
     <div className="touch-auto flex items-center gap-0.5">
+      {/* Keyed so React removes the Play button rather than reusing it as Stop:
+          a playing board takes the keyboard only when no control holds it. */}
       {actions.playingBoard === path ? (
         <TooltipWrapper
+          key="stop"
           label="Stop · Esc"
           side="bottom"
           sideOffset={undefined}
@@ -159,18 +163,26 @@ function CanvasBoardButtons({
           </Button>
         </TooltipWrapper>
       ) : (
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label={`Play ${title} on canvas`}
-          onClick={(event) => {
-            event.stopPropagation();
-            actions.startPlay(path);
-          }}
+        <TooltipWrapper
+          key="play"
+          label="Play"
+          side="bottom"
+          sideOffset={undefined}
+          align={undefined}
         >
-          <Play />
-        </Button>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={`Play ${title} on canvas`}
+            onClick={(event) => {
+              event.stopPropagation();
+              actions.startPlay(path);
+            }}
+          >
+            <Play />
+          </Button>
+        </TooltipWrapper>
       )}
       <TooltipWrapper
         label="Open board"
@@ -293,9 +305,9 @@ function CanvasBoardNameInput({
         event.stopPropagation();
         if (event.code === "Escape") {
           cancelled.current = true;
-          event.currentTarget.blur();
+          focusCanvasAround(event.currentTarget);
         }
-        if (event.code === "Enter") event.currentTarget.blur();
+        if (event.code === "Enter") focusCanvasAround(event.currentTarget);
       }}
     />
   );
@@ -449,7 +461,7 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
         editing={editing}
         onEdit={() => actions.setEditingNote(data.path)}
         onCommit={(text) => {
-          actions.setNoteText(data.path, text);
+          if (text !== null) actions.setNoteText(data.path, text);
           actions.setEditingNote(null);
         }}
         onGrow={(height) => {

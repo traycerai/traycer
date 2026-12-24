@@ -1197,8 +1197,10 @@ function chatTimelineKeyExtractor(item: TranscriptListRow): string {
  */
 function chatTimelineRowBottomPaddingClassName(
   part: TranscriptRowPart | null,
+  closeToNext: boolean,
 ): string {
   if (part !== null && part.index < part.count - 1) return "pb-0";
+  if (closeToNext) return "pb-2 [--chat-row-pad-bottom:0.5rem]";
   return "pb-6 [--chat-row-pad-bottom:1.5rem]";
 }
 
@@ -1323,7 +1325,10 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
         // The gap BELOW a row, which a split turn's inner boundaries must not
         // have: each part's own `py-1` meets its neighbour's for exactly the
         // `gap-2` the turn has between items when it is drawn whole.
-        chatTimelineRowBottomPaddingClassName(part),
+        chatTimelineRowBottomPaddingClassName(
+          part,
+          message.closeToNext === true,
+        ),
         readingWidth.className,
         highlightRow && CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,
         chatTimelineRowSizeHintClassName(message.role),

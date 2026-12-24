@@ -8,6 +8,7 @@
  * `held-body-journal-suite.ts`.
  */
 import * as Y from "yjs";
+import { openCanvasLayout } from "@traycer/protocol/persistence/epic/canvas-layout";
 import {
   FIRST_ACCOUNT,
   line,
@@ -107,6 +108,62 @@ describe("words kept on the device and restored where they were typed", () => {
     await waitFor(async () => expect(await journalKeys()).toEqual([]));
   }, 20_000);
 
+  it("A stored canvas edit stays on the device and neither holds back nor repeats the words stored beside it", async () => {
+    const name = nextName();
+    const companionParagraphs = line();
+    const first = await startWorld({
+      name,
+      userId: FIRST_ACCOUNT,
+      companionParagraphs,
+    });
+    const canvas = first.companionArtifactId;
+    if (canvas === null) throw new Error("expected the second artifact");
+    await first.rig.type(first.edits.append(0, WORDS));
+    await first.rig.typeCompanion((fragment) => {
+      if (fragment.doc === null) throw new Error("expected its document");
+      openCanvasLayout(fragment.doc, canvas).root.set("title", "Kept title");
+    });
+    const storedArtifacts = async () =>
+      (await journalKeys()).map((key) => key[2]);
+    await waitFor(async () =>
+      expect(new Set(await storedArtifacts())).toEqual(
+        new Set([first.artifactId, canvas]),
+      ),
+    );
+    endProcess();
+
+    const second = await startWorld({
+      name,
+      userId: FIRST_ACCOUNT,
+      companionParagraphs,
+    });
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await second.rig.poolAnswers(undefined, undefined);
+    expect(second.rig.snapshot().pool).toEqual(line(WORDS));
+    await waitFor(async () =>
+      expect(await storedArtifacts()).toEqual([canvas]),
+    );
+    const saved = second.paragraphBodyDoc(second.artifactId, line(), 3001);
+    Y.applyUpdate(saved, sentToPool(second.rig));
+    endProcess();
+
+    const third = await startWorld({
+      name,
+      userId: FIRST_ACCOUNT,
+      companionParagraphs,
+      makeBody: second.makeBodyFromUpdate(Y.encodeStateAsUpdate(saved)),
+    });
+    await waitFor(() =>
+      expect(third.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await third.rig.drive();
+    expect(third.rig.snapshot().shown).toEqual(line(WORDS));
+    expect(writesToServers(third.rig)).toBe(0);
+    expect(await storedArtifacts()).toEqual([canvas]);
+  }, 20_000);
+
   it("Typing before the restored words are placed cannot split the paragraph", async () => {
     const name = nextName();
     const first = await startWorld({ name, userId: FIRST_ACCOUNT });
@@ -183,7 +240,7 @@ describe("words kept on the device and restored where they were typed", () => {
       },
     );
     const held = (suite.timeouts ??= captureTimeouts(
-      [RESTORE_HOLD_MS],
+      [RESTORE_HOLD_MS, 30_000],
       "open-epic/session-registry.ts",
     ));
     const opening = startWorld({
@@ -209,6 +266,8 @@ describe("words kept on the device and restored where they were typed", () => {
       expect(second.rig.snapshot().shown).toEqual(line(MORE));
       refusePlacement = false;
       second.closeTab();
+      expect(held.fire(30_000)).toBe(1);
+      expect(second.peekHandle()).toBeNull();
       const reopened = await second.open();
       await waitFor(() =>
         expect(second.occurrences(reopened.snapshot().shown ?? [], WORDS)).toBe(

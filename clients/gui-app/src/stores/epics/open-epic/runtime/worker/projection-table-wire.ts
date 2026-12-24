@@ -84,7 +84,22 @@ function columnPatch(last: Column, next: Column): ColumnPatch {
   };
 }
 
-function patchedColumn(last: Column, patch: ColumnPatch): Column {
+/**
+ * Told of rows made from the ones held before, and of the ids it replaced.
+ * Handed in by main: this module also runs in the worker, which must not hold
+ * main's record of them.
+ */
+type NoteChangedRows = (
+  next: Readonly<Record<string, unknown>>,
+  from: Readonly<Record<string, unknown>>,
+  changed: readonly string[],
+) => void;
+
+function patchedColumn(
+  last: Column,
+  patch: ColumnPatch,
+  noteChangedRows: NoteChangedRows,
+): Column {
   switch (patch.kind) {
     case "same":
       return last;
@@ -92,12 +107,17 @@ function patchedColumn(last: Column, patch: ColumnPatch): Column {
       return replaceEqualDeep(last, patch.column);
     case "rows": {
       const rows: Record<string, unknown> = { ...last };
+      const changed: string[] = [];
       for (const [id, row] of Object.entries(patch.changed)) {
-        rows[id] = replaceEqualDeep(rows[id], row);
+        const held = rows[id];
+        rows[id] = replaceEqualDeep(held, row);
+        if (rows[id] !== held) changed.push(id);
       }
-      return patch.ids === null
-        ? rows
-        : Object.fromEntries(patch.ids.map((id) => [id, rows[id]]));
+      if (patch.ids !== null)
+        return Object.fromEntries(patch.ids.map((id) => [id, rows[id]]));
+      if (changed.length === 0) return last;
+      if (!isColumnList(last)) noteChangedRows(rows, last, changed);
+      return rows;
     }
   }
 }
@@ -114,11 +134,15 @@ function tablePatch(last: Table, next: Table): TablePatch {
   };
 }
 
-function patchedTable(last: Table, patch: TablePatch): Table {
+function patchedTable(
+  last: Table,
+  patch: TablePatch,
+  noteChangedRows: NoteChangedRows,
+): Table {
   return Object.fromEntries(
     Object.entries(patch.columns).map(([name, column]) => [
       name,
-      patchedColumn(last[name], column),
+      patchedColumn(last[name], column, noteChangedRows),
     ]),
   );
 }
@@ -170,7 +194,9 @@ export function createProjectionTableEncoder(): ProjectionTableEncoder {
  * to the one held keeps that object, and so does each equal part of a row that
  * changed, so the store's own comparison stops at every row by reference.
  */
-export function createProjectionTableDecoder(): (value: unknown) => unknown {
+export function createProjectionTableDecoder(
+  noteChangedRows: NoteChangedRows,
+): (value: unknown) => unknown {
   const received = new Map<string, Table>();
   return (value) => {
     if (!isRecord(value)) return value;
@@ -180,7 +206,9 @@ export function createProjectionTableDecoder(): (value: unknown) => unknown {
       const incoming = value[key];
       if (!isTable(incoming) && !isTablePatch(incoming)) continue;
       const last = received.get(key);
-      const table = tables.get(incoming) ?? wholeTable(key, last, incoming);
+      const table =
+        tables.get(incoming) ??
+        wholeTable(key, last, incoming, noteChangedRows);
       tables.set(incoming, table);
       received.set(key, table);
       decoded[key] = table;
@@ -193,9 +221,10 @@ function wholeTable(
   key: string,
   last: Table | undefined,
   incoming: Table | TablePatch,
+  noteChangedRows: NoteChangedRows,
 ): Table {
   if (!isTablePatch(incoming)) return replaceEqualDeep(last, incoming);
   if (last === undefined)
     throw new Error(`[open-epic] a patch of "${key}" came before its table`);
-  return patchedTable(last, incoming);
+  return patchedTable(last, incoming, noteChangedRows);
 }

@@ -382,14 +382,15 @@ afterEach(() => {
 });
 
 describe("TaskList section pins", () => {
-  it.each<TaskListGroupBy>(["kind", "environment", "ownership"])(
+  it.each<TaskListGroupBy>(["none", "kind", "environment", "ownership"])(
     "keeps open pinned rows in their section with a clickable pin button and close control under %s grouping, while excluding closed History pins",
     async (grouping) => {
       setGroupBy(grouping);
       const openPin = inTeam("p-open");
       const closedPin = inTeam("p-closed");
       let sectionKey = "mine";
-      if (grouping === "kind") sectionKey = "tasks";
+      if (grouping === "none") sectionKey = "all";
+      else if (grouping === "kind") sectionKey = "tasks";
       else if (grouping === "environment") sectionKey = TEAM.environmentId;
       const unpinnedPersonal = mine("u-personal");
       const unpinnedTeam = inTeam("u-team");

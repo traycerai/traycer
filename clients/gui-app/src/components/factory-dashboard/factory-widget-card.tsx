@@ -1,5 +1,6 @@
 import { DashboardRequest } from "./dashboard-request";
-import type { CSSProperties, ReactNode } from "react";
+import { DashboardRequestContext } from "./dashboard-request-context";
+import { use, type CSSProperties, type ReactNode } from "react";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { factoryWidgetSpanClass } from "@/lib/factory-dashboard/factory-dashboard-layout";
 import type {
@@ -17,36 +18,36 @@ export function FactoryWidgetCard(props: {
   readonly notes: readonly string[];
   readonly children: ReactNode;
 }): ReactNode {
+  const selecting = use(DashboardRequestContext)?.selecting;
   return (
     <section
       className={cn(
-        "group/widget flex min-w-0 flex-col gap-2 rounded-lg border border-border/60 bg-card/40 p-3",
+        "relative isolate flex min-w-0 flex-col gap-2 rounded-lg border border-border/60 bg-card/40 p-3",
         factoryWidgetSpanClass(props.span),
       )}
       aria-label={props.title}
       data-testid={`factory-widget-${props.widgetId}`}
     >
-      {/* The controls take a second line before they squeeze the title. */}
-      <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
-        <h3 className="min-w-[min(100%,8rem)] flex-1 py-1 text-ui-sm font-medium wrap-anywhere text-pretty text-foreground">
-          {props.title}
-        </h3>
-        <div className="ms-auto flex max-w-full items-center gap-1">
-          {props.controls}
-          {/* Quiet until the card is pointed at: every card has one. */}
-          <span className="opacity-0 transition-opacity group-focus-within/widget:opacity-100 group-hover/widget:opacity-100 has-data-[state=open]:opacity-100 pointer-coarse:opacity-100">
-            <DashboardRequest
-              widget={{ widgetId: props.widgetId, title: props.title }}
-            />
-          </span>
+      <DashboardRequest
+        widget={{ widgetId: props.widgetId, title: props.title }}
+      />
+      <div inert={selecting} className="contents">
+        {/* The controls take a second line before they squeeze the title. */}
+        <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
+          <h3 className="min-w-[min(100%,8rem)] flex-1 py-1 text-ui-sm font-medium wrap-anywhere text-pretty text-foreground">
+            {props.title}
+          </h3>
+          <div className="ms-auto flex max-w-full items-center gap-1">
+            {props.controls}
+          </div>
         </div>
+        {props.children}
+        {props.notes.map((note) => (
+          <p key={note} className="text-ui-xs text-muted-foreground">
+            {note}
+          </p>
+        ))}
       </div>
-      {props.children}
-      {props.notes.map((note) => (
-        <p key={note} className="text-ui-xs text-muted-foreground">
-          {note}
-        </p>
-      ))}
     </section>
   );
 }
@@ -120,7 +121,10 @@ export function FactoryBarsBody(props: {
     return <p className="text-ui-sm text-muted-foreground">{props.empty}</p>;
   }
   return (
-    <ul className="flex flex-col gap-2" data-testid="factory-bars">
+    <ul
+      className="usage-chart-root flex flex-col gap-2"
+      data-testid="factory-bars"
+    >
       {props.rows.map((row) => (
         <li
           key={row.key}

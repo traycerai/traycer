@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -8,15 +8,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  epicHasUnsyncedEdits,
-  getOpenEpicRegistry,
-} from "@/lib/registries/epic-session-registry";
-
 interface UnsyncedCloseDialogProps {
   readonly open: boolean;
-  readonly epicId: string | null;
-  readonly mode?: "reload-window" | "close-window";
+  readonly mode: "reload-window" | "close-window";
   readonly onWait: () => void;
   readonly onDiscard: () => void;
 }
@@ -30,39 +24,18 @@ function discardCopy(mode: UnsyncedCloseDialogProps["mode"]): {
       description: "Closing this window discards its unsynced changes.",
       action: "Discard changes and close",
     };
-  if (mode === "reload-window")
-    return {
-      description: "They'll be discarded if you reload this window now.",
-      action: "Discard changes and reload",
-    };
   return {
-    description:
-      "They'll be discarded if you close the tab now. Keep it open and they'll sync as soon as the connection returns.",
-    action: "Discard changes and close tab",
+    description: "They'll be discarded if you reload this window now.",
+    action: "Discard changes and reload",
   };
 }
 
 export function UnsyncedCloseDialog(props: UnsyncedCloseDialogProps) {
   const keepOpenRef = useRef<HTMLButtonElement | null>(null);
-  const { onDiscard, onWait, open, epicId } = props;
+  const { onDiscard, onWait, open } = props;
   const reload = props.mode === "reload-window";
   const closeWindow = props.mode === "close-window";
   const copy = discardCopy(props.mode);
-
-  useEffect(() => {
-    if (epicId === null) return;
-    const registry = getOpenEpicRegistry();
-    const check = () => {
-      if (!epicHasUnsyncedEdits(epicId)) {
-        onWait();
-      }
-    };
-    const unsubscribe = registry.subscribe(check);
-    check();
-    return () => {
-      unsubscribe();
-    };
-  }, [epicId, onWait]);
 
   return (
     <Dialog
@@ -79,9 +52,9 @@ export function UnsyncedCloseDialog(props: UnsyncedCloseDialogProps) {
           // A destructive confirmation must not open focused on its
           // destructive control. Radix's `FocusScope` focuses the first
           // tabbable descendant, and this footer's DOM order puts the
-          // destructive "Discard changes and close tab" first, which is what puts the safe
-          // action rightmost on `sm:` per the layout convention; without
-          // this, measured in real Chrome:
+          // destructive action first, which is what puts the safe action
+          // rightmost on `sm:` per the layout convention; without this,
+          // measured in real Chrome:
           //
           //   FOCUS_ON_OPEN = epic-tab-unsynced-discard
           //   TAB_ORDER     = discard > wait > close-x
@@ -100,11 +73,7 @@ export function UnsyncedCloseDialog(props: UnsyncedCloseDialogProps) {
         }}
       >
         <DialogHeader>
-          <DialogTitle>
-            {reload || closeWindow
-              ? "You have unsynced changes."
-              : "You have unsynced changes for this task."}
-          </DialogTitle>
+          <DialogTitle>You have unsynced changes.</DialogTitle>
           <DialogDescription>{copy.description}</DialogDescription>
         </DialogHeader>
         <DialogFooter>

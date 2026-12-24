@@ -54,6 +54,8 @@ import {
 import { useCourierBotDoing } from "@/components/courier/courier-skin-context";
 import {
   NO_WORKER_MODELS,
+  overlayWorkerModels,
+  PreloadedWorkerModelsContext,
   workerModel,
   type CourierWorker,
   type CourierWorkerLists,
@@ -98,6 +100,7 @@ import {
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { isUnknownHost } from "@/lib/host/constants";
+import { hostNameFromLabel, UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
 import { agentMutationKeys } from "@/lib/query-keys";
 
 /**
@@ -461,13 +464,13 @@ interface CourierWorkerListProps {
   readonly surface: WorkerListSurface;
 }
 
-function WorkingHostDirectoryScope(props: {
-  readonly enabled: boolean;
+/** One reading of the computers for the open list and every row in it. */
+function WorkerHostDirectoryScope(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const inherited = use(HostDirectoryReadingContext);
   const queryClient = use(QueryClientContext);
-  if (!props.enabled || inherited !== null || queryClient === undefined) {
+  if (inherited !== null || queryClient === undefined) {
     return props.children;
   }
   return <LiveHostDirectoryScope>{props.children}</LiveHostDirectoryScope>;
@@ -734,7 +737,7 @@ export function CourierWorkerList(props: CourierWorkerListProps): ReactNode {
     props.stopTargets.length > 0 &&
     props.workers.some((worker) => worker.pendingMove);
   return (
-    <WorkingHostDirectoryScope enabled={props.list === "working"}>
+    <WorkerHostDirectoryScope>
       <WorkingStopAvailabilityScope
         active={trackPendingMoveStops}
         epicId={props.epicId}
@@ -743,7 +746,7 @@ export function CourierWorkerList(props: CourierWorkerListProps): ReactNode {
       >
         <CourierWorkerListScoped key={scopeKey} {...props} />
       </WorkingStopAvailabilityScope>
-    </WorkingHostDirectoryScope>
+    </WorkerHostDirectoryScope>
   );
 }
 
@@ -909,11 +912,38 @@ function focusedWorkerIdFromTarget(
   return row.dataset.workerId ?? null;
 }
 
+/**
+ * The directory's computers by id, without the bot's own (`botHostId`) and
+ * those it has no name for: a row names its computer only where that is not
+ * the bot's.
+ */
+function useOtherHostNames(botHostId: string): ReadonlyMap<string, string> {
+  const entries = use(HostDirectoryReadingContext)?.entries;
+  return useMemo(() => {
+    const names = new Map<string, string>();
+    for (const { hostId, label } of entries ?? []) {
+      const name = hostNameFromLabel(label, hostId);
+      if (hostId !== botHostId && name !== UNNAMED_HOST_LABEL) {
+        names.set(hostId, name);
+      }
+    }
+    return names;
+  }, [botHostId, entries]);
+}
+
+function workerHostName(
+  hostNames: ReadonlyMap<string, string>,
+  worker: CourierWorker,
+): string | null {
+  return worker.hostId === null ? null : (hostNames.get(worker.hostId) ?? null);
+}
+
 function buildDirectWorkerRows(input: {
   readonly epicId: string;
   readonly workers: ReadonlyArray<CourierWorker>;
   readonly list: WorkerList;
   readonly models: WorkerModels;
+  readonly hostNames: ReadonlyMap<string, string>;
   readonly stopTargetsById: ReadonlyMap<string, AgentRow> | null;
   readonly onOpenWorker: (worker: CourierWorker) => void;
 }): ReactNode[] {
@@ -926,6 +956,7 @@ function buildDirectWorkerRows(input: {
       index={null}
       measure={null}
       model={workerModel(input.models, worker)}
+      hostName={workerHostName(input.hostNames, worker)}
       stopTarget={input.stopTargetsById?.get(worker.id) ?? null}
       onOpenWorker={input.onOpenWorker}
     />
@@ -937,6 +968,7 @@ function buildWindowedWorkerRows(input: {
   readonly workers: ReadonlyArray<CourierWorker>;
   readonly list: WorkerList;
   readonly models: WorkerModels;
+  readonly hostNames: ReadonlyMap<string, string>;
   readonly stopTargetsById: ReadonlyMap<string, AgentRow> | null;
   readonly onOpenWorker: (worker: CourierWorker) => void;
   readonly virtualItems: ReadonlyArray<VirtualItem>;
@@ -967,6 +999,7 @@ function buildWindowedWorkerRows(input: {
         index={item.index}
         measure={input.measure}
         model={workerModel(input.models, worker)}
+        hostName={workerHostName(input.hostNames, worker)}
         stopTarget={input.stopTargetsById?.get(worker.id) ?? null}
         onOpenWorker={input.onOpenWorker}
       />,
@@ -1086,7 +1119,13 @@ function CourierWorkerListScoped(props: CourierWorkerListProps): ReactNode {
   const phoneLine = use(ChatDockPhoneLineContext);
   const tab = phoneLine === null ? null : phoneLine.tab;
   const stopAvailability = use(WorkerStopAvailabilityContext);
-  const [models, setModels] = useState<WorkerModels>(NO_WORKER_MODELS);
+  const preloaded = use(PreloadedWorkerModelsContext);
+  const [fresh, setModels] = useState<WorkerModels>(NO_WORKER_MODELS);
+  const models = useMemo(
+    () => overlayWorkerModels(preloaded, fresh),
+    [preloaded, fresh],
+  );
+  const hostNames = useOtherHostNames(props.self.hostId);
   const listRef = useRef<HTMLDivElement | null>(null);
   const [focusedWorkerId, setFocusedWorkerId] = useState<string | null>(null);
   useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
@@ -1123,6 +1162,7 @@ function CourierWorkerListScoped(props: CourierWorkerListProps): ReactNode {
         workers,
         list,
         models,
+        hostNames,
         stopTargetsById,
         onOpenWorker,
         virtualItems: windowState.virtualItems,
@@ -1134,6 +1174,7 @@ function CourierWorkerListScoped(props: CourierWorkerListProps): ReactNode {
         workers,
         list,
         models,
+        hostNames,
         stopTargetsById,
         onOpenWorker,
       });
@@ -1328,6 +1369,8 @@ const CourierWorkerRow = memo(function CourierWorkerRow(props: {
   readonly measure: ((element: HTMLDivElement | null) => void) | null;
   /** The model it runs, by name, once its host has said; else `null`. */
   readonly model: string | null;
+  /** The computer it runs on, by name, where that is not the bot's. */
+  readonly hostName: string | null;
   /**
    * The worker as this chat could always stop it, with the host its Stop goes
    * to; `null` draws no Stop.
@@ -1336,6 +1379,7 @@ const CourierWorkerRow = memo(function CourierWorkerRow(props: {
   readonly onOpenWorker: (worker: CourierWorker) => void;
 }) {
   const { epicId, worker, list, index, measure, stopTarget } = props;
+  const { model, hostName } = props;
   const name = displayTitle(worker.title, "agent");
   const press = useRowPress();
   const drag = useTaskChatNameDrag({
@@ -1408,14 +1452,16 @@ const CourierWorkerRow = memo(function CourierWorkerRow(props: {
         <TooltipWrapper
           label={
             // A worker whose chat is still being moved cannot be opened yet,
-            // so its label is its name alone. Its button is disabled and takes
-            // no pointer, so the label hangs on a box around it.
-            worker.pendingMove ? (
+            // so its label does not offer to. Its button is disabled and takes
+            // no pointer, so the label hangs on a box around it. Either names
+            // another computer, which a narrow row cuts.
+            worker.pendingMove && hostName === null ? (
               name
             ) : (
               <span className="flex flex-col">
                 <span>{name}</span>
-                <span>Open this worker</span>
+                {hostName === null ? null : <span>On {hostName}</span>}
+                {worker.pendingMove ? null : <span>Open this worker</span>}
               </span>
             )
           }
@@ -1440,9 +1486,11 @@ const CourierWorkerRow = memo(function CourierWorkerRow(props: {
             })
           )}
         </TooltipWrapper>
-        {/* Its model after it, in quieter text, cut and then gone before the
-            name is cut. */}
-        {props.model === null ? null : <WorkerModelText model={props.model} />}
+        {/* Its model, and its computer where that is not the bot's, after it,
+            in quieter text, cut and then gone before the name is cut. */}
+        {model === null && hostName === null ? null : (
+          <WorkerDetailsText model={model} hostName={hostName} />
+        )}
       </span>
       <WorkerStateText worker={worker} list={list} />
       {list === "working" ? (
@@ -1509,7 +1557,8 @@ function workerTitleButton(
 }
 
 /**
- * The worker's model, in the state column's quiet text.
+ * The worker's model, and its computer where that is not the bot's, in the
+ * state column's quiet text.
  *
  * With a mouse it follows the name on its line. The name does not shrink for
  * it: it takes the room the name leaves, cut with an ellipsis, and where that
@@ -1521,18 +1570,28 @@ function workerTitleButton(
  *
  * On touch, where the name has one line and no tooltip, it has a line of its
  * own under the name, as wide as the cell and cut with an ellipsis, so every
- * worker's model shows; its 1px inset matches the name's under the button's
+ * worker's details show; its 1px inset matches the name's under the button's
  * border.
  */
-function WorkerModelText(props: { readonly model: string }): ReactNode {
+function WorkerDetailsText(props: {
+  readonly model: string | null;
+  readonly hostName: string | null;
+}): ReactNode {
+  const { model, hostName } = props;
   return (
     <span className="flex h-[calc(1rem+2px)] min-w-0 flex-wrap gap-y-2 overflow-hidden py-px pointer-coarse:h-auto pointer-coarse:max-w-full pointer-coarse:px-px pointer-coarse:py-0">
       <span className="h-4 w-0 pointer-coarse:hidden" aria-hidden />
       <span
         className="ml-1.5 h-4 max-w-max min-w-10 flex-1 basis-0 truncate text-ui-xs text-muted-foreground pointer-coarse:ml-0 pointer-coarse:min-w-0 pointer-coarse:basis-auto"
-        data-testid="courier-worker-model"
+        data-testid="courier-worker-details"
       >
-        {props.model}
+        {model === null ? null : (
+          <span data-testid="courier-worker-model">{model}</span>
+        )}
+        {model === null || hostName === null ? null : " · "}
+        {hostName === null ? null : (
+          <span data-testid="courier-worker-host">{hostName}</span>
+        )}
       </span>
     </span>
   );

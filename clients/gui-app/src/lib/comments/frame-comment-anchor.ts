@@ -4,7 +4,7 @@ import {
   insertTid,
   parseHtmlSource,
 } from "@traycer/html-source";
-import { sourceLocator } from "@/components/canvas-artifact/canvas-structure-identity";
+import { sourceLocator } from "@/components/canvas-artifact/canvas-element-locator";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { CanvasBox, CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import type { AnchoredDraftAnchor } from "@/stores/comments/anchored-draft-store";

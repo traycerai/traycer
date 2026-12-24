@@ -33,20 +33,15 @@ import type {
   CanvasNote,
   CanvasLayoutSnapshot,
 } from "@traycer/protocol/persistence/epic/canvas-layout";
-import type { Awareness } from "y-protocols/awareness";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
-import type {
-  CanvasLayoutStorePort,
-  CanvasPresenceSnapshot,
-} from "./canvas-layout-store";
+import type { CanvasLayoutStorePort } from "./canvas-layout-store";
 import { useCanvasLayoutState } from "./use-canvas-layout";
 import {
   boardFrame,
   canvasPageItems,
   canvasToolForKey,
-  CANVAS_INSPECTOR_ENABLED,
   createCursorThrottle,
   isCanvasTextInput,
   noteDimensions,
@@ -64,10 +59,7 @@ import { CanvasToolbar, CanvasViewControls } from "./canvas-toolbar";
 import { CanvasDotGrid } from "./canvas-dot-grid";
 import { createCanvasSeenViewport } from "./canvas-seen-viewport";
 import { CanvasPageViews } from "./canvas-page-views";
-import {
-  useCanvasSelectionStore,
-  type CanvasSelection,
-} from "./canvas-selection-store";
+import { useCanvasSelectionStore } from "./canvas-selection-store";
 import { CanvasFullscreen } from "./canvas-fullscreen";
 import { useCanvasPresentation } from "./use-canvas-presentation";
 import { usePublishVisibleCanvasCounts } from "./use-publish-visible-canvas-counts";
@@ -83,10 +75,15 @@ import { useCanvasPointer } from "./use-canvas-pointer";
 import { resizedNote } from "./canvas-geometry";
 import { CanvasDrawingLayer } from "./canvas-drawing-layer";
 import { CanvasMovingLayer } from "./canvas-moving-layer";
-import { focusForPress, wheelOrigin } from "@/lib/canvas-page";
+import {
+  focusCanvasAround,
+  focusForPress,
+  isElement,
+  wheelOrigin,
+} from "@/lib/canvas-page";
 import { isRelayedGuestFramePress } from "@/lib/guest-frame-press-relay";
-import { CanvasNoteProperties } from "./canvas-note-toolbar";
 import type { CanvasFrameEvents } from "./canvas-frame";
+import { finishCanvasTyping } from "./finish-canvas-typing";
 import "@xyflow/react/dist/style.css";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -154,7 +151,6 @@ export interface CanvasArtifactEditorProps {
   readonly onAddError?: (path: string, error: CanvasPageError) => void;
   readonly artifactId: string;
   readonly store: CanvasLayoutStorePort;
-  readonly awareness: Awareness | null;
   readonly user: CollabUser;
   readonly sourceForBoard: (path: string) => SandboxSource | null;
   /** The committed manifest's paths; see {@link canvasPageItems}. */
@@ -204,6 +200,17 @@ function handleCanvasUndo(
   event.stopPropagation();
   if (event.shiftKey) store.redo();
   else store.undo();
+  // That can take away the note that has the keyboard.
+  const noteId = isElement(event.target)
+    ? event.target
+        .closest<HTMLElement>('[data-id^="note:"]')
+        ?.dataset.id?.slice("note:".length)
+    : undefined;
+  if (
+    noteId !== undefined &&
+    !Object.hasOwn(store.getLatestLayout().notes, noteId)
+  )
+    focusCanvasAround(event.target);
   return true;
 }
 function notePosition(note: CanvasNote): CanvasPoint {
@@ -212,13 +219,6 @@ function notePosition(note: CanvasNote): CanvasPoint {
     y: Math.min(note.y ?? 0, note.y2 ?? note.y ?? 0),
   };
 }
-const EMPTY_REMOTE_PRESENCE: CanvasPresenceSnapshot = {
-  cursors: [],
-  drags: [],
-};
-const getEmptyRemotePresence = (): CanvasPresenceSnapshot =>
-  EMPTY_REMOTE_PRESENCE;
-const noopSubscribe = (): (() => void) => () => undefined;
 
 function buildLiveDragItems(
   draggedNodes: readonly CanvasFlowNode[],
@@ -259,103 +259,6 @@ function buildLiveDragItems(
   }
   return items;
 }
-function noteKind(note: CanvasNote): string {
-  if (note.type === "sticky" || note.type === undefined) return "Note";
-  if (note.type === "title") return "Text";
-  return "Shape";
-}
-/** The inspector for a free note or shape; boards and elements use renderPanel. */
-function CanvasNoteInspector({
-  id,
-  note,
-  onClose,
-}: {
-  readonly id: string;
-  readonly note: CanvasNote;
-  readonly onClose: () => void;
-}) {
-  const kind = noteKind(note);
-  return (
-    <aside
-      aria-label={`${kind} inspector`}
-      className="flex h-full w-full min-w-0 flex-col overflow-y-auto border-l bg-card shadow-sm"
-    >
-      <div className="flex items-center justify-between border-b px-3 py-1.5">
-        <h2 className="text-ui-sm font-medium">{kind}</h2>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Close inspector"
-          onClick={onClose}
-        >
-          <X />
-        </Button>
-      </div>
-      <div className="p-3">
-        <CanvasNoteProperties id={id} note={note} />
-      </div>
-    </aside>
-  );
-}
-/** The inspector beside the canvas: note properties for one note, else renderPanel. */
-function CanvasInspectorOverlay({
-  store,
-  frameEvents,
-  selectedNotes,
-  onClose,
-}: {
-  readonly store: CanvasLayoutStorePort;
-  readonly frameEvents: CanvasFrameEvents | null;
-  readonly selectedNotes: readonly CanvasFlowNode[];
-  readonly onClose: () => void;
-}) {
-  const note = selectedNotes.length === 1 ? selectedNotes[0].data : null;
-  return (
-    <div className="flex h-full w-80 max-w-[45%] shrink-0 [&]:pointer-events-auto">
-      {note !== null && note.note !== null ? (
-        <CanvasNoteInspector
-          id={note.path}
-          note={note.note}
-          onClose={onClose}
-        />
-      ) : (
-        frameEvents?.renderPanel?.(store, { onClose })
-      )}
-    </div>
-  );
-}
-/** What the toggle-less inspector follows: the selected element, one note,
- * else the selected board (whose panel holds its size and fit controls). */
-function canvasInspectorKey(
-  elementSelection: CanvasSelection | null,
-  selectedNotes: readonly CanvasFlowNode[],
-  selectedBoards: readonly CanvasFlowNode[],
-): string | null {
-  if (elementSelection !== null) {
-    const element = elementSelection.element;
-    const identity = element.tid ?? element.marker ?? element.selector;
-    return `element:${elementSelection.boardPath}:${identity}`;
-  }
-  if (selectedNotes.length === 1) return `note:${selectedNotes[0].data.path}`;
-  if (selectedBoards.length === 1)
-    return `board:${selectedBoards[0].data.path}`;
-  return null;
-}
-
-function canvasInspectorOpen(
-  elementSelection: CanvasSelection | null,
-  selectedNotes: readonly CanvasFlowNode[],
-  selectedBoards: readonly CanvasFlowNode[],
-  dismissedKey: string | null,
-): boolean {
-  const key = canvasInspectorKey(
-    elementSelection,
-    selectedNotes,
-    selectedBoards,
-  );
-  return key !== null && key !== dismissedKey;
-}
-
 function canvasInteractionMode({
   readOnly,
   commenting,
@@ -659,13 +562,10 @@ function useRemoteCanvasPresence(
   readonly remoteBoardDrags: ReadonlyMap<string, CanvasDragItemWire>;
   readonly remoteNoteDrags: ReadonlyMap<string, CanvasDragItemWire>;
 } {
-  const subscribe = presence === null ? noopSubscribe : presence.subscribe;
-  const getSnapshot =
-    presence === null ? getEmptyRemotePresence : presence.getSnapshot;
   const remotePresence = useSyncExternalStore(
-    subscribe,
-    getSnapshot,
-    getSnapshot,
+    presence.subscribe,
+    presence.getSnapshot,
+    presence.getSnapshot,
   );
   return useMemo(() => {
     const boards = new Map<string, CanvasDragItemWire>();
@@ -867,7 +767,6 @@ function CanvasWriteStatusBanner({
 function CanvasEditorSurface({
   artifactId,
   store,
-  awareness,
   user,
   sourceForBoard,
   boardFiles,
@@ -906,12 +805,6 @@ function CanvasEditorSurface({
   const [pageErrors, setPageErrors] = useState<
     Readonly<Record<string, CanvasPageError | null | undefined>>
   >({});
-  // The inspector has no toolbar toggle: it opens beside the canvas while an
-  // in-board element or a single free note is selected, and closing it keeps
-  // it closed until the selection moves to a different target.
-  const [dismissedInspectorKey, setDismissedInspectorKey] = useState<
-    string | null
-  >(null);
   const elementSelection = useCanvasSelectionStore((state) =>
     state.selection?.artifactId === artifactId ? state.selection : null,
   );
@@ -935,6 +828,15 @@ function CanvasEditorSurface({
     Readonly<Record<string, NodeInteraction | undefined>>
   >({});
   const surfaceRef = useRef<HTMLDivElement | null>(null);
+  // Finish the focused inline edit before the read-only render removes it.
+  useLayoutEffect(
+    () =>
+      store.subscribe(() => {
+        if (!store.getSnapshot().readOnly) return;
+        if (surfaceRef.current !== null) finishCanvasTyping(surfaceRef.current);
+      }),
+    [store],
+  );
   const stageRef = useRef<HTMLDivElement>(null);
   const overlayLayerRef = useRef<HTMLDivElement>(null);
   const boardFramesRef = useRef(new Map<string, HTMLIFrameElement>());
@@ -964,9 +866,7 @@ function CanvasEditorSurface({
     getResolvedTheme,
   );
   const pointer = useCanvasPointer({
-    awareness,
     presence: store.presence,
-    artifactId,
     page,
     user,
   });
@@ -977,13 +877,13 @@ function CanvasEditorSurface({
   const dragPublisher = useMemo(
     () =>
       createCursorThrottle<readonly CanvasDragItemWire[]>((dragItems) => {
-        store.presence?.publishDrag(page, user, dragItems);
+        store.presence.publishDrag(page, user, dragItems);
       }),
     [store.presence, page, user],
   );
   const endLiveDrag = useCallback((): void => {
     dragPublisher.cancel();
-    store.presence?.endDrag(page);
+    store.presence.endDrag(page);
   }, [dragPublisher, store.presence, page]);
   useEffect(() => endLiveDrag, [endLiveDrag]);
   useEffect(() => {
@@ -1602,8 +1502,12 @@ function CanvasEditorSurface({
       stopPlay,
       playingBoard,
       navigation,
-      renameBoard: (path, title) => store.renameBoard(path, title),
+      renameBoard: (path, title) => {
+        if (!viewOnly && activeStore.current === store)
+          store.renameBoard(path, title);
+      },
       setNoteText: (id, text) => {
+        if (viewOnly || activeStore.current !== store) return;
         if (Object.hasOwn(snapshot.notes, id)) store.setNoteText(id, text);
       },
       updateNote: (id, patch) => {
@@ -1676,6 +1580,7 @@ function CanvasEditorSurface({
       onAddError,
       store,
       snapshot,
+      viewOnly,
       editingNote,
       commenting,
       openFullscreen,
@@ -1718,8 +1623,8 @@ function CanvasEditorSurface({
     const id = crypto.randomUUID();
     store.addNote(id, { ...note, page });
     if (!SELECT_AFTER_CREATE.has(note.type ?? "sticky")) return;
-    // The new item replaces whatever was selected, so the inspector and the
-    // note bar describe it rather than the board picked before.
+    // The new item replaces whatever was selected, so the note bar
+    // describes it rather than the board picked before.
     frameEvents?.onBoardSelect?.(null);
     clearNodeSelection();
     setInteractions((previous) => ({
@@ -1735,16 +1640,11 @@ function CanvasEditorSurface({
   const selectedBoards = nodes.filter(
     (node) => node.selected && node.data.board !== null,
   );
-  const inspectorOpen = canvasInspectorOpen(
-    elementSelection,
-    selectedNotes,
-    selectedBoards,
-    dismissedInspectorKey,
-  );
   const deleteSelectedNotes = (event: KeyboardEvent): void => {
     if (selectedNotes.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
+    focusCanvasAround(event.target);
     store.removeNotes(selectedNotes.map((node) => node.data.path));
   };
   // Most-local first: an armed tool disarms, then the selection steps out
@@ -1816,6 +1716,7 @@ function CanvasEditorSurface({
         >
           <div
             ref={setSurfaceRef}
+            data-canvas-surface=""
             data-canvas-fullscreen={presentation.fullscreen || undefined}
             role="application"
             tabIndex={-1}
@@ -1993,7 +1894,7 @@ function CanvasEditorSurface({
                         setSettledViewport(value);
                     }}
                     onNodeDrag={(_event, node, dragged) => {
-                      if (readOnly || store.presence === null) return;
+                      if (readOnly) return;
                       const dragItems = buildLiveDragItems(
                         dragged.length === 0 ? [node] : dragged,
                         snapshot,
@@ -2072,9 +1973,7 @@ function CanvasEditorSurface({
                     {presentation.fullscreen ? null : (
                       <>
                         <CanvasCursors
-                          awareness={awareness}
                           presence={store.presence}
-                          artifactId={artifactId}
                           page={page}
                           viewport={viewport}
                         />
@@ -2174,24 +2073,6 @@ function CanvasEditorSurface({
                         onDismiss={store.dismissWriteRefusal}
                       />
                     </div>
-                    {!CANVAS_INSPECTOR_ENABLED ||
-                    editingDisabled ||
-                    !inspectorOpen ? null : (
-                      <CanvasInspectorOverlay
-                        store={store}
-                        frameEvents={frameEvents}
-                        selectedNotes={selectedNotes}
-                        onClose={() =>
-                          setDismissedInspectorKey(
-                            canvasInspectorKey(
-                              elementSelection,
-                              selectedNotes,
-                              selectedBoards,
-                            ),
-                          )
-                        }
-                      />
-                    )}
                   </div>
                 ) : null}
               </div>

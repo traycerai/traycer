@@ -9,6 +9,7 @@ import {
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   HOST_OPERATION_BOT_REPLY,
+  HOST_OPERATION_TASK_UPDATED,
   HOST_OPERATION_WORKTREE_AUTO_CLEANUP,
   HOST_OPERATION_WORKTREE_DELETION,
 } from "@traycer/protocol/host/notifications/payloads";
@@ -44,6 +45,7 @@ const RETIRED_OPERATIONS = [
   "provider.pack.update_available",
   "provider.pack.security_floor",
   "provider.pack.pin_lifecycle",
+  HOST_OPERATION_TASK_UPDATED,
 ] as const;
 
 const SILENT_KINDS = [

@@ -24,7 +24,7 @@ import {
   usePermissionAllowsQuery,
 } from "@/hooks/auto-mode/use-permission-allows";
 import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
-import { useChatSearchTaskTitles } from "@/hooks/chats/use-chat-search-task-titles";
+import { useChatSearchTasks } from "@/hooks/chats/use-chat-search-tasks";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
@@ -105,7 +105,7 @@ function AllowedList(props: {
   useEffect(() => {
     if (note !== null) noteRef.current?.focus();
   }, [note]);
-  const taskTitles = useChatSearchTaskTitles();
+  const tasks = useChatSearchTasks();
   const hostId = useRequesterHostId(useHostClient());
   const effectiveHostId = useEffectiveHostId();
   const navigate = useNavigate();
@@ -227,7 +227,7 @@ function AllowedList(props: {
               <ChatAllowRow
                 key={`chat:${allow.requestId}`}
                 allow={allow}
-                taskTitle={taskTitles.get(allow.taskId) ?? null}
+                taskTitle={tasks.get(allow.taskId)?.title ?? null}
                 onOpen={openChat}
                 onNote={setNote}
                 canRemove={canRemove}

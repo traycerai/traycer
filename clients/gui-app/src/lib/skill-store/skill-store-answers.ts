@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  taskAppearanceSchema,
+  taskKindSchema,
+} from "@traycer/protocol/host/epic/task-kind";
 import { savedBotAppearanceSchema } from "./skills-pick";
 
 /**
@@ -28,24 +32,43 @@ const newSkillsModeSchema = skillModeSchema.extract([
 export type NewSkillsMode = z.infer<typeof newSkillsModeSchema>;
 
 /**
- * Whether a built-in that still has Traycer's text is given as the store holds
- * it, rather than as each computer's own app has it.
+ * What a skill's dropdown sets: its mode, or `auto_update_proposing`, which is
+ * `auto_update` on a followed skill whose agents' changes go back to its
+ * repository as pull requests.
  */
-export function keepsStoredText(mode: SkillMode): boolean {
-  return mode === "supervised" || mode === "frozen";
+export type SkillSetting = SkillMode | "auto_update_proposing";
+
+/** A setting as the store takes it. */
+export function skillSettingFields(setting: SkillSetting): {
+  readonly mode: SkillMode;
+  readonly agentsPropose?: true;
+} {
+  return setting === "auto_update_proposing"
+    ? { mode: "auto_update", agentsPropose: true }
+    : { mode: setting };
 }
+
+/**
+ * Where a skill from a repository is changed: here, for an imported one
+ * (`traycer`), or in its repository, for one of a repository the environment
+ * follows (`git`).
+ */
+const skillHomeSchema = z.enum(["traycer", "git"]);
+export type SkillHome = z.infer<typeof skillHomeSchema>;
 
 export const skillSourceRefKindSchema = z.enum(["branch", "pinned"]);
 export type SkillSourceRefKind = z.infer<typeof skillSourceRefKindSchema>;
 
-/** Where a sourced skill receives updates from: Traycer's app bundle or an imported repository. */
-export type SkillSource =
-  | { readonly kind: "built_in" }
-  | { readonly kind: "repo"; readonly label: string };
+/** The imported repository a skill receives updates from. */
+export interface SkillSource {
+  readonly kind: "repo";
+  readonly label: string;
+}
 
 /** Repository source metadata normalized from either the full server payload or a minimal stub. */
 export interface ListedSkillSource {
   readonly kind: "repo";
+  readonly home: SkillHome;
   readonly label: string;
   readonly refKind: SkillSourceRefKind;
   readonly ref: string | null;
@@ -58,6 +81,7 @@ export interface ListedSkillSource {
 const repoSourceWireSchema = z.union([
   z.object({
     kind: z.literal("repo").optional(),
+    home: skillHomeSchema.default("traycer"),
     label: z.string(),
     customized: z.boolean().optional(),
     refKind: skillSourceRefKindSchema,
@@ -68,6 +92,7 @@ const repoSourceWireSchema = z.union([
   }),
   z.object({
     kind: z.literal("repo"),
+    home: skillHomeSchema.default("traycer"),
     label: z.string(),
     customized: z.boolean().default(false),
   }),
@@ -81,6 +106,7 @@ function normalizeRepoSource(
   if ("refKind" in raw) {
     return {
       kind: "repo",
+      home: raw.home,
       label: raw.label,
       refKind: raw.refKind,
       ref: raw.ref,
@@ -92,6 +118,7 @@ function normalizeRepoSource(
   }
   return {
     kind: "repo",
+    home: raw.home,
     label: raw.label,
     refKind: "branch",
     ref: null,
@@ -128,6 +155,8 @@ export type SavedByAgent = z.infer<typeof savedByAgentSchema>;
  */
 const authorSchema = z.object({
   person: z.string().nullable(),
+  /** The person's picture; null for one without, and from a server from before it was sent. */
+  avatarUrl: z.string().nullable().default(null),
   bot: z
     .object({
       chatId: z.string().nullable().default(null),
@@ -135,23 +164,30 @@ const authorSchema = z.object({
       appearance: savedBotAppearanceSchema,
     })
     .nullable(),
-  /** Traycer's own text; `person` and `bot` are then null. A server that predates built-ins leaves it out. */
-  traycer: z.boolean().default(false),
   /** External repository publisher (`owner/repo`) for upstream updates; null for non-source versions. */
   source: z.string().nullable().default(null),
   /**
-   * Set when an agent's tool call made it; null for a person's own change,
-   * Traycer's text, and anything saved before agents were recorded. A server
-   * that predates it leaves it out.
+   * Set when an agent's tool call made it; null for a person's own change and
+   * anything saved before agents were recorded. A server that predates it
+   * leaves it out.
    */
   agent: savedByAgentSchema.nullable().default(null),
 });
 export type Author = z.infer<typeof authorSchema>;
 
+/** Whether a task is a factory. A kind this build cannot read, and a server from before it was sent, read as a task. */
+const placeTaskKindSchema = taskKindSchema.default("task").catch("task");
+/** A task's saved look, null for none, which a factory's badge is drawn in. */
+const placeTaskAppearanceSchema = taskAppearanceSchema
+  .nullable()
+  .default(null)
+  .catch(null);
+
 /**
  * One place a skill applies. `name` is null for a task or bot this person
- * cannot open, as is a bot's saved look. A bot names the task it is in; a
- * server from before that leaves it out, which reads as null.
+ * cannot open, as is a bot's saved look. A bot names the task it is in,
+ * `taskName` null when this person cannot open that task; what a server from
+ * before a field leaves out reads as null.
  */
 const placeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("all_users") }),
@@ -161,11 +197,16 @@ const placeSchema = z.discriminatedUnion("kind", [
     kind: z.literal("factory"),
     taskId: z.string(),
     name: z.string().nullable(),
+    taskKind: placeTaskKindSchema,
+    appearance: placeTaskAppearanceSchema,
   }),
   z.object({
     kind: z.literal("bot"),
     chatId: z.string(),
     taskId: z.string().nullable().default(null),
+    taskName: z.string().nullable().default(null),
+    taskKind: placeTaskKindSchema,
+    taskAppearance: placeTaskAppearanceSchema,
     name: z.string().nullable(),
     appearance: savedBotAppearanceSchema,
   }),
@@ -208,6 +249,15 @@ const waitingChangeSchema = z.object({
 });
 export type WaitingChange = z.infer<typeof waitingChangeSchema>;
 
+/** A pull request still open in a followed skill's repository: who proposed the change, and when. */
+const skillPullRequestSchema = z.object({
+  number: z.number(),
+  url: z.string(),
+  by: authorSchema,
+  at: z.number(),
+});
+export type SkillPullRequest = z.infer<typeof skillPullRequestSchema>;
+
 const inUseSchema = z.object({
   version: z.string(),
   name: z.string(),
@@ -227,37 +277,14 @@ const inUseWireSchema = inUseSchema.extend({
   usedInstead: z.string().nullable().optional(),
 });
 
-/**
- * Set on this environment's copy of a skill Traycer ships. A server that
- * predates built-ins leaves it out, which reads as null.
- */
-const builtInSchema = z.object({
-  /** The built-in's fixed id (the name it first shipped under). A server from before ids leaves it out, which reads as `name`. */
-  id: z.string().optional(),
-  /** The shipped name the copy stands for. */
-  name: z.string(),
-  /** Traycer's version this copy last settled against: what switching back to Auto-update restores. */
-  settled: z.string(),
-  /**
-   * Where the copy applies here, also while it follows the app. Empty from a
-   * server from before it was sent, where a copy applied to the whole
-   * environment.
-   */
-  places: z.array(placeSchema).default([]),
-});
-
-/** The built-in's fixed id, falling back to its name from a server before ids. */
-export function builtInIdOf(builtIn: {
-  readonly id?: string;
-  readonly name: string;
-}): string {
-  return builtIn.id ?? builtIn.name;
-}
-
 const listedSkillFields = {
   skillId: z.string(),
   owner: ownerSchema,
   mode: skillModeSchema,
+  /** With `auto_update` on a followed skill: agents' changes go back to its repository as pull requests. */
+  agentsPropose: z.boolean().default(false),
+  /** Oldest first. A server from before they were sent leaves them out. */
+  pullRequests: z.array(skillPullRequestSchema).default([]),
   /** Whether a sourced skill carries local edits distinct from its source marker. */
   customized: z.boolean().optional(),
   /** Optional external repo source metadata for imported skills. */
@@ -267,32 +294,22 @@ const listedSkillFields = {
   /** The shared version, the base of every write; null while nothing of the skill is shared. */
   shared: z.string().nullable(),
   /**
-   * On a copy derived from a skill Traycer ships, under any name, that
-   * built-in's id (the name it first shipped under). A server from before
-   * copies were followed leaves it out, which reads as null.
-   */
-  followsBuiltIn: z.string().nullable().default(null),
-  /**
-   * Set when this skill wins for no agent it reaches, a built-in that follows
-   * the app included: the listed skill used instead. A server from before it
-   * was said here leaves it out.
+   * Set when this skill wins for no agent it reaches: the listed skill used
+   * instead. A server from before it was said here leaves it out.
    */
   usedInstead: z.string().nullable().default(null),
 };
 
 /**
- * A skill has a copy in use here or nothing in use. With nothing in use, an
- * ordinary skill is a new one that only waits, listed for the change waiting
- * on it, so it always has one; a built-in's copy without local text edits is
- * listed for its setting and places, even with nothing waiting.
- * Waiting changes are oldest first.
+ * A skill has a copy in use here or nothing in use. With nothing in use it is
+ * listed for the change waiting on it, so it always has one. Waiting changes
+ * are oldest first.
  */
 const listedSkillSchema = z.union([
   z
     .object({
       ...listedSkillFields,
       usedInstead: z.string().nullable().optional(),
-      builtIn: builtInSchema.nullable().default(null),
       inUse: inUseWireSchema,
       waiting: z.array(waitingChangeSchema),
     })
@@ -314,20 +331,8 @@ const listedSkillSchema = z.union([
   z
     .object({
       ...listedSkillFields,
-      builtIn: z.null().default(null),
       inUse: z.null(),
       waiting: z.tuple([waitingChangeSchema], waitingChangeSchema),
-    })
-    .transform(({ customized, source, ...rest }) => ({
-      ...rest,
-      source: normalizeRepoSource(source, customized),
-    })),
-  z
-    .object({
-      ...listedSkillFields,
-      builtIn: builtInSchema,
-      inUse: z.null(),
-      waiting: z.array(waitingChangeSchema),
     })
     .transform(({ customized, source, ...rest }) => ({
       ...rest,
@@ -338,7 +343,6 @@ export type ListedSkill = z.infer<typeof listedSkillSchema>;
 
 /** The update source a listed skill can follow, or null for an ordinary, derived, or pinned skill. */
 export function skillSourceOf(skill: ListedSkill): SkillSource | null {
-  if (skill.builtIn !== null) return { kind: "built_in" };
   return skill.source !== null && skill.source.refKind === "branch"
     ? { kind: "repo", label: skill.source.label }
     : null;
@@ -355,19 +359,21 @@ export function modeOnceAccepted(
   return skill.mode === "frozen" ? "frozen" : newSkillsMode;
 }
 
-/** Source badge/tooltip metadata for display, including pinned repository imports. */
-export function skillDisplaySourceOf(
-  skill: ListedSkill,
-): SkillSource | ListedSkillSource | null {
-  if (skill.builtIn !== null) return { kind: "built_in" };
-  return skill.source;
-}
-
 /** Whether a sourced skill carries local edits distinct from its update source. */
 export function skillIsCustomized(skill: ListedSkill): boolean {
-  if (skill.builtIn !== null) return skill.inUse !== null;
-  if (skill.source !== null) return skill.source.customized;
-  return false;
+  return skill.source !== null && skill.source.customized;
+}
+
+/**
+ * Whether the skill is of a repository the environment follows. Its text is
+ * changed there, so here it is only set, and applied to places, by an admin.
+ */
+export function skillIsFollowed(skill: ListedSkill): boolean {
+  return skill.source !== null && skill.source.home === "git";
+}
+
+export function skillSettingOf(skill: ListedSkill): SkillSetting {
+  return skill.agentsPropose ? "auto_update_proposing" : skill.mode;
 }
 
 /** A listed skill with a copy in use here: the only kind that opens. */
@@ -376,22 +382,54 @@ export type SkillWithCopy = Extract<
   { readonly inUse: SkillInUse }
 >;
 
+const versionFileSchema = z.object({
+  path: z.string(),
+  sha256: z.string(),
+});
+export type SkillVersionFile = z.infer<typeof versionFileSchema>;
+
+/**
+ * One of Traycer's skills as this environment has it: always Traycer's latest
+ * text, on or off for all of the environment. `off` is null while it is on.
+ * Otherwise it says who removed it here and when, `by` null once that person's
+ * account is gone; both are null for one that arrived off, as an environment
+ * can ask of the skills Traycer adds.
+ */
+const traycerSkillSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  files: z.array(versionFileSchema),
+  off: z
+    .object({ by: z.string().nullable(), at: z.number().nullable() })
+    .nullable(),
+});
+export type TraycerSkill = z.infer<typeof traycerSkillSchema>;
+
 /** `list`: the page's one read. The order is not the store's to give; the page sorts. */
 export const skillListSchema = z.object({
   /**
-   * This person reviews what this environment's owner owns: what decides the
-   * controls on a built-in with no copy yet. A server that predates built-ins
-   * leaves it out.
+   * This person reviews what this environment's owner owns: what decides who
+   * may change how new skills start.
    */
   reviewer: z.boolean().default(false),
   /** The mode a skill created here starts on. */
   newSkillsMode: newSkillsModeSchema,
+  /**
+   * The followed repository a new skill is raised in as a pull request; null
+   * while it is made in Traycer.
+   */
+  newSkillsIn: z.object({ sourceId: z.string() }).nullable().default(null),
+  /** A server from before they were served leaves them out. */
+  traycerSkills: z.array(traycerSkillSchema).default([]),
   skills: z.array(listedSkillSchema),
 });
 export type SkillList = z.infer<typeof skillListSchema>;
 
 /** `new-skills`: how new skills start here once the change is made. */
 export const newSkillsSettingSchema = z.object({ mode: newSkillsModeSchema });
+
+/** `traycer-skill`: whether the environment has the skill once the change is made. */
+export const traycerSkillSettingSchema = z.object({ enabled: z.boolean() });
 
 const deletedSkillSchema = z.object({
   skillId: z.string(),
@@ -400,10 +438,6 @@ const deletedSkillSchema = z.object({
   deleted: z.object({ version: z.string(), by: authorSchema, at: z.number() }),
   /** The version Restore brings back; null when this person cannot. The one thing that decides whether Restore is drawn. */
   restore: z.string().nullable(),
-  /** This environment's copy of a skill Traycer ships. A server that predates built-ins leaves it out. */
-  builtIn: z.boolean().default(false),
-  /** Fixed id of a removed built-in copy; null for other skills or servers before ids. */
-  builtInId: z.string().nullable().default(null),
 });
 export type DeletedSkill = z.infer<typeof deletedSkillSchema>;
 
@@ -454,8 +488,8 @@ export type SkillHistoryVersion = z.infer<typeof historyVersionSchema>;
 
 /**
  * What a skill was drafted as a copy of, History's first entry: a skill's
- * version, by the name that version has (null once that skill is gone), or a
- * built-in, by the name and app release it shipped under.
+ * version, by the name that version has (null once that skill is gone), or one
+ * of Traycer's skills, by its name.
  */
 const skillDerivationSchema = z.discriminatedUnion("kind", [
   z.object({
@@ -464,11 +498,7 @@ const skillDerivationSchema = z.discriminatedUnion("kind", [
     version: z.string(),
     name: z.string().nullable(),
   }),
-  z.object({
-    kind: z.literal("built_in"),
-    name: z.string(),
-    release: z.string(),
-  }),
+  z.object({ kind: z.literal("traycer_skill"), name: z.string() }),
 ]);
 export type SkillDerivation = z.infer<typeof skillDerivationSchema>;
 
@@ -479,12 +509,6 @@ export const skillHistorySchema = z.object({
   versions: z.array(historyVersionSchema),
 });
 export type SkillHistory = z.infer<typeof skillHistorySchema>;
-
-const versionFileSchema = z.object({
-  path: z.string(),
-  sha256: z.string(),
-});
-export type SkillVersionFile = z.infer<typeof versionFileSchema>;
 
 /** `version`: one version's whole state, its files by path and fingerprint. */
 export const skillVersionSchema = z.object({
@@ -497,10 +521,11 @@ export const skillVersionSchema = z.object({
 });
 export type SkillVersion = z.infer<typeof skillVersionSchema>;
 
-/** `files`: the bytes of the files asked for, base64. */
+/** `files` and `traycer-files`: the bytes of the files asked for, base64. */
 export const skillFilesSchema = z.object({
   files: z.array(z.object({ sha256: z.string(), content: z.string() })),
 });
+export type SkillFiles = z.infer<typeof skillFilesSchema>;
 
 /**
  * A write that was made (200). Setting a skill's mode lists the environments
@@ -517,13 +542,8 @@ export const skillWrittenSchema = z.discriminatedUnion("outcome", [
     mode: skillModeSchema,
     held: z.array(z.unknown()),
     released: z.array(z.unknown()),
-  }),
-  // The first change to a built-in starts by adopting it: the answer names
-  // the environment's copy and the version the change builds on.
-  z.object({
-    outcome: z.literal("adopted"),
-    skillId: z.string(),
-    version: z.string(),
+    /** Auto-update put the repository's version in place of edits made here. */
+    resetFromCustomized: z.boolean().default(false),
   }),
 ]);
 export type SkillWritten = z.infer<typeof skillWrittenSchema>;
@@ -531,8 +551,23 @@ export type SkillWritten = z.infer<typeof skillWrittenSchema>;
 /** The answer to a write that came too late (409): nothing was written. */
 export const skillStaleSchema = z.object({ outcome: z.literal("stale") });
 
+/**
+ * A removed skill was not restored: another skill here has its name for the
+ * same agents. `repository` is there when that one follows a repository.
+ */
+export const skillNameTakenSchema = z.object({
+  code: z.literal("skill_name_taken"),
+  details: z.object({ name: z.string(), repository: z.string().optional() }),
+});
+
 /** One change that took effect here: never a decline, nor one still waiting. */
 const activityChangeSchema = z.object({
+  /**
+   * The version it made; null when it left nothing of the skill here (a
+   * removal, or a move to where this environment is not), and from a server
+   * from before it was sent.
+   */
+  version: z.string().nullable().default(null),
   /** The version used here just before it; null for a creation. */
   before: z.string().nullable(),
   at: z.number(),
@@ -571,7 +606,30 @@ const activitySkillSchema = z.object({
 export type ActivitySkill = z.infer<typeof activitySkillSchema>;
 
 /**
- * `activity`: each skill changed after the read's start, newest change first.
+ * One thing that happened to a pull request proposed for a skill: it was
+ * raised, then perhaps merged or closed.
+ */
+const pullRequestEventSchema = z.object({
+  at: z.number(),
+  kind: z.enum(["raised", "merged", "closed"]),
+  /** Null for a new skill that is not here yet. */
+  skillId: z.string().nullable(),
+  /** The name the pull request gives the skill. */
+  name: z.string(),
+  /** `owner/repo`; with the number, which pull request it is. */
+  repository: z.string(),
+  number: z.number(),
+  url: z.string(),
+  /** Who proposed it, on every event: who merged or closed it is not known. */
+  by: authorSchema,
+  /** The person raised it by hand; false for what became of it. */
+  mine: z.boolean().default(false),
+});
+export type PullRequestEvent = z.infer<typeof pullRequestEventSchema>;
+
+/**
+ * `activity`: each skill changed after the read's start, newest change first,
+ * and what happened to pull requests since then, newest first.
  * `readAt` is the store's clock when it read, what the person's seen moment
  * moves to once they have looked; `seenUpTo` is that moment, null when they
  * never looked.
@@ -580,32 +638,38 @@ export const skillActivitySchema = z.object({
   readAt: z.number(),
   seenUpTo: z.number().nullable(),
   skills: z.array(activitySkillSchema),
+  pullRequests: z.array(pullRequestEventSchema).default([]),
 });
 export type SkillActivity = z.infer<typeof skillActivitySchema>;
 
 /** `seen`: the person's seen moment after the move. */
 export const skillSeenSchema = z.object({ seenUpTo: z.number() });
 
-/**
- * The name a skill goes by: its copy in use, a built-in's copy the name it
- * stands for, or for a new skill the change that waits.
- */
+/** The name a skill goes by: its copy in use, or for one with none the change that waits. */
 export function skillName(skill: ListedSkill): string {
-  if (skill.inUse !== null) return skill.inUse.name;
-  if (skill.builtIn !== null) return skill.builtIn.name;
-  return skill.waiting[0].name;
+  return skill.inUse !== null ? skill.inUse.name : skill.waiting[0].name;
 }
 
 /**
  * A skill that waits to be added: nothing of it is shared or in use here. A
- * built-in's copy stands for a skill already there, and a waiting restore has
- * the removed version shared, so neither is new.
+ * waiting restore has the removed version shared, so it is not new.
  */
 export function isNewSkill(skill: ListedSkill): boolean {
-  return (
-    skill.shared === null && skill.inUse === null && skill.builtIn === null
-  );
+  return skill.shared === null && skill.inUse === null;
 }
+
+/** A repository the environment has skills from, and those of its skills in use here. */
+const skillRepositorySchema = z.object({
+  /** Whether Traycer may raise pull requests in it. A server from before it was sent leaves it out. */
+  mayPropose: z.boolean().default(false),
+  skills: z.array(z.object({ skillId: z.string() })),
+});
+export type SkillRepository = z.infer<typeof skillRepositorySchema>;
+
+/** `repository/list`: the repositories followed and imported from. */
+export const skillRepositoriesSchema = z.object({
+  repositories: z.array(skillRepositorySchema),
+});
 
 export const skillRepositorySourceSchema = z.object({
   label: z.string(),

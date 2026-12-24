@@ -935,8 +935,9 @@ Live facts, native MCP lists and file previews use `useTeamViewingHost()`: an
 explicit reachable host registered to that team, or no host. The window's own
 host (`useEffectiveHostId()`) counts as reachable whenever the team's list
 holds it, since the cloud's flag lapses for a desktop host that is not
-relay-attached. Viewing a sandbox leaves it asleep. The guide reads the team's room through its serving
-tier without requiring a viewing host. Writes capture the team id and check the
+relay-attached. Viewing a sandbox leaves it asleep. The guide is read, saved
+and reset through Traycer cloud, with no computer of the team needed; only a
+build without it uses the viewing host. Writes capture the team id and check the
 required method capability at dispatch. Host-local writes refuse a host that
 no longer serves that team. The page refreshes the host list without reading
 native skills back from that host.
@@ -1013,6 +1014,18 @@ window memory while Settings observes them and for up to 30 minutes after the
 last observer leaves, while the environment inventory remains in memory. After a restart or on a first visit without a report,
 an offline computer has no account row or signed-out verdict.
 
+**One profile dialog.** On Personal and teams, Manage opens **Edit profile**:
+name, color, the agents switch, **Open from terminal** and **Switch account**.
+**Sign in again** opens the same form, held, titled **Sign in to <profile>**,
+with the sign-in running inside it; it has no X and cannot be dismissed until
+the sign-in settles. **Switch account** closes the dialog and opens **Add a
+profile**: another account is another profile, never a rebind of this one.
+**Open from terminal** names a directory on one computer, so its host picker
+changes only which computer's command shows. It starts on this computer, or on
+another connected one when this profile is not here. Computers Traycer is not
+connected to are listed but cannot be picked, sandboxes are left out, and a
+single computer is named without a picker.
+
 ## Scope: the organising idea
 
 Settings is grouped by WHAT A SETTING BELONGS TO, and the grouping is
@@ -1040,6 +1053,9 @@ Account; the rest is the app itself.
   each active row. **Sign out everywhere** follows them (the header's **Go to
   Sign out everywhere** scrolls to it and focuses it), and past sessions are
   folded under **Signed out · {count}** below it.
+  Above the list, **GitHub for bots and sandboxes** shows the person's own
+  linked GitHub login with **Unlink**, the same on every environment and only
+  while they are linked.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
   `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
   Environment switcher. On desktop, the card switches directly between
@@ -1056,7 +1072,7 @@ Account; the rest is the app itself.
   (local `MCP` rail), Skills (local provider-folder skills badged `Local`),
   Permissions, Agents, Model routing, Variables & shells and Secrets. On
   Personal or a team, `Skills` is scoped to the active environment (its cloud
-  Skill Store plus tasks and bots in that environment) and `SkillsSidebarCount`
+  Skill Store) and `SkillsSidebarCount`
   counts waiting approvals for the active environment only. Browser agent access
   is the Browser tab of Permissions (a region below the policy on a team, whose
   page has no tabs). `agent-definitions`, `browser-agent-access` and
@@ -1089,9 +1105,10 @@ row all open Alerts (`RETIRED_SECTION_REPLACEMENTS`), and it has no search
 entries. The hooks' wire methods stay registered for released peers.
 
 Sandboxes (`sandboxes`) names the environment once in its header. Editors see
-the shape, idle and removal controls with **Save defaults** on arrival; viewers
-see read-only defaults. Viewers see the named editors and admins, with loading,
-failure and retry states, plus **Members**. The list heading is **Your
+the **Size**, **Suspend when idle for** and **Destroy when asleep for** rows
+with **Save defaults** on arrival; viewers see the same rows read-only. Viewers
+see the named editors and admins, with loading, failure and retry states, plus
+**Members**. The list heading is **Your
 sandboxes**, or **{team}'s sandboxes**. The line under it is the count and
 today's cost (UTC day), or the filter summary while a filter applies. Each row
 gives the full name its own wrapping line, then starter and keeper. The
@@ -1130,10 +1147,11 @@ Destroy shows only where that action is offered now, and its **Retry** asks
 for the confirmation again. The host card's confirmations close once it no
 longer offers them. A size option carries its hourly rate
 (`from` unless the catalogue prices that shape exactly), and the sheet states
-the suspended and stopped rates beside the selection. The defaults shape
-control is the operating system, the resources, that rate, and how waking
-behaves (**Suspend keeps memory**, or **Suspend keeps the disk; processes
-restart on resume**). The out-of-credits chat
+the suspended and stopped rates beside the selection. The defaults size
+control is the operating system, the resources and that rate. Each of its
+options has what the size grows to under it. **never** is a unit of **Destroy
+when asleep for**, here and in a row's **Idle settings…**; an empty number is
+refused. The out-of-credits chat
 footer keeps the lifecycle state beside **Out of credits**, then the list's
 whose-credits sentence and a dated **Will be removed on** line above **Resume** or **Add
 credits**. Blocking lifecycle overlays on other tiles hide the underlying body
@@ -1190,24 +1208,55 @@ capabilities and cache identity even with no selected computer. This includes
 running computers, items, MCP servers, plans, secrets and member dialogs;
 host-owned status, local values and retrospective evidence retain their target host.
 The MCP servers page (`environment-mcp-servers.tsx`) lists every server once
-from `environment.configuration.mcpServers.list`. The list is headed **Connected
-servers**, with **Add a server** at the end of that heading, including on the
-empty page. A row still shows its transport and an Enabled switch
-(`mcpServers.setEnabled`). Remove is a trash button that confirms. There is no
-Edit button and no Tools button. Opening a card stages one switch per tool
-until **Save changes**. Providers are named in the **Server details** line.
-There is no shared Mixed switch. Tool names on this page truncate, with the
-full name on hover; a provider tab's tool names still wrap. Reading never
-changes a toggle. Each provider keeps its existing cache and discovery polling.
+from `environment.configuration.mcpServers.list`, under **Connected** or
+**Available**, with **Add custom** above the list. A connected catalogue
+service shows its mark, name, account, bots and **Disconnect**. One switched
+off stays under Connected and adds **Turn on** (`mcpServers.setEnabled`); a
+viewer sees Disabled. A signed-in Teams row adds **Add to a team**, which opens
+Microsoft Teams, beside Connect until the row is connected. After that press
+the page rereads the services on each return to the app until Teams is
+connected.
+Disconnect ends the sign-in; for a pasted credential, or a server that needs
+none, it asks first and then removes the server, or disconnects the whole
+service where its events are connected. A connector added by hand shows
+its transport and an Enabled switch, and Remove is a trash button that
+confirms. There is no Edit button and no Tools button. Opening a card stages
+one switch per tool until **Save changes**. Providers are named in the
+**Server details** line. There is no shared Mixed switch. Tool names on this
+page truncate, with the full name on hover; a provider tab's tool names still
+wrap. Reading never changes a toggle. Each provider keeps its existing cache
+and discovery polling.
 Add (`mcp-server-dialog.tsx`) writes `mcpServers.put@1.1`; a remote server's
 Secret is picked from the configuration's secrets or typed, and a command
 server is refused one. Remove asks first, naming where the server goes from,
 and says whether its secret stays on Secrets (picked) or is deleted with it
 (added with the server, `credential.owned`).
 
-The Skills page (`skill-store/skills-settings-page.tsx`) has two tabs, Skills
-and Deleted, both read from the team's skill store through the shell's
-`skillsRequest`, so neither needs a computer.
+The Skills page (`skill-store/skills-settings-page.tsx` picks the environment,
+`skill-store/skills-page.tsx` is the page) has five tabs: Skills, Needs
+approval, Activity, Deleted and Settings. All are read from the environment's
+skill store through the shell's `skillsRequest`, so none needs a computer. The
+Skills tab is one table of every skill, Traycer's included, one row each
+(`skill-table.tsx`, its rules in `skill-table-model.ts`). A click on a column's
+name sorts by it, the funnel beside "Who gets it" and "Source" ticks their
+values, and "Group by" puts the rows under headings of one of those two. The
+page holds what the person set on the list (`skill-list-view.ts`), so a visit
+to another tab keeps it, and what Add skill is open on. From elsewhere on the
+page, `showList` opens the list with given ticks, `openAddSkill` opens Add
+skill on a repository, and `moveToTab` shows another tab with the keyboard on
+its button. A bot's **Browse** (`task-bots/bot-skills-field.tsx`) opens the
+list of the bot's environment with "Who gets it" ticked to what reaches the
+bot. The page follows the environment picked in the sidebar and reads its lists
+again every three minutes while it is on screen, when the window gets the
+focus, and when a skill is opened.
+
+Activity (`skill-store/activity-tab.tsx`) is one table: a row for each thing that
+happened in the period, a change to a skill or a pull request raised, merged or
+closed, newest first by time only. A dot marks what is new to the person and
+moves nothing. Every row of a pull request names who proposed it, since nobody
+knows who merged or closed it. Needs approval
+(`skill-store/needs-approval.tsx`) holds no heading or count of its own: its tab
+says both.
 
 Each provider keeps its MCP tab. On Personal or a team it switches the
 configuration's servers for that provider (an MCP server's `offFor`) and lists,
@@ -1584,6 +1633,9 @@ Settings keeps one host view selection per environment pick, in the window's
 non-persisted `settings-host-scope-store`. `useHostScope()` filters the global
 host options through `useHostsRunningConfiguration` membership (or the one
 Local host), defaulting to the first member only when no selection exists.
+Personal counts this computer once its own status has answered. With no
+route to its host there is nothing to ask, so Personal's host list decides,
+as it does for every other computer that is away.
 An explicit selection that leaves membership stays vanished, with its picked
 name and a Forget control; loading or failed membership selects nothing. On a
 team it is never vanished and never replaced by another member while
@@ -4594,9 +4646,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       harness is the fan-out `useRefreshHarnessCatalog` keeps behind an explicit
       user action.
 - `Message review` (section id `message-review`, route
-  `/settings/message-review`) is offered for a selected team. Verified team
-  admins can open its review queue, and development builds also offer the
-  screening policy editor.
+  `/settings/message-review`) appears in the sidebar only for admins of
+  the selected team. Verified team admins can review messages inline, edit **Judge instructions** and choose
+  the review mode in all builds. Turning on Auto requires a positive
+  availability check. Notifications can still open the queue in a dialog.
 - `Permissions` (section id `permissions`, route `/settings/permissions`,
   `panels/permissions-settings-panel.tsx`) How much an agent may do on its own,
   and who reviews the rest; on Personal its subtitle reads "What your agents
@@ -6167,7 +6220,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
   ledger.
 
   - **Frame.** The header, notices, settings source, tab bar and active body
-    share one surface. On desktop only the active tab body scrolls; no wrapper
+    share one surface. On desktop only the active tab body scrolls, and it is
+    as tall as its content up to the pane; Worktrees fills the pane, so its
+    list uses the height the header and toolbar leave. No wrapper
     clips the header's actions. On phone the full page scrolls and the Section
     select follows the header. Visited tabs retain their drafts until the host
     changes or the page closes; unvisited bodies do not mount.
@@ -6213,10 +6268,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
     ABOVE its per-host remount (`key={scopeKey}`), so a switch of host in
     the sidebar picker keeps the tab while the remount still closes an open
     confirmation, the rename field and the Doctor panel of the previous
-    host. A VISITED tab stays mounted, hidden while inactive (the Rules-tab
-    rule), so a half-typed retention limit survives a look at Updates; an
-    unvisited one is never mounted, and visited tabs reset when the page
-    closes or the host changes.
+    host. Each tab mounts on its first visit and keeps its state while
+    hidden. Closing the page or changing hosts resets visited tabs.
   - **The notices strip, top to bottom, drawing only what applies**
     (`host-overview-notices.tsx`, between the header and the tab bar; its
     decisions are in `host-overview-status-model.ts`, and the panel resolves
@@ -6490,7 +6543,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
     | ----------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
     | Installation      | `host-overview-installation-tab.tsx` | Sandbox facts when this host is one (titled Sandbox, above About), then About this host (Host ID with copy, Added to account, Last seen, Last reported version, Platform) when the account has a record; while connecting, the loading shape; when unreachable, one needs-a-connection line replaces the install record and OS service while About remains; when both reads are unsupported, one update sentence replaces both; otherwise the Install record group and OS service (`host-overview-os-service-section.tsx`, identifier and manifest path); then Command-line tools (this computer only, `host-settings-package-manager-upgrade-hint.tsx`, which also draws the trigger's dot), the Danger zone last                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
     | Updates           | `host-overview-main-tab.tsx`         | Dedicated Updates tab (`HostOverviewUpdatesTab`): the answer card, only when the answer has news or an action (`host-overview-updates.tsx`: icon, title, the update answer, Update now or the command-line-tools fix, the failed-attempt footer), the update row (`host-overview-update-row.tsx`: the local desktop app’s update or the selected machine’s held automatic update), a single-row auto-update group without a drawn label, then Install a different version (`host-overview-version-picker.tsx`) with Check now on its heading, its release-candidate choice, version list and inline refusal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-    | Data              | `host-overview-data-tab.tsx`         | Import & migration (`HostImportMigrationSection`), Version history (`ArtifactVersionSettingsSection`), then an unlabeled File edit snapshots group (`HostFileEditSnapshotsSection`); one disk connection line replaces all groups when unreachable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+    | Data              | `host-overview-data-tab.tsx`         | Import & migration (`HostImportMigrationSection`) and an unlabeled File edit snapshots group (`HostFileEditSnapshotsSection`). A connection message replaces both when the host is unreachable.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
     | Ports             | `host-overview-ports-tab.tsx`        | `HostPortForwardsCard`, on every host: one sentence when there is no list (connecting, unreachable, older host, failed read, nothing forwarded), else Forwards on this host and Ports other machines hold here, then Refresh; the trigger's count                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
     | Mobile simulators | `host-overview-simulators-tab.tsx`   | One card: the **Use mobile simulators** switch (`config.simulator.get`/`.set`; one sentence in its place while the host has not advertised them or cannot), with the platform status folded into its description while off ("Checking what <host> can run." while the status read is in flight, "Couldn't check what <host> can run." when it fails, and the pack's own reason in place of the platform list when the pack is `unsupported` although a platform is available - the processor or registry case). While off, turning on waits for a status read that says the machine can run something: the switch is disabled while that read is in flight, failed or `unsupported` (never for turning off, and unchanged on a host that does not advertise `simulator.status`), and an `unsupported` read adds a hint saying why - "Set up a platform on <host> to turn this on." with an offer, "<host> can't run mobile simulators." without one; **Platforms** only while on; **Check again** (`useSimulatorRecheck`: asks this host's `simulator.status`, `simulator.list` and `simulator.instances` (which holds the palette's inventory) again, and the host probes for Xcode and the Android SDK on each read) whenever a platform is unavailable or the status read failed, beside the switch while off and on Platforms while on, so a toolchain installed after the first read shows without a restart; **Set up with an agent** beside it whenever a platform is unavailable with `setupSupported: true` (`simulatorSetupPlatforms`; a host that omits the field never offers it, nor does an `unsupported` pack while a platform is available): `useStartSimulatorSetupAgent` mints a fresh start-page draft - never an existing one, on the mobile app too - in chat mode whatever mode was last used (only a chat agent gets the simulator tools before they are on), with THIS page's host's run settings and folders, and NAMES that host on the draft row (`LandingDraftTab.namedHostId`: kept across a fork, Drafts delete-and-undo, reload and the desktop window projection; never adopted by the draft mirror, so a setup draft stays on this device until it is sent and never appears in another device's Drafts); the window's own composer pin is left alone. The draft's composer passes the named host to `useComposerPlacement` as a caller-named override and stages under its own surface (`landingDraftSurfaceKey`), so its picker is fixed to that host, no sandbox staged for the window's other drafts takes its Send, and Send refuses while the host is offline instead of creating on the pin or the effective host. The prompt names the host by name and id (`simulatorSetupPromptContent`: what the host reported, reuse compatible installs first, official installs only for what is missing, ask before any system package or administrator action, verify boot, video and control, stop if not on that host); nothing is sent. A host whose lease is already gone gets the button disabled with "<host> is offline. Reconnect it to set up with an agent."; **Simulator tools** while on (Installing with a bar, Installed with the version, Failed with Try again, Not needed), and while off only when the tools are still downloaded ("Downloaded, N MB. Mobile simulators are off." with Remove, behind a confirm). No agent row: the one switch grants agents the device too. On a `@1.1` host, while on: **Running now** (`host-overview-simulator-instances.tsx`, `simulator.instances` polled every 10 s while shown): every instance booted on the machine, with its OS version, "Copy of …" for a clone, a link to each task holding it that the viewer can see (its title from the app's task lists, else the short id) and "+N other" for the rest, the Agent badge while an agent drives it and the idle countdown; **Power off** (`simulator.powerOff`, first with `confirm: false`; a `confirm-required` answer, a mid-turn agent on it, asks before sending `confirm: true`) and, for an instance Traycer booted, **Keep running** (`simulator.setKeepRunning`); and **Power off when idle**, the idle window in minutes, written as `{ enabled: null, idleMinutes }` so it never flips the switch. The tab trigger carries the running count (`HostOverviewSimulatorsCount`) |
 
@@ -7216,7 +7269,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
       under the same gate, so the dot and the group appear together and clear
       together, on the read that finds the tools current.
   - **Import & migration** (`panels/host-import-migration-section.tsx`), on the
-    Data tab above Version history: **Import your work** (opens the session
+    Data tab, includes **Import your work** (opens the session
     import wizard for the sessions on THIS host's disk) and **Data migration**
     (retry moving this host's local SQLite tasks and epics to cloud). Both came
     off General for the reason that section now states - they move one
@@ -7240,12 +7293,11 @@ set-state-in-effect` forbids the effect form, and an effect would also
       it to host B. An empty titled card reads as a page that failed to load,
       which is why the whole group goes rather than its contents.
   - **File edit snapshots** (`panels/host-file-edit-snapshots-section.tsx`) is
-    the single-row group after Version history, without a repeated group
-    label. Its host RPC reads the stored size and clears snapshots behind the
-    existing confirmation. While the host connects or restarts, Data shows
-    `HostScopeConnecting`; if it cannot be reached, the tab replaces all three
-    groups with "These live on <host name>'s disk, so they need a connection to
-    it."
+    a single row without a repeated group label. It shows the stored size and
+    asks for confirmation before clearing snapshots. While the host connects
+    or restarts, Data shows `HostScopeConnecting`. If the host cannot be
+    reached, the tab replaces both groups with "These live on <host name>'s
+    disk, so they need a connection to it."
   - **Doctor** (`host-doctor-rpc-card.tsx`) has the host shell its own CLI. Two
     things make the report trustworthy over a connection, and both come from the
     host: the structured failure arms (`cli-unavailable` / `cli-failed` /

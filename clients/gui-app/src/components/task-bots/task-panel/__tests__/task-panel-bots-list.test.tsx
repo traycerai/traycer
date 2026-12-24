@@ -35,6 +35,7 @@ import {
   listChatRecordsResponseV115Schema,
 } from "@traycer/protocol/host/epic/chat-records";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { drawnByTestId } from "./bot-marks-queries";
 import { taskPanelLayout } from "./task-panel-virtual-layout";
 import {
@@ -462,11 +463,13 @@ describe("the Bots panel lists bots and threads only", () => {
       act(() => {
         if (order === "stream-first") {
           warm.getState().applyChatRecords([botRecord], null);
-          warm.getState().applyChatRecordDelta({
-            kind: "upsert",
-            epicId: EPIC_ID,
-            record: streamThread,
-          });
+          warm.getState().applyChatRecordDeltas([
+            {
+              kind: "upsert",
+              epicId: EPIC_ID,
+              record: streamThread,
+            },
+          ]);
         } else {
           if (list113.kind !== "snapshot")
             throw new Error("Expected a snapshot");
@@ -1083,18 +1086,27 @@ describe("the Bots filter menu", () => {
     return user;
   }
 
-  it("shares one status selection between the counter and menu, leaving archive visibility alone", async () => {
+  async function chooseStatus(
+    user: UserEvent,
+    status: "Needs you" | "Failed" | "Unread",
+  ): Promise<void> {
+    await user.click(
+      screen.getByRole("menuitemcheckbox", {
+        name: new RegExp(`^${status} ·`),
+      }),
+    );
+  }
+
+  it("shares one status selection between the filter badge and menu, leaving archive visibility alone", async () => {
     botsListState.unreadReplies = new Set(["botA"]);
     mountBotsList(SEED);
-    const counter = screen.getByRole("button", {
-      name: "Show pending chats, 1 unread",
-    });
-    fireEvent.click(counter);
+    const filter = trigger();
+    expect(filter.getAttribute("aria-label")).toBe("Filter bots");
     const user = await openMenu();
     expect(
-      await screen.findByRole("menuitemradio", {
-        name: "All pending · 1",
-        checked: true,
+      await screen.findByRole("menuitemcheckbox", {
+        name: "Unread · 1",
+        checked: false,
       }),
     ).toBeTruthy();
     expect(
@@ -1103,11 +1115,58 @@ describe("the Bots filter menu", () => {
         checked: false,
       }),
     ).toBeTruthy();
-    await user.click(screen.getByRole("menuitemradio", { name: "Unread · 1" }));
+    await chooseStatus(user, "Unread");
     expect(botRowIds()).toEqual(["botA"]);
-    await user.click(screen.getByRole("menuitemradio", { name: "Any status" }));
-    expect(counter.getAttribute("aria-pressed")).toBe("false");
+    expect(filter.getAttribute("aria-label")).toBe(
+      "Filter bots, 1 filter active",
+    );
+    await chooseStatus(user, "Unread");
     expect(botRowIds()).toContain("botB");
+    expect(filter.getAttribute("aria-label")).toBe("Filter bots");
+  });
+
+  it("counts a status with All threads and Show archived in the filter name and badge", async () => {
+    botsListState.unreadReplies = new Set(["botA"]);
+    mountBotsList(SEED);
+    const filter = trigger();
+    expect(filter.getAttribute("aria-label")).toBe("Filter bots");
+    expect(filter.textContent).toBe("");
+    const user = await openMenu();
+    await chooseStatus(user, "Unread");
+    expect(filter.textContent).toBe("1");
+    expect(filter.getAttribute("aria-label")).toBe(
+      "Filter bots, 1 filter active",
+    );
+    expect(
+      screen
+        .getByRole("menuitemradio", { name: "My threads" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    await user.click(
+      screen.getByRole("menuitemradio", { name: "All threads" }),
+    );
+    expect(filter.textContent).toBe("2");
+    expect(filter.getAttribute("aria-label")).toBe(
+      "Filter bots, 2 filters active",
+    );
+    await user.click(screen.getByRole("menuitemradio", { name: "My threads" }));
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: "Show archived" }),
+    );
+    expect(filter.textContent).toBe("2");
+    expect(filter.getAttribute("aria-label")).toBe(
+      "Filter bots, 2 filters active",
+    );
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: "Show archived" }),
+    );
+    await user.click(
+      screen.getByRole("menuitemradio", { name: "All threads" }),
+    );
+    expect(filter.textContent).toBe("2");
+    expect(filter.getAttribute("aria-label")).toBe(
+      "Filter bots, 2 filters active",
+    );
   });
 
   it("returns focus to the filter, pressed without focus, when its menu closes on Escape", async () => {
@@ -1268,6 +1327,24 @@ describe("the Bots panel in the phone's drawer", () => {
     const filter = screen.getByTestId("task-panel-bots-filter");
     const heading = screen.getByText("Bots", { exact: true });
     expect(heading.parentElement?.contains(filter)).toBe(true);
+  });
+
+  it("shows the same filter badge and name in the phone drawer", async () => {
+    botsListState.unreadReplies = new Set(["botA"]);
+    mountBotsList(SEED);
+    const filter = screen.getByTestId("task-panel-bots-filter");
+    expect(filter.textContent).toBe("");
+    expect(filter.getAttribute("aria-label")).toBe("Filter bots");
+    const user = userEvent.setup();
+    await user.click(filter);
+    await screen.findByRole("menu");
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: "Unread · 1" }),
+    );
+    expect(filter.textContent).toBe("1");
+    expect(filter.getAttribute("aria-label")).toBe(
+      "Filter bots, 1 filter active",
+    );
   });
 
   it("draws no worker row in the drawer, with a failed worker in the task", () => {
@@ -1575,7 +1652,7 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       expect(within(threadRow).getByTestId("thread-failed-glyph")).toBeTruthy();
     });
 
-    it("shows a done glyph on an idle unread-done thread row, leaving the bot Idle", () => {
+    it("marks an idle thread with an unread reply by its bold name alone, leaving the bot Idle", () => {
       botsListState.unreadReplies = new Set(["th1"]);
       mountBotsList(SEED);
 
@@ -1583,10 +1660,10 @@ describe("a bot's row reads what happens under it, with Show archived off and on
         within(botRow("botA")).getByTestId("bot-activity-word").textContent,
       ).toMatch(/^Idle/);
       const threadRow = screen.getByTestId("task-panel-thread-row");
-      expect(within(threadRow).getByTestId("thread-done-glyph")).toBeTruthy();
-
-      setWorking(["th1"]);
-      expect(within(threadRow).queryByTestId("thread-done-glyph")).toBeNull();
+      expect(threadRow.className).toContain(UNREAD_NAME_CLASS);
+      expect(
+        threadRow.querySelector(".lucide-message-square-check"),
+      ).toBeNull();
     });
 
     it.each([

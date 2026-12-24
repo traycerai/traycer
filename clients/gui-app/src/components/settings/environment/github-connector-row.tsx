@@ -7,7 +7,6 @@ import {
 } from "react";
 import {
   GITHUB_ACCOUNT_COPY as COPY,
-  GITHUB_UNLINK_COST,
   githubAccountActions,
   type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
@@ -16,8 +15,13 @@ import { useOpenLink } from "@/lib/links/open-link";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { useConfigurationIsPersonal } from "./configuration-source";
+import { ConnectorCountButton } from "./connector-count-button";
 import { ConnectorReturnControls } from "./connector-return-controls";
 import { ConnectorMark } from "./connector-mark";
+import { dropSecondPress } from "./drop-second-press";
+import { useConfigurationName } from "./mcp-servers-model";
+import { disconnectReach, disconnectTitle } from "./mcp-skills-copy";
 
 export function GithubFeedback({
   connection,
@@ -99,6 +103,14 @@ function needsOwner(account: GithubConnectorAccount): boolean {
   );
 }
 
+/** Which of a connected account's repositories are on, where that is known. */
+function repositoriesOn(account: GithubConnectorAccount): string | null {
+  if (account.repositorySelection === "all") return COPY.all;
+  return account.repositoryCount === null
+    ? null
+    : COPY.count(account.repositoryCount);
+}
+
 function accountDetail(account: GithubConnectorAccount): string | null {
   if (account.status === "disconnected") return COPY.disconnected;
   if (account.status === "awaiting_approval") {
@@ -108,10 +120,15 @@ function accountDetail(account: GithubConnectorAccount): string | null {
       ? COPY.approvedByOwner(account.accountLogin)
       : COPY.approved;
   }
-  if (account.repositorySelection === "all") return COPY.all;
-  if (account.repositoryCount !== null)
-    return COPY.count(account.repositoryCount);
-  return account.manageUrl === null ? COPY.unknown : COPY.manage;
+  return (
+    repositoriesOn(account) ??
+    (account.manageUrl === null ? COPY.unknown : COPY.manage)
+  );
+}
+
+/** The repositories of a connected account can be changed at GitHub. */
+function repositoriesUrl(account: GithubConnectorAccount): string | null {
+  return account.status === "connected" ? account.manageUrl : null;
 }
 
 function AccountSummary({
@@ -123,28 +140,83 @@ function AccountSummary({
   readonly loginId: string;
   readonly login: string;
 }) {
-  const open = useOpenLink();
-  const detail = accountDetail(account);
-  const manageUrl = account.status === "connected" ? account.manageUrl : null;
+  // An account whose repositories can be changed says them on its button.
+  const detail =
+    repositoriesUrl(account) === null ? accountDetail(account) : null;
   return (
     <span className="min-w-0 grow break-words text-ui-xs text-muted-foreground">
       <span id={loginId}>{login}</span>
       {detail !== null ? " · " : null}
-      {manageUrl === null ? (
-        detail
-      ) : (
-        <button
-          type="button"
-          className="underline"
-          onClick={() => void open(manageUrl, "account", null)}
-        >
-          {detail}
-        </button>
-      )}
+      {detail}
       {account.status === "connected" ? (
         <span className="sr-only">{COPY.connected}</span>
       ) : null}
     </span>
+  );
+}
+
+/** An account as its Disconnect question names it: others may stay connected. */
+function accountEntry(account: GithubConnectorAccount): string {
+  return account.accountLogin === null
+    ? "this GitHub account"
+    : `${account.accountLogin} on GitHub`;
+}
+
+/** The account as it stood at the press is the one a Disconnect sends. */
+interface DisconnectQuestion {
+  readonly account: GithubConnectorAccount;
+  readonly button: HTMLButtonElement;
+}
+
+function useDisconnectQuestion(canEdit: boolean) {
+  const [asking, setAsking] = useState<DisconnectQuestion | null>(null);
+  // Only a press asks: a question that closed under the person stays closed.
+  if (asking !== null && !canEdit) setAsking(null);
+  return {
+    asking,
+    // The second press of a double press must neither answer the question
+    // the first opened nor reach the page behind one the first closed.
+    setAsking: (next: DisconnectQuestion | null): void => {
+      dropSecondPress();
+      setAsking(next);
+    },
+  };
+}
+
+function DisconnectAccountQuestion(props: {
+  readonly asking: DisconnectQuestion | null;
+  readonly onClose: () => void;
+  readonly onConfirm: (
+    account: GithubConnectorAccount,
+    button: HTMLButtonElement,
+  ) => void;
+}) {
+  const { asking } = props;
+  const personal = useConfigurationIsPersonal();
+  const name = useConfigurationName();
+  if (asking === null) return null;
+  const entry = accountEntry(asking.account);
+  return (
+    <ConfirmDestructiveDialog
+      open
+      onOpenChange={props.onClose}
+      title={disconnectTitle(entry)}
+      description={
+        // Bots already don't work with an account that is off.
+        asking.account.status === "connected"
+          ? disconnectReach(personal, name, entry)
+          : null
+      }
+      cascadeSummary={null}
+      actionLabel={COPY.disconnect}
+      isPending={false}
+      blockedReason={null}
+      returnFocusTo={asking.button}
+      onConfirm={() => {
+        props.onClose();
+        props.onConfirm(asking.account, asking.button);
+      }}
+    />
   );
 }
 
@@ -166,12 +238,22 @@ function AccountRow({
   readonly connection: GithubConnection;
   readonly canEdit: boolean;
 }) {
+  const open = useOpenLink();
   const loginId = useId();
   const login = account.accountLogin ?? COPY.account;
   const actions = githubAccountActions(account.status, account.statusReason);
+  const manageUrl = repositoriesUrl(account);
   return (
-    <li className="flex min-w-0 flex-wrap items-center gap-2">
+    <li className="flex min-w-0 flex-wrap items-center justify-end gap-2">
       <AccountSummary account={account} loginId={loginId} login={login} />
+      {manageUrl !== null ? (
+        <ConnectorCountButton
+          label={repositoriesOn(account) ?? COPY.manage}
+          onPress={() => void open(manageUrl, "account", null)}
+          disabled={false}
+          describedBy={loginId}
+        />
+      ) : null}
       {canEdit && actions.connect && !needsOwner(account) ? (
         <Button
           type="button"
@@ -204,7 +286,7 @@ function AccountRow({
   );
 }
 
-function GithubPerson({
+function GithubLinkOffer({
   connection,
   pending,
   onPress,
@@ -213,58 +295,29 @@ function GithubPerson({
   readonly onPress: () => void;
   readonly connection: GithubConnection;
 }) {
-  const [confirm, setConfirm] = useState<string | null>(null);
   const github = connection.row?.github;
   if (!github) return null;
   // Link my account belongs to a connected row.
   if (
-    !github.personLinked &&
+    github.personLinked ||
     !github.accounts.some((account) => account.status === "connected")
   )
     return null;
   return (
-    <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        disabled={connection.busy}
-        onClick={() => {
-          if (connection.busy) return;
-          if (github.personLinked) setConfirm(github.selectionVersion);
-          else {
-            onPress();
-            connection.link();
-          }
-        }}
-      >
-        {pending ? <MutedAgentSpinner /> : null}
-        {github.personLinked ? COPY.confirmUnlink : COPY.link}
-      </Button>
-      {github.personLinked ? (
-        <ConfirmDestructiveDialog
-          open={confirm === github.selectionVersion}
-          onOpenChange={(open) => {
-            if (!open) setConfirm(null);
-          }}
-          title={
-            github.viewerLogin
-              ? COPY.unlinkTitleFor(github.viewerLogin)
-              : COPY.unlinkTitle
-          }
-          description={GITHUB_UNLINK_COST}
-          actionLabel={COPY.confirmUnlink}
-          isPending={connection.busy}
-          cascadeSummary={null}
-          blockedReason={null}
-          onConfirm={() => {
-            setConfirm(null);
-            onPress();
-            connection.unlink();
-          }}
-        />
-      ) : null}
-    </>
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      disabled={connection.busy}
+      onClick={() => {
+        if (connection.busy) return;
+        onPress();
+        connection.link();
+      }}
+    >
+      {pending ? <MutedAgentSpinner /> : null}
+      {COPY.link}
+    </Button>
   );
 }
 
@@ -284,9 +337,11 @@ export function GithubConnectorRow({
   connection,
   canEdit,
   focused,
+  usage,
   children,
 }: {
   readonly children?: ReactNode;
+  readonly usage: ReactNode;
   readonly connection: GithubConnection;
   readonly canEdit: boolean;
   readonly focused: boolean;
@@ -304,6 +359,7 @@ export function GithubConnectorRow({
       removing.current = null;
     }
   });
+  const { asking, setAsking } = useDisconnectQuestion(canEdit);
   function disconnect(
     account: GithubConnectorAccount,
     button: HTMLButtonElement,
@@ -313,20 +369,30 @@ export function GithubConnectorRow({
     removing.current = button;
     connection.disconnect(account);
   }
+  /** A request is cancelled at once. A connected account is asked about first. */
+  function pressDisconnect(
+    account: GithubConnectorAccount,
+    button: HTMLButtonElement,
+  ) {
+    if (githubAccountActions(account.status, account.statusReason).cancel)
+      disconnect(account, button);
+    else if (!connection.busy) setAsking({ account, button });
+  }
   const github = connection.row?.github;
   const accounts = github?.accounts ?? [];
   return (
     <div className="flex min-w-0 items-start gap-3 rounded-lg border border-border/60 p-3">
       <ConnectorMark name="GitHub" catalogueId="github" />
       <div className="flex min-w-0 grow flex-col gap-1">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <span className="grow text-ui-sm font-medium">GitHub</span>
+          {usage}
           {github === undefined ? (
             <GithubAccountsStatus fetching={connection.isFetching} />
           ) : (
             <>
               {!focused ? (
-                <GithubPerson
+                <GithubLinkOffer
                   connection={connection}
                   pending={pending === "person"}
                   onPress={() => setPressed("person")}
@@ -370,7 +436,7 @@ export function GithubConnectorRow({
                   setPressed({ kind: "connect", linkId: account.linkId });
                   connection.connect();
                 }}
-                onDisconnect={disconnect}
+                onDisconnect={pressDisconnect}
                 canEdit={canEdit ? !focused : false}
               />
             ))}
@@ -382,6 +448,11 @@ export function GithubConnectorRow({
         />
         {children}
       </div>
+      <DisconnectAccountQuestion
+        asking={asking}
+        onClose={() => setAsking(null)}
+        onConfirm={disconnect}
+      />
     </div>
   );
 }

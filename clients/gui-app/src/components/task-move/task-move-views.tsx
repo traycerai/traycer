@@ -45,16 +45,8 @@ import type {
   TargetOption,
 } from "@/lib/task-move/task-move-overview";
 import { requestTimeLeftLabel } from "@/lib/task-move/task-move-progress";
+import { focusDialogItself } from "@/lib/focus-dialog-itself";
 import { cn } from "@/lib/utils";
-
-/**
- * The move dialog takes focus itself on open so no control shows a ring at
- * rest while Tab reaches the first interactive control.
- */
-function focusDialogItself(event: Event): void {
-  event.preventDefault();
-  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
-}
 
 /** Banded move dialog box: fluid up to 40rem (600px at 15px root). */
 export function TaskMoveDialogContent(props: {
@@ -440,7 +432,7 @@ function SetupSummaryRow(props: {
     <OverviewRow
       label="Setup"
       action={
-        setup.hasGaps ? (
+        setup.hasRows ? (
           <Button
             ref={detailsRef}
             type="button"
@@ -491,7 +483,7 @@ function OverviewBody(props: {
   const { overview, mode, actions, focusDetails } = props;
 
   const showSetupRow =
-    overview.setup.hasGaps ||
+    overview.setup.hasRows ||
     (mode.kind === "accept" &&
       overview.setup.alreadyConfiguredSummary !== null);
 
@@ -658,7 +650,13 @@ function HostKindIcon(props: { readonly sandbox: boolean }): ReactNode {
   );
 }
 
-function slackImpactSuffix(row: PreMoveBindingRow): string {
+function bindingStatusLabel(row: PreMoveBindingRow): string {
+  if (row.outcome === "keeps_running") return "Keeps running";
+  return row.outcome === "may_pause" ? "May pause" : "Will pause";
+}
+
+function slackImpactSuffix(row: PreMoveBindingRow): string | null {
+  if (row.outcome === "keeps_running") return null;
   if (row.canConnectToPrevent) {
     return "May pause unless connected before move";
   }
@@ -666,6 +664,13 @@ function slackImpactSuffix(row: PreMoveBindingRow): string {
     return "Re-links on move unless a thread conflicts";
   }
   return "Recreate in Bot Settings after move";
+}
+
+function otherImpactSuffix(row: PreMoveBindingRow): string | null {
+  if (row.outcome === "keeps_running") return null;
+  return row.outcome === "may_pause"
+    ? "Re-links if workspace matches; otherwise pauses"
+    : "Recreate in Bot Settings after move";
 }
 
 function secretRowStatusLabel(row: PreMoveSecretRow): string {
@@ -694,12 +699,6 @@ export function TaskMoveSetupDetailsView(props: {
   useEffect(() => {
     if (focusCrumb) crumbRef.current?.focus();
   }, [focusCrumb]);
-
-  const hasRows =
-    setup.slackImpacts.length > 0 ||
-    setup.secrets.length > 0 ||
-    setup.mcpServers.length > 0 ||
-    setup.otherBindings.length > 0;
 
   return (
     <>
@@ -730,7 +729,7 @@ export function TaskMoveSetupDetailsView(props: {
         className="flex min-h-0 flex-col gap-3 overflow-y-auto px-5 py-4"
         data-testid="task-move-setup-details"
       >
-        {hasRows ? (
+        {setup.hasRows ? (
           <ul className="divide-y rounded-md border">
             {setup.slackImpacts.map((row) => (
               <li
@@ -769,7 +768,7 @@ export function TaskMoveSetupDetailsView(props: {
                     </Button>
                   ) : (
                     <span className="text-ui-xs text-muted-foreground">
-                      {row.outcome === "may_pause" ? "May pause" : "Will pause"}
+                      {bindingStatusLabel(row)}
                     </span>
                   )}
                 </div>
@@ -860,16 +859,12 @@ export function TaskMoveSetupDetailsView(props: {
                     </p>
                     <BotAttributionLine
                       bots={[row.bot]}
-                      suffix={
-                        row.outcome === "may_pause"
-                          ? "Re-links if workspace matches; otherwise pauses"
-                          : "Recreate in Bot Settings after move"
-                      }
+                      suffix={otherImpactSuffix(row)}
                     />
                   </div>
                 </div>
                 <span className="shrink-0 text-ui-xs text-muted-foreground">
-                  {row.outcome === "may_pause" ? "May pause" : "Will pause"}
+                  {bindingStatusLabel(row)}
                 </span>
               </li>
             ))}

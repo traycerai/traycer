@@ -52,15 +52,15 @@ Press **A** to select or deselect all, and **R** to refresh the worktree details
 ## Remove The Selected Worktrees
 
 1. Check the paths, branches, and selected count. Deselect anything you want to keep.
-2. Click **Remove N worktrees**. Traycer refreshes its checks before proceeding.
-3. If the selection is still safe, removal starts immediately. If it includes unproven work, active work, or worktrees shared with other Tasks, **Review this sweep** shows the consequences first.
-4. In that review, read the possible work loss, activity that will be stopped, affected Tasks, and worktree paths. Choose **Back** to change the selection, **Cancel** to leave, or **Confirm and remove N worktrees** to proceed.
+2. Click **Remove N worktrees**. If the selection is safe, the dialog closes and the sweep runs in the background.
+3. If the selection includes unproven work, active work, or worktrees shared with other Tasks, **Review this sweep** shows the consequences first.
+4. In that review, read the possible work loss, activity that will be stopped, affected Tasks, and worktree paths. Choose **Back** to change the selection, **Cancel** to leave, or **Confirm and remove N worktrees** to close the dialog and start the sweep.
 
-For a selected worktree in use, confirmation authorizes stopping anything working there when deletion runs. If Traycer cannot identify everything using it, the review says so. If the activity changes during review, Traycer asks you to review the updated consequences.
+For a selected worktree in use, confirmation authorizes stopping anything working there when deletion runs. If Traycer cannot identify everything using it, the review says so.
+
+Traycer checks the worktrees again before removing them. If it finds a consequence you haven't agreed to, such as new uncommitted changes, nothing is removed and a "Sweep needs your confirmation." notification offers **Review sweep**.
 
 Cleanup runs in the background and can run the workspace's configured teardown script. Closing the dialog does not cancel cleanup that has started; while a sweep runs, **Cancel** becomes **Close**. Reopen Sweep to see progress.
-
-If you close the dialog after clicking **Remove N worktrees** but before Traycer finishes rechecking, and the selection turns out to need review, a "Sweep needs your confirmation." notification offers **Review sweep**. Nothing is removed until you confirm.
 
 When the list includes proven-safe worktrees and automatic cleanup is off for the host, the dialog offers **Set up automatic cleanup**.
 

@@ -63,6 +63,7 @@ import {
   EpicConnectionStatusReader,
 } from "@/components/epic-canvas/panels/epic-connection-pill";
 import { CLOUD_LINK_GRACE_MS } from "@/components/epic-canvas/panels/use-cloud-link-grace";
+import { LINK_DOWN_ESCALATION_MS } from "@/lib/link-down-escalation";
 import { useEpicDurabilityPlane } from "@/components/epic-canvas/panels/epic-durability-plane";
 import { useSampledNow } from "@/lib/relative-time";
 import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
@@ -80,6 +81,7 @@ import {
   __setHostAgentActivityHealthForTests,
 } from "@/stores/agent-activity-store";
 import {
+  installTestOwedBodyWorkOwner,
   openStoreForTestAtHost,
   type OpenStoreForTestOptions,
   type OpenedStoreForTest,
@@ -1107,6 +1109,114 @@ describe("open-session durability status in the connection pill", () => {
     }
   });
 
+  it('says "Saving changes" until an edit the computer refused is stored and synced', async () => {
+    const rig = await openStatusRig(
+      COMPUTER_HOST_ID,
+      statusSnapshotForComputerWithArmedProtection(),
+      null,
+      BODY_ARTIFACT_ID,
+    );
+    const { handle, callbacks, artifactLanes } = rig;
+    installTestOwedBodyWorkOwner(handle);
+    const texts: string[] = [];
+    // The hover text: the drawn state holds "Saving changes" a moment longer.
+    const hover = (): string => pill().getAttribute("aria-label") ?? "";
+    const watched = handle.store.subscribe(() => {
+      const probe = screen.queryByTestId("epic-connection-status-probe");
+      if (probe !== null) texts.push(probe.getAttribute("aria-label") ?? "");
+    });
+    let releaseBody = (): void => undefined;
+    const reopened = new Y.Doc();
+    try {
+      renderStatus(handle, undefined);
+      await waitForPill();
+      await waitForSyncedPill();
+      releaseBody = await editUnacknowledgedStatusBody(rig, "Typed text");
+      expect(hover()).toBe("Saving changes");
+
+      // A full disk: the computer cannot store the edit and opens the
+      // document again from what it has, without the edit.
+      const lane = artifactLanes[0];
+      const address = {
+        authorityEpoch: lane.authorityEpoch,
+        artifactId: BODY_ARTIFACT_ID,
+      };
+      const unavailable = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "unavailable",
+        ...address,
+        code: "bodyUnavailable",
+        reason: "log write",
+        terminal: false,
+        hasBinaryPayload: false,
+      });
+      const doc = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "doc",
+        ...address,
+        docGuid: "status-pill-reopened-body",
+        stateVectorBase64: encodeDocStateVectorBase64(reopened),
+        hasBinaryPayload: true,
+      });
+      if (unavailable.kind !== "unavailable" || doc.kind !== "doc")
+        throw new Error("unexpected frame");
+      texts.length = 0;
+      await act(async () => {
+        lane.callbacks.onUnavailable(unavailable);
+        await drain(handle);
+      });
+      texts.push(hover());
+      await act(async () => {
+        lane.callbacks.onDoc(doc, Y.encodeStateAsUpdate(reopened));
+        await drain(handle);
+      });
+      await waitFor(() =>
+        expect(lane.updates.at(-1)?.docGuid).toBe("status-pill-reopened-body"),
+      );
+      expect(hover()).toBe("Saving changes");
+
+      // Stored on the computer, not sent on yet.
+      for (const { docGuid, update } of lane.updates)
+        if (docGuid === doc.docGuid) Y.applyUpdate(reopened, update);
+      const ack = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "docAck",
+        ...address,
+        docGuid: doc.docGuid,
+        coverageStateVectorBase64: encodeDocStateVectorBase64(reopened),
+        hasBinaryPayload: false,
+      });
+      if (ack.kind !== "docAck") throw new Error("expected an ack");
+      const dirty = (value: boolean) => {
+        const frame = epicStatusSubscribeServerFrameSchemaV12.parse({
+          kind: "dirtyChanged",
+          authorityEpoch: lane.authorityEpoch,
+          dirty: value,
+          hasBinaryPayload: false,
+        });
+        if (frame.kind !== "dirtyChanged")
+          throw new Error("expected a dirty change");
+        return frame;
+      };
+      await act(async () => {
+        callbacks.onTransition(dirty(true), true);
+        lane.callbacks.onDocAck(ack);
+        await drain(handle);
+      });
+      expect(handle.store.getState().isDirty).toBe(false);
+      expect(hover()).toBe("Saving changes");
+      expect(texts).not.toContain("All changes synced");
+
+      await act(async () => {
+        callbacks.onTransition(dirty(false), true);
+        await drain(handle);
+      });
+      await waitForSyncedPill();
+    } finally {
+      watched();
+      reopened.destroy();
+      releaseBody();
+      handle.dispose();
+    }
+  });
+
   it.each(["released", "disconnected"] as const)(
     "clears an early body-sync state when the unseeded lane is %s",
     async (reason) => {
@@ -1888,6 +1998,83 @@ describe("open-session durability status in the connection pill", () => {
         expect(pillLiveRegion(rendered.container).textContent).toContain(
           STALE_AGENT_MESSAGE,
         );
+      } finally {
+        rig.handle.dispose();
+      }
+    },
+  );
+
+  it.each([
+    { route: "computer", hostId: COMPUTER_HOST_ID },
+    { route: "pool", hostId: POOL_HOST_ID },
+  ])(
+    "names a connection problem on the $route during a migration only when the connection is down",
+    async ({ hostId }) => {
+      // Healthy, the server states no cloud sync until the task is migrated.
+      const migrating = (cloudSyncStatus: "disconnected" | "reconnecting") =>
+        parseStatusSnapshot({
+          ...POOL_SNAPSHOT,
+          cloudSyncStatus,
+          migration: {
+            state: "running",
+            progress: { phase: "prepare", chunksDone: 0, chunksTotal: 1 },
+          },
+          deletion: { state: "unknown" },
+        });
+      const rig = await openStatusRig(
+        hostId,
+        migrating("disconnected"),
+        null,
+        null,
+      );
+      try {
+        // As the task's menu reads it until the task has loaded.
+        renderStatus(
+          rig.handle,
+          <EpicConnectionStatusReader epicId={EPIC_ID} durability={null}>
+            {(status) => (
+              <output data-testid="unloaded-status">{status.text}</output>
+            )}
+          </EpicConnectionStatusReader>,
+        );
+        const shown = () => screen.getByTestId("unloaded-status").textContent;
+        await waitForPill();
+        useGraceClock();
+        // Its records are withheld until the migration is done.
+        act(() => {
+          rig.stateCallbacks.onConnectionStatus(
+            "reconnecting",
+            null,
+            null,
+            null,
+          );
+        });
+        advanceClock(LINK_DOWN_ESCALATION_MS);
+        expect(shown()).toBe("Connected");
+
+        act(() => {
+          rig.callbacks.onSnapshot(migrating("reconnecting"), false);
+        });
+        expect(shown()).toBe("Connecting…");
+        advanceClock(LINK_DOWN_ESCALATION_MS);
+        expect(shown()).toBe("Still connecting…");
+
+        // What the last connection said of the cloud says nothing of this one.
+        act(() => {
+          rig.callbacks.onConnectionStatus("reconnecting", null, null, null);
+          rig.callbacks.onConnectionStatus("open", null, null, null);
+        });
+        expect(shown()).toBe("Connected");
+
+        act(() => {
+          rig.callbacks.onSnapshot(migrating("disconnected"), false);
+        });
+        expect(shown()).toBe("Connected");
+
+        act(() => {
+          rig.callbacks.onConnectionStatus("reconnecting", null, null, null);
+        });
+        expect(shown()).toBe("Connecting…");
       } finally {
         rig.handle.dispose();
       }

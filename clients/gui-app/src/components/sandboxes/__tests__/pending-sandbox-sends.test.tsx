@@ -2594,7 +2594,7 @@ describe("a send whose task may not exist yet", () => {
 });
 
 describe("a send recovered without its message going back to a task", () => {
-  const SAVED_LINE = "Your message wasn't sent; it's saved in your drafts.";
+  const SAVED_LINE = "Your message wasn't sent. It's saved in your drafts.";
   let restoreLocks: () => void = () => undefined;
   beforeEach(() => {
     restoreLocks = installImmediateExclusiveLocks();
@@ -2888,7 +2888,7 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
       );
     });
     const setupLine = screen.getByTestId("sandbox-setup-line");
-    expect(setupLine.textContent).toContain("Waiting for room in this region");
+    expect(setupLine.textContent).toContain("Waiting for room");
     expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
       "fix the login bug",
     );
@@ -2947,7 +2947,7 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
     const binding = renderHook(() => useHostBinding()).result.current;
     if (binding === null) throw new Error("Expected a host binding");
     expect(screen.getByTestId("sandbox-setup-line").textContent).toContain(
-      "Waiting for room in this region",
+      "Waiting for room",
     );
     const withdraw = screen.getByRole("button", {
       name: "Don’t open terminal",
@@ -4826,7 +4826,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         );
         expect(
           screen.getByText(
-            "Your message wasn't sent; it's saved in your drafts.",
+            "Your message wasn't sent. It's saved in your drafts.",
           ),
         ).toBeDefined();
         expect(

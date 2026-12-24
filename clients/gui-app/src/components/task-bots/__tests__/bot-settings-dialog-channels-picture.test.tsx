@@ -15,6 +15,7 @@ import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
+import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import {
@@ -24,8 +25,11 @@ import {
   STAMP,
   storedPicture,
   createServer,
+  isChecked,
   opsOf,
   type Server,
+  UNCONNECTED_GITHUB,
+  chatMention,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import {
@@ -38,6 +42,14 @@ import { mascotPng } from "@/lib/task-bots/mascot-png";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
 setupDialogChannelsHooks();
+
+/** A bot's own Slack app, which the channels list names as Slack on. */
+const OWN_APP: SlackAppState = {
+  state: "connected",
+  installKey: "22222222-2222-4222-8222-222222222222",
+  name: "Triage Bot",
+  openUrl: "https://slack.com/app_redirect?app=A1&team=T1",
+};
 
 describe("the picture a Save of a changed look sends", () => {
   const MASCOT_FAILED = "Couldn't save mascot. Save again to retry.";
@@ -195,6 +207,19 @@ describe("the picture a Save of a changed look sends", () => {
         write: { ...KEY, pictureId: "picture-1", expectedUpdatedAt: STAMP },
       },
     ]);
+  });
+
+  it("stages and names the new look for a bot with its own Slack app", async () => {
+    const server = newServer({ slackApp: OWN_APP, bindings: [] });
+    const user = userEvent.setup();
+    const dialog = await openReady(server, true);
+
+    await pickOtherMascot(user, dialog);
+    await user.click(saveButton());
+
+    await closed();
+    expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
+    expect(server.state.picture.pictureId).toBe("picture-1");
   });
 
   it("sends no picture request, and fails the Save on Mascot, when the host does not save the look", async () => {
@@ -392,18 +417,9 @@ describe("the picture a Save of a changed look sends", () => {
 
   it("sends the picture beside a refused who can message, which the next Save sends at the version the picture moved before it turns a channel on", async () => {
     const server = newServer({
-      channels: [
-        ENABLED_SLACK,
-        {
-          provider: "discord",
-          state: "connected",
-          installKey: "D1",
-          enabled: false,
-        },
-      ],
-      optionsByProvider: {
-        discord: { root: [{ key: "channel:D1", label: "announcements" }] },
-      },
+      channels: [ENABLED_SLACK],
+      descriptors: [UNCONNECTED_GITHUB],
+      chatMentions: [{ ...chatMention("discord"), state: "removed" }],
       audience: {
         audience: "bot_access",
         whoCanMessage: "bot_access",
@@ -414,18 +430,8 @@ describe("the picture a Save of a changed look sends", () => {
     const user = userEvent.setup();
     const dialog = await openReady(server, true);
     await user.click(
-      within(dialog).getByRole("button", { name: "Add channel" }),
+      await within(dialog).findByRole("switch", { name: "Discord" }),
     );
-    await user.click(
-      within(screen.getByRole("dialog", { name: "Add channel" })).getByRole(
-        "button",
-        { name: "Discord" },
-      ),
-    );
-    await user.click(
-      await screen.findByRole("checkbox", { name: "announcements" }),
-    );
-    await user.click(screen.getByRole("button", { name: "Close Discord" }));
     await user.click(
       within(dialog).getByRole("combobox", { name: "Who can message" }),
     );
@@ -446,7 +452,7 @@ describe("the picture a Save of a changed look sends", () => {
 
     await screen.findByText(/Couldn't save/);
     expect(server.state.picture.pictureId).toBe("picture-1");
-    expect(opsOf(server, "channels.update")).toEqual([]);
+    expect(opsOf(server, "mentions.update")).toEqual([]);
 
     server.state.audienceUpdateFailure = null;
     const moved = server.state.picture.updatedAt;
@@ -457,8 +463,8 @@ describe("the picture a Save of a changed look sends", () => {
       opsOf(server, "audience.update").map(({ write }) => write.updatedAt),
     ).toEqual([STAMP, moved]);
     expect(server.state.audience.whoCanMessage).toBe("environment");
-    expect(opsOf(server, "channels.update")).toMatchObject([
-      { write: { provider: "discord", enabled: true } },
+    expect(opsOf(server, "mentions.update")).toMatchObject([
+      { write: { provider: "discord", scopeKeys: ["all"] } },
     ]);
   });
 
@@ -561,5 +567,57 @@ describe("the picture a Save of a changed look sends", () => {
       expect(dialogState.queryClient.isMutating()).toBe(0);
     });
     expect(opsOf(server, "picture.update")).toEqual([]);
+  });
+});
+
+describe("the picture a bot's own Slack app starts with", () => {
+  /** Presses the switch of a bot that has no app yet. */
+  async function pressConnect(server: Server): Promise<void> {
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, true);
+    await user.click(await screen.findByRole("switch", { name: "Slack" }));
+  }
+
+  /** The switch is drawn anew once the Connect has answered. */
+  async function connected(): Promise<void> {
+    await waitFor(() => {
+      expect(isChecked(screen.getByRole("switch", { name: "Slack" }))).toBe(
+        true,
+      );
+    });
+  }
+
+  function appless(init: Partial<Server["state"]>): Server {
+    return createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: { state: "none", refusal: null },
+      ...init,
+    });
+  }
+
+  it("is stored before the app is asked for", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = appless({ pictureUpdateGate: gate.promise });
+
+    await pressConnect(server);
+    await waitFor(() => {
+      expect(opsOf(server, "picture.update")).toHaveLength(1);
+    });
+    expect(opsOf(server, "picture.stage")).toHaveLength(1);
+    expect(opsOf(server, "slack-app.connect")).toEqual([]);
+    act(() => gate.resolve());
+
+    await connected();
+    expect(opsOf(server, "slack-app.connect")).toHaveLength(1);
+  });
+
+  it("does not stop the Connect when the server refuses it", async () => {
+    const server = appless({ pictureStageFailure: { kind: "invalid" } });
+
+    await pressConnect(server);
+
+    await connected();
+    expect(opsOf(server, "picture.stage")).toHaveLength(1);
+    expect(server.state.picture.pictureId).toBeNull();
   });
 });

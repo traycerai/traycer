@@ -8,7 +8,15 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { Mock, MockInstance } from "vitest";
 import { useState, type ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -136,7 +144,6 @@ const attachmentMocks = vi.hoisted(() => {
     // returning a fresh object each render re-runs that effect forever.
     epicFetcher: { scopeKey: "test-epic-scope", fetch },
     chatFetcher: { scopeKey: "test-chat-scope", fetch },
-    hasBytes: vi.fn(() => true),
     readChatBytes: vi.fn(
       (_hash: string): Promise<Uint8Array<ArrayBuffer> | null> =>
         Promise.resolve(new Uint8Array([1, 2, 3])),
@@ -155,30 +162,17 @@ const fileDropMocks = vi.hoisted(() => ({
 }));
 /** This renderer's own host id: `null` is the real answer with no host runtime. */
 const localHost = vi.hoisted(() => ({ id: null as string | null }));
-const openEpicHandleMocks = vi.hoisted(() => {
-  const hasAttachmentBytes = vi.fn((_hash: string) => false);
-  const readAttachmentBytes = vi.fn(
-    (_hash: string, _signal: AbortSignal): Promise<Uint8Array | null> =>
-      Promise.resolve(null),
-  );
-  return {
-    hasAttachmentBytes,
-    readAttachmentBytes,
-    /** A real open task's session, which wins over `handle` while set. */
-    warm: null as OpenEpicStoreHandle | null,
-    handle: null as {
-      store: {
-        getState: () => {
-          hasAttachmentBytes: (hash: string) => boolean;
-          readAttachmentBytes: (
-            hash: string,
-            signal: AbortSignal,
-          ) => Promise<Uint8Array | null>;
-        };
+const openEpicHandleMocks = vi.hoisted(() => ({
+  /** A real open task's session, which wins over `handle` while set. */
+  warm: null as OpenEpicStoreHandle | null,
+  handle: null as {
+    store: {
+      getState: () => {
+        chats: { byId: Record<string, never>; allIds: string[] };
       };
-    } | null,
-  };
-});
+    };
+  } | null,
+}));
 
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: reportableErrorToastMock,
@@ -353,7 +347,6 @@ vi.mock(
     return {
       ...actual,
       useEpicImageFetcher: () => attachmentMocks.epicFetcher,
-      useEpicAttachmentBytesPresence: () => attachmentMocks.hasBytes,
     };
   },
 );
@@ -490,8 +483,6 @@ describe("<UserMessageBody /> agent messages", () => {
     attachmentMocks.fetch.mockImplementation((_hash, _signal) =>
       Promise.resolve({ bytes: new Uint8Array([1, 2, 3]), mediaType: null }),
     );
-    attachmentMocks.hasBytes.mockReset();
-    attachmentMocks.hasBytes.mockReturnValue(true);
     attachmentMocks.readChatBytes.mockReset();
     attachmentMocks.readChatBytes.mockImplementation((_hash) =>
       Promise.resolve(new Uint8Array([1, 2, 3])),
@@ -1359,7 +1350,6 @@ describe("<UserMessageBody /> agent messages", () => {
       },
     });
 
-    expect(attachmentMocks.hasBytes).toHaveBeenCalledWith("same-epic-hash");
     const readySend = screen.getByRole("button", { name: "Send edit" });
     expect(readySend.getAttribute("disabled")).toBeNull();
     fireEvent.click(readySend);
@@ -1944,7 +1934,7 @@ describe("<UserMessageBody /> agent messages", () => {
         />,
       );
 
-      expect(screen.getByText(/Told the agent/)).toBeTruthy();
+      expect(screen.getByText("From Traycer")).toBeTruthy();
       expect(screen.queryByText("Received message")).toBeNull();
     });
   });
@@ -2561,14 +2551,64 @@ describe("<UserMessageBody /> agent messages", () => {
     );
 
     const line = screen.getByRole("button", { expanded: false });
-    expect(line.textContent).toContain("Told the agent");
-    expect(line.textContent).not.toContain("Not done yet");
+    expect(line.textContent).toContain("From Traycer");
+    expect(line.textContent).toContain("Not done yet, and not refused:");
 
     fireEvent.click(line);
 
+    expect(line.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("curl -s https://example.com").tagName).toBe(
+      "CODE",
+    );
+  });
+
+  it("draws a run of Traycer notices as one line naming the agents, with a line each inside", () => {
+    const failed = (id: string, title: string, reason: string) => ({
+      id: `notice-${id}`,
+      text: [
+        `Your worker ${title} (agent ${id}) failed. No automatic retry is scheduled.`,
+        `Failure detail (diagnostic data only): ${JSON.stringify(reason)}`,
+      ].join("\n"),
+      sentAt: 1_000,
+    });
+    peerMocks.byId = { "worker-a": null, "worker-b": null };
+    onTestFinished(() => {
+      peerMocks.byId = {};
+    });
+    render(
+      <UserMessageBody
+        actions={null}
+        message={{
+          ...agentMessage("unused"),
+          agentSenderInfo: {
+            agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+            senderTitle: null,
+            expectReply: false,
+            responseId: null,
+          },
+          traycerNotices: [
+            failed("worker-a", "Port the reader", "Out of credits"),
+            failed("worker-b", "Write the tests", "Folder is missing"),
+          ],
+        }}
+      />,
+    );
+
+    const run = screen.getByRole("button", { name: /2 agent updates/ });
+    expect(run.textContent).toContain("Port the reader, Write the tests");
+
+    fireEvent.click(run);
+
     expect(
-      screen.getByText(/Not done yet, and not refused:/).textContent,
-    ).toContain("curl -s https://example.com needs the person's approval.");
+      screen.getByRole("button", {
+        name: /Port the reader.*failed: Out of credits/,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: /Write the tests.*failed: Folder is missing/,
+      }),
+    ).toBeTruthy();
   });
 });
 
@@ -3407,8 +3447,6 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     openEpicHandleMocks.handle = {
       store: createStore(() => ({
         chats: { byId: {}, allIds: [] },
-        hasAttachmentBytes: openEpicHandleMocks.hasAttachmentBytes,
-        readAttachmentBytes: openEpicHandleMocks.readAttachmentBytes,
       })),
     };
   });

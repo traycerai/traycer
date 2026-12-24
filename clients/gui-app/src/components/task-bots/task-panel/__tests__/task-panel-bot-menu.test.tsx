@@ -295,6 +295,18 @@ describe("a bot row's three-dot and right-click menu", () => {
     expect(screen.queryByTestId("task-panel-bot-new-thread-a")).toBeNull();
   });
 
+  it("offers New thread once the bot's host is reached, with no chat changing", async () => {
+    resetNegotiatedManifests();
+    mountBotsList([bot("a", 20), bot("b", 10)]);
+
+    act(() => {
+      recordNegotiatedHostManifest(HOST, FULL_MANIFEST);
+    });
+    await openMore("a");
+
+    expect(entryLabels()).toContain("New thread");
+  });
+
   it("sets the bot settings target when Edit bot is chosen", async () => {
     mountBotsList([bot("a", 20), bot("b", 10)]);
 

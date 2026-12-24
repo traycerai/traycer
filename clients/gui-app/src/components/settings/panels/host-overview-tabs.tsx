@@ -10,6 +10,7 @@ import {
   DEFAULT_HOST_OVERVIEW_TAB,
   HOST_OVERVIEW_TABS,
   HOST_OVERVIEW_TAB_GROUPS,
+  hostOverviewTabFillsPane,
   isHostOverviewTab,
   type HostOverviewTab,
 } from "@/components/settings/panels/host-overview.definitions";
@@ -41,16 +42,16 @@ import { cn } from "@/lib/utils";
  * A null body omits the tab on both desktop and phone. Resolve the selection
  * here too, so a host change can never leave the page on a missing tab.
  *
- * A VISITED tab stays mounted, hidden while inactive - the Permissions Rules
- * tab's rule - so a half-typed retention limit survives a look at Updates.
+ * A visited tab stays mounted while hidden so it keeps its local state.
  * Never before its first visit, so opening the page starts no read a tab the
  * reader never opens would make. Visited tabs live with this component, below
  * the per-host remount, so they reset when the page closes or the host
  * changes while the selected tab itself carries over.
  *
  * On desktop only the active body scrolls: the header and the bar are pinned,
- * and the body is as tall as its content up to the pane. The `md:` classes
- * are that whole model; below `md` nothing here is a scroll container and the
+ * and the body is as tall as its content up to the pane. A tab with its own
+ * scrolling list (`hostOverviewTabFillsPane`) takes the whole pane instead.
+ * The `md:` classes are that whole model; below `md` nothing here is a scroll container and the
  * page scrolls as one, header included.
  */
 export function HostOverviewTabs(props: {
@@ -74,6 +75,7 @@ export function HostOverviewTabs(props: {
     (value) => value !== "providers" && value !== "variables",
   );
   const editor = tab === "providers" || tab === "variables";
+  const fillsPane = hostOverviewTabFillsPane(tab);
   const [visited, setVisited] = useState<ReadonlySet<HostOverviewTab>>(
     () => new Set([tab]),
   );
@@ -95,7 +97,7 @@ export function HostOverviewTabs(props: {
       onValueChange={(next) => {
         if (isHostOverviewTab(next)) props.onSelectTab(next);
       }}
-      className="gap-0 md:min-h-0"
+      className={cn("gap-0 md:min-h-0", fillsPane && "md:flex-1")}
     >
       <div {...fit.pickerProps} className="shrink-0 px-5">
         {showSelect && editor ? (
@@ -154,7 +156,10 @@ export function HostOverviewTabs(props: {
         )}
       </div>
       <div
-        className="md:flex md:min-h-0 md:flex-col md:overflow-y-auto"
+        className={cn(
+          "md:min-h-0 md:overflow-y-auto",
+          fillsPane && "md:flex md:flex-1 md:flex-col",
+        )}
         data-testid="host-overview-tab-body"
       >
         {tabs.map((value) => (
@@ -165,11 +170,8 @@ export function HostOverviewTabs(props: {
             forceMount={visited.has(value) ? true : undefined}
             className={cn(
               "data-[state=inactive]:hidden",
-              // Its list scrolls on its own, so it gives way to the card. The
-              // card scrolls around it only once the toolbar and a few rows no
-              // longer fit.
-              value === "worktrees" &&
-                "md:data-[state=active]:flex md:min-h-80 md:flex-col",
+              hostOverviewTabFillsPane(value) &&
+                "md:data-[state=active]:flex md:data-[state=active]:flex-col",
             )}
             data-testid={`host-overview-tab-panel-${value}`}
             {...contentLabel(value)}
@@ -214,14 +216,20 @@ export function HostOverviewTabs(props: {
  * card's edges at the page's density.
  */
 export function HostOverviewTabSections(props: {
+  /**
+   * Take the pane's full height on desktop. No `min-h-0`: in a short window
+   * the column keeps its content's height and the tab body scrolls.
+   */
+  readonly fillsPane?: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const compact = useSettingsDensity() === "compact";
   return (
     <div
       className={cn(
-        "flex min-h-0 flex-col",
+        "flex flex-col",
         compact ? "gap-3.5 px-5 py-4" : "gap-5 p-5",
+        props.fillsPane === true && "md:flex-1",
       )}
     >
       {props.children}

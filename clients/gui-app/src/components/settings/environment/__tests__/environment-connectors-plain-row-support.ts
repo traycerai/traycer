@@ -167,6 +167,22 @@ export function requireSingleItem(label: string): HTMLElement {
   return item;
 }
 
+/** What a row lets a person press, leaving out the buttons that only expand something. */
+export function rowActions(row: HTMLElement): string[] {
+  return within(row)
+    .queryAllByRole("button")
+    .filter((button) => !button.hasAttribute("aria-expanded"))
+    .map((button) => button.getAttribute("aria-label") ?? button.textContent);
+}
+
+/** The group heading a rendered row is listed under, or "" before headings draw. */
+export function headingOver(row: HTMLElement): string {
+  let node = row.previousElementSibling;
+  while (node !== null && node.getAttribute("role") !== "presentation")
+    node = node.previousElementSibling;
+  return node?.textContent ?? "";
+}
+
 /** Asserts that a rendered row shows active return wait controls for `name`. */
 export function expectWaitingRow(row: HTMLElement, name: string): void {
   expect(within(row).getByText(`Waiting for ${name}`)).toBeTruthy();

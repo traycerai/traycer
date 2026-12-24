@@ -1,3 +1,4 @@
+import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { cssEscape } from "@/lib/dom/css-escape";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { requestPaneOpenerFocus } from "@/lib/canvas/focus-pane-opener";
@@ -749,6 +750,7 @@ function moveTabFocus(router: KeybindingRouter, delta: number): boolean {
   if (idx === -1) return false;
   const count = pane.tabInstanceIds.length;
   const nextInstanceId = pane.tabInstanceIds[(idx + delta + count) % count];
+  notePersonTileOpening(nextInstanceId);
   runNestedFocus(router, tab, () =>
     useEpicCanvasStore
       .getState()
@@ -769,6 +771,7 @@ function switchActivePaneTabByIndex(
   if (pane === null) return false;
   if (index < 0 || index >= pane.tabInstanceIds.length) return false;
   const nextInstanceId = pane.tabInstanceIds[index];
+  notePersonTileOpening(nextInstanceId);
   runNestedFocus(router, tab, () =>
     useEpicCanvasStore
       .getState()

@@ -78,6 +78,9 @@ const world = vi.hoisted(() => ({
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () => ({ hosts: world.hosts }),
 }));
+vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
+  useSurfaceHostStreamBinding: () => null,
+}));
 vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
   useReactiveLocalHostId: () => "mock-local",
 }));

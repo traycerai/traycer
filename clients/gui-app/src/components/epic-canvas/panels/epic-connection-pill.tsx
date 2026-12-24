@@ -5,6 +5,7 @@ import {
   useEpicHostTransportStatus,
   useEpicLiveUpdatesDelayed,
   useEpicOutboundSyncBlocked,
+  useEpicRefusedChanges,
   useEpicSyncPillState,
   useEpicWriteCommandAlert,
 } from "@/lib/epic-selectors";
@@ -20,6 +21,8 @@ import type {
   EpicSyncPillState,
   EpicWriteCommandAlert,
 } from "@/lib/epic-sync-pill-state";
+import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
+import { refusedChangesMessage } from "@/lib/refused-change-copy";
 import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host-error-toast";
 import {
   useEpicChatBackupStatus,
@@ -243,6 +246,7 @@ function usePillReading(props: EpicConnectionStatusInput): PillReading {
   // entirely: the settle hold exists to stop routine save churn from strobing,
   // and a terminal write outcome is neither routine nor transient.
   const writeCommandAlert = useEpicWriteCommandAlert();
+  const refusedChanges = useEpicRefusedChanges();
   const outboundSyncBlocked = useEpicOutboundSyncBlocked();
   const liveUpdatesDelayed = useLiveUpdatesDelayed(
     useEpicLiveUpdatesDelayed(),
@@ -253,6 +257,7 @@ function usePillReading(props: EpicConnectionStatusInput): PillReading {
   // verdict so it can truthfully say synced during the positive settle hold.
   const secondarySignals = {
     writeCommandAlert,
+    refusedChanges,
     outboundSyncBlocked,
     artifactSync,
     durability: props.durability,
@@ -376,6 +381,7 @@ interface PillIndicator {
 type PillSource =
   | "artifact"
   | "write-command"
+  | "refused-changes"
   | "outbound-sync-blocked"
   | "artifact-sync"
   | "durability"
@@ -480,6 +486,7 @@ const SEVERITY_RANK: Record<PillIndicator["severity"], number> = {
 interface PillSignals {
   readonly artifactIndicator: PillIndicator;
   readonly writeCommandAlert: EpicWriteCommandAlert | null;
+  readonly refusedChanges: readonly RefusedChange[];
   readonly outboundSyncBlocked: boolean;
   readonly artifactSync: ArtifactSyncStatus;
   readonly durability: EpicDurabilityPlane | null;
@@ -534,6 +541,12 @@ function highestSeverityIndicator(signals: PillSignals): SelectedIndicator {
     secondary.push({
       source: "write-command",
       indicator: indicatorForWriteCommandAlert(signals.writeCommandAlert),
+    });
+  }
+  if (signals.refusedChanges.length > 0) {
+    secondary.push({
+      source: "refused-changes",
+      indicator: indicatorForRefusedChanges(signals.refusedChanges),
     });
   }
   if (signals.outboundSyncBlocked) {
@@ -656,6 +669,22 @@ const WRITE_COMMAND_ALERT_COPY: Record<
       "A recent change was sent but its result is unknown, so it may not have been applied. It settles on its own once the server confirms.",
   },
 };
+
+/**
+ * Changes refused after they had been accepted read like a write that was
+ * refused at once: the person has the same thing to do about them.
+ */
+function indicatorForRefusedChanges(
+  changes: readonly RefusedChange[],
+): PillIndicator {
+  const message = refusedChangesMessage(changes);
+  return {
+    severity: "danger",
+    label: WRITE_COMMAND_ALERT_COPY.rejected.label,
+    tooltip: message,
+    ariaLabel: message,
+  };
+}
 
 const OUTBOUND_SYNC_BLOCKED_INDICATOR: PillIndicator = {
   severity: "danger",

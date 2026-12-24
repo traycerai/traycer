@@ -42,15 +42,12 @@ import {
 // environment-mcp-servers-test-support mocks the spinner with this marker.
 export const SPINNER = '[data-testid="muted-agent-spinner"]';
 
-/** The closest element around a server's name and its Remove button, inside the GitHub row. */
+/** A server's card inside the GitHub row: its name button's line, and what sits under it. */
 export function serverCard(scope: HTMLElement, name: string): HTMLElement {
-  let node = within(scope).getByRole("button", {
-    name: `Remove ${name}`,
-  }).parentElement;
-  while (node !== null && within(node).queryByText(name) === null)
-    node = node.parentElement;
-  if (node === null) throw new Error(`No card around ${name}.`);
-  return node;
+  const card = within(scope).getByText(name, { exact: true }).closest("button")
+    ?.parentElement?.parentElement;
+  if (!card) throw new Error(`No card around ${name}.`);
+  return card;
 }
 
 /** The buttons of `scope` that show the pending spinner. */

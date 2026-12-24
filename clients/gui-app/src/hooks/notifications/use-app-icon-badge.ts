@@ -13,7 +13,7 @@ import {
  * Hands the shell the number this app shows, for its icon: the bell's inputs,
  * counted the way the shell's `countSource` says its app draws them. `0` while
  * the app shell is not admitted (signed out, or a session this shell refuses),
- * since neither the bell nor the phone's Notifications row is drawn then, and
+ * since the bell is not drawn then, and
  * `0` on unmount. Mount once per window; a shell with no badge gets nothing.
  */
 export function useAppIconBadge(): void {

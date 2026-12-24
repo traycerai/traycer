@@ -72,10 +72,7 @@ import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 
 import { AttachmentStrip } from "@/components/chat/composer/attachments/attachment-strip";
-import {
-  useEpicAttachmentBytesPresence,
-  useEpicImageFetcher,
-} from "@/lib/attachments/use-attachment-blob-src";
+import { useEpicImageFetcher } from "@/lib/attachments/use-attachment-blob-src";
 import { useDraftFirstImageFetcher } from "@/lib/attachments/use-draft-image-fetcher";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { hasLandingImageBytes } from "@/lib/composer/landing-image-store";
@@ -170,7 +167,7 @@ import {
   newConversationPrestartKey,
   useNewConversationPrestart,
 } from "@/components/epic-canvas/sidebar/use-new-conversation-prestart";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
@@ -2035,27 +2032,12 @@ function ComputerNewConversationModalBody(
     mutationDisabledHint(permissionRole, isDisconnected) ??
     workspaceGate.disabledHint ??
     agentHint;
-  const epicImagePresence = useEpicAttachmentBytesPresence();
-  // Local partition OR epic replica, for the PASTE filter. On its own the epic
-  // map strips a pasted hash-only node whose bytes are in this window's image
-  // store, because it only ever answers for a SENT image.
-  //
-  // THIS SURFACE HAS NO "no predicate" STATE. The prop stays nullable because
-  // `chat-paste-handler` reads `null` as "do not filter" and other surfaces
-  // still send it, but answering `true` while the snapshot loads says the same
-  // thing as a predicate rather than as an absence - and a predicate is the
-  // thing every consumer can use. Pre-readiness is the only moment the two
-  // spellings could differ; once the snapshot lands both are this same union.
+  const taskLoaded = useMaybeEpicStore((state) => state.snapshotLoaded, false);
+  // The PASTE filter drops a hash-only node whose bytes are nowhere: it keeps
+  // one this window's image store holds, and every one before the task loads.
   const hasPastedImageBytes = useCallback(
-    (hash: string) => {
-      if (hasLandingImageBytes(hash)) return true;
-      // Not loaded yet. Withholding judgement means admitting the hash: this
-      // filter exists to drop nodes whose bytes are nowhere, and "I cannot tell
-      // yet" is not that.
-      if (epicImagePresence === null) return true;
-      return epicImagePresence(hash);
-    },
-    [epicImagePresence],
+    (hash: string) => hasLandingImageBytes(hash) || !taskLoaded,
+    [taskLoaded],
   );
   const { dictationControl, dictationPreparing } = useComposerDictation({
     editorRef,

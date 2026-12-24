@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import {
+  canCancelReturn,
   returnActions,
   returnView,
   type ConnectorPreview,
@@ -241,6 +242,16 @@ function PhaseControls({ view }: { view: ReturnView }) {
         >
           Refresh{view.busy ? <MutedAgentSpinner /> : null}
         </Button>
+        {canCancelReturn(view) ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={actions.cancel}
+          >
+            Cancel
+          </Button>
+        ) : null}
       </>
     );
   }

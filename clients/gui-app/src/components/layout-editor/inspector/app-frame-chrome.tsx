@@ -42,6 +42,7 @@ import { NO_LIVE_AGENTS } from "@/components/layout/tabs/side-strip/side-tab-liv
 import { MonogramChip } from "@/components/layout/tabs/monogram-chip";
 import { tabAutoTint } from "@/components/layout/tabs/tab-identity";
 import {
+  SIDE_TAB_ACTIVE_CLASS,
   SIDE_STRIP_ACCOUNT_ROW_CLASS,
   SIDE_STRIP_FOOT_CLASS,
   SIDE_STRIP_INSET_CLASS,
@@ -66,7 +67,6 @@ import {
   type SheetJoin,
 } from "@/components/layout/tabs/side-strip/side-tab-join";
 import { cn } from "@/lib/utils";
-import { LIST_ROW_SELECTED_CLASS } from "@/components/ui/list-row";
 
 /**
  * The app's frame around the regions, for the preset cards' miniatures: the
@@ -410,7 +410,7 @@ function AppFrameTaskRow(props: {
       className={cn(
         "flex items-center text-muted-foreground",
         SIDE_TAB_ROW_CLASS,
-        task.active && cn("text-foreground", LIST_ROW_SELECTED_CLASS),
+        task.active && cn("text-foreground", SIDE_TAB_ACTIVE_CLASS),
       )}
     >
       <span className={cn(SIDE_TAB_TITLE_CLASS, "min-w-0 flex-1 truncate")}>

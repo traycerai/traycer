@@ -38,9 +38,9 @@ setupBotChannelsHooks();
 async function createTelegramBot(user: UserEvent): Promise<void> {
   await closeSlackService(user);
   const region = await sectionLoaded();
-  await user.click(within(region).getByRole("button", { name: "Add channel" }));
-  const picker = await screen.findByRole("dialog", { name: "Add channel" });
-  await user.click(within(picker).getByRole("button", { name: "Telegram" }));
+  await user.click(
+    within(region).getByRole("button", { name: "Connect Telegram" }),
+  );
   await user.click(await screen.findByRole("button", { name: "Create bot" }));
   const close = screen.queryByRole("button", { name: "Close Telegram" });
   if (close !== null) await user.click(close);
@@ -81,9 +81,8 @@ async function closeSlackService(user: UserEvent): Promise<void> {
 }
 
 async function addSlackToDraft(user: UserEvent): Promise<void> {
-  const service = await openSlackService(user);
-  await user.click(within(service).getByRole("button", { name: "Add Slack" }));
-  await closeSlackService(user);
+  await sectionLoaded();
+  await user.click(screen.getByRole("switch", { name: "Slack" }));
 }
 
 async function pressSave(user: UserEvent, result: string): Promise<void> {
@@ -540,8 +539,7 @@ describe("a connected bot's channels", () => {
         .disabled,
     ).toBe(true);
     expect(
-      buttonOf(within(service).getByRole("button", { name: "Remove Slack" }))
-        .disabled,
+      screen.getByRole("switch", { name: "Slack" }).hasAttribute("disabled"),
     ).toBe(true);
     expect(
       within(service)

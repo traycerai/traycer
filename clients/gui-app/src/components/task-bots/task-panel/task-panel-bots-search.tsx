@@ -121,8 +121,8 @@ export function TaskBotsSearchField(props: {
     <div
       data-testid="task-panel-bots-search-bar"
       className={cn(
-        "sticky top-0 z-10 pt-1.5 pb-1",
-        headingless ? "mb-1" : "-mt-1.5",
+        "sticky top-0 z-10 mb-1 pt-1.5 pb-1",
+        !headingless && "-mt-1.5",
         inDrawer ? "bg-popover" : "bg-background",
       )}
     >
@@ -753,7 +753,12 @@ function TeammateResultRow(
   },
 ): ReactNode {
   const { subject } = props;
-  const line = useTeammateChatLine(props.epicId, subject.chat);
+  const teammate = useTeammateChatLine(props.epicId, subject.chat);
+  const threadLead = teammate.locked ? (
+    <Lock className="size-3.5" aria-hidden />
+  ) : (
+    <ThreadMark className="size-3.5" />
+  );
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const words = useNotUpdatedWords(
     props.epicId,
@@ -771,7 +776,7 @@ function TeammateResultRow(
             size="sm"
           />
         ) : (
-          <Lock className="size-3.5" aria-hidden />
+          threadLead
         )
       }
       title={titleOf(subject)}
@@ -780,7 +785,7 @@ function TeammateResultRow(
       }
       line={
         words === null ? (
-          <TeammateLine line={line} />
+          <TeammateLine {...teammate} />
         ) : (
           <NotUpdatedLine words={words} inDrawer={inDrawer} />
         )

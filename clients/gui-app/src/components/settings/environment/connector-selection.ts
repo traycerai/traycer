@@ -3,10 +3,11 @@ import {
   CONNECTOR_SERVICE_ONLY_CATALOGUE,
   connectorCatalogueProvider,
 } from "@traycer/protocol/environment/connector-catalogue";
-import type {
-  ConnectorServiceActionSnapshot,
-  EnvironmentConnectorSummary,
-  GithubConnectorSummary,
+import {
+  connectorServiceConnection,
+  type ConnectorServiceActionSnapshot,
+  type EnvironmentConnectorSummary,
+  type GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import {
   canContinueToEvents,
@@ -24,7 +25,6 @@ import {
   listConfigurationMcpServers,
 } from "@traycer-clients/shared/environment/configuration-settings";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import { connectorServiceConnected } from "@/hooks/environment/use-connector-services";
 
 type DirectProvider = DirectStartProvider | "sentry";
 
@@ -89,7 +89,7 @@ export function unifiedConnectStep(
     return { kind: "unavailable" };
   }
   if (
-    connectorServiceConnected(service) &&
+    connectorServiceConnection(service) === "connected" &&
     (ownedCatalogueId(service.catalogueId) !== null || service.tools !== null)
   ) {
     return { kind: "done" };
@@ -106,6 +106,23 @@ export function unifiedConnectStep(
   return { kind: "unavailable" };
 }
 
+export function reconnectConnectStep(
+  service: EnvironmentConnectorSummary,
+): UnifiedConnectStep {
+  if (service.catalogueId === "slack" && hasDirectEvents(service)) {
+    return { kind: "start", provider: "slack" };
+  }
+  return unifiedConnectStep(service);
+}
+
+export function targetConnectStep(
+  row: EnvironmentConnectorSummary | null,
+  reconnect: boolean,
+): UnifiedConnectStep | null {
+  if (row === null) return null;
+  return reconnect ? reconnectConnectStep(row) : unifiedConnectStep(row);
+}
+
 function catalogueServerName(id: string, names: readonly string[]): string {
   const used = new Set(names.map((name) => name.toLowerCase()));
   if (!used.has(id)) return id;
@@ -116,6 +133,17 @@ function catalogueServerName(id: string, names: readonly string[]): string {
   }
 }
 
+export function sameInstallSnapshot(
+  left: ConnectorServiceActionSnapshot["install"] | undefined,
+  right: ConnectorServiceActionSnapshot["install"] | undefined,
+): boolean {
+  return (
+    left?.installKey === right?.installKey &&
+    left?.ownershipGeneration === right?.ownershipGeneration &&
+    left?.credentialRevision === right?.credentialRevision
+  );
+}
+
 /** Both stamps compared field by field: the action re-read may only confirm the rendered row. */
 export function sameActionSnapshot(
   left: ConnectorServiceActionSnapshot,
@@ -124,9 +152,7 @@ export function sameActionSnapshot(
   return (
     left.tools?.serverId === right.tools?.serverId &&
     left.tools?.updatedAt === right.tools?.updatedAt &&
-    left.install?.installKey === right.install?.installKey &&
-    left.install?.ownershipGeneration === right.install?.ownershipGeneration &&
-    left.install?.credentialRevision === right.install?.credentialRevision
+    sameInstallSnapshot(left.install, right.install)
   );
 }
 

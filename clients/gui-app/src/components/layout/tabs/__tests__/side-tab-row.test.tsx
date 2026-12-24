@@ -20,6 +20,7 @@ import type { SideTabLiveAgents } from "../side-strip/agent-meter";
 import { NO_LIVE_AGENTS } from "../side-strip/side-tab-live-agents";
 import type { AgentActivityCoverage } from "@/lib/agent-activity";
 import {
+  SIDE_TAB_ACTIVE_CLASS,
   NO_TILE_COUNTS,
   SIDE_TAB_ROW_CLASS,
   SIDE_TAB_SESSION_ACTIVE_CLASS,
@@ -33,7 +34,6 @@ import {
   SIDE_TAB_MONOGRAM_CHIP_CLASS,
   SIDE_TAB_TINT_FILL_CLASS,
 } from "../tab-identity";
-import { LIST_ROW_SELECTED_CLASS } from "@/components/ui/list-row";
 
 afterEach(() => {
   cleanup();
@@ -341,10 +341,10 @@ describe("SideTabRow expanded paint", () => {
 
   it("fills the active row and not an inactive one", () => {
     const active = renderRow({ active: true });
-    expect(hasClasses(active, LIST_ROW_SELECTED_CLASS)).toBe(true);
+    expect(hasClasses(active, SIDE_TAB_ACTIVE_CLASS)).toBe(true);
     cleanup();
     const idle = renderRow({ active: false });
-    expect(hasClasses(idle, LIST_ROW_SELECTED_CLASS)).toBe(false);
+    expect(hasClasses(idle, SIDE_TAB_ACTIVE_CLASS)).toBe(false);
   });
 
   it("opens the hover card body on hover, expanded as well as collapsed", () => {
@@ -411,7 +411,7 @@ describe("SideTabRow collapsed", () => {
     const accent = byTestId(row, "side-tab-accent");
     expect(accent.dataset.accent).toBe("true");
     expect(accent.style.getPropertyValue("--side-tab-accent")).toBe("#22aa66");
-    expect(hasClasses(row, LIST_ROW_SELECTED_CLASS)).toBe(false);
+    expect(hasClasses(row, SIDE_TAB_ACTIVE_CLASS)).toBe(false);
   });
 
   it("renders the accent ring transparent for a colourless tab, never a hashed colour", () => {
@@ -643,7 +643,7 @@ describe("SideTabRow session row", () => {
     });
     expect(hasClasses(row, SIDE_TAB_SESSION_ACTIVE_CLASS)).toBe(true);
     expect(hasClasses(row, SESSION_TAB_LABEL_CLASS)).toBe(true);
-    expect(hasClasses(row, LIST_ROW_SELECTED_CLASS)).toBe(false);
+    expect(hasClasses(row, SIDE_TAB_ACTIVE_CLASS)).toBe(false);
     const marker = row.querySelector<HTMLElement>("[data-layout-session-tab]");
     expect(marker?.dataset.layoutSessionTab).toBe("filled");
     expect(marker?.dataset.orientation).toBe("vertical");

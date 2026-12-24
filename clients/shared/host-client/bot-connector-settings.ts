@@ -3,6 +3,7 @@
 // nothing here throws, logs or answers with any part of the server's body.
 import { z } from "zod";
 import {
+  CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
   connectorUsageResponseSchema,
   type ConnectorUsageResponse,
 } from "@traycer/protocol/environment/connector-bindings";
@@ -49,6 +50,11 @@ import {
   type ConnectorBotPictureResponse,
 } from "@traycer/protocol/environment/connector-bot-picture";
 import {
+  slackAppDisconnectSchema,
+  slackAppResponseReaderSchema,
+  type SlackAppState,
+} from "@traycer/protocol/environment/connector-slack-app";
+import {
   connectorTriggerDescriptorsResponseReaderSchema,
   type ConnectorTriggerDescriptors,
 } from "@traycer/protocol/environment/connector-trigger-descriptors";
@@ -71,9 +77,10 @@ import {
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
-import type {
-  EnvironmentHttpMethod,
-  EnvironmentTransport,
+import {
+  CAPABILITIES_HEADER,
+  type EnvironmentHttpMethod,
+  type EnvironmentTransport,
 } from "../environment/environment-cloud";
 
 /** The routes run on the server's `standard` forward tier (60 s); the margin lets its own answer arrive first. */
@@ -156,6 +163,18 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("channels.claim"),
     bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("slack-app.get"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("slack-app.connect"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("slack-app.disconnect"),
+    write: slackAppDisconnectSchema,
   }),
   z.strictObject({
     op: z.literal("mentions.list"),
@@ -260,6 +279,18 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "channels.claim";
       readonly url: string;
+    }
+  | {
+      readonly op: "slack-app.get";
+      readonly slackApp: SlackAppState;
+    }
+  | {
+      readonly op: "slack-app.connect";
+      readonly slackApp: SlackAppState;
+    }
+  | {
+      readonly op: "slack-app.disconnect";
+      readonly slackApp: SlackAppState;
     }
   | {
       readonly op: "mentions.list";
@@ -462,6 +493,30 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         path: "channels/telegram/claim",
         query: null,
         body: request.bot,
+      };
+    case "slack-app.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/slack-app",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "slack-app.connect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/slack-app/connect",
+        query: null,
+        body: request.bot,
+      };
+    case "slack-app.disconnect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/slack-app/disconnect",
+        query: null,
+        body: request.write,
       };
     case "mentions.list":
       return {
@@ -678,6 +733,14 @@ function answerOf(
     case "channels.claim": {
       const parsed = botTelegramClaimAnswerReaderSchema.safeParse(body);
       return parsed.success ? { op: request.op, url: parsed.data.url } : null;
+    }
+    case "slack-app.get":
+    case "slack-app.connect":
+    case "slack-app.disconnect": {
+      const parsed = slackAppResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, slackApp: parsed.data.slackApp }
+        : null;
     }
     case "mentions.list": {
       const parsed = connectorMentionsResponseSchema.safeParse(body);
@@ -900,6 +963,8 @@ export async function botConnectorSettingsViaHttp(
   headers.Authorization = `Bearer ${bearerToken}`;
   headers.Accept = "application/json";
   if (call.body !== null) headers["Content-Type"] = "application/json";
+  if (checked.data.op === "usage.list")
+    headers[CAPABILITIES_HEADER] = CONNECTOR_USAGE_APPEARANCE_CAPABILITY;
   const abort = composeRequestAbort(null, BOT_CONNECTOR_SETTINGS_TIMEOUT_MS);
   let answer: { readonly status: number; readonly text: string | null };
   try {
@@ -919,6 +984,12 @@ export async function botConnectorSettingsViaHttp(
     abort.clear();
   }
   const body = parsedText(answer.text);
+  if (checked.data.op === "slack-app.get" && answer.status === 404) {
+    return {
+      kind: "ok",
+      answer: { op: "slack-app.get", slackApp: { state: "unavailable" } },
+    };
+  }
   if (answer.status < 200 || answer.status >= 300) {
     return failureOf(request, answer.status, body);
   }

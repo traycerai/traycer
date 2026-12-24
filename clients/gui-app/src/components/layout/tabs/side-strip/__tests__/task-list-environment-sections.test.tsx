@@ -1,5 +1,6 @@
 import { StrictMode, type ReactNode } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -132,19 +133,54 @@ afterEach(() => {
 });
 
 describe("grouped by Task / Factory", () => {
-  it("draws a lone Tasks section as collapsible and hides its rows when collapsed", async () => {
-    openTabs(
-      [epicTab("a"), epicTab("t1"), epicTab("s")],
-      [mine("a"), inTeam("t1"), sharedWithMe("s")],
-      "a",
-    );
-    useSideTabStripStore.setState({ foldedSectionKeys: ["tasks"] });
-    await renderList();
+  it.each([
+    { title: "Tasks", key: "tasks", listed: mine("a") },
+    { title: "Factories", key: "factories", listed: mineFactory("a") },
+  ])(
+    "names a lone $title section once, on the line over the list, and shows its rows whatever fold is stored",
+    async ({ title, key, listed }) => {
+      openTabs([epicTab("a")], [listed], "a");
+      useSideTabStripStore.setState({ foldedSectionKeys: [key] });
+      await renderList();
 
-    expect(sectionKeys()).toEqual(["tasks"]);
-    const toggle = screen.getByRole("button", { name: "Tasks, 3" });
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(rowsOf("tasks")).toEqual([]);
+      expect(screen.getByTestId("task-list-header").textContent).toBe(
+        `${title}1`,
+      );
+      expect(document.querySelector("[data-section-fold]")).toBeNull();
+      expect(rowsOf(key)).toEqual([[key, "tab-epic-a"]]);
+    },
+  );
+
+  it("says Tabs over both headings, and keeps a focused row's node as the second kind comes and goes", async () => {
+    openTabs([epicTab("t1")], [mine("t1")], "t1");
+    const { rerender } = render(<Mount />);
+    await screen.findByRole("tablist", { name: "Open tabs" });
+    const row = screen.getByTestId("tab-epic-t1");
+    act(() => row.focus());
+
+    act(() => {
+      openTabs(
+        [epicTab("t1"), epicTab("f1")],
+        [mine("t1"), mineFactory("f1")],
+        "t1",
+      );
+    });
+    rerender(<Mount />);
+
+    expect(screen.getByTestId("task-list-header").textContent).toBe("Tabs2");
+    expect(toggleOf("Factories")).toBeTruthy();
+    expect(toggleOf("Tasks")).toBeTruthy();
+    expect(screen.getByTestId("tab-epic-t1")).toBe(row);
+    expect(document.activeElement).toBe(row);
+
+    act(() => {
+      openTabs([epicTab("t1")], [mine("t1")], "t1");
+    });
+    rerender(<Mount />);
+
+    expect(screen.getByTestId("task-list-header").textContent).toBe("Tasks1");
+    expect(screen.getByTestId("tab-epic-t1")).toBe(row);
+    expect(document.activeElement).toBe(row);
   });
 
   it("stacks Factories and Tasks with a split resize handle and allows collapsing one or all sections", async () => {

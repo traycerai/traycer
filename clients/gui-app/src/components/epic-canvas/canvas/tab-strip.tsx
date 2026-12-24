@@ -536,7 +536,11 @@ export function TabStrip(props: TabStripProps) {
             className="hidden md:inline-flex"
             aria-label="New tab"
             data-testid="tab-strip-new-tab"
-            disabledReason={readOnly ? "Task is not ready" : null}
+            // While the task opens a press does nothing, but the button looks
+            // as it will once it is open.
+            disabledReason={
+              presentation?.kind === "failed" ? "Task is not ready" : null
+            }
             onClick={() => {
               if (!readOnly) onOpenBlankTab(groupId);
             }}
@@ -713,7 +717,8 @@ function stateSlotTitleClass(stateSlot: boolean, taskPane: boolean): string {
 /**
  * A tab's icon in the canvas strip and wherever a tile is listed by its tab's
  * icon. A chat tab wears what {@link TaskChatTabIcon} decides: a bot its
- * mascot, a thread the thread mark, an agent the worker mark, each at rest
+ * mascot, a thread the thread mark, an agent the worker mark, and one the task
+ * does not place (its row may still be loading) the chat glyph, each at rest
  * (its state is {@link TabItemStateDot}, after the title); anything else the
  * tab kind's icon.
  */
@@ -724,14 +729,22 @@ export function TabItemIcon(props: {
   readonly browserPresentation: BrowserTabPresentation | null;
 }): ReactNode {
   const chat = tileChatIdentity(props.tab);
-  const icon = (
-    <TabIcon
-      epicId={props.epicId}
-      tab={props.tab}
-      titleGenerationPending={props.titleGenerationPending}
-      browserPresentation={props.browserPresentation}
-    />
-  );
+  const icon =
+    props.tab.type === "chat" ? (
+      <ChatTabRestingIcon
+        epicId={props.epicId}
+        tab={props.tab}
+        titleGenerationPending={props.titleGenerationPending}
+        mark={undefined}
+      />
+    ) : (
+      <TabIcon
+        epicId={props.epicId}
+        tab={props.tab}
+        titleGenerationPending={props.titleGenerationPending}
+        browserPresentation={props.browserPresentation}
+      />
+    );
   if (chat === null) return icon;
   return (
     <TaskChatTabIcon
@@ -1430,7 +1443,7 @@ function TabItemBody(
               tabInstanceId={tab.instanceId}
               tabIndex={index}
               stateDot={
-                stateMark === null || tab.type !== "chat" ? null : (
+                tab.type !== "chat" ? null : (
                   <TabItemStateDot epicId={epicId} tab={tab} kind={stateMark} />
                 )
               }
@@ -1927,7 +1940,8 @@ export function TabIcon(props: {
 }
 
 /**
- * A thread's or an agent's tab icon in the canvas strip: its mark, or what
+ * A chat tab's icon in the canvas strip, for any chat but a bot: its mark (the
+ * chat glyph when `mark` is `undefined`), or what
  * replaces it at rest ({@link TabIcon}'s read-only lock, title spinner or
  * unreachable-host lock), never its live status, which the strip draws as
  * {@link TabItemStateDot}.
@@ -1954,8 +1968,9 @@ function ChatTabRestingIcon(props: {
 const NO_CHAT_IDENTITY = { chatId: "", ownerUserId: null, hostId: null };
 
 /**
- * The mark a chat tab wears, which decides whether it holds a state slot:
- * a bot, a thread or an agent; `null` for any other tab.
+ * The mark a chat tab wears, which decides where its state is read from: a
+ * bot, a thread or an agent; `null` for a chat the task does not place and
+ * for any other tab.
  */
 function useChatTabMarkKind(tab: EpicCanvasTileRef): TaskChatMarkKind | null {
   const handle = useMaybeOpenEpicHandle();
@@ -1971,13 +1986,13 @@ function useChatTabMarkKind(tab: EpicCanvasTileRef): TaskChatMarkKind | null {
 /**
  * A chat tab's state as a dot after its title, as the sidebar marks a task:
  * a bot's from its row's marks and its unread reply ({@link BotTabStateDot});
- * a thread's and an agent's from the chat's live status, a thread's with its
- * workers rolled in. Nothing at rest.
+ * any other chat's from its live status, a thread's with its workers rolled
+ * in. Nothing at rest.
  */
 function TabItemStateDot(props: {
   readonly epicId: string;
   readonly tab: EpicArtifactRef;
-  readonly kind: TaskChatMarkKind;
+  readonly kind: TaskChatMarkKind | null;
 }): ReactNode {
   switch (props.kind) {
     case "bot":
@@ -1985,6 +2000,7 @@ function TabItemStateDot(props: {
     case "thread":
       return <ThreadTabStateDot epicId={props.epicId} tab={props.tab} />;
     case "agent":
+    case null:
       return (
         <LiveChatStateDot
           epicId={props.epicId}

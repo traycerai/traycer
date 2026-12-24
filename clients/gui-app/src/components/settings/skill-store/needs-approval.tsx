@@ -1,6 +1,11 @@
-import { Fragment, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Sparkles, XIcon } from "lucide-react";
-import { UnreadCountBadge } from "@/components/notifications/unread-count-badge";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,9 +29,10 @@ import {
   isNewSkill,
   modeOnceAccepted,
   type NewSkillsMode,
-  skillDisplaySourceOf,
+  skillIsCustomized,
   skillName,
   type SkillInUse,
+  type SkillList,
   type SkillPlace,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -38,7 +44,6 @@ import {
   possessive,
   reviewAllWaitingPrompt,
   reviewSelectedWaitingPrompt,
-  skillModeLabel,
   sourceUpdateName,
   waitingRowKindLabel,
   waitingSkillSummary,
@@ -46,8 +51,7 @@ import {
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { AuthorChatMark } from "./author-chat-mark";
-import { InfoTip } from "./info-tip";
-import { CUSTOMIZED_MARK, customizedTooltipFor } from "./skill-dialog-words";
+import { CUSTOMIZED, customizedMark } from "./skill-dialog-words";
 import type { WaitingRow } from "./skill-list-model";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { unavailableAria } from "./unavailable-aria";
@@ -113,16 +117,22 @@ function pruneSelected(
   return next;
 }
 
+/** An update from the repository `source` that would replace edits made here. */
+interface CustomizedUpdate {
+  readonly row: WaitingRow;
+  readonly source: string;
+}
+
 interface PartitionedRows {
   readonly competing: readonly WaitingRow[];
-  readonly customizedUpdates: readonly WaitingRow[];
+  readonly customizedUpdates: readonly CustomizedUpdate[];
   readonly straightforward: readonly WaitingRow[];
   readonly unambiguous: readonly WaitingRow[];
 }
 
 function partitionWaitingRows(rows: readonly WaitingRow[]): PartitionedRows {
   const competing: WaitingRow[] = [];
-  const customizedUpdates: WaitingRow[] = [];
+  const customizedUpdates: CustomizedUpdate[] = [];
   const straightforward: WaitingRow[] = [];
   const unambiguous: WaitingRow[] = [];
   for (const row of rows) {
@@ -131,8 +141,9 @@ function partitionWaitingRows(rows: readonly WaitingRow[]): PartitionedRows {
       continue;
     }
     unambiguous.push(row);
-    if (row.customized && sourceUpdateName(row.changes[0]) !== null) {
-      customizedUpdates.push(row);
+    const source = sourceUpdateName(row.changes[0]);
+    if (source !== null && skillIsCustomized(row.skill)) {
+      customizedUpdates.push({ row, source });
     } else {
       straightforward.push(row);
     }
@@ -179,24 +190,30 @@ function declineTargetsFor(rows: readonly WaitingRow[]): SkillBulkSettleInput {
 }
 
 /**
- * The Needs approval panel at the top of the Skills tab: one row per skill
- * with waiting changes, fixed-height Variation A action header, single-dialog
- * bulk confirmation for risky/competing cases, and folderless "Review with an
- * agent" launch.
+ * The Needs approval panel: one row per skill with waiting changes. An admin
+ * settles several at once from the header, asked first where that would drop
+ * or replace something, or goes through them with an agent; a member only
+ * reads. Its name and how many wait are the tab's to say.
  */
 export function NeedsApproval(props: {
-  readonly pickKey: string;
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
   readonly newSkillsMode: NewSkillsMode;
-  readonly newSkillsDisabled: boolean;
+  readonly newSkillsIn: SkillList["newSkillsIn"];
   readonly onChangeNewSkills: () => void;
   readonly onOpenReview: (row: WaitingRow) => void;
 }): ReactNode {
-  if (props.rows.length === 0) return null;
+  if (props.rows.length === 0)
+    return (
+      <p className="rounded-lg border border-border/60 px-3 py-4 text-ui-sm text-muted-foreground">
+        Nothing waits.
+      </p>
+    );
   const selectableRows = props.rows.filter((row) => row.skill.reviewer);
+  // New skills raised in a repository do not wait here, whatever their mode.
   const explainsNewSkills =
     props.newSkillsMode === "supervised" &&
+    props.newSkillsIn === null &&
     props.rows.some((row) => isNewSkill(row.skill));
   if (selectableRows.length === 0) {
     return (
@@ -210,13 +227,11 @@ export function NeedsApproval(props: {
   }
   return (
     <AdminNeedsApproval
-      pickKey={props.pickKey}
       environment={props.environment}
       rows={props.rows}
       selectableRows={selectableRows}
       newSkillsMode={props.newSkillsMode}
       explainsNewSkills={explainsNewSkills}
-      newSkillsDisabled={props.newSkillsDisabled}
       onChangeNewSkills={props.onChangeNewSkills}
       onOpenReview={props.onOpenReview}
     />
@@ -225,15 +240,13 @@ export function NeedsApproval(props: {
 
 function NeedsApprovalNewSkillsLine(props: {
   readonly environmentName: string;
-  readonly reviewer: boolean;
-  readonly disabled: boolean;
-  readonly onChange: () => void;
+  /** Opens where how new skills start is set; null for a member, who cannot set it. */
+  readonly onChange: (() => void) | null;
 }): ReactNode {
   return (
     <p className="px-3 pb-1.5 text-ui-xs text-muted-foreground wrap-anywhere">
-      New skills in {props.environmentName} start{" "}
-      {skillModeLabel("supervised", null)}, so new ones wait here.
-      {props.reviewer ? (
+      New skills in {props.environmentName} wait for approval.
+      {props.onChange === null ? null : (
         <>
           {" "}
           <span className="text-foreground">
@@ -242,14 +255,13 @@ function NeedsApprovalNewSkillsLine(props: {
               variant="plain-link"
               size="inline-xs"
               className="underline underline-offset-2"
-              disabled={props.disabled}
               onClick={props.onChange}
             >
               Change
             </Button>
           </span>
         </>
-      ) : null}
+      )}
     </p>
   );
 }
@@ -265,27 +277,13 @@ function MemberNeedsApproval(props: {
       aria-label="Needs approval"
       className="@container/approval flex min-w-0 flex-col overflow-hidden rounded-lg border border-border/60 bg-foreground/3"
     >
-      <div className="flex h-12 shrink-0 items-center gap-2 px-3">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span className="truncate text-ui-sm font-semibold">
-            Needs approval
-          </span>
-          <UnreadCountBadge
-            count={props.rows.length}
-            size="sm"
-            testId="skills-needs-approval-count"
-            corner={null}
-            noun="waiting"
-          />
-          <InfoTip label="An admin decides." mark="info" side="top" />
-        </div>
-      </div>
+      <p className="px-3 py-2 text-ui-xs text-muted-foreground">
+        An admin decides.
+      </p>
       {props.explainsNewSkills ? (
         <NeedsApprovalNewSkillsLine
           environmentName={props.environmentName}
-          reviewer={false}
-          disabled={false}
-          onChange={() => undefined}
+          onChange={null}
         />
       ) : null}
       {props.rows.map((row) => (
@@ -304,13 +302,11 @@ function MemberNeedsApproval(props: {
 }
 
 function AdminNeedsApproval(props: {
-  readonly pickKey: string;
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
   readonly selectableRows: readonly WaitingRow[];
   readonly newSkillsMode: NewSkillsMode;
   readonly explainsNewSkills: boolean;
-  readonly newSkillsDisabled: boolean;
   readonly onChangeNewSkills: () => void;
   readonly onOpenReview: (row: WaitingRow) => void;
 }): ReactNode {
@@ -327,15 +323,9 @@ function AdminNeedsApproval(props: {
   const agentReview = useSkillAgentReview();
 
   const selectableKey = confirmRowsSignature(selectableRows);
-  const [trackedPickKey, setTrackedPickKey] = useState(props.pickKey);
   const [trackedSelectableKey, setTrackedSelectableKey] =
     useState(selectableKey);
-  if (trackedPickKey !== props.pickKey) {
-    setTrackedPickKey(props.pickKey);
-    setTrackedSelectableKey(selectableKey);
-    setSelected(new Map());
-    setConfirmState(null);
-  } else if (!bulkBusy && trackedSelectableKey !== selectableKey) {
+  if (!bulkBusy && trackedSelectableKey !== selectableKey) {
     setTrackedSelectableKey(selectableKey);
     const pruned = pruneSelected(selected, selectableRows);
     if (pruned !== selected) setSelected(pruned);
@@ -442,7 +432,6 @@ function AdminNeedsApproval(props: {
       className="@container/approval flex min-w-0 flex-col overflow-hidden rounded-lg border border-border/60 bg-foreground/3"
     >
       <AdminNeedsApprovalHeader
-        rowsCount={rows.length}
         selectableCount={selectableRows.length}
         selectedCount={selectedRows.length}
         bulkBusy={bulkBusy}
@@ -459,8 +448,6 @@ function AdminNeedsApproval(props: {
       {props.explainsNewSkills ? (
         <NeedsApprovalNewSkillsLine
           environmentName={environment.name}
-          reviewer
-          disabled={props.newSkillsDisabled}
           onChange={props.onChangeNewSkills}
         />
       ) : null}
@@ -503,7 +490,6 @@ function AdminNeedsApproval(props: {
 }
 
 function AdminNeedsApprovalHeader(props: {
-  readonly rowsCount: number;
   readonly selectableCount: number;
   readonly selectedCount: number;
   readonly bulkBusy: boolean;
@@ -526,10 +512,26 @@ function AdminNeedsApprovalHeader(props: {
       : null;
   const agentTooltip =
     noComputerReason ?? (props.bulkBusy ? null : "Review with an agent");
+  // `aria-disabled`, not `disabled`, which would drop the keyboard's focus once
+  // a press leaves nothing ticked.
+  const settleOff = !hasSelection || props.bulkBusy || undefined;
+  const header = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = header.current;
+    // With nothing left to decide the header goes. The tab keeps the focus,
+    // which the Settings dialog would take.
+    return () => {
+      if (node?.contains(document.activeElement))
+        node.closest<HTMLElement>('[role="tabpanel"]')?.focus();
+    };
+  }, []);
 
   return (
-    <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-1.5 @min-[26rem]/approval:h-12 @min-[26rem]/approval:flex-nowrap @min-[26rem]/approval:py-0">
-      <div className="flex min-w-0 basis-full items-center gap-2 @min-[26rem]/approval:flex-1 @min-[26rem]/approval:basis-auto">
+    <div
+      ref={header}
+      className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-1.5"
+    >
+      <div className="flex items-center gap-2">
         <TooltipWrapper
           label={hasSelection ? "Clear selection" : null}
           side="top"
@@ -546,30 +548,18 @@ function AdminNeedsApprovalHeader(props: {
           />
         </TooltipWrapper>
         {hasSelection ? (
-          <span className="truncate text-ui-sm font-semibold tabular-nums">
+          <span className="text-ui-sm font-semibold tabular-nums">
             {props.selectedCount} selected
           </span>
-        ) : (
-          <>
-            <span className="truncate text-ui-sm font-semibold">
-              Needs approval
-            </span>
-            <UnreadCountBadge
-              count={props.rowsCount}
-              size="sm"
-              testId="skills-needs-approval-count"
-              corner={null}
-              noun="waiting"
-            />
-          </>
-        )}
+        ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         <Button
           type="button"
           variant="outline"
           size="sm"
-          disabled={!hasSelection || props.bulkBusy}
+          aria-disabled={settleOff}
+          className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
           onClick={props.onDecline}
         >
           {props.pendingChoice === "decline" ? <MutedAgentSpinner /> : null}
@@ -579,7 +569,8 @@ function AdminNeedsApprovalHeader(props: {
           type="button"
           variant={hasSelection ? "default" : "outline"}
           size="sm"
-          disabled={!hasSelection || props.bulkBusy}
+          aria-disabled={settleOff}
+          className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
           onClick={props.onAccept}
         >
           {props.pendingChoice === "accept" ? <MutedAgentSpinner /> : null}
@@ -626,10 +617,7 @@ function NeedsApprovalRow(props: {
   const kindLabel = waitingRowKindLabel(row.skill, row.changes);
   const competing = row.changes.length > 1;
   const reachPlaces = nonEmptyPlaces(row.places);
-  const customizedTooltip = customizedTooltipFor(
-    skillDisplaySourceOf(row.skill),
-    row.skill.mode,
-  );
+  const { source } = row.skill;
   return (
     <div
       className={cn(
@@ -661,15 +649,15 @@ function NeedsApprovalRow(props: {
         </span>
         <span className="col-span-2 col-start-1 row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 @min-[47.5rem]/approval:col-span-1 @min-[47.5rem]/approval:col-start-2 @min-[47.5rem]/approval:row-start-1 @min-[47.5rem]/approval:flex-nowrap">
           <span className="min-w-0 truncate font-medium">{name}</span>
-          {row.customized ? (
+          {source !== null && source.customized ? (
             <TooltipWrapper
-              label={customizedTooltip}
+              label={customizedMark(source, row.skill.mode).tooltip}
               side="top"
               sideOffset={undefined}
               align="center"
             >
               <Badge variant="warning" className="shrink-0">
-                {CUSTOMIZED_MARK.label}
+                {CUSTOMIZED}
               </Badge>
             </TooltipWrapper>
           ) : null}
@@ -725,7 +713,7 @@ interface BulkConfirmSpec {
   readonly primaryLabel: string | null;
   readonly primaryTargets: readonly WaitingRow[];
   readonly competing: readonly WaitingRow[];
-  readonly customizedCallouts: readonly WaitingRow[];
+  readonly customizedCallouts: readonly CustomizedUpdate[];
   readonly summaryLead: string | null;
   readonly summaryRows: readonly WaitingRow[];
 }
@@ -878,21 +866,18 @@ function BulkSettleConfirmDialog(props: {
               body={competingCalloutBody(props.kind, row)}
             />
           ))}
-          {spec.customizedCallouts.map((row) => {
-            const source = sourceUpdateName(row.changes[0]) ?? "Traycer";
-            return (
-              <WarningCallout
-                key={row.skill.skillId}
-                name={skillName(row.skill)}
-                badge={CUSTOMIZED_MARK.label}
-                body={
-                  props.personal
-                    ? `Accepting replaces your edits with ${possessive(source)} version.`
-                    : `Accepting replaces your team's edits with ${possessive(source)} version.`
-                }
-              />
-            );
-          })}
+          {spec.customizedCallouts.map(({ row, source }) => (
+            <WarningCallout
+              key={row.skill.skillId}
+              name={skillName(row.skill)}
+              badge={CUSTOMIZED}
+              body={
+                props.personal
+                  ? `Accepting replaces your edits with ${possessive(source)} version.`
+                  : `Accepting replaces your team's edits with ${possessive(source)} version.`
+              }
+            />
+          ))}
           {spec.summaryLead === null ? null : (
             <p className="text-ui-sm text-muted-foreground">
               {spec.summaryLead}{" "}

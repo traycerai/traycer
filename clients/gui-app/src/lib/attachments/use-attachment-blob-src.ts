@@ -11,7 +11,6 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import type { FetchArtifactAttachmentFound } from "@traycer/protocol/host/epic/artifact-attachment";
 
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   buildScopedImageCacheKey,
   type ImageBytesFetcher,
@@ -35,7 +34,6 @@ import {
 } from "@/lib/attachments/artifact-attachment-scope-context";
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { readHeldEpicAttachmentBytes } from "@/lib/epic-replica-reads";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 export type AttachmentBlobSrcState =
@@ -228,9 +226,9 @@ function bytesFromFoundAttachment(
  *
  * `null` for every "not obtainable here" answer - the host said `missing`, the
  * host predates the method, or there is no artifact scope / no reachable host -
- * so the caller can fall through. It THROWS for transient failures, which keeps
- * the image blob cache's retry ladder alive for bytes that are one publish
- * away.
+ * so the caller can report it unavailable. It THROWS for transient failures,
+ * which keeps the image blob cache's retry ladder alive for bytes that are one
+ * publish away.
  *
  * While the host answers `downloading`, it asks again on the downloading lane's
  * backoff inside this one call, so the wait spends none of the ladder's
@@ -324,12 +322,10 @@ export function useEpicImageFetcher(): ScopedImageBytesFetcher {
         buildScopedImageCacheKey(viewerScopeKey, h),
         signal,
       );
-      if (fromHost !== null) return fromHost;
-      const held = await readHeldEpicAttachmentBytes(handle, h);
-      if (held === null) {
+      if (fromHost === null) {
         throw new Error(`Image attachment ${h} unavailable`);
       }
-      return { bytes: new Uint8Array(held), mediaType: null };
+      return fromHost;
     },
     [handle, scope, viewerScopeKey],
   );
@@ -397,23 +393,6 @@ function signalUntilIdentityChanges(
   callerSignal.addEventListener("abort", forward);
   identitySignal.addEventListener("abort", forward);
   return { signal: controller.signal, clear: detach };
-}
-
-/** Checks the local attachment replica once the opened task can describe it. */
-export function useEpicAttachmentBytesPresence():
-  | ((hash: string) => boolean)
-  | null {
-  const handle = useMaybeOpenEpicHandle();
-  const snapshotLoaded = useMaybeEpicStore(
-    (state) => state.snapshotLoaded,
-    false,
-  );
-  const hasAttachmentBytes = useCallback(
-    (hash: string) =>
-      handle?.store.getState().hasAttachmentBytes(hash) === true,
-    [handle],
-  );
-  return handle !== null && snapshotLoaded ? hasAttachmentBytes : null;
 }
 
 /**

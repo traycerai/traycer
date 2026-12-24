@@ -12,6 +12,7 @@ import {
 import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuses-epic-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { taskRefusesAccess } from "@/stores/epics/open-epic/task-access";
 import {
   clearChatOwnerRetry,
   holdsPoolReader,
@@ -71,7 +72,7 @@ import {
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { appLogger } from "@/lib/logger";
+import { appLogger, describeLogError } from "@/lib/logger";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   createChatSessionStore,
@@ -109,7 +110,10 @@ import {
   readChatPowers,
   readChatPowersFacts,
 } from "@/lib/bots-in-tasks/use-chat-powers";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import {
   type ChatOpenExpectationEntry,
   isOwnerlessReferenceTile,
@@ -469,38 +473,85 @@ export function releaseMovedChatSessions(
  * arrives on its task's status lane: leased, warm, or kept for one tile. A
  * surface mounted then ends its own (`useSetAsideChat`); this ends the rest,
  * above all a warm session whose last surface has already gone, whose stream
- * would otherwise stay open until it aged out. Each open task's store is
- * watched while the task registry holds it.
+ * would otherwise stay open until it aged out.
  */
-const setAsideWatches = new Map<OpenEpicStoreHandle, () => void>();
+function releaseSetAsideChats(
+  handle: OpenEpicStoreHandle,
+  state: OpenEpicState,
+): void {
+  const laneHostId = getEpicSessionHandleHostId(handle);
+  registry.forceReleaseWhere(handle.epicId, (chatId, hostId, session) => {
+    const chatHostId = sessionChatHostIds.get(session) ?? hostId;
+    return (
+      chatPowersIn(
+        state,
+        { chatId, hostId: chatHostId },
+        laneHostId,
+        readChatPowersFacts(chatId, chatHostId, laneHostId),
+      ) === "set-aside"
+    );
+  });
+}
+
+/** Each open task's store is watched while the task registry holds it. */
+const openTaskWatches = new Map<OpenEpicStoreHandle, () => void>();
+
+/**
+ * A chat asked for before its task could be opened is refused, and its stream
+ * waits longer after each refusal. Once the task has loaded, each refused chat
+ * asks again at once instead of sitting out that wait: one try, and a further
+ * refusal waits as before. A chat still on its first try, one that has loaded
+ * and one closed for good are left alone. So is one whose computer never
+ * answered: the task can load from elsewhere, which says nothing about it.
+ *
+ * A session no tile holds asks too: while the task's own screen covers the
+ * canvas its chat is one of those, and the tile that comes back joins the
+ * stream as it stands.
+ */
+function retryRefusedChats(epicId: string): void {
+  for (const handle of registry.listHandles()) {
+    if (handle.epicId !== epicId) continue;
+    const state = handle.store.getState();
+    if (
+      state.snapshotLoaded ||
+      (state.preSnapshotRetries?.code ?? null) === null ||
+      state.fatalClose !== null
+    )
+      continue;
+    try {
+      state.retry();
+    } catch (cause) {
+      // The session is back in its closed state, where the tile offers a
+      // retry. The other chats, and the task's own update, go on.
+      appLogger.warn("[chat-session] retry after the task loaded failed", {
+        epicId,
+        chatId: handle.chatId,
+        error: describeLogError(cause),
+      });
+    }
+  }
+}
 
 getOpenEpicRegistry().subscribe(() => {
   const live = new Set(getOpenEpicRegistry().liveHandles());
-  for (const [handle, unwatch] of Array.from(setAsideWatches)) {
+  for (const [handle, unwatch] of Array.from(openTaskWatches)) {
     if (live.has(handle)) continue;
     unwatch();
-    setAsideWatches.delete(handle);
+    openTaskWatches.delete(handle);
   }
   for (const handle of live) {
-    if (setAsideWatches.has(handle)) continue;
-    setAsideWatches.set(
+    if (openTaskWatches.has(handle)) continue;
+    openTaskWatches.set(
       handle,
       handle.store.subscribe((state, prior) => {
-        if (state.chatMigration.result === prior.chatMigration.result) return;
-        const laneHostId = getEpicSessionHandleHostId(handle);
-        registry.forceReleaseWhere(handle.epicId, (chatId, hostId, session) => {
-          const chatHostId = sessionChatHostIds.get(session) ?? hostId;
-          return (
-            chatPowersIn(
-              state,
-              { chatId, hostId: chatHostId },
-              laneHostId,
-              readChatPowersFacts(chatId, chatHostId, laneHostId),
-            ) === "set-aside"
-          );
-        });
+        if (state.chatMigration.result !== prior.chatMigration.result)
+          releaseSetAsideChats(handle, state);
+        if (state.snapshotLoaded && !prior.snapshotLoaded)
+          retryRefusedChats(handle.epicId);
       }),
     );
+    if (handle.store.getState().snapshotLoaded)
+      retryRefusedChats(handle.epicId);
   }
 });
 
@@ -1707,6 +1758,10 @@ function useChatSessionBinding(
               redialHostForRetry(servingHostId);
             },
             fatalCloseNotification,
+            taskRefusesAccess: () => {
+              const epic = getOpenEpicRegistry().peek(factoryEpicId);
+              return epic === null || taskRefusesAccess(epic.store.getState());
+            },
             openedByAddress: expectation !== null,
             backgroundRecovery,
             ...(fromPool

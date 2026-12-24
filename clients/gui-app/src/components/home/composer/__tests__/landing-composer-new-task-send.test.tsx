@@ -35,7 +35,10 @@ import {
 import type { EpicExistenceVerdict } from "@/lib/epics/epic-existence-poll";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
-import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -90,6 +93,11 @@ import {
   installComposerWebLocks,
   removeComposerWebLocks,
 } from "@/stores/composer/__tests__/composer-web-locks-fixture";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 
 const lostAnswer = vi.hoisted(() => ({
   enabled: false,
@@ -150,24 +158,32 @@ const world = vi.hoisted(() => ({
 
 vi.mock(
   "@traycer-clients/shared/host-client/host-connection-registry",
-  async (importOriginal) => ({
-    ...(await importOriginal<object>()),
-    readHostDirectoryEntry: (hostId: string) => {
-      const owner = world.owners[hostId];
-      if (owner === undefined) return null;
-      return hostId === "host-test"
-        ? { hostId, label: "Test PC", kind: "local", owner }
-        : {
-            hostId,
-            label: hostId,
-            kind: "remote",
-            owner,
-            sandbox: null,
-            remoteStatus: null,
-            publicKey: `${hostId}-key`,
-          };
-    },
-  }),
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-connection-registry")
+      >();
+    return {
+      ...actual,
+      readHostDirectoryEntry: (hostId: string) => {
+        const owner = world.owners[hostId];
+        // A computer this file names no owner for is read from the rows a
+        // test installed.
+        if (owner === undefined) return actual.readHostDirectoryEntry(hostId);
+        return hostId === "host-test"
+          ? { hostId, label: "Test PC", kind: "local", owner }
+          : {
+              hostId,
+              label: hostId,
+              kind: "remote",
+              owner,
+              sandbox: null,
+              remoteStatus: null,
+              publicKey: `${hostId}-key`,
+            };
+      },
+    };
+  },
 );
 
 /** A new id each test: a deleted draft's id is retired and is not drawn again. */
@@ -1370,22 +1386,25 @@ it("keeps queued and unfinished follow-ups as editable draft paragraphs after cl
   expect(createEpic).toHaveBeenCalledTimes(1);
 });
 
-it("retries a refused create, and the draft stays editable with its text after another refusal", async () => {
+it("shows the host's refusal, retries, and keeps the draft editable with its text after another refusal", async () => {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
   markOpenedDraftAsNewTask(DRAFT_ID);
   mountComposer(DRAFT_ID, null);
   await prepareComposerContent();
   vi.useFakeTimers();
-  createEpic.mockResolvedValue({ refusal: { message: "not now" } });
+  const message = "This computer can’t open its local store.";
+  createEpic.mockResolvedValue({
+    refusal: { kind: "local-store-unavailable", message, remedy: "Repair it." },
+  });
 
   press();
   await advance(0);
-  expect(screen.getByRole("alert").textContent).toContain(
-    "Couldn’t confirm delivery",
-  );
+  expect(screen.getByRole("alert").textContent).toContain(message);
+  expect(screen.queryByText(/confirm delivery/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await advance(0);
   expect(createEpic).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("alert").textContent).toContain(message);
   expect(taskReservationsSnapshot().has(DRAFT_ID)).toBe(false);
   expect(
     screen.getByRole<HTMLButtonElement>("button", { name: "Submit landing" })
@@ -1393,6 +1412,44 @@ it("retries a refused create, and the draft stays editable with its text after a
   ).toBe(false);
   expect(draftText()).toBe("hello");
 });
+
+it.each([
+  {
+    computer: "a sandbox",
+    hostId: "host-sandbox",
+    sentence:
+      "This sandbox's disk is full. Free up some space, then send again in a minute.",
+  },
+  {
+    computer: "any other computer",
+    hostId: "host-mine",
+    sentence:
+      "The host computer is out of disk space. Free some space on it, then try again.",
+  },
+])(
+  "names the full disk in the unsent notice on $computer, and Retry sends again",
+  async ({ hostId, sentence }) => {
+    installHostDirectoryRows([sandboxHostEntry("host-sandbox", ACME)]);
+    onTestFinished(resetHostDirectoryRows);
+    createEpic.mockRejectedValue(
+      new HostRpcError({
+        code: "E_HOST_STORAGE_FULL",
+        message: "ENOSPC: no space left on device",
+        requestId: "full-disk-create",
+        method: "epic.create",
+        fatalDetails: null,
+      }),
+    );
+    await newTaskOn(hostId);
+
+    press();
+    await advance(0);
+    expect(within(screen.getByRole("alert")).getByText(sentence)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advance(0);
+    expect(createEpic).toHaveBeenCalledTimes(2);
+  },
+);
 
 it("reserves the task's tab at the press and releases it with the draft back when the create is refused", async () => {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);

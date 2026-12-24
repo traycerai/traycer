@@ -746,7 +746,7 @@ function CourierCreateThreadButton(props: {
     <BubbleActionButton
       label="Create thread"
       onClick={() => {
-        siblings.start(cut);
+        siblings.start(cut, anchor.text);
       }}
     >
       <MessageSquarePlus className="size-3.5" aria-hidden />

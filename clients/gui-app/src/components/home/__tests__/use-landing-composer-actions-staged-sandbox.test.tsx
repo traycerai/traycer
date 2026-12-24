@@ -18,6 +18,7 @@ import {
 } from "@/components/home/hooks/use-landing-composer-actions";
 import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { STAGED_ATTACH_FAILED_COPY } from "@/hooks/epic/use-epic-attach-environment-mutation";
 import { TEAM_PLAN_REQUIRED_MESSAGE } from "@traycer-clients/shared/host-client/task-environment-attachment";
 import {
   HostMethodVersionUnsatisfiedError,
@@ -555,7 +556,7 @@ const BACK_IN_COMPOSER_LINE =
   "Couldn't send your message. It's back in the composer.";
 const NOT_SENT_LINE = "Couldn't send your message.";
 const SAVED_IN_DRAFTS_LINE =
-  "Your message wasn't sent; it's saved in your drafts.";
+  "Your message wasn't sent. It's saved in your drafts.";
 const STORAGE_FULL_LINE =
   "The host computer is out of disk space. Free some space on it, then try again.";
 
@@ -1194,7 +1195,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     queryClient.clear();
   });
 
-  it("continues when the placement host does not support team attachment", async () => {
+  it("gives the message back when the placement host does not support team attachment", async () => {
     useStagedSandboxStore.getState().stage(SURFACE, TEAM_TARGET);
     landingMocks.request.mockImplementation((method: string) => {
       if (method === "epic.attachEnvironment") {
@@ -1227,7 +1228,10 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     });
 
     await waitFor(() => {
-      expect(onlyPendingSend().epicConfirmed).toBe(true);
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    expect(useLandingDraftStore.getState().drafts[0]).toMatchObject({
+      content: MESSAGE_CONTENT,
     });
     expect(landingMocks.request.mock.calls.map(([method]) => method)).toEqual([
       "epic.create",
@@ -2116,18 +2120,13 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
   it("returns the team plan refusal with the message in the composer", async () => {
     expect(
       await toastsFromRefusal("composer", teamPlanRequiredRefusal()),
-    ).toEqual([
-      errorToast("This team needs the Sync plan before it can share tasks."),
-    ]);
+    ).toEqual([errorToast(STAGED_ATTACH_FAILED_COPY)]);
   });
 
   it("shows the team plan refusal and saves the message when the composer holds a newer message", async () => {
     expect(
       await toastsFromRefusal("drafts", teamPlanRequiredRefusal()),
-    ).toEqual([
-      DRAFTS_TOAST,
-      errorToast("This team needs the Sync plan before it can share tasks."),
-    ]);
+    ).toEqual([DRAFTS_TOAST, errorToast(STAGED_ATTACH_FAILED_COPY)]);
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
     expect(useLandingDraftStore.getState().drafts[0]).toMatchObject({
       content: MESSAGE_CONTENT,
@@ -2314,6 +2313,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
   it.each([
     ["a task still being set up", attachBusy()],
     ["a plain failure", attachRefusal("RPC_ERROR")],
+    ["the team's plan", teamPlanRequiredRefusal()],
   ] as const)(
     "says only that the message was not sent when nothing was returned (%s)",
     async (_label, error) => {

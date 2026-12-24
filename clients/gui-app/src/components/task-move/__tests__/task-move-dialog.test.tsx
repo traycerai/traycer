@@ -225,6 +225,47 @@ describe("task move review", () => {
     expect(screen.queryByLabelText(/OAuth/i)).toBeNull();
   });
 
+  it("shows a link that keeps running without pause guidance beside one that will pause", async () => {
+    const inputs = harness.inputs;
+    if (inputs === null || inputs.preview === null)
+      throw new Error("expected move preview");
+    harness.inputs = {
+      ...inputs,
+      preview: {
+        ...inputs.preview,
+        bindingImpacts: [
+          {
+            chatId: "c-api",
+            provider: "linear",
+            scopeLabel: "OPS Operations",
+            outcome: "may_pause",
+            keepsRunning: true,
+            canConnectToPrevent: false,
+          },
+          {
+            chatId: "c-api",
+            provider: "linear",
+            scopeLabel: "ENG Engineering",
+            outcome: "will_pause",
+            canConnectToPrevent: false,
+          },
+        ],
+      },
+    };
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Details" }));
+    const kept = (await screen.findByText("Linear · OPS Operations")).closest(
+      "li",
+    );
+    expect(kept?.textContent).toContain("Keeps running");
+    expect(kept?.textContent).not.toContain(
+      "Recreate in Bot Settings after move",
+    );
+    const paused = screen.getByText("Linear · ENG Engineering").closest("li");
+    expect(paused?.textContent).toContain("Will pause");
+  });
+
   it("shows the workspace re-linking guidance and a real Slack controls summary", async () => {
     const inputs = harness.inputs;
     if (inputs === null || inputs.preview === null)

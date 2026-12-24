@@ -38,6 +38,7 @@ import {
   type HostInstance,
   type ReleasedSignOn,
   type SignInAuthority,
+  type SignInVerdict,
   type SignInWriteCheck,
 } from "../released-sign-on";
 import { OPEN_AUTHZ_SESSION_GRANT_VERSION } from "@traycer/protocol/host-transport/mux";
@@ -403,7 +404,7 @@ export type SignInBudgetedGrantProvider = (
   attempt: AttachGrantAttempt,
 ) => Promise<AttachGrantProvision | AttachGrantWithheld>;
 
-type SignInRefreshOutcome = RevalidateOutcome | "adopted";
+type SignInRefreshOutcome = RevalidateOutcome | "adopted" | SignInVerdict;
 
 function dialSequence(owner: HostInstance): DialSequence {
   let spent = false;
@@ -777,11 +778,7 @@ function createReleasedSignOnSessionAuth(
         recovery
           .revalidateForReconnect(sequence.owner, null, stillAsked)
           .then((outcome) =>
-            outcome === "process-replaced"
-              ? "network-error"
-              : typeof outcome === "object"
-                ? "rejected"
-                : outcome,
+            outcome === "process-replaced" ? "network-error" : outcome,
           ),
       stillAsked,
     );

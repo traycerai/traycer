@@ -139,6 +139,8 @@ describe("a window's connections to the server pool", () => {
         onDocAck: () => undefined,
         onAwareness: () => undefined,
         onUnavailable: () => undefined,
+        onSessionRecords: () => {},
+        onPlacedRefused: () => {},
         onBodySync: () => undefined,
         onConnectionStatus: () => undefined,
       },
@@ -158,7 +160,7 @@ describe("a window's connections to the server pool", () => {
     windowDoc.getText("body").insert(0, WORD);
     const word = typed.at(0);
     if (word === undefined) throw new Error("expected the typed update");
-    client.applyUpdate(DOC_GUID, word);
+    client.applyUpdate(DOC_GUID, word, null);
 
     // Connection 1 drops with the word still in flight; connection 2 gets its copy.
     await waitFor(() => expect(pool.stalledCount).toBe(1));
@@ -170,7 +172,7 @@ describe("a window's connections to the server pool", () => {
 
     // The window sends the same word again on connection 2, then the stalled
     // bytes of connection 1 reach the pool.
-    client.applyUpdate(DOC_GUID, word);
+    client.applyUpdate(DOC_GUID, word, null);
     await waitFor(() => expect(pool.saved).toHaveLength(1));
     pool.deliverStalled();
 

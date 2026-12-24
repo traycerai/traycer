@@ -1878,7 +1878,8 @@ function RootDragOverlay() {
   const host =
     headerTab === null
       ? null
-      : document.querySelector("[data-strip-drag-overlay-host]");
+      : (document.querySelector("nav [data-strip-drag-overlay-host]") ??
+        document.querySelector("[data-strip-drag-overlay-host]"));
   const overlay = (
     <DragOverlay dropAnimation={null} modifiers={ROOT_DRAG_OVERLAY_MODIFIERS}>
       <EpicRootDragOverlayContent />

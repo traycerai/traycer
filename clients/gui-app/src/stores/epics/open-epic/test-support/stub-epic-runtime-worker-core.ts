@@ -14,7 +14,6 @@ export function stubCore(
   overrides: Partial<EpicRuntimeWorkerCore>,
 ): EpicRuntimeWorkerCore {
   const base: EpicRuntimeWorkerCore = {
-    readAttachmentBytes: () => Promise.resolve(null),
     materializeBody: () => Promise.resolve(null),
     applyBodyAwareness: () => {},
     releaseBody: () => ({ released: true, reason: null }),
@@ -35,8 +34,6 @@ export function stubCore(
     applyCommand: () => {},
     enqueueWriteCommand: () => Promise.resolve({ outcome: "refused" as const }),
     adoptReplacementWrites: () => false,
-    awaitAttachmentBytes: () => Promise.resolve(null),
-    cancelAttachmentAwait: () => false,
     readPendingChatCreations: () => [],
     dispose: () => {},
   };

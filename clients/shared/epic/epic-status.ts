@@ -1,3 +1,4 @@
+import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type { EpicArtifactSync } from "@traycer/protocol/host/epic/status-subscribe";
 import type {
   EpicCloudFreshness,
@@ -45,6 +46,12 @@ export type EpicCloudSyncDurability = {
    * not reported.
    */
   readonly outboundSyncBlocked: boolean | undefined;
+  /**
+   * The reader's own changes that were accepted at first and refused later
+   * (`epic.status.subscribe@1.3`): always the whole list, until each is
+   * dismissed on the host. `undefined` is a host that does not report them.
+   */
+  readonly refusedChanges: readonly RefusedChange[] | undefined;
 };
 
 /**
@@ -65,4 +72,5 @@ export const NO_CLOUD_SYNC_DURABILITY: EpicCloudSyncDurability = {
   artifactSync: undefined,
   liveUpdatesDelayed: undefined,
   outboundSyncBlocked: undefined,
+  refusedChanges: undefined,
 };

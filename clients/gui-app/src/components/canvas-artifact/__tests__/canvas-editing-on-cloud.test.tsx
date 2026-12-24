@@ -1,7 +1,7 @@
 // The canvas editor on a task whose server is Traycer cloud, or a computer.
 // The REAL surface, selection provider, panels and editing overlay over a real
 // Y.Doc, with the REAL `useArtboardEdit` over a real `HostClient`: a recording
-// transport per peer, the tile's requester naming the pool on the cloud and a
+// transport per peer, the task's own client naming the pool on the cloud and a
 // computer otherwise. Only the boundaries are stand-ins: the sandboxed iframe
 // (the test plays the page by calling the props the frame was given) and
 // xyflow's measuring.
@@ -12,18 +12,12 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Fragment, type ComponentType, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeProps } from "@xyflow/react";
-import type * as Y from "yjs";
 import { parseHtmlSource } from "@traycer/html-source";
-import {
-  openCanvasLayout,
-  readCanvasLayout,
-} from "@traycer/protocol/persistence/epic/canvas-layout";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -32,6 +26,10 @@ import {
   poolEntry,
   remoteEntry,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { SandboxFrameProps } from "@/components/sandbox/sandbox-frame";
@@ -58,7 +56,11 @@ import {
   useCanvasSelectionStore,
   type CanvasSelection,
 } from "../canvas-selection-store";
-import { ARTIFACT_ID, docFromFixture } from "./canvas-fixtures";
+import {
+  ARTIFACT_ID,
+  storeFromFixture,
+  type FixtureCanvasStore,
+} from "./canvas-fixtures";
 import {
   canvasElement,
   disposeBridges,
@@ -66,12 +68,12 @@ import {
 } from "./canvas-edit-test-support";
 
 const mocks = vi.hoisted(() => ({
-  tileClient: null as HostClient<HostRpcRegistry> | null,
+  taskClient: null as HostClient<HostRpcRegistry> | null,
 }));
 
-// The tile's own client: a requester of the pool or of a computer.
-vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => mocks.tileClient,
+// The task's own client: a requester of the pool or of a computer.
+vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
+  useEpicSessionHostClient: () => mocks.taskClient,
 }));
 // The epic the tile belongs to, read by the edit's request.
 vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => {
@@ -85,17 +87,6 @@ vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => {
     >()),
     useOpenEpicHandle: () => handle,
   };
-});
-// The inspector, which holds the properties panel, the code tab and the tweaks,
-// is parked behind a constant; this suite is about what it does on the cloud,
-// so it switches the constant on, as the editor's own suite does for its one
-// describe that exercises it.
-vi.mock("../canvas-model", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../canvas-model")>();
-  return Object.defineProperty({ ...actual }, "CANVAS_INSPECTOR_ENABLED", {
-    enumerable: true,
-    get: () => true,
-  });
 });
 vi.mock("../canvas-annotation-action", () => ({
   CanvasAnnotationAction: () => null,
@@ -262,9 +253,9 @@ function pageBridge() {
 }
 
 let messenger: MockHostMessenger<HostRpcRegistry>;
-let doc: Y.Doc;
+let store: FixtureCanvasStore;
 
-/** A real client over a recording transport, as the tile's requester of `hostId`. */
+/** A real client over a recording transport, as the task's requester of `hostId`. */
 function startHost(hostId: string): void {
   messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -301,11 +292,11 @@ function startHost(hostId: string): void {
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
-  mocks.tileClient = spine.createRequesterForHostId(hostId);
+  mocks.taskClient = spine.createRequesterForHostId(hostId);
 }
 
 function mountEditing() {
-  doc = docFromFixture({
+  store = storeFromFixture({
     pages: [{ id: "flow", name: "Flow" }],
     boards: { [HOME]: { x: 0, y: 0, w: 640, h: 400, title: "Home" } },
     notes: {},
@@ -334,8 +325,7 @@ function mountEditing() {
     head: { files, capturedAt: 0 },
   };
   const binding: CanvasArtifactFixture = {
-    doc,
-    awareness: null,
+    store,
     user: { name: "Ada", color: "#112233" },
     treePath: "wiring",
     readSpan,
@@ -393,20 +383,10 @@ function select(selection: CanvasSelection): void {
 
 async function openTileOn(hostId: string) {
   startHost(hostId);
+  recordNegotiatedHostMethods(hostId, ["epic.editArtboard"]);
   const bridge = mountEditing();
   select(selectionOf(headline()));
   await loadPage(bridge);
-  // Picking the board opens the inspector on it, over the selected element.
-  fireEvent.click(screen.getByRole("button", { name: `Pick board:${HOME}` }));
-}
-
-function pasteMarkup(): void {
-  fireEvent.paste(screen.getByRole("group", { name: "Canvas pane" }), {
-    clipboardData: {
-      files: [],
-      getData: (type: string) => (type === "text/html" ? "<p>pasted</p>" : ""),
-    },
-  });
 }
 
 function editFrames(): string[] {
@@ -429,41 +409,42 @@ afterEach(() => {
   disposeBridges();
   vi.restoreAllMocks();
   useCanvasSelectionStore.getState().clear();
-  mocks.tileClient = null;
+  mocks.taskClient = null;
+  resetNegotiatedManifests();
 });
 
-describe("the canvas editor on a tile whose task Traycer cloud holds", () => {
-  it("shows Connect a computer in the panel and in place of the text editor, disables the properties controls, ignores a paste and sends no edit", async () => {
-    await openTileOn(POOL_HOST_ID);
-
-    expect(
-      await screen.findAllByTestId("canvas-properties-computer-needed"),
-    ).toHaveLength(1);
-    const panel = await screen.findByRole("region", {
-      name: "Element properties",
-    });
-    const controls = within(panel).queryAllByRole("textbox");
-    expect(controls.length).toBeGreaterThan(0);
-    for (const control of controls) {
-      expect(control.hasAttribute("disabled")).toBe(true);
-    }
-
-    pasteMarkup();
-    act(() => {
+describe.each([
+  { peer: "Traycer cloud", hostId: POOL_HOST_ID },
+  { peer: "a computer", hostId: COMPUTER.hostId },
+])("the canvas editor on a tile whose task $peer holds", ({ hostId }) => {
+  it("sends a text retyped in the double-click field there as an edit", async () => {
+    await openTileOn(hostId);
+    await act(async () => {
       homeFrame().onDoubleClick?.(headline());
+      await Promise.resolve();
     });
+    const field = await screen.findByRole("textbox", {
+      name: "Edit element text",
+    });
+    expect(field).toHaveProperty("value", "Welcome home");
 
-    expect(
-      await screen.findByTestId("canvas-retype-computer-needed"),
-    ).toBeTruthy();
-    expect(
-      screen.queryByRole("textbox", { name: "Edit element text" }),
-    ).toBeNull();
-    expect(editFrames()).toEqual([]);
+    fireEvent.change(field, { target: { value: "Welcome back" } });
+    fireEvent.keyDown(field, { code: "Enter" });
+
+    await waitFor(() => {
+      expect(editFrames()).toEqual(["epic.editArtboard"]);
+    });
+    const sent = messenger.calls.find(
+      (call) => call.method === "epic.editArtboard",
+    );
+    expect(sent?.authority.endpoint.hostId).toBe(hostId);
+    expect(sent?.params).toMatchObject({
+      edit: { kind: "set-text-node", text: "Welcome back" },
+    });
   });
 
-  it("still moves a board: its room update is written", async () => {
-    await openTileOn(POOL_HOST_ID);
+  it("moves a board: the edit goes to the server, not to the board file", async () => {
+    await openTileOn(hostId);
     const node = flow.nodes.find(
       (candidate) => candidate.id === `board:${HOME}`,
     );
@@ -477,68 +458,10 @@ describe("the canvas editor on a tile whose task Traycer cloud holds", () => {
       dragStop(new MouseEvent("mouseup"), moved, [moved]);
     });
 
-    expect(
-      readCanvasLayout(openCanvasLayout(doc, ARTIFACT_ID)).boards[HOME],
-    ).toMatchObject({ x: 300, y: 40 });
+    expect(store.getLatestLayout().boards[HOME]).toMatchObject({
+      x: 300,
+      y: 40,
+    });
     expect(editFrames()).toEqual([]);
-  });
-});
-
-describe("the canvas editor on a tile whose task a computer holds", () => {
-  it("enables the properties controls and sends an edit to the computer", async () => {
-    await openTileOn(COMPUTER.hostId);
-
-    const panel = await screen.findByRole("region", {
-      name: "Element properties",
-    });
-    expect(
-      screen.queryByTestId("canvas-properties-computer-needed"),
-    ).toBeNull();
-    const fields = within(panel).getAllByRole("textbox");
-    expect(fields.some((field) => !field.hasAttribute("disabled"))).toBe(true);
-    const field = fields.find(
-      (candidate) => !candidate.hasAttribute("disabled"),
-    );
-    if (field === undefined) throw new Error("no enabled field");
-
-    fireEvent.change(field, { target: { value: "20px" } });
-    fireEvent.blur(field);
-
-    await waitFor(() => {
-      expect(editFrames()).toEqual(["epic.editArtboard"]);
-    });
-    expect(
-      messenger.calls.find((call) => call.method === "epic.editArtboard")
-        ?.authority.endpoint.hostId,
-    ).toBe(COMPUTER.hostId);
-  });
-
-  it("sends a pasted element to the computer as an edit", async () => {
-    await openTileOn(COMPUTER.hostId);
-
-    pasteMarkup();
-
-    await waitFor(() => {
-      expect(editFrames()).toEqual(["epic.editArtboard"]);
-    });
-    expect(
-      messenger.calls.find((call) => call.method === "epic.editArtboard")
-        ?.params,
-    ).toMatchObject({
-      edit: { kind: "insert-html-after", html: "<p>pasted</p>" },
-    });
-  });
-
-  it("opens the text editor on a double-click", async () => {
-    await openTileOn(COMPUTER.hostId);
-
-    await act(async () => {
-      homeFrame().onDoubleClick?.(headline());
-      await Promise.resolve();
-    });
-
-    expect(
-      await screen.findByRole("textbox", { name: "Edit element text" }),
-    ).toHaveProperty("value", "Welcome home");
   });
 });

@@ -17,6 +17,7 @@ import {
   swapTerminalRequest,
 } from "@/lib/sandboxes/pending-stage-storage";
 import { suggestionIsEditable } from "@/components/composer/use-pool-sandbox-default";
+import { stageIsRestingPick } from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { sandboxSetupStageTarget } from "@/lib/sandboxes/sandbox-setup-draft-stage";
 import {
   readStagedSandbox,
@@ -270,13 +271,14 @@ function useReturnedSandboxStage(
   const teardowns = useStagedSandboxStore((state) => state.teardowns);
   useEffect(() => {
     // The live stores, not this render's: another composer or a pick may
-    // have moved since. Only a pool suggestion gives way to the returned
-    // sandbox.
+    // have moved since. Only a stage nobody picked there gives way to the
+    // returned sandbox: a pool suggestion, or the picked one asleep.
     if (surfaceKey === null) return;
     const existing = readStagedSandbox(surfaceKey);
     if (
       existing !== null &&
-      (returned === null || !suggestionIsEditable(existing))
+      (returned === null ||
+        !(suggestionIsEditable(existing) || stageIsRestingPick(existing)))
     )
       return;
     const staged = useStagedSandboxStore.getState();

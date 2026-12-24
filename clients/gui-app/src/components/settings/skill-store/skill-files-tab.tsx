@@ -9,10 +9,14 @@ import {
 } from "@/components/settings/panels/provider-skill-markdown";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { useSkillFileTextQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  useSkillFileTextQuery,
+  useTraycerSkillFileTextQuery,
+} from "@/hooks/skill-store/use-skill-store-reads";
 import type {
   SkillVersion,
   SkillVersionFile,
+  TraycerSkill,
 } from "@/lib/skill-store/skill-store-answers";
 import { NO_PREVIEW, READ_SKILL_FAILED } from "./skill-dialog-words";
 import {
@@ -65,11 +69,33 @@ export function SkillFilesTab(props: {
   );
 }
 
+/** The Skill tab of one of Traycer's skills: the files the list names. */
+export function TraycerSkillFilesTab(props: {
+  readonly environmentId: string;
+  readonly skill: TraycerSkill;
+}): ReactNode {
+  const [chosenPath, setChosenPath] = useState<string | null>(null);
+  return (
+    <SkillFilePane
+      files={props.skill.files}
+      chosenPath={chosenPath}
+      onChoose={setChosenPath}
+      renderFile={(file) => (
+        <TraycerSkillFileText
+          key={file.path}
+          environmentId={props.environmentId}
+          file={file}
+        />
+      )}
+    />
+  );
+}
+
 /**
- * Shared file tree and responsive preview for shipped and stored files: the
+ * Shared file tree and responsive preview for Traycer's and stored files: the
  * tree beside the text, or above it on a phone.
  */
-export function SkillFilePane<T extends { readonly path: string }>(props: {
+function SkillFilePane<T extends { readonly path: string }>(props: {
   readonly files: readonly T[];
   readonly renderFile: (file: T) => ReactNode;
   readonly chosenPath: string | null;
@@ -158,6 +184,25 @@ function SkillFileText(props: {
     version: props.version,
     sha256: props.file.sha256,
   });
+  return <ReadFileText path={props.file.path} text={text} />;
+}
+
+function TraycerSkillFileText(props: {
+  readonly environmentId: string;
+  readonly file: SkillVersionFile;
+}): ReactNode {
+  const text = useTraycerSkillFileTextQuery(
+    props.environmentId,
+    props.file.sha256,
+  );
+  return <ReadFileText path={props.file.path} text={text} />;
+}
+
+function ReadFileText(props: {
+  readonly path: string;
+  readonly text: UseQueryResult<string | null>;
+}): ReactNode {
+  const { text } = props;
   if (text.isError) {
     return (
       <TeamReadFailed
@@ -167,7 +212,7 @@ function SkillFileText(props: {
     );
   }
   if (text.data === undefined) return <MutedAgentSpinner />;
-  return <SkillFilePreview path={props.file.path} text={text.data} />;
+  return <SkillFilePreview path={props.path} text={text.data} />;
 }
 
 /**
@@ -175,7 +220,7 @@ function SkillFileText(props: {
  * matter as written above its body, because a skill's name, description and
  * other metadata live there and can change like the rest of it.
  */
-export function SkillFilePreview(props: {
+function SkillFilePreview(props: {
   readonly path: string;
   readonly text: string | null;
 }): ReactNode {

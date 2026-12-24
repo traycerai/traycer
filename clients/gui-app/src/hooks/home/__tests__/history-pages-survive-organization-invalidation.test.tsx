@@ -1,3 +1,7 @@
+import {
+  historyRowProvenance,
+  historyRowProvenanceLabel,
+} from "@/components/epics/history-row-provenance";
 import { type ReactNode, useEffect } from "react";
 import {
   afterEach,
@@ -61,6 +65,7 @@ const USER_ID = "user-test";
 
 type MockHostResponse = ListTasksResponse | LocalHistoryReadResponse;
 
+let pendingIds: string[] | undefined;
 const mockHostClient = {
   getActiveHostId: vi.fn(() => HOST_ID),
   getRequestContextUserId: vi.fn(() => USER_ID),
@@ -76,10 +81,43 @@ const mockHostClient = {
       _signal: AbortSignal | undefined,
     ): Promise<MockHostResponse> =>
       method === "epic.localHistory.read"
-        ? Promise.resolve(emptyLocalHistory())
+        ? Promise.resolve({
+            ...emptyLocalHistory(),
+            syncPendingTaskIds: pendingIds,
+          })
         : mockHostClient.request(method, params),
   ),
 };
+
+const contextState = vi.hoisted(() => {
+  let revision = 0;
+  let tasksById: ReadonlyMap<string, object> = new Map();
+  let refetchAction: () => Promise<void> = async () => {};
+  const listeners = new Set<() => void>();
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    version: () => revision,
+    rows: () => tasksById,
+    setRows(rows: ReadonlyMap<string, object>) {
+      tasksById = rows;
+      revision += 1;
+      for (const listener of listeners) listener();
+    },
+    setRefetch(action: () => Promise<void>) {
+      refetchAction = action;
+    },
+    async refetch() {
+      await refetchAction();
+    },
+  };
+});
+const worktreeState = vi.hoisted(() => ({
+  entries: [] as object[],
+  byEpicId: new Map<string, readonly object[]>(),
+}));
 
 const stream = vi.hoisted(() => {
   const listeners = new Map<string, (envelope: unknown) => void>();
@@ -163,13 +201,15 @@ vi.mock("@/hooks/host/use-host-query", async () => {
 
 vi.mock("@/hooks/worktree/use-task-worktree-metadata-query", () => ({
   useTaskWorktreeMetadata: () => ({
-    worktreesByEpicId: new Map(),
+    worktreesByEpicId: worktreeState.byEpicId,
     isFetching: false,
+    isSuccess: true,
     error: null,
   }),
   useWorktreeHostIndex: () => ({
-    worktrees: [],
+    worktrees: worktreeState.entries,
     isFetching: false,
+    isSuccess: true,
     error: null,
   }),
   useWorktreeHostActivityIndex: () => ({
@@ -179,16 +219,31 @@ vi.mock("@/hooks/worktree/use-task-worktree-metadata-query", () => ({
   }),
 }));
 
-vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
-  useEpicGetTaskContexts: () => ({
-    tasksById: new Map(),
-    localHomedTaskIds: new Set<string>(),
-    isFetching: false,
-    error: null,
-    refetch: () => Promise.resolve(),
-    refetchBatches: [],
-  }),
-}));
+vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useEpicGetTaskContexts: () => {
+      useSyncExternalStore(
+        (listener) => contextState.subscribe(listener),
+        contextState.version,
+        contextState.version,
+      );
+      return {
+        tasksById: contextState.rows(),
+        resolutionsById: new Map(),
+        pendingTaskIds: new Set<string>(),
+        localHomedTaskIds: new Set<string>(),
+        homeAnsweredTaskIds: new Set<string>(),
+        taskIdsWithHomeAnswer: new Set<string>(),
+        isFetching: false,
+        isPending: false,
+        error: null,
+        refetch: () => contextState.refetch(),
+        refetchBatches: [],
+      };
+    },
+  };
+});
 
 function baseView(): OrganizationView {
   return {
@@ -407,6 +462,11 @@ describe("history pages across an account History invalidation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     latest = null;
+    pendingIds = undefined;
+    contextState.setRows(new Map());
+    contextState.setRefetch(async () => {});
+    worktreeState.entries = [];
+    worktreeState.byEpicId = new Map();
     stream.listeners.clear();
     notifyManager.setScheduler((notify) => notify());
     onTestFinished(() => notifyManager.setScheduler(defaultScheduler));
@@ -468,6 +528,149 @@ describe("history pages across an account History invalidation", () => {
       expect(listedIds()).toContain("page-three-a");
     });
     expect(dispatchedCursors()).toContain("cursor-three");
+  });
+
+  it("refreshes a branch-only context and clears pending for empty then omitted id lists", async () => {
+    const taskId = "context-only-branch-task";
+    const worktree = {
+      worktreePath: "/repo/context-only",
+      repoLabel: "traycer/gui-app",
+      repoIdentifier: null,
+      branch: "feature-queue",
+      inUse: false,
+      uncommittedCount: 0,
+      gitRemovable: true,
+      scripts: null,
+      lastActivityAt: null,
+      owners: [
+        {
+          epicId: taskId,
+          ownerKind: "chat",
+          ownerId: "chat-context-only",
+          updatedAt: 1,
+        },
+      ],
+      branchStatus: null,
+      createdAt: null,
+      prState: null,
+      prNumber: null,
+      prUrl: null,
+      mergedHeadShaMatches: false,
+      submodules: [],
+      atBaseCommit: false,
+    };
+    worktreeState.entries = [worktree];
+    worktreeState.byEpicId = new Map([[taskId, [worktree]]]);
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.listTasks": { major: 1, minor: 12 },
+      "epic.getTaskContexts": { major: 1, minor: 6 },
+      "organization.history": { major: 1, minor: 3 },
+    });
+    const contextTask = {
+      ...taskLight(taskId),
+      listedByPeerId: HOST_ID,
+      syncPending: true as const,
+    };
+    contextState.setRows(new Map([[taskId, contextTask]]));
+    let refreshCount = 0;
+    contextState.setRefetch(() => {
+      refreshCount += 1;
+      const response: { readonly syncPendingTaskIds?: readonly string[] } =
+        refreshCount === 1 ? { syncPendingTaskIds: [] } : {};
+      const next = response.syncPendingTaskIds?.includes(taskId)
+        ? contextTask
+        : { ...taskLight(taskId), listedByPeerId: HOST_ID };
+      contextState.setRows(new Map([[taskId, next]]));
+      return Promise.resolve();
+    });
+    const { pushMarker } = renderTree(
+      { ...DEFAULT_HISTORY_SEARCH, query: "feature-queue" },
+      false,
+      true,
+    );
+
+    await waitFor(() => {
+      const item = currentHistory().data?.items.find(
+        (candidate) => candidate.epicId === taskId,
+      );
+      expect(item?.worktreeBranches).toEqual(["feature-queue"]);
+      expect(item?.syncPending).toBe(true);
+      if (!item) throw new Error("Missing context row");
+      const provenance = historyRowProvenance(item);
+      if (!provenance) throw new Error("Missing pending label");
+      expect(historyRowProvenanceLabel(provenance)).toBe("Not synced");
+    });
+    pushMarker("marker-context-refresh");
+    await act(async () => {
+      await currentHistory().refetch();
+    });
+    await waitFor(() => {
+      expect(refreshCount).toBe(1);
+      const item = currentHistory().data?.items.find(
+        (candidate) => candidate.epicId === taskId,
+      );
+      expect(item).toBeDefined();
+      expect(item?.syncPending).toBeUndefined();
+    });
+
+    contextState.setRows(new Map([[taskId, contextTask]]));
+    await waitFor(() => {
+      expect(
+        currentHistory().data?.items.find(
+          (candidate) => candidate.epicId === taskId,
+        )?.syncPending,
+      ).toBe(true);
+    });
+    await act(async () => {
+      await currentHistory().refetch();
+    });
+    await waitFor(() => {
+      expect(refreshCount).toBe(2);
+      const item = currentHistory().data?.items.find(
+        (candidate) => candidate.epicId === taskId,
+      );
+      expect(item).toBeDefined();
+      expect(item?.syncPending).toBeUndefined();
+    });
+  });
+
+  it("keeps a retained cursor row and clears its old status from the fresh host answer", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.listTasks": { major: 1, minor: 12 },
+      "organization.history": { major: 1, minor: 3 },
+    });
+    pendingIds = ["page-two-a"];
+    const pendingTail = { ...SECOND_PAGE, syncPendingTaskIds: ["page-two-a"] };
+    mockHostClient.request.mockImplementation((_method, params) => {
+      if (params.cursor === "cursor-two") return Promise.resolve(pendingTail);
+      if (params.cursor === "cursor-three") return Promise.resolve(THIRD_PAGE);
+      return Promise.resolve(FIRST_PAGE);
+    });
+    const { pushMarker } = await mountHistory(DEFAULT_HISTORY_SEARCH, false);
+    const pending = currentHistory().data?.items.find(
+      (item) => item.epicId === "page-two-a",
+    );
+    expect(pending?.syncPending).toBe(true);
+    if (!pending) throw new Error("Missing retained row");
+    const provenance = historyRowProvenance(pending);
+    if (!provenance) throw new Error("Missing pending label");
+    expect(historyRowProvenanceLabel(provenance)).toBe("Not synced");
+
+    pendingIds = [];
+    const freshFirst = { ...PUSHED_DOWN_FIRST_PAGE, syncPendingTaskIds: [] };
+    const served = serveFirstPagesHoldingTheFirst([freshFirst]);
+    pushMarker("marker-drain");
+    await waitFor(() => expect(served.firstPageReads()).toBe(1));
+    served.release();
+
+    await waitFor(() => {
+      expect(listedIds()).toEqual(PUSHED_DOWN_IDS);
+      const retained = currentHistory().data?.items.find(
+        (item) => item.epicId === "page-two-a",
+      );
+      expect(retained).toBeDefined();
+      expect(retained?.syncPending).toBeUndefined();
+    });
   });
 
   it("keeps pages for Newest created too", async () => {

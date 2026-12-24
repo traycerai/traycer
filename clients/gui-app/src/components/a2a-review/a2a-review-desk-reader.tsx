@@ -56,6 +56,7 @@ export interface A2aReviewReaderContext {
   readonly bodies: ReadonlyMap<string, A2aReviewBodyState>;
   readonly onRetryBody: (reviewId: string) => void;
   readonly narrow: boolean;
+  readonly inline: boolean;
   readonly waitingCount: number;
   /** The host serves `a2aReview.decide`. */
   readonly canDecide: boolean;
@@ -429,7 +430,7 @@ function ReaderPane(props: {
           {decided ? "Decided this session" : "Nothing waiting"}
         </h2>
         <DecidedEntries context={props.context} />
-        {decided ? null : (
+        {decided || props.context.inline ? null : (
           <div className="mt-4">
             <DialogClose asChild>
               <Button

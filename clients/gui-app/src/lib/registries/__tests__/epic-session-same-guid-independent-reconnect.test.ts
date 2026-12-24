@@ -93,7 +93,7 @@ it("places an offline edit into a same-GUID full seed with independent history a
   await waitFor(() => expect(lane.updates.length).toBeGreaterThan(0));
   expect(lane.updates).toHaveLength(1);
   expect(owed.isOwed()).toBe(true);
-  expect(rig.snapshot().shown).toEqual(["Alpha peer", "Alpha local"]);
+  expect(rig.snapshot().shown).toEqual(["Alpha peer local"]);
   const outgoing = lane.updates[0].update;
   const decoded = Y.decodeUpdate(outgoing);
   expect(
@@ -102,7 +102,7 @@ it("places an offline edit into a same-GUID full seed with independent history a
   expect(decoded.ds.clients.has(originalId.client)).toBe(false);
 
   Y.applyUpdate(server, outgoing);
-  expect(paragraphTexts(body)).toEqual(["Alpha peer", "Alpha local"]);
+  expect(paragraphTexts(body)).toEqual(["Alpha peer local"]);
   expect(Y.snapshot(server).sv.get(originalId.client)).toBeUndefined();
 
   const ack = artifactSubscribeServerFrameSchemaV15.parse({
@@ -118,8 +118,8 @@ it("places an offline edit into a same-GUID full seed with independent history a
   await act(async () => worker.flush());
   await waitFor(() => expect(owed.isOwed()).toBe(false));
   expect(lane.updates).toHaveLength(1);
-  expect(rig.snapshot().shown).toEqual(["Alpha peer", "Alpha local"]);
-  expect(paragraphTexts(body)).toEqual(["Alpha peer", "Alpha local"]);
+  expect(rig.snapshot().shown).toEqual(["Alpha peer local"]);
+  expect(paragraphTexts(body)).toEqual(["Alpha peer local"]);
 });
 
 it("places a tail on same-GUID rollback when its intervening peer dependency is absent", async () => {

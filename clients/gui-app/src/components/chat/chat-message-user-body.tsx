@@ -5,7 +5,6 @@ import {
   ChevronUp,
   Copy,
   ImagePlus,
-  Info,
   MoreHorizontal,
   Pencil,
   SendHorizontal,
@@ -160,7 +159,12 @@ import {
   type UserRowStatus,
 } from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
-import { useWaitingSend, type WaitingSendOffer } from "./waiting-send-context";
+import {
+  type HeldSend,
+  useHeldSend,
+  useWaitingSend,
+  type WaitingSendOffer,
+} from "./waiting-send-context";
 import {
   createSentImageBytes,
   SentImageBytesContext,
@@ -186,8 +190,7 @@ import {
   ReplyExpectedNote,
 } from "./segments/reply-expected";
 import { SegmentCard } from "./segments/segment-card";
-import { InterviewMarkdown } from "./segments/interview-visuals";
-import { OutcomeLine } from "./segments/request-shell";
+import { TraycerNotices } from "./segments/traycer-notices";
 import { outcomeLook } from "./segments/request-look";
 import {
   requestIdOfAnswerMessage,
@@ -212,7 +215,7 @@ import { useTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
 import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
 import { useWorkspaceMentionRoots } from "@/hooks/composer/use-workspace-mention-roots";
-import { useEpicAttachmentBytesPresence } from "@/lib/attachments/use-attachment-blob-src";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   hasLandingImageBytes,
   landingImageWithheld,
@@ -317,10 +320,7 @@ export function UserMessageBody({
   if (message.agentSenderInfo?.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID) {
     const answeredRequestId = requestIdOfAnswerMessage(message.id);
     return answeredRequestId === null ? (
-      <TraycerNoticeLine
-        messageText={message.content}
-        sentAt={message.sentAt ?? message.createdAt}
-      />
+      <TraycerNotices message={message} />
     ) : (
       <RequestAnswerBubble
         messageId={message.id}
@@ -673,43 +673,6 @@ function RequestAnswerWords(props: {
         </p>
       );
   }
-}
-
-/**
- * Any other message Traycer sent the agent (a call held for the person, a
- * delivery it could not make). Its words are written for the agent, so the
- * line only says the agent was told, and opens to what it was told.
- */
-function TraycerNoticeLine(props: {
-  readonly messageText: string;
-  readonly sentAt: number;
-}): ReactNode {
-  return (
-    <div className="w-full min-w-0">
-      <OutcomeLine
-        initiallyOpen={false}
-        findUnitId={null}
-        icon={Info}
-        tone="muted"
-        verdict="Told the agent"
-        subject={null}
-        mono={false}
-        at={props.sentAt}
-        details={<ToldText messageText={props.messageText} />}
-        notice={null}
-      />
-    </div>
-  );
-}
-
-/** What Traycer told the agent, under an opened line. */
-function ToldText(props: { readonly messageText: string }): ReactNode {
-  return (
-    <InterviewMarkdown
-      markdown={props.messageText}
-      className="text-ui-xs text-muted-foreground"
-    />
-  );
 }
 
 /**
@@ -1088,7 +1051,10 @@ function UserMessageDisplayView({
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
-  const [isOverflowing, setIsOverflowing] = useState(false);
+  // Null until measured, and capped until then: the transcript measures a row
+  // in the commit that mounts it, and one first drawn at its full height moves
+  // the reader by that height.
+  const [isOverflowing, setIsOverflowing] = useState<boolean | null>(null);
   const [expanded, setExpanded] = useState(false);
   const courierSkin = useCourierSkin();
   const pointerBubbles = useCourierPointerBubbles();
@@ -1103,7 +1069,8 @@ function UserMessageDisplayView({
   // On its way to the model until the bot takes it: drawn with the thin bar
   // on the bubble's edge, fainter until the host has it, and "Waiting" in
   // place of its time from then until the bot takes it.
-  const status = userRowStatus(message, actions);
+  const held = useHeldSend(message.id);
+  const status = bubbleStatus(message, actions, held);
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
@@ -1138,7 +1105,8 @@ function UserMessageDisplayView({
   // Only clamp while collapsed; expanding drops both the height cap and the
   // bottom fade so the full prompt is readable in place. The overflow probe
   // keeps measuring the (now uncapped) content, so the toggle stays visible.
-  const clamped = isOverflowing && !expanded;
+  const clamped = isOverflowing === true && !expanded;
+  const capped = isOverflowing !== false && !expanded;
   const findUnitId = chatFindMessageContentUnitId(message.id);
   // From the content as displayed, so each image is named by the label its
   // chip shows.
@@ -1219,7 +1187,7 @@ function UserMessageDisplayView({
               // Plain text is the person's own lines, which end the bubble's
               // last line of text where a time in its corner can share it.
               data-courier-stamp-text={displayContent === null ? "" : undefined}
-              style={clamped ? { maxHeight: DISPLAY_MAX_HEIGHT_PX } : undefined}
+              style={capped ? { maxHeight: DISPLAY_MAX_HEIGHT_PX } : undefined}
               // A key reaching a control under the fade shows all of it, so
               // the focus is never hidden, nor the text scrolled inside it.
               onFocus={
@@ -1243,7 +1211,7 @@ function UserMessageDisplayView({
                 {body}
               </SentImageBytesContext.Provider>
             </div>
-            {isOverflowing ? (
+            {isOverflowing === true ? (
               <ShowMoreToggle expanded={expanded} onToggle={toggleExpanded} />
             ) : null}
           </UserMessageStamp>
@@ -1263,9 +1231,42 @@ function UserMessageDisplayView({
         />
         <UserMessageCourierLine place="edge" {...courierLine} />
       </div>
+      <HeldSendActions held={held} />
       <CourierPersonMessageReaction messageId={message.id} />
       <UserMessageCourierLine place="below" {...courierLine} />
       <UserMessageTombstonedProfileSlot sessionAnchor={message.sessionAnchor} />
+    </div>
+  );
+}
+
+function bubbleStatus(
+  message: ChatMessageModel,
+  actions: ChatMessageUserActions | null,
+  held: HeldSend | undefined,
+): UserRowStatus | null {
+  return held ? null : userRowStatus(message, actions);
+}
+
+function HeldSendActions({
+  held,
+}: {
+  readonly held: HeldSend | undefined;
+}): ReactNode {
+  if (!held) return null;
+  return (
+    <div className="flex items-center gap-1 text-xs text-muted-foreground">
+      <span aria-hidden>Held</span>
+      {held.cancel ? (
+        <Button
+          type="button"
+          variant="muted"
+          size="xs"
+          aria-label="Cancel held message"
+          onClick={held.cancel}
+        >
+          Cancel
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -1558,6 +1559,7 @@ function userMessageCourierLineActions(
         messageId: props.messageId,
         at: props.at,
         text: props.copyText,
+        from: "person",
       }}
       rowId={null}
       quoted={{ kind: "message", messageId: props.messageId }}
@@ -1886,23 +1888,15 @@ function InlineUserMessageEditor(props: {
     editing.fallbackToGlobalMentionRoots,
     tabHostId,
   );
-  const epicImagePresence = useEpicAttachmentBytesPresence();
-  // Local partition OR epic replica. The epic map answers for a SENT image
-  // only, so on its own it strips a pasted hash-only node whose bytes are
-  // sitting in this very window's image store - reading "the epic does not
-  // hold it" as "these bytes do not exist". It is partial availability, never
-  // provenance.
-  //
-  // Before the snapshot loads nothing is filtered, except a hash a draft
+  const taskLoaded = useMaybeEpicStore((state) => state.snapshotLoaded, false);
+  // A pasted hash-only node stays when its bytes are in this window's image
+  // store. Before the task loads nothing is filtered, except a hash a draft
   // image collection may be deleting.
-  const hasPastedImageBytes = useMemo(
-    () =>
-      epicImagePresence === null
-        ? (hash: string) =>
-            hasLandingImageBytes(hash) || !landingImageWithheld(hash)
-        : (hash: string) =>
-            hasLandingImageBytes(hash) || epicImagePresence(hash),
-    [epicImagePresence],
+  const hasPastedImageBytes = useCallback(
+    (hash: string) =>
+      hasLandingImageBytes(hash) ||
+      (!taskLoaded && !landingImageWithheld(hash)),
+    [taskLoaded],
   );
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);

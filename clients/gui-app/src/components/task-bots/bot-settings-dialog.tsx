@@ -17,11 +17,13 @@ import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance
 import { CHAT_DESCRIPTION_MAX_LENGTH } from "@traycer/protocol/host/epic/chat-description";
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { BotPrivacyField } from "@/components/task-bots/bot-privacy";
+import { isProjectOff } from "./bot-channels/mention-model";
 import {
   useBotMentions,
   type BotMentionsForm,
 } from "./bot-channels/use-bot-mentions";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
+import type { BotChannelConnectOptions } from "@/components/task-bots/bot-channels/slack-app-channel";
 import {
   HANDLE_FIELD,
   useBotChannelsForm,
@@ -74,7 +76,6 @@ import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-descri
 import { useBotDeleteOffer } from "@/hooks/epic/use-bot-delete-refusal";
 import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
-import { isBotConnectorNotFound } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import {
   useHostSupportsMethod,
@@ -468,7 +469,7 @@ interface BotConnectorForms {
   readonly mentions: BotMentionsForm;
   readonly channels: BotChannelsForm;
   readonly triggers: BotTriggersController;
-  /** The server no longer finds the bot, and its sandbox was destroyed. */
+  /** The bot's sandbox was destroyed: only removing a connection still works. */
   readonly sandboxRemoved: boolean;
 }
 
@@ -526,30 +527,47 @@ const ConnectorSettingsVisit = lazy(
 interface EditorVisit {
   readonly intent: ConnectorSettingsIntent;
   readonly sheet: boolean;
+  readonly reconnect: boolean;
   readonly onReturn: (connected: boolean) => void;
 }
 
 function useEditorVisit(props: BotSettingsFormProps) {
   const [visit, setVisit] = useState<EditorVisit | null>(null);
-  const active = useRef<ConnectorSettingsIntent | null>(null);
+  const active = useRef<{
+    readonly intent: ConnectorSettingsIntent;
+    readonly onCancel: (() => void) | undefined;
+  } | null>(null);
+  useLayoutEffect(() => {
+    return () => {
+      const pending = active.current;
+      active.current = null;
+      pending?.onCancel?.();
+    };
+  }, []);
   const connect = (
     provider: ConnectorProviderId,
     success: () => void,
+    options: BotChannelConnectOptions | undefined,
   ): void => {
+    // A later Connect takes the place of the one still open.
+    active.current?.onCancel?.();
     const intent = connectorSettingsIntent(provider, {
       kind: "bot",
       hostId: props.hostId,
       opening: props.opening,
     });
-    active.current = intent;
+    const entry = { intent, onCancel: options?.onCancel };
+    active.current = entry;
     setVisit({
       intent,
       sheet: props.sheet,
+      reconnect: options?.reconnect === true,
       onReturn: (connected) => {
-        if (active.current !== intent) return;
+        if (active.current !== entry) return;
         active.current = null;
         setVisit(null);
         if (connected) success();
+        else entry.onCancel?.();
       },
     });
   };
@@ -558,6 +576,7 @@ function useEditorVisit(props: BotSettingsFormProps) {
 }
 
 function ConnectorSections(props: {
+  readonly hostId: string;
   readonly onAsk: (() => void) | null | undefined;
   readonly tab: string;
   readonly renamed: boolean;
@@ -568,14 +587,20 @@ function ConnectorSections(props: {
   readonly connect: (
     provider: ConnectorProviderId,
     success: () => void,
+    options: BotChannelConnectOptions | undefined,
   ) => void;
 }): ReactNode {
   const { channels, triggers, sandboxRemoved } = props.connectors;
   const { visit, connect } = props;
+  const visitAllowed = !props.saving && (channels.canEdit || triggers.canEdit);
+  useEffect(() => {
+    if (visit !== null && !visitAllowed) visit.onReturn(false);
+  }, [visit, visitAllowed]);
   return (
     <>
       <TabsContent value="channels" className="min-w-0">
         <BotChannelsSection
+          hostId={props.hostId}
           mentions={props.connectors.mentions}
           profile={props.name}
           renamed={props.renamed}
@@ -601,16 +626,23 @@ function ConnectorSections(props: {
           bot={channels.bot}
           sandboxRemoved={sandboxRemoved}
           saveMode="none"
+          projectOff={(binding) =>
+            props.connectors.mentions.services.some(
+              (service) =>
+                service.provider === binding.provider &&
+                isProjectOff(service, binding),
+            )
+          }
           onConnectors={(provider) =>
-            connect(provider, () =>
-              triggers.setAdding({ provider, installKey: null }),
+            connect(
+              provider,
+              () => triggers.setAdding({ provider, installKey: null }),
+              undefined,
             )
           }
         />
       </TabsContent>
-      {visit !== null &&
-      !props.saving &&
-      (channels.canEdit || triggers.canEdit) ? (
+      {visit !== null && visitAllowed ? (
         <Suspense
           fallback={
             <AgentSpinningDots
@@ -621,7 +653,9 @@ function ConnectorSections(props: {
           }
         >
           <ConnectorSettingsVisit
+            key={JSON.stringify(visit.intent)}
             intent={visit.intent}
+            reconnect={visit.reconnect}
             onReturn={visit.onReturn}
           />
         </Suspense>
@@ -649,7 +683,13 @@ function BotSettingsFormWithConnectors(
   const appearance = supportsLook
     ? props.mascot
     : (props.chat.appearance ?? null);
-  const mentions = useBotMentions(bot, canEdit);
+  // Only the task's own record proves a destroyed sandbox: a host list that is
+  // still loading, or that lost another kind of computer, reads the same.
+  // Edits left from before can no longer be saved or corrected, and one of
+  // them could hold back a removal, so the sections drop all but removals.
+  const host = useTaskSandboxHost(props.epicId, props.chat.hostId);
+  const sandboxRemoved = props.chat.ownedByViewer && host.kind === "ended";
+  const mentions = useBotMentions(bot, canEdit, sandboxRemoved);
   const teamBot = useHostOwnerTeamId(props.chat.hostId) !== null;
   const channels = useBotChannelsForm({
     mentionRows: mentions.installed.length > 0,
@@ -662,6 +702,7 @@ function BotSettingsFormWithConnectors(
       look: chatMascot(props.chat.id, appearance),
     },
     canEdit,
+    removalsOnly: sandboxRemoved,
   });
   const triggers = useBotTriggers({
     bot,
@@ -669,15 +710,8 @@ function BotSettingsFormWithConnectors(
     now: () => new Date().toISOString(),
     newId: () => crypto.randomUUID(),
     canEdit,
+    removalsOnly: sandboxRemoved,
   });
-  // Only the task's own record proves a destroyed sandbox: a host list that is
-  // still loading, or that lost another kind of computer, reads the same.
-  const host = useTaskSandboxHost(props.epicId, props.chat.hostId);
-  const sandboxRemoved =
-    props.chat.ownedByViewer &&
-    host.kind === "ended" &&
-    mentions.notFound &&
-    isBotConnectorNotFound(channels.channels.error);
   return (
     <BotSettingsForm
       {...formProps}
@@ -824,6 +858,25 @@ function canAskInChat(
   );
 }
 
+/**
+ * A bot with no saved look has its generated one saved along the way. That
+ * waits on the bot's computer, so a removed sandbox must not let it hold back
+ * the removal of a connection; a look the person changed is still sent.
+ */
+function lookNeedsSaving({
+  chat,
+  mascot,
+  connectors,
+}: BotSettingsFormProps): boolean {
+  const stored = chat.appearance ?? null;
+  if (stored === null && connectors?.sandboxRemoved !== true) return true;
+  return !drawsSameMascot(
+    chat.id,
+    savedChatAppearance(chat.id, stored),
+    mascot,
+  );
+}
+
 function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   const { epicId, viewTabId, chat, hostId, connectors } = props;
   const appearance = chat.appearance ?? null;
@@ -868,6 +921,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           )
         )
           await connectors?.mentions.refreshNames();
+        for (const item of writes) void item.reread?.();
         if (failed.includes("Mention name")) {
           connectors?.channels.setPanel(null);
           setTab("channels");
@@ -926,9 +980,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       });
     }
     const writesLook =
-      canWriteOwn &&
-      appearanceSupported &&
-      (appearance === null || !drawsSameMascot(chat.id, appearance, mascot));
+      canWriteOwn && appearanceSupported && lookNeedsSaving(props);
     if (writesLook) {
       writes.push({
         field: MASCOT_FIELD,
@@ -1047,6 +1099,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           </TabsContent>
           {connectors !== null ? (
             <ConnectorSections
+              hostId={hostId}
               onAsk={onAsk}
               tab={tab}
               name={shownName}

@@ -25,6 +25,8 @@ import {
   GITHUB_PATHS,
   GITHUB_RETURN_PATHS,
   MCP_SERVERS_PATH,
+  SELECTED_TOOLS_SERVER_ID,
+  confirmDisconnect,
   githubAccount,
   withHeldConnectorNotifications,
 } from "./environment-connectors-support";
@@ -46,6 +48,7 @@ import {
   rereadServices,
   settled,
   slackRow,
+  slackServiceRow,
   startRoute,
   type HeldAnswer,
 } from "./environment-connectors-plain-row-support";
@@ -446,26 +449,50 @@ describe("the reread before a changed connector's line", () => {
   });
 });
 
+describe("a Disconnect cancelled while another Connect is in the browser", () => {
+  it("still opens the token form when that Connect is then refused", async () => {
+    const { harness } = await mountSettings({});
+    // Slack's events are connected, so its row offers Disconnect.
+    answerWith(
+      harness,
+      SERVICES_READ,
+      json(200, {
+        connectors: [slackServiceRow(SELECTED_TOOLS_SERVER_ID, true)],
+      }),
+    );
+    openSettings(harness);
+    await waitFor(() => requireSingleItem(CUSTOM_NAME));
+    const prepare = holdNext(harness, prepareRoute("mcp"));
+    await press(CUSTOM_NAME, "Connect");
+    await prepare.asked();
+
+    await press("Slack", "Disconnect");
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Cancel",
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    prepare.release(wireRefusal(409, "oauth_client_unconfigured", null));
+
+    expect(
+      within(await screen.findByRole("dialog")).getByText(
+        "Browser sign-in is unavailable for this connector. Use an access token if the service supports it.",
+      ),
+    ).toBeTruthy();
+  });
+});
+
 describe("a GitHub removal on a list that was replaced", () => {
-  it.each([
-    {
-      button: "Disconnect octo-1",
-      path: GITHUB_PATHS.disconnect(githubAccount(1, {}).linkId),
-    },
-    { button: "Unlink", path: GITHUB_PATHS.unlink },
-  ])("refuses $button without sending it", async ({ button, path }) => {
+  it("refuses Disconnect without sending it", async () => {
+    const button = "Disconnect octo-1";
+    const path = GITHUB_PATHS.disconnect(githubAccount(1, {}).linkId);
     const world = newWorld([githubAccount(1, {})]);
-    world.personLinked = true;
     const harness = mountGithub(world, "editor", [], []);
     answerEnvironmentB(harness, world);
     openSettings(harness);
     await waitFor(() => requireSingleItem("GitHub"));
-    // Unlink sends from its confirmation, which opens before the list moves.
-    if (button === "Unlink") await press("GitHub", button);
-    const scope =
-      button === "Unlink"
-        ? await screen.findByRole("dialog")
-        : requireSingleItem("GitHub");
+    const scope = requireSingleItem("GitHub");
     const reread = holdNext(harness, SERVICES_READ);
     void rereadServices(harness);
     await reread.asked();
@@ -474,6 +501,7 @@ describe("a GitHub removal on a list that was replaced", () => {
     await withHeldConnectorNotifications(async () => {
       await landReread(harness, reread);
       fireEvent.click(within(scope).getByRole("button", { name: button }));
+      confirmDisconnect();
     });
 
     expect(await screen.findByText(CHANGED_LINE)).toBeTruthy();

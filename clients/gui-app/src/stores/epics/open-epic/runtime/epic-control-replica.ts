@@ -9,6 +9,7 @@ import type {
   EpicPromotionState,
 } from "@traycer/protocol/host/epic/subscribe";
 import type { EpicCloudSyncDurability } from "@traycer-clients/shared/epic/epic-status";
+import { remoteCodeForLog } from "@traycer/protocol/framework/remote-code-for-log";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type {
   StreamCloseReason,
@@ -37,6 +38,7 @@ import {
   ERROR_MIGRATION_SLICE,
   IDLE_MIGRATION_SLICE,
   INITIAL_CONTROL_PROJECTION,
+  NO_REFUSED_CHANGES,
   NOT_ALLOWED_MIGRATION_SLICE,
 } from "./epic-runtime-projection";
 import type { EpicSessionFacts } from "./session-facts";
@@ -49,6 +51,13 @@ import {
   applyChatMigrationChange,
   EMPTY_CHAT_MIGRATION_SLICE,
 } from "./chat-migration-slice";
+
+const PREPARING_MIGRATION = {
+  status: "running",
+  phase: "prepare",
+  chunksDone: 0,
+  chunksTotal: 1,
+} as const;
 
 export const EPIC_CONTROL_PLANE_ID = "epic-control";
 
@@ -292,6 +301,7 @@ export function createEpicControlReplica(
   let artifactSync: EpicArtifactSync | null = null;
   let liveUpdatesDelayed = false;
   let outboundSyncBlocked = false;
+  let refusedChanges = NO_REFUSED_CHANGES;
   let durabilityLegsNegotiated = false;
   let durabilityStatusNegotiated = false;
   /**
@@ -402,6 +412,7 @@ export function createEpicControlReplica(
     | "artifactSync"
     | "liveUpdatesDelayed"
     | "outboundSyncBlocked"
+    | "refusedChanges"
     | "durabilityLegsNegotiated"
     | "durabilityStatusNegotiated"
     | "retainedDurabilityStatus"
@@ -423,6 +434,7 @@ export function createEpicControlReplica(
       artifactSync,
       liveUpdatesDelayed,
       outboundSyncBlocked,
+      refusedChanges,
       durabilityLegsNegotiated,
       durabilityStatusNegotiated,
       retainedDurabilityStatus,
@@ -562,6 +574,8 @@ export function createEpicControlReplica(
     artifactSync = null;
     liveUpdatesDelayed = false;
     outboundSyncBlocked = false;
+    // `refusedChanges` stays: a refused change is still refused while the line
+    // is down, and the next status frame restates the whole list.
     // A re-subscribe can renegotiate onto a different host incarnation, so
     // the previous cycle's answer is not evidence about this one's peer.
     durabilityLegsNegotiated = false;
@@ -704,6 +718,7 @@ export function createEpicControlReplica(
     artifactSync = durable.artifactSync ?? null;
     liveUpdatesDelayed = durable.liveUpdatesDelayed === true;
     outboundSyncBlocked = durable.outboundSyncBlocked === true;
+    refusedChanges = durable.refusedChanges ?? NO_REFUSED_CHANGES;
     // Recorded from the SAME frame the legs came on, so the reading "this
     // peer omitted a leg it speaks" is made against the peer that actually
     // omitted it rather than against whatever the handshake looks like by the
@@ -886,6 +901,7 @@ export function createEpicControlReplica(
       artifactSync = null;
       liveUpdatesDelayed = false;
       outboundSyncBlocked = false;
+      refusedChanges = NO_REFUSED_CHANGES;
       durabilityLegsNegotiated = false;
       durabilityStatusNegotiated = false;
       retainedDurabilityStatus = null;
@@ -957,6 +973,7 @@ export function createEpicControlReplica(
       artifactSync = null;
       liveUpdatesDelayed = false;
       outboundSyncBlocked = false;
+      refusedChanges = NO_REFUSED_CHANGES;
       durabilityLegsNegotiated = false;
       durabilityStatusNegotiated = false;
       // Cleared HERE and not on an ordinary cycle reset: a re-subscribe is
@@ -1023,14 +1040,7 @@ export function createEpicControlReplica(
     },
 
     markMigrationRetrying(): number {
-      publish({
-        migration: {
-          status: "running",
-          phase: "prepare",
-          chunksDone: 0,
-          chunksTotal: 1,
-        },
-      });
+      publish({ migration: PREPARING_MIGRATION });
       // AFTER the publish, which advanced the counter itself. The token means
       // "nothing has touched the migration slice since this flip", so it has
       // to include the flip.
@@ -1095,14 +1105,7 @@ export function createEpicControlReplica(
         // placeholder counts so the modal can render the Prepare row
         // immediately - the host will follow up with a
         // `migrationProgress(prepare, 0, 1)` frame right away.
-        publish({
-          migration: {
-            status: "running",
-            phase: "prepare",
-            chunksDone: 0,
-            chunksTotal: 1,
-          },
-        });
+        publish({ migration: PREPARING_MIGRATION });
         return;
       case "progress":
         publish({
@@ -1115,16 +1118,29 @@ export function createEpicControlReplica(
         });
         return;
       case "failed":
+        // Only the eraser can release this hold. The status lane stays live.
+        if (migration.reason === "ERASURE") {
+          publish({ migration: PREPARING_MIGRATION });
+          return;
+        }
         // Host kept the WS alive so the modal's Retry button can fire
-        // `retryMigration` in-stream. Log the reason so support can diagnose
-        // failed migrations from a renderer console dump even when the host log
-        // is unavailable; the modal copy itself is fixed and never displays
-        // this string.
+        // `retryMigration` in-stream. The reason is a failure code or, on
+        // the older subscribe, an exception's text, so the line carries it only
+        // as a code. The modal copy never displays it.
         environment.logger.warn(
           "[epic-migration] host reported migrationFailed",
-          { epicId, reason: migration.reason },
+          {
+            epicId,
+            code: remoteCodeForLog(migration.reason),
+            reasonChars: migration.reason.length,
+          },
         );
-        publish({ migration: ERROR_MIGRATION_SLICE });
+        publish({
+          migration: {
+            ...ERROR_MIGRATION_SLICE,
+            failureCode: migration.reason,
+          },
+        });
         return;
       case "not-allowed":
         // The epic needs a major migration this caller may not perform (a

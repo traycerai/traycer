@@ -5,7 +5,7 @@ import {
   type CanvasSelection,
 } from "./canvas-selection-store";
 import { canvasSelectionIsCurrent } from "./use-canvas-edit-action";
-import { frameLocator } from "./canvas-structure-identity";
+import { frameLocator } from "./canvas-element-locator";
 
 /**
  * Moves the selection to the selected element's nearest literal ancestor, the

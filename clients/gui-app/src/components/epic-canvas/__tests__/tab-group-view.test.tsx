@@ -116,6 +116,10 @@ import {
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { TabGroupView } from "@/components/epic-canvas/canvas/tab-group-view";
+import {
+  notePersonTileOpening,
+  takePersonTileOpening,
+} from "@/lib/browser-view/tiles/person-tile-opening";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
@@ -1842,7 +1846,7 @@ describe("<TabGroupView />", () => {
           .setActiveTileTab(VIEW_TAB_ID, "group-1", tabs[2].instanceId);
       });
       expect(
-        screen.getByTestId(`chat-tab-spinner-activity-${tabs[10].id}`),
+        screen.getByTestId(`chat-tab-state-activity-${tabs[10].id}`),
       ).toBeTruthy();
       expect
         .soft(duringActivity)
@@ -2152,6 +2156,57 @@ describe("<TabGroupView />", () => {
       coolAllEpics();
       useTabsStore.setState(useTabsStore.getInitialState(), true);
     }
+  });
+
+  describe("whether a person opened a tile", () => {
+    const FIRST = specTab(1);
+    const SECOND = specTab(2);
+
+    // Forget an opening an earlier case left behind.
+    beforeEach(() => {
+      notePersonTileOpening("reset");
+      takePersonTileOpening("reset");
+    });
+
+    function shownTab(): string | null | undefined {
+      const root =
+        useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]?.root;
+      return root?.kind === "pane" ? root.activeTabId : undefined;
+    }
+
+    it("notes the tab pressed in the strip", () => {
+      seedCanvas([FIRST, SECOND], FIRST.instanceId);
+      render(groupView([FIRST, SECOND], FIRST.instanceId, true));
+
+      fireEvent.click(screen.getByTestId(`tab-item-${SECOND.instanceId}`));
+
+      expect(shownTab()).toBe(SECOND.instanceId);
+      expect(takePersonTileOpening(SECOND.instanceId)).toBe(true);
+    });
+
+    it("notes nothing when a press inside the page activates its pane", async () => {
+      seedCanvasWithActivePane([SPEC], SPEC.instanceId, "other-group");
+      render(groupView([SPEC], SPEC.instanceId, true));
+
+      fireEvent.pointerDown(
+        await screen.findByTestId(`stopped-pointer-activation-${SPEC.id}`),
+      );
+
+      expect(
+        useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]?.activePaneId,
+      ).toBe("group-1");
+      expect(takePersonTileOpening(SPEC.instanceId)).toBe(false);
+    });
+
+    it("does not note the neighbour a closed tab leaves showing", () => {
+      seedCanvas([FIRST, SECOND], SECOND.instanceId);
+      render(groupView([FIRST, SECOND], SECOND.instanceId, true));
+
+      fireEvent.click(screen.getByTestId(`tab-close-${SECOND.instanceId}`));
+
+      expect(shownTab()).toBe(FIRST.instanceId);
+      expect(takePersonTileOpening(FIRST.instanceId)).toBe(false);
+    });
   });
 
   it("defers pane activation until after activation-safe child clicks run", async () => {

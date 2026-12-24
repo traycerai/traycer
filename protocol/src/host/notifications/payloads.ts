@@ -516,6 +516,13 @@ export function isBotThreadVerdictNotification(entry: {
   );
 }
 
+/**
+ * The `operation` of the server's notice that a task was updated to a version
+ * which 1.5.x can only read. 1.5.x doesn't know it, so it shows the payload's
+ * title and message. Later versions leave it out as a retired operation.
+ */
+export const HOST_OPERATION_TASK_UPDATED = "task.updated";
+
 /** The `operation` of a reply in a bot's thread. */
 export const HOST_OPERATION_BOT_REPLY = "bot.reply";
 

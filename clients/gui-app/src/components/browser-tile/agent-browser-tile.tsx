@@ -531,7 +531,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
           change.disposition === "foreground" &&
           visible &&
           // An agent's click also has a gesture, so no open during its step takes focus.
-          !viewport.agentHoldsSize &&
+          !viewport.agentActing &&
           active &&
           browserGuestRegistrationOf(active) === registrationId
           ? captureBrowserLinkOpener(active)
@@ -547,7 +547,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     tileKey,
     registrationId,
     visible,
-    viewport.agentHoldsSize,
+    viewport.agentActing,
   ]);
 
   const attachedBrowserView = surfaceReady ? browserView : null;

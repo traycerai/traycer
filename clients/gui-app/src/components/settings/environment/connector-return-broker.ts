@@ -66,6 +66,7 @@ import {
   sameOffer,
   selectedPart,
   SetupRefusal,
+  targetConnectStep,
   unifiedConnectStep,
 } from "./connector-selection";
 import { runConnectorOperation } from "./connector-return-operation";
@@ -111,7 +112,11 @@ export interface ConnectorPress {
   readonly read: ConnectorServicesFencedRead | null;
   readonly target:
     | GithubTarget
-    | { kind: "service"; row: EnvironmentConnectorSummary }
+    | {
+        kind: "service";
+        row: EnvironmentConnectorSummary;
+        reconnect?: boolean;
+      }
     | { kind: "custom"; serverId: string; updatedAt: string };
 }
 
@@ -134,6 +139,8 @@ export interface ReturnView {
   readonly phase: number;
   readonly state: State;
   readonly busy: boolean;
+  /** A cancel is on its way to the server. Another press would do nothing. */
+  readonly cancelling: boolean;
   readonly exhausted: boolean;
   readonly copyLimit: boolean;
   readonly line: string | null;
@@ -154,6 +161,13 @@ type NextAttempt = NonNullable<
   Extract<ConnectorReturnResult, { kind: "connected" }>["next"]
 >;
 const RETENTION_MS = 86_400_000;
+const RECHECK_MS = 3_000;
+const SLOW_RECHECK_MS = 15_000;
+const SLOW_RECHECK_AFTER_MS = 30_000;
+/** The first read after an attempt's deadline, by when the server has ended it. */
+const EXPIRED_RECHECK_MS = 1_000;
+/** How long after its deadline an attempt is still read: a lost read or a fast clock gets another. */
+const EXPIRED_RECHECK_FOR_MS = 120_000;
 
 export function connectorKey(
   environmentId: string,
@@ -191,6 +205,41 @@ async function restoredServerName(
 
 // This module lives in one renderer. Only the presentation crosses into React.
 const owners = new Map<string, Connection>();
+
+interface CancelledAttempt {
+  readonly live: () => boolean;
+  readonly timer: number;
+}
+const cancelledAttempts = new Map<string, CancelledAttempt>();
+
+function forgetCancelledAttempt(attemptId: string): boolean {
+  const existing = cancelledAttempts.get(attemptId);
+  if (!existing) return false;
+  window.clearTimeout(existing.timer);
+  cancelledAttempts.delete(attemptId);
+  return true;
+}
+
+function rememberCancelledAttempt(
+  attemptId: string,
+  expiresAtMs: number,
+  live: () => boolean,
+): void {
+  forgetCancelledAttempt(attemptId);
+  const entry: CancelledAttempt = {
+    live,
+    timer: window.setTimeout(
+      () => {
+        if (cancelledAttempts.get(attemptId) === entry) {
+          cancelledAttempts.delete(attemptId);
+          publish();
+        }
+      },
+      Math.max(0, expiresAtMs + RETENTION_MS - Date.now()),
+    ),
+  };
+  cancelledAttempts.set(attemptId, entry);
+}
 
 function activeOwner(key: string): Connection | undefined {
   const owner = owners.get(key);
@@ -296,6 +345,7 @@ export function selectConnectorReturn(
 export function canCancelReturn(view: ReturnView): boolean {
   const { kind } = view.state;
   return (
+    (kind === "pending" && !view.busy && !view.cancelling) ||
     kind === "waiting" ||
     kind === "sites" ||
     kind === "choose-github" ||
@@ -332,12 +382,26 @@ export function withdrawGithubRelink(environmentId: string): void {
   owners.get(connectorKey(environmentId, "github", null))?.withdrawRelink();
 }
 export function ownedAttempts(): string[] {
-  return Array.from(owners.values()).flatMap((owner) =>
-    owner.live() && owner.attempt ? [owner.attempt.attemptId] : [],
-  );
+  const ids = new Set<string>();
+  for (const owner of owners.values()) {
+    if (!owner.live()) continue;
+    for (const id of owner.ownedAttemptIds()) ids.add(id);
+  }
+  for (const [attemptId, entry] of cancelledAttempts) {
+    if (entry.live()) ids.add(attemptId);
+  }
+  return [...ids];
 }
 export function retireSignedOutConnections(): void {
   for (const owner of owners.values()) if (!owner.live()) owner.remove();
+  let retiredCancelled = false;
+  for (const [attemptId, entry] of cancelledAttempts) {
+    if (!entry.live()) {
+      forgetCancelledAttempt(attemptId);
+      retiredCancelled = true;
+    }
+  }
+  if (retiredCancelled) publish();
 }
 export function refreshConnectorReturns(): void {
   for (const owner of owners.values()) owner.refresh();
@@ -350,7 +414,7 @@ export function deliverConnectorReturn(
     owner.deliver(delivery.receipt);
     return true;
   }
-  return false;
+  return cancelledAttempts.get(delivery.attemptId)?.live() === true;
 }
 
 function refusalCode(error: unknown): string {
@@ -620,6 +684,9 @@ class Connection {
   /** Why the app, not the person, cancelled this attempt. */
   private withdrawn: string | null = null;
   private retirement: number | undefined;
+  private recheck: number | undefined;
+  /** When the server first left this attempt's status undecided. */
+  private undecidedSince: number | null = null;
   private queuedReceipt: string | null = null;
   private claimingReceipt: string | null = null;
   private checking: number | null = null;
@@ -634,6 +701,8 @@ class Connection {
   private proof: Proof | null = null;
   /** The first approval's proof, until the server decides its claim on this one. */
   private inherited: InheritedProof | null = null;
+  /** The first attempt ID of an active one-trip Connect, kept until the row ends. */
+  private firstAttemptId: string | null = null;
   /** The person asked for a status read that may send a lost claim again. */
   private resend = false;
   private readonly cloud: EnvironmentCloud;
@@ -657,6 +726,7 @@ class Connection {
       copyLimit: false,
       state: { kind: "starting" },
       busy: true,
+      cancelling: false,
       line: null,
       workspace: null,
       asksForEvents: false,
@@ -667,8 +737,18 @@ class Connection {
   answersTo(attemptId: string): boolean {
     return (
       this.attempt?.attemptId === attemptId ||
-      this.inherited?.firstAttemptId === attemptId
+      this.inherited?.firstAttemptId === attemptId ||
+      (this.cancelling && this.firstAttemptId === attemptId)
     );
+  }
+  ownedAttemptIds(): string[] {
+    if (!this.attempt) return [];
+    const prior =
+      this.inherited?.firstAttemptId ??
+      (this.cancelling ? this.firstAttemptId : null);
+    return prior && prior !== this.attempt.attemptId
+      ? [this.attempt.attemptId, prior]
+      : [this.attempt.attemptId];
   }
   live(): boolean {
     return (
@@ -683,15 +763,51 @@ class Connection {
       ...this.view,
       state,
       busy,
+      cancelling: this.cancelling,
       line,
       catalogueId: this.attempt?.selection.catalogueId ?? null,
       asksForEvents: this.askedForEvents,
       relink: state.kind === "failed" && this.relink,
       copyLimit: (this.attempt?.copies ?? 0) >= 5,
     };
+    this.watch();
     publish();
   }
+  /**
+   * Reads an undecided status again with no press until it changes: every
+   * few seconds while the attempt lasts, then for a while after its deadline.
+   * Returns whether a read is due now.
+   */
+  private watch(): boolean {
+    window.clearTimeout(this.recheck);
+    this.recheck = undefined;
+    const now = Date.now();
+    const deadline = this.attempt?.expiresAtMs;
+    if (
+      this.view.state.kind !== "pending" ||
+      this.view.busy ||
+      deadline === undefined ||
+      now > deadline + EXPIRED_RECHECK_FOR_MS ||
+      !this.live()
+    ) {
+      this.undecidedSince = null;
+      return false;
+    }
+    this.undecidedSince ??= now;
+    const step =
+      now < deadline && now - this.undecidedSince < SLOW_RECHECK_AFTER_MS
+        ? RECHECK_MS
+        : SLOW_RECHECK_MS;
+    const expired = deadline + EXPIRED_RECHECK_MS;
+    const due = now + step < deadline || now >= expired ? now + step : expired;
+    if (due <= deadline + EXPIRED_RECHECK_FOR_MS)
+      this.recheck = window.setTimeout(() => {
+        if (this.watch()) this.refresh();
+      }, due - now);
+    return true;
+  }
   private retain(attempt: Attempt): void {
+    forgetCancelledAttempt(attempt.attemptId);
     this.attempt = attempt;
     window.clearTimeout(this.retirement);
     this.retirement = window.setTimeout(
@@ -700,6 +816,11 @@ class Connection {
       },
       Math.max(0, attempt.expiresAtMs + RETENTION_MS - Date.now()),
     );
+  }
+  private clearInherited(): void {
+    if (!this.inherited) return;
+    this.inherited = null;
+    publish();
   }
   private forget(): void {
     window.clearTimeout(this.retirement);
@@ -726,9 +847,23 @@ class Connection {
       publish();
     }
   }
+  private rememberCancelled(attempt: Attempt, expiresAtMs: number): void {
+    if (!this.live()) return;
+    const deadline = Math.max(attempt.expiresAtMs, expiresAtMs);
+    const sessionLive = () =>
+      this.cloud.onOriginSignIn() && this.app.stillCurrent(this.cloud);
+    rememberCancelledAttempt(attempt.attemptId, deadline, sessionLive);
+    if (
+      this.firstAttemptId !== null &&
+      this.firstAttemptId !== attempt.attemptId
+    ) {
+      rememberCancelledAttempt(this.firstAttemptId, deadline, sessionLive);
+    }
+  }
   remove(): void {
     if (owners.get(this.key) !== this) return;
     this.forget();
+    this.firstAttemptId = null;
     this.queuedReceipt = null;
     owners.delete(this.key);
     publish();
@@ -812,7 +947,10 @@ class Connection {
       requireCustomServer(servers, target, current);
     }
     const row = target.kind === "service" ? target.row : null;
-    const step = row === null ? null : unifiedConnectStep(row);
+    const step = targetConnectStep(
+      row,
+      target.kind === "service" && target.reconnect === true,
+    );
     if (step?.kind === "done") {
       this.remove();
       return null;
@@ -1021,6 +1159,7 @@ class Connection {
     this.forget();
     this.queuedReceipt = null;
     this.retain(attempt);
+    this.firstAttemptId ??= first.attemptId;
     this.inherited = {
       proof,
       firstAttemptId: first.attemptId,
@@ -1042,7 +1181,7 @@ class Connection {
       () => true,
       (result) => {
         if (result.kind !== "verified") {
-          if (result.kind === "wrong_code") this.inherited = null;
+          if (result.kind === "wrong_code") this.clearInherited();
           this.update(this.view.state, false, result.line);
           return;
         }
@@ -1136,6 +1275,7 @@ class Connection {
     if (continuation) {
       const next = unifiedConnectStep(continuation);
       if (next.kind === "start") {
+        this.firstAttemptId = null;
         this.forget();
         this.queuedReceipt = null;
         this.update({ kind: "starting" }, true, null);
@@ -1345,6 +1485,10 @@ class Connection {
         this.fail(result, attempt.selection.serverId);
         return;
       case "cancelled":
+        this.rememberCancelled(attempt, envelope.expiresAtMs);
+        this.remove();
+        await this.app.refresh(this.environmentId, false, false, false);
+        return;
       case "awaiting_approval":
         this.remove();
         await this.app.refresh(this.environmentId, false, false, false);
@@ -1708,11 +1852,11 @@ class Connection {
         if (!current()) return;
         const answer = await this.dispatchClaim(attempt, phaseId, action);
         if (!current()) return;
-        this.inherited = null;
+        this.clearInherited();
         await this.accept(attempt, answer, copy ?? "claim");
       } catch (error) {
         if (!current()) return;
-        if (claimDecided(action, error)) this.inherited = null;
+        if (claimDecided(action, error)) this.clearInherited();
         if (error instanceof ConnectorReturnRefusal) {
           if (
             error.code === "connector_app_update_required" ||

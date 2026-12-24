@@ -4,6 +4,10 @@ import { appLogger } from "@/lib/logger";
 import { persistKey } from "@/lib/persist/keys";
 import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
 import type { RestoredRendererEdit } from "@/stores/epics/open-epic/runtime/worker/named-body-obligations";
+import type {
+  EditPlacement,
+  PlacedEditNotes,
+} from "@/stores/epics/open-epic/runtime/worker/owed-body-work";
 import {
   encodeRendererBasis,
   type RendererBodyBasis,
@@ -16,6 +20,8 @@ const RECORD_VERSION = 2;
 const WRITER_LOCK_PREFIX = "held-body-writer:";
 const BATCH_LIMIT = 32;
 const RUN_LINK_FRAME_LIMIT = 512;
+/** An edit placed more often than this keeps its latest places. */
+const PLACEMENT_LIMIT = 16;
 
 // The five-part key holds the pending flags. Numeric children hold the immutable
 // basis (-1) and frames (0 onward). One transaction installs or deletes a group.
@@ -26,6 +32,7 @@ interface Frame {
   readonly update: Uint8Array;
   readonly frames: readonly Uint8Array[];
   pending: boolean;
+  placed: readonly EditPlacement[];
 }
 
 interface StoredBatch {
@@ -33,6 +40,11 @@ interface StoredBatch {
   readonly basis: Uint8Array;
   readonly docGuid: string;
   readonly attachment: string;
+  /**
+   * An edit of this record is placed in another document only after that is
+   * noted. Only then does the absence of a note say that it never was.
+   */
+  notesEveryPlace: boolean;
   readonly edits: Frame[];
 }
 
@@ -68,6 +80,24 @@ interface JournalObserver {
 export interface HeldBodyJournal {
   /** Keep `cut` on the device: the registry owes it from this turn. */
   hold(accountSubject: string, epicId: string, cut: RendererBodyCutRef): void;
+  /** Where the kept `cut` was placed: before this run, and from now on. */
+  placements(cut: RendererBodyCutRef): PlacedEditNotes;
+  /**
+   * Notes that the artifact's kept edits are about to be placed in `docGuid`,
+   * also those kept from now on. Settles once the device holds the notes, or
+   * says that it does not. Null when there is nothing to wait for.
+   */
+  beginPlacing(
+    accountSubject: string,
+    body: { readonly epicId: string; readonly artifactId: string },
+    docGuid: string,
+  ): Promise<void> | null;
+  /**
+   * The task's kept edits are placed although the device has not taken the
+   * notes. Until it has, they go without their deletions (`areLost`), and no
+   * attempt waits for it again.
+   */
+  distrustPlaces(accountSubject: string, epicId: string): void;
   isStored(cut: RendererBodyCutRef): boolean;
   isWriteFailed(cut: RendererBodyCutRef): boolean;
   /** A server covered `cut`, or the person discarded it. */
@@ -129,6 +159,20 @@ const batchHeader = z.object({
   docGuid: z.string(),
   attachment: z.string(),
   pending: z.array(z.boolean()).max(BATCH_LIMIT),
+  // An older app neither writes nor keeps these two. A record without them
+  // counts, so they never make it unreadable.
+  notesEveryPlace: z.boolean().optional().catch(undefined),
+  placed: z
+    .array(
+      z.array(
+        z.object({
+          docGuid: z.string(),
+          as: z.union([z.enum(["announced", "typed"]), storedBytes]),
+        }),
+      ),
+    )
+    .optional()
+    .catch(undefined),
 });
 const batchSlots = z.tuple([storedBytes]).rest(
   z.object({
@@ -148,12 +192,41 @@ function readBatch(
   const slots = batchSlots.safeParse(parts);
   if (!slots.success) return null;
   const [basis, ...frames] = slots.data;
-  const { pending, ...source } = header.data;
+  const { pending, placed, notesEveryPlace, ...source } = header.data;
   return {
     ...source,
+    notesEveryPlace: notesEveryPlace === true && placed !== undefined,
     basis,
-    edits: frames.map((f, i) => ({ ...f, pending: pending[i] })),
+    edits: frames.map((f, i) => ({
+      ...f,
+      pending: pending[i],
+      placed: placed?.[i] ?? [],
+    })),
   };
+}
+
+/**
+ * Notes a place of `edit`. How it went there replaces the note that it was
+ * about to. Whether anything changed.
+ */
+function notePlace(
+  data: StoredBatch,
+  edit: Frame,
+  place: EditPlacement,
+): boolean {
+  const others = edit.placed.filter(
+    ({ docGuid, as }) => docGuid !== place.docGuid || as !== "announced",
+  );
+  const isKnown = others.some((known) => samePlacement(known, place));
+  if (isKnown && others.length === edit.placed.length) return false;
+  const placed = isKnown ? others : [...others, place];
+  if (placed.length > PLACEMENT_LIMIT) data.notesEveryPlace = false;
+  edit.placed = placed.slice(-PLACEMENT_LIMIT);
+  return true;
+}
+
+function samePlacement(left: EditPlacement, right: EditPlacement): boolean {
+  return left.docGuid === right.docGuid && left.as === right.as;
 }
 
 function groupRange(key: JournalKey): IDBKeyRange {
@@ -184,6 +257,8 @@ function writeBatch(
       docGuid: data.docGuid,
       attachment: data.attachment,
       pending: data.edits.map((e) => e.pending),
+      notesEveryPlace: data.notesEveryPlace,
+      placed: data.edits.map((e) => (e.pending ? e.placed : [])),
     },
     [...key],
   );
@@ -242,8 +317,18 @@ function createHeldBodyJournal(): HeldBodyJournal {
   const purges = new Map<string, TaskPurge>();
   let entries = new WeakMap<
     RendererBodyCutRef,
-    { batch: Batch; index: number }
+    {
+      batch: Batch;
+      index: number;
+      placedEarlier: readonly EditPlacement[];
+    }
   >();
+  /** The document each body's kept edits were last to be placed in. */
+  const placing = new Map<string, string>();
+  /** The batches with a place the device has not taken yet. */
+  const lacking = new Set<Batch>();
+  /** Those of them no attempt waits for any more. */
+  const overdue = new Set<Batch>();
   let draining = false;
   let wake = 0;
   const listeners = new Set<JournalObserver>();
@@ -348,6 +433,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
 
   async function openTransaction(
     mode: IDBTransactionMode,
+    durability: IDBTransactionDurability,
   ): Promise<IDBTransaction> {
     if (!database) {
       const request = indexedDB.open(HELD_BODY_JOURNAL_DB_NAME, 1);
@@ -368,6 +454,9 @@ function createHeldBodyJournal(): HeldBodyJournal {
           for (const purge of purges.values()) purge.done.resolve();
           purges.clear();
           entries = new WeakMap();
+          placing.clear();
+          lacking.clear();
+          overdue.clear();
           writers.clear();
           for (const scope of claims.values()) scope.end();
           claims.clear();
@@ -379,7 +468,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
     }
     const opening = database;
     try {
-      return (await opening).transaction(CUTS_STORE, mode);
+      return (await opening).transaction(CUTS_STORE, mode, { durability });
     } catch (error: unknown) {
       if (database === opening) database = null;
       throw error;
@@ -405,6 +494,14 @@ function createHeldBodyJournal(): HeldBodyJournal {
     }
   }
 
+  /**
+   * An edit is about to be placed on the strength of its note, so a power loss
+   * must not take the note back. Typing does not wait for the disk.
+   */
+  function durabilityOf(changed: readonly Batch[]): IDBTransactionDurability {
+    return changed.some((batch) => lacking.has(batch)) ? "strict" : "default";
+  }
+
   async function writeChanged(changed: readonly Batch[]): Promise<void> {
     const writable = new Set(
       await Promise.all(
@@ -415,7 +512,10 @@ function createHeldBodyJournal(): HeldBodyJournal {
     );
     changed = changed.filter((b) => writable.has(b.key[3]));
     if (!changed.length && !purges.size) return;
-    const transaction = await openTransaction("readwrite");
+    const transaction = await openTransaction(
+      "readwrite",
+      durabilityOf(changed),
+    );
     const store = transaction.objectStore(CUTS_STORE);
     const removing = new Map(purges);
     const revision = currentClearRevision();
@@ -455,7 +555,39 @@ function createHeldBodyJournal(): HeldBodyJournal {
         if (open.get(path) === batch) open.delete(path);
       }
     }
+    settlePlaces(saved.map(({ batch }) => batch));
     for (const listener of listeners) listener.stored();
+  }
+
+  /** The device has taken `saved`, with the places noted in them. */
+  function settlePlaces(saved: readonly Batch[]): void {
+    for (const batch of saved) {
+      if (dirty.has(batch)) continue;
+      lacking.delete(batch);
+      overdue.delete(batch);
+    }
+  }
+
+  function distrustPlaces(account: string, epic: string): void {
+    for (const batch of taskBatches(account, epic))
+      if (lacking.has(batch)) overdue.add(batch);
+  }
+
+  /**
+   * Notes that the edits of `batch` are about to be placed in `docGuid`, also
+   * where one was before: it may go there another way this time.
+   */
+  function announce(batch: Batch, docGuid: string): void {
+    if (batch.data.docGuid === docGuid) return;
+    const announced: EditPlacement = { docGuid, as: "announced" };
+    const unannounced = batch.data.edits.filter(
+      ({ pending, placed }) =>
+        pending && !placed.some((place) => samePlacement(place, announced)),
+    );
+    if (unannounced.length === 0) return;
+    for (const edit of unannounced) notePlace(batch.data, edit, announced);
+    lacking.add(batch);
+    mark(batch);
   }
 
   function markWriteFailed(failedBatches: readonly Batch[]): void {
@@ -558,18 +690,29 @@ function createHeldBodyJournal(): HeldBodyJournal {
     const artifact = batch.key[2];
     const edits = bodies.get(artifact) ?? [];
     bodies.set(artifact, edits);
+    // Without the promise, an edit may have been placed where nothing says so.
+    const restored = batch.data.notesEveryPlace ? undefined : true;
     let basis: RendererBodyBasis = {
       update: batch.data.basis,
       previous: null,
+      restored,
     };
     for (const [index, edit] of batch.data.edits.entries()) {
       for (const frame of edit.frames)
-        basis = { update: frame, previous: basis };
+        basis = { update: frame, previous: basis, restored };
+      // Binding an edit can announce the whole batch for a placing of this run.
+      const placedEarlier = edit.placed;
       if (edit.pending)
         edits.push({
           batch,
           index,
-          bindDeviceCopy: (cut) => entries.set(cut, { batch, index }),
+          bindDeviceCopy: (cut) => {
+            entries.set(cut, { batch, index, placedEarlier });
+            // A placing may be under way that this edit joins.
+            const next = placing.get(JSON.stringify(batch.key.slice(0, 3)));
+            if (next !== undefined) announce(batch, next);
+          },
+          placedIn: placedEarlier.map(({ docGuid }) => docGuid),
           source: {
             docGuid: batch.data.docGuid,
             attachment: batch.data.attachment,
@@ -608,6 +751,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
             basis: encodeRendererBasis(held.basis),
             docGuid: held.docGuid,
             attachment: cut.attachment,
+            notesEveryPlace: true,
             edits: [],
           },
           tail: null,
@@ -617,15 +761,56 @@ function createHeldBodyJournal(): HeldBodyJournal {
         open.set(scope, batch);
       }
       batch.tail = held.basis;
-      entries.set(cut, { batch, index: batch.data.edits.length });
+      entries.set(cut, {
+        batch,
+        index: batch.data.edits.length,
+        placedEarlier: [],
+      });
+      const next = placing.get(scope);
       batch.data.edits.push({
         sequence: cut.sequence,
         frames: frames ?? [],
         update: held.update,
         pending: true,
+        placed:
+          next === undefined || next === held.docGuid
+            ? []
+            : [{ docGuid: next, as: "announced" }],
       });
       mark(batch);
     },
+
+    placements(cut) {
+      return {
+        earlier: entries.get(cut)?.placedEarlier ?? [],
+        areLost() {
+          const batch = entries.get(cut)?.batch;
+          return batch !== undefined && lacking.has(batch);
+        },
+        add(placement) {
+          const kept = entries.get(cut);
+          if (kept === undefined) return;
+          const edit = kept.batch.data.edits[kept.index];
+          if (!edit.pending) return;
+          if (notePlace(kept.batch.data, edit, placement)) mark(kept.batch);
+        },
+      };
+    },
+
+    beginPlacing(account, { epicId, artifactId }, docGuid) {
+      if (!browser.indexedDB) return null;
+      placing.set(JSON.stringify([account, epicId, artifactId]), docGuid);
+      const kept = taskBatches(account, epicId).filter(
+        ({ key, custody }) => key[2] === artifactId && custody !== "unplaced",
+      );
+      for (const batch of kept) announce(batch, docGuid);
+      if (!kept.some((b) => lacking.has(b) && !overdue.has(b))) return null;
+      // After a failed write nothing is under way: this attempt asks again.
+      if (!draining) scheduleDrain();
+      return chain;
+    },
+
+    distrustPlaces,
 
     isStored(cut) {
       const ref = entries.get(cut);
@@ -706,7 +891,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
           ),
         );
         for (const id of live) watch(id, accountSubject, epicId);
-        const lookup = await openTransaction("readonly");
+        const lookup = await openTransaction("readonly", "default");
         const headers = await new Promise<JournalKey[]>((resolve, reject) => {
           const keys: JournalKey[] = [];
           const request = lookup
@@ -742,7 +927,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
           ),
         );
         const owners = new Map(claims);
-        const tx = await openTransaction("readonly");
+        const tx = await openTransaction("readonly", "default");
         const store = tx.objectStore(CUTS_STORE);
         const found: Batch[] = [];
         for (const key of headers) {
@@ -809,6 +994,9 @@ function createHeldBodyJournal(): HeldBodyJournal {
 
     forgetHeld() {
       entries = new WeakMap();
+      placing.clear();
+      lacking.clear();
+      overdue.clear();
       activeTasks.clear();
       for (const scope of claims.values())
         closeTask(scope.account, scope.epic, false);

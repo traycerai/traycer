@@ -15,13 +15,17 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-audience";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
+  connectorChatMentionProviderSchema,
   connectorMentionProviderSchema,
+  type ConnectorChatMention,
+  type ConnectorGitlabConnected,
   type ConnectorMentionChoice,
   type ConnectorMentionProject,
   type ConnectorMentionNameResponse,
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
+import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type {
   BotChannelProvider,
   BotChannelWrite,
@@ -34,6 +38,7 @@ import type {
   ConnectedBotChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
+import type { BotChannelConnectOptions } from "@/components/task-bots/bot-channels/slack-app-channel";
 import {
   sameSignIn,
   type BotConnectorSettingsClient,
@@ -49,6 +54,58 @@ export const BOT = {
 } as const;
 export const STAMP = "2026-12-12T08:30:00.000Z";
 export const LATER = "2026-12-12T10:00:00.000Z";
+
+/**
+ * A mention service nothing has connected. The app reads a bot's mentions,
+ * Discord and Teams among them, only when the server lists such a service.
+ */
+export const UNCONNECTED_GITHUB: ConnectorTriggerDescriptor = {
+  provider: "github",
+  installs: [],
+  bindingSchema: {
+    triggers: [],
+    scopeKinds: ["repo"],
+    mentionScope: { key: "all", label: "All repositories", narrowKind: "repo" },
+  },
+};
+
+export const GITLAB_INSTALL = "gitlab-install";
+
+export const GITLAB_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  provider: "gitlab",
+  bindingSchema: {
+    triggers: [],
+    scopeKinds: ["project"],
+    mentionScope: {
+      key: "all",
+      label: "All connected projects",
+      narrowKind: "project",
+    },
+  },
+  installs: [{ installKey: GITLAB_INSTALL, accountDisplayName: "Acme" }],
+};
+
+/** A Discord or Teams connection the bot answers in, as the mentions read lists it. */
+export function chatMention(
+  provider: ConnectorChatMention["provider"],
+): ConnectorChatMention {
+  const installKey = `${provider}-install`;
+  return {
+    provider,
+    installKey,
+    state: "everywhere",
+    names: [
+      {
+        installKey,
+        scopeKey: null,
+        mentionName: "Triage Bot",
+        workspaceKey: "c".repeat(64),
+        workspaceLabel: "Traycer",
+        followsDisplayName: false,
+      },
+    ],
+  };
+}
 
 export const DISABLED_SLACK: SlackConnectedChannel = {
   provider: "slack",
@@ -180,6 +237,10 @@ interface ServerState {
   onBindingUpdateFailure: (() => void) | null;
   /** Holds each removal until it settles. */
   removeGate: Promise<void> | null;
+  /** Holds each read of a mention name for editing until the test releases it. */
+  nameReadGate: Promise<void> | null;
+  /** Holds each check of a mention name until the test releases it. */
+  nameCheckGate: Promise<void> | null;
   /** How many requests had been received when a removal was answered. */
   removalAnsweredAt: number | null;
   descriptors: ConnectorTriggerDescriptor[];
@@ -187,6 +248,10 @@ interface ServerState {
   descriptorsGate: Promise<void> | null;
   mentions: ConnectorMentionChoice[];
   gitlabProjects: ConnectorMentionProject[] | null;
+  /** Discord and Teams; null is a server that cannot answer them. */
+  chatMentions: ConnectorChatMention[] | null;
+  /** Every connected GitLab project; null is a server that cannot list them. */
+  gitlabConnected: ConnectorGitlabConnected[] | null;
   mentionsFailure: BotConnectorSettingsFailure | null;
   mentionsUpdateFailure: BotConnectorSettingsFailure | null;
   mentionName: ConnectorMentionNameResponse;
@@ -219,6 +284,15 @@ interface ServerState {
   pictureUpdateFailure: BotConnectorSettingsFailure | null;
   /** Runs just after a picture.stage is answered. */
   onPictureStaged: (() => void) | null;
+  slackApp: SlackAppState;
+  slackAppFailure: BotConnectorSettingsFailure | null;
+  slackAppGetGate: Promise<void> | null;
+  slackAppConnectGate: Promise<void> | null;
+  slackAppDisconnectGate: Promise<void> | null;
+  onSlackAppConnect: (() => SlackAppState | BotConnectorSettingsResult) | null;
+  onSlackAppDisconnect:
+    | ((installKey: string) => SlackAppState | BotConnectorSettingsResult)
+    | null;
 }
 
 /**
@@ -745,10 +819,31 @@ type MentionSettingsRequest = Extract<
   }
 >;
 
+function storeChatMention(
+  state: ServerState,
+  provider: ConnectorChatMention["provider"],
+  scopeKeys: readonly string[],
+): BotConnectorSettingsResult {
+  const current = state.chatMentions?.find(
+    (item) => item.provider === provider,
+  );
+  if (current === undefined) return { kind: "not_found" };
+  const mention: ConnectorChatMention = {
+    ...current,
+    state: scopeKeys.length === 0 ? "removed" : "everywhere",
+  };
+  state.chatMentions = (state.chatMentions ?? []).map((item) =>
+    item.provider === provider ? mention : item,
+  );
+  return { kind: "ok", answer: { op: "mentions.update", mention } };
+}
+
 function storeMention(
   state: ServerState,
   write: ConnectorMentionUpdate,
 ): BotConnectorSettingsResult {
+  const chat = connectorChatMentionProviderSchema.safeParse(write.provider);
+  if (chat.success) return storeChatMention(state, chat.data, write.scopeKeys);
   const provider = connectorMentionProviderSchema.parse(write.provider);
   const groups = [write, ...(write.otherInstalls ?? [])];
   const scopes = groups.flatMap((group) =>
@@ -786,8 +881,8 @@ function answerMentions(
             op: request.op,
             mentions: state.mentions,
             gitlabProjects: state.gitlabProjects,
-            chatMentions: null,
-            gitlabConnected: null,
+            chatMentions: state.chatMentions,
+            gitlabConnected: state.gitlabConnected,
           },
         }
       );
@@ -824,6 +919,18 @@ function answerMentions(
         mentionName: request.write.mentionName,
         followsDisplayName: false,
       };
+      state.chatMentions =
+        state.chatMentions?.map((item) =>
+          item.provider === request.write.provider
+            ? {
+                ...item,
+                names: item.names.map((name) => ({
+                  ...name,
+                  mentionName: request.write.mentionName,
+                })),
+              }
+            : item,
+        ) ?? null;
       return {
         kind: "ok",
         answer: { op: request.op, name: state.mentionName },
@@ -885,6 +992,60 @@ function isWebhookRequest(
   );
 }
 
+const DEFAULT_OWN_SLACK_INSTALL_KEY = "11111111-1111-4111-8111-111111111111";
+
+function isSettingsResult(
+  value: SlackAppState | BotConnectorSettingsResult,
+): value is BotConnectorSettingsResult {
+  return "kind" in value;
+}
+
+function answerSlackApp(
+  state: ServerState,
+  request: Extract<
+    BotConnectorSettingsRequest,
+    { op: "slack-app.get" | "slack-app.connect" | "slack-app.disconnect" }
+  >,
+): BotConnectorSettingsResult {
+  if (request.op === "slack-app.get") {
+    return (
+      state.slackAppFailure ?? {
+        kind: "ok",
+        answer: { op: "slack-app.get", slackApp: state.slackApp },
+      }
+    );
+  }
+  if (request.op === "slack-app.connect") {
+    if (state.onSlackAppConnect !== null) {
+      const custom = state.onSlackAppConnect();
+      if (isSettingsResult(custom)) return custom;
+      state.slackApp = custom;
+    } else {
+      state.slackApp = {
+        state: "connected",
+        installKey: DEFAULT_OWN_SLACK_INSTALL_KEY,
+        name: "Triage Bot",
+        openUrl: "https://slack.com/app_redirect?app=A1&team=T1",
+      };
+    }
+    return {
+      kind: "ok",
+      answer: { op: "slack-app.connect", slackApp: state.slackApp },
+    };
+  }
+  if (state.onSlackAppDisconnect !== null) {
+    const custom = state.onSlackAppDisconnect(request.write.installKey);
+    if (isSettingsResult(custom)) return custom;
+    state.slackApp = custom;
+  } else {
+    state.slackApp = { state: "none", refusal: null };
+  }
+  return {
+    kind: "ok",
+    answer: { op: "slack-app.disconnect", slackApp: state.slackApp },
+  };
+}
+
 function answerSettings(
   state: ServerState,
   answerPicture: PictureAnswer,
@@ -895,6 +1056,13 @@ function answerSettings(
   const binding = answerBindings(state, request);
   if (binding !== undefined) return binding;
   if (isPictureRequest(request)) return answerPicture(request);
+  if (
+    request.op === "slack-app.get" ||
+    request.op === "slack-app.connect" ||
+    request.op === "slack-app.disconnect"
+  ) {
+    return answerSlackApp(state, request);
+  }
   if (request.op === "usage.list") return { kind: "not_found" };
   if (request.op === "descriptors.list") return answerDescriptors(state);
   if (isMentionSettingsRequest(request)) return answerMentions(state, request);
@@ -939,12 +1107,16 @@ export function createServer(init: Partial<ServerState>): Server {
     widenAudienceAfterProvider: null,
     onBindingUpdateFailure: null,
     removeGate: null,
+    nameReadGate: null,
+    nameCheckGate: null,
     removalAnsweredAt: null,
     descriptors: [],
     descriptorsFailure: null,
     descriptorsGate: null,
     mentions: [],
     gitlabProjects: null,
+    chatMentions: null,
+    gitlabConnected: null,
     mentionsFailure: null,
     mentionsUpdateFailure: null,
     mentionName: {
@@ -976,6 +1148,13 @@ export function createServer(init: Partial<ServerState>): Server {
     pictureUpdateGate: null,
     pictureUpdateFailure: null,
     onPictureStaged: null,
+    slackApp: { state: "unavailable" },
+    slackAppFailure: null,
+    slackAppGetGate: null,
+    slackAppConnectGate: null,
+    slackAppDisconnectGate: null,
+    onSlackAppConnect: null,
+    onSlackAppDisconnect: null,
     ...init,
   };
   const requests: BotConnectorSettingsRequest[] = [];
@@ -1063,6 +1242,16 @@ function gateFor(
       return state.bindingUpdateGate;
     case "bindings.remove":
       return state.removeGate;
+    case "slack-app.get":
+      return state.slackAppGetGate;
+    case "slack-app.connect":
+      return state.slackAppConnectGate;
+    case "slack-app.disconnect":
+      return state.slackAppDisconnectGate;
+    case "mention-name.get":
+      return state.nameReadGate;
+    case "mention-name.check":
+      return state.nameCheckGate;
     default:
       return null;
   }
@@ -1085,6 +1274,8 @@ export const connectRequests: (
 )[] = [];
 
 export interface HarnessOptions {
+  /** The bot's computer. */
+  readonly hostId: string;
   /** Whether the server serves the bot picture routes. */
   readonly pictureRoutes: boolean;
   readonly bot: ConnectorBotKey;
@@ -1092,6 +1283,11 @@ export interface HarnessOptions {
   readonly teamBot: boolean;
   readonly canEdit: boolean;
   readonly saving: boolean;
+  readonly onConnect?: (
+    provider: BotChannelProvider | ConnectorMentionChoice["provider"],
+    success: () => void,
+    options: BotChannelConnectOptions | undefined,
+  ) => void;
 }
 
 interface Mounted {
@@ -1146,6 +1342,7 @@ export function mount(server: Server, options: HarnessOptions): Mounted {
 }
 
 export const EDITABLE: HarnessOptions = {
+  hostId: "host-1",
   pictureRoutes: false,
   bot: BOT,
   botName: "Triage Bot",

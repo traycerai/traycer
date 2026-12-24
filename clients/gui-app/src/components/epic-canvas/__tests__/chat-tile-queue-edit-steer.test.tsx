@@ -267,14 +267,7 @@ describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
   });
 });
 
-/**
- * In a bot's or a thread's chat the one queue row a person can still edit is
- * her own parked one (Stop, a sign-out or a restart parks it), and saving it is
- * only a save: the composer hands the tile a plain "auto" send from Enter and
- * from Cmd/Ctrl+Enter alike (`use-chat-composer-submit`), never a steer and
- * never the restart question. This is the tile's half, with the real tile.
- */
-describe("chat-tile queue edit in a bot's chat", () => {
+describe("chat-tile queue edit in a bot's Detailed view", () => {
   it("saves a parked row's edit as a queueEdit alone, with no steer and no restart dialog", async () => {
     await renderPausedRowInBotChat(LOCAL_FOLDER, null, []);
     expect(

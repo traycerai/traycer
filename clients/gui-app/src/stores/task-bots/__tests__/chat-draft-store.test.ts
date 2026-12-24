@@ -14,6 +14,8 @@ const TARGET = {
   thread: null,
   fork: null,
   anchorTitle: null,
+  anchorText: null,
+  startMessage: null,
 } as const;
 
 async function loadStore(): Promise<
@@ -398,7 +400,7 @@ const PICKED: LandingDraftWorkspaceSnapshot = {
   primaryPath: "/repo/app",
 };
 
-describe("a bot draft's task folders", () => {
+describe("a draft's task folders", () => {
   it("are stored with the draft, an emptied pick included, and read back after a restart", async () => {
     const first = await loadStore();
     const draft = await first.createChatDraft(TARGET, null);
@@ -430,10 +432,22 @@ describe("a bot draft's task folders", () => {
       editedOn: "host-2",
     },
     {
-      draftIs: "a thread",
+      draftIs: "a fork",
       arrange: (current) => ({
         ...current,
-        thread: { botChatId: "bot-1", anchorMessageId: "m-1", anchorAt: 5 },
+        thread: { botChatId: "bot-1", anchorMessageId: null, anchorAt: null },
+        fork: {
+          forkSource: {
+            boundary: "assistantMessage" as const,
+            sourceChatId: "bot-1",
+            assistantMessageId: "a-1",
+            interviewBlockId: null,
+            carriedInterviews: "settled" as const,
+            sourceOwnerUserId: null,
+          },
+          worktreeIntent: null,
+          titlePrefix: null,
+        },
       }),
       editedOn: TARGET.hostId,
     },

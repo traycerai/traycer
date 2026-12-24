@@ -339,6 +339,15 @@ describe("settings search", () => {
     expect(landingFor("agent definitions", DESKTOP)).toBe("agents#<top>");
   });
 
+  it.each(["github", "unlink"])(
+    "finds Sessions for %s, where the person's GitHub link is unlinked",
+    (query) => {
+      expect(
+        searchSettings(query, DESKTOP).map((result) => result.entry.section),
+      ).toContain("devices");
+    },
+  );
+
   it("no longer offers Machine setup as a page of its own", () => {
     expect(
       searchSettings("machine setup", DESKTOP).some(
@@ -649,6 +658,15 @@ describe("settings search", () => {
           );
         }
         for (const query of [
+          "version history",
+          "artifact history",
+          "retention",
+        ]) {
+          expect(landingsFor(query, context), query).not.toContain(
+            "host#host-overview-tab-data",
+          );
+        }
+        for (const query of [
           "snapshots",
           "import your work",
           "data migration",
@@ -679,7 +697,6 @@ describe("settings search", () => {
         ["port forward", "host-overview-tab-ports"],
         ["release candidate", "host-overview-tab-updates"],
         ["import", "host-overview-tab-data"],
-        ["version history", "host-overview-tab-data"],
         ["host id", "host-overview-tab-installation"],
       ] as const) {
         expect(landingsFor(query, DESKTOP), query).toContain(`host#${anchor}`);

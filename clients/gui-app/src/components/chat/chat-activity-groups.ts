@@ -39,7 +39,7 @@ import {
   thoughtClockDuration,
   type ActivitySummaryStep,
 } from "@traycer/protocol/host/agent/gui/activity-summary";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import type {
   ToolCallMcpAppStamp,
   ToolCallSandboxCreated,
@@ -536,7 +536,7 @@ function endsSandboxGroup(segment: MessageSegment): boolean {
         segment.request !== undefined ||
         segment.feedbackDraft !== null ||
         isProposalCard(segment) ||
-        segment.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT
+        personMessageOf(segment) !== null
       );
     default:
       return false;

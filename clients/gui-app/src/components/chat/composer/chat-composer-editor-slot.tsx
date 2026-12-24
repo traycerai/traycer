@@ -136,10 +136,10 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
       isActive={isActive}
       disabled={disabled}
       placeholder={placeholder}
-      // Desktop keeps the chat editor compact; a phone lets it grow to the
-      // same cap as the landing composer.
+      // Desktop grows comfortably up to ~12 lines before scrolling and offering
+      // the tile-scoped expand sheet; a phone keeps its keyboard-aware cap.
       editorClassName={cn(
-        "max-h-[3.5lh] min-h-9",
+        "max-h-[min(38vh,18rem)] min-h-9",
         PHONE_COMPOSER_EDITOR_CAP_CLASSNAME,
       )}
       stabilizeImageAttachmentCaret

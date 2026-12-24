@@ -39,6 +39,7 @@ import { Separator } from "@/components/ui/separator";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   artifactPagePaths,
+  resolveManifestPath,
   type ArtifactManifest,
 } from "@/lib/sandbox/artifact-serving";
 import type {
@@ -616,10 +617,13 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     // One load has one answer, so each of these displaces the other rather
     // than stacking a second overlay on the first.
     onPageMissing: () => {
+      // Without its entry page, the artifact's contents have not all arrived.
+      const arrived =
+        resolveManifestPath(source.manifest, current.entryPath) !== null;
       setHistory((previous) => ({
         ...previous,
-        missing: true,
-        unreachable: false,
+        missing: arrived,
+        unreachable: !arrived,
       }));
     },
     onPageUnreachable: () => {

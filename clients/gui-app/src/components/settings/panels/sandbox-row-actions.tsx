@@ -6,6 +6,7 @@ import { useState, type ReactNode } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
+import { letGoOfPickedSandbox } from "@/lib/composer/composer-host-snapshot";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { toast } from "sonner";
 import type {
@@ -244,7 +245,7 @@ function SandboxLifecycleRowActions(
 ): ReactNode {
   const { summary, configuration } = props;
   const name = sandboxRowName(summary, props.pod);
-  const chooseAnother = useChooseAnotherHost();
+  const chooseAnother = useChooseAnotherHost(summary.hostId);
   const verb = useSandboxVerb(summary);
   const destroy = useSandboxDestroy(summary);
   const operation = useSandboxOperation(summary.id);
@@ -626,11 +627,12 @@ function SandboxRowPrimaryAction(props: {
   );
 }
 
-function useChooseAnotherHost(): () => void {
+function useChooseAnotherHost(sandboxHostId: string | null): () => void {
   const surfaceKey = useComposerSurfaceHostKey();
   const navigate = useNavigate();
   const { close } = useSystemTabModalActions();
   return () => {
+    letGoOfPickedSandbox(surfaceKey, sandboxHostId);
     void useStagedSandboxStore.getState().pick(surfaceKey, null, null);
     close();
     activateTabIntent(navigate, openNewEpicIntent(), undefined);

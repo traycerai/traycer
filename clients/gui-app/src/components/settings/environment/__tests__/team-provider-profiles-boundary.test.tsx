@@ -444,7 +444,7 @@ describe("Team Providers boundary and sign-in", () => {
       });
       await userEvent.click(entry);
       const dialog = await screen.findByRole("dialog", {
-        name: flow === "add" ? "Add a profile" : "Sign in again",
+        name: flow === "add" ? "Add a profile" : /^Sign in to /,
       });
       if (!proceeds) {
         expect(

@@ -126,14 +126,12 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/browser-tile/browser-viewport-handles.tsx": 6,
   "gui-app/src/components/browser-tile/browser-viewport-toolbar.tsx": 5,
   // Escape and Shift+Enter on a canvas artifact: board full view closes its
-  // board picker or leaves full view ahead of tooltips, the overlay clears the
-  // selected element before the board itself deselects or moves selection to
-  // its parent element, and the structure gesture abandons a drag or resize in
-  // flight. Named keys, not registered chords.
+  // board picker or leaves full view ahead of tooltips, and the overlay clears
+  // the selected element before the board itself deselects or moves selection
+  // to its parent element. Named keys, not registered chords.
   "gui-app/src/components/canvas-artifact/canvas-fullscreen.tsx": 1,
   "gui-app/src/components/canvas-artifact/canvas-selection-overlay.tsx": 2,
   "gui-app/src/components/canvas-artifact/use-canvas-fullscreen-surface.ts": 1,
-  "gui-app/src/components/canvas-artifact/use-canvas-structure-gesture.ts": 1,
   "gui-app/src/components/chat/chat-messages.tsx": 11,
   // Marks editor input before Tiptap handles editing keys and layout-aware
   // undo or redo. The event still goes to the editor's normal keymaps.
@@ -198,6 +196,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/epic-canvas/zoom-controls/zoom-controls.tsx": 9,
   // The search box's Escape (clears a non-empty query; not a registered chord).
   "gui-app/src/components/epics/epics-list-panel.tsx": 1,
+  // Escape collapses an expanded desktop composer sheet; a named non-printable
+  // key, not a registered chord (Mod+Shift+E uses chordFromEventCtrlAware).
+  "gui-app/src/components/home/composer/composer-shell.tsx": 2,
   "gui-app/src/components/home/host-workspace-selector/folder-location-control.tsx": 3,
   // The layout editor's sortable list: Space grabs a row (or activates it in
   // an unordered list), Enter activates, arrows move a grabbed row or, with
@@ -264,6 +265,7 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Escape closes an open dialog while its dismiss layer is still arming: a
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,
+  "gui-app/src/components/ui/select.tsx": 1,
   "gui-app/src/components/worktree/worktree-pr-state-icons.tsx": 2,
   "gui-app/src/editor-core/links/artifact-link-popover.tsx": 3,
   // Track the named Control modifier to distinguish held Ctrl+wheel from a

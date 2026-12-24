@@ -33,7 +33,7 @@ import {
  */
 export const CONSEQUENCES_WORDING_VERSION = 4;
 
-export const WAITING_FOR_CAPACITY = "Waiting for room in this region";
+export const WAITING_FOR_CAPACITY = "Waiting for room";
 
 /**
  * A rest a wake fell back to because it failed: `Stopped after a failed
@@ -151,8 +151,22 @@ export function sandboxShapeLabel(cpus: number, memoryMb: number): string {
 }
 
 /**
- * `2 vCPU · 4 GB, grows to 16 vCPU · 64 GB`. A fixed shape (`grows` `null`),
- * or a start already at what it grows to, reads as its size alone.
+ * `grows to 16 vCPU · 64 GB`; `null` for a fixed shape (`grows` `null`) or a
+ * start already at what it grows to.
+ */
+export function sandboxGrowthLabel(
+  cpus: number,
+  memoryMb: number,
+  grows: SandboxGrowth | null,
+): string | null {
+  return grows === null || (grows.cpus === cpus && grows.memoryMb === memoryMb)
+    ? null
+    : `grows to ${sandboxShapeLabel(grows.cpus, grows.memoryMb)}`;
+}
+
+/**
+ * `2 vCPU · 4 GB, grows to 16 vCPU · 64 GB`, or the size alone where it does
+ * not grow.
  */
 export function sandboxSizeLabel(
   cpus: number,
@@ -160,9 +174,8 @@ export function sandboxSizeLabel(
   grows: SandboxGrowth | null,
 ): string {
   const start = sandboxShapeLabel(cpus, memoryMb);
-  return grows === null || (grows.cpus === cpus && grows.memoryMb === memoryMb)
-    ? start
-    : `${start}, grows to ${sandboxShapeLabel(grows.cpus, grows.memoryMb)}`;
+  const growth = sandboxGrowthLabel(cpus, memoryMb, grows);
+  return growth === null ? start : `${start}, ${growth}`;
 }
 
 /**
@@ -786,10 +799,10 @@ export function stoppedSandboxLine(
 }
 /** A Stop on a task with no chat: its composer isn't on screen. */
 export function stoppedAddBotLine(name: string): string {
-  return `Stopped ${name}. Your message wasn't sent; it's in Add bot.`;
+  return `Stopped ${name}. Your message wasn't sent. It's in Add bot.`;
 }
 export function returnedSandboxMessageLine(savedInDrafts: boolean): string {
-  return `Your message wasn't sent; ${savedInDrafts ? "it's saved in your drafts." : "it's back in the composer."}`;
+  return `Your message wasn't sent. ${savedInDrafts ? "It's saved in your drafts." : "It's back in the composer."}`;
 }
 /** A rest's give-back the composer had no room for, after its state line. */
 export function restedDraftLine(restingLine: string): string {
@@ -797,7 +810,7 @@ export function restedDraftLine(restingLine: string): string {
 }
 /** A task with no chat, whose message waits in a composer that isn't on screen. */
 export function restedTaskMessageLine(name: string, stopped: boolean): string {
-  return `${name} is ${stopped ? "stopped" : "suspended"}. Your message wasn't sent; it's in Add bot.`;
+  return `${name} is ${stopped ? "stopped" : "suspended"}. Your message wasn't sent. It's in Add bot.`;
 }
 export function couldntStopLine(name: string): string {
   return `Couldn't stop ${name}`;
@@ -905,7 +918,7 @@ export const STOP = "Stop";
 
 /** The settled line's idle rule, with the configured period. */
 export function idleRuleLine(idleMinutes: number): string {
-  return `After ${idleMinutes} minutes with no agent turn, running shell or browser tab on screen, this sandbox suspends. Closing this tab does not stop running work or immediately stop charges; storage is charged while it's suspended or stopped.`;
+  return `After ${idleMinutes} minutes with no agent turn, command at work, forwarded port in use or browser tab on screen, this sandbox suspends. Closing this tab does not stop running work or immediately stop charges; storage is charged while it's suspended or stopped.`;
 }
 
 // ── Who: started, kept, paid ──────────────────────────────────────────────

@@ -82,8 +82,8 @@ vi.mock("@/hooks/chats/use-chat-search-query", () => ({
   useChatSearchMessageRows: useChatSearchMessageRowsMock,
 }));
 
-vi.mock("@/hooks/chats/use-chat-search-task-titles", () => ({
-  useChatSearchTaskTitles: () => new Map<string, string>(),
+vi.mock("@/hooks/chats/use-chat-search-tasks", () => ({
+  useChatSearchTasks: () => new Map(),
 }));
 
 vi.mock("@/hooks/ui/use-debounced-value", () => ({
@@ -139,6 +139,7 @@ function chatMatch(input: {
     title: input.title ?? `title-${input.chatId}`,
     lifecycleState: "active",
     updatedAt: Date.now(),
+    mark: null,
     titleHighlights: [],
     messageMatchCount: input.messageMatchCount ?? 0,
   };
@@ -155,6 +156,7 @@ function messageMatch(input: {
     title: `title-${input.chatId}`,
     lifecycleState: "active",
     updatedAt: Date.now(),
+    mark: null,
     matchCount: input.matchCount,
     best: {
       messageId: `${input.chatId}-m1`,
@@ -541,6 +543,7 @@ describe("ChatSearchPanel: an expanded message hit", () => {
       title: `title-${chatId}`,
       lifecycleState: "active",
       updatedAt: SEP_8,
+      mark: null,
       matchCount,
       best,
       messages: [],

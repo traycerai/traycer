@@ -125,6 +125,15 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  slackApp: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "slack-app",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
   audience: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -173,6 +182,26 @@ export function isBotConnectorRead(
   );
 }
 
+/** The reads that show which GitLab projects reach a bot, for every bot. */
+export function isGitlabProjectRead(queryKey: readonly unknown[]): boolean {
+  const [area, kind] = queryKey;
+  return (
+    area === "bot-connector-settings" &&
+    (kind === "mentions" ||
+      (kind === "options" && queryKey.at(-3) === "gitlab"))
+  );
+}
+
+/** How many GitLab projects are on, in any environment. */
+export function isGitlabProjectCount(queryKey: readonly unknown[]): boolean {
+  const [area, kind] = queryKey;
+  return (
+    area === "environment" &&
+    kind === "connector-services" &&
+    queryKey.at(-1) === "gitlab-projects"
+  );
+}
+
 // Mutation keys use TanStack's structural comparison. Match the same client
 // instance and session as the address read without walking the live client.
 function webhookWrites(scope: BotConnectorReadScope, bot: ConnectorBotKey) {
@@ -203,6 +232,11 @@ export const botConnectorMutationKeys = {
   editMentionName: () => ["bot-connector-settings.editMentionName"] as const,
   checkMentionName: () => ["bot-connector-settings.checkMentionName"] as const,
   claimTelegram: () => ["bot-connector-settings.claimTelegram"] as const,
+  writeSlackApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.slackApp",
+      hashAppQueryKey(botConnectorQueryKeys.slackApp(scope, bot)),
+    ] as const,
   webhookWrites,
   createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [...webhookWrites(scope, bot), "create"] as const,

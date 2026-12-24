@@ -403,6 +403,7 @@ vi.mock("@/components/ui/dropdown-menu", () => {
   };
 });
 
+import { requestAddFolder } from "@/stores/task-bots/add-folder-request-store";
 import { HostWorkspaceSelector } from "../host-workspace-selector";
 
 function bindingEntry(input: {
@@ -435,6 +436,7 @@ const BINDING: WorktreeBinding = {
 let hasActiveTurn = false;
 let inFlightWorktreeIntent: WorktreeIntent | null = null;
 let failedWorktreePaths: readonly string[] = [];
+let readOnly = false;
 let queueEdit: {
   readonly queueItemId: string;
   readonly editSessionId: string;
@@ -469,6 +471,7 @@ function BoundSurfaceTree(props: {
           bindingResolved: props.bindingResolved,
           onBindingCommitted: props.onBindingCommitted,
           onMoveToHost: null,
+          readOnly,
         }}
       />
     </TooltipProvider>
@@ -519,6 +522,7 @@ beforeEach(() => {
   inFlightWorktreeIntent = null;
   failedWorktreePaths = [];
   queueEdit = null;
+  readOnly = false;
   recentMocks.prepareRecent.mockResolvedValue({ folders: [RECENT_FOLDER] });
   recentMocks.recordRecentAsync.mockResolvedValue({});
   mutationMocks.createWorktree.mockResolvedValue({ perEntry: [] });
@@ -1016,6 +1020,41 @@ describe("an idle chat while a queued message is edited", () => {
     expect(screen.queryByTestId("workspace-readonly-note")).toBeNull();
   });
 });
+
+it("shows a chat that takes no message its folders without a way to change them", async () => {
+  seedResolvedBindingMetadata();
+  readOnly = true;
+  renderBoundSurface("chat", true, null, BINDING);
+
+  fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
+
+  const triggers = await screen.findAllByTestId("folder-location-trigger");
+  expect(triggers).toHaveLength(BINDING.entries.length);
+  for (const trigger of triggers) {
+    expect(trigger.getAttribute("aria-disabled")).toBe("true");
+  }
+  expect(screen.queryByTestId("workspace-readonly-note")).toBeNull();
+});
+
+it.each([
+  { chat: "that takes no message", closed: true, picks: 0 },
+  { chat: "that takes messages", closed: false, picks: 1 },
+])(
+  "answers the panel's Add folder for a chat $chat with $picks folder picks",
+  ({ closed, picks }) => {
+    seedResolvedBindingMetadata();
+    readOnly = closed;
+    renderBoundSurface("chat", true, null, BINDING);
+
+    act(() => {
+      requestAddFolder("owner-1", Date.now());
+    });
+
+    expect(folderActionsMocks.pickAndPrepareFolders).toHaveBeenCalledTimes(
+      picks,
+    );
+  },
+);
 
 it("merges a one-folder re-pick over a multi-folder dispatched intent", async () => {
   seedResolvedBindingMetadata();
@@ -1759,6 +1798,7 @@ describe("the chat chip is the composer's picker", () => {
               missingWorktreePaths: [],
               bindingResolved: true,
               onBindingCommitted: null,
+              readOnly: false,
               onMoveToHost,
             }}
           />

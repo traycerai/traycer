@@ -11,6 +11,10 @@ import type { ConnectorSettingsIntent } from "@/stores/tabs/settings-open-intent
 import { SettingsDensityContext } from "@/providers/settings-density-context";
 import { ConfigurationSourceBoundary } from "./configuration-source-boundary";
 import { EnvironmentMcpServersPage } from "./environment-mcp-servers";
+import {
+  useConnectorReconnect,
+  type ConnectorReconnect,
+} from "./use-connector-reconnect";
 
 interface VisitProps {
   readonly intent: ConnectorSettingsIntent;
@@ -21,8 +25,15 @@ interface VisitProps {
   ) => void;
 }
 
-export default function ConnectorSettingsVisit(props: VisitProps): ReactNode {
+interface TargetProps extends VisitProps {
+  readonly reconnect: ConnectorReconnect | undefined;
+}
+
+export default function ConnectorSettingsVisit(
+  props: VisitProps & { readonly reconnect?: boolean },
+): ReactNode {
   const { intent, onReturn } = props;
+  const reconnect = useConnectorReconnect(props.reconnect === true);
   const { returnTo } = intent;
   const name = connectorCatalogueName(intent.catalogueId);
   return (
@@ -46,9 +57,17 @@ export default function ConnectorSettingsVisit(props: VisitProps): ReactNode {
       </div>
       <div className="min-h-0 min-w-0 overflow-y-auto">
         {returnTo.kind === "bot" ? (
-          <BotConnectorTarget {...props} hostId={returnTo.hostId} />
+          <BotConnectorTarget
+            {...props}
+            reconnect={reconnect}
+            hostId={returnTo.hostId}
+          />
         ) : (
-          <VisitEnvironment {...props} environmentId={returnTo.environmentId} />
+          <VisitEnvironment
+            {...props}
+            reconnect={reconnect}
+            environmentId={returnTo.environmentId}
+          />
         )}
       </div>
     </BotEditorOverlay>
@@ -56,7 +75,7 @@ export default function ConnectorSettingsVisit(props: VisitProps): ReactNode {
 }
 
 function BotConnectorTarget(
-  props: VisitProps & { readonly hostId: string },
+  props: TargetProps & { readonly hostId: string },
 ): ReactNode {
   const client = useHostClientForHostId(props.hostId);
   const placement = useHostOwnEnvironment(client, props.hostId, true);
@@ -82,7 +101,7 @@ function BotConnectorTarget(
 }
 
 function VisitEnvironment(
-  props: VisitProps & { readonly environmentId: string },
+  props: TargetProps & { readonly environmentId: string },
 ): ReactNode {
   const list = useEnvironmentListQuery(true);
   const entry = list.data?.environments.find(
@@ -113,6 +132,9 @@ function VisitEnvironment(
           visit={{
             catalogueId: props.intent.catalogueId,
             environmentId: entry.environmentId,
+            ...(props.reconnect === undefined
+              ? {}
+              : { reconnect: props.reconnect }),
             onReturn: props.onReturn,
             ...(props.onConnected === undefined
               ? {}

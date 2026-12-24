@@ -15,6 +15,7 @@ import {
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
+  ENVIRONMENT_ID,
   byAgent,
   byBot,
   byPerson,
@@ -763,7 +764,7 @@ describe("the card of a skill an agent changed", () => {
     expect(within(region("silent")).getByText("Skill")).toBeTruthy();
   });
 
-  it("opens the review from a new skill that only waits, which has no copy in use to open, and asks History of a built-in with nothing in use", async () => {
+  it("opens the review from a new skill that only waits, which has no copy in use to open", async () => {
     const user = userEvent.setup();
     const shell = new SkillStoreShell();
     shell.skills = [
@@ -773,31 +774,18 @@ describe("the card of a skill an agent changed", () => {
         shared: null,
         waiting: [waitingChange({ version: "w1", name: "new-skill" })],
       }),
-      listedSkill({
-        skillId: "shipped-skill",
-        builtIn: { name: "traycer-review", settled: "app-v0" },
-        inUse: null,
-        shared: "app-v0",
-        waiting: [],
-      }),
     ];
     mountCards(
       shell,
-      <>
-        {card(
-          "new",
-          change({
-            skillId: "new-skill",
-            operation: "create",
-            version: "w1",
-            waiting: true,
-          }),
-        )}
-        {card(
-          "shipped",
-          change({ skillId: "shipped-skill", name: "traycer-review" }),
-        )}
-      </>,
+      card(
+        "new",
+        change({
+          skillId: "new-skill",
+          operation: "create",
+          version: "w1",
+          waiting: true,
+        }),
+      ),
     );
 
     await within(region("new")).findByRole("button", { name: "Review" });
@@ -805,14 +793,6 @@ describe("the card of a skill an agent changed", () => {
     expectAsked(TEAM_ENVIRONMENT, "new-skill", {
       kind: "review",
       version: "w1",
-    });
-
-    await user.click(
-      await screen.findByRole("button", { name: "Open traycer-review" }),
-    );
-    expectAsked(TEAM_ENVIRONMENT, "shipped-skill", {
-      kind: "history",
-      version: "shipped-skill-v2",
     });
   });
 
@@ -1460,7 +1440,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
   ): Promise<HTMLElement> {
     // The page has opened on Personal, as it does before any pick: a card
     // pressed in the same instant would race that first pick.
-    await screen.findByRole("button", { name: "Personal" });
+    await screen.findByRole("table", { name: "Skills" });
     await user.click(
       await within(region(label)).findByRole("button", { name: /^Open / }),
     );
@@ -1652,6 +1632,33 @@ describe("a card opens the change it stands for on the Skills page", () => {
         expect(chosenEntry(dialog)).toContain("Added examples"),
       );
     });
+  });
+
+  it("opens a card's skill over the Skills tab, though the page was left on another", async () => {
+    const user = userEvent.setup();
+    mountSkillsPageBesideChat(
+      shellOfNotes(),
+      "admin",
+      card("edit", change({ skillId: "notes", version: "n2" })),
+    );
+    await screen.findByRole("table", { name: "Skills" });
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
+    });
+    await user.click(await screen.findByRole("tab", { name: "Settings" }));
+
+    await user.click(
+      await within(region("edit")).findByRole("button", { name: /^Open / }),
+    );
+    await screen.findByRole("dialog", { name: "notes" });
+
+    expect(
+      screen
+        .getByRole("tab", { name: "Skills", hidden: true })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
   });
 
   it("opens a declined change's card on the skill itself, not on its History", async () => {

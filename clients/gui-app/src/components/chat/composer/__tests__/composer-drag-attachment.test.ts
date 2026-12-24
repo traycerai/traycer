@@ -266,9 +266,57 @@ describe("mentionAttachmentFromDragSource", () => {
       label: "Composer spec",
       description: "Drag attachments",
     });
-    expect(
-      mentionAttachmentFromDragSource({ ...source, hostId: "host-2" }, TARGET),
-    ).toBeNull();
+  });
+
+  it("mentions an artifact row, card and tab served by another host than the box's chat", () => {
+    holdTaskWith([], [artifactRecord({})]);
+    epicTreeRecordMock.mockReturnValue({
+      id: "ticket-1",
+      parentId: null,
+      name: "Fix checkout",
+      type: "ticket",
+      status: null,
+      hostId: "host-2",
+    });
+    holdTab({
+      id: "ticket-1",
+      instanceId: "tab-1",
+      type: "ticket",
+      name: "Fix checkout",
+      hostId: "host-2",
+    });
+    const sources: ReadonlyArray<EpicCanvasDragSourceData> = [
+      {
+        kind: SIDEBAR_NODE_DND_TYPE,
+        ...SCOPE,
+        hostId: "host-2",
+        nodeId: "ticket-1",
+        ownerUserId: null,
+        chatRow: false,
+        rowKind: null,
+        title: null,
+        mentionOnly: false,
+      },
+      {
+        kind: CHAT_ARTIFACT_DND_TYPE,
+        ...SCOPE,
+        artifact: {
+          id: "ticket-1",
+          type: "ticket",
+          name: "Fix checkout",
+          hostId: "host-2",
+        },
+      },
+      TAB_SOURCE,
+    ];
+
+    for (const source of sources) {
+      expect(mentionAttachmentFromDragSource(source, TARGET)).toMatchObject({
+        path: "ticket:epic-1/ticket-1",
+        artifactId: "ticket-1",
+        label: "Fix checkout",
+      });
+    }
   });
 
   it("mentions sidebar canvas and file artifacts", () => {
@@ -899,21 +947,13 @@ describe("mentionAttachmentFromDragSource for a canvas tab", () => {
     expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toBeNull();
   });
 
-  it("refuses a chat or artifact tab of another host", () => {
-    holdTaskWith([chatRecord({ id: "bot-1" })], [artifactRecord({})]);
+  it("refuses a chat tab of another host", () => {
+    holdTask([chatRecord({ id: "bot-1" })]);
     holdTab({
       id: "bot-1",
       instanceId: "tab-1",
       type: "chat",
       name: "Builder",
-      hostId: "host-2",
-    });
-    expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toBeNull();
-    holdTab({
-      id: "ticket-1",
-      instanceId: "tab-1",
-      type: "ticket",
-      name: "Fix checkout",
       hostId: "host-2",
     });
     expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toBeNull();

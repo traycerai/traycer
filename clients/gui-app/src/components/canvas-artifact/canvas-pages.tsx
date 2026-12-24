@@ -160,6 +160,7 @@ function PageNameInput({
   return (
     <Input
       className="touch-auto"
+      data-canvas-page-name=""
       aria-label="Page name"
       size="xs"
       defaultValue={value}

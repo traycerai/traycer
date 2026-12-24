@@ -863,6 +863,14 @@ export interface FoldedBackgroundEvent {
   readonly ending: BackgroundEventEnding;
 }
 
+/** One message Traycer sent the agent, in a row that draws a run of them. */
+export interface TraycerNotice {
+  /** The id of the notice's own row. */
+  readonly id: string;
+  readonly text: string;
+  readonly sentAt: number;
+}
+
 /**
  * The `statusLabel` of a person's message the host has and no turn has taken
  * yet: in the host's queue, waiting for a safe point in a running turn or for
@@ -993,6 +1001,13 @@ export interface ChatMessage {
    */
   foldedBackgroundEvents?: ReadonlyArray<FoldedBackgroundEvent>;
   /**
+   * The notices this row draws, its own last: one, or a run of them with
+   * nothing between (`foldTraycerNoticeRows`). Absent on every other row.
+   */
+  traycerNotices?: ReadonlyArray<TraycerNotice>;
+  /** Drawn with a small gap under it, beside a notice from Traycer. */
+  closeToNext?: boolean;
+  /**
    * The host turn this assistant row belongs to. Absent on user rows, on
    * synthesized event rows, and on records persisted before `turnId` existed.
    *
@@ -1102,6 +1117,13 @@ export interface ChatMessage {
    * turn, where every send is in `persistentMessageId`, and on every other row.
    */
   sendRecordIds?: ReadonlyMap<string, string>;
+  /**
+   * The bot's reactions of the row's whole turn, in the order they were
+   * saved, on every assistant row of a turn that made one inside a card, whose
+   * place in `segments` is the card's. Absent where the order of `segments` is
+   * the saved one.
+   */
+  savedReactions?: ReadonlyArray<ToolCallPersonReaction>;
   senderLabel: string | null;
   assistantMeta: AssistantTurnMeta | null;
   statusLabel: string | null;

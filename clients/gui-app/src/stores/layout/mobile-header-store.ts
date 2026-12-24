@@ -44,6 +44,12 @@ interface MobileHeaderState {
    * renders them from inside its own task, so they read that task's state; the
    * header only places them.
    */
+  readonly notificationSlot: HTMLElement | null;
+  readonly setNotificationSlot: (node: HTMLElement | null) => void;
+  readonly newTaskSlot: HTMLElement | null;
+  readonly setNewTaskSlot: (node: HTMLElement | null) => void;
+  readonly railSlot: HTMLElement | null;
+  readonly setRailSlot: (node: HTMLElement | null) => void;
   readonly frontTabSlot: HTMLElement | null;
   readonly taskActionsSlot: HTMLElement | null;
   readonly setFrontTabSlot: (node: HTMLElement | null) => void;
@@ -99,6 +105,12 @@ export const useMobileHeaderStore = create<MobileHeaderState>((set) => ({
       return { frontTabTabIds: next };
     });
   },
+  notificationSlot: null,
+  setNotificationSlot: (notificationSlot) => set({ notificationSlot }),
+  newTaskSlot: null,
+  setNewTaskSlot: (newTaskSlot) => set({ newTaskSlot }),
+  railSlot: null,
+  setRailSlot: (railSlot) => set({ railSlot }),
   frontTabSlot: null,
   taskActionsSlot: null,
   setFrontTabSlot: (node) => {

@@ -16,6 +16,7 @@ import type { StepUpCredential } from "@/lib/auth/step-up-flow";
 import { StepUpRequiredError } from "@/lib/auth/step-up-flow";
 import type { StepUpPromptRequest } from "@/lib/auth/step-up-prompt";
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
+import { createEnvironmentCloud } from "@traycer-clients/shared/environment/__tests__/environment-cloud-test-support";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -124,6 +125,11 @@ vi.mock("@/lib/host", () => ({
         finishSignOut: signOutMock,
       }),
       requestStepUpChallenge,
+      // The GitHub section reads the person's link; none leaves it empty.
+      environmentCloud: () => ({
+        ...createEnvironmentCloud("fixture bearer"),
+        transport: () => Promise.resolve({ status: 404, text: "{}" }),
+      }),
     },
   }),
 }));

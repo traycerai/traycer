@@ -1,0 +1,164 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import { boxOf, fixture } from "./support/fixtures.ts";
+
+// Activity is a table with four columns under their heads. Under its 36rem
+// breakpoint the heads hide and each row stacks, as the app's other tables in
+// Settings do. The real `ActivityTab` is mounted by the `skill-activity-narrow`
+// fixture over two changes and two pull requests, one of each by a bot with a
+// very long name; `?width=` is the tab's width in px.
+
+const HEADS = ["Skill", "What happened", "Who", "When"] as const;
+const LONG_BOT_NAME =
+  "Quarterly release notes and compliance documentation coordinator";
+const NARROW_WIDTHS = [276, 360] as const;
+
+async function openActivity(page: Page, width: number): Promise<Locator> {
+  await page.goto(`${fixture("skill-activity-narrow")}?width=${String(width)}`);
+  const table = page.getByRole("table", { name: "Activity" });
+  // The head row and the four things that happened.
+  await expect(table.getByRole("row")).not.toHaveCount(0);
+  await expect(table.getByText("Pull request #1234 merged")).toBeVisible();
+  return table;
+}
+
+/** The cells of the row saying `happened`: name, what, who, when, View. */
+function cellsOf(table: Locator, happened: string): Locator {
+  return table.getByRole("row").filter({ hasText: happened }).getByRole("cell");
+}
+
+const ROWS = [
+  "Edited · Applies to changed",
+  "Pull request #1234 merged",
+  "Created",
+  "Pull request #7 raised",
+] as const;
+
+test("puts every row's cells under their heads in a wide table", async ({
+  page,
+}) => {
+  const table = await openActivity(page, 900);
+
+  for (const [column, head] of HEADS.entries()) {
+    const headBox = await boxOf(table.getByText(head, { exact: true }));
+    for (const happened of ROWS) {
+      const cellBox = await boxOf(cellsOf(table, happened).nth(column));
+      expect(Math.abs(cellBox.x - headBox.x)).toBeLessThanOrEqual(1);
+    }
+  }
+});
+
+for (const width of NARROW_WIDTHS) {
+  test(`hides the heads and stacks each row in a ${String(width)}px table, with nothing running over`, async ({
+    page,
+  }) => {
+    const table = await openActivity(page, width);
+
+    // The heads take no room on the screen, and a screen reader still has them.
+    for (const head of HEADS) {
+      const column = table.getByRole("columnheader", {
+        name: head,
+        exact: true,
+      });
+      await expect(column).toHaveCount(1);
+      const heads = await boxOf(column.locator("../.."));
+      expect(heads.width).toBeLessThanOrEqual(1);
+      expect(heads.height).toBeLessThanOrEqual(1);
+    }
+    const scroll = await table.evaluate((element) => ({
+      clientWidth: element.clientWidth,
+      scrollWidth: element.scrollWidth,
+    }));
+    expect(scroll.scrollWidth).toBeLessThanOrEqual(scroll.clientWidth);
+    const tableBox = await boxOf(table);
+    for (const happened of ROWS) {
+      const cells = cellsOf(table, happened);
+      const [name, what, who, when, view] = await Promise.all(
+        [0, 1, 2, 3, 4].map((index) => boxOf(cells.nth(index))),
+      );
+      // Name and View, then what happened, then who and when.
+      expect(what.y).toBeGreaterThanOrEqual(name.y + name.height - 1);
+      expect(who.y).toBeGreaterThanOrEqual(what.y + what.height - 1);
+      expect(when.y).toBeGreaterThanOrEqual(what.y + what.height - 1);
+      for (const cell of [name, what, who, when, view]) {
+        expect(cell.x).toBeGreaterThanOrEqual(tableBox.x - 1);
+        expect(cell.x + cell.width).toBeLessThanOrEqual(
+          tableBox.x + tableBox.width + 1,
+        );
+      }
+    }
+    for (const button of await table.getByRole("button").all()) {
+      await expect(button).toBeVisible();
+    }
+    // With the heads hidden, the first row would double the box's own edge.
+    const rows = table.getByRole("row").filter({ has: page.getByRole("cell") });
+    await expect(rows.first()).toHaveCSS("border-top-width", "0px");
+    await expect(rows.nth(1)).toHaveCSS("border-top-width", "1px");
+  });
+}
+
+/** Whether `part` is inside what `clip` shows, rather than above or below it. */
+async function isShownIn(part: Locator, clip: Locator): Promise<boolean> {
+  const partBox = await boxOf(part);
+  const clipBox = await boxOf(clip);
+  return (
+    partBox.y >= clipBox.y - 1 &&
+    partBox.y + partBox.height <= clipBox.y + clipBox.height + 1
+  );
+}
+
+test('keeps every row on one line in a 553px table, dropping "Proposed by" where it does not fit beside the name', async ({
+  page,
+}) => {
+  const table = await openActivity(page, 553);
+  await expect(table.getByText("Skill", { exact: true })).toBeVisible();
+
+  for (const happened of ROWS) {
+    const cells = cellsOf(table, happened);
+    for (const column of HEADS.keys()) {
+      const { height, lineHeight } = await cells
+        .nth(column)
+        .evaluate((element) => ({
+          height: element.getBoundingClientRect().height,
+          lineHeight: parseFloat(getComputedStyle(element).lineHeight),
+        }));
+      expect(height).toBeLessThan(lineHeight * 1.5);
+    }
+  }
+
+  // Who did it has one line's room, which hides what wraps out of it. Neither
+  // name fits there with "Proposed by"; the short one fits alone, whole.
+  for (const [happened, proposer] of [
+    ["Pull request #1234 merged", LONG_BOT_NAME],
+    ["Pull request #7 raised", "Scribe"],
+  ] as const) {
+    const who = cellsOf(table, happened).nth(2);
+    const name = who.getByText(proposer, { exact: true });
+    const line = name.locator("..");
+    const lead = who.getByText("Proposed by", { exact: true });
+    await expect(name).toBeVisible();
+    expect(await isShownIn(name, line)).toBe(true);
+    expect(await isShownIn(lead, line)).toBe(false);
+  }
+  const short = cellsOf(table, "Pull request #7 raised")
+    .nth(2)
+    .getByText("Scribe", { exact: true });
+  expect(
+    await short.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth,
+    ),
+  ).toBe(true);
+});
+
+test('shows "Proposed by" beside a name it fits with', async ({ page }) => {
+  const table = await openActivity(page, 900);
+
+  const who = cellsOf(table, "Pull request #7 raised").nth(2);
+  const name = who.getByText("Scribe", { exact: true });
+  const line = name.locator("..");
+  await expect(name).toBeVisible();
+  expect(await isShownIn(name, line)).toBe(true);
+  expect(
+    await isShownIn(who.getByText("Proposed by", { exact: true }), line),
+  ).toBe(true);
+});

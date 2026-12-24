@@ -372,6 +372,14 @@ const TONE_CLASS: Record<OutcomeTone, string> = {
   muted: "text-muted-foreground",
 };
 
+/** An agent's name can be any length, so it gives way, up to half the line. */
+type VerdictKind = "words" | "name";
+
+const VERDICT_CLASS: Record<VerdictKind, string> = {
+  words: "",
+  name: "max-w-1/2 truncate",
+};
+
 /**
  * A settled request, or anything else that is history, as one line: icon,
  * verdict, what it was about, the time at the column's edge, and a chevron
@@ -383,6 +391,7 @@ export function OutcomeLine(props: {
   readonly icon: LucideIcon;
   readonly tone: OutcomeTone;
   readonly verdict: string;
+  readonly verdictKind: VerdictKind;
   /** What it was about, cut to the line. */
   readonly subject: ReactNode;
   /** Whether the subject is a command or a name, set in mono. */
@@ -412,7 +421,12 @@ export function OutcomeLine(props: {
         className={cn("size-3.5 shrink-0 self-center", TONE_CLASS[props.tone])}
         aria-hidden
       />
-      <span className="shrink-0 font-medium whitespace-nowrap text-foreground">
+      <span
+        className={cn(
+          "shrink-0 font-medium whitespace-nowrap text-foreground",
+          VERDICT_CLASS[props.verdictKind],
+        )}
+      >
         {props.verdict}
       </span>
       <span

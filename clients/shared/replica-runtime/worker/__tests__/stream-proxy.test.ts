@@ -192,7 +192,9 @@ describe("the bridge vocabulary and its version", () => {
     // 27 returns only captured bodies and their completeness in a carry
     // manifest. 28 sends the chat migration's Try again.
     // 30 separates remote archive confirmation from confirmed removal.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(30);
+    // 32 asks what the server holds of the documents held edits were made in.
+    // 33 reports a refused placing and carries what a placing states.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(33);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -220,6 +222,7 @@ describe("the bridge vocabulary and its version", () => {
       "body/doc-in",
       "body/cuts-covered",
       "body/offered",
+      "body/placed-refused",
       "body/awareness-in",
     ]);
     // CALLS too, which this pin did not cover until `mutation/apply` was added
@@ -227,7 +230,6 @@ describe("the bridge vocabulary and its version", () => {
     // were not, so the one direction that can silently do nothing was the one
     // direction nothing watched.
     expect(RUNTIME_WORKER_CALL_KINDS).toEqual([
-      "attachment/read",
       "body/materialize",
       // `body/release` reached the vocabulary in `38b903ca` ("body/release
       // forward-only lifecycle both sides") and this pin was not moved with it.
@@ -241,6 +243,7 @@ describe("the bridge vocabulary and its version", () => {
       "body/demote",
       "body/accept-carry",
       "body/takeover-seed",
+      "body/session-records",
       "body/read-carry",
       "body/pause-sending",
       "body/update",
@@ -248,8 +251,6 @@ describe("the bridge vocabulary and its version", () => {
       "command/enqueue",
       "command/adopt-replacement",
       "chat-creations/read",
-      "attachment/await",
-      "attachment/cancel",
     ]);
   });
 });

@@ -531,6 +531,10 @@ function refusalLine(reason: string): object {
 
 let seedRun = 0;
 
+// The first load takes seconds, so it happens here and not on the first
+// test's clock. Each test still gets fresh modules from the reset below.
+await import("../browser-view-ipc");
+
 describe("createElectronTab storage seed", () => {
   beforeEach(async () => {
     const { log } = await import("../../app/logger");

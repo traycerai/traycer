@@ -91,7 +91,6 @@ import {
   usePointerDragCommit,
 } from "@/components/epic-canvas/canvas/use-pointer-drag-commit";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
-import { NotificationWatchDialog } from "@/components/notifications/notification-watch-dialog";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   DEFAULT_SIDEBAR_WIDTH_PX,
@@ -402,10 +401,6 @@ function PanelTaskHeaderRow(props: {
       }
       titleAction={
         <>
-          <NotificationWatchDialog
-            epicId={props.epicId}
-            taskTitle={displayName}
-          />
           {rename.canEdit || handoff !== null ? (
             <Button
               type="button"

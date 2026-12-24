@@ -9,6 +9,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { finishCanvasTyping } from "@/components/canvas-artifact/finish-canvas-typing";
 import { UnsyncedCloseDialog } from "@/components/layout/dialogs/unsynced-close-dialog";
 import {
   boundedFlushHeldBodyJournal,
@@ -185,6 +186,8 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     const respond = appLifecycle.respondFreshUnsyncedSnapshot;
     if (onGet === undefined || respond === undefined) return;
     const subscription = onGet((request) => {
+      // First: what follows reads the edits.
+      finishCanvasTyping(document);
       ambientPushRef.current.cancel();
       const reply = (): Promise<void> => {
         // Cancel any ambient debounce scheduled while the bounded flush was in
@@ -375,7 +378,6 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     return (
       <UnsyncedCloseDialog
         open
-        epicId={null}
         mode="close-window"
         onWait={handleCancel}
         onDiscard={handleDiscard}

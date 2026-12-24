@@ -497,7 +497,7 @@ function skillCardState(
   return {
     name: listed === undefined ? change.name : skillName(listed),
     gone: deletedAtOnce(change),
-    openable: listed !== undefined && opensIn(listed),
+    openable: listed !== undefined && listed.inUse !== null,
     waiting: false,
     decided: false,
     unknown: change.waiting && listed === undefined,
@@ -517,7 +517,8 @@ function seenState(
   return {
     name: skillName(listed),
     gone: deletedAtOnce(change),
-    openable: opensIn(listed),
+    // A new skill that only waits has nothing to open yet; Review shows it.
+    openable: listed.inUse !== null,
     waiting,
     decided: change.waiting && !waiting,
     unknown: false,
@@ -528,9 +529,4 @@ function seenState(
 
 function deletedAtOnce(change: ToolCallSkillChange): boolean {
   return change.operation === "delete" && !change.waiting;
-}
-
-/** A new skill that only waits has nothing to open yet; Review shows it. */
-function opensIn(listed: ListedSkill): boolean {
-  return listed.inUse !== null || listed.builtIn !== null;
 }

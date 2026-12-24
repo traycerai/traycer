@@ -94,7 +94,7 @@ function BubbleOfBot(props: {
     <CourierBubbleActions
       scope={scope}
       author="Bot"
-      anchor={{ messageId: "m-1", at: null, text: "hello" }}
+      anchor={{ messageId: "m-1", at: null, text: "hello", from: "bot" }}
       rowId="m-1"
       quoted={{ kind: "message", messageId: "m-1" }}
       details={null}
@@ -211,7 +211,7 @@ function BubbleOf(props: {
     <CourierBubbleActions
       scope={scope}
       author="Bot"
-      anchor={{ messageId: "m-1", at: null, text: "hello" }}
+      anchor={{ messageId: "m-1", at: null, text: "hello", from: "bot" }}
       rowId={props.rowId}
       quoted={{ kind: "message", messageId: "m-1" }}
       details={null}
@@ -511,6 +511,7 @@ describe("a bubble in a thread's conversation", () => {
         },
         titlePrefix: null,
       },
+      startMessage: { from: "bot", text: "hello" },
       submission: null,
     });
     const chats = __getOpenEpicRegistryForTests()
@@ -570,6 +571,7 @@ describe("a bubble in the bot's own conversation", () => {
     expect(draft).toMatchObject({
       thread: { botChatId: BOT, anchorMessageId: "m-1", anchorAt: null },
       fork: null,
+      startMessage: { from: "bot", text: "hello" },
       submission: null,
     });
     expect(start).not.toHaveBeenCalled();

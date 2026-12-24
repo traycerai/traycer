@@ -124,7 +124,7 @@ function renderBadge(input: {
     },
     models: [],
     selectedModel: null,
-    stagedModelName: "Desk model",
+    heldModelName: "Desk model",
     reasoningFooter: null,
     serviceTierFooter: null,
     harnessesPending: false,

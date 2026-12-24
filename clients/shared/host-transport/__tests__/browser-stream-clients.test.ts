@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
 import {
@@ -893,7 +893,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 10 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 12 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
@@ -1089,7 +1089,7 @@ describe("browser.sessions epic scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 10 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 12 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });
@@ -2013,5 +2013,129 @@ describe("a host offering the browser streams only at @1", () => {
       "unsupported",
     );
     stream.close();
+  });
+});
+
+describe("browser.sessions@2.11 phone density gate", () => {
+  it("lifts electronViewportRequest without phoneDensity at @2.10 and @2.8, and preserves it at @2.11", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const openAtMinor = (minor: number) => {
+        const { factory, sockets } = makeFactory();
+        const received: BrowserSessionsServerFrame[] = [];
+        const stream = new BrowserSessionsStreamClient({
+          wsStreamClient: makeClient(factory),
+          scope: { kind: "epic", epicId: "epic-1" },
+          callbacks: {
+            onServerFrame: (frame) => received.push(frame),
+            onConnectionStatus: () => undefined,
+          },
+        });
+        completeHandshakeAtBrowserSessionsMinor(sockets[0], minor);
+        return { socket: sockets[0], received, stream };
+      };
+
+      const v28 = openAtMinor(8);
+      expect(v28.stream.supportsPhoneDensity()).toBe(false);
+      v28.socket.fireText({
+        kind: "electronViewportRequest",
+        hasBinaryPayload: false,
+        requestId: "req-28",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        registrationId: "reg-1",
+        revision: 1,
+        intent: { mode: "fit" },
+        geometry: { width: 390, height: 844, dpr: 2 },
+      });
+      expect(v28.received).toEqual([
+        {
+          kind: "electronViewportRequest",
+          hasBinaryPayload: false,
+          requestId: "req-28",
+          sessionId: "sess-1",
+          tabId: "tab-1",
+          registrationId: "reg-1",
+          revision: 1,
+          intent: { mode: "fit" },
+          geometry: { width: 390, height: 844, dpr: 2 },
+          touch: false,
+          remoteHolder: false,
+          phoneDensity: false,
+        },
+      ]);
+      v28.stream.close();
+
+      const v210 = openAtMinor(10);
+      expect(v210.stream.supportsPhoneDensity()).toBe(false);
+      v210.socket.fireText({
+        kind: "electronViewportRequest",
+        hasBinaryPayload: false,
+        requestId: "req-210",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        registrationId: "reg-1",
+        revision: 2,
+        intent: { mode: "fit" },
+        geometry: { width: 390, height: 844, dpr: 2.5 },
+        touch: true,
+        remoteHolder: true,
+      });
+      expect(v210.received).toEqual([
+        {
+          kind: "electronViewportRequest",
+          hasBinaryPayload: false,
+          requestId: "req-210",
+          sessionId: "sess-1",
+          tabId: "tab-1",
+          registrationId: "reg-1",
+          revision: 2,
+          intent: { mode: "fit" },
+          geometry: { width: 390, height: 844, dpr: 2.5 },
+          touch: true,
+          remoteHolder: true,
+          phoneDensity: false,
+        },
+      ]);
+      v210.stream.close();
+
+      const v211 = openAtMinor(11);
+      expect(v211.stream.supportsPhoneDensity()).toBe(true);
+      v211.socket.fireText({
+        kind: "electronViewportRequest",
+        hasBinaryPayload: false,
+        requestId: "req-211",
+        sessionId: "sess-1",
+        tabId: "tab-1",
+        registrationId: "reg-1",
+        revision: 3,
+        intent: { mode: "fit" },
+        geometry: { width: 390, height: 844, dpr: 2.509915 },
+        touch: true,
+        remoteHolder: true,
+        phoneDensity: true,
+      });
+      expect(v211.received).toEqual([
+        {
+          kind: "electronViewportRequest",
+          hasBinaryPayload: false,
+          requestId: "req-211",
+          sessionId: "sess-1",
+          tabId: "tab-1",
+          registrationId: "reg-1",
+          revision: 3,
+          intent: { mode: "fit" },
+          geometry: { width: 390, height: 844, dpr: 2.509915 },
+          touch: true,
+          remoteHolder: true,
+          phoneDensity: true,
+        },
+      ]);
+      v211.stream.close();
+
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

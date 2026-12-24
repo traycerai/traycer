@@ -44,6 +44,10 @@ import {
   type LandingTerminalTabRef,
 } from "@/stores/home/landing-panel-store";
 import {
+  notePersonTileOpening,
+  takePersonTileOpening,
+} from "@/lib/browser-view/tiles/person-tile-opening";
+import {
   recordProviderLoginTerminal,
   useProviderLoginTerminalsStore,
 } from "@/stores/providers/provider-login-terminals";
@@ -1258,6 +1262,58 @@ describe("<LandingTerminalPanel />", () => {
       expect(screen.getByTestId("landing-terminal-panel").dataset.open).toBe(
         "false",
       );
+    });
+  });
+
+  describe("whether a person opened a tab", () => {
+    // Forget an opening an earlier case left behind.
+    beforeEach(() => {
+      notePersonTileOpening("reset");
+      takePersonTileOpening("reset");
+    });
+
+    /** Two browser tabs on one device, `second` active. */
+    function seedTwoTabs(panelOpen: boolean): void {
+      mocks.activeHostId = "host-a";
+      mocks.clientActiveHostId = "host-a";
+      mocks.probeData = emptyList("/Users/dev");
+      mocks.freshProbeData = mocks.probeData;
+      mocks.browserSessionsByHost = { "host-a": browserSessionsState({}) };
+      addBrowserTab("host-a", "first");
+      addBrowserTab("host-a", "second");
+      useLandingPanelStore
+        .getState()
+        .setPanelOpen(TEST_LANDING_PAGE_ID, panelOpen);
+    }
+
+    it("notes neither tab when it mounts with the panel already open", async () => {
+      seedTwoTabs(true);
+      render(panelUi());
+      await screen.findByTestId("landing-terminal-collapse");
+
+      expect(takePersonTileOpening("second")).toBe(false);
+      expect(takePersonTileOpening("first")).toBe(false);
+    });
+
+    it("notes the tab pressed in the strip", async () => {
+      seedTwoTabs(true);
+      render(panelUi());
+      await screen.findByTestId("landing-terminal-collapse");
+
+      fireEvent.click(screen.getAllByRole("tab")[0]);
+
+      expect(useLandingPanelStore.getState().activeInstanceId).toBe("first");
+      expect(takePersonTileOpening("first")).toBe(true);
+    });
+
+    it("notes the active tab when the panel is opened onto it", async () => {
+      seedTwoTabs(false);
+      render(panelUi());
+
+      fireEvent.click(await screen.findByTestId("landing-terminal-toggle"));
+
+      expect(testLayout().panelOpen).toBe(true);
+      expect(takePersonTileOpening("second")).toBe(true);
     });
   });
 

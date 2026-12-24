@@ -222,8 +222,6 @@ describe("SweepWorktreesDialog ergonomics", () => {
     renderDialog();
     expect(screen.queryByText("Review this sweep")).toBeNull();
     fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
-    // The click re-proves before removing anything, so a safe-only kickoff
-    // is one microtask away rather than synchronous.
     await waitFor(() => {
       expect(testState.mutate).toHaveBeenCalledTimes(1);
     });
@@ -758,6 +756,9 @@ describe("SweepWorktreesDialog ergonomics", () => {
     const individualStops =
       screen.getByTestId("sweep-review-stops").textContent;
     fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
+    await waitFor(() => {
+      expect(testState.mutate).toHaveBeenCalledTimes(1);
+    });
     const individualRequest = testState.lastVariables;
 
     cleanup();
@@ -774,6 +775,9 @@ describe("SweepWorktreesDialog ergonomics", () => {
       individualStops,
     );
     fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
+    await waitFor(() => {
+      expect(testState.mutate).toHaveBeenCalledTimes(1);
+    });
     expect(testState.lastVariables).toEqual(individualRequest);
     expect(testState.lastVariables.worktrees).toEqual(
       expect.arrayContaining([
@@ -967,59 +971,6 @@ describe("SweepWorktreesDialog ergonomics", () => {
     );
   });
 
-  it("snapshots review from the refresh result, not the pre-refresh closure", async () => {
-    const first = {
-      ...HOLDERS[0],
-      label: "old command",
-    };
-    const nextHolders = [
-      {
-        ...HOLDERS[0],
-        label: "bun run dev",
-        holdKind: "supervised-shell" as const,
-      },
-    ];
-    testState.rows = [
-      {
-        entry: worktreeEntry({
-          worktreePath: "/wt/busy",
-          branch: "feat-busy",
-          inUse: true,
-        }),
-        tier: "in-use",
-        defaultChecked: false,
-        disabled: false,
-        note: "in-use",
-        holders: [first],
-        holdersStatus: "ready",
-      },
-    ];
-    testState.refresh.mockImplementation(() => {
-      testState.rows = [
-        {
-          ...testState.rows[0],
-          holders: nextHolders,
-        },
-      ];
-      return Promise.resolve(testState.rows);
-    });
-    renderDialog();
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: "Sweep worktree feat-busy" }),
-    );
-    fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
-    await waitFor(() => {
-      expect(screen.getByText("Review this sweep")).toBeTruthy();
-    });
-    expect(screen.getByTestId("sweep-review-stops").textContent).toContain(
-      "bun run dev",
-    );
-    expect(screen.getByTestId("sweep-review-stops").textContent).not.toContain(
-      "old command",
-    );
-    fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
-  });
-
   it("returns partial results to Choose instead of a stale review receipt", async () => {
     const idle = {
       entry: worktreeEntry({
@@ -1075,7 +1026,9 @@ describe("SweepWorktreesDialog ergonomics", () => {
     });
     fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
     expect(screen.queryByText("Review this sweep")).toBeNull();
-    expect(testState.mutate).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(testState.mutate).toHaveBeenCalledTimes(1);
+    });
     const firstKickoff = testState.parseSweepVariables(
       testState.mutate.mock.calls[0]?.[0],
     );
@@ -1411,6 +1364,9 @@ describe("SweepWorktreesDialog ergonomics", () => {
       "Planner",
     );
     fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
+    await waitFor(() => {
+      expect(testState.mutate).toHaveBeenCalledTimes(1);
+    });
     expect(testState.lastVariables.worktrees).toEqual([
       {
         worktreePath: "/wt/busy",
@@ -1468,74 +1424,6 @@ describe("SweepWorktreesDialog ergonomics", () => {
     });
     expect(uncertainBox.hasAttribute("disabled")).toBe(true);
     expect(screen.queryByText("Review this sweep")).toBeNull();
-  });
-
-  it("stays on choose when pre-review refresh rejects", async () => {
-    testState.rows = [
-      {
-        entry: worktreeEntry({
-          worktreePath: "/wt/busy",
-          branch: "feat-busy",
-          inUse: true,
-        }),
-        tier: "in-use",
-        defaultChecked: false,
-        disabled: false,
-        note: "in-use",
-        holders: HOLDERS,
-        holdersStatus: "ready",
-      },
-    ];
-    testState.refresh.mockImplementation(() =>
-      Promise.reject(new Error("refresh failed")),
-    );
-    renderDialog();
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: "Sweep worktree feat-busy" }),
-    );
-    fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
-    await waitFor(() => {
-      expect(testState.refresh).toHaveBeenCalled();
-    });
-    expect(screen.queryByText("Review this sweep")).toBeNull();
-    expect(screen.getByTestId("sweep-worktrees-confirm")).toBeTruthy();
-    expect(testState.mutate).not.toHaveBeenCalled();
-  });
-
-  it("ignores a second review click while refresh is in flight", async () => {
-    testState.rows = [
-      {
-        entry: worktreeEntry({
-          worktreePath: "/wt/busy",
-          branch: "feat-busy",
-          inUse: true,
-        }),
-        tier: "in-use",
-        defaultChecked: false,
-        disabled: false,
-        note: "in-use",
-        holders: HOLDERS,
-        holdersStatus: "ready",
-      },
-    ];
-    let release: ((rows: TestRow[]) => void) | undefined;
-    testState.refresh.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          release = resolve;
-        }),
-    );
-    renderDialog();
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: "Sweep worktree feat-busy" }),
-    );
-    fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
-    fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
-    expect(testState.refresh).toHaveBeenCalledTimes(1);
-    release?.(testState.rows);
-    await waitFor(() => {
-      expect(screen.getByText("Review this sweep")).toBeTruthy();
-    });
   });
 
   it("keeps uncertain disabled and failed unchecked-with-status after Back", async () => {
@@ -1977,7 +1865,7 @@ describe("SweepWorktreesDialog ergonomics", () => {
     expect(screen.queryByTestId("sweep-worktrees-row-outcome")).toBeNull();
   });
 
-  it("sweeps on the Review click when pre-review refresh makes the selection safe", async () => {
+  it("removes without stopping anything when the check finds an agreed in-use worktree idle", async () => {
     testState.rows = [
       {
         entry: worktreeEntry({
@@ -2016,6 +1904,7 @@ describe("SweepWorktreesDialog ergonomics", () => {
       screen.getByRole("checkbox", { name: "Sweep worktree feat-busy" }),
     );
     fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
+    fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
     await waitFor(() => {
       expect(testState.mutate).toHaveBeenCalledTimes(1);
     });
@@ -2026,32 +1915,5 @@ describe("SweepWorktreesDialog ergonomics", () => {
         stopOwners: false,
       },
     ]);
-  });
-
-  it("opens review when pre-review refresh leaves the selection elevated", async () => {
-    testState.rows = [
-      {
-        entry: worktreeEntry({
-          worktreePath: "/wt/busy",
-          branch: "feat-busy",
-          inUse: true,
-        }),
-        tier: "in-use",
-        defaultChecked: false,
-        disabled: false,
-        note: "in-use",
-        holders: HOLDERS,
-        holdersStatus: "ready",
-      },
-    ];
-    renderDialog();
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: "Sweep worktree feat-busy" }),
-    );
-    fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
-    await waitFor(() => {
-      expect(screen.getByText("Review this sweep")).toBeTruthy();
-    });
-    expect(testState.mutate).not.toHaveBeenCalled();
   });
 });
