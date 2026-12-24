@@ -15,10 +15,11 @@ import { readMetadataString } from "@traycer/protocol/persistence/chat-transcrip
  * - the host, which numbers ordinals and must reserve exactly the same rows
  *   (`row-projection.ts`).
  *
- * The VIEW MODEL stays in the GUI - per-workspace state rollup, retry routing,
- * terminal liveness. What lives here is only what decides that a row EXISTS,
- * where it sorts, and what it anchors to. Splitting on that line is what lets
- * this be pure protocol code.
+ * The VIEW MODEL stays in the GUI - the card's rolled-up state, retry routing,
+ * terminal liveness. What lives here is what decides that a row EXISTS, where
+ * it sorts, what it anchors to, and the state each workspace is in, which the
+ * focused view's row class reads too (`focused-classes.ts`). Splitting on that
+ * line is what lets this be pure protocol code.
  *
  * A cold review found the host's enumeration missing these rows entirely: a
  * chat with a historical re-bind renders a setup card in legacy mode and could
@@ -236,6 +237,63 @@ function closesWindow<E extends SetupWindowEvent>(
     );
   }
   return false;
+}
+
+/**
+ * Lifecycle state of a single workspace's worktree setup.
+ *
+ * Two in-flight states: `creating` (the host's `git worktree add` is running)
+ * then `setting-up` (the setup script runs).
+ */
+export type SetupWorkspaceState =
+  | "creating"
+  | "setting-up"
+  | "ready"
+  | "failed"
+  | "cancelled";
+
+/**
+ * A window's events by the workspace they name, in the order each workspace's
+ * lifecycle began. No list is empty.
+ */
+export function setupEventsByWorkspace<E extends SetupWindowEvent>(
+  windowEvents: readonly E[],
+): ReadonlyMap<string, readonly E[]> {
+  const groups = new Map<string, E[]>();
+  for (const event of windowEvents) {
+    const key = readMetadataString(event, "workspacePath") ?? "";
+    const bucket = groups.get(key);
+    if (bucket === undefined) {
+      groups.set(key, [event]);
+    } else {
+      bucket.push(event);
+    }
+  }
+  return groups;
+}
+
+/**
+ * The state one workspace's events ({@link setupEventsByWorkspace}) leave it
+ * in. The host appends setup events in order, so the last one in array order
+ * decides: a retry's `setup.running` lands after an earlier `setup.failed` or
+ * `setup.cancelled` and supersedes it.
+ */
+export function setupWorkspaceState(
+  workspaceEvents: readonly SetupWindowEvent[],
+): SetupWorkspaceState {
+  switch (workspaceEvents[workspaceEvents.length - 1].type) {
+    case "setup.creating":
+      return "creating";
+    case "setup.succeeded":
+      return "ready";
+    case "setup.failed":
+      return "failed";
+    case "setup.cancelled":
+      return "cancelled";
+    // `setup.running`: a window holds no other type.
+    default:
+      return "setting-up";
+  }
 }
 
 function windowHasForPath(

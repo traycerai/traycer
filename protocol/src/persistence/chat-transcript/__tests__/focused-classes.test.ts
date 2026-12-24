@@ -423,6 +423,60 @@ describe("focusedRowClasses", () => {
     expect(byKind.get("setup-card")).toBe("none");
   });
 
+  describe("the worktree setup line", () => {
+    function setupEvent(
+      type: string,
+      eventId: string,
+      workspacePath: string,
+    ): OpenChatEvent {
+      return eventOf(type, { eventId, metadata: { workspacePath } });
+    }
+    const running = setupEvent("setup.running", "e-run", "repo-a");
+    const failed = setupEvent("setup.failed", "e-fail", "repo-a");
+    const otherRunning = setupEvent("setup.running", "e-run-b", "repo-b");
+    const retried = setupEvent("setup.running", "e-retry", "repo-a");
+    const missing = eventOf("worktree.missing", { eventId: "e-missing" });
+
+    function setupClasses(
+      events: readonly OpenChatEvent[],
+      records: readonly OpenChatEvent[],
+    ): readonly string[] {
+      const rows = projectTranscriptRows(chat([], events));
+      return [...classesByRowId(rows, [], records).values()];
+    }
+
+    it.each([
+      ["running then failed", [running, failed], "drawn"],
+      [
+        "one workspace failed before another's last event",
+        [running, failed, otherRunning],
+        "drawn",
+      ],
+      ["failed then retried", [failed, retried], "none"],
+      ["failed then closed", [failed, missing], "none"],
+    ])("classes %s", (_name, events, expected) => {
+      expect(setupClasses(events, events)).toEqual([expected]);
+    });
+
+    it.each([
+      ["a live window missing a record", [running, failed], [running], "full"],
+      [
+        "a live window with a record given twice",
+        [running, failed],
+        [running, failed, failed],
+        "full",
+      ],
+      [
+        "a closed window missing a record",
+        [running, failed, missing],
+        [running, missing],
+        "none",
+      ],
+    ])("classes %s", (_name, events, records, expected) => {
+      expect(setupClasses(events, records)).toEqual([expected]);
+    });
+  });
+
   it("handles a turn made only of steers", () => {
     const personSteer = userMessage(
       "m-only-1",
@@ -493,6 +547,16 @@ describe("focusedRowClasses", () => {
         message: "failed",
         metadata: { notificationAnchor: true, code: "ERR" },
       }),
+      eventOf("setup.running", {
+        eventId: "e-setup-run",
+        timestamp: 30,
+        metadata: { workspacePath: "repo" },
+      }),
+      eventOf("setup.failed", {
+        eventId: "e-setup-fail",
+        timestamp: 31,
+        metadata: { workspacePath: "repo" },
+      }),
     ];
 
     const folded = foldTranscriptRowsInMemory({
@@ -526,6 +590,10 @@ describe("focusedRowClasses", () => {
       }
     }
 
+    const setupRowId = wholeRows.find(
+      (row) => row.source.kind === "setup-card",
+    )?.rowId;
+    expect(wholeByRowId.get(setupRowId ?? "")).toBe("drawn");
     expect(unitByRowId).toEqual(wholeByRowId);
     expect(drawnIdsByTurn(unitTurns)).toEqual(drawnIdsByTurn(whole.turns));
   });

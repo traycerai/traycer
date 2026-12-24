@@ -1,17 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
+import { setupRow } from "@/components/courier/__tests__/courier-setup-row-fixture";
 import { assistantRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { SetupWorkspaceState } from "@traycer/protocol/persistence/chat-transcript/setup-card-windows";
 import {
   courierBotDoing,
   courierWorkingLineState,
   courierWorkingLineText,
   type CourierBotDoing,
 } from "@/components/courier/courier-bot-doing";
-import type {
-  SetupCardViewModel,
-  SetupWorkspaceState,
-} from "@/components/chat/segments/setup-card-segment";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import type {
   ChatMessage,
@@ -493,46 +491,6 @@ describe("courierBotDoing: a steered turn split over several rows", () => {
 });
 
 describe("courierBotDoing: a worktree being set up", () => {
-  function setupRow(
-    isActive: boolean,
-    states: ReadonlyArray<SetupWorkspaceState>,
-  ): ChatMessage {
-    const model: SetupCardViewModel = {
-      aggregate: {
-        epicId: "epic-1",
-        ownerId: "chat-1",
-        ownerKind: "chat",
-        state: states[0],
-      },
-      workspaces: states.map((state, index) => ({
-        workspacePath: `/repo-${String(index)}`,
-        label: `repo-${String(index)}`,
-        state,
-        setupExitCode: null,
-        terminalSessionId: null,
-        worktreePath: null,
-        branch: null,
-        errorMessage: null,
-        retryFolderIntent: null,
-      })),
-      createdAt: 1,
-      isActive,
-    };
-    return {
-      ...makeMessage(0, "system"),
-      segments: [
-        {
-          id: "setup-1",
-          kind: "setup-card",
-          model,
-          viewTabId: "tab-1",
-          anchorMessageId: null,
-          isGenesisPin: false,
-        },
-      ],
-    };
-  }
-
   it("names a worktree being created, before any assistant row", () => {
     const doing = courierBotDoing(
       [setupRow(true, ["creating"])],

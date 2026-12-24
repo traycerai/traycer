@@ -11,6 +11,7 @@ import type {
   WorktreeBindingOwnerKind,
   WorktreeFolderIntent,
 } from "@traycer/protocol/host/worktree-schemas";
+import type { SetupWorkspaceState } from "@traycer/protocol/persistence/chat-transcript/setup-card-windows";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -39,23 +40,6 @@ import { isVisibleRawTerminalSession } from "@/lib/terminals/terminal-session-fi
 import { cn } from "@/lib/utils";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { LiveElapsed } from "./segment-elapsed";
-
-/**
- * Lifecycle state of a single workspace's worktree setup, projected from the
- * persisted `setup.*` chat events (this component only
- * renders).
- *
- * Two in-flight states: `creating` (the host's `git worktree add` is running
- * - the "Creating worktree" step spins, "Setting up" is pending) then
- * `setting-up` (the setup script runs - "Creating worktree" done, "Setting up"
- * spins).
- */
-export type SetupWorkspaceState =
-  | "creating"
-  | "setting-up"
-  | "ready"
-  | "failed"
-  | "cancelled";
 
 /** Per-workspace entry within one setup lifecycle. */
 export interface SetupCardWorkspace {

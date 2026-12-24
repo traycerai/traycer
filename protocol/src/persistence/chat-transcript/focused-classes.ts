@@ -23,6 +23,10 @@ import {
   type TranscriptRowDescriptor,
   type TranscriptRowSource,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import {
+  setupEventsByWorkspace,
+  setupWorkspaceState,
+} from "@traycer/protocol/persistence/chat-transcript/setup-card-windows";
 import type {
   OpenChatEvent,
   OpenContentBlock,
@@ -32,6 +36,7 @@ import type {
 type Lookup = TranscriptRecordLookup<OpenMessage, OpenChatEvent>;
 type SliceSource = Extract<TranscriptRowSource, { kind: "assistant-slice" }>;
 type SteerSource = Extract<TranscriptRowSource, { kind: "steer" }>;
+type SetupCardSource = Extract<TranscriptRowSource, { kind: "setup-card" }>;
 type UserRecord = Extract<OpenMessage, { readonly role: "user" }>;
 type AssistantRecord = Extract<OpenMessage, { readonly role: "assistant" }>;
 
@@ -306,14 +311,39 @@ function rowClass(
         ? "drawn"
         : "full";
     }
+    case "setup-card":
+      // A closed window keeps its last state: a failure there is history.
+      return row.context.setupWindowIsActive === false
+        ? "none"
+        : liveSetupCardClass(source, lookup, repeated);
     case "stopped-turn":
     case "forked-chat-link":
     case "imported-chat-marker":
     case "auto-judge-unattended-denial":
     case "auto-judge-notice":
-    case "setup-card":
       return "none";
   }
+}
+
+/**
+ * The live worktree setup line: drawn once a workspace's setup has failed,
+ * whose reason and Retry are the person's to act on.
+ */
+function liveSetupCardClass(
+  source: SetupCardSource,
+  lookup: Lookup,
+  repeated: ReadonlySet<string>,
+): FocusedRowClass {
+  const events: OpenChatEvent[] = [];
+  for (const id of source.eventIds) {
+    const event = lookup.eventsById.get(id);
+    if (event === undefined || repeated.has(`event:${id}`)) return "full";
+    events.push(event);
+  }
+  const failed = [...setupEventsByWorkspace(events).values()].some(
+    (workspaceEvents) => setupWorkspaceState(workspaceEvents) === "failed",
+  );
+  return failed ? "drawn" : "none";
 }
 
 /**

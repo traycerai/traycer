@@ -1474,7 +1474,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       chatId: "chat-1",
     });
     const { classes, checked } = focusedRowClasses(descriptors, messages, []);
-    expect(BOTS_VIEW_RULE_VERSION).toBe(10);
+    expect(BOTS_VIEW_RULE_VERSION).toBe(11);
     expect(
       classes[
         descriptors.findIndex((descriptor) => descriptor.rowId === appRow.id)
@@ -1782,4 +1782,90 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     }
     expect(turnModel.get(0)?.drawnIds).toEqual(["skill-top", "skill-nested"]);
   });
+
+  const running = ["setup.running", "repo-a"] as const;
+  const failed = ["setup.failed", "repo-a"] as const;
+  const missing = ["worktree.missing", "repo-a"] as const;
+
+  it.each<
+    readonly [
+      string,
+      ReadonlyArray<readonly [string, string]>,
+      ReadonlyArray<"drawn" | "none">,
+    ]
+  >([
+    ["running", [running], ["none"]],
+    ["failed", [running, failed], ["drawn"]],
+    ["failed then retried", [running, failed, running], ["none"]],
+    ["succeeded", [running, ["setup.succeeded", "repo-a"]], ["none"]],
+    [
+      "one repository failed and another running",
+      [running, ["setup.running", "repo-b"], failed],
+      ["drawn"],
+    ],
+    ["failed then closed", [running, failed, missing], ["none"]],
+    [
+      "failed, closed, then a new window",
+      [running, failed, missing, running],
+      ["none", "none"],
+    ],
+  ])(
+    "draws a setup row exactly when its class is drawn: %s",
+    (_name, steps, expected) => {
+      const messages = [makeUserMessage("m-user-0", false, 10)];
+      const events = steps.map(([type, workspacePath], index): ChatEvent => ({
+        ...makeEvent(`e-setup-${index}`, type, "t-setup", 20 + index),
+        turnId: null,
+        metadata: { workspacePath },
+      }));
+      const input: RenderedMessagesInput = {
+        messages,
+        events,
+        rowContext: {},
+        pendingUserMessages: [],
+        withdrawnMessageId: null,
+        liveAssistantMessage: null,
+        activeTurn: null,
+        runStatus: "idle",
+        setupCardWindows: [],
+        epicId: "epic-1",
+        ownerId: "chat-1",
+        ownerKind: "chat",
+        viewTabId: "tab-1",
+      };
+      const { result, unmount } = renderHook(() =>
+        useRenderedMessages(input, DISPLAY_CONTEXT),
+      );
+      const rendered = result.current;
+      unmount();
+      const drawnByApp = new Set(
+        projectCourierTranscript({
+          exchangePeers: NO_EXCHANGE_PEERS,
+          messages: rendered,
+          judgingApprovalIds: new Set(),
+        }).map((row) => row.id),
+      );
+
+      const descriptors = projectTranscriptRows({
+        messages,
+        events,
+        activeTurnId: null,
+        chatId: "chat-1",
+      });
+      const { classes } = focusedRowClasses(descriptors, messages, events);
+      const setupRows = descriptors.flatMap((descriptor, index) =>
+        descriptor.source.kind === "setup-card"
+          ? [{ rowId: descriptor.rowId, rowClass: classes[index] }]
+          : [],
+      );
+
+      expect(setupRows.map((row) => row.rowClass)).toEqual(expected);
+      expect(rendered.map((row) => row.id)).toEqual(
+        expect.arrayContaining(setupRows.map((row) => row.rowId)),
+      );
+      expect(setupRows.map((row) => drawnByApp.has(row.rowId))).toEqual(
+        expected.map((rowClass) => rowClass === "drawn"),
+      );
+    },
+  );
 });
