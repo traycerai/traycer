@@ -11,11 +11,17 @@ import {
   filterSandboxesList,
   requestSandboxesPageConfiguration,
   resetSandboxesPage,
+  sandboxSettingsRowAnchor,
   selectSandboxesListPage,
   selectSandboxesTab,
   useSandboxesPageStore,
 } from "@/stores/sandboxes/sandboxes-page-store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 
 // The account's configurations as the Sandboxes page reads them: a team whose
 // environment is not known until a test says so.
@@ -25,12 +31,26 @@ const reads = vi.hoisted(
     complete: boolean;
   } => ({ configurations: [], complete: false }),
 );
-vi.mock("@/hooks/sandboxes/use-sandbox-configurations", () => ({
-  useSandboxConfigurations: () => ({
-    configurations: reads.configurations,
-    complete: reads.complete,
+vi.mock(
+  "@/hooks/sandboxes/use-sandbox-configurations",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/sandboxes/use-sandbox-configurations")
+    >()),
+    useSandboxConfigurations: () => ({
+      configurations: reads.configurations,
+      teamEnvironmentIds: new Set(
+        reads.configurations.flatMap((configuration) =>
+          configuration.kind === "team" && configuration.environmentId !== null
+            ? [configuration.environmentId]
+            : [],
+        ),
+      ),
+      complete: reads.complete,
+      personalEnvironmentId: null,
+    }),
   }),
-}));
+);
 
 const TEAM = {
   kind: "team",
@@ -50,6 +70,8 @@ afterEach(() => {
   reads.configurations = [];
   reads.complete = false;
   resetSandboxesPage();
+  clearSandboxPageRequest();
+  useSettingsSearchStore.getState().clearReveal();
   useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
 });
 
@@ -138,5 +160,33 @@ describe("useApplyRequestedSandboxesConfiguration", () => {
       page: 2,
     });
     expect(views.get("personal")?.tab).toBe("setup");
+  });
+
+  it("opens a single sandbox's list tab, requests its row reveal, and makes no page request", () => {
+    reads.configurations = [TEAM];
+    reads.complete = true;
+    selectSandboxesTab("team:team-a", "setup");
+    renderHook(() => useApplyRequestedSandboxesConfiguration());
+
+    act(() => {
+      requestSandboxesPageConfiguration({
+        kind: "sandbox",
+        summary: { id: "sbx-1", environmentId: "env-a", createdBy: null },
+      });
+    });
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: "env-a",
+    });
+    expect(useSandboxesPageStore.getState().views.get("team:team-a")?.tab).toBe(
+      "list",
+    );
+    expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
+      section: "sandboxes",
+      anchor: sandboxSettingsRowAnchor("sbx-1"),
+    });
+    expect(useSandboxPageRequestStore.getState().request).toBeNull();
+    expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
   });
 });

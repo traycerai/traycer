@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   sandboxConfigurationOf,
@@ -25,7 +25,6 @@ import {
   useSandboxesPageStore,
   type SandboxesPageConfigurationId,
 } from "@/stores/sandboxes/sandboxes-page-store";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 
 /** The group's pick for a configuration, or `null` until its team's environment is known. */
@@ -69,7 +68,6 @@ function sandboxEnvironmentPick(
  */
 export function useApplyRequestedSandboxesConfiguration(): void {
   const reads = useSandboxConfigurations();
-  const openedDetails = useRef<number | null>(null);
   const requested = useSandboxesPageStore((s) => s.requestedConfiguration);
   useEffect(() => {
     // The request and its act from one snapshot: a later opening published
@@ -83,10 +81,6 @@ export function useApplyRequestedSandboxesConfiguration(): void {
       return;
     }
     const summary = requested.kind === "sandbox" ? requested.summary : null;
-    if (summary !== null && openedDetails.current !== requestedAct) {
-      openedDetails.current = requestedAct;
-      openSandboxDetails(summary.id);
-    }
     const pick =
       requested.kind === "sandbox"
         ? sandboxEnvironmentPick(requested.summary, reads)

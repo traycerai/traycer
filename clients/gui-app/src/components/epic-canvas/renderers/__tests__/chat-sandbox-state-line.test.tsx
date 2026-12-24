@@ -24,7 +24,10 @@ import { resolveChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
 const mocks = vi.hoisted(() => ({
@@ -120,7 +123,7 @@ beforeEach(() => {
     status: "signed-in",
     contextMetadata: { userId: "test-user", username: "test-member" },
   });
-  useSandboxDetailsStore.setState({ sandboxId: null });
+  clearSandboxPageRequest();
 });
 
 afterEach(() => {
@@ -129,7 +132,7 @@ afterEach(() => {
   client.clear();
   mocks.binding = null;
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
-  useSandboxDetailsStore.setState({ sandboxId: null });
+  clearSandboxPageRequest();
   useEndedSandboxHostsStore.setState({ byHostId: {} });
 });
 
@@ -316,7 +319,11 @@ describe("a failed sandbox's chat actions", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.queryByRole("menu")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Details" }));
-    expect(useSandboxDetailsStore.getState().sandboxId).toBe(summary.id);
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: summary.id,
+      created: null,
+      returnTo: null,
+    });
 
     const dialog = await openDestroyDialog(summary);
     expect(binding.auth.destroySandbox).not.toHaveBeenCalled();
@@ -373,6 +380,13 @@ describe("a failed sandbox's chat actions", () => {
       settled: true,
     });
     mount(FAILED_POD);
+
+    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: FAILED_POD.id,
+      created: null,
+      returnTo: null,
+    });
 
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() =>

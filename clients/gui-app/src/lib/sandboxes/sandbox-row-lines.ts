@@ -1068,10 +1068,7 @@ export function sandboxClockLine(input: SandboxClockInput): string {
         .filter((item): item is string => item !== null)
         .join(" ");
     case "failed":
-      return failedLine(
-        `Couldn't start at ${formatSandboxTime(summary.lastTransitionAt)}`,
-        summary.failureCode,
-      );
+      return sandboxFailedRowLine(summary);
     case "creating":
       return "Pending.";
     case "awake":
@@ -1242,6 +1239,16 @@ export function sandboxFailedChatLine(summary: SandboxSummary): string {
   return joinParts(
     `${lead}. The sandbox image failed verification.`,
     sandboxSupportReference(summary.failureCode),
+  );
+}
+
+/** What a failed sandbox's row says, and its dialog when it has no page. */
+export function sandboxFailedRowLine(
+  summary: Pick<SandboxSummary, "lastTransitionAt" | "failureCode">,
+): string {
+  return failedLine(
+    `Couldn't start at ${formatSandboxTime(summary.lastTransitionAt)}`,
+    summary.failureCode,
   );
 }
 

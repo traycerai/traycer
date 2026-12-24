@@ -49,6 +49,7 @@ function renderCreditFailureOn(rows: ReadonlyArray<HostDirectoryEntry>): void {
             destroyRequest: undefined,
           }}
           busy={false}
+          onDetails={null}
           onRetry={null}
         />
       </QueryClientProvider>

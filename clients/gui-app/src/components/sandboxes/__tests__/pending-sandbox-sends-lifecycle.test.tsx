@@ -200,9 +200,14 @@ import { getEpicTerminalDurableCreateJobsSnapshot } from "@/lib/terminals/epic-t
 import { useSandboxSetupHeld } from "@/hooks/sandboxes/use-sandbox-setup-held";
 
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 
 afterEach(() => {
   act(() => useSetupAfter.setState(new Map(), true));
+  clearSandboxPageRequest();
 });
 
 describe("a pending chat create", () => {
@@ -3786,9 +3791,14 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       expect(
         within(dispatch).queryByText("Add credits to resume this sandbox."),
       ).toBeNull();
-      expect(
+      fireEvent.click(
         within(dispatch).getByRole("button", { name: "Details" }),
-      ).toBeTruthy();
+      );
+      expect(useSandboxPageRequestStore.getState().request).toEqual({
+        sandboxId: SANDBOX_ID,
+        created: null,
+        returnTo: null,
+      });
     },
   );
 

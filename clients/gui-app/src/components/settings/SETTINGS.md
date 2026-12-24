@@ -1816,9 +1816,9 @@ buttons, "Start a sandbox" and "Connect a computer"
   listed;
 - the tour's "Choose your agents" shows them in place of its status line.
 
-Here "Start a sandbox" starts a Personal sandbox and opens its Details
-drawer when ready. In a message box, a Personal or team sandbox is placed
-on the requesting surface instead.
+Here "Start a sandbox" starts a Personal sandbox and opens its Overview
+when ready, except in the tour, where Settings cannot open. In a message box,
+a Personal or team sandbox is placed on the requesting surface instead.
 "Back to {name}" is drawn only while a computer serves the app. With none,
 `returnToActive` lands on the first listed computer, which is the card
 already shown. The status bar's, the usage popover's and the resource
@@ -6269,6 +6269,13 @@ set-state-in-effect` forbids the effect form, and an effect would also
   it, and this computer is always asked. A sandbox's More menu adds **Keep this
   sandbox** on an agent's sandbox and **Copy diagnostics** on every one, a
   sandbox waiting for capacity included.
+  Every **Details** of a sandbox, on a Sandboxes row, in a chat, the composer or
+  an agent's hover card, asks for this page (`requestSandboxPage`), and only a
+  Sandboxes row's leaves a way back. `SandboxPageRequestHost`, at the app root,
+  asks the resolver a named entry uses (`useHostEntryResolution`), so what it
+  opens the page never abandons. While there is no page to open, a dialog says
+  so: the sandbox is being looked up, still starting (the page opens by itself),
+  being destroyed, gone, failed before it had a page, or could not be read.
   On a sandbox, Secrets keeps grants, readiness and network
   events, and **Manage** opens that environment's Secrets page.
   Overview mounts a computer's inventory on open, so the names read starts

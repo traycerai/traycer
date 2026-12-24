@@ -30,6 +30,9 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import { localPickerRow } from "@/components/settings/environment/environment-picker-model";
 import type { LocalPickerRow } from "@/components/settings/environment/environment-picker-model";
 import { queryKeys } from "@/lib/query-keys";
+import { useHostEntryResolution } from "@/components/settings/host-scope/use-settings-host-entry";
+import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-environment-bindings-query";
 
 const harness = vi.hoisted(() => ({
   hosts: [] as HostScopeOption[],
@@ -119,59 +122,65 @@ vi.mock(
     }),
   }),
 );
-vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
-  useHostEnvironmentBindings: (hostIds: readonly string[]) => {
-    harness.bindingRequests.push(...hostIds);
-    return {
-      byHostId: new Map<string, EnvironmentHostBinding>([
-        ...(harness.bindingHostId === null
-          ? []
-          : [
-              [
-                harness.bindingHostId,
-                {
-                  hostId: harness.bindingHostId,
-                  explicit: true,
-                  environment: {
-                    environmentId: "team-sandbox",
-                    ownerKind: "organization",
-                    ownerId: "fixture-team",
-                    roomId: "team-room",
-                    label: "Team",
+vi.mock(
+  "@/hooks/environment/use-host-environment-bindings-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-host-environment-bindings-query")
+    >()),
+    useHostEnvironmentBindings: (hostIds: readonly string[]) => {
+      harness.bindingRequests.push(...hostIds);
+      return {
+        byHostId: new Map<string, EnvironmentHostBinding>([
+          ...(harness.bindingHostId === null
+            ? []
+            : [
+                [
+                  harness.bindingHostId,
+                  {
+                    hostId: harness.bindingHostId,
+                    explicit: true,
+                    environment: {
+                      environmentId: "team-sandbox",
+                      ownerKind: "organization",
+                      ownerId: "fixture-team",
+                      roomId: "team-room",
+                      label: "Team",
+                    },
+                    enrolledByUserId: null,
+                    canUnbind: false,
                   },
-                  enrolledByUserId: null,
-                  canUnbind: false,
-                },
-              ] as const,
-            ]),
-        ...harness.resolvedBindingHostIds
-          .filter((hostId) => hostId !== harness.bindingHostId)
-          .map(
-            (hostId) =>
-              [
-                hostId,
-                {
+                ] as const,
+              ]),
+          ...harness.resolvedBindingHostIds
+            .filter((hostId) => hostId !== harness.bindingHostId)
+            .map(
+              (hostId) =>
+                [
                   hostId,
-                  explicit: false,
-                  environment: {
-                    environmentId: "personal",
-                    ownerKind: "user",
-                    ownerId: "fixture-owner",
-                    roomId: "personal-room",
-                    label: "Personal",
+                  {
+                    hostId,
+                    explicit: false,
+                    environment: {
+                      environmentId: "personal",
+                      ownerKind: "user",
+                      ownerId: "fixture-owner",
+                      roomId: "personal-room",
+                      label: "Personal",
+                    },
+                    enrolledByUserId: null,
+                    canUnbind: false,
                   },
-                  enrolledByUserId: null,
-                  canUnbind: false,
-                },
-              ] as const,
-          ),
-      ]),
-      ownSettingsHostIds: [],
-      failedHostIds: [],
-      retryFailed: () => undefined,
-    };
-  },
-}));
+                ] as const,
+            ),
+        ]),
+        ownSettingsHostIds: [],
+        failedHostIds: [],
+        retryFailed: () => undefined,
+      };
+    },
+  }),
+);
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return { ...actual, useHostClient: () => entryClient };
@@ -1802,6 +1811,44 @@ describe("Settings entry host resolution", () => {
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
       PERSONAL_PICK,
     );
+  });
+
+  it("reads the binding again when an abandoned resolution is retried", async () => {
+    entryClient = makeClient();
+    const target = {
+      ...targetOption("not-a-member", "remote"),
+      isLocalMachine: false,
+    };
+    harness.hosts = [target];
+    harness.answeredStatusHostIds = [target.hostId];
+    harness.resolvedBindingHostIds = [target.hostId];
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const readBinding = vi.fn(() => Promise.resolve("binding"));
+    await queryClient.fetchQuery(
+      queryOptions({
+        queryKey: hostEnvironmentBindingQueryKey(
+          target.hostId,
+          readCloudChatViewerId(),
+        ),
+        queryFn: readBinding,
+      }),
+    );
+    const rendered = renderHook(() => useHostEntryResolution(target.hostId), {
+      wrapper: ({ children }: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    });
+    await waitFor(() =>
+      expect(rendered.result.current.outcome?.kind).toBe("abandon"),
+    );
+
+    act(() => rendered.result.current.retry());
+
+    await waitFor(() => expect(readBinding).toHaveBeenCalledTimes(2));
   });
 
   it.each([

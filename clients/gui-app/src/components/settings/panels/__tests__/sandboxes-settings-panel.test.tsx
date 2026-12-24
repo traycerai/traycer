@@ -8,7 +8,6 @@ import {
   SandboxHeaderActions,
   SandboxHeaderNotices,
 } from "@/components/hosts/sandbox-card";
-import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
 import {
   recordSandboxRowAnswer,
   useSandboxList,
@@ -16,10 +15,12 @@ import {
 import { recordAnsweredDestroyState } from "@/hooks/sandboxes/record-answered-destroy-state";
 import type { QueryClient } from "@tanstack/react-query";
 import {
-  closeSandboxDetails,
-  openSandboxDetails,
-  useSandboxDetailsStore,
-} from "@/stores/sandboxes/sandbox-details-store";
+  RETURN_TO_SANDBOXES,
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import {
   afterEach,
   beforeEach,
@@ -879,6 +880,8 @@ function machineSetupRouter(initialEntry: string) {
 describe("<SandboxesSettingsPanel />", () => {
   beforeEach(() => {
     useSetupAfter.setState(new Map(), true);
+    clearSandboxPageRequest();
+    setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
     mocks.binding = null;
     mocks.fallbackBinding = createFakeSandboxBinding();
     mocks.entry = null;
@@ -1392,6 +1395,7 @@ describe("<SandboxesSettingsPanel />", () => {
   });
   afterEach(() => {
     cleanup();
+    setSystemTabModalApi(null);
     resetNegotiatedManifests();
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
     resetTeamPageHarness();
@@ -1478,7 +1482,7 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(within(element).queryByText("Add credits ↗")).toBeNull();
   });
 
-  it("holds setup across Settings, Details and overview after a connected list refresh fails", async () => {
+  it("holds setup across Settings and overview after a connected list refresh fails", async () => {
     await expectConnectedRefresh(false);
   });
 
@@ -1549,21 +1553,15 @@ describe("<SandboxesSettingsPanel />", () => {
     const refresh = () =>
       act(() => queryClient.invalidateQueries({ queryKey }));
 
-    openSandboxDetails(original.id);
-    onTestFinished(closeSandboxDetails);
     renderUi(
       <>
         <SandboxesSettingsPanel />
-        <SandboxDetailsDrawerHost />
         <ConnectedOverview />
       </>,
     );
 
     function expectSetupVisible() {
       expect(rowOf(original.id).textContent).toContain("SBX-0520");
-      expect(
-        screen.getByTestId("sandbox-details-settings-delivery").textContent,
-      ).toContain("SBX-0520");
       if (guestConfigured) {
         expect(screen.getByTestId("sandbox-row-retry-applying")).toBeTruthy();
         expect(
@@ -1573,9 +1571,6 @@ describe("<SandboxesSettingsPanel />", () => {
         return;
       }
       expect(screen.getByTestId("sandbox-row-repair-setup")).toBeTruthy();
-      expect(
-        screen.getByTestId("sandbox-details-status").textContent,
-      ).toContain("didn't apply");
       expect(
         screen.getByTestId("sandbox-card-guest-config-failure"),
       ).toBeTruthy();
@@ -1591,16 +1586,6 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(
         within(settings).getByTestId("sandboxes-row-state").textContent,
       ).toBe("Awake");
-      const drawer = screen.getByTestId("sandbox-details-drawer");
-      expect(drawer.textContent).not.toMatch(
-        /didn't apply|SBX-0520|Repair setup/,
-      );
-      expect(
-        screen.queryByTestId("sandbox-details-settings-delivery"),
-      ).toBeNull();
-      expect(
-        screen.getByTestId("sandbox-details-status").textContent,
-      ).toContain("Awake");
       expect([
         screen.queryByTestId("sandbox-card-guest-config-failure") !== null,
         screen.queryByTestId("sandbox-card-repair") !== null,
@@ -3420,7 +3405,11 @@ describe("<SandboxesSettingsPanel />", () => {
     await userEvent.click(
       within(kept).getByRole("button", { name: "Details" }),
     );
-    expect(useSandboxDetailsStore.getState().sandboxId).toBe("sbx-kept");
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx-kept",
+      created: null,
+      returnTo: RETURN_TO_SANDBOXES,
+    });
     await userEvent.click(
       within(kept).getByRole("button", { name: /^More actions for/ }),
     );

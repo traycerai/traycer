@@ -6,6 +6,8 @@ import {
   setup,
   waitForEnvironmentList,
 } from "./sandbox-row-operation-fixture";
+import { SandboxActivityGroup } from "@/components/hosts/sandbox-activity";
+import { useSandboxPageRequestStore } from "@/stores/sandboxes/sandbox-page-request-store";
 import { StoppedSandboxSendReceiptStrip } from "@/components/sandboxes/stopped-sandbox-send-receipts";
 import {
   stoppedReceiptPicks,
@@ -160,7 +162,7 @@ describe("sandbox row operations", () => {
       mocks.environmentRole = buysTeamCredits ? "admin" : "editor";
       const resume = CASES.find((entry) => entry.verb === "resume");
       if (resume === undefined) throw new Error("Expected the Resume case");
-      const { answer, client } = setup(resume, null);
+      const { answer, client, main } = setup(resume, null);
       const row = await press(resume);
       await act(async () => {
         answer.resolve({
@@ -181,10 +183,12 @@ describe("sandbox row operations", () => {
           within(failure).getByRole("button", { name: "Add credits ↗" }),
         ).toBeTruthy();
       }
-      await userEvent.click(
-        within(failure).getByRole("button", { name: "Details" }),
+      await renderWithRunnerHost(
+        <SandboxActivityGroup summary={main} />,
+        client,
       );
-      expect(await screen.findByText(expected)).toBeTruthy();
+      const history = screen.getByTestId("sandbox-activity-operation-failure");
+      expect(await within(history).findByText(expected)).toBeTruthy();
     },
   );
 
@@ -212,22 +216,23 @@ describe("sandbox row operations", () => {
       mocks.environmentRole = environmentRole;
       const resume = CASES.find((entry) => entry.verb === "resume");
       if (resume === undefined) throw new Error("Expected the Resume case");
-      const { answer, client } = setup(resume, null);
+      const { answer, client, main } = setup(resume, null);
       const row = await press(resume);
       await act(async () => {
         answer.resolve(refusal(402, "sandbox_frozen"));
         await answer.promise;
       });
 
-      const failure = await within(row).findByRole("alert");
+      await within(row).findByRole("alert");
       if (reader !== "Personal") {
         await waitForEnvironmentList(client, "success");
       }
-      await userEvent.click(
-        within(failure).getByRole("button", { name: "Details" }),
+      await renderWithRunnerHost(
+        <SandboxActivityGroup summary={main} />,
+        client,
       );
-      const history = await screen.findByRole("region", { name: "History" });
-      expect(within(history).getByText(expected)).toBeTruthy();
+      const history = screen.getByTestId("sandbox-activity-operation-failure");
+      expect(await within(history).findByText(expected)).toBeTruthy();
     },
   );
 
@@ -328,6 +333,14 @@ describe("sandbox row operations", () => {
         "receipt-epic"
       ]?.draftId,
     ).toBe(draftId);
+    await userEvent.click(
+      within(alert).getByRole("button", { name: "Details" }),
+    );
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: main.id,
+      created: null,
+      returnTo: null,
+    });
     binding.auth.runSandboxVerb.mockResolvedValue({
       kind: "ok",
       settled: true,

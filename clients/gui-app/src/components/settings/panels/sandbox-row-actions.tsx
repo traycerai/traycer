@@ -88,7 +88,10 @@ import {
 } from "@/lib/sandboxes/sandbox-strings";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import {
+  requestSandboxPage,
+  RETURN_TO_SANDBOXES,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 import {
   usePublishSandboxRowUse,
   type SandboxRowFactsStore,
@@ -260,6 +263,7 @@ function FailedRowActions(props: SandboxRowActionsProps): ReactNode {
       summary={summary}
       configuration={configuration}
       credits={credits}
+      onDetails={() => requestSandboxPage(summary.id, RETURN_TO_SANDBOXES)}
     >
       {({ controls, dialogOpen, inFlight }) => (
         <>
@@ -408,6 +412,8 @@ function SandboxLifecycleRowActions(
     applyingOperation === "pending" ||
     openAutomationTerminal?.starting === true;
   const shownFailure = capacityWait.waiting ? null : shownOperation;
+  const openDetails = (): void =>
+    requestSandboxPage(summary.id, RETURN_TO_SANDBOXES);
   const suspendAnyway = useSuspendAnyway({
     summary,
     offered: offered("suspend"),
@@ -518,12 +524,7 @@ function SandboxLifecycleRowActions(
           Choose another host
         </Button>
       ) : null}
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={() => openSandboxDetails(summary.id)}
-      >
+      <Button type="button" variant="outline" size="sm" onClick={openDetails}>
         {DETAILS}
       </Button>
       <SandboxRowMenu
@@ -535,6 +536,7 @@ function SandboxLifecycleRowActions(
       />
       <SandboxOperationFailure
         onSuspendAnyway={suspendAnyway.onOpen}
+        onDetails={openDetails}
         sandboxId={summary.id}
         name={name}
         configuration={props.credits ?? undefined}

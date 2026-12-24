@@ -36,7 +36,7 @@ import {
 import { sandboxVerbPendingLine } from "@/lib/sandboxes/sandbox-strings";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import { useSandboxFailedRowRetryStore } from "@/stores/sandboxes/sandbox-failed-row-retry-store";
 
 function failedRowRetryScope(
@@ -108,6 +108,7 @@ export function SandboxFailedChatActions(props: {
       summary={props.summary}
       configuration={resolved}
       credits={resolved}
+      onDetails={() => requestSandboxPage(props.summary.id, null)}
     />
   );
 }
@@ -143,7 +144,9 @@ function SandboxFailedPodActions(props: {
         disabled={busy || configuration === null}
         onRetry={automation.retry}
       />
-      <FailedRowDetailsButton sandboxId={summary.id} />
+      <FailedRowDetailsButton
+        onDetails={() => requestSandboxPage(summary.id, null)}
+      />
     </div>
   );
 }
@@ -180,15 +183,10 @@ function FailedRowRetryButton(props: {
 }
 
 function FailedRowDetailsButton(props: {
-  readonly sandboxId: string;
+  readonly onDetails: () => void;
 }): ReactNode {
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      onClick={() => openSandboxDetails(props.sandboxId)}
-    >
+    <Button type="button" variant="outline" size="sm" onClick={props.onDetails}>
       Details
     </Button>
   );
@@ -199,6 +197,7 @@ interface SandboxFailedRowProps {
   /** `null` holds Retry back. */
   readonly configuration: SandboxPageConfiguration | null;
   readonly credits: SandboxPageConfiguration | null;
+  readonly onDetails: () => void;
 }
 
 export function SandboxFailedRowActions(
@@ -302,7 +301,7 @@ export function SandboxFailedRow(
           onRetry={() => void retry()}
         />
       ) : null}
-      <FailedRowDetailsButton sandboxId={summary.id} />
+      <FailedRowDetailsButton onDetails={props.onDetails} />
       {pendingVerb === null && actions.menu.includes("destroy") ? (
         <Button
           type="button"
@@ -323,6 +322,7 @@ export function SandboxFailedRow(
         configuration={credits ?? undefined}
         operation={shown}
         busy={busy}
+        onDetails={props.onDetails}
         onRetry={
           shown?.kind === "failed" && shown.verb === "destroy"
             ? () => {

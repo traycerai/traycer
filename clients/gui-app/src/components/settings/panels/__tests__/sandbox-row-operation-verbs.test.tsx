@@ -1,7 +1,6 @@
 import {
   billingBinding,
   CASES,
-  copiedDiagnostics,
   FROZEN_DESTROY_CASE,
   LISTED_UNDER,
   mocks,
@@ -23,12 +22,19 @@ import type {
   SandboxLifecycleVerbFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
+import { SandboxActivityGroup } from "@/components/hosts/sandbox-activity";
 import { SandboxHeaderActions } from "@/components/hosts/sandbox-card";
 import { SandboxTileStateFrame } from "@/components/hosts/sandbox-tile-state-frame";
 import { DrawnSandboxRowActions } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { sandboxQueryKeys } from "@/lib/query-keys";
+import {
+  RETURN_TO_SANDBOXES,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -254,13 +260,10 @@ describe("sandbox row operations", () => {
       "Couldn't suspend build-box. It's in use (an agent turn or a running shell), so it stays awake.",
     );
     expect(failure.textContent).toContain("Support reference: SBX-0601");
-    await userEvent.click(
-      within(failure).getByRole("button", { name: "Details" }),
-    );
-    expect(
-      (await screen.findByRole("region", { name: "History" })).textContent,
-    ).not.toContain("sandbox_busy");
-    await userEvent.keyboard("{Escape}");
+    await renderWithRunnerHost(<SandboxActivityGroup summary={main} />, client);
+    const history = screen.getByTestId("sandbox-activity-operation-failure");
+    expect(history.textContent).toContain("Support reference: SBX-0601");
+    expect(history.textContent).not.toContain("sandbox_busy");
     const retried = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
     mocks.binding?.auth.runSandboxVerb.mockReturnValue(retried.promise);
     await userEvent.click(
@@ -979,8 +982,24 @@ describe("sandbox row operations", () => {
     },
   );
 
+  it("offers a failure's Details only while Settings can open", async () => {
+    setSystemTabModalApi(null);
+    const { answer } = setup(SUSPEND_CASE, null);
+    const row = await press(SUSPEND_CASE);
+    await act(async () => {
+      answer.resolve(refusal(409, "sandbox_busy"));
+      await answer.promise;
+    });
+    const line = await within(row).findByRole("alert");
+    expect(within(line).queryByRole("button", { name: "Details" })).toBeNull();
+
+    act(() => setSystemTabModalApi(systemTabModalApiFixture(() => undefined)));
+
+    expect(within(line).getByRole("button", { name: "Details" })).toBeTruthy();
+  });
+
   it.each(CASES)(
-    "keeps $verb's typed refusal on the row and in Details, then Retry runs it again",
+    "keeps $verb's typed refusal on the row, offers its page, then Retry runs it again",
     async (testCase) => {
       const { answer, binding, client } = setup(testCase, null);
       const row = await press(testCase);
@@ -1010,19 +1029,11 @@ describe("sandbox row operations", () => {
       await userEvent.click(
         within(line).getByRole("button", { name: "Details" }),
       );
-      const history = await screen.findByRole("region", { name: "History" });
-      expect(history.textContent).toContain(
-        `Couldn't ${testCase.verb} build-box`,
-      );
-      expect(history.textContent).toContain(reason);
-      // Details shows the SBX code; the raw code goes only in the export.
-      expect(history.textContent).not.toContain("Failure code");
-      expect(history.textContent).not.toContain("sandbox_busy");
-      expect(history.textContent).toContain(
-        `Support reference: ${testCase.reference}`,
-      );
-      expect(await copiedDiagnostics()).toContain("sandbox_busy");
-      await userEvent.keyboard("{Escape}");
+      expect(useSandboxPageRequestStore.getState().request).toEqual({
+        sandboxId: "sbx-build",
+        created: null,
+        returnTo: RETURN_TO_SANDBOXES,
+      });
 
       const retry = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
       binding.auth.runSandboxVerb.mockReturnValue(retry.promise);

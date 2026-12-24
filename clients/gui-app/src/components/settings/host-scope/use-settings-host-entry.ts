@@ -20,7 +20,11 @@ import {
 } from "@/components/settings/host-scope/use-host-scope";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
-import { useHostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
+import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  hostEnvironmentBindingQueryKey,
+  useHostEnvironmentBindings,
+} from "@/hooks/environment/use-host-environment-bindings-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
@@ -32,25 +36,82 @@ import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
-/** Resolves a named entry before letting any Settings host panel read. */
-export function useSettingsHostEntry(): {
+type HostEntryOutcome =
+  | {
+      readonly kind: "complete";
+      readonly pick: EnvironmentPick;
+      readonly host: { readonly hostId: string; readonly name: string };
+    }
+  | { readonly kind: "abandon"; readonly hostId: string };
+
+interface HostEntryReads {
+  /** A read of the host's configuration, or of who runs it, failed. */
   readonly failed: boolean;
   readonly refusalCount: number;
   readonly refusalIdentity: string | null;
+  /** The host's own status read stands failed: reads it again. */
   readonly retryStatus: (() => void) | null;
+  /**
+   * Asks the failed reads again. After an abandon it asks again for the
+   * binding the abandon rests on too.
+   */
   readonly retry: () => void;
+  /** The window's default environment is known in this render. */
+  readonly defaultResolved: boolean;
+}
+
+export interface HostEntryResolution extends HostEntryReads {
+  /** `null` while undecided, and with no host named. */
+  readonly outcome: HostEntryOutcome | null;
+}
+
+/** Resolves a named entry before letting any Settings host panel read. */
+export function useSettingsHostEntry(): HostEntryReads & {
   /**
    * This render computed no outcome (complete or abandon) for the entry:
    * a pending one keeps waiting. Also true when none is pending.
    */
   readonly undecided: boolean;
-  /** The window's default environment is known in this render. */
-  readonly defaultResolved: boolean;
 } {
   const targetHostId = useSettingsHostScopeStore((s) => s.pendingHostId);
   // The request this render resolves: a reopen of the same computer is a new
   // request, and an answer read for the old one never acts on it.
   const targetAct = useSettingsHostScopeStore((s) => s.pendingAct);
+  const { outcome, ...reads } = useHostEntryResolution(targetHostId);
+  // Host status, binding and membership arrive independently. The target
+  // stays pending until they identify its environment or prove it cannot be
+  // placed; an older answer must never complete or abandon a newer request.
+  useLayoutEffect(() => {
+    if (outcome === null) return;
+    const store = useSettingsHostScopeStore.getState();
+    if (store.pendingAct !== targetAct) return;
+    if (outcome.kind === "abandon") {
+      store.abandonHostEntry(outcome.hostId);
+      return;
+    }
+    if (store.pendingHostId !== outcome.host.hostId) return;
+    // The entry's request was the person's act. A later act keeps its pick
+    // and its page: the entry writes neither, and ends.
+    const picks = useSettingsEnvironmentPickStore.getState();
+    if (picks.acts !== targetAct) {
+      store.abandonHostEntry(outcome.host.hostId);
+      return;
+    }
+    picks.followPick(targetAct, outcome.pick);
+    store.completeHostEntry(outcome.host, outcome.pick);
+  }, [outcome, targetAct]);
+  return { ...reads, undecided: outcome === null };
+}
+
+/**
+ * Whether Settings can open on a host by name, and on which configuration:
+ * the host's own, by its status and its binding, never the one Settings
+ * shows. The named entry above acts on the outcome; a caller that has to know
+ * it before opening Settings reads it here, so the two cannot disagree.
+ */
+export function useHostEntryResolution(
+  targetHostId: string | null,
+): HostEntryResolution {
   const statusAbsent = useTargetStatusAbsent(targetHostId);
   const options = useHostOptions();
   const scope = useHostScopeFor(WINDOW_HOST_SELECTION);
@@ -113,7 +174,7 @@ export function useSettingsHostEntry(): {
         !unread &&
         binding !== undefined,
     );
-  const resolved = resolveSettingsHostEntry({
+  const outcome = resolveSettingsHostEntry({
     targetHostId,
     targetMissing:
       target === undefined && options.listsResolved && !options.listsFailed,
@@ -123,28 +184,6 @@ export function useSettingsHostEntry(): {
     bindingResolved: binding !== undefined,
     membership,
   });
-  // Host status, binding and membership arrive independently. The target
-  // stays pending until they identify its environment or prove it cannot be
-  // placed; an older answer must never complete or abandon a newer request.
-  useLayoutEffect(() => {
-    if (resolved === null) return;
-    const store = useSettingsHostScopeStore.getState();
-    if (store.pendingAct !== targetAct) return;
-    if (resolved.kind === "abandon") {
-      store.abandonHostEntry(resolved.hostId);
-      return;
-    }
-    if (store.pendingHostId !== resolved.host.hostId) return;
-    // The entry's request was the person's act. A later act keeps its pick
-    // and its page: the entry writes neither, and ends.
-    const picks = useSettingsEnvironmentPickStore.getState();
-    if (picks.acts !== targetAct) {
-      store.abandonHostEntry(resolved.host.hostId);
-      return;
-    }
-    picks.followPick(targetAct, resolved.pick);
-    store.completeHostEntry(resolved.host, resolved.pick);
-  }, [resolved, targetAct]);
   const retryStatus = (): void => {
     if (targetHostId === null) return;
     redialHostForRetry(targetHostId);
@@ -165,10 +204,19 @@ export function useSettingsHostEntry(): {
       (bindings.failedHostIds.includes(targetHostId) ||
         (binding !== undefined && membership.state === "failed")),
     retry: () => {
+      if (outcome?.kind === "abandon") {
+        void queryClient.refetchQueries({
+          queryKey: hostEnvironmentBindingQueryKey(
+            outcome.hostId,
+            readCloudChatViewerId(),
+          ),
+          exact: true,
+        });
+      }
       bindings.retryFailed();
       membership.retry();
     },
-    undecided: resolved === null,
+    outcome,
     defaultResolved: status.picker.defaultPick.kind !== "unresolved",
   };
 }
@@ -287,14 +335,7 @@ function resolveSettingsHostEntry(input: {
   readonly candidate: EnvironmentPick;
   readonly bindingResolved: boolean;
   readonly membership: HostsRunningConfiguration;
-}):
-  | {
-      readonly kind: "complete";
-      readonly pick: EnvironmentPick;
-      readonly host: { readonly hostId: string; readonly name: string };
-    }
-  | { readonly kind: "abandon"; readonly hostId: string }
-  | null {
+}): HostEntryOutcome | null {
   if (input.targetHostId === null) return null;
   if (input.targetMissing) {
     return { kind: "abandon", hostId: input.targetHostId };

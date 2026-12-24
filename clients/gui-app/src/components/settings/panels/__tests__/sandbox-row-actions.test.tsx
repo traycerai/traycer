@@ -27,7 +27,13 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxRowPod } from "@/lib/sandboxes/sandbox-row-lines";
 import { DrawnSandboxRowActions } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
-import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
+import {
+  RETURN_TO_SANDBOXES,
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import {
   SandboxCreateError,
   type SandboxCreateSubmit,
@@ -324,7 +330,8 @@ beforeEach(() => {
   });
   useSurfaceHostSelectionStore.setState({ selections: {} });
   useLandingPanelStore.getState().resetForTests();
-  useSandboxDetailsStore.setState({ sandboxId: null });
+  clearSandboxPageRequest();
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
     fallbackAttempts: {},
@@ -339,7 +346,8 @@ afterEach(() => {
   });
   resetNegotiatedManifests();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
-  useSandboxDetailsStore.setState({ sandboxId: null });
+  clearSandboxPageRequest();
+  setSystemTabModalApi(null);
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
     fallbackAttempts: {},
@@ -1540,7 +1548,11 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
         expect(await menuItems()).toEqual(["Rename", "Destroy"]);
         await userEvent.keyboard("{Escape}");
         await userEvent.click(screen.getByRole("button", { name: "Details" }));
-        expect(useSandboxDetailsStore.getState().sandboxId).toBe("sbx-failed");
+        expect(useSandboxPageRequestStore.getState().request).toEqual({
+          sandboxId: "sbx-failed",
+          created: null,
+          returnTo: RETURN_TO_SANDBOXES,
+        });
       },
     );
 
@@ -1668,6 +1680,12 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
       expect(
         screen.queryByRole("button", { name: /^More actions for/ }),
       ).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Details" }));
+      expect(useSandboxPageRequestStore.getState().request).toEqual({
+        sandboxId: "sbx-failed",
+        created: null,
+        returnTo: RETURN_TO_SANDBOXES,
+      });
       await userEvent.click(
         screen.getByRole("button", { name: "Destroy build-box" }),
       );
