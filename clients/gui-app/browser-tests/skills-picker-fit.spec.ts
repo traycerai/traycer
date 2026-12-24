@@ -4,11 +4,10 @@ import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // SETTINGS > SKILLS, IN REAL CHROME: the picker's button keeps to its name.
 //
-// The page lays its parts out in a flex column, with the picker sitting at
-// the left of a wrapping flex row beside the New skills control. The picker's
-// button must stay as wide as its name, at the column's left, and a name
-// wider than the column must truncate inside the button instead of pushing
-// past the page. Only real layout decides that, so the fixture is the real
+// The Skills tab lays its parts out in a flex column, with the picker at the
+// left of a flex row of its own. The picker's button must stay as wide as its
+// name, at the column's left, and a name wider than the column must truncate
+// inside the button instead of pushing past the page. Only real layout decides that, so the fixture is the real
 // Settings (`settings-modal-only`) on its real Skills page: the dialog on a
 // wide window, and the phone's own page, which has no rail beside the column.
 
@@ -61,7 +60,7 @@ const LAYOUTS = [
   },
 ];
 
-/** The wrapping flex row holding the picker's button and the New skills control. */
+/** The flex row holding the picker's button. */
 function pickerRowOf(button: Locator): Locator {
   return button.locator("..");
 }
@@ -134,16 +133,9 @@ async function openSkillsPage(
     .getByRole("button", { name: pickName })
     .filter({ has: page.getByText(pickName, { exact: true }) });
   await expect(button).toBeVisible();
-  await expect(
-    pickerRowOf(button).getByRole("button", {
-      name: `New skills in ${pick.environment.name} Self-evolving`,
-      exact: true,
-    }),
-  ).toBeVisible();
   // The picker sits in its flex row inside the page's flex column: if either
   // container changes layout, this test stops exercising the real geometry.
   await expect(pickerRowOf(button)).toHaveCSS("flex-direction", "row");
-  await expect(pickerRowOf(button)).toHaveCSS("flex-wrap", "wrap");
   await expect(columnOf(button)).toHaveCSS("flex-direction", "column");
   // The dialog scales in as it opens, and boxes read mid-scale are not the
   // ones it rests at. The phone's page has no dialog.
