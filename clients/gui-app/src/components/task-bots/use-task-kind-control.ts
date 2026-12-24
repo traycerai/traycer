@@ -1,16 +1,13 @@
 import { useEffect } from "react";
 import { create } from "zustand";
-import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import {
   factoryAppearance,
   type TaskListBadgeColor,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
-import {
-  useEpicSetTaskKind,
-  type ChangeableTaskKind,
-} from "@/hooks/epic/use-epic-set-task-kind-mutation";
+import { useEpicSetTaskKind } from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
+import type { ListedTaskKind } from "@/lib/epics/listed-task-kind";
 import { TASK_MOVING_REASON } from "@/lib/task-move/task-move-progress";
 import {
   useListedTask,
@@ -27,7 +24,7 @@ const KIND_READ_BACK_MS = 15_000;
 
 interface PendingKind {
   readonly token: number;
-  readonly kind: ChangeableTaskKind;
+  readonly kind: ListedTaskKind;
   readonly written: boolean;
   readonly timerId: number | null;
 }
@@ -68,12 +65,12 @@ function settlePendingKindByToken(key: string, token: number): void {
 }
 
 export interface TaskKindControlState {
-  readonly kind: TaskKind | null;
+  readonly kind: ListedTaskKind | null;
   readonly busy: boolean;
   readonly disabled: boolean;
   readonly blocker: string | null;
   readonly badgeColor: TaskListBadgeColor | null;
-  readonly selectKind: (targetKind: ChangeableTaskKind) => void;
+  readonly selectKind: (targetKind: ListedTaskKind) => void;
 }
 
 /**
@@ -95,7 +92,7 @@ export function useTaskKindControl(
   const setTaskKind = useEpicSetTaskKind();
   const moving = useTaskMoveFreeze(taskId) !== null;
   const { row } = listed;
-  const currentKind: TaskKind | null = row?.kind ?? null;
+  const currentKind = row?.kind ?? null;
   const key =
     listed.hostId === null ? null : pendingKindKey(listed.hostId, taskId);
   const pending = usePendingKindStore((state) =>
@@ -116,7 +113,7 @@ export function useTaskKindControl(
     disabled: blocker !== null || busy,
     blocker,
     badgeColor: effectiveKind === "factory" ? (row?.badgeColor ?? null) : null,
-    selectKind: (targetKind: ChangeableTaskKind): void => {
+    selectKind: (targetKind: ListedTaskKind): void => {
       if (
         blocker !== null ||
         busy ||

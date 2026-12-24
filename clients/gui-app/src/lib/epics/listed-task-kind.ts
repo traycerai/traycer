@@ -4,7 +4,10 @@ import {
 } from "@traycer/protocol/host/epic/task-kind";
 import { isAssistantTaskId } from "@traycer/protocol/host/epic/assistant-task";
 
-/** The kinds a list of tasks shows. The assistant's task has Tracy's row. */
+/**
+ * The kinds a list of tasks shows, and a task can be changed to. The
+ * assistant's task has Tracy's row, and takes its kind only when it is made.
+ */
 export const listedTaskKindSchema = taskKindSchema.exclude(["assistant"]);
 export type ListedTaskKind = Exclude<TaskKind, "assistant">;
 
