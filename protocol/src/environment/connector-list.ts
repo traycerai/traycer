@@ -137,14 +137,8 @@ export function connectorAddress(server: {
   readonly command: string | null;
   readonly args: readonly string[];
 }): string {
-  if (server.transport !== "http") {
-    const command = server.command ? [server.command] : [];
-    const packages = packageOptions(server.command, server.args);
-    const args = server.args.map((word, at) =>
-      at < packages ? word : shownWord(server.args[at - 1] ?? "", word),
-    );
-    return hideSecrets(commandLine([...command, ...args]), false).text;
-  }
+  if (server.transport !== "http")
+    return shownCommandLine(server.command, server.args);
   const url = server.url ?? "";
   try {
     return new URL(url).host.split(".").map(shownHostPart).join(".");
@@ -154,26 +148,68 @@ export function connectorAddress(server: {
 }
 
 /**
- * How many of a launcher's first words name its packages: `npx -p mcp-remote`
- * names a package where another program's `-p` takes a password.
+ * A command line as everyone may read it, with each key and password in it
+ * hidden: the list's address and the Edit form's command show the same.
  */
-function packageOptions(
+export function shownCommandLine(
   command: string | null,
   args: readonly string[],
-): number {
-  if (!/^(?:npx|bunx|pnpx)$/.test(command ?? "")) return 0;
-  let at = 0;
-  for (;;) {
-    const word = args[at] ?? "";
-    if (/^-(?:y|-yes)$/.test(word)) at += 1;
-    else if (/^-(?:p|-package)$/.test(word)) at += 2;
-    else return Math.min(at, args.length);
+): string {
+  const program = command ? [command] : [];
+  const words = [...program, ...shownWords(program, args)];
+  return hideSecrets(commandLine(words), false).text;
+}
+
+/**
+ * A program whose own options come first and whose `-p` names no secret:
+ * `npx -p mcp-remote`, `uvx -p 3.12`, `docker compose -p acme`, `mkdir -p`.
+ * `npm exec` and `pnpm dlx` are one when the second word follows.
+ */
+const OWN_OPTIONS = /^(?:npx|bunx|pnpx|uvx|docker-compose|mkdir)$/;
+const OWN_OPTIONS_AFTER: Readonly<Record<string, string>> = {
+  npm: "exec",
+  pnpm: "dlx",
+  yarn: "dlx",
+  docker: "compose",
+};
+
+function programName(word: string): string {
+  return (word.split(/[\\/]/).at(-1) ?? "").replace(/\.(?:cmd|exe)$/i, "");
+}
+
+/**
+ * Each of a command's arguments as everyone may read it. `before` is the word
+ * ahead of the first one, the program when there is one.
+ */
+function shownWords(
+  before: readonly string[],
+  args: readonly string[],
+): readonly string[] {
+  const shown: string[] = [];
+  let previous = before.at(-1) ?? "";
+  let ownOptions = startsOwnOptions(before.at(-2) ?? "", previous);
+  for (const word of args) {
+    const kept =
+      ownOptions && word.startsWith("-") && !/^-\w*c$/.test(previous);
+    const afterOwn = ownOptions && /^-(?:p|-package|-python)$/.test(previous);
+    shown.push(kept || afterOwn ? word : shownWord(previous, word));
+    ownOptions =
+      startsOwnOptions(previous, word) || (ownOptions && (kept || afterOwn));
+    previous = word;
   }
+  return shown;
+}
+
+function startsOwnOptions(before: string, word: string): boolean {
+  return (
+    OWN_OPTIONS.test(programName(word)) ||
+    OWN_OPTIONS_AFTER[programName(before)] === word
+  );
 }
 
 /** A port, a version, a package, an address or a variable's name. */
 const NOT_A_PASSWORD =
-  /^(?:(?:localhost:)?\d{1,5}(?:[.:/-]\d{1,5})*(?:\/(?:tcp|udp))?|@[\w.-]+\/[\w.@-]+|[a-z][\w.-]*@(?:latest|next|\d+\.[\w.-]+)|https?:\/\/\S+|\$\{\w+\})$/i;
+  /^(?:(?:localhost:)?\d{1,5}(?:[.:/-]\d{1,5})*(?:\/(?:tcp|udp))?|\d+(?:\.\d+)?(?:ms|[smhdkmg]|[kmg]i?b)|@[\w.-]+\/[\w.@-]+|[a-z][\w.-]*@(?:latest|next|\d+\.[\w.-]+)|https?:\/\/\S+|\$\{\w+\}|[a-z][a-z.-]*(?:\/[a-z][\w.-]*)+\/?)$/i;
 
 /**
  * Whether a one-letter option is followed by a password. Nearly anything can be
@@ -210,12 +246,18 @@ function shownWord(before: string, word: string): string {
 
 /** A shell's `-c` script, which is one word of the command and holds several. */
 function shownScript(script: string): string {
-  let before = "";
-  return script.replace(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g, (word) => {
-    const shown = shownWord(before, word);
-    before = word;
-    return shown;
+  const words = [...script.matchAll(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g)];
+  const shown = shownWords(
+    [],
+    words.map(([word]) => word),
+  );
+  let read = 0;
+  let text = "";
+  words.forEach((match, at) => {
+    text += script.slice(read, match.index) + (shown[at] ?? match[0]);
+    read = match.index + match[0].length;
   });
+  return text + script.slice(read);
 }
 
 const HOST_START = "https://";

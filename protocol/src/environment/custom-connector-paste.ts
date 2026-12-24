@@ -88,7 +88,7 @@ const SITE = new RegExp(
 );
 const LOCAL_SITE = /^(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:\/\S*)?$/;
 const SECRET_LABEL =
-  /(?:api[-_]?key|access[-_]?(?:key|code)|private[-_]?key|token|secret|signature|passw(?:or)?d|passcode|passphrase|credential|bearer$|^(?:pat|key|sig|pass|pwd|jwt|auth|authorization|cookie|session)$|_pat$|[-_](?:key|pass|pwd)$|^(?!no[-_]).*[-_]auth$)/i;
+  /(?:api[-_]?key|access[-_]?(?:key|code)|private[-_]?key|token|secret|signature|passw(?:or)?d|passcode|passphrase|credential|bearer$|^(?:pat|key|sig|pass|pw|pwd|jwt|auth|authorization|cookie|session)$|_pat$|[-_](?:key|pass|pwd)$|^(?!no[-_]).*[-_]auth$)/i;
 const ENV_ASSIGNMENT = /^[A-Z_][A-Z0-9_]*=/;
 const AUTHORIZATION = /^authorization$/i;
 /** `sam@acme.example:password` */
@@ -130,7 +130,7 @@ function isBareSite(value: string): boolean {
  * mixes letters and digits as no file does.
  */
 export function isPath(value: string): boolean {
-  if (/^(?:~|\.\.?|[A-Za-z]:)\//.test(value)) return true;
+  if (/^(?:~|\.\.?|[A-Za-z]:)[\\/]/.test(value)) return true;
   if (!value.startsWith("/") || /[+=]/.test(value)) return false;
   return (
     /^\/[A-Z]?[a-z]{2,}\//.test(value) ||

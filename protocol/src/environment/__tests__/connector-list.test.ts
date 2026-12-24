@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   connectorAddress,
   connectorFailureLine,
+  shownCommandLine,
   type ConnectorFailure,
   type ConnectorFailureLine,
 } from "../connector-list";
@@ -402,8 +403,12 @@ describe("connectorAddress", () => {
       ["-y", "-p", "mcp-remote", "mcp-remote", "-p", "hunter2"],
       "npx -y -p mcp-remote mcp-remote -p ••••",
     ],
+    ["acme", ["-pw", "hunter2"], "acme -pw ••••"],
+    ["acme", ["-p", "1234ab"], "acme -p ••••"],
+    ["npx.cmd", ["acme", "-p", "hunter2"], "npx.cmd acme -p ••••"],
+    ["cmd", ["/c", "npx", "acme", "-p", "hunter2"], "cmd /c npx acme -p ••••"],
   ])(
-    "hides the password after a one-letter option: %s %j",
+    "hides the password after a short option: %s %j",
     (program, args, shown) => {
       expect(run(program, args)).toBe(shown);
     },
@@ -438,12 +443,58 @@ describe("connectorAddress", () => {
       ["--yes", "--package", "mcp-remote", "mcp-remote"],
       "npx --yes --package mcp-remote mcp-remote",
     ],
+    ["acme", ["-p", "C:\\data"], "acme -p C:\\data"],
+    ["acme", ["-p", "data/files"], "acme -p data/files"],
+    ["acme", ["-s", "10s"], "acme -s 10s"],
+    ["acme", ["-s", "512MB"], "acme -s 512MB"],
+    [
+      "bunx",
+      ["--bun", "-p", "acme-mcp", "acme"],
+      "bunx --bun -p acme-mcp acme",
+    ],
+    ["npx", ["-q", "-p", "acme-mcp", "acme"], "npx -q -p acme-mcp acme"],
+    [
+      "/usr/local/bin/npx",
+      ["-p", "acme-mcp", "acme"],
+      "/usr/local/bin/npx -p acme-mcp acme",
+    ],
+    [
+      "cmd",
+      ["/c", "npx", "-p", "acme-mcp", "acme"],
+      "cmd /c npx -p acme-mcp acme",
+    ],
+    [
+      "sh",
+      ["-c", "npx -y -p acme-mcp acme"],
+      'sh -c "npx -y -p acme-mcp acme"',
+    ],
+    ["uvx", ["-p", "3.12", "acme-mcp"], "uvx -p 3.12 acme-mcp"],
+    [
+      "docker",
+      ["compose", "-p", "acme", "run", "mcp"],
+      "docker compose -p acme run mcp",
+    ],
+    [
+      "sh",
+      ["-c", "mkdir -p data && acme-mcp"],
+      'sh -c "mkdir -p data && acme-mcp"',
+    ],
   ])(
-    "shows what a one-letter option holds that is no password: %s %j",
+    "shows what a short option holds that is no password: %s %j",
     (program, args, shown) => {
       expect(run(program, args)).toBe(shown);
     },
   );
+
+  // `-pletmein` reads the same as an option's own name, such as `-port`.
+  it("shows letters joined to -p, which may be the option's name", () => {
+    expect(run("mysql", ["-pletmein"])).toBe("mysql -pletmein");
+  });
+
+  it("shows a stdio server's command as shownCommandLine does", () => {
+    const args = ["-y", "acme-mcp", "--api-key", KEY, "-p", "hunter2"];
+    expect(shownCommandLine("npx", args)).toBe(command(args));
+  });
 
   it("shows only the host of a web address", () => {
     expect(
