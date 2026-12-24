@@ -1,3 +1,4 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
@@ -1002,7 +1003,9 @@ function Harness() {
 function ModalHostHarness() {
   return (
     <SurfacePresentationBoundary visible focused>
-      <NewConversationModalHost epicId="epic-1" tabId="tab-1" active />
+      <EpicSurfaceActiveContext value>
+        <NewConversationModalHost epicId="epic-1" tabId="tab-1" />
+      </EpicSurfaceActiveContext>
     </SurfacePresentationBoundary>
   );
 }
