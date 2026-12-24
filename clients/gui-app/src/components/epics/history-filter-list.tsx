@@ -4,9 +4,9 @@ import type { HistoryMatchMode } from "@/components/home/data/home-page.data";
 import { HistoryBrowseMenu } from "@/components/epics/history-browse-menu";
 import type {
   HistoryFilterGroup,
-  HistoryFilterOption,
   HistoryFilterSection,
 } from "@/components/epics/history-filter-sections";
+import { historyFilterShortSet } from "@/components/epics/history-filter-short-set";
 import { OverflowButtonTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { Button } from "@/components/ui/button";
 import { StartTruncatedText } from "@/components/ui/start-truncated-text";
@@ -72,7 +72,7 @@ function FilterListSection(props: {
   const { mode, onModeChange, options, selected } = section;
   const headingId = useId();
   const root = useRef<HTMLElement>(null);
-  const limit = SHORT_SET[section.group];
+  const short = historyFilterShortSet(options, SHORT_SET[section.group]);
   return (
     <section
       ref={root}
@@ -123,8 +123,9 @@ function FilterListSection(props: {
           {section.note}
         </p>
       )}
-      {shortOptions(options, selected, limit).map((option) => {
+      {options.map((option) => {
         const on = selected.has(option.value);
+        if (!on && !short.has(option.value)) return null;
         return (
           <HistoryFilterRow
             key={option.value}
@@ -139,7 +140,9 @@ function FilterListSection(props: {
           />
         );
       })}
-      {options.length > limit ? (
+      {/* Counted without what is on: a pick that lists the last option must not
+          take away the button its menu hangs from. */}
+      {short.size < options.length ? (
         <BrowseAll section={section} place={props.place} anchor={root} />
       ) : null}
     </section>
@@ -190,17 +193,6 @@ function BrowseAll(props: {
         />
       )}
     </>
-  );
-}
-
-/** The first `limit`, and every option that is on beyond them. */
-function shortOptions(
-  options: ReadonlyArray<HistoryFilterOption>,
-  selected: ReadonlySet<string>,
-  limit: number,
-): ReadonlyArray<HistoryFilterOption> {
-  return options.filter(
-    (option, index) => index < limit || selected.has(option.value),
   );
 }
 

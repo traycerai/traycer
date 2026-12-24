@@ -5,10 +5,15 @@ import {
 } from "./history-filter-sources";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, renderHook } from "@testing-library/react";
+import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { RemoteHostFetchOutcome } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { useHistoryFilterSections } from "@/components/epics/history-filter-sections";
 import type { HistoryFacets } from "@/hooks/home/use-history-query";
+import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { parseHistorySearch } from "@/lib/history-search";
 import {
   recordEndedSandboxHost,
@@ -22,6 +27,13 @@ const reads = vi.hoisted(() => ({
   hostLists: new Map<string, ReportedHost[]>(),
   /** The environments each host-list read was allowed to ask. */
   askedEnvironmentIds: [] as string[],
+  /** The account's directory: what says whether its computers were read. */
+  service: null as HostDirectoryService | null,
+}));
+
+vi.mock("@/lib/host", async (load) => ({
+  ...(await load<typeof import("@/lib/host")>()),
+  useHostBinding: () => ({ directory: reads.service }),
 }));
 
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
@@ -48,8 +60,38 @@ vi.mock("@/hooks/environment/use-environment-host-lists-query", () => ({
     };
   },
 }));
-/** The Computers and Folders sections for tasks that ran on `hostIds`. */
-function sectionsFor(hostIds: ReadonlyArray<string>) {
+/** A started directory whose registry read answers as `read` does. */
+function directoryOf(
+  read: () => Promise<RemoteHostFetchOutcome>,
+): HostDirectoryService {
+  reads.service?.dispose();
+  reads.service = new HostDirectoryService({
+    onRegistryPollTick: null,
+    authContextId: () => "user-1",
+    credentialGeneration: null,
+    runnerHost: new MockRunnerHost({
+      signInUrl: "https://auth.traycer.invalid/sign-in",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+    }),
+    localHostIdSeeder: null,
+    remoteFetcher: read,
+  });
+  return reads.service;
+}
+
+function answered(
+  entries: ReadonlyArray<HostDirectoryEntry>,
+): RemoteHostFetchOutcome {
+  return { kind: "hosts", entries: [...entries] };
+}
+
+/** The Computers and Folders sections for tasks that ran on `hostIds`, as they stand at each call. */
+function mountSections(hostIds: ReadonlyArray<string>) {
   const facets: HistoryFacets = {
     repos: [],
     ownershipScopes: [],
@@ -70,21 +112,28 @@ function sectionsFor(hostIds: ReadonlyArray<string>) {
   );
   const options = (group: "host" | "folder") =>
     result.current.find((section) => section.group === group)?.options ?? [];
-  return {
+  return () => ({
     computers: new Map(options("host").map((option) => [option.value, option])),
     folderComputers: options("folder").map((option) => option.detail),
-  };
+  });
 }
 
-beforeEach(() => {
+function sectionsFor(hostIds: ReadonlyArray<string>) {
+  return mountSections(hostIds)();
+}
+
+beforeEach(async () => {
   resetHistoryFilterSources();
   historyFilterSources.directory = [computer("host-here", "Studio Mac")];
   reads.hostLists = new Map();
   reads.askedEnvironmentIds = [];
+  await directoryOf(() => Promise.resolve(answered([]))).start();
 });
 
 afterEach(() => {
   cleanup();
+  reads.service?.dispose();
+  reads.service = null;
   useEndedSandboxHostsStore.setState(
     useEndedSandboxHostsStore.getInitialState(),
     true,
@@ -124,9 +173,7 @@ describe("History computer names", () => {
   it("says a computer nobody can name was removed", () => {
     const { computers } = sectionsFor(["host-0123abcdef"]);
 
-    expect(computers.get("host-0123abcdef")?.label).toBe(
-      "Removed computer …abcdef",
-    );
+    expect(computers.get("host-0123abcdef")?.label).toBe("Removed …abcdef");
   });
 
   it("never shows a listed computer's id as its name", () => {
@@ -142,5 +189,66 @@ describe("History computer names", () => {
     sectionsFor(["host-here"]);
 
     expect(reads.askedEnvironmentIds).toEqual([]);
+  });
+
+  it.each([
+    {
+      state: "the read failed",
+      read: () => Promise.resolve<RemoteHostFetchOutcome>({ kind: "failed" }),
+      start: (service: HostDirectoryService) => service.start(),
+    },
+    {
+      state: "the list is still being read",
+      read: () => new Promise<RemoteHostFetchOutcome>(() => undefined),
+      start: (service: HostDirectoryService) => service.startSeeded(),
+    },
+  ])("calls no computer removed while $state", async ({ read, start }) => {
+    await start(directoryOf(read));
+    reads.hostLists = new Map([
+      ["team", [{ hostId: "host-named", hostLabel: "Build box" }]],
+    ]);
+
+    const { computers } = sectionsFor(["host-named", "host-unnamed"]);
+
+    expect(computers.get("host-named")).toMatchObject({
+      label: "Build box",
+      host: { removed: false },
+    });
+    expect(computers.get("host-unnamed")).toMatchObject({
+      label: "Unnamed computer",
+      host: { removed: false },
+    });
+  });
+
+  it("calls a computer removed once the list is read without it", async () => {
+    const registry = Promise.withResolvers<RemoteHostFetchOutcome>();
+    await directoryOf(() => registry.promise).startSeeded();
+    const read = mountSections(["host-0123abcdef"]);
+    expect(read().computers.get("host-0123abcdef")).toMatchObject({
+      label: "Unnamed computer",
+      host: { removed: false },
+    });
+
+    // The rows stay as they were: only the directory says the list was read.
+    registry.resolve(answered([]));
+
+    await waitFor(() =>
+      expect(read().computers.get("host-0123abcdef")).toMatchObject({
+        label: "Removed …abcdef",
+        host: { removed: true },
+      }),
+    );
+  });
+
+  it("does not call a computer removed that the directory lists ahead of the rows", async () => {
+    await directoryOf(() =>
+      Promise.resolve(answered([mockRemoteHostEntry])),
+    ).start();
+
+    const { computers } = sectionsFor([mockRemoteHostEntry.hostId]);
+
+    expect(computers.get(mockRemoteHostEntry.hostId)?.host?.removed).toBe(
+      false,
+    );
   });
 });

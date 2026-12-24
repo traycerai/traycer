@@ -5,6 +5,7 @@ import type {
   HistoryFilterOption,
   HistoryFilterSection,
 } from "@/components/epics/history-filter-sections";
+import { historyFilterShortSet } from "@/components/epics/history-filter-short-set";
 import { HistoryBrowseList } from "@/components/epics/history-browse-list";
 import {
   HISTORY_SORT_LABELS,
@@ -201,20 +202,15 @@ function FilterSection(props: {
   readonly onBrowse: (opener: HTMLElement) => void;
 }): ReactNode {
   const { section } = props;
-  const shown = section.options.filter(
-    (option, index) =>
-      index < SHORT_COUNT[section.group] || section.selected.has(option.value),
-  );
-  const { mode, onModeChange } = section;
+  const { mode, onModeChange, options, selected } = section;
+  const short = historyFilterShortSet(options, SHORT_COUNT[section.group]);
   return (
     <section aria-label={section.heading} className="pt-3">
       <div className="flex min-h-12 items-center justify-between gap-2 px-5">
         <h3 className="text-ui-xs font-medium text-muted-foreground">
           {section.heading}
         </h3>
-        {mode === null ||
-        onModeChange === null ||
-        section.selected.size < 2 ? null : (
+        {mode === null || onModeChange === null || selected.size < 2 ? null : (
           <div
             role="group"
             aria-label={`${section.heading} to match`}
@@ -235,15 +231,19 @@ function FilterSection(props: {
           </div>
         )}
       </div>
-      {shown.map((option) => (
-        <FilterRow key={option.value} section={section} option={option} />
-      ))}
+      {options
+        .filter(({ value }) => short.has(value) || selected.has(value))
+        .map((option) => (
+          <FilterRow key={option.value} section={section} option={option} />
+        ))}
       {section.note === null ? null : (
         <p className="px-5 py-2 text-ui-xs text-muted-foreground">
           {section.note}
         </p>
       )}
-      {shown.length === section.options.length ? null : (
+      {/* Counted without what is on: a pick that lists the last option must not
+          take away the button that Back returns to. */}
+      {short.size === options.length ? null : (
         <Button
           variant="muted"
           size="sheet-row"

@@ -2095,9 +2095,11 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       );
 
       fireEvent.click(browse);
-      expect(
-        within(sheet).getByRole("listbox", { name: "Repositories" }),
-      ).not.toBeNull();
+      // Now every repository is listed, and the button is still there.
+      const search = within(sheet).getByRole("combobox");
+      fireEvent.change(search, { target: { value: "acme/d" } });
+      fireEvent.keyDown(search, { key: "Enter" });
+      expect(testState.listedSearch?.repos).toEqual(["acme/d"]);
 
       pressEscape();
 

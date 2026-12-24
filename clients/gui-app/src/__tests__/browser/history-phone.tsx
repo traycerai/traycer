@@ -255,7 +255,7 @@ function historyPage(request: CloudListTasksRequest) {
       workspaces: [
         {
           workspaceIdentifier: {
-            hostId: "MacBook Air",
+            hostId: "fixture-host-MacBook Air",
             workspacePath: "/Users/sample/code/traycer",
           },
           count: 9,

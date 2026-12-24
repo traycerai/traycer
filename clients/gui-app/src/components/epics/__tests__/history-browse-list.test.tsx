@@ -160,6 +160,30 @@ describe("HistoryBrowseList", () => {
     expect(rows()).toEqual(["old-laptopRemoved", "old-sandboxRemoved"]);
   });
 
+  it("opens on Removed, and returns there, when every computer is removed", async () => {
+    const user = renderList(
+      {
+        section: {
+          group: "host",
+          options: COMPUTERS.filter((entry) => entry.host?.removed),
+        },
+        initiallySelected: [],
+        onLeave: () => undefined,
+      },
+      null,
+    );
+    const gone = ["old-laptopRemoved", "old-sandboxRemoved"];
+    expect(rows()).toEqual(gone);
+
+    await user.type(screen.getByRole("combobox"), "studio");
+    expect(rows()).toEqual([]);
+    await user.click(
+      screen.getByRole("button", { name: "Clear search and filters" }),
+    );
+    expect(rows()).toEqual(gone);
+    screen.getByRole("button", { name: "Removed", pressed: true });
+  });
+
   it("is driven from the search box without closing, and keeps Escape to itself", async () => {
     const onLeave = vi.fn();
     const user = renderList(

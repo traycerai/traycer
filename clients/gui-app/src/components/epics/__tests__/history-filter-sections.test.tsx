@@ -10,6 +10,7 @@ import {
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -18,7 +19,10 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HistoryFilterList } from "@/components/epics/history-filter-list";
+import {
+  HistoryFilterList,
+  type HistoryBrowsePlace,
+} from "@/components/epics/history-filter-list";
 import { useHistoryFilterSections } from "@/components/epics/history-filter-sections";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { HistoryFacets } from "@/hooks/home/use-history-query";
@@ -33,6 +37,12 @@ vi.mock("@/lib/host", async (load) => ({
   useOptionalHostClient: () => null,
 }));
 
+// The account's computers have been read: those the directory lists.
+vi.mock("@/hooks/host/use-known-host-ids", () => ({
+  useKnownHostIds: () =>
+    historyFilterSources.directory.map((entry) => entry.hostId),
+}));
+
 const NO_FACETS: HistoryFacets = {
   repos: [],
   workspaces: [],
@@ -40,7 +50,12 @@ const NO_FACETS: HistoryFacets = {
   chatHosts: [],
 };
 
-function Sections(props: { readonly facets: HistoryFacets }): ReactNode {
+const BESIDE: HistoryBrowsePlace = { kind: "beside", frame: null };
+
+function Sections(props: {
+  readonly facets: HistoryFacets;
+  readonly place: HistoryBrowsePlace;
+}): ReactNode {
   const search = useHistorySearchStore((state) => state.search);
   const update = useHistorySearchStore((state) => state.update);
   const sections = useHistoryFilterSections({
@@ -50,19 +65,17 @@ function Sections(props: { readonly facets: HistoryFacets }): ReactNode {
     availableRepos: [],
     availableWorkspaces: [],
   });
-  return (
-    <HistoryFilterList
-      sections={sections}
-      place={{ kind: "beside", frame: null }}
-    />
-  );
+  return <HistoryFilterList sections={sections} place={props.place} />;
 }
 
-function renderSections(facets: HistoryFacets): void {
+function renderSections(
+  facets: HistoryFacets,
+  place: HistoryBrowsePlace,
+): void {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
-        <Sections facets={facets} />
+        <Sections facets={facets} place={place} />
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -135,6 +148,21 @@ function manyFacets(): HistoryFacets {
   };
 }
 
+/** Computers by falling task count; the `removed` ids are not in the directory. */
+function computerFacets(
+  live: ReadonlyArray<string>,
+  removed: ReadonlyArray<string>,
+): HistoryFacets {
+  historyFilterSources.directory = live.map((id) => computer(id, `Mac ${id}`));
+  return {
+    ...NO_FACETS,
+    chatHosts: counted([...removed, ...live]).map(({ value, count }) => ({
+      hostId: value,
+      count,
+    })),
+  };
+}
+
 beforeEach(() => {
   // jsdom lays nothing out, and the menu's virtual list draws rows by height.
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
@@ -161,7 +189,7 @@ describe("History filter sections", () => {
   ])(
     "lists $short in $heading, then one picked from the whole list after them",
     ({ heading, short, last }) => {
-      renderSections(manyFacets());
+      renderSections(manyFacets(), BESIDE);
       expect(rows(heading)).toHaveLength(short);
       expect(rowNames(heading)).not.toContain(last);
 
@@ -174,6 +202,67 @@ describe("History filter sections", () => {
     },
   );
 
+  it("lists a removed computer only once it is picked", () => {
+    renderSections(
+      computerFacets(["host-1", "host-2", "host-3", "host-4"], ["gone-1"]),
+      BESIDE,
+    );
+    const live = ["Mac host-1", "Mac host-2", "Mac host-3"];
+    expect(rowNames("Computers")).toEqual(live);
+
+    act(() => setSearch({ chatHosts: ["gone-1"] }));
+
+    expect(rowNames("Computers")).toEqual(["Removed …gone-1", ...live]);
+    expect(rows("Computers")[0].getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("keeps Browse all and its menu when a removed computer is picked from it", () => {
+    renderSections(computerFacets(["host-1", "host-2"], ["gone-1"]), BESIDE);
+    expect(rowNames("Computers")).toEqual(["Mac host-1", "Mac host-2"]);
+
+    const menu = browse("Computers");
+    fireEvent.click(within(menu).getByRole("button", { name: "Removed" }));
+    fireEvent.click(within(menu).getByRole("option"));
+
+    expect(rowNames("Computers")).toEqual([
+      "Removed …gone-1",
+      "Mac host-1",
+      "Mac host-2",
+    ]);
+    expect(screen.getByRole("dialog", { name: "Computers" })).toBe(menu);
+    within(section("Computers")).getByRole("button", {
+      name: "Browse all computers",
+    });
+  });
+
+  it("offers Browse all over the drawer for a removed computer", () => {
+    const onBrowse = vi.fn();
+    renderSections(computerFacets(["host-1", "host-2"], ["gone-1"]), {
+      kind: "over",
+      onBrowse,
+    });
+    expect(rowNames("Computers")).toEqual(["Mac host-1", "Mac host-2"]);
+
+    fireEvent.click(
+      within(section("Computers")).getByRole("button", {
+        name: "Browse all computers",
+      }),
+    );
+
+    expect(onBrowse).toHaveBeenCalledExactlyOnceWith("host", expect.anything());
+  });
+
+  it("offers no Browse all while every computer is listed", () => {
+    renderSections(computerFacets(["host-1", "host-2"], []), BESIDE);
+
+    expect(rowNames("Computers")).toEqual(["Mac host-1", "Mac host-2"]);
+    expect(
+      within(section("Computers")).queryByRole("button", {
+        name: "Browse all computers",
+      }),
+    ).toBeNull();
+  });
+
   it.each([
     { heading: "Labels", read: () => search().labelMode },
     { heading: "Computers", read: () => search().chatHostMode },
@@ -182,7 +271,7 @@ describe("History filter sections", () => {
   ])(
     "offers Any / All in $heading only from two picked values",
     ({ heading, read }) => {
-      renderSections(manyFacets());
+      renderSections(manyFacets(), BESIDE);
       const match = () =>
         screen.queryByRole("group", { name: `Match ${heading}` });
 
@@ -204,7 +293,7 @@ describe("History filter sections", () => {
       { directoryId: "env-a", label: "Personal", bucket: "personal" },
       { directoryId: "env-b", label: "Acme", bucket: "team" },
     ];
-    renderSections(NO_FACETS);
+    renderSections(NO_FACETS, BESIDE);
 
     for (const heading of ["Owner", "Environments"])
       for (const row of rows(heading)) fireEvent.click(row);
@@ -215,7 +304,7 @@ describe("History filter sections", () => {
   });
 
   it("leaves out a section with nothing to pick", () => {
-    renderSections(NO_FACETS);
+    renderSections(NO_FACETS, BESIDE);
 
     expect(
       screen.getAllByRole("region").map((region) => region.textContent),
@@ -227,13 +316,22 @@ describe("History filter sections", () => {
       computer("host-a", "Laptop"),
       computer("host-b", "Desktop"),
     ];
-    renderSections({
-      ...NO_FACETS,
-      workspaces: [
-        { workspace: { hostId: "host-a", workspacePath: "/w/app" }, count: 2 },
-        { workspace: { hostId: "host-b", workspacePath: "/w/app" }, count: 1 },
-      ],
-    });
+    renderSections(
+      {
+        ...NO_FACETS,
+        workspaces: [
+          {
+            workspace: { hostId: "host-a", workspacePath: "/w/app" },
+            count: 2,
+          },
+          {
+            workspace: { hostId: "host-b", workspacePath: "/w/app" },
+            count: 1,
+          },
+        ],
+      },
+      BESIDE,
+    );
     expect(rowNames("Folders")).toEqual([
       "/w/app (Laptop)",
       "/w/app (Desktop)",
@@ -250,7 +348,7 @@ describe("History filter sections", () => {
     const values = numbered("label-", 51);
     historyFilterSources.labelNames = values;
     setSearch({ labelNames: values.slice(0, 50) });
-    renderSections(NO_FACETS);
+    renderSections(NO_FACETS, BESIDE);
 
     const menu = browse("Labels");
     fireEvent.change(within(menu).getByRole("combobox"), {
@@ -271,7 +369,7 @@ describe("History filter sections", () => {
       bucket: "team",
     }));
     setSearch({ environmentIds: values.slice(0, 50) });
-    renderSections(NO_FACETS);
+    renderSections(NO_FACETS, BESIDE);
 
     expect(
       within(section("Environments")).getByRole("status").textContent,
