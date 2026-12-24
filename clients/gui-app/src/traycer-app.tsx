@@ -229,18 +229,11 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
         withStartupNavigationIntent(previous, "desktop-menu"),
     });
   }, [router]);
-  // THE FIRST of a launch's three boot surfaces - see
-  // `HostRuntimeBootFallback` for why it is the same card as the other two and
-  // why it reserves the header's slot.
+  // THE FIRST of a launch's boot surfaces - see `HostRuntimeBootFallback` for
+  // why it draws what the gate's covers draw and reserves the header's slot.
   const hostRuntimeFallback = useMemo(
-    () => (
-      <HostRuntimeBootFallback
-        onConfigureShell={configureShell}
-        onOpenSettings={openSettings}
-        onMenuOpenSettings={openSettingsFromMenu}
-      />
-    ),
-    [configureShell, openSettings, openSettingsFromMenu],
+    () => <HostRuntimeBootFallback onMenuOpenSettings={openSettingsFromMenu} />,
+    [openSettingsFromMenu],
   );
 
   return (

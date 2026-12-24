@@ -34,6 +34,7 @@ import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canv
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { answerTextEdit } from "@/components/canvas-artifact/__tests__/canvas-host-edit-test-support";
 import {
   HostRuntimeProvider,
   hostRpcRegistry,
@@ -158,6 +159,11 @@ interface PlayProbe {
   readonly releaseBoardReloadRead: () => void;
   /** True once a reloaded board read has returned its bytes from `readSpan`. */
   readonly isBoardReloadReadComplete: () => boolean;
+  /**
+   * Reports a changed stylesheet the boards can read, with every board still at
+   * the version reported last, as an agent's write of one does.
+   */
+  readonly changeStylesheet: () => void;
   /** Publishes the stamped board A file into the artifact head, as the host does later. */
   readonly publishStampedBoardA: () => boolean;
 }
@@ -513,6 +519,26 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
             };
       },
       "epic.editArtboard": async (request: EpicEditArtboardRequest) => {
+        if (request.edit.kind === "set-text-node") {
+          const saved = bytesBySha.get(request.servedSha256);
+          const { board, response } = await answerTextEdit(
+            {
+              text: new TextDecoder().decode(saved),
+              sha256: request.servedSha256,
+            },
+            request,
+            "retyped-1",
+          );
+          const bytes = new TextEncoder().encode(board.text);
+          bytesBySha.set(board.sha256, bytes);
+          // Reported later, as an id written for a comment is.
+          pendingStamp = {
+            path: request.boardPath,
+            sha256: board.sha256,
+            bytes,
+          };
+          return response;
+        }
         if (request.edit.kind !== "insert-tid-only") {
           return {
             ok: true as const,
@@ -729,6 +755,32 @@ probeWindow.__playProbe = {
     releaseHeldRead?.();
   },
   isBoardReloadReadComplete: () => completedBoardReloadReads > 0,
+  changeStylesheet: () => {
+    const current =
+      epicHandle.store.getState().artifacts.byId[ARTIFACT_ID] ?? artifact;
+    epicHandle.store.setState({
+      artifacts: {
+        byId: {
+          [ARTIFACT_ID]: {
+            ...current,
+            head: {
+              files: {
+                ...(current.head?.files ?? files),
+                "style.css": {
+                  sha256: "e".repeat(64),
+                  byteLength: 1,
+                  mediaType: "text/css",
+                  status: "local-only",
+                },
+              },
+              capturedAt: (current.head?.capturedAt ?? 0) + 1,
+            },
+          },
+        },
+        allIds: [ARTIFACT_ID],
+      },
+    });
+  },
   publishStampedBoardA: () => {
     if (pendingStamp === null) return false;
     const stamped = pendingStamp;

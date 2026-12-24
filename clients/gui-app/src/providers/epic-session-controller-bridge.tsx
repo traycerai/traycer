@@ -59,6 +59,8 @@ export function EpicSessionControllerBridge(): ReactNode {
         clients.set(hostId, client);
         return client;
       },
+      hostListed: (hostId) =>
+        binding !== null && binding.directory.findById(hostId) !== null,
       revalidateAuth: () => {
         void authService.revalidateCurrentContext();
       },

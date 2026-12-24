@@ -1,15 +1,25 @@
 import {
   bodySeam,
+  BOT,
   doc,
   endDraftTileCase,
+  EPIC,
   mountDraftTile,
   startDraftTileCase,
 } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
-import { act, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  renderHook,
+  screen,
+  within,
+} from "@testing-library/react";
+import { untilClockless } from "@/__tests__/until-clockless";
+import { useKeptThreadStartMessage } from "@/stores/courier/thread-start-message-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { NATIVE_QUOTE_REQUEST_EVENT } from "@/components/chat/quote/use-native-quote-request";
-import type { ThreadStartMessage } from "@/lib/bots-in-tasks/start-thread";
+import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import { changeChatDraft } from "@/stores/task-bots/chat-draft-store";
 
 beforeEach(startDraftTileCase);
@@ -131,5 +141,35 @@ describe("the message a new thread starts from", () => {
 
     expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
     expect(screen.queryByRole("region", REGION)).toBeNull();
+  });
+
+  it("keeps it over the first message once sent, and for the thread that opens", async () => {
+    const message = { from: "bot", text: "The deploy is green." } as const;
+    const { draft } = await mountDraftTile(
+      async (created) => {
+        await changeChatDraft(created, (current) => ({
+          ...current,
+          content: doc("sent words"),
+          thread: {
+            botChatId: BOT,
+            anchorMessageId: "anchor-block",
+            anchorAt: 1,
+          },
+          startMessage: message,
+        }));
+      },
+      [],
+      { "epic.createChat": () => new Promise(() => undefined) },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(screen.getByText("sent words")).toBeDefined();
+    expect(screen.getByRole("region", REGION).textContent).toBe(message.text);
+    const kept = renderHook(() =>
+      useKeptThreadStartMessage(EPIC, draft.chatId),
+    );
+    await untilClockless(() => kept.result.current !== null);
+    expect(kept.result.current).toEqual(message);
   });
 });

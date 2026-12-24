@@ -431,3 +431,62 @@ describe("epic.state.subscribe strips a live markdown entry's head and born-obje
     },
   );
 });
+
+describe("epic.state.subscribe accepts a ticket or story row without an assignee from 1.7", () => {
+  const cases = (["ticket", "story"] as const).flatMap((kind) =>
+    (["snapshot", "delta"] as const).map((frame) => ({ kind, frame })),
+  );
+
+  it.each(cases)("$kind in a $frame frame", ({ kind, frame }) => {
+    // No head: its scalars are pinned per minor too, with their own case below.
+    const { head: _head, ...assigned } = liveMarkdownEntry(kind);
+    const { assignee: _assignee, ...unassigned } = assigned;
+    const framed = (row: object) =>
+      frame === "snapshot" ? liveSnapshotFrame([row]) : liveDeltaFrame([row]);
+
+    const [row] = artifactRecordsOf(
+      epicStateSubscribeServerFrameSchemaV17.parse(framed(unassigned)),
+    );
+
+    expect(row).not.toHaveProperty("assignee");
+    for (const schema of [
+      epicStateSubscribeServerFrameSchemaV15,
+      epicStateSubscribeServerFrameSchemaV16,
+    ]) {
+      expect(schema.safeParse(framed(assigned)).success).toBe(true);
+      expect(schema.safeParse(framed(unassigned)).success).toBe(false);
+    }
+  });
+
+  it.each(cases)(
+    "$kind in a $frame frame whose head's scalars hold none",
+    ({ kind, frame }) => {
+      const entry = liveMarkdownEntry(kind);
+      const row = {
+        ...entry,
+        head: {
+          ...entry.head,
+          files: {
+            [MARKDOWN_REVISION_HEAD_PATH]: {
+              ...entry.head.files[MARKDOWN_REVISION_HEAD_PATH],
+              [MARKDOWN_REVISION_HEAD_SCALARS_FIELD]: {
+                kind,
+                title: entry.title,
+                status: 2,
+              },
+            },
+          },
+        },
+      };
+      const framed =
+        frame === "snapshot" ? liveSnapshotFrame([row]) : liveDeltaFrame([row]);
+
+      expect(
+        epicStateSubscribeServerFrameSchemaV17.safeParse(framed).success,
+      ).toBe(true);
+      expect(
+        epicStateSubscribeServerFrameSchemaV16.safeParse(framed).success,
+      ).toBe(false);
+    },
+  );
+});

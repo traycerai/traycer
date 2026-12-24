@@ -54,7 +54,7 @@ describe("epic artifact schema metadata-only contract", () => {
     expect(missingArtifactRoom.success).toBe(false);
   });
 
-  it("ticketArtifactSchema requires artifactRoomId + assignee + status", () => {
+  it("ticketArtifactSchema requires artifactRoomId", () => {
     const valid = ticketArtifactSchema.safeParse({
       kind: "ticket",
       ...BASE_ARTIFACT_FIELDS,
@@ -87,6 +87,23 @@ describe("epic artifact schema metadata-only contract", () => {
     });
     expect(valid.success).toBe(true);
   });
+
+  it.each([
+    { kind: "ticket", schema: ticketArtifactSchema },
+    { kind: "story", schema: storyArtifactSchema },
+  ])(
+    "a $kind without an assignee parses, stays without one, and tombstones as null",
+    ({ kind, schema }) => {
+      const entry = { kind, ...BASE_ARTIFACT_FIELDS, status: 0 };
+
+      const parsed = schema.parse(entry);
+
+      expect(parsed).toStrictEqual({ ...entry, layout: "folder" });
+      expect(
+        buildDeletedEpicArtifact(parsed, "2026-08-14T00:00:00.000Z"),
+      ).toMatchObject({ kind, assignee: null });
+    },
+  );
 
   it("reviewArtifactSchema accepts metadata-only entries with artifactRoomId", () => {
     const valid = reviewArtifactSchema.safeParse({

@@ -116,6 +116,14 @@ import { clear, createStore } from "idb-keyval";
 import { worktreeStagingKeyString } from "@/stores/worktree/worktree-intent-staging-store";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
+import {
+  changeChatDraft,
+  createChatDraft,
+  readChatDraft,
+  useChatDrafts,
+  type ChatDraft,
+} from "@/stores/task-bots/chat-draft-store";
+import { z } from "zod";
 import { tabItemId } from "@/stores/tabs/layout";
 import type {
   DesktopAuthSessionSnapshot,
@@ -325,6 +333,102 @@ interface PendingStartOptions {
   readonly holdStartupRouteSettlement?: boolean;
   readonly seedNeutralSettingsBeforeBootstrap?: boolean;
   readonly initiallyReadable?: boolean;
+  /** The saved window shows this draft's tab in one of its tasks. */
+  readonly savedChatDraft?: ChatDraft;
+}
+
+const PENDING_START_ACCOUNT_ID = "synthetic-pending-start-account";
+const CHAT_DRAFTS_DB_NAME = "traycer-chat-drafts";
+
+type SavedTaskTabs = Pick<
+  PerWindowSnapshot,
+  "epicTabs" | "activeTabId" | "canvasByTabId"
+>;
+
+/** A task tab holding the draft's tile, as the desktop saves it for a window. */
+function savedDraftTab(draft: ChatDraft): SavedTaskTabs {
+  const canvas = useEpicCanvasStore.getState();
+  const tabId = canvas.openEpicTab(draft.epicId, "Task");
+  canvas.openTileInTab(tabId, {
+    type: "chat-draft",
+    id: draft.id,
+    instanceId: `instance-${draft.id}`,
+    hostId: draft.hostId,
+    name: "New thread",
+  });
+  const saved = z
+    .json()
+    .parse(useEpicCanvasStore.getState().canvasByTabId[tabId]);
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  return {
+    epicTabs: [{ id: tabId, epicId: draft.epicId, name: "Task" }],
+    activeTabId: tabId,
+    canvasByTabId: { [tabId]: saved },
+  };
+}
+
+/** A draft of the signed-in account that this window made. */
+async function saveWindowDraft(): Promise<ChatDraft> {
+  const created = await createChatDraft(
+    {
+      userId: PENDING_START_ACCOUNT_ID,
+      epicId: "synthetic-draft-task",
+      hostId: "synthetic-draft-computer",
+      thread: null,
+      fork: null,
+      anchorTitle: null,
+      anchorText: null,
+      startMessage: null,
+    },
+    null,
+  );
+  const saved = await changeChatDraft(created, (current) => ({
+    ...current,
+    windowId: "window-1",
+  }));
+  if (saved === undefined) throw new Error("Expected the saved draft");
+  return saved;
+}
+
+/**
+ * Resolves when the first write transaction on the drafts from here on commits:
+ * the startup sweep's, whose promise the provider does not hand out.
+ */
+function watchFirstDraftSweep(): Promise<void> {
+  const completed = Promise.withResolvers<void>();
+  const watchNext = (): void => {
+    const spy = vi
+      .spyOn(IDBDatabase.prototype, "transaction")
+      .mockImplementationOnce(
+        function (this: IDBDatabase, stores, mode, options) {
+          spy.mockRestore();
+          const opened = this.transaction(stores, mode, options);
+          if (this.name === CHAT_DRAFTS_DB_NAME && mode === "readwrite")
+            opened.addEventListener("complete", () => completed.resolve());
+          else watchNext();
+          return opened;
+        },
+      );
+  };
+  watchNext();
+  return completed.promise;
+}
+
+/**
+ * Starts a window whose account is not admitted yet, with one draft whose tab
+ * is in the account's saved layout and one whose tab is closed, and waits for
+ * the startup sweep.
+ */
+async function startUnadmittedWindowWithDrafts() {
+  const open = await saveWindowDraft();
+  const closed = await saveWindowDraft();
+  const swept = watchFirstDraftSweep();
+  const pending = await mountVerifiedPendingStart({
+    holdAccountPreferenceInstall: true,
+    savedChatDraft: open,
+  });
+  await act(() => swept);
+  return { pending, open, closed };
 }
 
 /** What a mounted pending start is checked against. */
@@ -535,7 +639,7 @@ function expectPostClearHistory(
 }
 
 async function mountVerifiedPendingStart(options: PendingStartOptions) {
-  const accountId = "synthetic-pending-start-account";
+  const accountId = PENDING_START_ACCOUNT_ID;
   const legacyDraftId = "legacy-route-held-for-index";
   const content = landingDesktopContent("synthetic held route content");
   let indexReadable = options.initiallyReadable === true;
@@ -763,6 +867,12 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
       writeAdmissionId,
     };
     expectBoundProjection(perWindow, readable, facts);
+    // The account's own tabs, which only an admitted write gives the window.
+    if (options.savedChatDraft !== undefined)
+      await perWindow.update("window-1", {
+        ...savedDraftTab(options.savedChatDraft),
+        landingAdmissionId: writeAdmissionId,
+      });
 
     await preferenceStorage.openDesktopPreferences(main.bridge);
     useAuthStore.setState({
@@ -996,6 +1106,8 @@ describe("<WindowsBridgeProvider />", () => {
     setEpicCanvasBrowserPersistenceHydrating(false);
     await drainCanvasBrowserStorage();
     await clear(createStore(CANVAS_BROWSER_DB_NAME, "canvases"));
+    await clear(createStore(CHAT_DRAFTS_DB_NAME, "drafts"));
+    useChatDrafts.setState(new Map(), true);
     setActiveDesktopPerWindowProjectionBridge(null);
     setLandingDraftDesktopProjectionBridge(null);
     setEpicCanvasDesktopProjectionBridge(null);
@@ -1005,6 +1117,44 @@ describe("<WindowsBridgeProvider />", () => {
     __resetTabNavigationControllerForTesting();
     resetStores();
     window.localStorage.clear();
+  });
+
+  it("keeps every draft while the window still shows the neutral layout", async () => {
+    const { pending, open, closed } = await startUnadmittedWindowWithDrafts();
+    try {
+      expect(preferenceStorage.installedAccountPreferences()).toBeNull();
+      for (const draft of [open, closed])
+        expect(
+          await readChatDraft(PENDING_START_ACCOUNT_ID, draft.id),
+        ).toBeDefined();
+    } finally {
+      pending.releaseHeldAccountPreferences();
+      await pending.dispose();
+    }
+  });
+
+  it("sweeps the closed draft once the account's tabs are applied", async () => {
+    const { pending, open, closed } = await startUnadmittedWindowWithDrafts();
+    const removed = Promise.withResolvers<void>();
+    const stop = useChatDrafts.subscribe((drafts) => {
+      if (!drafts.has(closed.id)) removed.resolve();
+    });
+    try {
+      await act(async () => {
+        pending.releaseHeldAccountPreferences();
+        await removed.promise;
+      });
+
+      expect(
+        await readChatDraft(PENDING_START_ACCOUNT_ID, closed.id),
+      ).toBeUndefined();
+      expect(
+        await readChatDraft(PENDING_START_ACCOUNT_ID, open.id),
+      ).toBeDefined();
+    } finally {
+      stop();
+      await pending.dispose();
+    }
   });
 
   it("projects an automatic local close through the admitted provider and releases only its staging slot", async () => {

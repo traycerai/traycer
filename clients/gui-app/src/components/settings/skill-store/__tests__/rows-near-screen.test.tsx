@@ -201,6 +201,16 @@ describe("a long table's rows", () => {
     ]);
   });
 
+  it("include the one after the keyboard's before the observer answers, so that Tab passes none over", () => {
+    render(table(SKILLS, -1));
+    letThePlaceBeHeld();
+    const last = names().length - 1;
+
+    act(() => screen.getByRole("button", { name: `skill-${last}` }).focus());
+
+    expect(names()).toContain(`skill-${last + 1}`);
+  });
+
   it("include one that must be drawn, as a row just added is", () => {
     render(table(SKILLS, 150));
 
