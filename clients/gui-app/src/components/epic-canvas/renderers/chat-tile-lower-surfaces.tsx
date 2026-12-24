@@ -210,7 +210,8 @@ import {
 } from "@/lib/chats/chat-live-move-state";
 import { useChatLiveTransferCatchingUp } from "@/lib/chats/chat-serving-witness";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { OfflineChatMove } from "./live-chat-move";
+import { ChangeHostDialog } from "./change-host-dialog";
+import type { ChatOfferSource } from "./use-chat-clone-offer";
 import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import type {
   PendingInterviewView,
@@ -2469,81 +2470,72 @@ function ChatLiveMoveFailedNotice(props: {
   readonly banner: Extract<ChatLiveMoveComposerBanner, { kind: "failed" }>;
   readonly epicId: string;
   readonly chatId: string;
+  readonly onChangeHost: () => void;
 }): ReactNode {
-  const [choosingHost, setChoosingHost] = useState(false);
   const { banner, epicId, chatId } = props;
   const failedHeadline =
     banner.targetLabel !== null && banner.targetLabel.length > 0
       ? `Couldn't move to ${banner.targetLabel}.`
       : "Couldn't move this chat.";
   return (
-    <>
-      <div
-        role="alert"
-        data-testid="chat-live-move-failed"
-        className="mb-2 flex flex-wrap items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-ui-sm text-foreground"
-      >
-        <span className="min-w-0 flex-1">
-          {banner.errorMessage !== null && banner.errorMessage.length > 0
-            ? `${failedHeadline} ${banner.errorMessage}`
-            : failedHeadline}
-        </span>
-        {banner.retry === null ? null : (
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={banner.retry}
-            data-testid="chat-live-move-retry"
-          >
-            Retry
-          </Button>
-        )}
+    <div
+      role="alert"
+      data-testid="chat-live-move-failed"
+      className="mb-2 flex flex-wrap items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-ui-sm text-foreground"
+    >
+      <span className="min-w-0 flex-1">
+        {banner.errorMessage !== null && banner.errorMessage.length > 0
+          ? `${failedHeadline} ${banner.errorMessage}`
+          : failedHeadline}
+      </span>
+      {banner.retry === null ? null : (
         <Button
           type="button"
           variant="outline"
           size="xs"
-          onClick={() => setChoosingHost(true)}
-          data-testid="chat-live-move-change-host"
+          onClick={banner.retry}
+          data-testid="chat-live-move-retry"
         >
-          Change host
+          Retry
         </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Dismiss"
-          onClick={() => clearChatLiveMove(epicId, chatId)}
-          data-testid="chat-live-move-dismiss"
-        >
-          <X />
-        </Button>
-      </div>
-      {choosingHost ? (
-        <OfflineChatMove
-          epicId={epicId}
-          chatId={chatId}
-          sourceHostId={banner.sourceHostId}
-          name=""
-          onClose={() => {
-            setChoosingHost(false);
-            clearChatLiveMove(epicId, chatId);
-          }}
-        />
-      ) : null}
-    </>
+      )}
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        onClick={props.onChangeHost}
+        data-testid="chat-live-move-change-host"
+      >
+        Change host
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        aria-label="Dismiss"
+        onClick={() => clearChatLiveMove(epicId, chatId)}
+        data-testid="chat-live-move-dismiss"
+      >
+        <X />
+      </Button>
+    </div>
   );
 }
 
 function ChatLiveMoveComposerNotice(props: {
   readonly banner: ChatLiveMoveComposerBanner | null;
   readonly epicId: string;
+  readonly tabId: string;
   readonly chatId: string;
+  readonly ownerUserId: string | undefined;
 }): ReactNode {
-  const { banner, epicId, chatId } = props;
-  if (banner === null) return null;
-  if (banner.kind === "moving") {
-    return (
+  const { banner, epicId, tabId, chatId, ownerUserId } = props;
+  // Held above the notice, which gives way to "Moving to…" when a move starts,
+  // so the dialog is still there to say why a host refused it.
+  const [changing, setChanging] = useState<ChatOfferSource | null>(null);
+  let notice: ReactNode = null;
+  if (banner?.kind === "moving") {
+    notice = (
       <div
         role="status"
         data-testid="chat-live-move-status"
@@ -2560,9 +2552,36 @@ function ChatLiveMoveComposerNotice(props: {
         </span>
       </div>
     );
+  } else if (banner?.kind === "failed") {
+    notice = (
+      <ChatLiveMoveFailedNotice
+        banner={banner}
+        epicId={epicId}
+        chatId={chatId}
+        onChangeHost={() =>
+          setChanging({
+            epicId,
+            tabId,
+            chatId,
+            sourceHostId: banner.sourceHostId,
+            sourceOwnerUserId: ownerUserId,
+          })
+        }
+      />
+    );
   }
   return (
-    <ChatLiveMoveFailedNotice banner={banner} epicId={epicId} chatId={chatId} />
+    <>
+      {notice}
+      {changing === null ? null : (
+        <ChangeHostDialog
+          chat={changing}
+          name=""
+          pickedHostId={null}
+          onClose={() => setChanging(null)}
+        />
+      )}
+    </>
   );
 }
 
@@ -2673,7 +2692,9 @@ function LiveChatComposer(props: {
         <ChatLiveMoveComposerNotice
           banner={liveMoveBanner}
           epicId={model.composer.currentEpicId}
+          tabId={model.viewTabId}
           chatId={chatId}
+          ownerUserId={model.access.ownerUserId ?? undefined}
         />
         <ChatComposerDeliveryStatus
           hideReconnecting={sandboxSays || isLiveMoving}
@@ -2687,6 +2708,8 @@ function LiveChatComposer(props: {
       focusLayout,
       isLiveMoving,
       liveMoveBanner,
+      model.access.ownerUserId,
+      model.viewTabId,
       model.composer.currentEpicId,
       model.composer.onContinueOnTeamHosts,
       onRetryAccess,

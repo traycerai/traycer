@@ -15,6 +15,7 @@ import {
   type SandboxWakeLimit,
   type SandboxWakeOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
+import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
@@ -926,6 +927,37 @@ export function wakeSandboxOnPickWithOutcome(
     pickedHost: host,
     report: (show) => show(),
     onOriginSignIn: null,
+  });
+}
+
+/**
+ * For a picker whose next step runs on the host itself: wakes it, or joins the
+ * wake under way, and waits until this app can dial it. `false` when it did
+ * not wake, which the wake has said, or when `signal` ended the wait.
+ */
+export async function wakeSandboxOnPickAndReach(
+  host: HostScopeOption,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const binding = getHostBindingSnapshot();
+  const outcome = isSleepingSandboxPick(host)
+    ? await wakeSandboxOnPickWithOutcome(host, null)
+    : await startSandboxWake(queryClient, binding, host.hostId, null);
+  if (binding === null || outcome?.kind !== "awake" || signal.aborted)
+    return false;
+  const { directory } = binding;
+  if (hostListsCaughtUp(directory, host.hostId)) return true;
+  return new Promise((resolve) => {
+    const finish = (reached: boolean): void => {
+      unsubscribe();
+      signal.removeEventListener("abort", cancel);
+      resolve(reached);
+    };
+    const cancel = (): void => finish(false);
+    const unsubscribe = subscribeAnyHostRowChanged(() => {
+      if (hostListsCaughtUp(directory, host.hostId)) finish(true);
+    });
+    signal.addEventListener("abort", cancel);
   });
 }
 
