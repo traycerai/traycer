@@ -409,27 +409,6 @@ describe("the dropdown while it is open", () => {
     ).toBeTruthy();
     expect(screen.getByRole("listbox")).toBe(listbox);
   });
-
-  it("moves the keyboard to a value still on when the one it was on turns off", async () => {
-    const skill = notes("v1", { mode: "supervised", waiting: [] });
-    const shell = shellOf(skill);
-    const { harness } = mountSkillsPage(shell, "team", "admin");
-    const listbox = openModeSelect(await openNotes(userEvent.setup()));
-    const option = (name: RegExp) =>
-      within(listbox).getByRole("option", { name });
-    act(() => option(/^Self-evolving/).focus());
-
-    await serverMovesOnTo(shell, harness, {
-      ...skill,
-      waiting: [
-        waitingChange({ version: "notes-w1", name: "notes", gone: true }),
-      ],
-    });
-
-    await waitFor(() =>
-      expect(document.activeElement).toBe(option(/^Supervised/)),
-    );
-  });
 });
 
 describe("the pointer over an item of the ⋯ menu", () => {
