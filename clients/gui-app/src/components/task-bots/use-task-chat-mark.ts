@@ -527,9 +527,13 @@ function resolveCloudRowTaskChatMark(
     return AGENT_ANSWER;
   }
   if (cloudRow.parentChatId === null) return cloudBotAnswer(chatId);
-  return Object.hasOwn(state.chats.byId, cloudRow.parentChatId)
-    ? AGENT_ANSWER
-    : NOT_ANSWERED;
+  if (Object.hasOwn(state.artifacts.byId, cloudRow.parentChatId)) {
+    return NOT_ANSWERED;
+  }
+  if (Object.hasOwn(state.chats.byId, cloudRow.parentChatId)) {
+    return AGENT_ANSWER;
+  }
+  return NOT_ANSWERED;
 }
 
 /** A cloud row says that a chat is a bot, never how it looks. */
@@ -562,10 +566,28 @@ function recordIsMovedChat(input: {
 }
 
 /**
+ * Whether a cloud list of the task is being read again, waits for the network
+ * to be, or failed to be: the query keeps its earlier rows in all three.
+ */
+function cloudListMayBeOutdated(
+  queryClient: QueryClient,
+  epicId: string,
+): boolean {
+  return queryClient
+    .getQueryCache()
+    .getAll()
+    .some(
+      ({ queryKey, state }) =>
+        (state.fetchStatus !== "idle" || state.isInvalidated) &&
+        matchesCloudChatTaskQueryKey(queryKey, epicId, ""),
+    );
+}
+
+/**
  * The answer where no row places `chat` on its host: settled once the task
  * retracted it, or once both lists that could name it have arrived without
- * it. A failed, disabled or still loading cloud list says nothing, so one
- * kept from an earlier visit waits for its refetch. A list that names it
+ * it. A cloud list that failed, is disabled or still loads says nothing, so
+ * one kept from an earlier visit waits for a refetch. A list that names it
  * without placing it has not decided its mark: it moved to another computer,
  * and its tab is about to follow, or its parent is not listed yet.
  */
@@ -596,10 +618,7 @@ function unplacedChatAnswer(
   );
   if (
     cloudChats === undefined ||
-    queryClient.isFetching({
-      predicate: (query) =>
-        matchesCloudChatTaskQueryKey(query.queryKey, handle.epicId, ""),
-    }) > 0
+    cloudListMayBeOutdated(queryClient, handle.epicId)
   ) {
     return NOT_ANSWERED;
   }

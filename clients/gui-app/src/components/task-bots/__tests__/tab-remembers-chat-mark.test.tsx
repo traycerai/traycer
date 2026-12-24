@@ -2,6 +2,7 @@ import { Profiler, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import {
+  onlineManager,
   QueryClient,
   QueryClientProvider,
   queryOptions,
@@ -78,6 +79,7 @@ afterEach(() => {
     vi.runOnlyPendingTimers();
   });
   vi.useRealTimers();
+  onlineManager.setOnline(true);
   useAuthStore.setState({ profile: null });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   coolAllEpics();
@@ -252,6 +254,26 @@ function landCloudList(
   });
 }
 
+type CloudList = { readonly chats: ReadonlyArray<CloudChatSummaryV16> };
+
+/** Reads the cloud list again, its answer given by `queryFn`. */
+function readCloudListAgain(
+  queryClient: QueryClient,
+  queryFn: () => Promise<CloudList>,
+): Promise<CloudList> {
+  return queryClient.fetchQuery(
+    queryOptions({
+      queryKey: cloudListKey(),
+      queryFn,
+      staleTime: 0,
+      retry: false,
+    }),
+  );
+}
+
+/** Ends a held refetch of the cloud list with a list naming no chat. */
+type FinishRefetch = () => Promise<unknown>;
+
 function cloudBotRow(chatId: string): CloudChatSummaryV16 {
   return {
     ...cloudRowOwnedBy({
@@ -262,6 +284,21 @@ function cloudBotRow(chatId: string): CloudChatSummaryV16 {
       ownerHostId: MARK_HOST_ID,
     }),
     chatKind: "bot",
+  };
+}
+
+/** A collaborator's published copy of the bot, saved from `host-b`. */
+function collaboratorCopy(): EpicCanvasTileRef {
+  return {
+    ...makePublishedChatTileRef({
+      taskId: EPIC_ID,
+      chatId: BOT_ID,
+      ownerUserId: "collaborator",
+      ownerHostId: "host-b",
+      name: "Copy",
+      hostId: MARK_HOST_ID,
+    }),
+    instanceId: `${BOT_ID}-tile`,
   };
 }
 
@@ -371,6 +408,27 @@ describe("a remembered chat tab once the lists answer", () => {
 
     expect(container.innerHTML).toBe(before);
     expect(writes.count()).toBe(0);
+  });
+
+  it("does not draw a remembered bot again when its row comes to state the same look", () => {
+    openSavedTabs([[BOT_ID, SAVED_BOT_MARK]]);
+    const handle = warmTask(EPIC_ID, botRowWearing(undefined));
+    const { container, frameCount } = draw(
+      handle,
+      new QueryClient(),
+      <TaskChatMark
+        chat={{ chatId: BOT_ID, ownerUserId: null, hostId: MARK_HOST_ID }}
+        tile={storedTile(BOT_ID)}
+        className="size-3.5"
+        fallback={null}
+      />,
+    );
+    expectSavedLook(container, "xs");
+    const before = frameCount();
+
+    landChats(handle, markChats(MARK_HOST_ID));
+
+    expect(frameCount()).toBe(before);
   });
 
   it.each<{
@@ -540,49 +598,103 @@ describe("a remembered chat tab once the lists answer", () => {
     expect(savedMarkOf(storedTile(BOT_ID))).toBeUndefined();
   });
 
-  it("keeps the remembered mark while an earlier visit's cloud list is read again", async () => {
-    openSavedTabs([[BOT_ID, SAVED_BOT_MARK]]);
+  it.each<{
+    readonly refetch: string;
+    readonly hold: (queryClient: QueryClient) => Promise<FinishRefetch>;
+    readonly left: {
+      readonly status: "success" | "error";
+      readonly fetchStatus: "fetching" | "paused" | "idle";
+    };
+  }>([
+    {
+      refetch: "is still being read",
+      hold: (queryClient) => {
+        const answer = Promise.withResolvers<CloudList>();
+        const reading = readCloudListAgain(queryClient, () => answer.promise);
+        return Promise.resolve(() => {
+          answer.resolve({ chats: [] });
+          return reading;
+        });
+      },
+      left: { status: "success", fetchStatus: "fetching" },
+    },
+    {
+      refetch: "failed",
+      hold: async (queryClient) => {
+        await expect(
+          readCloudListAgain(queryClient, () =>
+            Promise.reject(new Error("offline")),
+          ),
+        ).rejects.toThrow("offline");
+        return () =>
+          readCloudListAgain(queryClient, () => Promise.resolve({ chats: [] }));
+      },
+      left: { status: "error", fetchStatus: "idle" },
+    },
+    {
+      refetch: "is paused offline",
+      hold: (queryClient) => {
+        onlineManager.setOnline(false);
+        const reading = readCloudListAgain(queryClient, () =>
+          Promise.resolve({ chats: [] }),
+        );
+        return Promise.resolve(() => {
+          onlineManager.setOnline(true);
+          return reading;
+        });
+      },
+      left: { status: "success", fetchStatus: "paused" },
+    },
+  ])(
+    "keeps the remembered mark while an earlier visit's cloud list $refetch",
+    async ({ hold, left }) => {
+      openSavedTabs([[BOT_ID, SAVED_BOT_MARK]]);
+      const handle = warmTask(EPIC_ID, []);
+      const queryClient = new QueryClient();
+      landCloudList(queryClient, []);
+      const finish = await hold(queryClient);
+      expect(queryClient.getQueryState(cloudListKey())).toMatchObject(left);
+      const { container } = drawTab(handle, queryClient, BOT_ID);
+
+      landChats(handle, []);
+      idle();
+      expectSavedLook(container, "xs");
+
+      await act(finish);
+      idle();
+      expect(container.querySelector(BUBBLE)).not.toBeNull();
+      expect(savedMarkOf(storedTile(BOT_ID))).toBeUndefined();
+    },
+  );
+
+  it("keeps a published copy's mark when its owner's chat is on a third computer", () => {
+    openTiles([tileSavedWithMark(collaboratorCopy(), SAVED_BOT_MARK)]);
     const handle = warmTask(EPIC_ID, []);
     const queryClient = new QueryClient();
-    landCloudList(queryClient, []);
-    const answer = Promise.withResolvers<{
-      readonly chats: ReadonlyArray<CloudChatSummaryV16>;
-    }>();
-    const reading = queryClient.fetchQuery(
-      queryOptions({
-        queryKey: cloudListKey(),
-        queryFn: () => answer.promise,
-        staleTime: 0,
-      }),
-    );
     const { container } = drawTab(handle, queryClient, BOT_ID);
+    const writes = watchCanvasWrites();
 
     landChats(handle, []);
+    landCloudList(queryClient, [
+      {
+        ...cloudRowOwnedBy({
+          taskId: EPIC_ID,
+          chatId: BOT_ID,
+          ownerUserId: "collaborator",
+          isOwnedByViewer: false,
+          ownerHostId: "host-c",
+        }),
+        chatKind: "bot",
+      },
+    ]);
     idle();
-    expectSavedLook(container, "xs");
 
-    await act(async () => {
-      answer.resolve({ chats: [] });
-      await reading;
-    });
-    idle();
-    expect(container.querySelector(BUBBLE)).not.toBeNull();
-    expect(savedMarkOf(storedTile(BOT_ID))).toBeUndefined();
+    expectSavedLook(container, "xs");
+    expect(writes.count()).toBe(0);
   });
 
   it("forgets a published copy's mark though the viewer's own chat has its id", () => {
-    const copy = {
-      ...makePublishedChatTileRef({
-        taskId: EPIC_ID,
-        chatId: BOT_ID,
-        ownerUserId: "collaborator",
-        ownerHostId: "host-b",
-        name: "Copy",
-        hostId: MARK_HOST_ID,
-      }),
-      instanceId: `${BOT_ID}-tile`,
-    };
-    openTiles([tileSavedWithMark(copy, SAVED_BOT_MARK)]);
+    openTiles([tileSavedWithMark(collaboratorCopy(), SAVED_BOT_MARK)]);
     const handle = warmTask(EPIC_ID, []);
     const queryClient = new QueryClient();
     const { container } = drawTab(handle, queryClient, BOT_ID);
