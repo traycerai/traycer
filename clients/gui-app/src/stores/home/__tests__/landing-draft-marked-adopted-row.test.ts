@@ -17,6 +17,7 @@ import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
+  applyLandingHostDelete,
   applyLandingHostDocument,
   applyLandingHostDocuments,
   useLandingDraftStore,
@@ -136,22 +137,31 @@ it("a row both marked and synced, reloaded, takes a newer remote edit and keeps 
   expect(landingDraftIsRetired(ID)).toBe(false);
 });
 
-it("a host document that supersedes a marked draft gives its successor the same marker", () => {
-  seedMarkedAdoptedRow();
-  const successor = {
-    ...landingDocument("marked-successor", 4, "typed on the laptop"),
-    supersedes: ID,
-  };
+it.each(["still held", "deleted first"] as const)(
+  "a host document that supersedes a marked draft, its ancestor %s, gives its successor the same marker",
+  (ancestor) => {
+    seedMarkedAdoptedRow();
+    if (ancestor === "deleted first") {
+      applyLandingHostDelete(ID);
+      expect(
+        useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+      ).not.toContain(ID);
+    }
+    const successor = {
+      ...landingDocument("marked-successor", 4, "typed on the laptop"),
+      supersedes: ID,
+    };
 
-  expect(applyLandingHostDocument(successor, successor.portable.content)).toBe(
-    true,
-  );
+    expect(
+      applyLandingHostDocument(successor, successor.portable.content),
+    ).toBe(true);
 
-  const row = useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === "marked-successor");
-  expect(row?.intro).toEqual(MARKER);
-});
+    const row = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === "marked-successor");
+    expect(row?.intro).toEqual(MARKER);
+  },
+);
 
 it("a fork of a marked draft carries its marker", () => {
   seedMarkedAdoptedRow();

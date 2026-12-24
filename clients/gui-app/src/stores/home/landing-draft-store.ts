@@ -5013,6 +5013,26 @@ function runSettingsKeyForHostDocument(
 }
 
 /**
+ * Markers of rows a host delete removed, by draft id, for a re-mint whose
+ * document arrives after its ancestor's delete. Bounded, oldest out first.
+ */
+const introsOfHostDeletedDrafts = new Map<string, LandingDraftIntro>();
+const INTROS_OF_HOST_DELETED_DRAFTS_CAP = 64;
+
+function rememberIntroOfHostDeletedDraft(
+  draftId: string,
+  intro: LandingDraftIntro,
+): void {
+  introsOfHostDeletedDrafts.delete(draftId);
+  introsOfHostDeletedDrafts.set(draftId, intro);
+  for (const key of introsOfHostDeletedDrafts.keys()) {
+    if (introsOfHostDeletedDrafts.size <= INTROS_OF_HOST_DELETED_DRAFTS_CAP)
+      break;
+    introsOfHostDeletedDrafts.delete(key);
+  }
+}
+
+/**
  * The marker a host document's row keeps: this device's own, which no
  * document carries. A re-mint is the same draft under a new id, so it takes
  * its ancestor's.
@@ -5024,9 +5044,12 @@ function introForHostDocument(
   if (existing !== undefined) return existing.intro;
   const previous = document.supersedes;
   if (previous === null) return undefined;
-  return useLandingDraftStore
+  const ancestor = useLandingDraftStore
     .getState()
-    .drafts.find((draft) => draft.id === previous)?.intro;
+    .drafts.find((draft) => draft.id === previous);
+  return ancestor === undefined
+    ? introsOfHostDeletedDrafts.get(previous)
+    : ancestor.intro;
 }
 
 /** The row a host document makes, over this window's row of its id. */
@@ -5554,6 +5577,8 @@ export function applyLandingHostDelete(draftId: string): void {
     !recordDesktopLandingDraftRetirement(draftId, null, true)
   )
     return;
+  if (prior?.intro !== undefined)
+    rememberIntroOfHostDeletedDraft(draftId, prior.intro);
   store.applyHostDelete(draftId);
   if (
     (prior !== undefined || landingDraftIsRetired(draftId)) &&
@@ -5688,10 +5713,12 @@ function persistedLandingMirrors({
 } {
   // Only confirmed own mirrors count. A restored replica knows its host
   // before the listing supplies its origin and must not displace an own row.
+  // A marked draft is always written whole: no host can give its marker back.
   const adopted = drafts.filter(
     (draft) =>
       draft.adoption.state === "adopted" &&
       draft.origin === "own" &&
+      draft.intro === undefined &&
       draft.id !== activeDraftId &&
       (draft.id !== resumeDraftId || !landingDraftOpenHere(draft)) &&
       draft.generation <= draft.syncedGeneration,
