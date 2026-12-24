@@ -275,6 +275,40 @@
   border-top-right-radius: var(--radius-lg);
 }
 
+/* The lower-surfaces overlay uses overflow: hidden only so scrollbar-gutter:
+   stable keeps the dock aligned with the transcript. While the composer sheet
+   is expanded over the tile (`useComposerSheetPin`), allow it to paint outside
+   the dock strip and layer above transcript overlays inside the tile. */
+[data-chat-lower-surfaces-overlay]:has([data-composer-expanded]) {
+  overflow: visible;
+  z-index: 40;
+}
+
+[data-restored-chat-dock-pane]:has([data-composer-expanded]) {
+  z-index: 40;
+}
+
+/* Soft edge fades when a compact composer editor scrolls past its height cap.
+   Masking the editor's own alpha works across every theme preset and wallpaper
+   without introducing an opaque gradient band. */
+[data-composer-editor-frame][data-scroll-fade="top"] [data-composer-editor] {
+  mask-image: linear-gradient(to bottom, transparent, black 20px);
+}
+
+[data-composer-editor-frame][data-scroll-fade="bottom"] [data-composer-editor] {
+  mask-image: linear-gradient(to top, transparent, black 20px);
+}
+
+[data-composer-editor-frame][data-scroll-fade="both"] [data-composer-editor] {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black 20px,
+    black calc(100% - 20px),
+    transparent
+  );
+}
+
 /* A segment of the joined pill rings inward: the pill clips what lies outside
    its outline, and a ring outside a segment would land on its neighbours. */
 [data-chat-dock-chip][data-chip-segment] {

@@ -2,6 +2,7 @@ import { AttentionContext, tones } from "./task-attention";
 import { use, type ReactNode } from "react";
 import { ListFilter } from "lucide-react";
 import { CornerCountBadge } from "@/components/corner-count-badge";
+import { viewTriggerLabel } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-shared";
 import { useHeaderMenuPlacement } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +16,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { DEFAULT_SORT_MODE } from "@/lib/epic-sort";
 import {
   CHAT_ARCHIVE_VISIBILITY,
   useChatArchiveVisibility,
@@ -24,8 +26,6 @@ import {
   useTaskPanelStore,
   useTaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
-
-const FILTER_LABEL = "Filter bots";
 
 /**
  * A row a finger can take: 44px on a coarse pointer, whatever the root font
@@ -39,9 +39,10 @@ function keepMenuOpen(event: Event): void {
 }
 
 /**
- * The Bots panel's filter: which threads are listed under each bot, the
- * person's own or every one, and whether its archived bots are listed. A
- * stored "Archived only" reads as shown.
+ * The Bots panel's filter: the statuses to list, with none ticked for every
+ * chat; which threads are listed under each bot, the person's own or every
+ * one; and whether its archived bots are listed. A stored "Archived only"
+ * reads as shown.
  */
 function BotsFilterMenu(props: {
   readonly epicId: string;
@@ -55,7 +56,11 @@ function BotsFilterMenu(props: {
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   const threadFilter = useTaskThreadFilter(tabId);
-  const { chats, counts, filter, setFilter } = use(AttentionContext);
+  const { counts, filter, setFilter } = use(AttentionContext);
+  // A ticked status stays listed with no chat left in it, so it can be unticked.
+  const listed = tones.filter(
+    (tone) => counts[tone] > 0 || filter.includes(tone),
+  );
   return (
     <DropdownMenu>
       {props.trigger}
@@ -66,56 +71,34 @@ function BotsFilterMenu(props: {
         avoidCollisions={props.avoidCollisions}
         className="w-max max-w-64"
       >
-        {chats.size > 0 && (
-          <>
-            <DropdownMenuRadioGroup
-              value={filter ?? "any"}
-              onValueChange={(value) =>
+        {listed.map((tone) => {
+          const ticked = filter.includes(tone);
+          return (
+            <DropdownMenuCheckboxItem
+              key={tone}
+              className={TOUCH_ROW_CLASS}
+              checked={ticked}
+              onSelect={keepMenuOpen}
+              onCheckedChange={() =>
                 setFilter(
-                  value === "pending"
-                    ? "pending"
-                    : (tones.find((tone) => tone === value) ?? null),
+                  ticked
+                    ? filter.filter((other) => other !== tone)
+                    : [...filter, tone],
                 )
               }
             >
-              <DropdownMenuRadioItem
-                value="any"
-                className={TOUCH_ROW_CLASS}
-                onSelect={keepMenuOpen}
-              >
-                Any status
-              </DropdownMenuRadioItem>
-              <DropdownMenuRadioItem
-                value="pending"
-                className={TOUCH_ROW_CLASS}
-                onSelect={keepMenuOpen}
-              >
-                All pending · {chats.size}
-              </DropdownMenuRadioItem>
-              {tones.map((tone) => {
-                const count = counts[tone];
-                return count === 0 ? null : (
-                  <DropdownMenuRadioItem
-                    value={tone}
-                    key={tone}
-                    className={TOUCH_ROW_CLASS}
-                    onSelect={keepMenuOpen}
-                  >
-                    {
-                      {
-                        "needs-you": "Needs you",
-                        failed: "Failed",
-                        unread: "Unread",
-                      }[tone]
-                    }{" "}
-                    · {count}
-                  </DropdownMenuRadioItem>
-                );
-              })}
-            </DropdownMenuRadioGroup>
-            <DropdownMenuSeparator />
-          </>
-        )}
+              {
+                {
+                  "needs-you": "Needs you",
+                  failed: "Failed",
+                  unread: "Unread",
+                }[tone]
+              }{" "}
+              · {counts[tone]}
+            </DropdownMenuCheckboxItem>
+          );
+        })}
+        {listed.length === 0 ? null : <DropdownMenuSeparator />}
         <DropdownMenuRadioGroup
           value={threadFilter}
           onValueChange={(value) => {
@@ -164,13 +147,25 @@ function BotsFilterMenu(props: {
 
 /**
  * How many of the filter's options are off their default, for its trigger's
- * badge: All threads, and Show archived.
+ * badge: each ticked status, All threads, and Show archived.
  */
 function useBotsFilterCount(epicId: string, tabId: string): number {
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   const allThreads = useTaskThreadFilter(tabId) === "all";
-  return Number(showArchived) + Number(allThreads);
+  const { filter } = use(AttentionContext);
+  return filter.length + Number(showArchived) + Number(allThreads);
+}
+
+/** The trigger's name and tooltip, which say the count its badge draws. */
+function filterLabel(count: number): string {
+  return viewTriggerLabel({
+    base: "Filter bots",
+    filterCount: count,
+    // The Bots list has no sort, and Show archived is one of the count.
+    sort: DEFAULT_SORT_MODE,
+    visibilityLabel: null,
+  });
 }
 
 /** The filter in the Bots panel's header on the desktop rail. */
@@ -189,7 +184,7 @@ export function BotsRailFilter(props: {
       avoidCollisions={placement.avoidCollisions}
       trigger={
         <TooltipWrapper
-          label={FILTER_LABEL}
+          label={filterLabel(count)}
           side="top"
           sideOffset={undefined}
           align={undefined}
@@ -199,7 +194,7 @@ export function BotsRailFilter(props: {
               type="button"
               variant="muted"
               size="icon-sm"
-              aria-label={FILTER_LABEL}
+              aria-label={filterLabel(count)}
               data-testid="task-panel-bots-filter"
               className="relative shrink-0"
             >
@@ -229,7 +224,7 @@ export function BotsListFilter(props: {
       avoidCollisions
       trigger={
         <TooltipWrapper
-          label={FILTER_LABEL}
+          label={filterLabel(count)}
           side="top"
           sideOffset={undefined}
           align={undefined}
@@ -239,7 +234,7 @@ export function BotsListFilter(props: {
               type="button"
               variant="ghost"
               size={phone ? "icon-sm-touch" : "icon-xs"}
-              aria-label={FILTER_LABEL}
+              aria-label={filterLabel(count)}
               data-testid="task-panel-bots-filter"
               className="relative"
             >

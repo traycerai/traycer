@@ -1432,7 +1432,7 @@ function editorAttributes(
 ): Record<string, string> {
   return {
     class: cn(
-      "block max-h-[min(50vh,15rem)] min-h-10 w-full overflow-y-auto whitespace-pre-wrap wrap-break-word bg-transparent text-ui leading-relaxed text-foreground focus:outline-none",
+      "block max-h-[min(50vh,15rem)] min-h-10 w-full overflow-y-auto scroll-py-3 whitespace-pre-wrap wrap-break-word bg-transparent text-ui leading-relaxed text-foreground focus:outline-none",
       className,
     ),
     "data-testid": "composer-editor",
