@@ -17,6 +17,7 @@ import {
 } from "@traycer-clients/shared/host-transport/remote/local-fallback-stream-client";
 import { UnusableRemoteIdentityError } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import { LocalStreamAdmission } from "@traycer-clients/shared/host-transport/remote/local-stream-admission";
+import { readHostSignIn } from "@traycer-clients/shared/host-transport/host-sign-in";
 import { LocalCredentialProvisioner } from "@traycer-clients/shared/host-transport/remote/local-credential-provisioner";
 import { RemoteSession } from "@traycer-clients/shared/host-transport/remote/remote-session";
 import { DEFAULT_DIAL_TIMEOUT_MS } from "@traycer-clients/shared/host-transport/transport-config";
@@ -730,6 +731,9 @@ export function buildHostStreamClient(
                 noteHostCredentialState(hostId, state);
                 useHostCredentialStatusStore.getState().report(hostId, state);
                 provisioner.observe(state, canProvision);
+                const signedIn = readHostSignIn(state, canProvision);
+                if (signedIn !== null)
+                  transportEvidenceRelay.reportHostSignIn(hostId, signedIn);
               },
               cloudAuthorized: () => live() && params.cloudAuthorized(),
               showsNobodySignedIn: false,

@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
   type HostLeaseSnapshot,
+  type SelectionEvidenceReport,
 } from "../selection-authority-contract";
 import {
   CONFIRMED_DEATH_REFUSAL_STREAK,
@@ -113,6 +114,21 @@ function buildFixture(): Fixture {
       engine.dispose();
     },
   };
+}
+
+/** Every report of a host's own sign-in that reaches the engine. */
+function recordHostSignIns(
+  engine: SelectionAuthorityEngineImpl,
+): SelectionEvidenceReport[] {
+  const reports: SelectionEvidenceReport[] = [];
+  const ingest = engine.ingestEvidence.bind(engine);
+  vi.spyOn(engine, "ingestEvidence").mockImplementation(
+    (reporterId, incarnationId, report) => {
+      if (report.kind === "host-sign-in") reports.push(report);
+      ingest(reporterId, incarnationId, report);
+    },
+  );
+  return reports;
 }
 
 /** Flushes enough microtask turns for an attach to settle. */
@@ -258,6 +274,58 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
 
     expect(leaseFor(fixture.engine).status).toBe("ready");
 
+    fixture.dispose();
+  });
+
+  it("tells a replacement kernel what a host last said of its sign-in", async () => {
+    const fixture = buildFixture();
+    const reports = recordHostSignIns(fixture.engine);
+    const at = fixture.clock.now();
+    const told = (signedIn: boolean) => ({
+      kind: "host-sign-in",
+      hostId: HOST_ID,
+      signedIn,
+      at,
+    });
+
+    // Before anything is bound, and again before the kernel has attached.
+    fixture.relay.reportHostSignIn(HOST_ID, false);
+    const first = fixture.newKernel();
+    const release = fixture.relay.bind(first.kernel);
+    await first.kernel.start();
+    await settle();
+    expect(reports.splice(0)).toEqual([told(false)]);
+
+    // The authority outlives a reload, and must hear what changed during it.
+    release();
+    fixture.relay.reportHostSignIn(HOST_ID, true);
+    const second = fixture.newKernel();
+    fixture.relay.bind(second.kernel);
+    await second.kernel.start();
+    await settle();
+    expect(reports.splice(0)).toEqual([told(true)]);
+
+    fixture.relay.reportHostSignIn(HOST_ID, false);
+    await settle();
+    expect(reports).toEqual([told(false)]);
+    fixture.dispose();
+  });
+
+  it("does not repeat an old sign-in when the person signs in to the app again", async () => {
+    const fixture = buildFixture();
+    const reports = recordHostSignIns(fixture.engine);
+    const { kernel } = fixture.newKernel();
+    await kernel.start();
+    kernel.reportHostSignIn(HOST_ID, false);
+    await settle();
+    expect(reports.splice(0)).toHaveLength(1);
+
+    // Another window may have heard something newer by now.
+    fixture.identity.set(null);
+    fixture.identity.set("acct-1");
+    await settle();
+    expect(kernel.snapshot().attached).toBe(true);
+    expect(reports).toEqual([]);
     fixture.dispose();
   });
 

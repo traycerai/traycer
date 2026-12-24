@@ -61,6 +61,7 @@ import {
   type SelectionFleetMembership,
   type SelectionChange,
   type SelectionFinalStopEvidence,
+  type SelectionHostSignInEvidence,
   type SelectionIncompatibility,
   type SelectionSubscription,
   type SelectionTransportKind,
@@ -159,6 +160,15 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
    */
   private readonly sessions = new Map<string, KernelSessionRecord>();
   private readonly pendingFinalStops: SelectionFinalStopEvidence[] = [];
+  /**
+   * What each host last said of its own sign-in while this window was not
+   * attached. Told once: the authority keeps it, and another window may have
+   * heard something newer since.
+   */
+  private readonly pendingHostSignIns = new Map<
+    string,
+    SelectionHostSignInEvidence
+  >();
 
   /**
    * Restart tombstones observed while this window had no accepted
@@ -693,6 +703,20 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     }
   }
 
+  reportHostSignIn(hostId: string, signedIn: boolean): void {
+    const report: SelectionHostSignInEvidence = {
+      kind: "host-sign-in",
+      hostId,
+      signedIn,
+      at: this.options.now(),
+    };
+    if (this.current.attached) {
+      void this.options.client.reportEvidence(report);
+    } else {
+      this.pendingHostSignIns.set(hostId, report);
+    }
+  }
+
   // ------------------------------------------------------------- internals
 
   private reportDial(
@@ -756,6 +780,10 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
         for (const report of this.pendingFinalStops.splice(0)) {
           void this.options.client.reportEvidence(report);
         }
+        for (const report of this.pendingHostSignIns.values()) {
+          void this.options.client.reportEvidence(report);
+        }
+        this.pendingHostSignIns.clear();
         return result;
       });
   }

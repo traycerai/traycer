@@ -70,6 +70,11 @@ export type RecordedTransportEvidence =
       readonly kind: "finalStop";
       readonly hostId: string;
       readonly hostInstanceId: string;
+    }
+  | {
+      readonly kind: "hostSignIn";
+      readonly hostId: string;
+      readonly signedIn: boolean;
     };
 
 /** Recording {@link TransportEvidenceReporter} for producer-suite tests. */
@@ -219,5 +224,9 @@ export class RecordingTransportEvidence implements TransportEvidenceReporter {
 
   reportFinalStop(hostId: string, hostInstanceId: string): void {
     this.events.push({ kind: "finalStop", hostId, hostInstanceId });
+  }
+
+  reportHostSignIn(hostId: string, signedIn: boolean): void {
+    this.events.push({ kind: "hostSignIn", hostId, signedIn });
   }
 }

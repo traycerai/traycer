@@ -49,6 +49,7 @@ import {
   type SelectionChange,
   type SelectionFleetMembership,
   type SelectionChangeCause,
+  type SelectionHostSignInEvidence,
   type SelectionEvidenceReport,
   type SelectionIncompatibility,
   type SelectionReattachRequired,
@@ -888,10 +889,18 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    */
   private readonly usableSince = new Map<string, number>();
   /**
+   * Hosts that answer but have lost their own sign-in, until they say that
+   * they are signed in again. Their leases say nothing of it: chats and
+   * terminals go on there, while their documents are no longer current. Kept
+   * across an identity transition, since it is the host's sign-in and not the
+   * app's, and no window tells it a second time.
+   */
+  private readonly signedOutHosts = new Set<string>();
+  /**
    * Per host, when its lease became continuously `ready`, or absent while it
-   * is not. The return clock ({@link returnCredited}) counts from it, so a
-   * pick that turned `ready` while derivation still damped the move to it
-   * has that time counted.
+   * is not or the host is signed out. The return clock ({@link returnCredited})
+   * counts from it, so a pick that turned `ready` while derivation still
+   * damped the move to it has that time counted.
    */
   private readonly readySince = new Map<string, number>();
   /**
@@ -1208,6 +1217,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         break;
       case "final-stop":
         this.ingestFinalStop(report);
+        break;
+      case "host-sign-in":
+        this.ingestHostSignIn(report);
         break;
       case "host-absence-ended":
         this.endAbsence(attachment, report.hostId, report.parkId);
@@ -1934,6 +1946,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
   }
 
+  /** Also from a host the fleet does not list yet: nobody tells it again. */
+  private ingestHostSignIn(report: SelectionHostSignInEvidence): void {
+    if (report.signedIn) this.signedOutHosts.delete(report.hostId);
+    else this.signedOutHosts.add(report.hostId);
+  }
+
   private ingestRestartIntent(
     report: Extract<SelectionEvidenceReport, { kind: "restart-intent" }>,
   ): void {
@@ -2319,16 +2337,23 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * One pass's serving answer: a peer, `null` while an existing hold or
    * discovery is still being waited on (today's presentation), or `no-peer`
    * when neither peer can serve and the window's clock runs.
+   *
+   * A computer that lost its sign-in is no choice while the pool can serve,
+   * nor after the pool has taken over from it, even if the pool then drops.
    */
   private choosePeer(
     effectiveHostId: string | null,
-    leases: readonly HostLeaseSnapshot[],
+    allLeases: readonly HostLeaseSnapshot[],
     poolOpen: boolean,
     now: number,
   ): ServingPeer | null | "no-peer" {
     const discoverySettled =
       this.hasFleetAnswer ||
       this.fleetReadFailedGeneration === this.identityGeneration;
+    const leases =
+      discoverySettled && (poolOpen || this.poolAfterLoss)
+        ? allLeases.filter(({ hostId }) => !this.signedOutHosts.has(hostId))
+        : allLeases;
     if (
       effectiveHostId === null &&
       (!discoverySettled ||
@@ -2434,7 +2459,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
 
     this.returnReady = null;
     if (!poolOpen || !discoverySettled) return "no-peer";
-    if (this.servedByComputer) this.poolAfterLoss = true;
+    if (this.servedByComputer || leases.length < allLeases.length)
+      this.poolAfterLoss = true;
     return POOL_SERVING_PEER;
   }
 
@@ -2833,7 +2859,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     const ready = new Set(
       leases
-        .filter((lease) => lease.status === "ready")
+        .filter(
+          ({ hostId, status }) =>
+            status === "ready" && !this.signedOutHosts.has(hostId),
+        )
         .map((lease) => lease.hostId),
     );
     for (const hostId of ready) {

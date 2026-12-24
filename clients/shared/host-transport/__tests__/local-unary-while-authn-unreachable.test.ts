@@ -136,6 +136,7 @@ function recordingEvidence(log: string[]): TransportEvidenceReporter {
     reportCompatVerdict: record("compatVerdict"),
     reportRestartIntent: record("restartIntent"),
     reportFinalStop: record("finalStop"),
+    reportHostSignIn: record("hostSignIn"),
   };
 }
 /** The idempotency key the driven call carries; none unless a test sets one. */

@@ -208,6 +208,7 @@ function makeReturnRelay(kernel: SelectionEvidenceKernel): {
     reportCompatVerdict: (input) => kernel.reportCompatVerdict(input),
     reportRestartIntent: (...args) => kernel.reportRestartIntent(...args),
     reportFinalStop: (...args) => kernel.reportFinalStop(...args),
+    reportHostSignIn: (...args) => kernel.reportHostSignIn(...args),
   };
   const session = new RemoteSession({
     hostId: "host-1",
@@ -1432,6 +1433,7 @@ describe("mountSelectionAuthorityBridge", () => {
       reportCompatVerdict: (input) => kernel.reportCompatVerdict(input),
       reportRestartIntent: (...args) => kernel.reportRestartIntent(...args),
       reportFinalStop: (...args) => kernel.reportFinalStop(...args),
+      reportHostSignIn: (...args) => kernel.reportHostSignIn(...args),
     };
     const session = new RemoteSession({
       hostId: "host-1",
@@ -1542,6 +1544,7 @@ describe("mountSelectionAuthorityBridge", () => {
       reportCompatVerdict: (input) => kernel.reportCompatVerdict(input),
       reportRestartIntent: (...args) => kernel.reportRestartIntent(...args),
       reportFinalStop: (...args) => kernel.reportFinalStop(...args),
+      reportHostSignIn: (...args) => kernel.reportHostSignIn(...args),
     };
     const session = new RemoteSession({
       hostId: "host-a",

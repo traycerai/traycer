@@ -127,6 +127,8 @@ export interface TransportEvidenceReporter {
   ): void;
   /** The host process acknowledged by this connection is stopping for good. */
   reportFinalStop(hostId: string, hostInstanceId: string): void;
+  /** Whether the host this connection reaches has its own sign-in. */
+  reportHostSignIn(hostId: string, signedIn: boolean): void;
 }
 
 /**
@@ -147,6 +149,7 @@ export const NO_TRANSPORT_EVIDENCE: TransportEvidenceReporter = {
   reportCompatVerdict: () => undefined,
   reportRestartIntent: () => undefined,
   reportFinalStop: () => undefined,
+  reportHostSignIn: () => undefined,
 };
 
 /**
@@ -223,6 +226,8 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
   private readonly remoteDialAttemptListeners = new Set<
     (hostId: string, outcome: RemoteDialAttemptOutcome) => void
   >();
+  /** What each host last said of its own sign-in while no kernel was bound. */
+  private readonly pendingHostSignIns = new Map<string, boolean>();
   private readonly pendingFinalStops: Array<{
     readonly hostId: string;
     readonly hostInstanceId: string;
@@ -319,6 +324,10 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     for (const { hostId, hostInstanceId } of this.pendingFinalStops.splice(0)) {
       target.reportFinalStop(hostId, hostInstanceId);
     }
+    const hostSignIns = [...this.pendingHostSignIns];
+    this.pendingHostSignIns.clear();
+    for (const [hostId, signedIn] of hostSignIns)
+      target.reportHostSignIn(hostId, signedIn);
     return () => {
       if (this.target === target) {
         this.target = null;
@@ -539,5 +548,13 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
       return;
     }
     this.target.reportFinalStop(hostId, hostInstanceId);
+  }
+
+  reportHostSignIn(hostId: string, signedIn: boolean): void {
+    if (this.target === null) {
+      this.pendingHostSignIns.set(hostId, signedIn);
+      return;
+    }
+    this.target.reportHostSignIn(hostId, signedIn);
   }
 }
