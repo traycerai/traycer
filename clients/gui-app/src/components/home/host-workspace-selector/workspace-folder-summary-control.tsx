@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { FolderPlus } from "lucide-react";
 import { FirstTaskWorkspaceSetup } from "@/components/onboarding/first-task-workspace-setup";
 import { Slot } from "radix-ui";
@@ -198,8 +192,7 @@ export function WorkspaceFolderSummaryControl(props: {
   // focus while deliberately leaving this controlled root open - so an
   // open-only gate would keep a live window-level `R` for a picker that is no
   // longer on screen, refreshing the hidden pane and swallowing the keystroke
-  // from the focused one. `useActivePaneEffect` is the canonical gate for
-  // exactly this class of pane-local global ownership.
+  // from the focused one. `RefreshKeyClaim` holds that gate.
   // Claimed through the shared owner, not bound at the window directly: two
   // raw window listeners for one letter would both fire - `preventDefault`
   // stops the browser, not a sibling listener.
@@ -214,11 +207,6 @@ export function WorkspaceFolderSummaryControl(props: {
     triggerRefresh();
   });
   const summaryDisabled = props.disabled === true;
-  const onRefreshKeyDown = useCallback((): (() => void) | undefined => {
-    if (!popoverOpen || !canRefresh || summaryDisabled) return undefined;
-    return claimRefreshKey();
-  }, [canRefresh, claimRefreshKey, popoverOpen, summaryDisabled]);
-  useActivePaneEffect(onRefreshKeyDown);
   // The popover's own content node, so an outside-click can tell a nested
   // overlay (stacked above) from the host dialog (an ancestor) - see
   // preserveWhenNestedOverlay.
@@ -416,6 +404,12 @@ export function WorkspaceFolderSummaryControl(props: {
   );
   return (
     <>
+      <RefreshKeyClaim
+        open={popoverOpen}
+        canRefresh={canRefresh}
+        disabled={summaryDisabled}
+        claim={claimRefreshKey}
+      />
       {picker}
       <WorkspaceFolderPreviewSheet
         items={props.items}
@@ -424,6 +418,30 @@ export function WorkspaceFolderSummaryControl(props: {
       />
     </>
   );
+}
+
+/**
+ * Owns the bare key while the picker is open, can refresh and sits in the
+ * focused pane. The pane's focus is asked for only then, and in a component of
+ * its own: it draws its reader on every tab switch, in the task being left and
+ * in the one being shown, and would draw the closed control with it.
+ */
+function RefreshKeyClaim(props: {
+  readonly open: boolean;
+  readonly canRefresh: boolean;
+  readonly disabled: boolean;
+  readonly claim: () => () => void;
+}): ReactNode {
+  return props.open && props.canRefresh && !props.disabled ? (
+    <FocusedPaneRefreshKey claim={props.claim} />
+  ) : null;
+}
+
+function FocusedPaneRefreshKey(props: {
+  readonly claim: () => () => void;
+}): null {
+  useActivePaneEffect(props.claim);
+  return null;
 }
 
 function renderSummaryPopoverTrigger(args: {
