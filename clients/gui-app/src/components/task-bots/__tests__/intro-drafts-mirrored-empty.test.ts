@@ -137,10 +137,7 @@ function openAdoptedAsResume(
 ): void {
   expect(applyLandingHostDocuments([document])).toEqual([{ taken: true }]);
   const ref = { kind: "draft" as const, id: document.draftId };
-  useLandingDraftStore.setState({
-    activeDraftId: document.draftId,
-    resumeDraftId: document.draftId,
-  });
+  useLandingDraftStore.getState().openDraft(document.draftId);
   const layout = {
     version: 2 as const,
     items: [{ kind: "tab" as const, id: tabItemId(ref), ref }],

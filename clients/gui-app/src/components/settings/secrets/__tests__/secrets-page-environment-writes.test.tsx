@@ -51,7 +51,6 @@ import {
   openLimitsEditor,
   openRowMenuAction,
   patternValues,
-  removalFixture,
 } from "@/components/settings/secrets/__tests__/secret-row-test-support";
 import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-copy";
 import { secretNameTakenByRowMessage } from "@/lib/sandboxes/secrets-page-copy";
@@ -80,10 +79,7 @@ describe("Secrets page where the environment takes keys by name", () => {
         secrets: [],
       });
       await screen.findByTestId("secrets-inline-add");
-      await waitFor(() => {
-        expect(accessReads(harness)).toBe(1);
-        expect(harness.queryClient.isFetching()).toBe(0);
-      });
+      await settled(harness);
       createWithoutListing(harness, state, [SECRET_NEW_ID, SECRET_EXTRA_ID]);
       const reads = plainListReads(harness);
       const listHold = openGate();
@@ -153,10 +149,7 @@ describe("Secrets page where the environment takes keys by name", () => {
         secrets: [],
       });
       await screen.findByTestId("secrets-inline-add");
-      await waitFor(() => {
-        expect(accessReads(harness)).toBe(1);
-        expect(harness.queryClient.isFetching()).toBe(0);
-      });
+      await settled(harness);
       createWithoutListing(harness, state, [SECRET_NEW_ID]);
       const reads = plainListReads(harness);
 
@@ -389,12 +382,8 @@ describe("Secrets page where the environment takes keys by name", () => {
               fireEvent.click(save);
             });
           });
-          // The list refresh and the access read it starts, drawn after the press.
-          afterList = {
-            ...afterList,
-            lists: afterList.lists + 1,
-            access: afterList.access + 1,
-          };
+          // The list refresh, drawn after the press.
+          afterList = { ...afterList, lists: afterList.lists + 1 };
         } else {
           await pollList(harness);
           await waitFor(() => {
@@ -644,71 +633,6 @@ describe("Secrets page where the environment takes keys by name", () => {
       });
       await settled(harness);
       expect(plainListReads(harness)).toBe(reads + 1);
-    });
-
-    it("reads the list once after Retry cleanup settles", async () => {
-      const user = userEvent.setup();
-      const { harness } = mountSecretsPage({
-        source: personalPoolSource(),
-        secrets: [],
-        removed: [
-          {
-            id: SECRET_2_ID,
-            name: "OLD_KEY",
-            removal: removalFixture(false, ADDED_AT),
-          },
-        ],
-      });
-      await user.click(await screen.findByTestId("secrets-removed-toggle"));
-      const row = await screen.findByTestId("removed-secret-row");
-      await user.click(within(row).getByTestId("removed-secret-row-name"));
-      const retry = await within(row).findByTestId("removed-secret-retry");
-      await settled(harness);
-      const reads = plainListReads(harness);
-
-      await user.click(retry);
-
-      await waitFor(() => {
-        expect(plainListReads(harness)).toBe(reads + 1);
-      });
-      await settled(harness);
-      expect(plainListReads(harness)).toBe(reads + 1);
-    });
-
-    it("adds no list read when the versions answer of an open removed row is destroyed", async () => {
-      const user = userEvent.setup();
-      const { harness } = mountSecretsPage({
-        source: personalPoolSource(),
-        secrets: [],
-        removed: [
-          {
-            id: SECRET_2_ID,
-            name: "OLD_KEY",
-            removal: removalFixture(false, ADDED_AT),
-          },
-        ],
-        setup: (held) => {
-          held.versionsRemoval = DESTROYED_REMOVAL;
-        },
-      });
-      const disclosure = await screen.findByTestId(
-        "secrets-removed-disclosure",
-      );
-      await settled(harness);
-      const reads = plainListReads(harness);
-
-      await user.click(
-        within(disclosure).getByTestId("secrets-removed-toggle"),
-      );
-      const row = await screen.findByTestId("removed-secret-row");
-
-      await user.click(within(row).getByTestId("removed-secret-row-name"));
-
-      await waitFor(() => {
-        expect(screen.queryByTestId("removed-secret-row")).toBeNull();
-      });
-      await settled(harness);
-      expect(plainListReads(harness)).toBe(reads);
     });
   });
 

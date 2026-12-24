@@ -152,6 +152,8 @@ export interface DraftMirrorSink {
     storeId: string | null,
   ): Promise<boolean | void>;
   openListing(storeId: string | null): DraftListing;
+  /** Write what the draft's editor still holds, so that `isDirty` counts it. */
+  flushEdit(draftId: string): void;
   /** `hostId` is the host whose stream or listing delivered the tombstone. */
   applyDelete(draftId: string, revision: number, hostId: string): void;
   collectDirtyWrites(hostId: string): Promise<readonly DraftDirtyWrite[]>;
@@ -1253,6 +1255,7 @@ export class DraftMirrorSession {
     // window's to apply. `closed` cannot answer it - the close is on its way.
     const signal = draftMirrorWriteSignal();
     if (!this.isCurrentWrite(signal)) return;
+    if (frame.kind === "delete") this.sink.flushEdit(frame.draftId);
     const localDirty = this.sink.isDirty(frame.draftId);
     const held = this.held.get(frame.draftId) ?? { kind: "absent" };
     const applies = clientDraftSubscribeFrameApplies({
@@ -1281,6 +1284,7 @@ export class DraftMirrorSession {
     storeSeq: number,
   ): void {
     this.held.set(draftId, { kind: "tombstone", revision, storeSeq });
+    this.sink.flushEdit(draftId);
     if (this.sink.isDirty(draftId)) return;
     this.sink.applyDelete(draftId, revision, this.hostId);
     this.sink.rememberSynced(draftId, revision, Number.POSITIVE_INFINITY, null);

@@ -1143,7 +1143,7 @@ describe("<WindowsBridgeProvider />", () => {
     }
   });
 
-  it("projects an automatic local close through the admitted provider and releases only its staging slot", async () => {
+  it("projects a person's local close through the admitted provider and releases only its staging slot", async () => {
     const idleDraftId = "idle-displaced-draft";
     const workingDraftId = "working-displaced-draft";
     const pending = await mountVerifiedPendingStart({
@@ -1297,33 +1297,11 @@ describe("<WindowsBridgeProvider />", () => {
         ).not.toBe(true);
         expect(
           drafts.find(({ id }) => id === workingDraftId)?.closedOnThisDevice,
-        ).not.toBe(true);
+        ).toBe(true);
       });
       await pending.windowFile.flush();
       await pending.main.service.flush();
 
-      const closePatch = pending.updates.find((patch) =>
-        patch.landingDraftEdits?.some(
-          (edit) =>
-            edit.kind === "set" &&
-            edit.draftId === idleDraftId &&
-            edit.fields.closedOnThisDevice === true,
-        ),
-      );
-      expect(closePatch).toMatchObject({
-        landingAdmissionId: pending.writeAdmissionId,
-      });
-      const closeAcknowledgement = pending.updateAcknowledgements.find(
-        ({ patch }) =>
-          patch.landingDraftEdits?.some(
-            (edit) =>
-              edit.kind === "set" &&
-              edit.draftId === idleDraftId &&
-              edit.fields.closedOnThisDevice === true,
-          ) === true,
-      )?.acknowledgement;
-      expect(closeAcknowledgement?.revision).toBeGreaterThan(0);
-      expect(closeAcknowledgement?.landingRejected).toBeUndefined();
       expect(
         pending.perWindow.landingProjection("window-1").landingDrafts,
       ).toEqual(
@@ -1380,8 +1358,8 @@ describe("<WindowsBridgeProvider />", () => {
         await release(pending.legacyDraftId, "keep-selected-open-slot"),
       ).toMatchObject({ outcome: "unchanged" });
       expect(
-        await release(workingDraftId, "keep-working-draft-slot"),
-      ).toMatchObject({ outcome: "unchanged" });
+        await release(workingDraftId, "release-folded-working-slot"),
+      ).toMatchObject({ outcome: "applied" });
       await pending.main.service.flush();
 
       act(() => useLandingDraftStore.getState().openDraft(idleDraftId));
@@ -1397,9 +1375,7 @@ describe("<WindowsBridgeProvider />", () => {
               edit.fields.closedOnThisDevice === null,
           ) === true,
       )?.acknowledgement;
-      expect(reopenedCloseAcknowledgement?.revision).toBeGreaterThan(
-        closeAcknowledgement?.revision ?? 0,
-      );
+      expect(reopenedCloseAcknowledgement?.revision).toBeGreaterThan(0);
       expect(reopenedCloseAcknowledgement?.landingRejected).toBeUndefined();
       await pending.windowFile.flush();
       await pending.main.service.flush();
@@ -1411,15 +1387,21 @@ describe("<WindowsBridgeProvider />", () => {
         expect(
           drafts.find(({ id }) => id === pending.legacyDraftId)
             ?.closedOnThisDevice,
-        ).toBe(true);
+        ).not.toBe(true);
         expect(
           drafts.find(({ id }) => id === workingDraftId)?.closedOnThisDevice,
-        ).not.toBe(true);
+        ).toBe(true);
       });
       expect(
         pending.perWindow
           .landingProjection("window-1")
           .landingDrafts.find(({ id }) => id === idleDraftId)
+          ?.closedOnThisDevice,
+      ).not.toBe(true);
+      expect(
+        pending.perWindow
+          .landingProjection("window-1")
+          .landingDrafts.find(({ id }) => id === pending.legacyDraftId)
           ?.closedOnThisDevice,
       ).not.toBe(true);
       const reopenedStageRequestId = await stage(idleDraftId);
@@ -1438,43 +1420,25 @@ describe("<WindowsBridgeProvider />", () => {
         },
       });
       expect(
-        await release(idleDraftId, "keep-reopened-local-close-slot"),
+        await release(idleDraftId, "check-reopened-slot-before-close"),
+      ).toMatchObject({ outcome: "unchanged" });
+      act(() => useLandingDraftStore.getState().closeDraft(idleDraftId));
+      await pending.main.service.flush();
+      expect(
+        await release(idleDraftId, "release-person-closed-slot"),
+      ).toMatchObject({ outcome: "applied" });
+      expect(
+        await release(pending.legacyDraftId, "keep-front-slot-open"),
       ).toMatchObject({ outcome: "unchanged" });
     } finally {
       await pending.dispose();
     }
   });
 
-  it("neutralizes a projection when local account loss reenters during automatic close", async () => {
+  it("folds legacy ownerless drafts from main without a renderer close projection", async () => {
     const idleDraftId = "reentrant-idle-draft";
     const pending = await mountVerifiedPendingStart({ idleDraftId });
-    let accountLossTriggered = false;
-    let sameStatusNullAuthNotification = false;
-    const stopOnClose = useLandingDraftStore.subscribe((state) => {
-      if (
-        !accountLossTriggered &&
-        state.drafts.some(
-          (draft) =>
-            draft.id === idleDraftId && draft.closedOnThisDevice === true,
-        )
-      ) {
-        accountLossTriggered = true;
-        useAuthStore.setState(useAuthStore.getInitialState(), true);
-      } else if (
-        accountLossTriggered &&
-        !sameStatusNullAuthNotification &&
-        state.drafts.length === 0
-      ) {
-        const signedOut = useAuthStore.getState();
-        expect(signedOut.status).toBe("signed-out");
-        expect(signedOut.profile).toBeNull();
-        expect(signedOut.contextMetadata).toBeNull();
-        sameStatusNullAuthNotification = true;
-        useAuthStore.setState({ ...signedOut }, true);
-      }
-    });
     try {
-      const beforeRecovery = pending.historyEntries.length;
       pending.setIndexReadable(true);
       await act(async () => {
         await pending.main.service.recoverLegacy();
@@ -1482,27 +1446,13 @@ describe("<WindowsBridgeProvider />", () => {
         await pending.windowFile.flush();
       });
       await waitFor(() => {
-        expect(accountLossTriggered).toBe(true);
-        expect(sameStatusNullAuthNotification).toBe(true);
-        expect(useLandingDraftStore.getState().drafts).toEqual([]);
-        expect(pending.router.state.location.pathname).toBe("/draft/new");
-        expect(pending.router.state.status).toBe("idle");
-        expect(desktopPendingLandingStartAdmission()).toBeNull();
+        expect(
+          useLandingDraftStore
+            .getState()
+            .drafts.find(({ id }) => id === idleDraftId)?.closedOnThisDevice,
+        ).toBe(true);
       });
-      await act(async () => {
-        await flushActiveDesktopPerWindowProjection();
-        await pending.windowFile.flush();
-        await pending.main.service.flush();
-      });
-      expect(
-        pending.historyEntries
-          .slice(beforeRecovery)
-          .some(
-            ({ pathname }) =>
-              pathname.startsWith("/draft/") && pathname !== "/draft/new",
-          ),
-      ).toBe(false);
-      const idleDraftClosed: unknown = expect.arrayContaining([
+      const idleDraftCloseProjection: unknown = expect.arrayContaining([
         expect.objectContaining({
           kind: "set",
           draftId: idleDraftId,
@@ -1513,7 +1463,7 @@ describe("<WindowsBridgeProvider />", () => {
         expect.arrayContaining([
           expect.objectContaining({
             landingAdmissionId: pending.writeAdmissionId,
-            landingDraftEdits: idleDraftClosed,
+            landingDraftEdits: idleDraftCloseProjection,
           }),
         ]),
       );
@@ -1529,9 +1479,8 @@ describe("<WindowsBridgeProvider />", () => {
           .landingProjection("window-1")
           .landingDrafts.find(({ id }) => id === idleDraftId)
           ?.closedOnThisDevice,
-      ).not.toBe(true);
+      ).toBe(true);
     } finally {
-      stopOnClose();
       await pending.dispose();
     }
   });
