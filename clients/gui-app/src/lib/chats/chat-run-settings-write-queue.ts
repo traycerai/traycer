@@ -3,6 +3,7 @@ import type {
   UpdateChatRunSettingsRequestV13,
   UpdateChatRunSettingsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { appLogger } from "@/lib/logger";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
@@ -21,7 +22,7 @@ type UpdateChatRunSettingsMutateAsync = (
 // Each chatId's entry is removed once its chain settles (see the cleanup in
 // `enqueuePersistChatRunSettings`) - otherwise every chat ever touched over
 // the app's lifetime would accumulate here with no bound.
-const chains = new Map<string, Promise<void>>();
+const chains = new Map<string, Promise<ChatRunSettings | null>>();
 const pending = new Map<string, UpdateChatRunSettingsRequestV13>();
 
 /** Test-only: number of chats with a chain currently tracked (idle chats are
@@ -41,17 +42,20 @@ export function __chainCountForTests(): number {
  * `E_HOST_UNSUPPORTED`, which callers treat as "legacy behavior: settings
  * persist on next send" and is swallowed silently. Any other failure is
  * logged at this transport boundary instead of vanishing.
+ *
+ * Resolves with the settings the host took in this write's place, a later
+ * write's when it replaced this one, or `null` when that write failed.
  */
 export function enqueuePersistChatRunSettings(
   mutateAsync: UpdateChatRunSettingsMutateAsync,
   request: UpdateChatRunSettingsRequestV13,
-): void {
+): Promise<ChatRunSettings | null> {
   const { chatId } = request;
   pending.set(chatId, request);
-  const prior = chains.get(chatId) ?? Promise.resolve();
-  const next: Promise<void> = prior
-    .then(() => runPendingWrite(mutateAsync, chatId))
-    .then(() => {
+  const prior = chains.get(chatId) ?? Promise.resolve(null);
+  const next: Promise<ChatRunSettings | null> = prior
+    .then((written) => runPendingWrite(mutateAsync, chatId, written))
+    .then((written) => {
       // Only this chatId's OWN (latest) link may clear the entry - if a
       // newer write was already enqueued (and so already replaced this
       // entry with its own chain) before this link finished, deleting here
@@ -59,8 +63,10 @@ export function enqueuePersistChatRunSettings(
       if (chains.get(chatId) === next) {
         chains.delete(chatId);
       }
+      return written;
     });
   chains.set(chatId, next);
+  return next;
 }
 
 /**
@@ -73,15 +79,17 @@ export function enqueuePersistChatRunSettings(
 async function runPendingWrite(
   mutateAsync: UpdateChatRunSettingsMutateAsync,
   chatId: string,
-): Promise<void> {
+  written: ChatRunSettings | null,
+): Promise<ChatRunSettings | null> {
   const latest = pending.get(chatId);
-  if (latest === undefined) return;
+  if (latest === undefined) return written;
   pending.delete(chatId);
   try {
     await mutateAsync(latest);
+    return latest.settings;
   } catch (error) {
     if (error instanceof HostRpcError && isUnservedMethodCode(error.code)) {
-      return;
+      return null;
     }
     try {
       appLogger.error(
@@ -92,5 +100,6 @@ async function runPendingWrite(
     } catch {
       // Logging itself must not poison the chain either.
     }
+    return null;
   }
 }
