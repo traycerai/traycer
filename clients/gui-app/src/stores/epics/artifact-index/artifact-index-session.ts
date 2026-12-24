@@ -193,11 +193,8 @@ export interface ArtifactIndexSession {
    * Whether the answer `artifactId`'s pin holds arrived while the index was
    * confirmed, and the index has stayed confirmed since. A `standing` that
    * drops confirmation leaves answers in place, and the one that restores it
-   * is not ordered before the answers of pins that moved meanwhile; a pin
-   * that did not move is not answered again. Holders of one id share its pin
-   * and an unpin waits for the next flush, so an id held, or held again
-   * before that flush, across a drop stays unconfirmed until it moves; one
-   * pinned after its unpin flushed is answered afresh.
+   * is not ordered before the answers of pins that moved meanwhile. A held
+   * answer needs a fresh response after the index confirms again.
    */
   pinAnswerConfirmed(artifactId: string): boolean;
   /**
@@ -1074,6 +1071,16 @@ export function createArtifactIndexSession(
     };
   }
 
+  function pinAnswerConfirmed(artifactId: string): boolean {
+    const state = store.getState();
+    const answer = indexPinOf(state, artifactId)?.answer ?? null;
+    return (
+      answer !== null &&
+      state.indexConfirmed &&
+      answeredUnder.get(answer) === state.indexConfirmations
+    );
+  }
+
   function awaitPinAnswer(
     artifactId: string,
     grade: EpicIndexPinGrade,
@@ -1100,7 +1107,10 @@ export function createArtifactIndexSession(
           indexPinOf(store.getState(), artifactId),
           grade,
         );
-        if (view.state !== "pending") settle(view);
+        if (view.state === "pending") return;
+        if (TASK_STATE_SELECTION_SUPPORTED && !pinAnswerConfirmed(artifactId))
+          return;
+        settle(view);
       };
       pinWaits.add(cancel);
       signal?.addEventListener("abort", cancel);
@@ -1134,7 +1144,23 @@ export function createArtifactIndexSession(
       // The new epoch voided every row: the levels left with none go now.
       return newEpoch ? boundCache(next) : next;
     });
+    if (TASK_STATE_SELECTION_SUPPORTED && confirmed && !before.indexConfirmed)
+      refreshHeldPinAnswers();
     if (confirmed && reanswers.size > 0) scheduleFlush();
+  }
+
+  /** An unchanged pin may receive no new answer on standing alone. */
+  function refreshHeldPinAnswers(): void {
+    const state = store.getState();
+    for (const artifactId of wirePins.keys()) {
+      const pin = indexPinOf(state, artifactId);
+      if (
+        pin !== null &&
+        pin.answer !== null &&
+        !pinAnswerConfirmed(artifactId)
+      )
+        reanswers.add(artifactId);
+    }
   }
 
   function onStatus(connection: StreamConnectionStatus): void {
@@ -1361,15 +1387,7 @@ export function createArtifactIndexSession(
     },
     holdLevel,
     acquirePin,
-    pinAnswerConfirmed(artifactId) {
-      const state = store.getState();
-      const answer = indexPinOf(state, artifactId)?.answer ?? null;
-      return (
-        answer !== null &&
-        state.indexConfirmed &&
-        answeredUnder.get(answer) === state.indexConfirmations
-      );
-    },
+    pinAnswerConfirmed,
     reanswerPin(artifactId) {
       if (!wirePins.has(artifactId)) return;
       reanswers.add(artifactId);

@@ -225,6 +225,15 @@ function nextStoreChange(
   });
 }
 
+function pinReadyToRead(
+  session: ArtifactIndexSession,
+  artifactId: string,
+): boolean {
+  return (
+    !TASK_STATE_SELECTION_SUPPORTED || session.pinAnswerConfirmed(artifactId)
+  );
+}
+
 /**
  * The pin's view once it no longer awaits an answer for `sha256`, waiting
  * while the pin is pending or answers without references while retaining the
@@ -239,7 +248,7 @@ async function answerFor(
 ): Promise<ArtifactPinView | null> {
   for (;;) {
     const view = readArtifactPin(session, artifactId, "content");
-    if (view.state === "pending") {
+    if (view.state === "pending" || !pinReadyToRead(session, artifactId)) {
       const answer = await session.awaitPinAnswer(
         artifactId,
         "content",
@@ -349,8 +358,7 @@ function createIndexContentReader(input: {
     const view = readArtifactPin(session, artifactId, "content");
     return (
       activeSession() &&
-      (!TASK_STATE_SELECTION_SUPPORTED ||
-        session.pinAnswerConfirmed(artifactId)) &&
+      pinReadyToRead(session, artifactId) &&
       authorityHolds(sha256) &&
       view.state === "live" &&
       contentNames(view.content, sha256)
@@ -358,8 +366,9 @@ function createIndexContentReader(input: {
   };
   const waits = (sha256: string): boolean =>
     activeSession() &&
-    awaitsAnswer(readArtifactPin(session, artifactId, "content"), sha256) &&
-    authorityHolds(sha256);
+    authorityHolds(sha256) &&
+    (!pinReadyToRead(session, artifactId) ||
+      awaitsAnswer(readArtifactPin(session, artifactId, "content"), sha256));
   /**
    * A span read, sent only on the pin's own answer naming the object.
    * `rejoins` is how many more times it is asked again after the host

@@ -75,6 +75,19 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import type { ArtifactsSlice } from "@/stores/epics/open-epic/types";
 
+const taskSelection = vi.hoisted(() => ({ enabled: false }));
+vi.mock(
+  "@traycer-clients/shared/host-transport/served-stream-majors",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
+    >()),
+    get TASK_STATE_SELECTION_SUPPORTED() {
+      return taskSelection.enabled;
+    },
+  }),
+);
+
 const EPIC_ID = "epic-tile-outside";
 const TAB_ID = "tab-tile-outside";
 const PAGE_SHA = "a".repeat(64);
@@ -507,6 +520,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
   afterEach(() => {
     cleanup();
     disposeIndexLaneRig();
+    taskSelection.enabled = false;
     mocks.sessionClient = null;
   });
 
@@ -558,6 +572,34 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     expect(textOf(await server.serve(entryRequestOf(source)))).not.toContain(
       PAGE_MARKER,
     );
+  });
+
+  it("waits for a fresh answer to read an uncached object after index confirmation recovers", async () => {
+    taskSelection.enabled = true;
+    const source = await mountPage(confirmedHead(HEAD_WITH_SCRIPT, 1), {});
+    const index = getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (index === null) throw new Error("Expected the index to be active.");
+    const pinFrames = rig.lane.session.sentOfKind("pin").length;
+    expect(index.pinAnswerConfirmed("page")).toBe(true);
+
+    rig.lane.mode = "queued";
+    act(() => {
+      rig.lane.setIndexConfirmed(false);
+      rig.lane.flush();
+      rig.lane.setIndexConfirmed(true);
+      rig.lane.flush();
+      index.flush();
+    });
+    expect(index.pinAnswerConfirmed("page")).toBe(false);
+    expect(rig.lane.session.sentOfKind("pin")).toHaveLength(pinFrames + 1);
+
+    const reply = read(source, SHA_B);
+    expect(sessionReads).toHaveLength(0);
+    await act(async () => {
+      rig.lane.flush();
+      expect(deliveredBytes(await reply)).toEqual(FIRST_PAGE_BYTES);
+    });
+    expect(sessionReads.map((request) => request.sha256)).toEqual([SHA_B]);
   });
 
   it("serves a file outside the page from the task peer, through the session's requester and not the tile's reader", async () => {
