@@ -6769,6 +6769,7 @@ export function createScreencastController(options: {
     const input = keyInput();
     if (!isMobileApp() && input !== null && tapStillOwnsLocalFocus(localFocus))
       focusTextKeyboard(input);
+    lateFocusTap = null;
     pendingFocusTap = {
       id: focusTapId,
       at: performance.now(),

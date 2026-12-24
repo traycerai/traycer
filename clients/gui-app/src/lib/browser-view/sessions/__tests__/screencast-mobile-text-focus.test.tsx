@@ -659,6 +659,21 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       expect(document.activeElement).toBe(document.body);
     });
 
+    it("leaves the keyboard to the next tap's answer when the field's sample comes before it", () => {
+      const mounted = tappedPage(false);
+      const { imeInput, overlay, report, sample } = mounted;
+      report(true, null, 1);
+      fingerDownAt(overlay, 200, 300);
+      report(null, mounted.tapId, 1);
+      fingerUpAt(overlay, 200, 300);
+
+      sample("field-2", "text");
+      expect(document.activeElement).toBe(document.body);
+
+      report(true, lastTapId(mounted), 1);
+      expect(document.activeElement).toBe(imeInput);
+    });
+
     it("opens the keyboard when a busy page's early answer took the focus from the app's own field", () => {
       const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
       const { focusField, imeInput, overlay, report, tap } = tappedPage(false);

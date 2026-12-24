@@ -65,6 +65,14 @@ export const SCROLL_ROOM = String.raw`
     if (at <= -1) return forward || most + at >= 1;
     return forward || !startsAtZero(el, view, vertical);
   };
+  /** What such an element shows is not in this page. */
+  const isFrame = (node) => ["iframe", "frame", "embed", "object", "fencedframe"].includes(node.localName);
+  /** Whether a drag that comes to this box is certain to scroll it. */
+  const isSureToScroll = (el, view, vertical, forward) =>
+    takesPan(view.getComputedStyle(el), vertical, forward) &&
+    ["auto", "scroll"].includes(flowOf(el, view, vertical)) &&
+    hasRoom(el, view, vertical, forward) &&
+    startsAtZero(el, view, vertical);
   /** Whether a drag that comes to this box may end here. */
   const mayKeep = (el, view, vertical, forward) => {
     const style = view.getComputedStyle(el);
