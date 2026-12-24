@@ -37,6 +37,12 @@ const MAX_IMPORT_SELECTION = 64;
 
 type HowTaken = "follow" | "import";
 
+/** Why the last press added nothing, and whether it was to follow. */
+export interface AddRefusal {
+  readonly words: string;
+  readonly follow: boolean;
+}
+
 interface FollowChoice {
   readonly appliesTo: AppliesTo;
   readonly setting: SkillSetting;
@@ -72,8 +78,8 @@ export function FoundRepositoryForm(props: {
   /** Opened to import more of it, which leaves nothing to choose between. */
   readonly importsMore: boolean;
   readonly pending: boolean;
-  /** Why the last press added nothing; null until one fails. */
-  readonly refusal: string | null;
+  readonly refusal: AddRefusal | null;
+  readonly onForgetRefusal: () => void;
   readonly onChangeSource: () => void;
   readonly onCancel: () => void;
   readonly onFollow: (choice: FollowChoice) => void;
@@ -140,6 +146,7 @@ export function FoundRepositoryForm(props: {
             onChange={(how) => {
               setPickedHow(how);
               setPickedSetting(null);
+              props.onForgetRefusal();
             }}
           />
         ) : null}
@@ -182,7 +189,7 @@ export function FoundRepositoryForm(props: {
         ) : null}
       </div>
       <AddSkillFooter
-        refusal={props.refusal}
+        refusal={refusalBeside(props.refusal, follows, reviewer)}
         label={count === 1 ? "Add 1 skill" : `Add ${String(count)} skills`}
         ready={count > 0}
         pending={pending}
@@ -191,6 +198,20 @@ export function FoundRepositoryForm(props: {
       />
     </>
   );
+}
+
+/**
+ * A refusal, shown while the form is on what was refused. A Follow whose answer
+ * was lost turns to Import by itself once the repository is followed. Whoever
+ * is no longer an admin is turned to Import too, and then it is all that says why.
+ */
+function refusalBeside(
+  refusal: AddRefusal | null,
+  follows: boolean,
+  reviewer: boolean,
+): string | null {
+  if (refusal === null) return null;
+  return refusal.follow === follows || !reviewer ? refusal.words : null;
 }
 
 /** The skill can come: the environment has none of its name, and the name is not Traycer's. */
@@ -300,10 +321,7 @@ function RepositoryNotes(props: {
 }): ReactNode {
   const { source, skills, truncated } = props.found;
   // A repository followed already has its own line for why nothing is left to add.
-  const allHere =
-    !props.followedAlready &&
-    !truncated &&
-    skills.every(({ alreadyHere }) => alreadyHere);
+  const noneComes = !props.followedAlready && !truncated && !skills.some(comes);
   return (
     <>
       {source.refKind === "pinned" ? (
@@ -316,10 +334,9 @@ function RepositoryNotes(props: {
           {source.label} is followed already. Its new skills come by themselves.
         </p>
       ) : null}
-      {allHere ? (
+      {noneComes ? (
         <p className="text-ui-xs text-muted-foreground">
-          All its skills are here already.
-          {props.follows ? " Remove them first to follow it." : null}
+          {whyNoneComes(skills, props.follows)}
         </p>
       ) : null}
       {truncated ? (
@@ -336,6 +353,17 @@ function RepositoryNotes(props: {
       ) : null}
     </>
   );
+}
+
+function whyNoneComes(
+  skills: readonly ScannedRepositorySkill[],
+  follows: boolean,
+): string {
+  if (!skills.every(({ alreadyHere }) => alreadyHere))
+    return "None of its skills can be added.";
+  return follows
+    ? "All its skills are here already. Remove them first to follow it."
+    : "All its skills are here already.";
 }
 
 const HOW_TAKEN: readonly {

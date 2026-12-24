@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -44,15 +44,20 @@ export function AddSkillFooter(props: {
   readonly onCancel: () => void;
   readonly onSubmit: () => void;
 }): ReactNode {
-  const { pending } = props;
+  const { pending, refusal } = props;
+  const submit = useRef<HTMLButtonElement>(null);
+  // The button is off while its press is on the way, which takes the keyboard from it.
+  useEffect(() => {
+    if (refusal !== null && !pending) submit.current?.focus();
+  }, [refusal, pending]);
   return (
     <>
-      {props.refusal === null ? null : (
+      {refusal === null ? null : (
         <p
           role="alert"
           className="px-5 pb-4 text-ui-xs text-destructive wrap-anywhere"
         >
-          {props.refusal}
+          {refusal}
         </p>
       )}
       <DialogFooter>
@@ -66,6 +71,7 @@ export function AddSkillFooter(props: {
           Cancel
         </Button>
         <Button
+          ref={submit}
           type="button"
           size="default-touch"
           disabled={!props.ready || pending}

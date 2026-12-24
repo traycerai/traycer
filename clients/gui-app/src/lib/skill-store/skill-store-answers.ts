@@ -757,6 +757,8 @@ export const skillRepositoryImportAnswerSchema = z.object({
     }),
   ),
   skipped: z.array(z.string()),
+  /** The chosen skills that did not come for their size. A server from before it was sent leaves it out. */
+  tooLarge: z.array(z.string()).default([]),
 });
 export type SkillRepositoryImportAnswer = z.infer<
   typeof skillRepositoryImportAnswerSchema

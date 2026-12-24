@@ -70,7 +70,7 @@ import {
   GivenLine,
 } from "./add-skill-parts";
 import { NewSkillAppliesTo } from "./applies-to-panel";
-import { FoundRepositoryForm } from "./found-repository-form";
+import { FoundRepositoryForm, type AddRefusal } from "./found-repository-form";
 import {
   NAME_IS_TRAYCERS,
   notASkillLine,
@@ -217,6 +217,7 @@ export function AddSkillDialog(props: {
             importsMore={search.link === props.repository}
             pending={busy}
             refusal={writes.refusal}
+            onForgetRefusal={writes.forgetRefusal}
             onChangeSource={() => {
               search.clear();
               writes.forgetRefusal();
@@ -273,7 +274,7 @@ function useAddWrites(props: {
 }): {
   readonly busy: boolean;
   readonly following: boolean;
-  readonly refusal: string | null;
+  readonly refusal: AddRefusal | null;
   readonly forgetRefusal: () => void;
   readonly addSkill: (upload: SkillAdd) => void;
   readonly importSkills: (input: SkillRepositoryImportInput) => void;
@@ -282,7 +283,7 @@ function useAddWrites(props: {
   const { environmentId } = props;
   const mark = useJustAddedSkillStore((state) => state.mark);
   const skillsOfRepository = useSkillsOfRepository(environmentId);
-  const [refusal, setRefusal] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<AddRefusal | null>(null);
   const isMountedRef = useRef(false);
   useEffect(() => {
     isMountedRef.current = true;
@@ -291,13 +292,23 @@ function useAddWrites(props: {
     };
   }, []);
   // A write can outlast the dialog, when something else takes the person off the page.
-  const showFailure = (error: Error, said: string): void => {
-    if (isMountedRef.current) setRefusal(refusalWords(error, said));
-    else toastFromAuthError(error, said);
+  const showFailure = (error: Error, said: string, follow: boolean): void => {
+    if (!isMountedRef.current) {
+      toastFromAuthError(error, said);
+      return;
+    }
+    const words = refusalWords(error, said);
+    setRefusal(words === null ? null : { words, follow });
   };
-  const add = useSkillAdd(environmentId, showFailure);
-  const repoImport = useSkillRepositoryImport(environmentId, showFailure);
-  const follow = useSkillRepositoryFollow(environmentId, showFailure);
+  const add = useSkillAdd(environmentId, (error, said) =>
+    showFailure(error, said, false),
+  );
+  const repoImport = useSkillRepositoryImport(environmentId, (error, said) =>
+    showFailure(error, said, false),
+  );
+  const follow = useSkillRepositoryFollow(environmentId, (error, said) =>
+    showFailure(error, said, true),
+  );
   const forgetRefusal = (): void => setRefusal(null);
   const showAdded = (skillIds: readonly string[]): void => {
     mark(skillIds);
@@ -706,8 +717,7 @@ function ReadSkillForm(props: {
   readonly reviewer: boolean;
   readonly newSkillsMode: NewSkillsMode;
   readonly pending: boolean;
-  /** Why the last press added nothing; null until one fails. */
-  readonly refusal: string | null;
+  readonly refusal: AddRefusal | null;
   readonly onAppliesTo: (appliesTo: AppliesTo) => void;
   readonly onReplace: () => void;
   readonly onCancel: () => void;
@@ -785,7 +795,7 @@ function ReadSkillForm(props: {
         ) : null}
       </div>
       <AddSkillFooter
-        refusal={props.refusal}
+        refusal={props.refusal?.words ?? null}
         label={proposes ? "Open pull request" : "Add"}
         ready={
           list !== null &&
