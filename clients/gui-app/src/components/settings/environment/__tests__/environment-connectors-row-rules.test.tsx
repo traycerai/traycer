@@ -13,50 +13,50 @@ import {
   startedOAuthAuthnServer,
 } from "./environment-connectors-plain-row-support";
 import {
-  MCP_SERVERS_PATH,
-  githubAccount,
-  githubRow,
-} from "./environment-connectors-support";
-import { authnWritesSince } from "./environment-mcp-servers-test-support";
-import {
   ACCEPTED,
   CATALOGUE,
   ENTRIES,
+  GITHUB_NAME,
+  GITHUB_STATES,
   SERVER_STATES,
   TOOLS_STATUSES,
   describeState,
   expectNoBrokenRows,
+  expectRulesWithReadFailed,
   failServicesRead,
-  judge,
-  judgeWithReadFailed,
+  githubStateAt,
+  githubSummary,
   mountSweep,
   offeredTo,
   readRows,
   renderSweepPage,
   serverIdFor,
-  serviceRead,
   summariesFor,
   summaryFor,
-  type Excepted,
+  type GithubState,
   type ServerState,
   type SummaryVariant,
 } from "./environment-connectors-row-rules-sweep";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import {
   CONNECTOR_CATALOGUE_PROVIDERS,
   connectorCatalogueProvider,
 } from "@traycer/protocol/environment/connector-catalogue";
-import { connectorInstallStatusSchema } from "@traycer/protocol/environment/connector-installs";
+import {
+  GITHUB_ACCOUNT_STATUS_REASONS,
+  connectorInstallStatusSchema,
+} from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 
 // A row is decided by its own service's summary and server entry, so a page here
 // holds different states for different services. No service draws a state that
-// is the same for it as another, and the services without a provider share their
-// states out between the classes. The full sweep, one state for every service at a
-// time, runs nightly in `environment-connectors-row-rules.measure.ts`.
+// is the same for it as another, and the services the page treats alike share
+// their states out between the classes. GitHub walks its own states along the
+// same steps. The full sweep, one state for every catalogue service at a time,
+// runs nightly in `environment-connectors-row-rules.measure.ts`.
 
 // The two forms of a stored sign-in that can't be used reach the page with the
 // same `authType`, `oauthConnected`, `oauthPresent` and `ownCredential`. They
@@ -105,15 +105,22 @@ function distinctFor(
 const UNLINKED = ACCEPTED.filter((variant) => !variant.teamsLink);
 const LINKED = ACCEPTED.filter((variant) => variant.teamsLink);
 
-// The services without a provider share their unlinked states out: the service
-// at position `i` among them draws, in the class at position `c`, only its state
-// `(i + c) mod K`, of `K`. The page treats these services alike, since none has
-// a bots part, so a state and class drawn by several of them is held for all.
-// The nightly file draws every state in every class for each.
-const ROTATING = SERVICES.filter(
-  (service) =>
-    service.hasAddress && connectorCatalogueProvider(service.id) === null,
+// Of these services the page reads only two things to decide a row: the entry's
+// connector provider and its `signIn`; Square it names by its id. Those with no
+// provider, a sign-in in the browser and not Square's id are alike to it, so they
+// share their unlinked states out: the one at position `i` among them draws, in
+// the class at position `c`, only its state `(i + c) mod K`, of `K`, and a state
+// and class drawn by several of them is held for all. The nightly file draws
+// every state in every class for each.
+const ALIKE = new Set(
+  CATALOGUE.filter(
+    (entry) =>
+      connectorCatalogueProvider(entry.id) === null &&
+      entry.signIn !== "none" &&
+      entry.id !== "square",
+  ).map((entry) => entry.id),
 );
+const ROTATING = SERVICES.filter((service) => ALIKE.has(service.id));
 
 function classesOf(service: Service): readonly ServerState[] {
   return service.hasAddress ? CLASSES : NO_SERVER;
@@ -145,6 +152,14 @@ interface Step {
   readonly cells: ReadonlyMap<string, SummaryVariant>;
   /** The services whose server is in the list. */
   readonly listed: ReadonlySet<string>;
+  readonly github: GithubState;
+}
+
+/** How many steps a class takes: the most states any service draws in it. */
+function lengthOf(server: ServerState): number {
+  return Math.max(
+    ...SERVICES.map((service) => cellsOf(service, server).length),
+  );
 }
 
 function stepsOf(server: ServerState): Step[] {
@@ -152,7 +167,12 @@ function stepsOf(server: ServerState): Step[] {
     service,
     cells: cellsOf(service, server),
   }));
-  const length = Math.max(...schedule.map(({ cells }) => cells.length));
+  const length = lengthOf(server);
+  // GitHub's states run on from one class to the next.
+  const before = CLASSES.slice(0, CLASSES.indexOf(server)).reduce(
+    (steps, earlier) => steps + lengthOf(earlier),
+    0,
+  );
   return Array.from({ length }, (_unused, step) => {
     const drawn = schedule.filter(({ cells }) => step < cells.length);
     return {
@@ -168,14 +188,16 @@ function stepsOf(server: ServerState): Step[] {
               .filter(({ service }) => service.hasAddress)
               .map(({ service }) => service.id),
       ),
+      github: githubStateAt(before + step),
     };
   });
 }
 
 /** The names of the services a step has a row for. */
 function namesDrawn(step: Step): Set<string> {
-  return new Set(
-    SERVICES.filter((service) => {
+  return new Set([
+    GITHUB_NAME,
+    ...SERVICES.filter((service) => {
       if (step.listed.has(service.id)) return true;
       const cell = step.cells.get(service.id) ?? ABSENT;
       // A service with no address has a row only for its bots part.
@@ -183,78 +205,11 @@ function namesDrawn(step: Step): Set<string> {
         ? cell.tools !== null || cell.events !== null
         : cell.events !== null;
     }).map((service) => service.name),
-  );
+  ]);
 }
-
-/**
- * The excepted rows of each class that has any, over its steps and in its failed
- * read. In all: 67 unnamed and 246 hand-named over the steps, and 184 unnamed
- * while the read fails.
- */
-const EXCEPTED: Partial<
-  Record<string, { readonly read: Excepted; readonly failed: Excepted }>
-> = {
-  "OAuth connected, hand-named, with an item": {
-    read: { unnamed: 0, handNamed: 48 },
-    failed: { unnamed: 0, handNamed: 0 },
-  },
-  "OAuth connected, hand-named, no item": {
-    read: { unnamed: 0, handNamed: 30 },
-    failed: { unnamed: 0, handNamed: 0 },
-  },
-  "OAuth started, hand-named, with an item": {
-    read: { unnamed: 0, handNamed: 30 },
-    failed: { unnamed: 0, handNamed: 0 },
-  },
-  "OAuth started, hand-named, no item": {
-    read: { unnamed: 0, handNamed: 24 },
-    failed: { unnamed: 0, handNamed: 0 },
-  },
-  "stored sign-in no longer valid, catalogue name, with an item": {
-    read: { unnamed: 23, handNamed: 0 },
-    failed: { unnamed: 46, handNamed: 0 },
-  },
-  "stored sign-in no longer valid, catalogue name, no item": {
-    read: { unnamed: 10, handNamed: 0 },
-    failed: { unnamed: 46, handNamed: 0 },
-  },
-  "stored sign-in no longer valid, hand-named, with an item": {
-    read: { unnamed: 23, handNamed: 24 },
-    failed: { unnamed: 46, handNamed: 0 },
-  },
-  "stored sign-in no longer valid, hand-named, no item": {
-    read: { unnamed: 11, handNamed: 18 },
-    failed: { unnamed: 46, handNamed: 0 },
-  },
-  "pasted token, hand-named, with an item": {
-    read: { unnamed: 0, handNamed: 42 },
-    failed: { unnamed: 0, handNamed: 0 },
-  },
-  "pasted token, hand-named, no item": {
-    read: { unnamed: 0, handNamed: 30 },
-    failed: { unnamed: 0, handNamed: 0 },
-  },
-};
-
-const NO_ROWS = {
-  read: { unnamed: 0, handNamed: 0 },
-  failed: { unnamed: 0, handNamed: 0 },
-};
 
 function kindOf(server: ServerState): string {
   return server.signIn?.name ?? "no server";
-}
-
-function exceptedByClass(
-  servers: readonly ServerState[],
-  half: "read" | "failed",
-): Record<string, Excepted> {
-  return Object.fromEntries(
-    servers.map((server) => [
-      server.name,
-      (EXCEPTED[server.name] ?? NO_ROWS)[half],
-    ]),
-  );
 }
 
 describe("connector rows over every service and state", () => {
@@ -312,7 +267,24 @@ describe("connector rows over every service and state", () => {
     expect([...drawn].filter((cell) => !needed.has(cell))).toEqual([]);
   });
 
-  it("spreads the states of the services without a provider over the classes", () => {
+  it("draws every GitHub state", () => {
+    const drawn = CLASSES.flatMap((server) =>
+      stepsOf(server).map((step) => step.github),
+    );
+    expect(new Set(drawn.map((state) => state.name))).toEqual(
+      new Set(GITHUB_STATES.map((state) => state.name)),
+    );
+    // A status or reason no account state could be built with would drop out.
+    const accounts = drawn.flatMap((state) => state.accounts);
+    expect(new Set(accounts.map((account) => account.status))).toEqual(
+      new Set(connectorInstallStatusSchema.options),
+    );
+    expect(new Set(accounts.map((account) => account.statusReason))).toEqual(
+      new Set([null, ...GITHUB_ACCOUNT_STATUS_REASONS]),
+    );
+  });
+
+  it("spreads the states of the services the page treats alike over the classes", () => {
     const drawn = CLASSES.flatMap((server) =>
       stepsOf(server).flatMap((step) =>
         ROTATING.flatMap((service) => {
@@ -370,7 +342,10 @@ describe("connector rows over every service and state", () => {
     const harness = mountSweep(
       () => server,
       () => ({
-        connectors: SERVICES.flatMap((service) => summaryOf(service) ?? []),
+        connectors: [
+          ...SERVICES.flatMap((service) => summaryOf(service) ?? []),
+          githubSummary(step.github),
+        ],
       }),
       (id) => step.listed.has(id),
     );
@@ -378,16 +353,17 @@ describe("connector rows over every service and state", () => {
     await screen.findByRole("region", { name: "Connectors" });
 
     const byName = new Map(SERVICES.map((service) => [service.name, service]));
-    const serviceNamed = (name: string): Service => {
-      const found = byName.get(name);
-      if (found === undefined) throw new Error(`No service is named ${name}.`);
-      return found;
+    const stateOf = (name: string): string => {
+      if (name === GITHUB_NAME)
+        return `GitHub ${step.github.name}; ${server.name}`;
+      const service = byName.get(name);
+      if (service === undefined)
+        throw new Error(`No service is named ${name}.`);
+      return describeState(step.cells.get(service.id) ?? ABSENT, server);
     };
     const broken: string[] = [];
-    const counted: Record<string, Excepted> = {};
     for (const nextServer of servers) {
       server = nextServer;
-      const excepted = { unnamed: 0, handNamed: 0 };
       for (const [at, nextStep] of stepsOf(server).entries()) {
         // A class's first step has a server list of its own.
         const listChanged =
@@ -397,26 +373,15 @@ describe("connector rows over every service and state", () => {
           await act(() => harness.queryClient.invalidateQueries());
         else await rereadServices(harness);
         await settled(harness);
-        const stateOf = (name: string) =>
-          describeState(
-            step.cells.get(serviceNamed(name).id) ?? ABSENT,
-            server,
-          );
         const reading = readRows(stateOf);
         expect(reading.services, server.name).toEqual(namesDrawn(step));
-        broken.push(
-          ...judge(
-            reading,
-            server,
-            (name) => serviceRead(summaryOf(serviceNamed(name)), server),
-            excepted,
-          ),
+        expect(reading.accountLines, stateOf(GITHUB_NAME)).toBe(
+          step.github.accounts.length,
         );
+        broken.push(...reading.broken);
       }
-      counted[server.name] = excepted;
     }
     expectNoBrokenRows(broken);
-    expect(counted).toEqual(exceptedByClass(servers, "read"));
   });
 
   it("holds the four rules in every class while the services read fails", async () => {
@@ -430,20 +395,17 @@ describe("connector rows over every service and state", () => {
     renderSweepPage(harness);
     await screen.findByRole("region", { name: "Connectors" });
 
-    const counted: Record<string, Excepted> = {};
     for (const nextServer of CLASSES) {
       server = nextServer;
       await act(() => harness.queryClient.invalidateQueries());
-      counted[server.name] = await judgeWithReadFailed(harness, server);
+      await expectRulesWithReadFailed(harness, server);
     }
-    expect(counted).toEqual(exceptedByClass(CLASSES, "failed"));
   });
 });
 
 describe("a listed server the services read doesn't name", () => {
-  // Its stored sign-in can't be used and no service stands behind the row, so
-  // it offers Connect beside a Disconnect that clears the sign-in at once.
-  it("keeps Connect beside a Disconnect that asks nothing, under Available", async () => {
+  // Its stored sign-in can't be used, so there is nothing to disconnect.
+  it("offers Connect and Remove, without Disconnect, under Available", async () => {
     const declaration = serverDeclaration(
       serverIdFor(1),
       "slack",
@@ -463,11 +425,6 @@ describe("a listed server the services read doesn't name", () => {
         connectors: [{ ...slackServiceRow(null, true), tools: null }],
       }),
     });
-    const path = `${MCP_SERVERS_PATH}/${declaration.serverId}/disconnect`;
-    harness.cloudResponses.set(`POST ${path}`, () => ({
-      status: 200,
-      text: JSON.stringify({ server: startedOAuthAuthnServer(declaration) }),
-    }));
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     await screen.findByRole("region", { name: "Connectors" });
     await settled(harness);
@@ -477,23 +434,7 @@ describe("a listed server the services read doesn't name", () => {
     );
     expect(rows).toHaveLength(1);
     expect(headingOver(rows[0]).startsWith("Available")).toBe(true);
-    expect(rowActions(rows[0])).toEqual([
-      "Connect",
-      "Disconnect",
-      "Remove Slack",
-    ]);
-
-    const start = harness.cloudRequests.length;
-    fireEvent.click(
-      within(rows[0]).getByRole("button", { name: "Disconnect" }),
-    );
-    await settled(harness);
-
-    expect(authnWritesSince(harness, start)).toEqual([
-      { method: "POST", path, body: {} },
-    ]);
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(rowActions(rows[0])).toEqual(["Connect", "Remove Slack"]);
   });
 });
 
@@ -532,10 +473,6 @@ describe("a row the services read can't confirm", () => {
       heading: "Available",
       buttons: ["Connect"],
     },
-    // A sign-in stored and not usable: Connect beside the small Disconnect that
-    // clears it. An exception to "Disconnect under Available" and "Connect
-    // beside Disconnect", since no service stands behind the row for them to
-    // judge it by.
     {
       signIn: "stored but not usable",
       listed: (declaration: EnvironmentMcpServerDeclaration) => ({
@@ -543,7 +480,7 @@ describe("a row the services read can't confirm", () => {
         status: "DISCONNECTED",
       }),
       heading: "Available",
-      buttons: ["Connect", "Disconnect"],
+      buttons: ["Connect"],
     },
   ])(
     "stands under $heading with held $buttons while the services read fails: $signIn",
@@ -586,42 +523,5 @@ describe("a row the services read can't confirm", () => {
     );
     expect(listed).toHaveLength(1);
     expectStanding(listed[0], "Connected", ["Disconnect"]);
-  });
-});
-
-describe("GitHub's row, outside the sweep", () => {
-  // GitHub's row holds several accounts, each with its own actions. An account
-  // that is off offers the Connect that repairs it beside the Disconnect that
-  // removes it, and with no account connected the row stands under Available.
-  it("keeps Connect beside an account's Disconnect under Available", async () => {
-    const harness = mountEnvPage({
-      servers: () => [],
-      hostServers: [],
-      revision: () => "1",
-      mcpServers: () => ({ servers: [] }),
-      services: () => ({
-        connectors: [
-          githubRow(
-            [
-              githubAccount(1, {
-                status: "disconnected",
-                statusReason: "github_reproving",
-              }),
-            ],
-            true,
-          ),
-        ],
-      }),
-    });
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Disconnect octo-1" });
-
-    const row = requireSingleItem("GitHub");
-    expect(headingOver(row)).toBe("Available 1");
-    expect(rowActions(row)).toEqual([
-      "Connect",
-      "Connect",
-      "Disconnect octo-1",
-    ]);
   });
 });

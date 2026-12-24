@@ -1,0 +1,262 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import { holdingNotifications } from "@/components/settings/secrets/__tests__/secret-row-test-support";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { authnWritesSince } from "./environment-mcp-servers-test-support";
+import { declaredServer } from "./mcp-skills-test-support";
+import {
+  CONNECTOR_SERVICES_PATH,
+  MCP_SERVERS_PATH,
+  SELECTED_TOOLS_SERVER_ID,
+  TOOLS_ACTION_SNAPSHOT,
+} from "./environment-connectors-support";
+import { poolSource } from "./team-configuration-test-support";
+import {
+  SLACK_INSTALL_KEY,
+  SLACK_OWNERSHIP_GENERATION,
+  catalogueEntryById,
+  connectedOAuthAuthnServer,
+  mountEnvPage,
+  press,
+  requireSingleItem,
+  settled,
+  startedOAuthAuthnServer,
+} from "./environment-connectors-plain-row-support";
+
+const NAME = "work-linear";
+const SECRET_ID = "77777777-7777-4777-8777-777777777777";
+const SERVER_PATH = `${MCP_SERVERS_PATH}/${SELECTED_TOOLS_SERVER_ID}`;
+const DISCONNECT_PATH = `${CONNECTOR_SERVICES_PATH}/linear/disconnect`;
+const TITLE = "Disconnect work-linear?";
+const REACH = "Bots in Acme stop working with work-linear.";
+const SECRET_LINE = "Its secret, Linear token, stays on Secrets.";
+
+type BotState = "disconnected" | "awaiting_approval";
+
+function linearService(bot: BotState): EnvironmentConnectorSummary {
+  const installed = bot === "awaiting_approval";
+  return {
+    catalogueId: "linear",
+    tools: { status: "connected", serverId: SELECTED_TOOLS_SERVER_ID },
+    events: {
+      status: bot,
+      installs: installed
+        ? [
+            {
+              id: SLACK_INSTALL_KEY,
+              environmentId: "env-a",
+              provider: "linear",
+              vendorAccountId: "vendor-1",
+              vendorAccountLabel: null,
+              botAddress: null,
+              status: bot,
+              statusReason: null,
+            },
+          ]
+        : [],
+    },
+    actionSnapshot: {
+      tools: TOOLS_ACTION_SNAPSHOT.tools,
+      install: installed
+        ? {
+            installKey: SLACK_INSTALL_KEY,
+            ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
+            credentialRevision: 1,
+          }
+        : null,
+    },
+  };
+}
+
+/** A server named by hand at Linear's address, its service partly connected. */
+function mountHandNamed(signIn: "browser" | "pasted_token", bot: BotState) {
+  const declaration = declaredServer({
+    serverId: SELECTED_TOOLS_SERVER_ID,
+    name: NAME,
+    url: catalogueEntryById("linear").url,
+    item: { key: NAME, revision: 1, toolToggles: {}, offFor: [] },
+    credential:
+      signIn === "browser"
+        ? { kind: "oauth", secretId: null, secretName: null, owned: false }
+        : {
+            kind: "secret",
+            secretId: SECRET_ID,
+            secretName: "Linear token",
+            owned: false,
+          },
+  });
+  const started = startedOAuthAuthnServer(declaration);
+  const listed =
+    signIn === "browser"
+      ? connectedOAuthAuthnServer(declaration)
+      : {
+          ...started,
+          status: "CONNECTED",
+          authType: "PAT" as const,
+          credentials: {
+            ...started.credentials,
+            pat: { present: true, secretId: SECRET_ID },
+          },
+        };
+  const service = linearService(bot);
+  let removed = false;
+  const harness = mountEnvPage({
+    servers: () => (removed ? [] : [declaration]),
+    hostServers: [],
+    revision: () => "1",
+    mcpServers: () => ({ servers: removed ? [] : [listed] }),
+    services: () => ({ connectors: removed ? [] : [service] }),
+  });
+  harness.cloudResponses.set("GET /api/v3/environments/env-a/secrets", () => ({
+    status: 200,
+    text: JSON.stringify({
+      secrets: [
+        { id: SECRET_ID, name: "Linear token", kind: "secret", hosts: [] },
+      ],
+    }),
+  }));
+  harness.cloudResponses.set(`POST ${DISCONNECT_PATH}`, () => ({
+    status: 200,
+    text: JSON.stringify({ status: "disconnected" }),
+  }));
+  harness.cloudResponses.set(`DELETE ${SERVER_PATH}`, () => {
+    removed = true;
+    return { status: 200, text: JSON.stringify({ deleted: true }) };
+  });
+  return { harness, service };
+}
+
+/** The row's buttons in document order, the server's switch among them. */
+function controls(): (string | null)[] {
+  return Array.from(
+    requireSingleItem(NAME).querySelectorAll("button:not([aria-expanded])"),
+  ).map((button) => button.getAttribute("aria-label") ?? button.textContent);
+}
+
+/** Every piece of text the open question shows, in order. */
+function questionText(): string[] {
+  const walker = document.createTreeWalker(
+    screen.getByRole("dialog"),
+    NodeFilter.SHOW_TEXT,
+  );
+  const texts: string[] = [];
+  while (walker.nextNode() !== null)
+    texts.push(walker.currentNode.textContent ?? "");
+  return texts;
+}
+
+const CASES = [
+  {
+    state: "a browser sign-in and the bot off",
+    signIn: "browser",
+    bot: "disconnected",
+    buttons: ["Reconnect", "Disconnect", NAME, `Remove ${NAME}`],
+    question: [TITLE, REACH],
+    removes: false,
+  },
+  {
+    state: "a pasted token and the bot off",
+    signIn: "pasted_token",
+    bot: "disconnected",
+    buttons: ["Reconnect", "Disconnect", NAME],
+    question: [TITLE, REACH, SECRET_LINE],
+    removes: true,
+  },
+  {
+    state: "a pasted token and the bot waiting for approval",
+    signIn: "pasted_token",
+    bot: "awaiting_approval",
+    buttons: ["Reconnect", "Disconnect", NAME, `Remove ${NAME}`],
+    question: [TITLE, REACH, SECRET_LINE],
+    removes: false,
+  },
+] as const;
+
+describe("Disconnect on a partly connected server named by hand", () => {
+  it.each(CASES)(
+    "asks under the row's name with $state, and sends one request only once answered",
+    async ({ signIn, bot, buttons, question, removes }) => {
+      const { harness, service } = mountHandNamed(signIn, bot);
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      await waitFor(() => expect(controls()).toEqual(buttons));
+      await settled(harness);
+
+      await press(NAME, "Disconnect");
+      await waitFor(() =>
+        expect(questionText()).toEqual([...question, "Cancel", "Disconnect"]),
+      );
+      fireEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: "Cancel",
+        }),
+      );
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await settled(harness);
+      expect(authnWritesSince(harness, 0)).toEqual([]);
+
+      await press(NAME, "Disconnect");
+      const confirm = within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Disconnect",
+      });
+      await waitFor(() => expect(confirm).toHaveProperty("disabled", false));
+      await holdingNotifications(async () => {
+        await act(async () => {
+          fireEvent.click(confirm);
+          fireEvent.click(confirm);
+          await Promise.resolve();
+        });
+      });
+      await settled(harness);
+
+      expect(authnWritesSince(harness, 0)).toEqual([
+        removes
+          ? {
+              method: "DELETE",
+              path: SERVER_PATH,
+              body: {
+                catalogueId: "linear",
+                actionSnapshot: service.actionSnapshot,
+              },
+            }
+          : {
+              method: "POST",
+              path: DISCONNECT_PATH,
+              body: { actionSnapshot: service.actionSnapshot },
+            },
+      ]);
+      if (removes)
+        await waitFor(() => expect(screen.queryByText(NAME)).toBeNull());
+    },
+  );
+
+  it("speaks of your bots in Personal", async () => {
+    const { harness } = mountHandNamed("browser", "disconnected");
+    const source = poolSource("owner");
+    if (source.kind !== "pool") throw new Error("poolSource reads the pool");
+    render(
+      <ConfigurationSourceContext.Provider
+        value={{ ...source, configuration: "personal" }}
+      >
+        <EnvironmentMcpServersPage />
+      </ConfigurationSourceContext.Provider>,
+      { wrapper: harness.Wrapper },
+    );
+
+    await press(NAME, "Disconnect");
+
+    expect(
+      within(screen.getByRole("dialog", { name: TITLE })).getByText(
+        "Your bots stop working with work-linear.",
+      ),
+    ).toBeTruthy();
+  });
+});

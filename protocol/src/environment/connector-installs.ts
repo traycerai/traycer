@@ -519,6 +519,7 @@ const THIS_ACCOUNT = "this account";
 
 export const GITHUB_ACCOUNT_COPY = {
   connect: "Connect",
+  reconnect: "Reconnect",
   disconnect: "Disconnect",
   connected: "Connected",
   account: "GitHub account",
@@ -613,6 +614,20 @@ export function githubAccountActions(
           }
         : none;
   }
+}
+
+/**
+ * Whether GitHub stands with the connected services: by an account that is
+ * connected or off. A request alone doesn't hold it.
+ */
+export function githubStandsConnected(
+  accounts: readonly Pick<GithubConnectorAccount, "status" | "statusReason">[],
+): boolean {
+  return accounts.some(
+    (account) =>
+      account.status === "connected" ||
+      githubAccountActions(account.status, account.statusReason).disconnect,
+  );
 }
 
 export const githubCommittedLinkSchema = lazySchema(() =>

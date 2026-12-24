@@ -52,6 +52,23 @@ export function ownedCatalogueId(
   return null;
 }
 
+/**
+ * The workspace name a service's row shows: its connected bot's. A search
+ * finds the row by this name and by no other the service once had.
+ */
+export function connectorShownAccount(
+  service: EnvironmentConnectorSummary | undefined,
+): string | null {
+  if (service?.events?.status !== "connected") return null;
+  return (
+    service.events.installs.find(
+      (install) =>
+        install.id === service.actionSnapshot.install?.installKey &&
+        install.status === "connected",
+    )?.vendorAccountLabel ?? null
+  );
+}
+
 export function isManagedElsewhere(
   events: EnvironmentConnectorSummary["events"],
 ): boolean {

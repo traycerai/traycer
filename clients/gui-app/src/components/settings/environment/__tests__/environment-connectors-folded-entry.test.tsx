@@ -413,11 +413,30 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
   });
 
   it("asks before its service's Disconnect, which ends the bot's connection", async () => {
-    const { harness } = await mountReconnect({});
+    // Named by hand: the row, and so its question, still say the service.
+    const { harness } = mountLinear({
+      name: "work-linear",
+      bot: "connected",
+      entry: true,
+      github: [],
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await waitFor(() =>
+      expect(rowActions(requireSingleItem("Linear"))).toEqual([
+        "Reconnect",
+        "Disconnect",
+      ]),
+    );
+    await settled(harness);
     const start = sentSoFar(harness);
 
     await press("Linear", "Disconnect");
-    await screen.findByRole("dialog", { name: "Disconnect Linear?" });
+    const question = within(
+      await screen.findByRole("dialog", { name: "Disconnect Linear?" }),
+    );
+    expect(
+      question.queryByText("Bots in Acme stop working with Linear."),
+    ).not.toBeNull();
     await settled(harness);
     expect(sentSince(harness, start)).toEqual({ cloud: [], host: [] });
     confirmDisconnect();
