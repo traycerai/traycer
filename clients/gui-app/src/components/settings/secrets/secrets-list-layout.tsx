@@ -3,6 +3,7 @@ import { ChevronRight, TriangleAlert } from "lucide-react";
 import { ignoreHeldEnter } from "@/components/settings/secrets/use-secret-value-draft";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
 
 /*
@@ -11,9 +12,12 @@ import { cn } from "@/lib/utils";
  * the same lines in every row whatever the names' lengths. The edge tracks
  * carry the row's own padding, which a subgrid takes out of them. On a phone
  * the date and the menu stay on the name's line and the rest drops under it.
+ *
+ * While rows can be selected, `--secrets-select` widens that padding at the
+ * start of every row, and a row's box sits in it: the columns stay the same.
  */
 const LIST_COLUMNS =
-  "grid-cols-[calc(1rem+(--spacing(3)))_minmax(0,1fr)_max-content_calc(2rem+(--spacing(1)))] gap-x-2.5 sm:grid-cols-[calc(1rem+(--spacing(4)))_minmax(0,max-content)_minmax(0,1fr)_auto_max-content_calc(2rem+(--spacing(2)))] sm:gap-x-3";
+  "grid-cols-[calc(1rem+(--spacing(3))+var(--secrets-select))_minmax(0,1fr)_max-content_calc(2rem+(--spacing(1)))] gap-x-2.5 sm:grid-cols-[calc(1rem+(--spacing(4))+var(--secrets-select))_minmax(0,max-content)_minmax(0,1fr)_auto_max-content_calc(2rem+(--spacing(2)))] sm:gap-x-3";
 
 const LIST_FRAME = cn(
   "grid w-full divide-y divide-border/75 overflow-hidden rounded-lg border border-border",
@@ -21,16 +25,23 @@ const LIST_FRAME = cn(
 );
 
 const LIST_ROW =
-  "col-span-full grid grid-cols-subgrid items-center pr-1 pl-3 sm:pr-2 sm:pl-4";
+  "group/secret-row col-span-full grid grid-cols-subgrid items-center pr-1 pl-[calc((--spacing(3))+var(--secrets-select))] sm:pr-2 sm:pl-[calc((--spacing(4))+var(--secrets-select))]";
+
+const NOT_SELECTABLE = "[--secrets-select:0px]";
+// The bar over the selected secrets covers the foot of the scroller: a control
+// focused from the keyboard scrolls clear of it.
+const SELECTABLE = "[--secrets-select:--spacing(7)] **:scroll-mb-28";
 
 export function SecretsListFrame(props: {
   readonly label: string;
   readonly testId: string;
+  /** Rows start with a box. */
+  readonly selectable: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   return (
     <ul
-      className={LIST_FRAME}
+      className={cn(LIST_FRAME, props.selectable ? SELECTABLE : NOT_SELECTABLE)}
       aria-label={props.label}
       data-testid={props.testId}
     >
@@ -57,6 +68,36 @@ export function SecretsListRow(props: {
     >
       {props.children}
     </li>
+  );
+}
+
+/**
+ * The row's box, faint until the row is hovered or focused or the box is
+ * checked, as on Worktrees.
+ */
+export function SecretsListRowSelect(props: {
+  readonly name: string;
+  readonly checked: boolean;
+  readonly disabled: boolean;
+  readonly onToggle: () => void;
+}): ReactNode {
+  return (
+    <span
+      className={cn(
+        "relative col-start-1 row-start-1 -ml-(--secrets-select) flex w-4 justify-self-start transition-opacity",
+        !props.checked &&
+          "opacity-40 group-focus-within/secret-row:opacity-100 group-hover/secret-row:opacity-100",
+      )}
+    >
+      <Checkbox
+        checked={props.checked}
+        disabled={props.disabled}
+        aria-label={`Select ${props.name}`}
+        className="after:absolute after:-inset-x-2.5 after:-inset-y-3.5"
+        onCheckedChange={props.onToggle}
+        data-testid="secret-row-select"
+      />
+    </span>
   );
 }
 
@@ -241,7 +282,7 @@ export function SecretsListReadFailure(props: {
   return (
     <ul
       role={inList ? undefined : "none"}
-      className={inList ? LIST_FRAME : undefined}
+      className={inList ? cn(LIST_FRAME, NOT_SELECTABLE) : undefined}
       aria-label={inList ? "Saved secrets" : undefined}
       data-testid={inList ? "secrets-page-error-list" : undefined}
     >

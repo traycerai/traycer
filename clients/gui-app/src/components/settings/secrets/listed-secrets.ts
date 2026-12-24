@@ -1,3 +1,8 @@
+import type {
+  ListedSecret,
+  SecretsList,
+} from "@traycer-clients/shared/environment/configuration-secrets";
+
 /**
  * Whether the Secrets page lists a secret. A model provider's key is set and
  * cleared on that provider's page, so it never appears here. The list read
@@ -25,6 +30,25 @@ export function isEnvironmentListedSecret(secret: {
   readonly kind: string;
 }): boolean {
   return isListedSecret(secret) && !SIGN_IN_KINDS.has(secret.kind);
+}
+
+/**
+ * The key a create saved although its answer was lost: one the list names now
+ * that was not in `before`, the list its press was made on. A key that already
+ * had the name proves nothing, and neither does an unknown `before`.
+ */
+export function secretSavedSince(
+  before: SecretsList | null,
+  now: SecretsList,
+  name: string,
+): ListedSecret | null {
+  if (before === null) return null;
+  const known = new Set(before.secrets.map((secret) => secret.secretId));
+  return (
+    now.secrets.find(
+      (secret) => secret.name === name && !known.has(secret.secretId),
+    ) ?? null
+  );
 }
 
 /** Connect owns these values and their lifetime, regardless of the displayed name. */

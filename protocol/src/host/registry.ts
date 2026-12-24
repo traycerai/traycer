@@ -530,8 +530,10 @@ import {
   commentsListThreadsV11,
   commentsListThreadsV12,
   commentsListThreadsV13,
+  commentsListThreadsV14,
   commentsListThreadsUpgradeV11ToV12,
   commentsListThreadsUpgradeV12ToV13,
+  commentsListThreadsUpgradeV13ToV14,
   commentsListThreadsUpgradeV10ToV11,
   commentsSetThreadStatusV10,
 } from "@traycer/protocol/host/comments/contracts";
@@ -807,6 +809,7 @@ import {
   draftsListUpgradeV21ToV22,
   draftsListDowngradeV22ToV10,
   draftsMutateWholeV10,
+  draftsFindFilesV10,
   draftsPutBlobUpgradeV10ToV11,
   draftsPutBlobUpgradeV11ToV12,
   draftsPutBlobV10,
@@ -947,9 +950,11 @@ import {
   epicCreateCommentThreadV12,
   epicCreateCommentThreadV13,
   epicCreateCommentThreadV14,
+  epicCreateCommentThreadV15,
   epicCreateCommentThreadUpgradeV11ToV12,
   epicCreateCommentThreadUpgradeV12ToV13,
   epicCreateCommentThreadUpgradeV13ToV14,
+  epicCreateCommentThreadUpgradeV14ToV15,
   epicCreateCommentThreadUpgradeV10ToV11,
   epicCreateV10,
   epicCreateV11,
@@ -1033,8 +1038,10 @@ import {
   epicListCommentThreadsV11,
   epicListCommentThreadsV12,
   epicListCommentThreadsV13,
+  epicListCommentThreadsV14,
   epicListCommentThreadsUpgradeV11ToV12,
   epicListCommentThreadsUpgradeV12ToV13,
+  epicListCommentThreadsUpgradeV13ToV14,
   epicListCommentThreadsUpgradeV10ToV11,
   epicReadChatAttachmentUpgradeV10ToV11,
   epicReadChatAttachmentV10,
@@ -1133,6 +1140,7 @@ import {
   epicStateSubscribeV15,
   epicStateSubscribeV16,
   epicStateSubscribeV17,
+  epicStateSubscribeV18,
   epicStateSubscribeV20,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscribe";
@@ -1420,6 +1428,7 @@ import {
   resourcesSubscribeV15,
   resourcesSubscribeV16,
   resourcesSubscribeV17,
+  resourcesSubscribeV18,
   resourcesKillV10,
   resourcesListLocalServersDowngradeV20ToV10,
   resourcesListLocalServersUpgradeV10ToV20,
@@ -1665,12 +1674,15 @@ import {
 import {
   worktreeGetAutoCleanupPolicyRequestSchema,
   worktreeGetAutoCleanupPolicyResponseSchema,
+  worktreeAutoCleanupPolicyStateSchemaV10,
   worktreeSetAutoCleanupPolicyRequestSchema,
+  worktreeSetAutoCleanupPolicyRequestSchemaV10,
   worktreeSetAutoCleanupPolicyResponseSchema,
   worktreeListAutoCleanupRunsRequestSchema,
   worktreeListAutoCleanupRunsResponseSchema,
   worktreeGetAutoCleanupRunRequestSchema,
   worktreeGetAutoCleanupRunResponseSchema,
+  worktreeGetAutoCleanupRunResponseSchemaV10,
 } from "@traycer/protocol/host/worktree-auto-cleanup-schemas";
 import {
   snapshotsClearLocalSnapshotsRequestSchema,
@@ -2562,14 +2574,50 @@ export const worktreeGetAutoCleanupPolicyV10 = defineRpcContract({
   method: "worktree.getAutoCleanupPolicy",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: worktreeGetAutoCleanupPolicyRequestSchema,
+  responseSchema: worktreeAutoCleanupPolicyStateSchemaV10,
+});
+
+// `@1.1` adds the policy's `scope`. A `@1.0` host only removes proven-safe
+// worktrees, which is what `proven` names.
+export const worktreeGetAutoCleanupPolicyV11 = defineRpcContract({
+  method: "worktree.getAutoCleanupPolicy",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: worktreeGetAutoCleanupPolicyRequestSchema,
   responseSchema: worktreeGetAutoCleanupPolicyResponseSchema,
+});
+export const worktreeGetAutoCleanupPolicyUpgradeV10ToV11 = defineUpgradePath<
+  typeof worktreeGetAutoCleanupPolicyV10,
+  typeof worktreeGetAutoCleanupPolicyV11
+>({
+  from: worktreeGetAutoCleanupPolicyV10.schemaVersion,
+  to: worktreeGetAutoCleanupPolicyV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, scope: "proven" }),
 });
 
 export const worktreeSetAutoCleanupPolicyV10 = defineRpcContract({
   method: "worktree.setAutoCleanupPolicy",
   schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: worktreeSetAutoCleanupPolicyRequestSchemaV10,
+  responseSchema: worktreeAutoCleanupPolicyStateSchemaV10,
+});
+
+// `@1.1` adds `scope` to the write and its answer. A `@1.0` client's screen
+// promises proven-safe removals only, so its write saves `proven`.
+export const worktreeSetAutoCleanupPolicyV11 = defineRpcContract({
+  method: "worktree.setAutoCleanupPolicy",
+  schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: worktreeSetAutoCleanupPolicyRequestSchema,
   responseSchema: worktreeSetAutoCleanupPolicyResponseSchema,
+});
+export const worktreeSetAutoCleanupPolicyUpgradeV10ToV11 = defineUpgradePath<
+  typeof worktreeSetAutoCleanupPolicyV10,
+  typeof worktreeSetAutoCleanupPolicyV11
+>({
+  from: worktreeSetAutoCleanupPolicyV10.schemaVersion,
+  to: worktreeSetAutoCleanupPolicyV11.schemaVersion,
+  upgradeRequest: (request) => ({ ...request, scope: "proven" }),
+  upgradeResponse: (response) => ({ ...response, scope: "proven" }),
 });
 
 /**
@@ -2590,7 +2638,24 @@ export const worktreeGetAutoCleanupRunV10 = defineRpcContract({
   method: "worktree.getAutoCleanupRun",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: worktreeGetAutoCleanupRunRequestSchema,
+  responseSchema: worktreeGetAutoCleanupRunResponseSchemaV10,
+});
+
+// `@1.1` lets a target's `tierAtSelection` be `review`.
+export const worktreeGetAutoCleanupRunV11 = defineRpcContract({
+  method: "worktree.getAutoCleanupRun",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: worktreeGetAutoCleanupRunRequestSchema,
   responseSchema: worktreeGetAutoCleanupRunResponseSchema,
+});
+export const worktreeGetAutoCleanupRunUpgradeV10ToV11 = defineUpgradePath<
+  typeof worktreeGetAutoCleanupRunV10,
+  typeof worktreeGetAutoCleanupRunV11
+>({
+  from: worktreeGetAutoCleanupRunV10.schemaVersion,
+  to: worktreeGetAutoCleanupRunV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const worktreeSetRepoScriptsV10 = defineRpcContract({
@@ -8988,7 +9053,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "comments.listThreads": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: commentsListThreadsV10,
@@ -9012,6 +9077,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: commentsListThreadsV13,
           upgradeFromPreviousVersion: commentsListThreadsUpgradeV12ToV13,
           responseGrowthProjectionGated: true,
+        },
+        4: {
+          contract: commentsListThreadsV14,
+          upgradeFromPreviousVersion: commentsListThreadsUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},
@@ -11032,7 +11101,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.createCommentThread": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: epicCreateCommentThreadV10,
@@ -11060,6 +11129,12 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         4: {
           contract: epicCreateCommentThreadV14,
           upgradeFromPreviousVersion: epicCreateCommentThreadUpgradeV13ToV14,
+        },
+        // 1.5 adds the drawn item a point is on. An older host drops it and
+        // saves a comment on the spot, so the app needs no check.
+        5: {
+          contract: epicCreateCommentThreadV15,
+          upgradeFromPreviousVersion: epicCreateCommentThreadUpgradeV14ToV15,
         },
       },
       downgradePathsFromLatest: {},
@@ -11159,7 +11234,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.listCommentThreads": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: epicListCommentThreadsV10,
@@ -11181,6 +11256,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListCommentThreadsV13,
           upgradeFromPreviousVersion: epicListCommentThreadsUpgradeV12ToV13,
           responseGrowthProjectionGated: true,
+        },
+        4: {
+          contract: epicListCommentThreadsV14,
+          upgradeFromPreviousVersion: epicListCommentThreadsUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},
@@ -13570,11 +13649,16 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "worktree.getAutoCleanupPolicy": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: worktreeGetAutoCleanupPolicyV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: worktreeGetAutoCleanupPolicyV11,
+          upgradeFromPreviousVersion:
+            worktreeGetAutoCleanupPolicyUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -13583,11 +13667,16 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "worktree.setAutoCleanupPolicy": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: worktreeSetAutoCleanupPolicyV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: worktreeSetAutoCleanupPolicyV11,
+          upgradeFromPreviousVersion:
+            worktreeSetAutoCleanupPolicyUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -13609,11 +13698,18 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "worktree.getAutoCleanupRun": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: worktreeGetAutoCleanupRunV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: worktreeGetAutoCleanupRunV11,
+          upgradeFromPreviousVersion: worktreeGetAutoCleanupRunUpgradeV10ToV11,
+          // `review` is response value growth; the dispatcher serves a 1.0
+          // caller `projectAutoCleanupRunResponseToV10`.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -14866,6 +14962,19 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
         1: {
           contract: draftsReadBlobV11,
           upgradeFromPreviousVersion: draftsReadBlobUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "drafts.findFiles": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: draftsFindFilesV10,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -16852,7 +16961,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // released floor (`released-floor.ts`), which is fail-closed on the name set.
   "epic.state.subscribe": {
     1: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
         0: {
           contract: epicStateSubscribeV10,
@@ -16878,6 +16987,8 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         // 1.7's tickets and stories gain the cancelled status; the host sends
         // a pre-1.7 subscriber complete instead.
         7: { contract: epicStateSubscribeV17 },
+        // 1.8's thread rows gain the drawn item a comment is on.
+        8: { contract: epicStateSubscribeV18 },
       },
     },
     // `@2` drops the artifact rows and tombstones, which ride
@@ -17386,7 +17497,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
 const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   "resources.subscribe": {
     1: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
         0: {
           contract: resourcesSubscribeV10,
@@ -17419,6 +17530,11 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         },
         7: {
           contract: resourcesSubscribeV17,
+        },
+        // @1.8 lets a client ask for current process names just before it
+        // shows them.
+        8: {
+          contract: resourcesSubscribeV18,
         },
       },
     },

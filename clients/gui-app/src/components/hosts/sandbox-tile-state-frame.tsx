@@ -51,6 +51,7 @@ import { TileDoorCoverLayer } from "@/components/hosts/tile-door-cover";
 import { useTileDoorCover } from "@/hooks/host/use-tile-door-cover";
 import { useHoldNobodySignedInSession } from "@/hooks/host/use-hold-nobody-signed-in-session";
 import type { DoorStateCoverVariant } from "@/lib/host/window-narration";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 
 /**
  * Wraps a tile's body and carries its team-host disclosure. On a sandbox host
@@ -380,6 +381,7 @@ function SandboxTileWakeButton(props: {
           shown?.kind === "failed" && shown.verb !== "destroy" ? shown : null
         }
         busy={pending}
+        onDetails={() => requestSandboxPage(props.summary.id, null)}
         onRetry={(pressed) => {
           if (pressed !== "destroy") verb.mutate(pressed);
         }}

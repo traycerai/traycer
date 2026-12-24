@@ -492,6 +492,10 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       selectTextRange(params);
       return {};
     },
+    "traycer/canvas/clear-text-selection": () => {
+      window.getSelection()?.removeAllRanges();
+      return {};
+    },
     "traycer/canvas/retype-at": retypeAt,
     "traycer/canvas/set-text-selection-target": setTextSelectionTarget,
     "traycer/canvas/describe-element": describeElement,

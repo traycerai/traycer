@@ -129,19 +129,21 @@ export class ViewReplicaStore {
       return;
     }
     const parts = service.split(page);
+    const written: ViewReplicaStoredRecord = {
+      version: 1,
+      key,
+      identity,
+      shell: parts.shell,
+      rows: parts.rows,
+      withdrawnScopes: [],
+      savedAt: stamp.observedAt,
+      sourceGeneration: stamp.sourceGeneration,
+    };
     const record = fenceRecord(
-      {
-        version: 1,
-        key,
-        identity,
-        shell: parts.shell,
-        rows: parts.rows,
-        withdrawnScopes: [],
-        savedAt: stamp.observedAt,
-        sourceGeneration: stamp.sourceGeneration,
-      },
+      written,
       this.#metaFor(address.accountId).withdrawals,
     );
+    if (record === written) service.holdWritten(record, page);
     // One slot holds one page: a page under a superseded epoch or canonical
     // version is unreachable once this one exists, so it goes now.
     const slot = viewReplicaSlotKey(address);

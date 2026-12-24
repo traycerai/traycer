@@ -181,7 +181,7 @@ import {
   type SandboxStagingSurface,
 } from "@/components/composer/use-sandbox-staging";
 import type { HostSwitcherComposerMode } from "@/components/settings/host-scope/host-switcher";
-import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
+import { useAwaitsHostOnStartPage } from "@/components/layout/host-readiness-controller-context";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 /**
@@ -731,8 +731,7 @@ function useWorkspaceControlsDisablement(
   readonly disabled: boolean;
   readonly disabledReason: string | null;
 } {
-  const { startPageAwaitingHost } = useHostReadinessController();
-  const hostStarting = startPageAwaitingHost && surface === "landing";
+  const hostStarting = useAwaitsHostOnStartPage(surface === "landing");
   return {
     disabled: propDisabled || hostStarting,
     disabledReason: hostStarting ? HOST_PROGRESS_IDLE_HEADING : null,
@@ -748,7 +747,7 @@ function useActiveHostRows(args: {
   readonly localHost: LocalHostReading;
   readonly surface: WorktreeStagingKey["surface"];
 }): ActiveHostRows {
-  const { startPageAwaitingHost } = useHostReadinessController();
+  const hostStarting = useAwaitsHostOnStartPage(args.surface === "landing");
   // The directory's retained id: known before this machine's row is listed,
   // and kept while its host is down.
   const localHostId = useReactiveLocalHostId();
@@ -756,8 +755,7 @@ function useActiveHostRows(args: {
   // the composer gets its host as soon as the authority dials it.
   const awaitedLocalHostId =
     args.following &&
-    startPageAwaitingHost &&
-    args.surface === "landing" &&
+    hostStarting &&
     (!args.localHost.running || args.localHost.settingUp)
       ? localHostId
       : null;

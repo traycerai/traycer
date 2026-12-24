@@ -52,7 +52,7 @@ import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-th
 import { useArtboardEdit } from "@/components/canvas-artifact/use-artboard-edit";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import {
-  registerOpenDraftDiscard,
+  registerOpenDraftBox,
   ownsAnchoredDraft,
   useAnchoredDraftStore,
   type AnchoredCommentDraft,
@@ -86,18 +86,24 @@ export interface AnchoredDraftTidInsertion {
  * A comment started anywhere in the task, this view included, would replace
  * this draft, and neither a pick inside a page nor a draft out of sight meets a
  * press outside the box: it answers through `dismiss`, which asks before
- * dropping typed text.
+ * dropping typed text. One that keeps the draft hands the keyboard back
+ * through `focus`.
  */
-function useDiscardForReplacement(
+function useOpenDraftBox(
   epicId: string,
   draft: AnchoredCommentDraft | null,
-  dismiss: () => boolean,
+  box: { readonly dismiss: () => boolean; readonly focus: () => void },
 ): void {
-  const discard = useEffectEvent((): boolean => dismiss());
+  const discard = useEffectEvent((): boolean => box.dismiss());
+  const focus = useEffectEvent((): void => box.focus());
   const draftId = draft?.draftId ?? null;
   useEffect(() => {
     if (draftId === null) return;
-    return registerOpenDraftDiscard(epicId, draftId, () => discard());
+    return registerOpenDraftBox(epicId, {
+      draftId,
+      discard: () => discard(),
+      focus: () => focus(),
+    });
   }, [epicId, draftId]);
 }
 
@@ -277,7 +283,10 @@ export function AnchoredDraftPopover(
     event.stopImmediatePropagation();
   });
   const hasDraft = draft !== null;
-  useDiscardForReplacement(epicId, draft, dismiss);
+  useOpenDraftBox(epicId, draft, {
+    dismiss,
+    focus: () => composer.current?.focus(),
+  });
   // The composer below is the only copy of what the reader typed, so a
   // transcript row the draft lives in stays mounted while it is open, raised
   // or not: a list that virtualized the row away would take the text with it.

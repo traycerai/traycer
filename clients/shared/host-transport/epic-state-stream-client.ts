@@ -46,6 +46,7 @@ import {
   epicStateSubscribeServerFrameSchemaV15,
   epicStateSubscribeServerFrameSchemaV16,
   epicStateSubscribeServerFrameSchemaV17,
+  epicStateSubscribeServerFrameSchemaV18,
   epicStateSubscribeServerFrameSchemaV20,
   epicStateSubscribeV10,
   epicStateSubscribeV20,
@@ -80,6 +81,7 @@ const STATE_V1_FRAMES_BY_MINOR = [
   epicStateSubscribeServerFrameSchemaV15,
   epicStateSubscribeServerFrameSchemaV16,
   epicStateSubscribeServerFrameSchemaV17,
+  epicStateSubscribeServerFrameSchemaV18,
 ] as const;
 
 export type EpicStateServerFrame = z.infer<
@@ -259,9 +261,9 @@ export class EpicStateStreamClient {
       return;
     }
     if (version?.major !== 1) return;
-    // `@1.7` first: it accepts a cancelled status and preserves markdown body
-    // metadata and comment anchors. Trying an older schema first can reject
-    // new values or silently strip metadata.
+    // `@1.8` first: it accepts a cancelled status and preserves markdown body
+    // metadata and whole comment anchors. Trying an older schema first can
+    // reject new values or silently strip metadata.
     const parsed =
       this.requiredMajor === undefined
         ? parseLegacyStateFrame(envelope)
@@ -295,7 +297,7 @@ export class EpicStateStreamClient {
 }
 
 function parseLegacyStateFrame(envelope: StreamFrameEnvelope) {
-  const latest = epicStateSubscribeServerFrameSchemaV17.safeParse(envelope);
+  const latest = epicStateSubscribeServerFrameSchemaV18.safeParse(envelope);
   return latest.success
     ? latest
     : epicStateSubscribeServerFrameSchemaV11.safeParse(envelope);

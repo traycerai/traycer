@@ -3,7 +3,7 @@ import type { EpicNodeKind } from "@/lib/artifacts/node-display";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 /**
- * The tint Settings ▸ Appearance gives a node kind's static glyph: the
+ * The tint Settings' Icon colors gives a node kind's static glyph: the
  * per-type colour under `byType`, the muted class under `none`.
  *
  * The colour travels as a custom property rather than as `color`, the same way

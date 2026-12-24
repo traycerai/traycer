@@ -240,7 +240,7 @@ export const sandboxMutationKeys = {
   // Per host: Settings' `Retry applying` on one listed sandbox.
   repairGuestConfigurationOn: (hostId: string) =>
     ["host.sandbox.repairGuestConfiguration", hostId] as const,
-  // Per account: Settings' `Destroy all idle` over the filtered rows.
+  // Per account: Settings' batch Destroy over the ticked rows.
   destroyBatch: (userId: string | null) =>
     ["auth", "sandbox", "destroy-batch", userId] as const,
 };

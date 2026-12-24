@@ -54,7 +54,7 @@ export function TerminalCursorStylePicker(
               className={cn(
                 "grid h-8 w-11 place-items-center rounded-sm transition-colors",
                 active
-                  ? "bg-card text-foreground shadow-sm"
+                  ? "bg-foreground/8 text-foreground dark:bg-foreground/15"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >

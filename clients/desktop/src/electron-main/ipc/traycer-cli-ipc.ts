@@ -66,6 +66,18 @@ function optionalStringArray(
 
 const CONFIG_INVALID_VALUE = "E_CONFIG_INVALID_VALUE";
 const CONFIG_MISSING_KEY = "E_CONFIG_MISSING_KEY";
+const CONFIG_TEAM_HOST = "E_CONFIG_TEAM_HOST";
+const AUTH_NO_CREDENTIALS = "E_AUTH_NO_CREDENTIALS";
+
+/** Refusals any save can end in, told by code: the command's line can name a team. */
+const SAVE_REFUSALS = [
+  {
+    code: CONFIG_TEAM_HOST,
+    displayMessage:
+      "This computer belongs to a team. Change this in Settings \u25B8 your team.",
+  },
+  { code: AUTH_NO_CREDENTIALS, displayMessage: "Sign in to change this." },
+] as const;
 
 interface ConfigCliFailure {
   readonly code: typeof CONFIG_INVALID_VALUE | typeof CONFIG_MISSING_KEY;
@@ -76,7 +88,9 @@ interface ConfigCliFailure {
 /** Known CLI copy whose dynamic values have been prepared for display. */
 export class ConfigCliDisplayError extends Error {
   constructor(
-    readonly code: ConfigCliFailure["code"],
+    readonly code:
+      | ConfigCliFailure["code"]
+      | (typeof SAVE_REFUSALS)[number]["code"],
     message: string,
   ) {
     super(message);
@@ -116,12 +130,17 @@ async function runConfigMutation(
       typeof error.stderr === "string"
     ) {
       // A piped CLI emits its terminal domain error with a code suffix.
-      // Only an exact known line can select a display message.
+      // Only an exact known line, or a save refusal's code, can select a
+      // display message.
       const terminalLine = error.stderr.trimEnd().split(/\r?\n/).at(-1);
-      const known = knownFailures.find(
-        ({ code, message }) =>
-          terminalLine === `error: ${message} [code=${code}]`,
-      );
+      const known =
+        knownFailures.find(
+          ({ code, message }) =>
+            terminalLine === `error: ${message} [code=${code}]`,
+        ) ??
+        SAVE_REFUSALS.find(({ code }) =>
+          terminalLine?.endsWith(` [code=${code}]`),
+        );
       if (known !== undefined)
         throw new ConfigCliDisplayError(known.code, known.displayMessage);
     }
@@ -217,11 +236,7 @@ export function registerTraycerCliIpc(bridge: RunnerIpcBridge): void {
   );
 
   bridge.handleInvoke(RunnerHostInvoke.traycerConfigShellReset, async () => {
-    await runTraycerCli({
-      args: ["config", "shell", "reset"],
-      maxBuffer: 64 * 1024,
-      timeoutMs: 10_000,
-    });
+    await runConfigMutation(["config", "shell", "reset"], []);
   });
 
   bridge.handleInvoke(RunnerHostInvoke.traycerConfigShellList, async () => {
