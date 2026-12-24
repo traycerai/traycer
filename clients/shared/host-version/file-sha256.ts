@@ -46,6 +46,12 @@ const NO_FILE_CODES: ReadonlySet<string> = new Set([
   "EISDIR",
 ]);
 
+/** Whether a read failed because no file is there, not because it was refused. */
+export function isNoFileError(cause: unknown): boolean {
+  const code = errorCode(cause);
+  return code !== null && NO_FILE_CODES.has(code);
+}
+
 /**
  * A machine that goes down in the middle of an update can leave a file with
  * the right name and nothing, or half of it, inside.
@@ -64,7 +70,6 @@ export async function executableState(
         : (await hashFileSha256(path, null)) === attestedSha256;
     return matches ? "whole" : "damaged";
   } catch (cause) {
-    const code = errorCode(cause);
-    return code !== null && NO_FILE_CODES.has(code) ? "damaged" : "unread";
+    return isNoFileError(cause) ? "damaged" : "unread";
   }
 }

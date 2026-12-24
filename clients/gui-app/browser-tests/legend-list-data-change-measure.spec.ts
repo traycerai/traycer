@@ -12,9 +12,12 @@ declare global {
   interface Window {
     __shiftOnNextScroll?: () => void;
     __sizesInShiftCommit?: () => number;
+    __growDrawnRow?: (index: number) => void;
     __paintedFaults?: (list: Element) => string[];
     /** The faults of the first layout seen with the new window. */
     __faultsAtShift?: string[];
+    /** Where the list put the view when the new window arrived. */
+    __heldAt?: number;
   }
 }
 
@@ -142,4 +145,66 @@ test("the commit that brings a window lays out the sizes measured in it", async 
   await scrollAndShift(page, 103, 600);
 
   expect(await page.evaluate(() => window.__faultsAtShift)).toEqual([]);
+});
+
+test("a reader back at the top before the list's own move is reported still sees rows", async ({
+  page,
+}) => {
+  await openList(page, "?prepend");
+  const list = page.getByTestId("list");
+
+  // The first scroll since the load reads no scroll velocity, so no later pass
+  // for a scroll that settled redraws the rows. At the top the earlier rows
+  // arrive and the list moves the view down with the row in it. The observer
+  // runs once that commit is over and before the frame that reports the move,
+  // where a wheel on a busy page can take the view back.
+  await list.evaluate((node) => {
+    const pane = node.closest("[data-window-first]");
+    if (pane === null) throw new Error("the list has no window pane");
+    new MutationObserver((_records, observer) => {
+      observer.disconnect();
+      window.__heldAt = node.scrollTop;
+      node.scrollTop = 0;
+    }).observe(pane, { attributeFilter: ["data-window-first"] });
+    window.__shiftOnNextScroll?.();
+    node.scrollTop = 0;
+  });
+  await expect(page.locator("[data-window-first]")).toHaveAttribute(
+    "data-window-first",
+    "80",
+  );
+  await nextFrames(page, 8);
+
+  expect(await page.evaluate(() => window.__heldAt)).toBeGreaterThan(700);
+  expect(await list.evaluate((node) => node.scrollTop)).toBe(0);
+  expect(await paintedFaults(page)).toEqual([]);
+});
+
+test("a reader who goes to the top and back while a row above grows still sees rows", async ({
+  page,
+}) => {
+  await openList(page, "?prepend");
+  const list = page.getByTestId("list");
+  await list.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  await nextFrames(page, 8);
+  expect(await paintedFaults(page)).toEqual([]);
+
+  // Home, a row above the view growing with it, then End, all before the frame
+  // that reports a scroll: the list lays its rows out for the top, and the only
+  // offset it is then told of is a pixel from the last one it was told of.
+  await list.evaluate((node) => {
+    node.scrollTop = 0;
+    window.__growDrawnRow?.(150);
+    node.scrollTop = node.scrollHeight;
+  });
+  await nextFrames(page, 8);
+
+  expect(
+    await list.evaluate(
+      (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
+    ),
+  ).toBeLessThan(1);
+  expect(await paintedFaults(page)).toEqual([]);
 });

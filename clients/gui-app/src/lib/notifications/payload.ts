@@ -43,6 +43,7 @@ import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-sco
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { openA2aReviewQueue } from "@/lib/a2a-review/open-a2a-review-queue";
+import { requestSandboxesPageConfiguration } from "@/stores/sandboxes/sandboxes-page-store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
@@ -58,7 +59,8 @@ export type NotificationPayloadKind =
   | "browserSession"
   | "hostSurface"
   | "a2aReviewQueue"
-  | "taskMoveRequest";
+  | "taskMoveRequest"
+  | "sandboxSetup";
 
 export interface SessionNotificationPayload {
   readonly kind: "session";
@@ -154,6 +156,17 @@ export interface TaskMoveRequestNotificationPayload {
   readonly moveId: string;
 }
 
+/**
+ * An environment's sandbox setup in Settings, scrolled to `anchor` in it. For a
+ * notice about a setup with no chat to open. Like the review queue it comes
+ * from the cloud and names no host.
+ */
+export interface SandboxSetupNotificationPayload {
+  readonly kind: "sandboxSetup";
+  readonly environmentId: string;
+  readonly anchor: string;
+}
+
 export interface TerminalNotificationPayload {
   readonly kind: "terminal";
   readonly epicId: string;
@@ -232,7 +245,8 @@ export type NotificationPayload =
   | BrowserSessionNotificationPayload
   | HostSurfaceNotificationPayload
   | A2aReviewQueueNotificationPayload
-  | TaskMoveRequestNotificationPayload;
+  | TaskMoveRequestNotificationPayload
+  | SandboxSetupNotificationPayload;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
@@ -349,13 +363,18 @@ function parseChatTranscriptAnchor(
   };
 }
 
-function parseA2aReviewQueuePayload(
+/** A destination in an environment; null for any other kind. */
+function parseEnvironmentPayload(
   value: Record<string, unknown>,
-): A2aReviewQueueNotificationPayload | null {
+): A2aReviewQueueNotificationPayload | SandboxSetupNotificationPayload | null {
+  const { kind } = value;
   const environmentId = readString(value.environmentId);
-  return environmentId === null
-    ? null
-    : { kind: "a2aReviewQueue", environmentId };
+  if (environmentId === null) return null;
+  if (kind === "a2aReviewQueue") return { kind, environmentId };
+  const anchor = readString(value.anchor);
+  return kind === "sandboxSetup" && anchor !== null
+    ? { kind, environmentId, anchor }
+    : null;
 }
 
 function parseTaskMoveRequestPayload(
@@ -561,12 +580,10 @@ export function parseNotificationPayload(
     case "feedback_draft":
     case "feedbackDraft":
       return parseFeedbackDraftPayload(value);
-    case "a2aReviewQueue":
-      return parseA2aReviewQueuePayload(value);
     case "taskMoveRequest":
       return parseTaskMoveRequestPayload(value);
     default:
-      return null;
+      return parseEnvironmentPayload(value);
   }
 }
 
@@ -595,6 +612,7 @@ export function isNotificationPayloadRoutable(
     case "hostSurface":
     case "a2aReviewQueue":
     case "taskMoveRequest":
+    case "sandboxSetup":
       return true;
     case "approval":
       return payload.epicId !== undefined && payload.chatId !== undefined;
@@ -761,6 +779,18 @@ export function routeNotificationForHost(
         hostId: null,
         environmentId: payload.environmentId,
       });
+      return true;
+    case "sandboxSetup":
+      requestSandboxesPageConfiguration({
+        kind: "setup",
+        environmentId: payload.environmentId,
+        anchor: payload.anchor,
+      });
+      navigateToTabIntent(
+        navigate,
+        ensureSettingsTab({ subSection: "sandboxes", resetToGeneral: false }),
+        undefined,
+      );
       return true;
     case "session":
       return false;

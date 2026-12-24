@@ -4,10 +4,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import {
+  byAgent,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
-  byBot,
   findListRow,
   historyVersion,
   listedSkill,
@@ -352,7 +352,8 @@ describe("one skill", () => {
             version: "w1",
             name: "notes",
             gone: true,
-            by: byBot("Scribe"),
+            // A worker of Scribe's, shown as Scribe.
+            by: byAgent({}),
           }),
         ],
       },

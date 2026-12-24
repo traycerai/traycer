@@ -3,8 +3,8 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  byAgent,
   SkillStoreShell,
-  byBot,
   findListRow,
   historyVersion,
   listedSkill,
@@ -155,7 +155,8 @@ describe("the line under an opened skill's name when a change waits", () => {
           waitingChange({
             version: "w1",
             name: "notes",
-            by: byBot("Scribe"),
+            // A worker of Scribe's, shown as Scribe.
+            by: byAgent({}),
           }),
         ],
       }),

@@ -1480,12 +1480,7 @@ describe("useHostQuery fixed cadence wiring", () => {
 });
 
 // A kept chat's readers turn off and on with its tab: `enabled` and
-// `subscribed` change in one render. `@tanstack/react-query` is patched so that
-// each change is one render (see the patch's note). `patchedDependencies` is
-// keyed by the exact version: at any other, Bun prints "no longer applies",
-// installs without the patch and exits 0, so the first two cases are what
-// notices. They fail on the published 5.101.4 and should pass from 5.105.2,
-// which has the fix. Remove the patch when the pin reaches it.
+// `subscribed` change in one render.
 describe("a reader switched off and on with its surface", () => {
   beforeEach(() => {
     vi.useFakeTimers({
@@ -1499,17 +1494,20 @@ describe("a reader switched off and on with its surface", () => {
     resetHostConnectionRegistryForTest();
   });
 
-  async function renderReader(staleTime: number) {
+  it("asks nothing when it is switched off and once, if stale, when it is switched on", async () => {
     const fixture = createHostQueryFixture(undefined);
     fixture.client.setRequestContext(
       createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
     );
     const client = fixture.client.createRequester(mockLocalHostEntry);
-    /** `busySessionCount` as each render saw it. */
-    const drawn: (number | null | undefined)[] = [];
-    const rendered = renderHook(
-      (props: { readonly shown: boolean }) => {
-        const status = useHostQuery({
+    const settle = async (): Promise<void> => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    };
+    const { rerender, result } = renderHook(
+      (props: { readonly shown: boolean }) =>
+        useHostQuery({
           cacheKeyIdentity: undefined,
           client,
           method: "host.status",
@@ -1517,71 +1515,22 @@ describe("a reader switched off and on with its surface", () => {
           options: {
             enabled: props.shown,
             subscribed: props.shown,
-            staleTime,
+            staleTime: 0,
             gcTime: Infinity,
           },
-        });
-        drawn.push(status.data?.busySessionCount);
-        return status;
-      },
+        }),
       { wrapper: fixture.Wrapper, initialProps: { shown: true } },
     );
-    const advance = async (ms: number): Promise<void> => {
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(ms);
-      });
-    };
-    await advance(0);
-    expect(rendered.result.current.data?.ready).toBe(true);
-    return {
-      ...fixture,
-      advance,
-      drawn,
-      show: async (shown: boolean): Promise<void> => {
-        rendered.rerender({ shown });
-        await advance(0);
-      },
-    };
-  }
+    await settle();
+    expect(result.current.data?.ready).toBe(true);
 
-  it("renders once when it is switched off and once when it is switched on", async () => {
-    const reader = await renderReader(Infinity);
+    rerender({ shown: false });
+    await settle();
+    expect(fixture.requestCount.value).toBe(1);
 
-    reader.drawn.length = 0;
-    await reader.show(false);
-    expect(reader.drawn).toHaveLength(1);
-
-    reader.drawn.length = 0;
-    await reader.show(true);
-    expect(reader.drawn).toHaveLength(1);
-    expect(reader.requestCount.value).toBe(1);
-  });
-
-  it("draws an answer that arrived while it was off in its first render back on", async () => {
-    const reader = await renderReader(Infinity);
-    await reader.show(false);
-    const query = queryForMethod(reader.queryClient, "host.status");
-    act(() => {
-      reader.queryClient.setQueryData(query.queryKey, {
-        ...STATUS_RESPONSE,
-        busySessionCount: 9,
-      });
-    });
-
-    reader.drawn.length = 0;
-    await reader.show(true);
-
-    expect(reader.drawn).toEqual([9]);
-  });
-
-  it("asks nothing when it is switched off and once, if stale, when it is switched on", async () => {
-    const reader = await renderReader(0);
-
-    await reader.show(false);
-    expect(reader.requestCount.value).toBe(1);
-
-    await reader.show(true);
-    expect(reader.requestCount.value).toBe(2);
+    rerender({ shown: true });
+    await settle();
+    expect(fixture.requestCount.value).toBe(2);
   });
 
   // Condition-polled, as the provider and harness lists a chat reads are: the

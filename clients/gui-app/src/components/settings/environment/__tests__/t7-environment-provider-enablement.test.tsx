@@ -302,7 +302,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     );
   });
 
-  it("never dials providers.list across offline/unborrowed computers and suspended sandboxes, and enforces provider_enabled defaults + last-enabled guard", async () => {
+  it("never dials providers.list across offline/unborrowed computers and sandboxes, reads each once borrowed, and enforces provider_enabled defaults + last-enabled guard", async () => {
     const itemsList: EnvironmentConfigurationItem[] = [
       configurationItem({
         kind: "provider_enabled",
@@ -331,8 +331,8 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
             },
             {
               ...reachableHost,
-              hostId: "sb-suspended",
-              hostLabel: "Suspended Sandbox",
+              hostId: "host-a",
+              hostLabel: "Awake Sandbox",
               kind: "sandbox" as const,
               reachable: true,
             },
@@ -369,9 +369,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
                 sandboxState: null,
               },
               {
-                hostId: "sb-suspended",
+                hostId: "host-a",
                 purgePending: false,
-                sandboxState: "suspended",
+                sandboxState: "awake",
               },
             ],
           });
@@ -405,8 +405,8 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
               items: [],
             },
             {
-              hostId: "sb-suspended",
-              hostName: "Suspended Sandbox",
+              hostId: "host-a",
+              hostName: "Awake Sandbox",
               hostPlatform: "linux",
               enrolledByUserId: "u-1",
               hostKind: "sandbox",
@@ -445,17 +445,17 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         hosts: [
           { hostId: "host-offline" },
           { hostId: "host-b" },
-          { hostId: "sb-suspended" },
+          { hostId: "host-a" },
         ],
       });
-      // Membership has reached the model once both non-sandbox computers
-      // have observers. Neither observer may start a request.
+      // Membership has reached the model once every host has an observer.
+      // No observer may start a request.
       const reports = harness.queryClient.getQueryCache().findAll({
         predicate: (query) =>
           query.meta?.providerInventory === inventoryHash &&
           query.getObserversCount() > 0,
       });
-      expect(reports).toHaveLength(2);
+      expect(reports).toHaveLength(3);
       expect(reports.every((query) => !query.isActive())).toBe(true);
     });
     vi.useFakeTimers();
@@ -517,6 +517,18 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     act(() => registerBorrowableRemoteSession("host-b"));
     await waitFor(() => {
       expect(hostIdsOf(harness, "providers.list")).toEqual(["host-b"]);
+    });
+
+    // The sandbox is the directory's host-a: borrowed, it is read like host-b.
+    negotiateMethodsOn("host-a", {
+      "providers.list": { major: 10, minor: 20 },
+    });
+    act(() => registerBorrowableRemoteSession("host-a"));
+    await waitFor(() => {
+      expect(hostIdsOf(harness, "providers.list")).toEqual([
+        "host-b",
+        "host-a",
+      ]);
     });
 
     // When only one provider stays enabled (Claude Code), last-enabled guard disables the toggle.
