@@ -599,8 +599,8 @@ describe("Settings › Sandboxes with a long list", () => {
       document.querySelector(`[data-sandbox-row="${rowId(hidden)}"]`),
     ).toBeNull();
 
-    const before = readsOf(w, "host.status", hostOf(hidden));
     await advanceUntil(() => statusReaders(w, "host.status").size === ROWS);
+    const before = readsOf(w, "host.status", hostOf(hidden));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });

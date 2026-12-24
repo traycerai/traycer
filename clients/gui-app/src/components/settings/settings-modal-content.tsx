@@ -52,7 +52,7 @@ import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { useApplyRequestedSandboxesConfiguration } from "@/hooks/sandboxes/use-apply-requested-sandboxes-configuration";
 import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
-import { revealSandboxesSetup } from "@/components/settings/panels/sandboxes-tab-state";
+import { revealSandboxesSetup } from "@/lib/settings-search/reveal-sandboxes-setup";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
 import { SettingsRetiredHostTabContext } from "@/components/settings/panels/host-overview-tab-state";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";

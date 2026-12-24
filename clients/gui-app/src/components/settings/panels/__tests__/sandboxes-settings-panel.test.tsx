@@ -127,6 +127,12 @@ import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memo
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
 import { Route as MachineSetupRoute } from "@/routes/settings.machine-setup";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+} from "@tanstack/react-router";
 
 const CATALOGUE: SandboxCatalogue = {
   providers: [
@@ -543,7 +549,10 @@ vi.mock(
 import { SandboxesSettingsPanel } from "@/components/settings/panels/sandboxes-settings-panel";
 import { useSandboxDefaultsLookup } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
-import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import {
+  __resetTabNavigationControllerForTesting,
+  tabNavigationController,
+} from "@/lib/tab-navigation";
 import {
   __resetTabSyncCoordinatorForTesting,
   installTabSyncCoordinator,
@@ -831,6 +840,27 @@ function figure(label: string): string {
 function searchFor(value: string): void {
   fireEvent.change(screen.getByTestId("sandboxes-search"), {
     target: { value },
+  });
+}
+
+/** The retired route's real guard in front of the page it redirects to. */
+function machineSetupRouter(initialEntry: string) {
+  const rootRoute = createRootRoute();
+  return createRouter({
+    routeTree: rootRoute.addChildren([
+      createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/settings/sandboxes",
+      }),
+      createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/settings/machine-setup",
+        beforeLoad: MachineSetupRoute.options.beforeLoad as (args: {
+          preload: boolean;
+        }) => void,
+      }),
+    ]),
+    history: createMemoryHistory({ initialEntries: [initialEntry] }),
   });
 }
 
@@ -4480,31 +4510,44 @@ describe("<SandboxesSettingsPanel />", () => {
     it.each([
       {
         way: "the Machine setup route",
-        open: (): void => {
-          const beforeLoad = MachineSetupRoute.options.beforeLoad;
-          if (beforeLoad === undefined) throw new Error("no beforeLoad");
-          let thrown: unknown = null;
-          try {
-            Reflect.apply(beforeLoad, undefined, []);
-          } catch (error) {
-            thrown = error;
-          }
-          expect(thrown).toMatchObject({
-            options: { to: "/settings/sandboxes" },
-          });
+        open: async (): Promise<void> => {
+          __resetTabNavigationControllerForTesting();
+          onTestFinished(__resetTabNavigationControllerForTesting);
+          const router = machineSetupRouter("/settings/machine-setup");
+          await router.load();
+          const { pathname, state } = router.state.location;
+          expect(pathname).toBe("/settings/sandboxes");
+          tabNavigationController.observeLocation(
+            { pathname, state, search: {} },
+            "REPLACE",
+            router.navigate,
+          );
           renderPanel([]);
         },
       },
       {
         way: "a remembered Machine setup section",
-        open: (): void => {
+        open: (): Promise<void> => {
           renderUi(<SettingsPanelForSection section="machine-setup" />);
+          return Promise.resolve();
         },
       },
-    ])("opens on Setup from $way", ({ open }) => {
-      open();
+    ])("opens on Setup from $way", async ({ open }) => {
+      await open();
 
       expect(tab("Setup").getAttribute("aria-selected")).toBe("true");
+    });
+
+    it("stays on the list while the Machine setup route is only preloaded", async () => {
+      const router = machineSetupRouter("/settings/sandboxes");
+      await router.load();
+      renderPanel([]);
+
+      await act(async () => {
+        await router.preloadRoute({ to: "/settings/machine-setup" });
+      });
+
+      expect(tab(LIST_TAB).getAttribute("aria-selected")).toBe("true");
     });
 
     it("keeps an unsaved defaults edit through a visit to another tab", async () => {

@@ -17,13 +17,6 @@ export const SANDBOXES_TAB_GROUPS = {
   defaults: SANDBOXES.definitions.defaultsTab,
 } as const;
 
-/** Opens the Setup tab, which holds what the retired Machine setup page did. */
-export function revealSandboxesSetup(): void {
-  useSettingsSearchStore
-    .getState()
-    .requestReveal("sandboxes", SANDBOXES_TAB_GROUPS.setup.anchor);
-}
-
 /** The tab a link into the page lands on; `null` for the page itself. */
 function tabForAnchor(anchor: string | null): SandboxesTab | null {
   if (anchor === null) return null;
