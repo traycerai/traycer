@@ -372,6 +372,29 @@ describe("<HostSwitcher /> composer destination", () => {
     },
   );
 
+  it("lists an agent-created sandbox after every other host when browsing", () => {
+    const agent = sandboxHost("aaa-agent", "awake", {
+      summary: sandboxSummaryFixture({
+        id: "sandbox-aaa-agent",
+        hostId: "aaa-agent",
+        burst: true,
+      }),
+    });
+    const own = sandboxHost("zzz-box", "awake", {});
+    open({ hosts: [agent, own, LAPTOP], composer: composerMode({}) });
+    fireEvent.click(screen.getByRole("button", { name: /Browse all hosts/ }));
+
+    expect(
+      screen
+        .getAllByTestId(/^settings-host-switcher-option-/)
+        .map((element) => element.getAttribute("data-testid")),
+    ).toEqual(
+      ["laptop", "zzz-box", "aaa-agent"].map(
+        (hostId) => `settings-host-switcher-option-${hostId}`,
+      ),
+    );
+  });
+
   it("keeps the task's permitted host available once in the same searchable list", () => {
     open({
       hosts: [LAPTOP, AWAKE],

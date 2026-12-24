@@ -379,3 +379,16 @@ describe("pickableHostOptions teams", () => {
     ]);
   });
 });
+
+describe("a sandbox building a setup image", () => {
+  it("is left out of every picker and stays on the host list", () => {
+    const building = sandboxRow("setup-build", ME, {
+      burst: true,
+      setupBuild: true,
+    });
+
+    expect(hostOptionPickerGroup(building, false)).toBe("hidden");
+    expect(pickableHostOptions([building], null)).toEqual([]);
+    expect(hostOptionPickerGroup(building, true)).toBe("agent-sandbox");
+  });
+});

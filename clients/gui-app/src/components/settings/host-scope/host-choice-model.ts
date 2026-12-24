@@ -511,6 +511,19 @@ function nameRank(row: HostChoice, query: string): number {
   return name.startsWith(query) ? 1 : 2;
 }
 
+/**
+ * Every row by name, agent-created sandboxes after all other hosts. A search
+ * keeps the two parts and ranks the names within each.
+ */
+function sortForBrowsing(rows: HostChoice[], query: string): void {
+  rows.sort(
+    (a, b) =>
+      Number(a.kind === "agent-sandbox") - Number(b.kind === "agent-sandbox") ||
+      (query ? nameRank(a, query) - nameRank(b, query) : 0) ||
+      alphabetical(a, b),
+  );
+}
+
 export function projectHostChoices(input: ProjectionInput): {
   readonly rows: readonly HostChoice[];
   readonly hasMore: boolean;
@@ -547,10 +560,6 @@ export function projectHostChoices(input: ProjectionInput): {
     );
     return terms.every((term) => searchable.includes(term));
   });
-  rows.sort(
-    query
-      ? (a, b) => nameRank(a, query) - nameRank(b, query) || alphabetical(a, b)
-      : alphabetical,
-  );
+  sortForBrowsing(rows, query);
   return { rows, hasMore: false };
 }

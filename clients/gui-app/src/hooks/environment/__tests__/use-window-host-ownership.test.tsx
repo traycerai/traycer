@@ -25,11 +25,23 @@ vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
 
 import { useWindowHostOwnership } from "@/hooks/environment/use-window-host-is-team-computer";
 
+const USER_OWNER = { kind: "user", id: "user-me" } as const;
+
 describe("useWindowHostOwnership on a remote window host", () => {
   it.each([
     ["a team's sandbox", teamSandboxEntry, "team"],
-    ["a personal sandbox", personalSandboxEntry, "not-team"],
-    ["a personal computer", personalRemoteEntry, "not-team"],
+    [
+      "a sandbox a user owns",
+      { ...personalSandboxEntry, owner: USER_OWNER },
+      "not-team",
+    ],
+    [
+      "a computer a user owns",
+      { ...personalRemoteEntry, owner: USER_OWNER },
+      "not-team",
+    ],
+    ["a sandbox with no owner named", personalSandboxEntry, "unknown"],
+    ["a computer with no owner named", personalRemoteEntry, "unknown"],
   ])("answers for %s", (_label, entry, ownership) => {
     windowHost.entry = entry;
 

@@ -1,7 +1,4 @@
-import {
-  hostOptionPickerGroup,
-  hostOptionTeamOwner,
-} from "@/components/settings/host-scope/host-option-model";
+import { hostOptionPickerGroup } from "@/components/settings/host-scope/host-option-model";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
@@ -21,14 +18,15 @@ export interface SkillAgentReviewLauncher {
   readonly launch: (request: string) => boolean;
 }
 
-/** A host the person owns and may start work on, never a team's. */
+/**
+ * A host the person owns and may start work on. A sandbox whose owner is not
+ * known may be a team's, so it is not taken as the person's own.
+ */
 function isOwnHost(entry: HostScopeOption): boolean {
   const group = hostOptionPickerGroup(entry, false);
   return (
-    hostOptionTeamOwner(entry) === null &&
-    // A team sandbox can be known as a team's before its owner is named.
-    entry.sandbox?.teamOwned !== true &&
-    (group === "personal" || group === "sandbox")
+    group === "personal" ||
+    (group === "sandbox" && entry.sandbox?.ownerKind === "user")
   );
 }
 

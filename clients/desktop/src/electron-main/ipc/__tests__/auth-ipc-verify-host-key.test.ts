@@ -142,6 +142,12 @@ describe("the verifyHostKey handler", () => {
       owner: { kind: "team" as const, id: "team-1", name: "Platform" },
       verified: false,
     },
+    {
+      owned: "another person's",
+      owner: { kind: "user" as const, id: "user-b" },
+      verified: false,
+    },
+    { owned: "an unowned", owner: undefined, verified: false },
   ])(
     "answers $verified for a changed key on $owned sandbox",
     async ({ owner, verified }) => {

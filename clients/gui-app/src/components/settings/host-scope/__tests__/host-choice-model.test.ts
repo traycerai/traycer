@@ -517,7 +517,7 @@ describe("projectHostChoices search and filters", () => {
         browse: true,
         search: "  API   SMOKE   test ",
       }).rows.map((row) => row.hostId),
-    ).toEqual(["agent-sandbox", "regular-sandbox"]);
+    ).toEqual(["regular-sandbox", "agent-sandbox"]);
     expect(
       project({ choices, browse: true, search: "API absent" }).rows,
     ).toEqual([]);
@@ -525,7 +525,7 @@ describe("projectHostChoices search and filters", () => {
       project({ choices, browse: true, filter: "sandboxes" }).rows.map(
         (row) => row.hostId,
       ),
-    ).toEqual(["agent-sandbox", "regular-sandbox"]);
+    ).toEqual(["regular-sandbox", "agent-sandbox"]);
     expect(
       project({ choices, browse: true, filter: "agent-sandboxes" }).rows.map(
         (row) => row.hostId,
@@ -536,6 +536,54 @@ describe("projectHostChoices search and filters", () => {
         (row) => row.hostId,
       ),
     ).toEqual(["offline"]);
+  });
+
+  it("lists agent-created sandboxes after every other host, by name within each part", () => {
+    const mixed = [
+      sandbox({ hostId: "charlie-agent", name: "Charlie", burst: true }),
+      computer({ hostId: "delta-computer", name: "Delta" }),
+      sandbox({ hostId: "alpha-agent", name: "Alpha", burst: true }),
+      sandbox({ hostId: "bravo-sandbox", name: "Bravo" }),
+    ];
+    const rowsFor = (filter: ProjectionInput["filter"]) =>
+      project({ choices: mixed, browse: true, filter }).rows.map(
+        (row) => row.hostId,
+      );
+
+    expect(rowsFor("all")).toEqual([
+      "bravo-sandbox",
+      "delta-computer",
+      "alpha-agent",
+      "charlie-agent",
+    ]);
+    expect(rowsFor("sandboxes")).toEqual([
+      "bravo-sandbox",
+      "alpha-agent",
+      "charlie-agent",
+    ]);
+  });
+
+  it("ranks a search by name within each part, so an exact agent sandbox follows another host that only contains the word", () => {
+    const result = project({
+      choices: [
+        sandbox({
+          hostId: "agent-contains",
+          name: "Another build",
+          burst: true,
+        }),
+        sandbox({ hostId: "agent-exact", name: "Build", burst: true }),
+        computer({ hostId: "other-contains", name: "Alpha build" }),
+        computer({ hostId: "other-prefix", name: "Build rig" }),
+      ],
+      search: "build",
+    });
+
+    expect(result.rows.map((row) => row.hostId)).toEqual([
+      "other-prefix",
+      "other-contains",
+      "agent-exact",
+      "agent-contains",
+    ]);
   });
 
   it("keys same-name teams by ID while showing and searching human owner labels", () => {

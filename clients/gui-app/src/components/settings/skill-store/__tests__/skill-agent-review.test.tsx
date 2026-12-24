@@ -865,6 +865,32 @@ describe("Review with an agent and Merge with an agent", () => {
     expect(routerNavigation.navigate).not.toHaveBeenCalled();
   });
 
+  it("never picks a sandbox whose owner is not known", async () => {
+    seedMixedFleet({
+      activePersonalOnline: false,
+      backupPersonalOnline: false,
+      ownSandbox: "active",
+    });
+    // It is the only host listed, and nothing says it is a team's.
+    personalHost.hosts = personalHost.hosts.flatMap((host) =>
+      host.hostId === "own-sandbox" && host.sandbox !== null
+        ? [{ ...host, sandbox: { ...host.sandbox, ownerKind: "unknown" } }]
+        : [],
+    );
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await openNeedsApproval();
+
+    const reviewButton = within(strip).getByRole("button", {
+      name: "Review with an agent",
+    });
+    expect(reviewButton.getAttribute("aria-disabled")).toBe("true");
+    expect(await tooltipOf(reviewButton)).toBe(NO_PERSONAL_TOOLTIP);
+    await user.click(reviewButton);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(routerNavigation.navigate).not.toHaveBeenCalled();
+  });
+
   function seedUnavailablePersonalFleet(
     includeReportedReachable: boolean,
   ): void {

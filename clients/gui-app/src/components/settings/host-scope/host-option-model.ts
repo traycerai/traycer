@@ -513,6 +513,9 @@ export function sandboxWaitingForCapacity(
  * no list offers it: it is reached by its `automation` alias and listed on
  * the configuration's Sandboxes page.
  *
+ * A sandbox building a setup image (`setupBuild`) stays out of every picker:
+ * the server removes it when the build ends.
+ *
  * `forHostList` is the host list (Settings), every other surface is a
  * picker. A picker fails CLOSED on a sandbox no host row stands for yet, and
  * on one whose control-plane row has not answered (`summary === null`): until
@@ -542,6 +545,7 @@ export function hostOptionPickerGroup(
   const summary = host.sandbox.summary;
   if (summary === null) return forHostList ? "sandbox" : "hidden";
   if (summary.kind === "automation") return "hidden";
+  if (!forHostList && summary.setupBuild === true) return "hidden";
   return summary.burst ? "agent-sandbox" : "sandbox";
 }
 
