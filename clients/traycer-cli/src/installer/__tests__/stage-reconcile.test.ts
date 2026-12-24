@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -250,6 +252,29 @@ async function writeInstall(
   return record;
 }
 
+// An install whose record attests to its executable's real bytes.
+function writeAttestedInstall(version: string): Promise<HostInstallRecord> {
+  return writeInstall(version, {
+    executableSha256: createHash("sha256").update("binary").digest("hex"),
+  });
+}
+
+/** The same, moved aside as a swap would have left it at `stamp`. */
+async function writeAttestedAside(
+  version: string,
+  stamp: number,
+): Promise<string> {
+  await writeAttestedInstall(version);
+  const aside = `${installDirFor(ENV)}.old-${stamp}`;
+  renameSync(installDirFor(ENV), aside);
+  return aside;
+}
+
+// What a machine going down can leave: the name, without all the bytes.
+function truncateExecutable(installDir: string): void {
+  writeFileSync(join(installDir, "traycer-host"), "bin");
+}
+
 async function writeStagedAt(
   stagedDir: string,
   version: string,
@@ -329,6 +354,72 @@ describe("reconcileHostStage", () => {
     const result = await reconcileHostStage(ENV);
     expect(result.targetMissingRecovered).toBe(false);
     expect(existsSync(installDirFor(ENV))).toBe(false);
+  });
+
+  it("puts the good earlier install back over a truncated one", async () => {
+    await writeAttestedAside("1.0.0", 1000);
+    await writeAttestedInstall("2.0.0");
+    truncateExecutable(installDirFor(ENV));
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.targetMissingRecovered).toBe(true);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+    expect(readFileSync(join(installDirFor(ENV), "traycer-host"), "utf8")).toBe(
+      "binary",
+    );
+  });
+
+  it("keeps the damaged install until the earlier one is in its place", async () => {
+    const aside = await writeAttestedAside("1.0.0", 1000);
+    await writeAttestedInstall("2.0.0");
+    truncateExecutable(installDirFor(ENV));
+    // The restore fails between its two renames.
+    mocks.forceRenameFailureForPath = aside;
+
+    await expect(reconcileHostStage(ENV)).rejects.toThrow(
+      "simulated rename failure",
+    );
+
+    const dead = readdirSync(hostHomeFor(ENV)).filter((name) =>
+      name.startsWith("install.dead-"),
+    );
+    expect(dead).toHaveLength(1);
+    expect(
+      readFileSync(join(hostHomeFor(ENV), dead[0], "traycer-host"), "utf8"),
+    ).toBe("bin");
+    expect(existsSync(join(aside, "traycer-host"))).toBe(true);
+  });
+
+  it("passes over a damaged newest aside for the one before it", async () => {
+    await writeAttestedAside("1.0.0", 1000);
+    truncateExecutable(await writeAttestedAside("2.0.0", 2000));
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.targetMissingRecovered).toBe(true);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+  });
+
+  it("moves nothing into install/ when every aside is damaged", async () => {
+    truncateExecutable(await writeAttestedAside("1.0.0", 1000));
+    truncateExecutable(await writeAttestedAside("2.0.0", 2000));
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.targetMissingRecovered).toBe(false);
+    expect(existsSync(installDirFor(ENV))).toBe(false);
+  });
+
+  it("keeps a whole install and sweeps the earlier ones", async () => {
+    const aside = await writeAttestedAside("1.0.0", 1000);
+    await writeAttestedInstall("2.0.0");
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.targetMissingRecovered).toBe(false);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
+    expect(existsSync(aside)).toBe(false);
   });
 
   it("sweeps install.old-* trash once the target exists", async () => {
