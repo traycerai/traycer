@@ -383,10 +383,10 @@ const VERDICT_CLASS: Record<VerdictKind, string> = {
 };
 
 /**
- * How a line takes a subject longer than it: `cut` to one line, or wrapped
- * whole in a narrow column (`wrap-narrow`).
+ * How a line takes a subject longer than it: `cut` to one line, `wrap`ped
+ * whole, or wrapped only in a narrow column (`wrap-narrow`).
  */
-type SubjectFit = "cut" | "wrap-narrow";
+type SubjectFit = "cut" | "wrap-narrow" | "wrap";
 
 /**
  * Wrapped, the verdict and the subject run on as one text, with `join` between
@@ -411,6 +411,14 @@ const SUBJECT_FIT: Record<
     text: "contents @max-md:block @max-md:min-w-0 @max-md:flex-1 @max-md:wrap-anywhere",
     verdict: "shrink-0 whitespace-nowrap @max-md:whitespace-normal",
     subject: "min-w-0 flex-1 truncate @max-md:whitespace-normal",
+  },
+  wrap: {
+    join: " ",
+    row: "",
+    mark: "mt-0.75 self-start",
+    text: "min-w-0 flex-1 whitespace-pre-line wrap-anywhere",
+    verdict: "",
+    subject: "",
   },
 };
 
