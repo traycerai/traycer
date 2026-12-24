@@ -355,6 +355,7 @@ function mountComposer() {
         isActive
         sendDisabled={false}
         sendDisabledHint={null}
+        sendDisabledNotice="toast"
         mentionRoots={["/repo"]}
         runWorkingDirectory={null}
         fallbackToGlobalMentionRoots={false}

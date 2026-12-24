@@ -1,0 +1,13 @@
+import { createContext, type RefObject } from "react";
+
+/** Send's tooltip, as the box opens it for a send it refused. */
+export interface ComposerSendNotice {
+  readonly open: () => void;
+}
+
+/**
+ * Where a composer that says why Send is off on Send's own tooltip reaches
+ * that tooltip, or `null` in a composer that says it in a toast.
+ */
+export const ComposerSendNoticeContext =
+  createContext<RefObject<ComposerSendNotice | null> | null>(null);

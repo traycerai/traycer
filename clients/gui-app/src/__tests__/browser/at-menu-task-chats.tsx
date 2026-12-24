@@ -253,6 +253,7 @@ export function Page(): ReactNode {
                     isActive
                     sendDisabled={false}
                     sendDisabledHint={null}
+                    sendDisabledNotice="toast"
                     mentionRoots={[]}
                     runWorkingDirectory={null}
                     fallbackToGlobalMentionRoots={false}
