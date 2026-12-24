@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useEffectEvent, useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   FactoryMetricResult,
@@ -8,6 +8,7 @@ import type {
 import type { HostRpcRegistry } from "@/lib/host";
 import { useFactoryMetricsQueries } from "@/hooks/factory-dashboard/use-factory-metrics-queries";
 import { retryDashboardRead } from "@/lib/factory-dashboard/dashboard-retry";
+import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import {
   factoryFreshness,
   indexFactoryMetrics,
@@ -32,6 +33,12 @@ export interface DashboardTabMetrics {
   readonly forWidget: (widgetId: string) => WorkWidgetMetrics;
   readonly freshness: FactoryFreshness;
 }
+
+/**
+ * How soon a tab reads its counts again while the host says they are catching
+ * up, rather than waiting out the usual pace.
+ */
+const LAGGING_REREAD_MS = 30_000;
 
 /**
  * Asks for a tab's `work` widgets together, in as few requests as the host's
@@ -59,10 +66,23 @@ export function useDashboardTabMetrics(input: {
     enabled: input.enabled && plan.batches.length > 0,
   });
   const answered = indexFactoryMetrics(queries.map((query) => query.data));
+  const freshness = factoryFreshness(answered.results.values());
+  const rereading = input.enabled && freshness.lagging;
+  const reread = useEffectEvent(() => {
+    for (const query of queries) void query.refetch();
+  });
+  useEffect(() => {
+    if (!rereading) return;
+    return startVisibleInterval({
+      tick: () => reread(),
+      intervalMs: LAGGING_REREAD_MS,
+      fireOnShow: true,
+    });
+  }, [rereading]);
   const resultOf = (queryId: string | undefined): FactoryMetricResult | null =>
     queryId === undefined ? null : (answered.results.get(queryId) ?? null);
   return {
-    freshness: factoryFreshness(answered.results.values()),
+    freshness,
     forWidget: (widgetId) => {
       const queryId = plan.primaryQueryIds.get(widgetId);
       const batch = plan.batches.findIndex((queriesOfBatch) =>

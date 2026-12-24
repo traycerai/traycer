@@ -89,11 +89,21 @@ export function barAxisLabels(
     weekly ? Math.ceil(days.length / WEEK_LABELS) : 1,
   );
   let month: string | null = null;
+  let shown: { readonly index: number; readonly width: number } | null = null;
   return days.map((day, index) => {
     if (index % step !== 0) return "";
     const named = day.slice(0, 7);
     const full = !dayAlone || named !== month;
+    const width = full ? FULL_LABEL_WIDTH : DAY_LABEL_WIDTH;
+    // A month's name is wider than the step was measured for: the label after
+    // it is left out where the two would touch.
+    if (
+      shown !== null &&
+      (index - shown.index) * slotWidth < (shown.width + width) / 2
+    )
+      return "";
     month = named;
+    shown = { index, width };
     return full ? formatDayLabel(day) : String(Number(day.slice(8)));
   });
 }
