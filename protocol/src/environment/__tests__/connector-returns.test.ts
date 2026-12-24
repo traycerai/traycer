@@ -899,11 +899,13 @@ describe("connector return browser answers", () => {
     connectorName: "Acme tools",
     catalogueId: "slack",
   };
+  const retry = { scheme: "traycer", attemptId: ATTEMPT_ID };
   const refusedExtras = {
     reason: "admin_approval",
     cause: "service_permission",
     reference: "7F3A-91C2",
     approvalUrl: "https://slack.com/admin/approve",
+    retry,
   };
 
   it.each([
@@ -918,7 +920,7 @@ describe("connector return browser answers", () => {
         expiresAtMs: 1_800_000_000_000,
         copied: false,
       },
-      names,
+      { ...names, retry },
     ],
     [
       "a project choice",
@@ -928,7 +930,7 @@ describe("connector return browser answers", () => {
         projects: { items: [{ id: "1", name: "Web" }], more: false },
         expiresAtMs: 1_800_000_000_000,
       },
-      names,
+      { ...names, retry },
     ],
     [
       "a refusal",
@@ -952,6 +954,7 @@ describe("connector return browser answers", () => {
     ["reason", "Not A Key"],
     ["reference", "7f3a-91c2"],
     ["approvalUrl", "http://slack.com/admin/approve"],
+    ["retry", { scheme: null, attemptId: ATTEMPT_ID }],
   ])("drops a bad %s and keeps the answer", (field, value) => {
     const answer = { kind: "refused", code: "access_denied" };
     const bad = { ...answer, [field]: value };
@@ -970,7 +973,14 @@ describe("connector return browser answers", () => {
       connected,
     );
     const refused = { kind: "refused", code: "access_denied" };
-    for (const written of [refused, { ...refused, ...refusedExtras }]) {
+    const cancelled = { kind: "cancelled" };
+    for (const written of [
+      { kind: "unknown" },
+      cancelled,
+      { ...cancelled, retry },
+      refused,
+      { ...refused, ...refusedExtras },
+    ]) {
       expect(connectorReturnOutcomeAnswerSchema.parse(written)).toEqual(
         written,
       );

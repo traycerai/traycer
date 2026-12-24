@@ -503,6 +503,14 @@ function browserAnswerShapes(reader: boolean) {
     connectorName: shown(label),
     catalogueId: shown(label),
   };
+  /**
+   * For `<scheme>://connector/retry#<attemptId>`, which has the app start the
+   * attempt again. Only for the browser bound to the attempt, and only when the
+   * app that started it understands the link.
+   */
+  const retry = shown(
+    object({ scheme, attemptId: connectorReturnAttemptIdSchema }),
+  );
   const refused = object({
     kind: z.literal("refused"),
     code: refusalKey,
@@ -513,17 +521,18 @@ function browserAnswerShapes(reader: boolean) {
     /** Where the service's own admin can approve Traycer. */
     approvalUrl: shown(httpsUrl),
     message: z.string().optional(),
-    /** The way back to the app. Only for a person who declined. */
+    /** The way back to the app. Only for the browser bound to the attempt. */
     scheme: scheme.nullable().optional(),
     attemptId: connectorReturnAttemptIdSchema.optional(),
     receipt: proofBytes.optional(),
+    retry,
     ...names,
   });
-  return { object, label, names, refused };
+  return { object, label, names, retry, refused };
 }
 
 function receiveAnswerSchema(reader: boolean) {
-  const { object, names, refused } = browserAnswerShapes(reader);
+  const { object, names, retry, refused } = browserAnswerShapes(reader);
   return z.discriminatedUnion("kind", [
     object({ kind: z.literal("continue"), url: httpsUrl }),
     object({
@@ -537,6 +546,7 @@ function receiveAnswerSchema(reader: boolean) {
       /** The project list could not be read, so every project is connected. */
       projects: z.null().optional(),
       message: z.string().optional(),
+      retry,
       ...names,
     }),
     object({
@@ -547,6 +557,7 @@ function receiveAnswerSchema(reader: boolean) {
         more: z.boolean(),
       }),
       expiresAtMs,
+      retry,
       ...names,
     }),
     refused,
@@ -567,7 +578,7 @@ export const connectorReturnOutcomeBodySchema = lazySchema(() =>
   z.strictObject({ attemptId: connectorReturnAttemptIdSchema }),
 );
 function outcomeAnswerSchema(reader: boolean) {
-  const { object, label, refused } = browserAnswerShapes(reader);
+  const { object, label, retry, refused } = browserAnswerShapes(reader);
   return z.discriminatedUnion("kind", [
     object({
       kind: z.enum([
@@ -577,9 +588,11 @@ function outcomeAnswerSchema(reader: boolean) {
         "next",
         "linked",
         "awaiting_approval",
-        "cancelled",
+        /** Nothing is known of the return any more. It may have connected. */
+        "unknown",
       ]),
     }),
+    object({ kind: z.literal("cancelled"), retry }),
     object({ kind: z.literal("connected"), workspaceLabel: label }),
     refused,
   ]);
