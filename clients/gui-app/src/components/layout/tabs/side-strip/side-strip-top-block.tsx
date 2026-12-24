@@ -22,7 +22,10 @@ import { useShownChord } from "@/stores/settings/keybinding-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { fixedSystemTabItemId } from "@/stores/tabs/fixed-system-tabs";
 import type { HeaderTab } from "@/stores/tabs/types";
-import { SideHomeRow, type SideHomeRowAlign } from "./side-home-row";
+import type { TracyEntry } from "../use-tracy-entry";
+import type { SideFixedRowAlign } from "./side-fixed-row";
+import { SideHomeRow } from "./side-home-row";
+import { SideTracyRow } from "./side-tracy-row";
 import { SideSystemTabRow } from "./side-system-tab-row";
 import { moveFocusByArrow } from "./side-strip-handlers";
 import {
@@ -47,6 +50,8 @@ export interface SideStripTopBlockProps {
   readonly homeTabDrawn: boolean;
   readonly homeIsActive: boolean;
   readonly onHomeTab: () => void;
+  /** Tracy's fixed row, or `null` while it is not drawn. */
+  readonly tracy: TracyEntry | null;
   readonly onNewTab: () => void;
   /** The window's open tabs, for the Settings tab's row. */
   readonly tabs: ReadonlyArray<HeaderTab>;
@@ -71,11 +76,11 @@ export interface SideStripTopBlockProps {
  * Expanded: one row of back, forward, the notifications bell, History and the
  * collapse toggle last, at the row's end. On macOS with the strip at the left
  * the row is the title bar: a fixed-height drag row that reserves the traffic
- * lights, whose empty start is where the window is dragged. While Home is on,
- * its fixed row is under that row, above the list.
+ * lights, whose empty start is where the window is dragged. Home's and Tracy's
+ * fixed rows, while they are on, are under that row, above the list.
  *
  * Collapsed, one centred column: the expand toggle, the bell and History,
- * then, while Home is on, a divider and Home's tile. Task titles are not drawn
+ * then a divider and the tiles of Home and Tracy while they are on. Task titles are not drawn
  * here. The arrows are not drawn either; their shortcuts still work. Settings
  * stays in the account menu.
  *
@@ -167,7 +172,7 @@ function TaskListControls(props: {
  * What leads the phone shell's open tabs. The first row is the header's own
  * height and inset, and starts with the header's three buttons, so they stay
  * put as the sidebar opens and closes under them: the toggle, the bell and
- * History, with the arrows at the row's end. Then Home, New Task and the
+ * History, with the arrows at the row's end. Then Home, Tracy, New Task and the
  * "Tasks" label over the rows.
  */
 function OpenTabsControls(props: SideStripTopBlockProps): ReactNode {
@@ -212,15 +217,15 @@ function OpenTabsControls(props: SideStripTopBlockProps): ReactNode {
 }
 
 /**
- * Home over the task list, while it is on, then the Settings and History tabs
- * the person has open as tabs, in that order, all above the list's
+ * Home and Tracy over the task list, while they are on, then the Settings and
+ * History tabs the person has open as tabs, in that order, all above the list's
  * header and outside its groups. Expanded: their fixed rows, inset as the
  * list's rows are, each icon where a task title starts. Collapsed: a divider
  * under the rail's controls, then their tiles first in the rail's 8px rhythm
  * the task tiles continue.
  */
 function TaskListHome(props: SideStripTopBlockProps): ReactNode {
-  const home = sideFixedRows(props, "task-rows");
+  const fixedRows = sideFixedRows(props, "task-rows");
   const heldSettings = useTabsStore(
     (state) => fixedSystemTabItemId(state, "settings") !== null,
   );
@@ -232,7 +237,7 @@ function TaskListHome(props: SideStripTopBlockProps): ReactNode {
     ...(heldSettings ? (["settings"] as const) : []),
     ...(heldHistory ? (["history"] as const) : []),
   ];
-  if (home === null && held.length === 0) return null;
+  if (fixedRows === null && held.length === 0) return null;
   const systemRows = held.map((kind) => (
     <SideSystemTabRow
       key={kind}
@@ -242,7 +247,7 @@ function TaskListHome(props: SideStripTopBlockProps): ReactNode {
       onClose={props.onCloseTab}
     />
   ));
-  // Home, Settings and History are tabs, so they sit in a tablist of their own, whose
+  // Home, Tracy, Settings and History are tabs, so they sit in a tablist of their own, whose
   // arrow keys move between them as the task list's do between its rows.
   const fixedTabs = (className: string) => (
     <div
@@ -255,7 +260,7 @@ function TaskListHome(props: SideStripTopBlockProps): ReactNode {
       onKeyDown={moveFocusByArrow}
       className={className}
     >
-      {home}
+      {fixedRows}
       {systemRows}
     </div>
   );
@@ -269,25 +274,32 @@ function TaskListHome(props: SideStripTopBlockProps): ReactNode {
         data-testid="side-strip-rail-divider"
         className={cn(SIDE_STRIP_RAIL_DIVIDER_CLASS, "shrink-0 self-center")}
       />
-      {/* The rail's tiles stay children of its column for their spacing. */}
-      {fixedTabs("contents")}
+      {fixedTabs("flex flex-col gap-2")}
     </>
   );
 }
 
-/** The fixed row: Home, or `null` when it is not drawn. */
+/** The fixed rows: Home, then Tracy; `null` when neither is drawn. */
 function sideFixedRows(
   props: SideStripTopBlockProps,
-  align: SideHomeRowAlign,
+  align: SideFixedRowAlign,
 ): ReactNode {
-  if (!props.homeTabDrawn) return null;
+  const { homeTabDrawn, tracy, variant } = props;
+  if (!homeTabDrawn && tracy === null) return null;
   return (
-    <SideHomeRow
-      variant={props.variant}
-      align={align}
-      isActive={props.homeIsActive}
-      onActivate={props.onHomeTab}
-    />
+    <>
+      {homeTabDrawn ? (
+        <SideHomeRow
+          variant={variant}
+          align={align}
+          isActive={props.homeIsActive}
+          onActivate={props.onHomeTab}
+        />
+      ) : null}
+      {tracy === null ? null : (
+        <SideTracyRow variant={variant} align={align} entry={tracy} />
+      )}
+    </>
   );
 }
 

@@ -51,6 +51,8 @@ import { ModelFooterDepiction } from "@/components/home/pickers/model-footer-dep
 import { PermissionsTrigger } from "@/components/home/pickers/permissions-picker";
 import { StatusBarUsageReadings } from "@/components/layout/status-bar/status-bar-usage-readings";
 import { TabStripHomeItemView } from "@/components/layout/tabs/tab-strip-home-item";
+import { TracyStripItemView } from "@/components/layout/tabs/tab-strip-tracy-item";
+import { TracyGlyph } from "@/components/bots/tracy-glyph";
 import { MinimapRailTick } from "@/components/minimap/minimap-rail-tick";
 import { Collapsible } from "@/components/ui/collapsible";
 import {
@@ -103,7 +105,7 @@ import { LayoutOverrideProvider } from "@/providers/layout-override-provider";
  * **The real leaf wherever it takes its answer as a prop.** Most of the app's
  * chrome is already split into an interactive mount and a drawing view -
  * `StatusBarUsageReadings`, `HarnessModelTrigger`, `PermissionsTrigger`,
- * `TabStripHomeItemView`, `MinimapRailTick`, `LeftPanelRailIcon`, the dock's
+ * `TabStripHomeItemView`, `TracyStripItemView`, `MinimapRailTick`, `LeftPanelRailIcon`, the dock's
  * two headers, its changed-files and todo panels and its compact chip
  * all take what they draw from props - and
  * for those a depiction IS the shipping component under specimen data. The
@@ -181,6 +183,7 @@ function isChipSized(values: LayoutValues[RegionId]): boolean {
  */
 const HOST_BY_REGION: Readonly<Record<RegionId, HostContextId>> = {
   homeTab: "top-bar",
+  tracyTab: "top-bar",
   // The two bar readings never reach this table - `hostContextFor` answers
   // them from their own placement above (L-156). The rows exist because the
   // record is total over `RegionId`, which is what makes a new region a
@@ -1011,6 +1014,14 @@ const REGION_DEPICTIONS: {
   ) => ReactNode;
 } = {
   homeTab: () => <TabStripHomeItemView isActive={false} onActivate={noop} />,
+  tracyTab: () => (
+    <TracyStripItemView
+      isActive={false}
+      joined={null}
+      icon={<TracyGlyph size="xs" className={undefined} />}
+      onActivate={noop}
+    />
+  ),
   usageLimits: depictUsageLimits,
   resourceMonitor: depictResourceMonitor,
   minimap: (_values, arrangement) => depictMinimap(arrangement),

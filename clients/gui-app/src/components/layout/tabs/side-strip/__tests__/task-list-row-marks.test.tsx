@@ -272,6 +272,8 @@ function controller(): TabStripController {
     activeItemId: itemIds[0] ?? null,
     homeTabDrawn: false,
     homeIsActive: false,
+    tracy: null,
+    tracyItemIds: new Set(),
     isEmptyLanding: false,
     dropIndicatorIndex: null,
     dragSourceItemId: null,

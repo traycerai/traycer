@@ -1,0 +1,316 @@
+import "../../../../../__tests__/test-browser-apis";
+
+import type { ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  renderHook,
+  screen,
+  render,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import {
+  hostRpcRegistry,
+  type HostRpcRegistry,
+} from "@traycer/protocol/host/index";
+import type { OpenAssistantResponse } from "@traycer/protocol/host/epic/open-assistant";
+import { TestRouterProvider } from "@/__tests__/with-test-router";
+import {
+  useTabStripController,
+  type TabStripController,
+} from "@/components/layout/tabs/tab-strip-controller";
+import { stripRowsOf } from "@/components/layout/tabs/tab-strip-rows";
+import {
+  useOpenTracy,
+  useTracyStrip,
+} from "@/components/layout/tabs/use-tracy-entry";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
+import { authQueryKeys } from "@/lib/query-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
+import { tabItemId } from "@/stores/tabs/layout";
+import { useTabsStore } from "@/stores/tabs/store";
+import { inVisualOrder } from "@/stores/tabs/tab-visual-order-store";
+import type { TabRef } from "@/stores/tabs/types";
+import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
+
+const host = vi.hoisted((): { client: HostClient<HostRpcRegistry> | null } => ({
+  client: null,
+}));
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => () => Promise.resolve(),
+}));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostClient: () => host.client,
+  useHostBinding: () => null,
+}));
+vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
+  useHostNotificationIndicators: () => ({
+    data: { epics: {}, chats: {} },
+    hostId: null,
+  }),
+}));
+installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+
+const USER = "user-test";
+const TRACY = assistantTaskIdFor(USER);
+
+let queryClient: QueryClient;
+const openAssistant = vi.fn<() => OpenAssistantResponse>();
+
+function Wrapper(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>
+      {props.children}
+    </QueryClientProvider>
+  );
+}
+
+/** Opens one tab per task, in order, with the first in front. */
+function openTabs(epicIds: ReadonlyArray<string>): void {
+  const refs = epicIds.map((id): TabRef => ({ kind: "epic", id: `tab-${id}` }));
+  for (const id of epicIds) {
+    useEpicCanvasStore
+      .getState()
+      .seedEpic(id, { tabId: `tab-${id}`, name: id }, []);
+  }
+  useTabsStore.setState({
+    version: 2,
+    items: refs.map((ref) => ({ kind: "tab", id: tabItemId(ref), ref })),
+    activeItemId: refs.length === 0 ? null : tabItemId(refs[0]),
+    stripOrder: refs,
+    systemTabs: { history: null, settings: null },
+  });
+}
+
+function itemOf(epicId: string): string {
+  return tabItemId({ kind: "epic", id: `tab-${epicId}` });
+}
+
+function openEpicIds(): ReadonlyArray<string> {
+  return getHeaderTabs().flatMap((tab) =>
+    tab.kind === "epic" ? [tab.epicId] : [],
+  );
+}
+
+/** Rejects with the next failed mutation's error. */
+function mutationFailure(): Promise<never> {
+  return new Promise((_resolve, reject) => {
+    queryClient.getMutationCache().subscribe((event) => {
+      const error: unknown = event.mutation?.state.error;
+      if (error instanceof Error) reject(error);
+    });
+  });
+}
+
+/** This computer serves the app, a team's or the person's own. */
+function serve(teamOwned: boolean): void {
+  const { hostId } = mockLocalHostEntry;
+  queryClient.setQueryData(authQueryKeys.hostOwnership(null, USER, hostId), {
+    owner: { kind: teamOwned ? "team" : "user", id: "owner" },
+  });
+  mountTestSelectionAuthority({
+    localHostId: hostId,
+    hosts: [{ hostId, kind: "local", teamOwned, route: "relay" }],
+    readyComputers: [hostId],
+  });
+}
+
+function setTracyShown(shown: "shown" | "hidden"): void {
+  useLayoutStore.getState().setRegionValues("tracyTab", { shown });
+}
+
+beforeEach(() => {
+  queryClient = new QueryClient();
+  __resetTabNavigationControllerForTesting();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useTabsStore.setState(useTabsStore.getInitialState(), true);
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: USER, userName: "Viewer", email: "viewer@example.invalid" },
+      { userId: USER, username: "Viewer" },
+      [],
+    );
+  openAssistant.mockReset();
+  openAssistant.mockReturnValue({ epicId: TRACY, botChatId: "bot" });
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: () => mockLocalHostEntry,
+    messenger: new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "tracy-request",
+      handlers: { "epic.openAssistant": openAssistant },
+    }),
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({ origin: "renderer", bearerToken: "token" }),
+  );
+  host.client = spine.createRequester(mockLocalHostEntry);
+});
+
+afterEach(() => {
+  cleanup();
+  queryClient.clear();
+  resetHostConnectionRegistryForTest();
+});
+
+describe("Tracy's fixed entry", () => {
+  it("leaves Tracy out of the strip's tabs and rows, the tasks keeping their strip index", async () => {
+    openTabs(["task-one", TRACY, "task-two"]);
+    useTabsStore.setState({ activeItemId: itemOf(TRACY) });
+    const seen: TabStripController[] = [];
+    function Probe(): ReactNode {
+      seen.push(useTabStripController());
+      return <div data-testid="probe" />;
+    }
+    render(
+      <Wrapper>
+        <TestRouterProvider>
+          <Probe />
+        </TestRouterProvider>
+      </Wrapper>,
+    );
+    await screen.findByTestId("probe");
+    const controller = seen[seen.length - 1];
+
+    expect(controller.tabs.map((tab) => tab.id)).toEqual([
+      "tab-task-one",
+      "tab-task-two",
+    ]);
+    expect(
+      stripRowsOf(
+        controller.headerItemIds,
+        controller.layoutItems,
+        controller.tracyItemIds,
+      ).map((row) => [row.itemId, row.stripIndex]),
+    ).toEqual([
+      [itemOf("task-one"), 0],
+      [itemOf("task-two"), 2],
+    ]);
+    expect(controller.tracy?.isActive).toBe(true);
+  });
+
+  it.each([
+    {
+      when: "signed out",
+      change: () => useAuthStore.getState().setSignedOut(),
+    },
+    {
+      when: "on a team's computer",
+      change: () => serve(true),
+    },
+    { when: "with its region hidden", change: () => setTracyShown("hidden") },
+  ])("has no row $when with no Tracy tab open", ({ change }) => {
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: () => mockLocalHostEntry,
+        onDirectoryChanged: () => ({ dispose: () => undefined }),
+      },
+      leases: null,
+    });
+    const { result } = renderHook(() => useTracyStrip(), { wrapper: Wrapper });
+    expect(result.current.entry).not.toBeNull();
+
+    act(change);
+
+    expect(result.current.entry).toBeNull();
+  });
+
+  it("keeps the row with its region hidden while Tracy's tab is open", () => {
+    openTabs([TRACY]);
+    setTracyShown("hidden");
+
+    const { result } = renderHook(() => useTracyStrip(), { wrapper: Wrapper });
+
+    expect(result.current.entry).not.toBeNull();
+  });
+
+  it("orders Tracy's tab after the tasks, so no digit opens it first", () => {
+    openTabs([TRACY, "task-one", "task-two"]);
+
+    expect(inVisualOrder(getHeaderTabs()).map((tab) => tab.id)).toEqual([
+      "tab-task-one",
+      "tab-task-two",
+      `tab-${TRACY}`,
+    ]);
+  });
+
+  it("asks the host once, opens the task it answers with, and then only selects its tab", async () => {
+    serve(false);
+    openTabs(["task-one"]);
+    const { result } = renderHook(() => useOpenTracy(), { wrapper: Wrapper });
+
+    await act(() =>
+      Promise.race([
+        new Promise<void>((resolve) => result.current.open(resolve)),
+        mutationFailure(),
+      ]),
+    );
+    expect(openAssistant).toHaveBeenCalledTimes(1);
+    expect(openEpicIds()).toEqual(["task-one", TRACY]);
+    const tracyItem = useTabsStore.getState().activeItemId;
+    expect(tracyItem).not.toBe(itemOf("task-one"));
+    act(() => {
+      useTabsStore.setState({ activeItemId: itemOf("task-one") });
+    });
+
+    act(() => result.current.open(() => undefined));
+
+    expect(useTabsStore.getState().activeItemId).toBe(tracyItem);
+    expect(openEpicIds()).toEqual(["task-one", TRACY]);
+    expect(openAssistant).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the derived task without asking while no computer serves", () => {
+    const { result } = renderHook(() => useOpenTracy(), { wrapper: Wrapper });
+    const onOpened = vi.fn();
+
+    act(() => result.current.open(onOpened));
+
+    expect(openAssistant).not.toHaveBeenCalled();
+    expect(openEpicIds()).toEqual([TRACY]);
+    expect(onOpened).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens nothing when the host refuses", async () => {
+    serve(false);
+    openAssistant.mockImplementation(() => {
+      throw new Error("refused");
+    });
+    const { result } = renderHook(() => useOpenTracy(), { wrapper: Wrapper });
+    const onOpened = vi.fn();
+    const failed = mutationFailure();
+
+    await act(async () => {
+      result.current.open(onOpened);
+      await expect(failed).rejects.toThrow("refused");
+    });
+
+    expect(openAssistant).toHaveBeenCalledTimes(1);
+    expect(openEpicIds()).toEqual([]);
+    expect(onOpened).not.toHaveBeenCalled();
+  });
+});

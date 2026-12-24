@@ -1,4 +1,3 @@
-import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import { taskOrganizationSchema } from "@traycer/protocol/host/organization/schemas";
 import type {
   AccessType,
@@ -11,6 +10,10 @@ import type {
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import { formatDistanceToNow } from "date-fns";
 import { displayTitle } from "@/lib/display-title";
+import {
+  listedTaskKindOf,
+  type ListedTaskKind,
+} from "@/lib/epics/listed-task-kind";
 import { taskOwningTeamId } from "@/lib/epics/team-task-owner";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
@@ -56,7 +59,7 @@ export interface HistoryItem {
    * `epic.listPinned`, `epic.getTaskContexts@1.5`). `null` (or absent, in a
    * hand-built item or pre-`@1.11` row) draws as an ordinary task.
    */
-  kind?: TaskKind | null;
+  kind?: ListedTaskKind | null;
   /**
    * The drawn badge colour from the task's `appearance`, or `null` when unset
    * or unknown.
@@ -220,10 +223,13 @@ export function buildHistoryItemsFromTasks(
   return tasks.flatMap((task, index): HistoryItem[] => {
     const epic = task.epic?.light;
     if (epic !== null && epic !== undefined) {
+      const kind = listedTaskKindOf(task.kind, epic);
+      if (kind === undefined) return [];
       return [
         buildHistoryItem({
           light: epic,
           taskType: "epic",
+          kind,
           initialUserPrompt: epic.initialUserPrompt,
           task,
           index,
@@ -246,6 +252,7 @@ export function buildHistoryItemsFromTasks(
       buildHistoryItem({
         light: phase,
         taskType: "phase",
+        kind: null,
         // Phases have no user prompt; epic-only field stays empty.
         initialUserPrompt: "",
         task,
@@ -340,6 +347,7 @@ function buildHistoryItem(args: {
     createdBy: string;
   };
   taskType: "epic" | "phase";
+  kind: ListedTaskKind | null;
   initialUserPrompt: string;
   task: HistoryListedTask;
   index: number;
@@ -353,6 +361,7 @@ function buildHistoryItem(args: {
   const {
     light,
     taskType,
+    kind,
     initialUserPrompt,
     task,
     index,
@@ -374,7 +383,7 @@ function buildHistoryItem(args: {
     id: itemId(light.id, taskType, index),
     epicId: light.id,
     taskType,
-    kind: isEpic ? (task.kind ?? null) : null,
+    kind,
     badgeColor: isEpic ? taskBadgeColor(task.appearance) : null,
     // Epics keep the RAW title - it flows into tab-store mutations via
     // `openEpicFromList` -> `resolveTargetTabForEpic`, so the empty-title

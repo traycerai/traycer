@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { IntroDraft } from "@/components/task-bots/intro-drafts";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
+import { useAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
 import { hostTaskReadOf, type HostTaskRead } from "@/lib/epics/host-task-reads";
 import {
@@ -473,6 +474,7 @@ export function useTaskListRows(input: {
     return hosts;
   }, [tabs]);
   const facts = useOpenTaskFacts(openEpicIds, servingHostById);
+  const assistantTaskId = useAssistantTaskId();
   const rows = useMemo(
     () =>
       taskListTabRows({
@@ -486,9 +488,11 @@ export function useTaskListRows(input: {
         environments,
         viewerId: facts.viewerId,
         activeItemId,
+        assistantTaskId,
       }),
     [
       activeItemId,
+      assistantTaskId,
       environments,
       facts.byId,
       facts.localHostById,
@@ -565,6 +569,8 @@ export function taskListTabRows(input: {
   readonly viewerId: string | null;
   /** The strip item in front. */
   readonly activeItemId: string | null;
+  /** The person's assistant task, which is never the one that places a row. */
+  readonly assistantTaskId: string | null;
 }): readonly TaskListTabRow[] {
   const itemsById = new Map(input.items.map((item) => [item.id, item]));
   const introById = new Map(
@@ -591,8 +597,12 @@ export function taskListTabRows(input: {
     const inFront = stripRow.itemId === input.activeItemId;
     // A pair is placed, titled and named by its first listed member that is
     // not a draft, else by its draft: a task split beside History, or beside
-    // a draft not sent yet, is that task's row.
-    const listed = memberTabs.filter((member) => listsTab(member, inFront));
+    // a draft not sent yet, is that task's row, as one beside Tracy is.
+    const listed = memberTabs.filter(
+      (member) =>
+        listsTab(member, inFront) &&
+        !(member.kind === "epic" && member.epicId === input.assistantTaskId),
+    );
     const tab =
       listed.find((member) => member.kind !== "draft") ?? listed.at(0);
     if (tab === undefined) continue;

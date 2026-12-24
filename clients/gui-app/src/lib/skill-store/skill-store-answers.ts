@@ -175,7 +175,7 @@ const authorSchema = z.object({
 });
 export type Author = z.infer<typeof authorSchema>;
 
-/** Whether a task is a factory. A kind this build cannot read, and a server from before it was sent, read as a task. */
+/** What a task is. A kind this build cannot read, and a server from before it was sent, read as a task. */
 const placeTaskKindSchema = taskKindSchema.default("task").catch("task");
 /** A task's saved look, null for none, which a factory's badge is drawn in. */
 const placeTaskAppearanceSchema = taskAppearanceSchema

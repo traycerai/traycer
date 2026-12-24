@@ -44,6 +44,7 @@ import { NotificationIndicatorsProvider } from "@/components/notifications/notif
 import { useNotificationIndicators } from "@/hooks/notifications/use-notification-indicators-query";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import { MobileNavDrawerSurface } from "@/components/layout/shell/mobile-nav-drawer-surface";
+import { MobileNavTracyRow } from "@/components/layout/shell/mobile-nav-tracy-row";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { isMobileApp } from "@/lib/mobile-app";
 import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
@@ -89,7 +90,7 @@ const LIST_FADE_CLASS =
 /**
  * The upright phone's menu. Its top row is the header's three buttons in the
  * same places: the one that closes it, the bell and History. Under it, in the
- * phone sidebar's order: Home, New task, then an inline recent task list (the
+ * phone sidebar's order: Home, Tracy, New task, then an inline recent task list (the
  * same `useHistoryQuery` source the landing page renders). The foot holds
  * Drafts, Settings and the identity row, which carries Sign out as an icon,
  * joined by Manage subscription on every shell EXCEPT the installed mobile app
@@ -210,13 +211,18 @@ export function MobileNavDrawer(): ReactNode {
             <span className="flex-1 text-left">Home</span>
           </Button>
         ) : null}
+        <MobileNavTracyRow
+          className={cn(ROW_CLASS, "mb-1 shrink-0")}
+          onOpened={close}
+        />
         <Button
           type="button"
           variant="default"
           // The drawer's ONE filled element: a compact accent pill separates
           // the create action from the flat history rows without spanning a
           // heavy full-height slab. Nothing else in this panel may take a
-          // resting fill, or the distinction dies.
+          // resting fill, or the distinction dies; Tracy's row takes a faint
+          // one only while its task is the page behind the menu.
           // Visually a compact h-9 pill, but the tap target must still meet
           // the 44px touch floor: the ::after overlay extends the hit area
           // invisibly without growing the rendered button.

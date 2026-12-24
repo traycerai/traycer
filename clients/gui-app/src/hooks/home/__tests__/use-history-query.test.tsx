@@ -15,7 +15,6 @@ import type {
   ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
-import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import type {
   TaskLabel,
@@ -23,6 +22,7 @@ import type {
 } from "@traycer/protocol/host/organization/schemas";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { ListCloudTasksRequest } from "@/lib/cloud-epic-tasks-query";
+import type { ListedTaskKind } from "@/lib/epics/listed-task-kind";
 import {
   DEFAULT_HISTORY_SEARCH,
   patchHistorySearch,
@@ -535,7 +535,7 @@ describe("useHistoryQuery", () => {
 
   it.each<{
     readonly label: string;
-    readonly taskKinds: ReadonlyArray<TaskKind>;
+    readonly taskKinds: ReadonlyArray<ListedTaskKind>;
     readonly labelNames: ReadonlyArray<string>;
     readonly mode: "any" | "all";
     readonly shown: ReadonlyArray<string>;

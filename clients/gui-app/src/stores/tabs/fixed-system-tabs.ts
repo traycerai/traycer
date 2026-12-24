@@ -2,7 +2,7 @@ import type { StripItem, SystemTabs } from "@/stores/tabs/layout";
 import type { TabRef } from "@/stores/tabs/types";
 
 /** The tab kinds the task list draws a row for, a split's included. */
-const LISTED_KINDS: ReadonlySet<TabRef["kind"]> = new Set([
+export const LISTED_KINDS: ReadonlySet<TabRef["kind"]> = new Set([
   "epic",
   "draft",
   "sample-workspace",
