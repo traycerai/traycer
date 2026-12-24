@@ -226,8 +226,7 @@ export function useGettingStartedFacts(): GettingStartedFacts {
       : providers.data !== undefined && providerSetUp(providers.data.providers),
     hasTask: tasks.length > 0,
     hasSecret: secrets.data?.secrets.some((secret) => !secret.revoked) === true,
-    hasSecondPersonalComputer:
-      running.hosts.filter((host) => host.kind === "personal").length >= 2,
+    hasSecondPersonalComputer: running.hosts.length >= 2,
     sandboxStaged: sandboxIsStagedInThisWindow(staged),
     creditsAboveZero: (sandboxBalanceMc(user) ?? 0) > 0,
     thisComputersMove,

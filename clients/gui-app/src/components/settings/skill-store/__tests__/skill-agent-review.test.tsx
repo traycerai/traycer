@@ -4,13 +4,20 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import {
+  hostScopeOptionFixture,
+  teamComputerOptionFixture,
+} from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { setMobileApp } from "@/lib/mobile-app";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
+import {
+  sandboxHostListItemFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   bySource,
   SkillStoreShell,
@@ -74,7 +81,7 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 });
 
 const NO_PERSONAL_TOOLTIP =
-  "Connect one of your own computers to review with an agent.";
+  "Connect one of your own hosts to review with an agent.";
 
 beforeEach(() => {
   __resetTabNavigationControllerForTesting();
@@ -107,25 +114,62 @@ function rememberFolderOn(hostId: string): void {
   ]);
 }
 
+/** The person's own awake sandbox, as the host list builds it. */
+function ownSandboxOption(isActive: boolean): HostScopeOption {
+  return hostScopeOptionFixture({
+    hostId: "own-sandbox",
+    name: "Own sandbox",
+    kind: "sandbox",
+    isActive,
+    connectable: true,
+    sandbox: {
+      state: "awake",
+      registryState: "awake",
+      frozen: false,
+      summary: sandboxSummaryFixture({ hostId: "own-sandbox", burst: false }),
+      ownerKind: "user",
+      teamOwned: false,
+    },
+  });
+}
+
+/** A team's awake sandbox, its registry row naming the team, and active. */
+function teamSandboxOption(): HostScopeOption {
+  return hostScopeOptionFixture({
+    hostId: "team-sandbox",
+    name: "Team sandbox",
+    kind: "sandbox",
+    isActive: true,
+    connectable: true,
+    item: {
+      ...sandboxHostListItemFixture("team-sandbox", "awake", false),
+      owner: { kind: "team", id: "team-a", name: "Alpha" },
+    },
+    sandbox: {
+      state: "awake",
+      registryState: "awake",
+      frozen: false,
+      summary: sandboxSummaryFixture({ hostId: "team-sandbox", burst: false }),
+      ownerKind: "team",
+      teamOwned: true,
+    },
+  });
+}
+
 function seedMixedFleet(options: {
   readonly activePersonalOnline: boolean;
   readonly backupPersonalOnline: boolean;
+  readonly ownSandbox: "none" | "idle" | "active";
 }): void {
   const hosts: HostScopeOption[] = [
-    hostScopeOptionFixture({
-      hostId: "team-sandbox",
-      name: "Team sandbox",
-      kind: "sandbox",
-      isActive: true,
-      connectable: true,
-    }),
-    hostScopeOptionFixture({
-      hostId: "team-machine",
+    ...(options.ownSandbox === "none"
+      ? []
+      : [ownSandboxOption(options.ownSandbox === "active")]),
+    teamSandboxOption(),
+    {
+      ...teamComputerOptionFixture("team-machine", false),
       name: "Team runner",
-      kind: "machine",
-      isActive: false,
-      connectable: true,
-    }),
+    },
     hostScopeOptionFixture({
       hostId: "personal-backup",
       name: "Backup Mac",
@@ -147,6 +191,7 @@ function seedMixedFleet(options: {
     "team-machine",
     ...(options.backupPersonalOnline ? ["personal-backup"] : []),
     ...(options.activePersonalOnline ? ["personal-active"] : []),
+    ...(options.ownSandbox === "none" ? [] : ["own-sandbox"]),
   ];
   mountTestSelectionAuthority({
     hosts: [
@@ -174,6 +219,16 @@ function seedMixedFleet(options: {
         teamOwned: false,
         route: "direct",
       },
+      ...(options.ownSandbox === "none"
+        ? []
+        : [
+            {
+              hostId: "own-sandbox",
+              kind: "remote" as const,
+              teamOwned: false,
+              route: "relay" as const,
+            },
+          ]),
     ],
     localHostId: options.activePersonalOnline ? "personal-active" : null,
     readyComputers,
@@ -350,6 +405,7 @@ describe("Review with an agent and Merge with an agent", () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: true,
+      ownSandbox: "none",
     });
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
@@ -372,6 +428,7 @@ describe("Review with an agent and Merge with an agent", () => {
     seedMixedFleet({
       activePersonalOnline: false,
       backupPersonalOnline: true,
+      ownSandbox: "none",
     });
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
@@ -393,10 +450,57 @@ describe("Review with an agent and Merge with an agent", () => {
     );
   });
 
+  it.each([
+    {
+      preferred: "the active own sandbox over a computer",
+      ownSandbox: "active" as const,
+      backupPersonalOnline: true,
+      hostId: "own-sandbox",
+    },
+    {
+      preferred: "a computer over an idle own sandbox",
+      ownSandbox: "idle" as const,
+      backupPersonalOnline: true,
+      hostId: "personal-backup",
+    },
+    {
+      preferred: "the own sandbox when no computer is online",
+      ownSandbox: "idle" as const,
+      backupPersonalOnline: false,
+      hostId: "own-sandbox",
+    },
+  ])(
+    "picks $preferred",
+    async ({ ownSandbox, backupPersonalOnline, hostId }) => {
+      seedMixedFleet({
+        activePersonalOnline: false,
+        backupPersonalOnline,
+        ownSandbox,
+      });
+      rememberFolderOn("own-sandbox");
+      mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+      const user = userEvent.setup();
+      const strip = await openNeedsApproval();
+
+      await user.click(
+        within(strip).getByRole("button", { name: "Review with an agent" }),
+      );
+
+      await waitFor(() =>
+        expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
+      );
+      expectFolderlessDraft(
+        hostId,
+        "Go through the skill changes waiting in Acme with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+      );
+    },
+  );
+
   it("launches the same folderless selected-skills prompt from the bulk confirmation dialog", async () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,
+      ownSandbox: "none",
     });
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
@@ -425,6 +529,7 @@ describe("Review with an agent and Merge with an agent", () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,
+      ownSandbox: "none",
     });
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
@@ -448,6 +553,7 @@ describe("Review with an agent and Merge with an agent", () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,
+      ownSandbox: "none",
     });
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
@@ -473,6 +579,7 @@ describe("Review with an agent and Merge with an agent", () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,
+      ownSandbox: "none",
     });
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
@@ -500,6 +607,7 @@ describe("Review with an agent and Merge with an agent", () => {
     seedMixedFleet({
       activePersonalOnline: false,
       backupPersonalOnline: false,
+      ownSandbox: "none",
     });
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
@@ -552,6 +660,7 @@ describe("Review with an agent and Merge with an agent", () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,
+      ownSandbox: "none",
     });
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
@@ -663,6 +772,36 @@ describe("Review with an agent and Merge with an agent", () => {
       pool: "disabled",
     });
 
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await openNeedsApproval();
+
+    const reviewButton = within(strip).getByRole("button", {
+      name: "Review with an agent",
+    });
+    expect(reviewButton.getAttribute("aria-disabled")).toBe("true");
+    expect(await tooltipOf(reviewButton)).toBe(NO_PERSONAL_TOOLTIP);
+    await user.click(reviewButton);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(routerNavigation.navigate).not.toHaveBeenCalled();
+  });
+
+  it("never picks a sandbox known as a team's only through its sandbox row", async () => {
+    seedMixedFleet({
+      activePersonalOnline: false,
+      backupPersonalOnline: false,
+      ownSandbox: "active",
+    });
+    // Neither the registry row nor a directory entry names the owner yet.
+    personalHost.hosts = personalHost.hosts.map((host) =>
+      host.hostId === "own-sandbox" && host.sandbox !== null
+        ? {
+            ...host,
+            item: sandboxHostListItemFixture("own-sandbox", "awake", false),
+            sandbox: { ...host.sandbox, ownerKind: "team", teamOwned: true },
+          }
+        : host,
+    );
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
     const strip = await openNeedsApproval();
@@ -816,6 +955,7 @@ describe("Review with an agent and Merge with an agent", () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,
+      ownSandbox: "none",
     });
     const teamEverywhere = listedSkill({
       skillId: "team-shared",

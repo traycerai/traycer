@@ -340,7 +340,7 @@ segment and both must move with it.
 
 **Deliberate exception — dictation.** `useDictationAvailability` and
 `useVoiceDictation` use the computer serving the app, even in a composer
-pinned elsewhere. They refuse a sandbox. The routing table's `selected-host` route
+pinned elsewhere. The routing table's `selected-host` route
 (`clients/shared/host-client/host-rpc-routing.ts`) enforces the unary half
 for every requester. They describe the person at the keyboard, not the run:
 `speech.dictate` streams live microphone audio and `speech.ensureModel`

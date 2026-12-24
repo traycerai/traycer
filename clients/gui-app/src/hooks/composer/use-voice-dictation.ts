@@ -228,9 +228,9 @@ export function useVoiceDictation(
   const { language, onText, draftIdentity } = args;
   // The person's selected host, never the surface's: an Epic tab's ambient
   // stream names the Epic's host, and audio must never leave the person's own
-  // machines (`selected-host` in the routing table). A selected host that is
-  // not one of them (a sandbox) gets no stream, so dictation reports itself
-  // not connected rather than streaming the microphone to it.
+  // hosts (`selected-host` in the routing table). The pool gets no stream, so
+  // dictation reports itself not connected rather than streaming the
+  // microphone to it.
   const selectedHostId = useEffectiveHostId();
   const selectedHostEntry = useHostDirectoryEntry(selectedHostId);
   const selectedStream = useSurfaceHostStreamBinding(selectedHostId);

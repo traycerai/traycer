@@ -34,8 +34,8 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   agent's chat. The send contract authorizes only a local sender, and
  *   cross-host delivery happens from there; the pool refuses it.
  * - `selected-host` - Input-device RPCs (`speech.*`) go to the effective
- *   computer regardless of the caller's target. Sandboxes and the pool
- *   cannot serve input devices.
+ *   host regardless of the caller's target. The pool cannot serve input
+ *   devices.
  * - `account-wide` - methods a computer could answer:
  *   History (`epic.listTasks`), the title a reference to a chat is drawn with
  *   (`epic.getChatTitle`), the notification cloud feed
@@ -376,8 +376,8 @@ export function decideHostRpcDispatch(
         ? dispatchToTarget(target)
         : { kind: "dispatch", entry: plan.pool };
     case "selected-host":
-      // The selected-host rule exists so that a sandbox or the pool never
-      // serves an input device.
+      // The selected-host rule exists so that the pool never serves an input
+      // device.
       if (selectedHost === null || !servesInputDevices(selectedHost)) {
         return {
           kind: "refuse",
@@ -521,14 +521,15 @@ export function hostRpcServingTierHostId(
 }
 
 /**
- * Whether a host may serve the person's input devices: a machine the person
- * holds. A sandbox is never one, whoever owns it, and neither is the pool.
+ * Whether a host may serve the person's input devices: any host but the
+ * pool.
  */
 export function servesInputDevices(entry: HostDirectoryEntry): boolean {
-  if (entry.kind === "local" || entry.kind === "mock") {
-    return true;
-  }
-  return isRemoteHostDirectoryEntry(entry) && entry.sandbox === null;
+  return (
+    entry.kind === "local" ||
+    entry.kind === "mock" ||
+    isRemoteHostDirectoryEntry(entry)
+  );
 }
 
 /** Whether `entry` is a sandbox a team owns. */

@@ -493,7 +493,7 @@ describe("<HostSwitcher /> New sandbox action", () => {
 });
 
 describe("hostSwitcherChoices in a composer", () => {
-  it("offers a team sandbox a teammate started, and never a burst sandbox", () => {
+  it("offers a team sandbox a teammate started, and a burst sandbox last", () => {
     const teammate = sandboxHost("sbx-teammate", "awake", {
       summary: sandboxSummaryFixture({
         id: "sandbox-sbx-teammate",
@@ -512,7 +512,7 @@ describe("hostSwitcherChoices in a composer", () => {
 
     const { byId } = hostSwitcherChoices(
       {
-        hosts: [LAPTOP, teammate, burst],
+        hosts: [burst, LAPTOP, teammate],
         composer: composerMode({}),
         action: null,
         intent: "pin",
@@ -523,6 +523,6 @@ describe("hostSwitcherChoices in a composer", () => {
       null,
     );
 
-    expect([...byId.keys()]).toEqual(["laptop", "sbx-teammate"]);
+    expect([...byId.keys()]).toEqual(["laptop", "sbx-teammate", "sbx-burst"]);
   });
 });

@@ -1,8 +1,5 @@
 import { useEffect } from "react";
-import {
-  isRemoteHostDirectoryEntry,
-  isSandboxHostDirectoryEntry,
-} from "@traycer-clients/shared/host-client/remote-fetcher";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   buildHostStreamClient,
   hostStreamTransportKeyFor,
@@ -31,8 +28,8 @@ import { useHostDoorState } from "@/stores/host/host-door-state-store";
  * on has closed, and nothing else may be dialing that computer. It dials only
  * a route that builder would dial, by the same transport key: a row confirmed
  * offline with no ready session lets the session go, and the hold takes it
- * again once the row is dialable. A sandbox never holds. With no host runtime
- * or runner host above it, as in the window narrator's tree, it holds nothing.
+ * again once the row is dialable. With no host runtime or runner host above
+ * it, as in the window narrator's tree, it holds nothing.
  */
 export function useHoldNobodySignedInSession(hostId: string | null): void {
   const globalClient = useHostBinding()?.hostClient ?? null;
@@ -53,7 +50,6 @@ export function useHoldNobodySignedInSession(hostId: string | null): void {
       userId === null ||
       entry === null ||
       !isRemoteHostDirectoryEntry(entry) ||
-      isSandboxHostDirectoryEntry(entry) ||
       entry.websocketUrl === null
     )
       return;

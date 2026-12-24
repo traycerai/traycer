@@ -52,7 +52,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
 const guideFacts = vi.hoisted(
   (): {
     tasks: ReadonlyArray<object>;
-    personalHosts: ReadonlyArray<{ readonly kind: "personal" }>;
+    personalHosts: ReadonlyArray<{ readonly kind: "personal" | "sandbox" }>;
   } => ({ tasks: [], personalHosts: [] }),
 );
 
@@ -313,24 +313,27 @@ describe("the Guide's secret card through authn", () => {
     ]);
   });
 
-  it("drops the Guide group from the rail on the cloud once the secret is the last step", async () => {
-    guideFacts.tasks = [{}];
-    guideFacts.personalHosts = [{ kind: "personal" }, { kind: "personal" }];
-    mountTestSelectionAuthority({ hosts: [] });
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: 0 } },
-    });
-    hostBoundary.client = null;
-    render(
-      <OwnEnvironmentAuthProvider binding={runtime.binding}>
-        <QueryClientProvider client={queryClient}>
-          <GuideRail />
-        </QueryClientProvider>
-      </OwnEnvironmentAuthProvider>,
-    );
+  it.each(["personal", "sandbox"] as const)(
+    "drops the Guide group from the rail on the cloud once the secret is the last step, the second host a %s one",
+    async (secondKind) => {
+      guideFacts.tasks = [{}];
+      guideFacts.personalHosts = [{ kind: "personal" }, { kind: secondKind }];
+      mountTestSelectionAuthority({ hosts: [] });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      hostBoundary.client = null;
+      render(
+        <OwnEnvironmentAuthProvider binding={runtime.binding}>
+          <QueryClientProvider client={queryClient}>
+            <GuideRail />
+          </QueryClientProvider>
+        </OwnEnvironmentAuthProvider>,
+      );
 
-    await waitFor(() => {
-      expect(screen.getByTestId("guide-in-rail").textContent).toBe("false");
-    });
-  });
+      await waitFor(() => {
+        expect(screen.getByTestId("guide-in-rail").textContent).toBe("false");
+      });
+    },
+  );
 });

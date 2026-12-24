@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { isTeamComputer } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 import { useHostClient } from "@/lib/host";
@@ -48,9 +49,7 @@ export function useWindowHostOwnership(): WindowHostOwnership {
     const entry = client.getActiveHost();
     if (entry === null) return "not-team";
     if (isRemoteHostDirectoryEntry(entry)) {
-      return entry.sandbox === null && entry.owner?.kind === "team"
-        ? "team"
-        : "not-team";
+      return isTeamComputer(entry) ? "team" : "not-team";
     }
     if (entry.kind !== "local") return "not-team";
     if (teamComputerIds === null) return "unknown";

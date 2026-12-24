@@ -1103,8 +1103,13 @@ describe("decideHostRpcDispatch", () => {
     },
   );
 
-  it("sends selected-host calls to a local or personal remote selected host", () => {
-    for (const selected of [localEntry, personalRemoteEntry]) {
+  it("sends selected-host calls to a local, remote or sandbox selected host", () => {
+    for (const selected of [
+      localEntry,
+      personalRemoteEntry,
+      personalSandboxEntry,
+      teamSandboxEntry,
+    ]) {
       expect(
         decideHostRpcDispatch(
           "test.method",
@@ -1120,13 +1125,8 @@ describe("decideHostRpcDispatch", () => {
     }
   });
 
-  it("refuses selected-host calls when the selected host is a sandbox, the pool or absent", () => {
-    for (const selected of [
-      teamSandboxEntry,
-      personalSandboxEntry,
-      poolEntry,
-      null,
-    ]) {
+  it("refuses selected-host calls when the selected host is the pool or absent", () => {
+    for (const selected of [poolEntry, null]) {
       const decision = decideHostRpcDispatch(
         "test.method",
         "selected-host",

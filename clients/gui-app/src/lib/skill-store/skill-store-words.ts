@@ -222,9 +222,9 @@ export function competingChangePhrase(
   return `${who} change`;
 }
 
-/** Tooltip when `Review with an agent` / `Merge with an agent` is disabled because no personal computer is online. */
-export const NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW =
-  "Connect one of your own computers to review with an agent.";
+/** Tooltip when `Review with an agent` / `Merge with an agent` is disabled because none of the person's own hosts is online. */
+export const NO_OWN_HOST_FOR_AGENT_REVIEW =
+  "Connect one of your own hosts to review with an agent.";
 
 /** Approved prefill for `Review with an agent` across the whole waiting list. */
 export function reviewAllWaitingPrompt(environmentName: string): string {

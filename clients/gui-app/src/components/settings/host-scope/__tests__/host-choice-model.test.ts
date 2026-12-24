@@ -415,6 +415,48 @@ describe("projectHostChoices shortlist", () => {
     ).toEqual([frozen]);
   });
 
+  it("keeps an agent sandbox out of the opening rows, recents included, unless it is in the task or selected", () => {
+    const own = sandbox({ hostId: "own", name: "Own" });
+    const agent = sandbox({ hostId: "agent", name: "Agent", burst: true });
+    const taskAgent = sandbox({
+      hostId: "task-agent",
+      name: "Task agent",
+      burst: true,
+      flags: { inTask: true },
+    });
+    const rowsFor = (
+      choices: readonly HostChoice[],
+      selectedId: string | null,
+    ) =>
+      project({ choices, selectedId, recentIds: ["agent"] }).rows.map(
+        (row) => row.hostId,
+      );
+
+    expect(rowsFor([own, agent], null)).toEqual(["own"]);
+    expect(rowsFor([own, agent, taskAgent], null)).toEqual([
+      "task-agent",
+      "own",
+    ]);
+    expect(rowsFor([own, agent], "agent")).toEqual(["agent", "own"]);
+  });
+
+  it("does not offer a sleeping agent sandbox when nothing is ready or selected", () => {
+    const sleeping = (hostId: string, burst: boolean) =>
+      sandbox({
+        hostId,
+        name: hostId,
+        burst,
+        state: "suspended",
+        connectable: false,
+      });
+
+    expect(
+      project({
+        choices: [sleeping("agent", true), sleeping("own", false)],
+      }).rows.map((row) => row.hostId),
+    ).toEqual(["own"]);
+  });
+
   it("deduplicates choices by stable host ID", () => {
     const rows = project({
       choices: [

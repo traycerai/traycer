@@ -598,10 +598,10 @@ describe("a repository's update to a skill edited here", () => {
     });
     expect(merge.getAttribute("aria-disabled")).toBe("true");
     expect(merge.getAttribute("aria-description")).toBe(
-      "Connect one of your own computers to review with an agent.",
+      "Connect one of your own hosts to review with an agent.",
     );
     expect(await tooltipOf(merge)).toBe(
-      "Connect one of your own computers to review with an agent.",
+      "Connect one of your own hosts to review with an agent.",
     );
     await user.click(merge);
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
@@ -699,7 +699,7 @@ describe("a repository's update to a skill edited here", () => {
     });
     expect(merge.getAttribute("aria-disabled")).toBe("true");
     expect(merge.getAttribute("aria-description")).toBe(
-      "Connect one of your own computers to review with an agent.",
+      "Connect one of your own hosts to review with an agent.",
     );
     await user.click(merge);
     expect(useLandingDraftStore.getState().drafts).toEqual([]);

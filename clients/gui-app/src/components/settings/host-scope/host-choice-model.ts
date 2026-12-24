@@ -458,7 +458,13 @@ function shortlist(
   input: ProjectionInput,
 ): HostChoice[] {
   const byId = new Map(choices.map((choice) => [choice.hostId, choice]));
-  const ready = choices.filter((row) => row.ready && !row.disabled);
+  // An agent-created sandbox is listed only when browsing, unless it is the
+  // current pick or already in this task.
+  const listed = choices.filter(
+    (row) => row.kind !== "agent-sandbox" || row.inTask,
+  );
+  const listedIds = new Set(listed.map((row) => row.hostId));
+  const ready = listed.filter((row) => row.ready && !row.disabled);
   const computers = ready
     .filter((row) => row.kind === "computer")
     .sort((a, b) => Number(b.local) - Number(a.local) || alphabetical(a, b));
@@ -469,7 +475,7 @@ function shortlist(
   // Callers with task order supply their in-task rows in that order.
   for (const row of ready) if (row.inTask) picks.add(row);
   for (const id of input.recentIds) {
-    const row = byId.get(id);
+    const row = listedIds.has(id) ? byId.get(id) : undefined;
     if (row?.ready && !row.disabled) picks.add(row);
   }
   for (const row of computers) picks.add(row);
@@ -477,7 +483,7 @@ function shortlist(
     for (const row of ready.sort(alphabetical)) picks.add(row);
   }
   if (selected === undefined && ready.length === 0) {
-    const sleeping = choices.filter((row) => row.sleeping && !row.disabled);
+    const sleeping = listed.filter((row) => row.sleeping && !row.disabled);
     for (const row of sleeping.sort(alphabetical)) picks.add(row);
   }
   return [...picks].slice(0, HOST_CHOICE_SHORTLIST_LIMIT);

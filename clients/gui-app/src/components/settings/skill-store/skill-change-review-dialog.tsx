@@ -46,7 +46,7 @@ import {
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
-  NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW,
+  NO_OWN_HOST_FOR_AGENT_REVIEW,
   WAITING_FOR_AN_ADMIN,
   authorName,
   ownerEnvironmentName,
@@ -1309,7 +1309,7 @@ function AgentReviewAction(props: {
   if (agentReview.hidden) return null;
   const noComputerReason =
     !props.disabled && !agentReview.available
-      ? NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW
+      ? NO_OWN_HOST_FOR_AGENT_REVIEW
       : null;
   const tooltip =
     noComputerReason ??
