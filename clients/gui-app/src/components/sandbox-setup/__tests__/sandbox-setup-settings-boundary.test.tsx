@@ -1561,11 +1561,14 @@ describe("sandbox setup Settings boundary", () => {
    * Opens Settings on an approved script, types an edit and sets up what the
    * server answers once it is saved: `winningScript` as the approved one.
    */
-  async function editApprovedScript(reply: {
-    readonly status: number;
-    readonly body: unknown;
-    readonly winningScript: string;
-  }): Promise<HTMLElement> {
+  async function editApprovedScript(
+    client: QueryClient,
+    reply: {
+      readonly status: number;
+      readonly body: unknown;
+      readonly winningScript: string;
+    },
+  ): Promise<HTMLElement> {
     state.accountResponses.set("settings", {
       status: 200,
       body: { ...approvedSettings, approved: approvedScript },
@@ -1575,7 +1578,7 @@ describe("sandbox setup Settings boundary", () => {
       body: versionReadNeedingSecrets(versionId, currentScript),
     });
     state.accountResponses.set("edit", reply);
-    renderSettings(queryClient());
+    renderSettings(client);
 
     await screen.findByRole("region", { name: "Setup" });
     const editor = scriptEditor("Linux");
@@ -1618,7 +1621,7 @@ describe("sandbox setup Settings boundary", () => {
   };
 
   it("sends one edit of the approved script for two presses of Save", async () => {
-    const editor = await editApprovedScript({
+    const editor = await editApprovedScript(queryClient(), {
       status: 200,
       body: {
         environmentId,
@@ -1646,7 +1649,7 @@ describe("sandbox setup Settings boundary", () => {
 
   it("refuses to save a stale edit until Discard and reload shows the new approved script", async () => {
     const winningScript = "echo approved by someone else";
-    const editor = await editApprovedScript({
+    const editor = await editApprovedScript(queryClient(), {
       status: 409,
       body: { code: "setup_out_of_date" },
       winningScript,
@@ -1674,6 +1677,44 @@ describe("sandbox setup Settings boundary", () => {
     typeScript(editor, "echo mine again");
     await waitFor(() => expect(saveButton().disabled).toBe(false));
     expect(screen.queryByText("Setup changed")).toBeNull();
+  });
+
+  it("refuses to save an unsaved script once a settings read shows a newer approved version", async () => {
+    const client = queryClient();
+    const editor = await editApprovedScript(client, {
+      status: 409,
+      body: { code: "setup_out_of_date" },
+      winningScript: "echo approved by someone else",
+    });
+    const winningVersionKey = sandboxSetupQueryKeys.version(
+      state.auth,
+      "setup-user",
+      environmentId,
+      winningVersionId,
+    );
+    const answered = cacheReaches(
+      client,
+      () => client.getQueryState(winningVersionKey)?.status === "success",
+    );
+
+    await refetchAndRender(client, {
+      queryKey: sandboxSetupQueryKeys.settings(state.auth, "setup-user", {
+        environmentId,
+        os: "linux",
+      }),
+      exact: true,
+    });
+    await act(() => answered);
+
+    expect(screen.getByText("The setup changed")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Discard and reload" }),
+    ).toBeTruthy();
+    expect(scriptText(editor)).toBe(editedScript);
+    const save = saveButton();
+    expect(save.disabled).toBe(true);
+    fireEvent.click(save);
+    expect(editRequests()).toEqual([]);
   });
 
   it("keeps Save disabled until the version read says whether the script needs secrets", async () => {
