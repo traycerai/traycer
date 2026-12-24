@@ -449,15 +449,20 @@ vi.mock(
         report: mocks.report,
         failed: mocks.sessionFailed,
       }),
-      useSandboxRowSessionReport: (summary: SandboxSummary) => {
+      useSandboxRowSessionReport: (
+        summary: SandboxSummary,
+        reading: boolean,
+      ) => {
         mocks.renders.rows += 1;
         useSyncExternalStore(mocks.changes.subscribe, mocks.changes.version);
-        const real = original.useSandboxRowSessionReport(summary);
+        const real = original.useSandboxRowSessionReport(summary, reading);
         return mocks.realSessions
           ? real
           : {
               report: mocks.reports.get(summary.id) ?? mocks.report,
               failed: mocks.sessionFailed,
+              answered: reading,
+              answeredAt: 1,
               resumePending: mocks.resumePending,
             };
       },
