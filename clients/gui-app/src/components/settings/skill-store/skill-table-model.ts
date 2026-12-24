@@ -55,6 +55,8 @@ export type ValueMark =
       readonly kind: "bot";
       readonly chatId: string;
       readonly appearance: ChatAppearance | null;
+      /** The bot's task, where its sheet icon is read from; null when not said. */
+      readonly taskId: string | null;
     }
   | { readonly kind: "hidden-bot" }
   | { readonly kind: "repository" }
@@ -133,6 +135,7 @@ export function placeValue(
           kind: "bot",
           chatId: place.chatId,
           appearance: place.appearance,
+          taskId: place.taskId,
         },
       };
   }

@@ -27,7 +27,7 @@ export function ChatSearchLineageMark(props: {
   switch (mark?.chatKind) {
     case "bot":
       if (mark.bot === null) break;
-      return <LineageBot bot={mark.bot} />;
+      return <LineageBot bot={mark.bot} taskId={match.epicId} />;
     case "thread":
       if (mark.bot === null) return <ThreadMark className="size-3.5" />;
       return (
@@ -39,7 +39,7 @@ export function ChatSearchLineageMark(props: {
             align={undefined}
           >
             <span className="inline-flex">
-              <LineageBot bot={mark.bot} />
+              <LineageBot bot={mark.bot} taskId={match.epicId} />
             </span>
           </TooltipWrapper>
           <ChevronRight
@@ -72,12 +72,13 @@ export function ChatSearchLineageMark(props: {
 
 function LineageBot(props: {
   readonly bot: NonNullable<ChatSearchChatMark["bot"]>;
+  readonly taskId: string;
 }): ReactNode {
   return (
     <BotMascot
       chatId={props.bot.chatId}
       appearance={props.bot.appearance}
-      taskId={null}
+      taskId={props.taskId}
       size={14}
     />
   );

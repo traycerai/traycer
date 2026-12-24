@@ -463,6 +463,26 @@ describe("a task or bot the person may not open", () => {
     });
   });
 
+  it("marks a named bot with its chat, its saved look and the task its sheet icon is read from", () => {
+    const look: SkillPlace = {
+      kind: "bot",
+      taskId: RELEASE_TASK_ID,
+      chatId: "chat-docs",
+      name: "Docs bot",
+      appearance: { mark: { kind: "mascot", shape: "cat" }, color: "#e5484d" },
+      taskName: "Release 2.1",
+      taskKind: "task",
+      taskAppearance: null,
+    };
+
+    expect(placeValue(TEAM_ENVIRONMENT, look).mark).toEqual({
+      kind: "bot",
+      chatId: "chat-docs",
+      appearance: look.appearance,
+      taskId: RELEASE_TASK_ID,
+    });
+  });
+
   it("is one value for all the hidden tasks, listed last, and a hidden bot of a task the person can open stays under that task", () => {
     const table = tableOf([
       skillOn(TEAM_OWNER, "on-one-hidden-task", [hiddenTask("task-x")]),
