@@ -189,8 +189,8 @@ export function whileInUse(
     inUse.every(({ environment }) => environment.kind === "user");
   const then =
     inUse.length === 1
-      ? `The change in use${onlyMembers ? " in a member's Personal" : ""} then stops until an admin accepts it.`
-      : `The changes in use${onlyMembers ? " in members' Personal" : ""} then stop until an admin accepts them.`;
+      ? `The change in use${onlyMembers ? " in a member's Personal" : ""} then stops and waits.`
+      : `The changes in use${onlyMembers ? " in members' Personal" : ""} then stop and wait.`;
   return options.map((each) =>
     each.setting === "self_evolving"
       ? each
