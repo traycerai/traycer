@@ -2733,6 +2733,81 @@ describe("saved account task tabs while the import index is unread", () => {
     return { store, stop };
   }
 
+  it("tells each window its saved tabs are held until that window is bound again with them", async () => {
+    const tabA = { id: "tab-a", epicId: "epic-a", name: "A" };
+    const tabB = { id: "tab-b", epicId: "epic-b", name: "B" };
+    await seedAccountWindows({
+      "window-a": { ...emptyWindow, epicTabs: [tabA], activeTabId: tabA.id },
+      "window-b": { ...emptyWindow, epicTabs: [tabB], activeTabId: tabB.id },
+    });
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const index: { unread: number | null } = { unread: 1 };
+    const ledger = unreadLedger();
+    const stopFence = store.bindClearFence({
+      ...ledger,
+      unreadIndexRevision: () => index.unread,
+      unreadIndexAllowsSends: () => true,
+      indexWriteWasCleared: () => false,
+      savePendingIndexWrite: () => Promise.resolve(),
+      removePendingIndexWrite: () => Promise.resolve(),
+    });
+    const session = new DesktopAuthSession();
+    session.setVerified(
+      {
+        status: "signed-in",
+        token: "synthetic-alice",
+        profile: {
+          userId: "alice",
+          userName: "alice",
+          email: "alice@example.test",
+        },
+        credentialVersion: 0,
+      },
+      session.beginSet(),
+    );
+    const accounts = new DesktopStateAdmissions(session);
+    const windows = new PerWindowState(store);
+    const stopAccounts = windows.followAccounts(accounts);
+    const bind = async (windowId: string) => {
+      const { admissionId } = accounts.current();
+      expect(accounts.bind(windowId, admissionId, "alice", 0)).toBe(true);
+      expect(
+        await windows.bindLandingAccount(windowId, "alice", admissionId),
+      ).toBe(true);
+    };
+    const shown = (windowId: string) => {
+      const { epicTabs, landingTabsHeld } = windows.landingProjection(windowId);
+      return { epicTabs, landingTabsHeld };
+    };
+    try {
+      await bind("window-a");
+      await bind("window-b");
+      const held = { epicTabs: [], landingTabsHeld: true };
+      expect(shown("window-a")).toEqual(held);
+      expect(shown("window-b")).toEqual(held);
+
+      // Main binds the windows again by itself too, in no fixed order.
+      const otherWhenFirstIsBound = new Promise((resolve) => {
+        windows.on("change", ({ windowId }) => {
+          if (shown(windowId).epicTabs.length === 0) return;
+          resolve(shown(windowId === "window-a" ? "window-b" : "window-a"));
+        });
+      });
+      index.unread = null;
+      ledger.read({ generation: 0, cutoff: 0 });
+      await Promise.all([bind("window-a"), bind("window-b")]);
+      expect(await otherWhenFirstIsBound).toEqual(held);
+      expect(shown("window-a")).toEqual({ epicTabs: [tabA] });
+      expect(shown("window-b")).toEqual({ epicTabs: [tabB] });
+    } finally {
+      stopAccounts();
+      accounts.dispose();
+      stopFence();
+      await store.flush();
+    }
+  });
+
   it("keeps an upgraded account's saved task tabs, canvas and strip layout when visiting Settings or opening a start-page draft while the import index is unread", async () => {
     const oldTabA = { id: "tab-old-a", epicId: "epic-old-a", name: "Old A" };
     const oldTabB = { id: "tab-old-b", epicId: "epic-old-b", name: "Old B" };
