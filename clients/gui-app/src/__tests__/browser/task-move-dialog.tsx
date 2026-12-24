@@ -668,9 +668,9 @@ function WalkFixture(): ReactElement {
       <SampleTask top={null} composer={OPEN_COMPOSER}>
         <Dialog open>
           <TaskMoveDialogContent
-          closeDisabled={false}
-          onCloseAutoFocus={undefined}
-        >
+            closeDisabled={false}
+            onCloseAutoFocus={undefined}
+          >
             <TaskMoveOverviewView
               taskTitle="Checkout Flow Redesign"
               mode={{
