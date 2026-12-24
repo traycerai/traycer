@@ -29,6 +29,7 @@ import {
   SandboxSetupError,
   SandboxSetupReadFailed,
 } from "./sandbox-setup-cards";
+import { SandboxSetupLogDialog } from "./sandbox-setup-log-dialog";
 import type { PlatformSetupSettings } from "./sandbox-setup-platforms";
 import { SandboxSetupProposalCard } from "./sandbox-setup-proposal-card";
 import { SandboxSetupRepositories } from "./sandbox-setup-repositories";
@@ -62,8 +63,10 @@ function SetupSettingsBody(props: SetupSettingsProps) {
     (SetupSelection & { readonly entry: SettingsReviewEntry }) | null
   >(null);
   const { rebuild, useBuild } = useSandboxSetupBuildActions(environmentId);
-  // Held here, not in a row: the row the fix was pressed in can go before the
-  // log is ready, and its task still opens.
+  // The open log and the fix are held here, not in a row: the row they were
+  // pressed in can change or go. The log stays open, and the fix's task still
+  // opens once its log is ready.
+  const [openLogBuildId, setOpenLogBuildId] = useState<string | null>(null);
   const fix = useFixSandboxSetup({
     environmentId,
     beforeFixOpen: props.beforeFixOpen,
@@ -102,9 +105,9 @@ function SetupSettingsBody(props: SetupSettingsProps) {
         environmentId={environmentId}
         setup={setup}
         fix={fix}
+        onOpenLog={setOpenLogBuildId}
       />
       <SandboxSetupBuilds
-        environmentId={environmentId}
         platforms={platforms}
         now={now}
         useBuild={{
@@ -115,7 +118,15 @@ function SetupSettingsBody(props: SetupSettingsProps) {
           failed: useBuild.isError,
         }}
         fix={fix}
+        onOpenLog={setOpenLogBuildId}
       />
+      {openLogBuildId === null ? null : (
+        <SandboxSetupLogDialog
+          environmentId={environmentId}
+          buildId={openLogBuildId}
+          onClose={() => setOpenLogBuildId(null)}
+        />
+      )}
       {review === null || reviewedPlatform === undefined ? null : (
         <SettingsReview
           target={reviewedPlatform.target}

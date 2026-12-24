@@ -1,5 +1,5 @@
 import { Bot, FileText, GitBranch, MoreHorizontal, Trash2 } from "lucide-react";
-import { useRef, useState, type RefObject } from "react";
+import { useRef, type RefObject } from "react";
 import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -19,7 +19,6 @@ import {
   type SandboxSetupRepository,
 } from "./sandbox-setup-account";
 import { SandboxSetupError } from "./sandbox-setup-cards";
-import { SandboxSetupLogDialog } from "./sandbox-setup-log-dialog";
 import {
   approvedSetupBuild,
   approvedSetupFailed,
@@ -103,6 +102,7 @@ export function SandboxSetupRepositories(props: {
   readonly environmentId: string;
   readonly setup: SandboxSetupTab;
   readonly fix: SandboxSetupFix;
+  readonly onOpenLog: (buildId: string) => void;
 }) {
   const { environmentId } = props;
   const { platforms, repositories: edit } = props.setup;
@@ -153,13 +153,13 @@ export function SandboxSetupRepositories(props: {
               </span>
               {canEdit ? (
                 <RepositoryActions
-                  environmentId={environmentId}
                   row={row}
                   edit={edit}
                   removeDisabled={
                     edit.blocked !== null || edit.pendingKey !== null
                   }
                   fix={props.fix}
+                  onOpenLog={props.onOpenLog}
                 />
               ) : null}
             </li>
@@ -222,63 +222,28 @@ function RemoveRepositoryDialog(props: {
 }
 
 interface RepositoryActionsProps {
-  readonly environmentId: string;
   readonly row: RepositoryRow;
   readonly edit: SandboxSetupRepositoriesEdit;
   readonly removeDisabled: boolean;
   readonly fix: SandboxSetupFix;
+  readonly onOpenLog: (buildId: string) => void;
 }
 
 function RepositoryActions(props: RepositoryActionsProps) {
-  const { state, failedBuild } = props.row;
+  const { state } = props.row;
   if (state === "Waiting" || state === "Removing") return null;
-  if (failedBuild === undefined)
-    return <RepositoryMenu {...props} failed={null} />;
-  return <FailedRepositoryActions {...props} build={failedBuild} />;
+  return <RepositoryMenu {...props} />;
 }
 
-/** The menu of a repository whose setup did not build. */
-function FailedRepositoryActions(
-  props: RepositoryActionsProps & { readonly build: SandboxSetupBuild },
-) {
-  const { environmentId, build } = props;
-  const [logOpen, setLogOpen] = useState(false);
-  return (
-    <>
-      <RepositoryMenu
-        {...props}
-        failed={{
-          build,
-          openLog: () => setLogOpen(true),
-        }}
-      />
-      {logOpen ? (
-        <SandboxSetupLogDialog
-          environmentId={environmentId}
-          buildId={build.buildId}
-          onClose={() => setLogOpen(false)}
-        />
-      ) : null}
-    </>
-  );
-}
-
-function RepositoryMenu(
-  props: RepositoryActionsProps & {
-    readonly failed: {
-      readonly build: SandboxSetupBuild;
-      readonly openLog: () => void;
-    } | null;
-  },
-) {
-  const { edit, failed } = props;
+function RepositoryMenu(props: RepositoryActionsProps) {
+  const { edit } = props;
   const { fixFor, pendingBuildId } = props.fix;
-  const { repository } = props.row;
+  const { repository, failedBuild } = props.row;
   const trigger = useRef<HTMLButtonElement>(null);
   const onFix =
-    failed?.build.failureKind === "script" ? fixFor(failed.build) : null;
+    failedBuild?.failureKind === "script" ? fixFor(failedBuild) : null;
   const working =
-    (failed !== null && pendingBuildId === failed.build.buildId) ||
+    (failedBuild !== undefined && pendingBuildId === failedBuild.buildId) ||
     edit.pendingKey === sandboxSetupRepositoryKey(repository);
   return (
     <DropdownMenu>
@@ -295,7 +260,7 @@ function RepositoryMenu(
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-auto">
-        {failed === null ? null : (
+        {failedBuild === undefined ? null : (
           <>
             {onFix === null ? null : (
               <DropdownMenuItem
@@ -306,7 +271,9 @@ function RepositoryMenu(
                 Fix with an agent
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem onSelect={failed.openLog}>
+            <DropdownMenuItem
+              onSelect={() => props.onOpenLog(failedBuild.buildId)}
+            >
               <FileText aria-hidden />
               Open log
             </DropdownMenuItem>

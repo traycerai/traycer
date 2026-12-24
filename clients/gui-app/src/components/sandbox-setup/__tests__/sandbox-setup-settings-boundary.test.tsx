@@ -5730,6 +5730,59 @@ describe("the setup's repositories", () => {
       ).toEqual(row.menu);
   });
 
+  it("keeps a failed repository's log open when a new build starts", async () => {
+    serveLinux({ ...linux, approved: [widget], running: [] });
+    const failed = proposalBuild({
+      versionId: linuxVersion,
+      os: "linux",
+      turnOnCount: 4,
+      state: "failed",
+      failureKind: "script",
+    });
+    state.builds = [failed];
+    state.logPages.set(null, {
+      text: "the failed build's log\n",
+      before: null,
+      detail: null,
+    });
+    const client = queryClient();
+    renderSettings(client);
+    const listed = await repositoryRow(widget);
+    expect(await within(listed).findByText("Build failed")).toBeTruthy();
+    fireEvent.click(
+      within(
+        openMenu(screen.getByRole("button", { name: `Actions for ${widget}` })),
+      ).getByRole("menuitem", { name: "Open log" }),
+    );
+    expect(await screen.findByText("the failed build's log")).toBeTruthy();
+
+    state.builds = [
+      {
+        ...proposalBuild({
+          versionId: linuxVersion,
+          os: "linux",
+          turnOnCount: 4,
+          state: "running",
+          failureKind: null,
+        }),
+        buildNumber: 6,
+        startedAt: 1_795_824_000_001,
+        endedAt: null,
+        imageCreatedAt: null,
+      },
+      failed,
+    ];
+    await rereadSettings(client);
+
+    expect(within(listed).getByText("Adding")).toBeTruthy();
+    expect(
+      within(screen.getByRole("dialog")).getByText("the failed build's log"),
+    ).toBeTruthy();
+    expect(state.logReads).toEqual([
+      { environmentId, buildId: failed.buildId, before: null },
+    ]);
+  });
+
   function EditablePage() {
     const setup = useSandboxSetupTab(environmentId);
     return (
@@ -6158,52 +6211,73 @@ describe("the setup's repositories", () => {
     });
   }
 
-  it("locks the script box from a repository change until the settings shown have it", async () => {
-    serveScripted(linux);
-    serveGithub([widget]);
-    serveApproval(4);
-    state.heldOperations.add("repositories");
-    const client = queryClient();
-    renderSettings(client);
-    await repositoryRow(both);
-    const editor = scriptEditor("Linux");
-    // Enter goes through the editor's own commands, which a read-only box refuses.
-    const pressEnter = () => fireEvent.keyDown(editor, { key: "Enter" });
-    await openPicker();
-
-    fireEvent.click(await option(widget));
-    await act(() => callsReach(() => callsOf("repositories").length > 0));
-    pressEnter();
-    expect(scriptText(editor)).toBe("npm ci");
-
-    answerHeldChange();
-    await writeSettles(client);
-    pressEnter();
-    expect(scriptText(editor)).toBe("npm ci");
-
-    serveScripted({
-      ...linux,
-      versionId: movedVersion,
-      approvalNumber: 4,
+  const repositoryChanges = [
+    {
+      change: "an add",
+      start: async () => {
+        await openPicker();
+        fireEvent.click(await option(widget));
+      },
+      dismissed: () => screen.getByRole("combobox"),
       approved: [both, widget],
-    });
-    // Saving waits for the new approved version's read.
-    const read = approvedVersionRead();
-    serve("version", {
-      ...read,
-      version: { ...read.version, versionId: movedVersion },
-    });
-    await rereadSettings(client);
-    pressEnter();
-    expect(scriptText(editor)).not.toBe("npm ci");
-    expect(screen.queryByText("The setup changed")).toBeNull();
-    await waitFor(() => expect(saveButton().disabled).toBe(false));
-    fireEvent.click(saveButton());
-    await act(() => callsReach(() => callsOf("edit").length > 0));
-    expect(callsOf("edit")[0].body).toMatchObject({
-      baseVersionId: movedVersion,
-    });
-  });
+    },
+    {
+      change: "a remove",
+      start: async () => {
+        fireEvent.click(await openRemove(both));
+      },
+      dismissed: () => screen.getByRole("dialog"),
+      approved: [],
+    },
+  ];
+
+  it.each(repositoryChanges)(
+    "locks the script box from $change until the settings shown have it",
+    async ({ start, approved }) => {
+      serveScripted(linux);
+      serveGithub([widget]);
+      serveApproval(4);
+      state.heldOperations.add("repositories");
+      const client = queryClient();
+      renderSettings(client);
+      await repositoryRow(both);
+      const editor = scriptEditor("Linux");
+      // Enter goes through the editor's own commands, which a read-only box refuses.
+      const pressEnter = () => fireEvent.keyDown(editor, { key: "Enter" });
+      await start();
+      await act(() => callsReach(() => callsOf("repositories").length > 0));
+      pressEnter();
+      expect(scriptText(editor)).toBe("npm ci");
+
+      answerHeldChange();
+      await writeSettles(client);
+      pressEnter();
+      expect(scriptText(editor)).toBe("npm ci");
+
+      serveScripted({
+        ...linux,
+        versionId: movedVersion,
+        approvalNumber: 4,
+        approved,
+      });
+      // Saving waits for the new approved version's read.
+      const read = approvedVersionRead();
+      serve("version", {
+        ...read,
+        version: { ...read.version, versionId: movedVersion },
+      });
+      await rereadSettings(client);
+      pressEnter();
+      expect(scriptText(editor)).not.toBe("npm ci");
+      expect(screen.queryByText("The setup changed")).toBeNull();
+      await waitFor(() => expect(saveButton().disabled).toBe(false));
+      fireEvent.click(saveButton());
+      await act(() => callsReach(() => callsOf("edit").length > 0));
+      expect(callsOf("edit")[0].body).toMatchObject({
+        baseVersionId: movedVersion,
+      });
+    },
+  );
 
   /** The page's environment can be unread for a while, with no section drawn. */
   function UnreadablePage(props: { readonly environmentId: string | null }) {
@@ -6445,25 +6519,7 @@ describe("the setup's repositories", () => {
     ).toBe("true");
   });
 
-  it.each([
-    {
-      change: "an add",
-      start: async () => {
-        await openPicker();
-        fireEvent.click(await option(widget));
-      },
-      dismissed: () => screen.getByRole("combobox"),
-      approved: [both, widget],
-    },
-    {
-      change: "a remove",
-      start: async () => {
-        fireEvent.click(await openRemove(both));
-      },
-      dismissed: () => screen.getByRole("dialog"),
-      approved: [],
-    },
-  ])(
+  it.each(repositoryChanges)(
     'shows "Add repository" busy from $change until the settings shown have it',
     async ({ start, dismissed, approved }) => {
       serveLinux(linux);
