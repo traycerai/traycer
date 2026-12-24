@@ -244,3 +244,59 @@ describe("deriveAttemptLiveness — full cross-product", () => {
     expect(derive(unparseableRead, "holder-live").kind).not.toBe("interrupted");
   });
 });
+
+// Only a record that names another boot than the running one changes anything:
+// its writer went with that boot, whatever the record's age.
+describe("deriveAttemptLiveness across boots", () => {
+  function across(
+    record: HostUpdateAttemptRecord,
+    holderKey: keyof typeof HOLDERS,
+    bootId: string | null,
+  ): AttemptLiveness {
+    return deriveAttemptLiveness({
+      current: { kind: "valid", value: record, version: 2 },
+      holder: HOLDERS[holderKey],
+      nowMs: NOW_MS,
+      stalenessMs: STALENESS_MS,
+      bootId,
+    });
+  }
+
+  it.each([
+    ["boot-a", "boot-b", "interrupted"],
+    ["boot-a", "boot-a", "active"],
+    [undefined, "boot-b", "active"],
+    ["boot-a", null, "active"],
+  ] as const)(
+    "a fresh active record of boot %s, read in boot %s, with no holder is %s",
+    (recordBoot, thisBoot, kind) => {
+      const record = { ...ACTIVE_FRESH_RECORD, bootId: recordBoot };
+
+      expect(across(record, "no-holder", thisBoot).kind).toBe(kind);
+    },
+  );
+
+  it.each([
+    [
+      "an active record with a live holder",
+      ACTIVE_FRESH_RECORD,
+      "holder-live",
+      "active",
+    ],
+    [
+      "an active record with an unclear holder",
+      ACTIVE_FRESH_RECORD,
+      "indeterminate",
+      "indeterminate",
+    ],
+    ["a parked record", PARKED_FRESH_RECORD, "no-holder", "parked"],
+    ["a finished record", TERMINAL_RECORD, "no-holder", "terminal"],
+  ] as const)(
+    "leaves %s of another boot as it was",
+    (_label, seeded, holderKey, kind) => {
+      const record = { ...seeded, bootId: "boot-a" };
+
+      expect(across(record, holderKey, "boot-b").kind).toBe(kind);
+    },
+  );
+});

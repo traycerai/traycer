@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { __setBootIdForTest } from "@traycer/protocol/config/boot-id";
 import * as barrel from "../index";
 import {
   __resetHeldInProcessForTest,
@@ -3796,4 +3797,65 @@ describe("commitExecutorOnlyAttemptMutation - the terminal verification round tr
       });
     },
   );
+});
+
+describe("commitAttemptMutation - the boot the record was written in", () => {
+  afterEach(() => {
+    __setBootIdForTest(undefined);
+  });
+
+  /** Creates in one boot, advances in another, returns what each one left. */
+  async function writeInTwoBoots(
+    laterBoot: string | null,
+  ): Promise<{ created: unknown; advanced: unknown }> {
+    const dir = await freshDir();
+    const handle = await acquireHandle(dir, "segment");
+    const written = async (): Promise<unknown> => {
+      const read = await readUpdateAttemptRecord(dir);
+      if (read.kind !== "valid") throw new Error("no record on disk");
+      return read.value.bootId;
+    };
+
+    __setBootIdForTest("boot-a");
+    const created = await commitAttemptMutation({
+      handle,
+      intent: { kind: "create", request: baseCreateRequest({}) },
+    });
+    if (created.kind !== "committed") throw new Error("create was refused");
+    const createdBoot = await written();
+
+    __setBootIdForTest(laterBoot);
+    const advanced = await commitAttemptMutation({
+      handle,
+      intent: {
+        kind: "advance",
+        held: created.identity,
+        advance: {
+          phase: "preparing",
+          continuation: null,
+          progress: null,
+          error: null,
+          claimRefresh: null,
+          verification: null,
+          nowIso: "2026-01-01T00:02:00.000Z",
+        },
+      },
+    });
+    expect(advanced.kind).toBe("committed");
+    return { created: createdBoot, advanced: await written() };
+  }
+
+  it("names the boot that writes, also over a record of another boot", async () => {
+    await expect(writeInTwoBoots("boot-b")).resolves.toEqual({
+      created: "boot-a",
+      advanced: "boot-b",
+    });
+  });
+
+  it("drops the earlier boot when the running one is unknown", async () => {
+    await expect(writeInTwoBoots(null)).resolves.toEqual({
+      created: "boot-a",
+      advanced: undefined,
+    });
+  });
 });
