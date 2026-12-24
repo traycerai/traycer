@@ -75,6 +75,7 @@ import {
   settledFieldValue,
 } from "@/components/chat/segments/request-question-values";
 import { skillsLineFindText } from "@/components/chat/segments/skills-line-find";
+import { workerSkillsRun } from "@/components/chat/segments/worker-skills";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import type {
   ChatRequestInput,
@@ -613,6 +614,19 @@ function settledCardSearchUnits(
   return segmentSearchUnits(segment, tileInstanceId, []);
 }
 
+/** The row of neighbouring skill changes by workers. */
+function workerSkillsSearchUnits(
+  item: Extract<ChatActivityTimelineItem, { kind: "worker_skills" }>,
+): ReadonlyArray<ChatFindUnit> {
+  return compactUnits([
+    chatFindUnit({
+      unitId: chatFindSegmentUnitId(item.id),
+      text: skillsLineFindText(workerSkillsRun(item.segments)),
+      owningChain: [],
+    }),
+  ]);
+}
+
 function timelineItemSearchUnits(
   item: ChatActivityTimelineItem,
   tileInstanceId: string,
@@ -622,6 +636,7 @@ function timelineItemSearchUnits(
   }
   // The sandbox card paints live state and is `data-find-skip`.
   if (item.kind === "sandbox_group") return [];
+  if (item.kind === "worker_skills") return workerSkillsSearchUnits(item);
   if (item.kind === "promoted_subagent") {
     const renderId = derivePromotedSubagentRenderId(item.segment.id);
     return subagentSegmentSearchUnits({
@@ -754,7 +769,7 @@ function segmentSearchUnits(
     return compactUnits([
       chatFindUnit({
         unitId: chatFindSegmentUnitId(segment.id),
-        text: skillsLineFindText(skillChanges),
+        text: skillsLineFindText({ changes: skillChanges, byWorkers: null }),
         owningChain: parentChain,
       }),
     ]);
@@ -1268,6 +1283,7 @@ function subagentConversationSearchUnits(
       return activityGroupSearchUnits(item.group, tileInstanceId, bodyChain);
     }
     if (item.kind === "sandbox_group") return [];
+    if (item.kind === "worker_skills") return workerSkillsSearchUnits(item);
     if (item.kind === "promoted_subagent") {
       return subagentSegmentSearchUnits({
         segment: item.segment,

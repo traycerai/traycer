@@ -1092,13 +1092,16 @@ function projectToolCard(
   return [nested ? segment : timed(segment, segment.startedAt)];
 }
 
-/** A copy of a skill card's segment, marked to draw as a line, at its call's start. */
+/**
+ * A copy of a skill card's segment, marked to draw as a line, at its call's
+ * start. The line does not say which worker made a change, so neither does it.
+ */
 function skillLine(
   segment: ToolSegment,
   change: ToolCallSkillChange,
 ): ToolSegment {
   return timed(
-    markCourierSkillChanges({ ...segment }, [change]),
+    markCourierSkillChanges({ ...segment, skillChangeBy: undefined }, [change]),
     segment.startedAt,
   );
 }

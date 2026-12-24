@@ -161,6 +161,8 @@ import { PlanSegment } from "./segments/plan-segment";
 import { ProviderNoticeSegment } from "./segments/provider-notice-segment";
 import { ReasoningSegment } from "./segments/reasoning-segment";
 import { SandboxGroupSegment } from "./segments/sandbox-group-segment";
+import { SkillsLine } from "./segments/skills-line";
+import { workerSkillsRun } from "./segments/worker-skills";
 import { SubagentSegment } from "./segments/subagent-segment";
 import { TextSegment } from "./segments/text-segment";
 import { TodoSegment } from "./segments/todo-segment";
@@ -567,6 +569,15 @@ export function AssistantMessageBody({
           }
           if (item.kind === "sandbox_group") {
             return <SandboxGroupSegment key={key} segments={item.segments} />;
+          }
+          if (item.kind === "worker_skills") {
+            return (
+              <SkillsLine
+                key={key}
+                run={workerSkillsRun(item.segments)}
+                findUnitId={chatFindSegmentUnitId(item.id)}
+              />
+            );
           }
           if (item.kind === "promoted_subagent") {
             return (
