@@ -479,6 +479,40 @@ describe("a task list read for hidden windows", () => {
     expect(second.readsOnShow()).toBe(true);
   });
 
+  it("takes no page it heard of before the clock was set back, also once the clock has caught up", async () => {
+    const other = await openWindow(false);
+    const hidden = await openWindow(false);
+    await other.refreshSince(START);
+    vi.setSystemTime(START - 2_000);
+    // Newer than the other window's page, and dated before it.
+    hidden.queryClient.setQueryData(QUERY_KEY, page("newer"), {
+      updatedAt: START - 1_000,
+    });
+
+    await vi.advanceTimersByTimeAsync(2_500);
+    await hidden.refreshSince(START);
+
+    expect(hidden.serve).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not hand on a page when the clock was set back while it was read", async () => {
+    const other = await openWindow(false);
+    const hidden = await openWindow(false);
+    other.serve.mockImplementation(() => {
+      vi.setSystemTime(START - 100);
+      return Promise.resolve(page("older"));
+    });
+    await other.refreshSince(START);
+    hidden.queryClient.setQueryData(QUERY_KEY, page("newer"), {
+      updatedAt: START - 50,
+    });
+
+    await vi.advanceTimersByTimeAsync(200);
+    await hidden.refreshSince(START);
+
+    expect(hidden.serve).toHaveBeenCalledTimes(1);
+  });
+
   it("does not broadcast a read that finished after the shared-age limit", async () => {
     const first = await openWindow(false);
     const second = await openWindow(false);

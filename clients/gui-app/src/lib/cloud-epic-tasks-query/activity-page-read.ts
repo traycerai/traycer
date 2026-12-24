@@ -28,6 +28,8 @@ const TURN_MAX_MS = 5_000;
 /** The turn and the page it follows travel apart; the page can be later. */
 const PAGE_AFTER_TURN_MAX_MS = 250;
 const MAX_REMEMBERED_READS = 4;
+/** Whole milliseconds, and the small corrections a clock gets all the time. */
+const CLOCK_JITTER_MS = 5;
 
 export interface SharedLocalContribution extends SettledHistoryContribution {
   readonly peerId: string;
@@ -40,6 +42,11 @@ interface SharedPageRead {
   readonly page: ListTasksResponse;
   /** Under the pool key, the computer's local-history snapshot from that read. */
   readonly localContribution?: SharedLocalContribution;
+}
+
+interface RememberedPageRead extends SharedPageRead {
+  /** {@link clockLead} when this window heard of it. */
+  readonly clockLead: number;
 }
 
 interface PageReadOutcome {
@@ -70,7 +77,7 @@ export interface ActivityPageRead {
   readonly read: () => Promise<PageReadOutcome | undefined>;
 }
 
-const recentReads = new Map<string, SharedPageRead>();
+const recentReads = new Map<string, RememberedPageRead>();
 /** Pages taken from another window, to be read here once the window shows. */
 const takenIdentities = new Set<string>();
 /** Active activity reads per identity, so show-on-wake does not double-dispatch. */
@@ -191,7 +198,7 @@ function takeable(input: ActivityPageRead): SharedPageRead | null {
   const mayTake =
     recent.beganAt > held.dataUpdatedAt &&
     recent.beganAt >= input.notBefore &&
-    Math.abs(Date.now() - recent.beganAt) <= SHARED_READ_MAX_AGE_MS;
+    isRecent(recent.beganAt, recent.clockLead);
   return mayTake ? recent : null;
 }
 
@@ -214,14 +221,12 @@ async function readAndShare(
   input: ActivityPageRead,
 ): Promise<PageReadOutcome | undefined> {
   if (!isTargetCurrent(input)) return undefined;
+  const leadAtStart = clockLead();
   const beganAt = Date.now();
   const outcome = await input.read();
   if (outcome?.status !== "success") return outcome;
   takenIdentities.delete(input.identity);
-  if (
-    !isTargetCurrent(input) ||
-    Math.abs(Date.now() - beganAt) > SHARED_READ_MAX_AGE_MS
-  ) {
+  if (!isTargetCurrent(input) || !isRecent(beganAt, leadAtStart)) {
     return outcome;
   }
   const page = input.queryClient.getQueryData<ListTasksResponse>(
@@ -245,6 +250,23 @@ async function readAndShare(
   remember(read);
   channel?.postMessage(read);
   return outcome;
+}
+
+/** How far the clock is ahead of one that is never set back. */
+function clockLead(): number {
+  return Date.now() - performance.now();
+}
+
+/**
+ * `lead` is the {@link clockLead} from when `beganAt` was made or heard of. If
+ * it has shrunk, the clock was set back since, and `beganAt` can look newer
+ * than a date made after that.
+ */
+function isRecent(beganAt: number, lead: number): boolean {
+  return (
+    clockLead() >= lead - CLOCK_JITTER_MS &&
+    Math.abs(Date.now() - beganAt) <= SHARED_READ_MAX_AGE_MS
+  );
 }
 
 /** A page still waiting for its cloud half has that follow-up in one window. */
@@ -315,7 +337,7 @@ function remember(read: SharedPageRead): void {
   const held = recentReads.get(read.identity);
   if (held !== undefined && held.beganAt > read.beganAt) return;
   recentReads.delete(read.identity);
-  recentReads.set(read.identity, read);
+  recentReads.set(read.identity, { ...read, clockLead: clockLead() });
   if (recentReads.size <= MAX_REMEMBERED_READS) return;
   const oldest = recentReads.keys().next().value;
   if (oldest !== undefined) recentReads.delete(oldest);
