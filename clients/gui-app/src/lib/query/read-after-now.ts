@@ -1,21 +1,19 @@
 import { notifyManager, type QueryClient } from "@tanstack/react-query";
 
 /**
- * Reads the entry `queryHash` names again and calls `onAnswer` once, at the
- * first good answer to a read begun after this call. An answer already on its
- * way does not count, and after a failed read the wait goes on to the next
- * good one. Returns the stop.
+ * Calls `onAnswer` once, at the first good answer to a read that the entry
+ * `queryHash` names begins after this call, whoever starts it. The answer to a
+ * read already under way does not count, and after a failed read the wait goes
+ * on to the next good one. Returns the stop.
  */
-export function readAfterNow(input: {
+export function onReadAfterNow(input: {
   readonly queryClient: QueryClient;
   readonly queryHash: string;
-  readonly refetch: () => void;
   readonly onAnswer: () => void;
 }): () => void {
-  const { queryClient, queryHash, refetch, onAnswer } = input;
-  const cache = queryClient.getQueryCache();
+  const { queryClient, queryHash, onAnswer } = input;
+  let begun = false;
   let stopped = false;
-  let unsubscribe = (): void => undefined;
   const stop = (): void => {
     stopped = true;
     unsubscribe();
@@ -27,21 +25,36 @@ export function readAfterNow(input: {
     stop();
     onAnswer();
   });
-  const ask = (): void => {
-    if (stopped) return;
-    const answers = cache.get(queryHash)?.state.dataUpdateCount ?? 0;
-    unsubscribe = cache.subscribe(({ query }) => {
-      if (
-        query.queryHash === queryHash &&
-        query.state.dataUpdateCount > answers
-      )
-        answered();
-    });
-    refetch();
-  };
-  // A read that has its answer but has not stored it yet ignores the cancel.
-  // Its answer is stored by the time the cancel resolves, so it is not counted.
-  const cancelled = cache.get(queryHash)?.cancel({ revert: true });
-  void Promise.resolve(cancelled).then(ask);
+  const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+    if (event.type !== "updated" || event.query.queryHash !== queryHash) return;
+    if (event.action.type === "fetch") begun = true;
+    else if (event.action.type === "success" && begun) answered();
+  });
   return stop;
+}
+
+/**
+ * Reads the entry `queryHash` names now, in place of a read already under way.
+ * Returns the stop, for before the read has begun.
+ */
+export function readNow(input: {
+  readonly queryClient: QueryClient;
+  readonly queryHash: string;
+  readonly refetch: () => void;
+}): () => void {
+  const { queryClient, queryHash, refetch } = input;
+  let stopped = false;
+  // A read that has its answer but has not stored it yet ignores the cancel.
+  // That old answer is stored by the time the cancel resolves, so it comes
+  // before the new read begins.
+  const cancelled = queryClient
+    .getQueryCache()
+    .get(queryHash)
+    ?.cancel({ revert: true });
+  void Promise.resolve(cancelled).then(() => {
+    if (!stopped) refetch();
+  });
+  return () => {
+    stopped = true;
+  };
 }

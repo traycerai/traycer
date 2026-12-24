@@ -14,7 +14,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { hostRpcRegistry } from "@traycer/protocol/host/index";
+import {
+  hostRpcRegistry,
+  type GuiHarnessId,
+} from "@traycer/protocol/host/index";
 import type { ProviderManagedInstallState } from "@traycer/protocol/host/provider-schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import type * as GuiHarnessCatalog from "@/hooks/harnesses/use-gui-harness-catalog";
@@ -53,17 +56,24 @@ vi.mock("@/hooks/providers/use-resolved-seeded-profile-id", () => ({
 
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
-import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
+import {
+  fallbackSeedSource,
+  type ComposerSeedSource,
+} from "@/lib/composer/composer-seed-source";
 import {
   harnessRow,
+  PICKED_SETTINGS,
   providerRow,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { commitSelection } from "@/stores/composer/commit-selection";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 /** One `agent.gui.listHarnesses` read, waiting for the test's answer. */
 interface HarnessRead {
   readonly hostId: string;
-  readonly answer: (codexAvailable: boolean) => void;
+  /** Answers with every agent available except those named. */
+  readonly answer: (cannotRun: ReadonlyArray<GuiHarnessId>) => void;
   readonly fail: () => void;
 }
 
@@ -94,11 +104,19 @@ function buildHostClient(hostId: string): HostClient<HostRpcRegistry> {
           new Promise((resolve, reject) => {
             reads.push({
               hostId,
-              answer: (codexAvailable) =>
+              answer: (cannotRun) =>
                 resolve({
                   harnesses: [
                     harnessRow("claude", {}),
-                    harnessRow("codex", { available: codexAvailable }),
+                    harnessRow("codex", {
+                      available: !cannotRun.includes("codex"),
+                    }),
+                    harnessRow(
+                      "cursor",
+                      cannotRun.includes("cursor")
+                        ? { available: false, authStatus: "unauthenticated" }
+                        : {},
+                    ),
                   ],
                 }),
               fail: () => reject(new Error("the list read failed")),
@@ -125,8 +143,19 @@ function queriesNotified(): Promise<void> {
   });
 }
 
-function setCodexPack(state: ProviderManagedInstallState): void {
-  providerList.value = { providers: [providerRow("codex", state)] };
+/** Sets one agent's install, leaving the other agents' as they are. */
+function setPack(
+  providerId: "codex" | "cursor",
+  state: ProviderManagedInstallState,
+): void {
+  providerList.value = {
+    providers: [
+      ...providerList.value.providers.filter(
+        (row) => row.providerId !== providerId,
+      ),
+      providerRow(providerId, state),
+    ],
+  };
 }
 
 /** The composer with codex picked and still downloading. */
@@ -141,9 +170,15 @@ function mountHeldPick() {
   const surface: {
     hostId: keyof typeof clients;
     active: boolean;
+    seed: ComposerSeedSource;
     /** Runs once, between a commit and that commit's effects. */
     beforeEffects: (() => void) | null;
-  } = { hostId: "host-a", active: true, beforeEffects: null };
+  } = {
+    hostId: "host-a",
+    active: true,
+    seed: fallbackSeedSource(null, null),
+    beforeEffects: null,
+  };
 
   function Wrapper(props: { readonly children: ReactNode }): ReactNode {
     useLayoutEffect(() => {
@@ -160,10 +195,10 @@ function mountHeldPick() {
     );
   }
 
-  setCodexPack({ status: "downloading", percent: 40 });
+  setPack("codex", { status: "downloading", percent: 40 });
   const hook = renderHook(
     () =>
-      useComposerToolbarStore(null, fallbackSeedSource(null, null), null, {
+      useComposerToolbarStore(null, surface.seed, null, {
         hostClient: clients[surface.hostId],
         hostId: surface.hostId,
         chatLineCarriesAutoMode: null,
@@ -178,24 +213,54 @@ function mountHeldPick() {
     queryClient,
     surface,
     rerender: () => hook.rerender(),
+    /** The person's own pick, which may not be the agent shown. */
+    picked: () => toolbar().values.selection.harnessId,
     shown: () => toolbar().selection.harnessId,
     held: () => toolbar().catalog.keepsUnavailablePick,
     listed: () => toolbar().catalog.harnesses !== undefined,
+    pick: (harnessId: GuiHarnessId) =>
+      act(() => {
+        commitSelection(hook.result.current, harnessId, null, null);
+      }),
+    /** A draft's saved settings arrive as the composer's new seed. */
+    restoreDraft: (harnessId: GuiHarnessId) => {
+      surface.seed = fallbackSeedSource(
+        { ...PICKED_SETTINGS, harnessId },
+        clients[surface.hostId],
+      );
+      hook.rerender();
+    },
   };
 }
 
-/** {@link mountHeldPick} once its list has answered: codex cannot run yet. */
-async function mountHeldPickWithList() {
+/** The two ways the composer's pick changes. */
+interface PickChanges {
+  readonly pick: (harnessId: GuiHarnessId) => void;
+  readonly restoreDraft: (harnessId: GuiHarnessId) => void;
+}
+
+/** {@link mountHeldPick} once its list has answered with who cannot run. */
+async function mountHeldPickWithList(cannotRun: ReadonlyArray<GuiHarnessId>) {
   const composer = mountHeldPick();
   await waitFor(() => expect(reads).toHaveLength(1));
-  act(() => reads[0].answer(false));
+  act(() => reads[0].answer(cannotRun));
   await waitFor(() => expect(composer.listed()).toBe(true));
+  return composer;
+}
+
+/** {@link mountHeldPickWithList} with cursor downloading beside codex. */
+async function mountBothDownloading() {
+  const composer = await mountHeldPickWithList(["codex", "cursor"]);
+  setPack("cursor", { status: "downloading", percent: 10 });
+  composer.rerender();
   return composer;
 }
 
 describe("the composer's hold on a pick after its install ends", () => {
   beforeEach(() => {
     reads.length = 0;
+    providerList.value = { providers: [] };
+    useComposerHarnessMemoryStore.getState().resetForTests();
     useSettingsStore.setState({
       defaultSelection: {
         harnessId: "codex",
@@ -213,24 +278,24 @@ describe("the composer's hold on a pick after its install ends", () => {
     const composer = mountHeldPick();
     await waitFor(() => expect(reads).toHaveLength(1));
 
-    setCodexPack({ status: "installed" });
+    setPack("codex", { status: "installed" });
     composer.rerender();
-    act(() => reads[0].answer(false));
+    act(() => reads[0].answer(["codex"]));
     await queriesNotified();
 
     expect(composer.shown()).toBe("codex");
 
     await waitFor(() => expect(reads).toHaveLength(2));
-    act(() => reads[1].answer(true));
+    act(() => reads[1].answer([]));
     await waitFor(() => expect(composer.held()).toBe(false));
     expect(composer.shown()).toBe("codex");
   });
 
   it("does not take an old answer that lands before it has asked again", async () => {
-    const composer = await mountHeldPickWithList();
+    const composer = await mountHeldPickWithList(["codex"]);
     const [list] = composer.queryClient.getQueryCache().findAll();
 
-    setCodexPack({ status: "installed" });
+    setPack("codex", { status: "installed" });
     composer.surface.beforeEffects = () => {
       composer.queryClient.setQueryData(list.queryKey, list.state.data, {
         updatedAt: list.state.dataUpdatedAt + 1,
@@ -242,14 +307,14 @@ describe("the composer's hold on a pick after its install ends", () => {
     expect(composer.shown()).toBe("codex");
 
     await waitFor(() => expect(reads).toHaveLength(2));
-    act(() => reads[1].answer(true));
+    act(() => reads[1].answer([]));
     await waitFor(() => expect(composer.held()).toBe(false));
     expect(composer.shown()).toBe("codex");
   });
 
   it("keeps holding when the read after the end fails, until a later read answers", async () => {
-    const composer = await mountHeldPickWithList();
-    setCodexPack({ status: "installed" });
+    const composer = await mountHeldPickWithList(["codex"]);
+    setPack("codex", { status: "installed" });
     composer.rerender();
     await waitFor(() => expect(reads).toHaveLength(2));
 
@@ -263,18 +328,18 @@ describe("the composer's hold on a pick after its install ends", () => {
       void composer.queryClient.refetchQueries();
     });
     await waitFor(() => expect(reads).toHaveLength(3));
-    act(() => reads[2].answer(false));
+    act(() => reads[2].answer(["codex"]));
 
     await waitFor(() => expect(composer.shown()).toBe("claude"));
     expect(composer.held()).toBe(false);
   });
 
   it("asks nothing while the composer is inactive, and asks once it is active", async () => {
-    const composer = await mountHeldPickWithList();
+    const composer = await mountHeldPickWithList(["codex"]);
     composer.surface.active = false;
     composer.rerender();
 
-    setCodexPack({ status: "installed" });
+    setPack("codex", { status: "installed" });
     composer.rerender();
     await queriesNotified();
     expect(reads).toHaveLength(1);
@@ -284,10 +349,32 @@ describe("the composer's hold on a pick after its install ends", () => {
     composer.rerender();
     await waitFor(() => expect(composer.queryClient.isFetching()).toBe(1));
     await queriesNotified();
-    act(() => reads[reads.length - 1].answer(true));
+    act(() => reads[reads.length - 1].answer([]));
 
     await waitFor(() => expect(composer.held()).toBe(false));
     expect(composer.shown()).toBe("codex");
+  });
+
+  it("asks nothing once active when the list was read while the composer was inactive", async () => {
+    const composer = await mountHeldPickWithList(["codex"]);
+    composer.surface.active = false;
+    composer.rerender();
+    setPack("codex", { status: "installed" });
+    composer.rerender();
+
+    act(() => {
+      void composer.queryClient.refetchQueries();
+    });
+    await waitFor(() => expect(reads).toHaveLength(2));
+    act(() => reads[1].answer(["codex"]));
+    await queriesNotified();
+
+    composer.surface.active = true;
+    composer.rerender();
+    await queriesNotified();
+    expect(composer.held()).toBe(false);
+    expect(composer.shown()).toBe("claude");
+    expect(reads).toHaveLength(2);
   });
 
   it.each([
@@ -296,16 +383,16 @@ describe("the composer's hold on a pick after its install ends", () => {
   ])(
     "holds the pick until the list is read again: available $codexAvailable shows $shown",
     async ({ codexAvailable, shown }) => {
-      const composer = await mountHeldPickWithList();
+      const composer = await mountHeldPickWithList(["codex"]);
       expect(reads).toHaveLength(1);
 
-      setCodexPack({ status: "installed" });
+      setPack("codex", { status: "installed" });
       composer.rerender();
       await waitFor(() => expect(reads).toHaveLength(2));
       expect(composer.held()).toBe(true);
       expect(composer.shown()).toBe("codex");
 
-      act(() => reads[1].answer(codexAvailable));
+      act(() => reads[1].answer(codexAvailable ? [] : ["codex"]));
 
       await waitFor(() => expect(composer.held()).toBe(false));
       expect(composer.shown()).toBe(shown);
@@ -314,8 +401,8 @@ describe("the composer's hold on a pick after its install ends", () => {
   );
 
   it("reads the list again when a failed install goes straight to installed", async () => {
-    const composer = await mountHeldPickWithList();
-    setCodexPack({
+    const composer = await mountHeldPickWithList(["codex"]);
+    setPack("codex", {
       status: "error",
       reason: "disk-full",
       message: "ENOSPC",
@@ -324,10 +411,10 @@ describe("the composer's hold on a pick after its install ends", () => {
     composer.rerender();
     expect(composer.shown()).toBe("claude");
 
-    setCodexPack({ status: "installed" });
+    setPack("codex", { status: "installed" });
     composer.rerender();
     await waitFor(() => expect(reads).toHaveLength(2));
-    act(() => reads[1].answer(true));
+    act(() => reads[1].answer([]));
 
     await waitFor(() => expect(composer.held()).toBe(false));
     expect(composer.shown()).toBe("codex");
@@ -335,8 +422,8 @@ describe("the composer's hold on a pick after its install ends", () => {
   });
 
   it("ends the hold when the composer moves to another host", async () => {
-    const composer = await mountHeldPickWithList();
-    setCodexPack({ status: "installed" });
+    const composer = await mountHeldPickWithList(["codex"]);
+    setPack("codex", { status: "installed" });
     composer.rerender();
     await waitFor(() => expect(reads).toHaveLength(2));
 
@@ -346,7 +433,251 @@ describe("the composer's hold on a pick after its install ends", () => {
     expect(composer.held()).toBe(false);
     await waitFor(() => expect(reads).toHaveLength(3));
     expect(reads[2].hostId).toBe("host-b");
-    act(() => reads[2].answer(false));
+    act(() => reads[2].answer(["codex"]));
     await waitFor(() => expect(composer.shown()).toBe("claude"));
+  });
+
+  it.each([
+    {
+      how: "the person picks another agent",
+      change: (composer: PickChanges) => composer.pick("cursor"),
+    },
+    {
+      how: "a restored draft brings another agent",
+      change: (composer: PickChanges) => composer.restoreDraft("cursor"),
+    },
+  ])(
+    "shows a ready agent at once when $how that cannot run, even if the reread fails",
+    async ({ change }) => {
+      const composer = await mountHeldPickWithList(["codex", "cursor"]);
+      setPack("codex", { status: "installed" });
+      composer.rerender();
+      await waitFor(() => expect(reads).toHaveLength(2));
+
+      change(composer);
+
+      expect(composer.picked()).toBe("cursor");
+      expect(composer.held()).toBe(false);
+      expect(composer.shown()).toBe("claude");
+
+      act(() => reads[1].fail());
+      await waitFor(() => expect(composer.queryClient.isFetching()).toBe(0));
+      await queriesNotified();
+      expect(composer.held()).toBe(false);
+      expect(composer.shown()).toBe("claude");
+    },
+  );
+
+  it("does not hold, or reread the list for, an agent picked during another's download", async () => {
+    const composer = await mountHeldPickWithList(["codex", "cursor"]);
+
+    composer.pick("cursor");
+    await queriesNotified();
+
+    expect(reads).toHaveLength(1);
+    expect(composer.queryClient.isFetching()).toBe(0);
+    expect(composer.held()).toBe(false);
+    expect(composer.shown()).toBe("claude");
+  });
+
+  it("holds the installed agent again when it is picked back before a newer list answers", async () => {
+    const composer = await mountHeldPickWithList(["codex", "cursor"]);
+    setPack("codex", { status: "installed" });
+    composer.rerender();
+    await waitFor(() => expect(reads).toHaveLength(2));
+    composer.pick("cursor");
+    expect(composer.shown()).toBe("claude");
+
+    composer.pick("codex");
+    expect(composer.held()).toBe(true);
+    expect(composer.shown()).toBe("codex");
+
+    // The read under way when codex was picked back.
+    act(() => reads[1].answer(["codex", "cursor"]));
+    await queriesNotified();
+    expect(composer.held()).toBe(true);
+    expect(composer.shown()).toBe("codex");
+
+    await waitFor(() => expect(reads).toHaveLength(3));
+    act(() => reads[2].answer(["cursor"]));
+    await waitFor(() => expect(composer.held()).toBe(false));
+    expect(composer.shown()).toBe("codex");
+  });
+
+  it("holds a downloading agent picked during a reread until a read after its own install answers", async () => {
+    const composer = await mountHeldPickWithList(["codex", "cursor"]);
+    setPack("codex", { status: "installed" });
+    composer.rerender();
+    await waitFor(() => expect(reads).toHaveLength(2));
+
+    setPack("cursor", { status: "downloading", percent: 10 });
+    composer.rerender();
+    composer.pick("cursor");
+    expect(composer.held()).toBe(true);
+    expect(composer.shown()).toBe("cursor");
+
+    setPack("cursor", { status: "installed" });
+    composer.rerender();
+    // The read begun before cursor's install ended.
+    act(() => reads[1].answer(["cursor"]));
+    await queriesNotified();
+    expect(composer.held()).toBe(true);
+    expect(composer.shown()).toBe("cursor");
+
+    await waitFor(() => expect(reads).toHaveLength(3));
+    act(() => reads[2].answer(["cursor"]));
+    await waitFor(() => expect(composer.held()).toBe(false));
+    expect(composer.shown()).toBe("codex");
+  });
+
+  it("asks nothing when an unpicked agent's install ends, and rereads once it is picked", async () => {
+    const composer = await mountBothDownloading();
+    setPack("cursor", { status: "installed" });
+    composer.rerender();
+    await queriesNotified();
+    expect(reads).toHaveLength(1);
+    expect(composer.queryClient.isFetching()).toBe(0);
+
+    composer.pick("cursor");
+    expect(composer.held()).toBe(true);
+    expect(composer.shown()).toBe("cursor");
+
+    await waitFor(() => expect(reads).toHaveLength(2));
+    act(() => reads[1].answer(["codex", "cursor"]));
+    await waitFor(() => expect(composer.held()).toBe(false));
+    expect(composer.shown()).toBe("claude");
+  });
+
+  it("releases both installed agents on the one read begun after the second install ends", async () => {
+    const composer = await mountBothDownloading();
+    setPack("codex", { status: "installed" });
+    composer.rerender();
+    await waitFor(() => expect(reads).toHaveLength(2));
+    setPack("cursor", { status: "installed" });
+    composer.rerender();
+    await waitFor(() => expect(reads).toHaveLength(3));
+
+    // The read the second install replaced.
+    act(() => reads[1].answer(["cursor"]));
+    await queriesNotified();
+    expect(composer.held()).toBe(true);
+
+    act(() => reads[2].answer(["cursor"]));
+    await waitFor(() => expect(composer.held()).toBe(false));
+    expect(composer.shown()).toBe("codex");
+
+    composer.pick("cursor");
+    await queriesNotified();
+    expect(composer.held()).toBe(false);
+    expect(composer.shown()).toBe("codex");
+    expect(reads).toHaveLength(3);
+  });
+
+  it("does not hold an unpicked agent once a list read begun after its install has answered", async () => {
+    const composer = await mountBothDownloading();
+    setPack("cursor", { status: "installed" });
+    composer.rerender();
+
+    act(() => {
+      void composer.queryClient.refetchQueries();
+    });
+    await waitFor(() => expect(reads).toHaveLength(2));
+    act(() => reads[1].answer(["codex", "cursor"]));
+    await queriesNotified();
+
+    composer.pick("cursor");
+    await queriesNotified();
+    expect(composer.held()).toBe(false);
+    expect(composer.shown()).toBe("claude");
+    expect(reads).toHaveLength(2);
+  });
+
+  it("still holds an unpicked agent after a list read already under way when its install ended", async () => {
+    const composer = await mountBothDownloading();
+    act(() => {
+      void composer.queryClient.refetchQueries();
+    });
+    await waitFor(() => expect(reads).toHaveLength(2));
+
+    setPack("cursor", { status: "installed" });
+    composer.rerender();
+    act(() => reads[1].answer(["codex", "cursor"]));
+    await queriesNotified();
+
+    composer.pick("cursor");
+    expect(composer.held()).toBe(true);
+    expect(composer.shown()).toBe("cursor");
+
+    await waitFor(() => expect(reads).toHaveLength(3));
+    act(() => reads[2].answer(["codex", "cursor"]));
+    await waitFor(() => expect(composer.held()).toBe(false));
+    expect(composer.shown()).toBe("claude");
+  });
+
+  it("does not hold the installed agent picked back after the reread answered under another pick", async () => {
+    const composer = await mountHeldPickWithList(["codex"]);
+    setPack("codex", { status: "installed" });
+    composer.rerender();
+    await waitFor(() => expect(reads).toHaveLength(2));
+    composer.pick("cursor");
+    await queriesNotified();
+    act(() => reads[1].answer(["codex"]));
+    await queriesNotified();
+
+    composer.pick("codex");
+    await queriesNotified();
+    expect(composer.held()).toBe(false);
+    expect(composer.shown()).toBe("claude");
+    expect(reads).toHaveLength(2);
+  });
+
+  it("does not hold an unpicked agent when the read after the failed one has answered", async () => {
+    const composer = await mountBothDownloading();
+    act(() => {
+      void composer.queryClient.refetchQueries();
+    });
+    await waitFor(() => expect(reads).toHaveLength(2));
+    setPack("cursor", { status: "installed" });
+    composer.rerender();
+    act(() => reads[1].fail());
+    await waitFor(() => expect(composer.queryClient.isFetching()).toBe(0));
+
+    act(() => {
+      void composer.queryClient.refetchQueries();
+    });
+    await waitFor(() => expect(reads).toHaveLength(3));
+    act(() => reads[2].answer(["codex", "cursor"]));
+    await queriesNotified();
+
+    composer.pick("cursor");
+    await queriesNotified();
+    expect(composer.held()).toBe(false);
+    expect(composer.shown()).toBe("claude");
+    expect(reads).toHaveLength(3);
+  });
+
+  it("holds the installed agent again after a visit to a host where it is downloading", async () => {
+    const composer = await mountHeldPickWithList(["codex"]);
+    setPack("codex", { status: "installed" });
+    composer.rerender();
+    await waitFor(() => expect(reads).toHaveLength(2));
+
+    setPack("codex", { status: "downloading", percent: 10 });
+    composer.surface.hostId = "host-b";
+    composer.rerender();
+    await waitFor(() => expect(reads).toHaveLength(3));
+    expect(reads[2].hostId).toBe("host-b");
+
+    setPack("codex", { status: "installed" });
+    composer.surface.hostId = "host-a";
+    composer.rerender();
+    expect(composer.held()).toBe(true);
+    expect(composer.shown()).toBe("codex");
+
+    await waitFor(() => expect(reads).toHaveLength(4));
+    expect(reads[3].hostId).toBe("host-a");
+    act(() => reads[3].answer(["codex"]));
+    await waitFor(() => expect(composer.held()).toBe(false));
+    expect(composer.shown()).toBe("claude");
   });
 });

@@ -66,7 +66,7 @@ import { useOtherComposerProfiles } from "@/hooks/providers/use-signed-out-termi
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
-import { readAfterNow } from "@/lib/query/read-after-now";
+import { onReadAfterNow, readNow } from "@/lib/query/read-after-now";
 import {
   hiddenModelProvidersForHarness,
   modelProviderGroupId,
@@ -490,6 +490,37 @@ export function useComposerToolbarStore(
   return store;
 }
 
+/** What a composer has seen of the installs on one host. */
+interface InstallsSeen {
+  /** The agents that cannot run there until their install ends. */
+  readonly blocked: ReadonlySet<ProviderId>;
+  /** The agents whose install has ended, until a newer harness list answers. */
+  readonly ended: ReadonlySet<ProviderId>;
+}
+
+const NO_INSTALLS_SEEN: InstallsSeen = {
+  blocked: new Set(),
+  ended: new Set(),
+};
+
+/** `seen` after the host's providers list says that `blocked` cannot run. */
+function installsSeen(
+  seen: InstallsSeen,
+  blocked: ReadonlySet<ProviderId>,
+): InstallsSeen {
+  if (
+    blocked.size === seen.blocked.size &&
+    [...blocked].every((harnessId) => seen.blocked.has(harnessId))
+  )
+    return seen;
+  const ended = new Set(
+    [...seen.ended, ...seen.blocked].filter(
+      (harnessId) => !blocked.has(harnessId),
+    ),
+  );
+  return { blocked, ended };
+}
+
 /**
  * The install of the agent the person picked: `downloading` while it downloads
  * on this host with nothing else to run it, and `held` from then until the
@@ -502,11 +533,12 @@ export function useComposerToolbarStore(
  * host will accept another attempt, not when it makes one, which can be hours
  * later. The pick is swapped until a new download holds it again.
  *
- * The install ends on the providers list, while the swap reads the harness
- * list, which is re-read on its own slower clock. So once nothing blocks the
- * agent any more, the harness list is re-read here and the pick stays held
- * until a read begun after the end answers: one already under way can still
- * say that the agent cannot run.
+ * An install ends on the providers list, while the swap reads the harness
+ * list, which is re-read on its own slower clock. So which agents' installs
+ * ended is kept for each host, and such an agent is held for as long as it is
+ * the pick, until a harness list read begun after that answers: one already
+ * under way can still say that the agent cannot run. Any other pick is not
+ * held by it.
  */
 function usePickedAgentInstall(input: {
   readonly store: ComposerToolbarStore;
@@ -523,42 +555,54 @@ function usePickedAgentInstall(input: {
   const queryClient = use(QueryClientContext);
   const pickedHarnessId = useStore(store, (s) => s.values.selection.harnessId);
   const opencodeLine = useChatOpencodeLine();
-  // What keeps the agent from running here: its download, or a failed one.
-  const blockedBy = useMemo(() => {
-    if (list === undefined) return null;
-    const preparing = providerPackPreparingByHarnessId(
-      list.providers,
-      opencodeLine,
-    ).get(pickedHarnessId);
-    return preparing !== undefined && providerPackBlocksExecution(preparing)
-      ? preparing.kind
-      : null;
-  }, [list, opencodeLine, pickedHarnessId]);
-  // What blocked the agent when last seen, and where. `ended` belongs to that
-  // host: on another one nothing ended, and its own list is what it shows.
-  const [last, setLast] = useState({ hostId, blockedBy, ended: false });
-  if (
-    last.blockedBy !== blockedBy ||
-    (blockedBy !== null && last.hostId !== hostId)
-  ) {
-    setLast({
-      hostId,
-      blockedBy,
-      ended: blockedBy === null && last.hostId === hostId,
-    });
-  }
-  const ended = last.ended && last.hostId === hostId;
+  const blocking = useMemo(
+    () =>
+      new Map(
+        [
+          ...providerPackPreparingByHarnessId(
+            list?.providers ?? [],
+            opencodeLine,
+          ),
+        ].filter(([, preparing]) => providerPackBlocksExecution(preparing)),
+      ),
+    [list, opencodeLine],
+  );
+  const [seenByHost, setSeenByHost] = useState<
+    ReadonlyMap<string | null, InstallsSeen>
+  >(() => new Map());
+  const stored = seenByHost.get(hostId) ?? NO_INSTALLS_SEEN;
+  // A list not read yet says nothing of any install.
+  const seen =
+    list === undefined
+      ? stored
+      : installsSeen(stored, new Set(blocking.keys()));
+  if (seen !== stored) setSeenByHost(new Map(seenByHost).set(hostId, seen));
   useEffect(() => {
-    if (!ended || !active || queryClient === undefined) return;
-    return readAfterNow({
+    if (seen.ended.size === 0 || queryClient === undefined) return;
+    return onReadAfterNow({
+      queryClient,
+      queryHash: entryHash,
+      onAnswer: () =>
+        setSeenByHost((latest) =>
+          latest.get(hostId) === seen
+            ? new Map(latest).set(hostId, { ...seen, ended: new Set() })
+            : latest,
+        ),
+    });
+  }, [seen, queryClient, hostId, entryHash]);
+  // The list is read at once only while the pick waits for it. Other agents
+  // wait for the next read that something else starts.
+  const pickEnded = seen.ended.has(pickedHarnessId);
+  useEffect(() => {
+    if (!pickEnded || !active || queryClient === undefined) return;
+    return readNow({
       queryClient,
       queryHash: entryHash,
       refetch: () => void refetch(),
-      onAnswer: () => setLast((seen) => ({ ...seen, ended: false })),
     });
-  }, [ended, active, queryClient, entryHash, refetch]);
-  const downloading = blockedBy === "downloading";
-  return { downloading, held: downloading || ended };
+  }, [seen, pickEnded, active, queryClient, entryHash, refetch]);
+  const downloading = blocking.get(pickedHarnessId)?.kind === "downloading";
+  return { downloading, held: downloading || pickEnded };
 }
 
 /**
