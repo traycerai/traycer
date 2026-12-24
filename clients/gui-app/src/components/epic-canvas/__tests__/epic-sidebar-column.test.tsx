@@ -126,6 +126,14 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   };
 });
 
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: () => assistant.task,
+}));
+
 const EPIC_ID = "sidebar-column-epic";
 const TAB_ID = "sidebar-column-tab";
 
@@ -1237,6 +1245,7 @@ describe("<EpicSidebarColumn /> panel task header", () => {
   });
 
   afterEach(() => {
+    assistant.task = false;
     cleanup();
     useInitialChatHandoffStore.getState().resetForTests();
     useSelectionAuthorityStore.getState().reset();
@@ -1275,6 +1284,22 @@ describe("<EpicSidebarColumn /> panel task header", () => {
     expect(
       screen.getByTestId("epic-sidebar-task-header-title-input"),
     ).not.toBeNull();
+  });
+
+  it("offers no rename of the assistant task", () => {
+    assistant.task = true;
+    const handle = buildEditableTitleSession([], "owner");
+    useAuthStore.setState({ status: "signed-in" });
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+
+    renderColumnWithSession(handle);
+
+    expect(
+      screen.getByTestId("epic-sidebar-task-header").textContent,
+    ).toContain("Header Task");
+    expect(screen.queryByTestId("epic-sidebar-task-header-rename")).toBeNull();
   });
 
   it("keeps the task title pencil present but disabled while the title key is busy", async () => {

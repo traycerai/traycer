@@ -79,6 +79,7 @@ import {
   usePutFileBlob,
 } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
 import { useEpicSendChatDraft } from "@/hooks/epic/use-epic-chat-mutations";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryListQuery } from "@/hooks/host/use-host-directory-list-query";
@@ -243,8 +244,8 @@ import {
 const EMPTY_STRINGS: ReadonlyArray<string> = [];
 const THREAD_FOLDERS_NEED_UPDATE_HINT =
   "Update Traycer on this computer to start a thread in other folders than its bot's.";
-/** What a thread's picker holds until its bot's folders are read. */
-const UNREAD_BOT_WORKSPACE = emptyLandingDraftWorkspaceSnapshot();
+/** What a picker holds for a chat with no folders, or until its bot's are read. */
+const EMPTY_WORKSPACE = emptyLandingDraftWorkspaceSnapshot();
 const EMPTY_WORKSPACE_SOURCE: WorkspaceFoldersSource = {
   folders: EMPTY_STRINGS,
   folderInfoByPath: {},
@@ -1224,6 +1225,8 @@ function useChosenDraftWorkspace(input: {
   readonly persistedWorkspace: LandingDraftWorkspaceSnapshot | null;
   /** The bot whose folders a thread on its computer starts in, else `null`. */
   readonly inheritsFrom: string | null;
+  /** The task has no folders, so its chats start with none. */
+  readonly folderless: boolean;
   readonly enabled: boolean;
 }) {
   const {
@@ -1233,6 +1236,7 @@ function useChosenDraftWorkspace(input: {
     stagingKey,
     persistedWorkspace,
     inheritsFrom,
+    folderless,
     enabled,
   } = input;
   const stagingKeyId = worktreeStagingKeyString(stagingKey);
@@ -1240,9 +1244,9 @@ function useChosenDraftWorkspace(input: {
     draft,
     activeHostId,
     hostClient,
-    botChatId: inheritsFrom,
+    botChatId: folderless ? null : inheritsFrom,
   });
-  const seedsFromLatest = enabled && inheritsFrom === null;
+  const seedsFromLatest = enabled && !folderless && inheritsFrom === null;
   const latestConversation = useLatestConversationWorkspaceSeed(
     seedsFromLatest && draft.submission === null ? draft.epicId : null,
     seedsFromLatest && hostClient !== null
@@ -1262,8 +1266,8 @@ function useChosenDraftWorkspace(input: {
   );
   const baseWorkspaceSeed = useMemo<LandingDraftWorkspaceSnapshot>(() => {
     if (persistedWorkspace !== null) return persistedWorkspace;
-    if (inheritsFrom !== null)
-      return inherited?.workspace ?? UNREAD_BOT_WORKSPACE;
+    if (folderless) return EMPTY_WORKSPACE;
+    if (inheritsFrom !== null) return inherited?.workspace ?? EMPTY_WORKSPACE;
     const seeded = latestConversation.seed?.workspace ?? globalWorkspace;
     return {
       folders: seeded.folders,
@@ -1271,6 +1275,7 @@ function useChosenDraftWorkspace(input: {
       primaryPath: seeded.primaryPath,
     };
   }, [
+    folderless,
     globalWorkspace,
     inherited,
     inheritsFrom,
@@ -1381,6 +1386,7 @@ function useDraftWorkspace(input: {
     saveFailed,
   } = input;
   const canChoosePlace = choosesPlace(draft);
+  const assistantTask = useIsAssistantTask(draft.epicId);
   const stagingKey = useMemo<WorktreeStagingKey>(
     () => draftStagingKey(activeHostId, draft.epicId, draft.id),
     [activeHostId, draft.epicId, draft.id],
@@ -1402,7 +1408,7 @@ function useDraftWorkspace(input: {
     hostSwitchCount,
     readHostSwitchSeq,
     flushHostSwitch,
-    enabled: canChoosePlace,
+    enabled: canChoosePlace && !assistantTask,
     saveFailed,
   });
   const {
@@ -1423,6 +1429,7 @@ function useDraftWorkspace(input: {
     persistedWorkspace,
     inheritsFrom:
       canChoosePlace && !place.away ? (draft.thread?.botChatId ?? null) : null,
+    folderless: assistantTask,
     enabled: canChoosePlace,
   });
   const olderTraycerHint = useOlderTraycerHint(
@@ -1439,6 +1446,7 @@ function useDraftWorkspace(input: {
       disabled={sending || draft.submission !== null}
       layout="inline"
       sandboxStaging={null}
+      folderless={assistantTask}
       hostScope={hostScope}
       stagingKey={stagingKey}
       workspaceSeed={baseWorkspaceSeed}

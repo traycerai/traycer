@@ -38,6 +38,7 @@ import {
   useChatTileOpening,
   type OpeningChat,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { HostWorkspaceSelector } from "@/components/home/host-workspace-selector/host-workspace-selector";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -263,6 +264,7 @@ export function OpeningWorkspaceControls(props: {
   const { chat, viewTabId } = props;
   const binding = useOpeningBinding(chat, true);
   const inFlightWorktreeIntent = useOpeningWorktreeIntent(chat, true);
+  const assistantTask = useIsAssistantTask(chat.epicId);
   return (
     <ChatDockWorkspaceControls
       hostWorkspaceSelector={
@@ -287,6 +289,7 @@ export function OpeningWorkspaceControls(props: {
               onBindingCommitted: null,
               onMoveToHost: null,
               readOnly: false,
+              folderless: assistantTask,
             }}
           />
         </div>

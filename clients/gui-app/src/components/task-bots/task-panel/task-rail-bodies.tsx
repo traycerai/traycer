@@ -1,6 +1,6 @@
 import { use, useState, type ReactNode } from "react";
 import { Plus } from "lucide-react";
-import { addBotAction } from "@/components/task-bots/task-panel-actions";
+import { useAddBotAction } from "@/components/task-bots/task-panel-actions";
 import { Button } from "@/components/ui/button";
 import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -69,7 +69,7 @@ export function BotsRailCount(props: RailBodyProps): ReactNode {
  * section is folded or a search's results stand in for the list.
  */
 export function BotsRailAdd(props: RailBodyProps): ReactNode {
-  const addBot = addBotAction;
+  const addBot = useAddBotAction(props.epicId);
   const folded = use(PanelSectionFoldedContext);
   const searching = use(TaskBotsSearchingContext)?.searching === true;
   if (addBot === null || folded || searching) return null;

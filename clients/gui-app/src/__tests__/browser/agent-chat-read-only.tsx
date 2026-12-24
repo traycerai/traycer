@@ -177,6 +177,7 @@ const WORKSPACE_CONTROLS = (
           onBindingCommitted: null,
           onMoveToHost: null,
           readOnly: true,
+          folderless: false,
         }}
       />
     }

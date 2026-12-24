@@ -16,6 +16,7 @@ import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import { TASK_MOVING_MESSAGE } from "@/lib/task-move/task-move-progress";
 import type { CreateChatResponseV17 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatAccessVerdict } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { isTeamSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -6977,6 +6978,7 @@ function useChatTileSessionViewModel(
     openingChat,
     showOpeningFolders,
   );
+  const assistantTask = useIsAssistantTask(currentEpicId);
   const hostWorkspaceSelector = useMemo(() => {
     if (isCopy) return null;
     return (
@@ -7011,11 +7013,13 @@ function useChatTileSessionViewModel(
           onBindingCommitted: clearMissingPathsAfterBindingCommit,
           onMoveToHost: canAct && !inputClosed ? setMoveTarget : null,
           readOnly: inputClosed,
+          folderless: assistantTask,
         }}
       />
     );
   }, [
     isCopy,
+    assistantTask,
     unwrittenNewBot,
     activeHostId,
     currentEpicId,

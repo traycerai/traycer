@@ -255,6 +255,14 @@ vi.mock(
   }),
 );
 
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: () => assistant.task,
+}));
+
 const EPIC_ID = "epic-sidebar-test";
 const TAB_ID = "epic-sidebar-tab";
 const OTHER_HOST_ID = "epic-sidebar-other-host";
@@ -362,6 +370,7 @@ describe("<EpicLeftPanelRail />", () => {
   });
 
   afterEach(() => {
+    assistant.task = false;
     cleanup();
     resetLeftPanelStore();
     resetDndStore();
@@ -1430,6 +1439,20 @@ describe("<EpicLeftPanelRail />", () => {
           .getByTestId("epic-rail-toggle-comments")
           .getAttribute("aria-checked"),
       ).toBe("false");
+    });
+
+    it("lists no folder or sharing panel in the assistant task", () => {
+      assistant.task = true;
+      renderRail();
+      openRailMenu();
+
+      expect(menuPanelNames()).toEqual([
+        "Bots",
+        "Artifacts",
+        "Terminals",
+        "Browsers",
+        "Comments",
+      ]);
     });
 
     it("follows the rail when a panel is moved", () => {

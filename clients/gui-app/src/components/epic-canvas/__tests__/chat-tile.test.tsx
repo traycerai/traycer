@@ -419,6 +419,14 @@ const EMPTY_BROWSER_SESSIONS_STATE: BrowserSessionsState = {
   moveTab: () => Promise.reject(new Error("not used")),
 };
 
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: () => assistant.task,
+}));
+
 vi.mock(
   "@/components/home/host-workspace-selector/host-workspace-selector",
   () => ({
@@ -431,6 +439,7 @@ vi.mock(
         readonly failedWorktreePaths: readonly string[];
         readonly isOwnerActive: boolean;
         readonly hasActiveTurn: boolean;
+        readonly folderless: boolean;
       };
     }) => {
       workspaceSelectorTestState.hostIds.push(props.surface.hostId);
@@ -448,6 +457,7 @@ vi.mock(
         <div
           data-testid="host-workspace-selector"
           data-binding-resolved={String(props.surface.bindingResolved)}
+          data-folderless={String(props.surface.folderless)}
         />
       );
     },
@@ -4948,6 +4958,7 @@ describe("<ChatTile />", () => {
   });
 
   afterEach(() => {
+    assistant.task = false;
     cleanup();
     __resetChatOpenExpectationsForTests();
     reportChatTileComposing(CHAT_ARTIFACT.instanceId, false);
@@ -10497,6 +10508,19 @@ describe("<ChatTile />", () => {
       screen
         .getByTestId("host-workspace-selector")
         .getAttribute("data-binding-resolved"),
+    ).toBe("true");
+  });
+
+  it("asks for no folder control beside the composer in the assistant task", async () => {
+    assistant.task = true;
+
+    renderChatTile();
+    await waitForChatTileLoaded();
+
+    expect(
+      screen
+        .getByTestId("host-workspace-selector")
+        .getAttribute("data-folderless"),
     ).toBe("true");
   });
 

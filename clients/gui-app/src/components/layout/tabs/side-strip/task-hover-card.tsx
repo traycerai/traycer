@@ -22,7 +22,7 @@ import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { OrganizationLabelChip } from "@/components/organization/organization-metadata";
 import {
-  addBotAction,
+  useAddBotAction,
   botStartsThreads,
 } from "@/components/task-bots/task-panel-actions";
 import {
@@ -423,7 +423,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
       unreadReplies.get(chatFailureKey(thread.chat.hostId, thread.chat.id)) ===
         true,
   ).length;
-  const addBot = addBotAction;
+  const addBot = useAddBotAction(task.id);
   const botsReachable = useTaskPanelViewReachable("bots");
   const openPanel = (): void => {
     task.onOpen();

@@ -441,6 +441,7 @@ let hasActiveTurn = false;
 let inFlightWorktreeIntent: WorktreeIntent | null = null;
 let failedWorktreePaths: readonly string[] = [];
 let readOnly = false;
+let folderless = false;
 let queueEdit: {
   readonly queueItemId: string;
   readonly editSessionId: string;
@@ -476,6 +477,7 @@ function BoundSurfaceTree(props: {
           onBindingCommitted: props.onBindingCommitted,
           onMoveToHost: null,
           readOnly,
+          folderless,
         }}
       />
     </TooltipProvider>
@@ -527,6 +529,7 @@ beforeEach(() => {
   failedWorktreePaths = [];
   queueEdit = null;
   readOnly = false;
+  folderless = false;
   recentMocks.prepareRecent.mockResolvedValue({ folders: [RECENT_FOLDER] });
   recentMocks.recordRecentAsync.mockResolvedValue({});
   mutationMocks.createWorktree.mockResolvedValue({ perEntry: [] });
@@ -575,6 +578,15 @@ it("keeps a dispatched new-worktree branch visible while the binding is unchange
   expect(
     within(alphaRow).getByTestId("folder-branch-trigger").textContent,
   ).toContain("feat-replacement");
+});
+
+it("draws the computer control and no folders for a chat whose task has none", () => {
+  folderless = true;
+
+  renderBoundSurface("chat", true, null, BINDING);
+
+  expect(screen.getByTestId("settings-host-switcher")).toBeDefined();
+  expect(screen.queryByRole("button", { name: /^beta/ })).toBeNull();
 });
 
 async function findAlphaRowOpen(): Promise<HTMLElement> {
@@ -1804,6 +1816,7 @@ describe("the chat chip is the composer's picker", () => {
               bindingResolved: true,
               onBindingCommitted: null,
               readOnly: false,
+              folderless: false,
               onMoveToHost,
             }}
           />

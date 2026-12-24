@@ -222,6 +222,7 @@ function renderStacked(hostScope: HostWorkspaceControlsHostScope): void {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <ActiveHostWorkspaceControls
+          folderless={false}
           sandboxStaging={null}
           disabled={false}
           // Scaffolding only — these cases assert on `hostScope`, never on
