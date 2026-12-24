@@ -29,7 +29,16 @@ import {
   type GuardedConnectorFence,
   type McpServerEnableOutcome,
 } from "@/hooks/environment/team/use-mcp-servers";
+import { useSecretsReachComputers } from "@/hooks/environment/team/use-environment-secret-access";
+import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
+import {
+  savedSecretAudience,
+  secretComputersById,
+} from "@/components/settings/secrets/secret-computers";
+import { useHostClient, type HostRpcRegistry } from "@/lib/host";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { secretCustodySentence } from "@/lib/sandboxes/secrets-page-copy";
 import type { EnvironmentMcpServerCredentialV11 } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   useConfigurationIsPersonal,
@@ -52,9 +61,9 @@ import { TeamReadFailed } from "./team-read-failed";
 import {
   custodySentence,
   editServerTitle,
+  secretOptionLine,
   serverRefusal,
   stdioSecretRefusal,
-  SECRET_OPTION_LINE,
 } from "./mcp-skills-copy";
 
 type FormUpdate = (patch: Partial<McpServerForm>) => void;
@@ -191,7 +200,7 @@ export function McpServerDialog(props: {
               update={update}
               secrets={secretList}
               secretsRead={secretsRead}
-              custody={custodySentence(personal, "This environment")}
+              personal={personal}
               currentSecret={
                 server === null ? null : connectorCredential(server, secretList)
               }
@@ -375,7 +384,7 @@ function McpServerCredentialFields(props: {
   readonly update: FormUpdate;
   readonly secrets: readonly ConnectorSecret[];
   readonly secretsRead: ReactNode;
-  readonly custody: string;
+  readonly personal: boolean;
   readonly currentSecret: EnvironmentMcpServer["credential"] | null;
   readonly tokenOnly: boolean;
 }): ReactNode {
@@ -410,7 +419,7 @@ function McpServerSecretFields(props: {
   readonly secrets: readonly ConnectorSecret[];
   /** Where the secrets read is, while it is read or once it fails. */
   readonly secretsRead: ReactNode;
-  readonly custody: string;
+  readonly personal: boolean;
   readonly currentSecret: EnvironmentMcpServer["credential"] | null;
   readonly tokenOnly: boolean;
 }): ReactNode {
@@ -434,7 +443,7 @@ function McpServerSecretFields(props: {
   const adding = form.secretChoice === "new";
   return (
     <>
-      <p className="text-ui-xs text-muted-foreground">{SECRET_OPTION_LINE}</p>
+      <SecretOptionLine />
       <Select
         value={form.secretChoice}
         onValueChange={(value) =>
@@ -475,8 +484,55 @@ function McpServerSecretFields(props: {
           }
         />
       ) : null}
-      <p className="text-ui-xs text-muted-foreground">{props.custody}</p>
+      <p className="text-ui-xs text-muted-foreground">
+        {/* Only a team's secret that is already saved goes by what computers
+            get of it: no computer of a team gets a token added here. */}
+        {adding || props.personal ? (
+          custodySentence(props.personal, CUSTODY_NAME)
+        ) : (
+          <PickedSecretCustody secretId={form.secretChoice} />
+        )}
+      </p>
     </>
+  );
+}
+
+/** What the sentence calls the environment here. */
+const CUSTODY_NAME = "This environment";
+
+function SecretOptionLine(): ReactNode {
+  const reach = useSecretsReachComputers(useHostClient());
+  return (
+    <p className="text-ui-xs text-muted-foreground">
+      {secretOptionLine(reach)}
+    </p>
+  );
+}
+
+function PickedSecretCustody(props: { readonly secretId: string }): ReactNode {
+  const client = useHostClient();
+  const reach = useSecretsReachComputers(client);
+  if (reach === true) {
+    return <ListedSecretCustody client={client} secretId={props.secretId} />;
+  }
+  return secretCustodySentence(
+    false,
+    CUSTODY_NAME,
+    savedSecretAudience({ reach, byId: null }, props.secretId),
+  );
+}
+
+/** Reads the Secrets page's list: the picker's own says nothing of computers. */
+function ListedSecretCustody(props: {
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly secretId: string;
+}): ReactNode {
+  const list = useEnvironmentSecretsQuery(props.client);
+  const byId = secretComputersById(list.data?.secrets);
+  return secretCustodySentence(
+    false,
+    CUSTODY_NAME,
+    savedSecretAudience({ reach: true, byId }, props.secretId),
   );
 }
 

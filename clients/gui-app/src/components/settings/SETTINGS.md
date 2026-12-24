@@ -1540,12 +1540,31 @@ leaves them without a credential; any that need one stop working until you pick
 another secret on MCP servers."), whose "MCP servers" opens that page
 (`secretUsedByLine`).
 
+**Secrets on computers.** While the capabilities answer says
+`environmentSecretsReachComputers` (`useSecretsReachComputers`), a secret that is
+one value also goes to the environment's computers, and the page's list says of
+each secret whether it does and which computers received it
+(`secrets/secret-computers.ts`). With the field
+missing or false nothing on the page speaks of computers and every sentence
+above stands; while no answer is known, as after a failed read, a team's custody
+sentence leaves out "no computer receives the value". Turned on: the sentence
+under a value being saved or replaced ends "Programs on your computers can read
+it.", or a team's "Anyone who can run work on one of its computers can read
+it.", in both forms, unless the secret stays on sandboxes; a secret that does
+says why, "Sandboxes only: this name changes how programs run.", on its row, or
+in the opened row of the environment form; Remove adds "Computers stop getting
+it. A program already running may still have it, so also replace it at the
+service it belongs to." and "2 computers have received this value: studio and
+build-box.", which the leak steps name too; the empty and team texts name
+computers; and the page ends with a line on Cursor agents. A connector's secret
+pick follows the same answer for a team's saved secret.
+
 **What Secrets asks for.** One list answers every reader of
 `environment.secrets.list` (`clients/shared/environment/configuration-secrets.ts`).
 It leaves out who holds each secret and each removal's per-host progress
 (`omit=holders,removal_targets`), and adds each key's type and limits, failed
-cleanups and value dates (`include=access,cleanup_failure,version_dates`). An
-older server ignores a name it doesn't know and answers in full, and the page
+cleanups, what computers get of each secret and value dates
+(`include=access,cleanup_failure,computers,version_dates`). An older server ignores a name it doesn't know and answers in full, and the page
 draws the same from both. A second read of the limits alone
 (`include=access&omit=holders,removed`) starts when Domain limits opens, or when
 a delivery failed and its Retry needs the newest ones; the answer with the
@@ -1585,7 +1604,7 @@ confirm STRIPE_KEY was saved. Try again." Any other change left unanswered reads
 
 **Removing several secrets.** Where the environment takes keys by name and value
 and its capabilities answer `bulkRemove` (asked with
-`include=enabled,bulk_remove`), a person who may change keys selects rows and
+`include=enabled,bulk_remove,computers`), a person who may change keys selects rows and
 removes them together (`secrets/use-secrets-selection.ts`,
 `secrets/use-secrets-remove.ts`). Anywhere else the page draws no box and keeps
 no place for one.
