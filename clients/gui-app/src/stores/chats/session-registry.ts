@@ -5,6 +5,7 @@ import {
   type SessionKey,
   type SessionRegistry,
 } from "@traycer-clients/shared/replica-runtime";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { DESKTOP_RETENTION_PROFILE } from "@/stores/replica-memory/retention-profile";
 import { isSandboxHostId } from "@/lib/sandboxes/sandbox-host-directory";
@@ -160,10 +161,12 @@ export class ChatSessionRegistry {
         // A release stamps `lastUsedAt`, which is what the overflow sort reads.
         refreshOrderOnRelease: true,
         // An open stream is not use: it neither keeps a sandbox awake nor
-        // wakes it. So its chats are kept too, until their stream has closed.
-        retainWhenIdle: (handle) =>
-          handle.store.getState().fatalClose === null ||
-          !this.endsWithItsStream(handle),
+        // wakes it. So its chats are kept too, until their stream has closed
+        // for good.
+        retainWhenIdle: (handle) => {
+          const close = handle.store.getState().fatalClose;
+          return close === null || !this.endsWith(handle, close);
+        },
         hasActiveWork: (handle) =>
           chatCapHasActiveWork(handle, this.hostIdByHandle.get(handle) ?? null),
         activeWorkReason: (handle) =>
@@ -392,9 +395,12 @@ export class ChatSessionRegistry {
    * for good, and says whether it did. The next open starts afresh, and the
    * person isn't told about a chat they have left.
    */
-  endLeftSandboxSession(handle: ChatSessionStoreHandle): boolean {
+  endLeftSandboxSession(
+    handle: ChatSessionStoreHandle,
+    close: FatalErrorDetails,
+  ): boolean {
     const key = this.sandboxKeyByHandle.get(handle);
-    if (key === undefined || !this.endsWithItsStream(handle)) return false;
+    if (key === undefined || !this.endsWith(handle, close)) return false;
     const entry = this.sessions.peekEntry(key);
     if (entry?.session !== handle || entry.demand > 0) return false;
     this.sessions.discard(key, "unusable");
@@ -413,9 +419,18 @@ export class ChatSessionRegistry {
     if (isSandboxHostId(hostId)) this.sandboxKeyByHandle.set(handle, key);
   }
 
-  /** A sandbox's session does, unless it holds a prompt or an unconfirmed message. */
-  private endsWithItsStream(handle: ChatSessionStoreHandle): boolean {
+  /**
+   * Whether this close of its stream ends the session. Only a sandbox's, and
+   * only a close that will not be retried, whether it came while the chat was
+   * shown or after it was left. Not while the session holds a prompt or an
+   * unconfirmed message.
+   */
+  private endsWith(
+    handle: ChatSessionStoreHandle,
+    close: FatalErrorDetails,
+  ): boolean {
     return (
+      close.retryable !== true &&
       this.sandboxKeyByHandle.has(handle) &&
       !holdsUnrecordedPrompt(handle) &&
       !holdsUnconfirmedMessage(handle)

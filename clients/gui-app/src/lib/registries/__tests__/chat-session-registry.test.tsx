@@ -2159,35 +2159,44 @@ describe("a tile holding an open expectation follows the line of the peer servin
     expect(notifications()).toBe(0);
   });
 
-  it("keeps a left sandbox chat whose stream closed but will be retried, and a return uses it", async () => {
-    const notifications = watchNotifications();
-    const { result, unmount, opened } = await openSandboxChat();
-    loadChat(opened[0]);
-    const left = result.current;
-    unmount();
-    await settle();
+  it.each([
+    ["after it is left", false],
+    ["while it is shown, and it is left then", true],
+  ] as const)(
+    "keeps a sandbox chat whose stream closed but will be retried %s, and a return uses it",
+    async (_when, closesWhileShown) => {
+      const notifications = watchNotifications();
+      const { result, unmount, opened } = await openSandboxChat();
+      loadChat(opened[0]);
+      const left = result.current;
+      const close = async (): Promise<void> => {
+        act(() => {
+          opened[0]?.session.emitClosed({
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "SANDBOX_FROZEN",
+              reason: "not now",
+              retryable: true,
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          });
+        });
+        await settle();
+      };
+      if (closesWhileShown) await close();
+      unmount();
+      await settle();
+      if (!closesWhileShown) await close();
 
-    act(() => {
-      opened[0]?.session.emitClosed({
-        kind: "fatalError",
-        signInVerdict: null,
-        details: {
-          code: "SANDBOX_FROZEN",
-          reason: "not now",
-          retryable: true,
-          incompatibleMethods: null,
-          upgradeGuidance: null,
-        },
-      });
-    });
-    await settle();
-
-    const returned = renderHook(useShownChat, { wrapper });
-    await settle();
-    expect(returned.result.current).toBe(left);
-    expect(opened).toHaveLength(1);
-    expect(notifications()).toBe(0);
-  });
+      const returned = renderHook(useShownChat, { wrapper });
+      await settle();
+      expect(returned.result.current).toBe(left);
+      expect(opened).toHaveLength(1);
+      expect(notifications()).toBe(0);
+    },
+  );
 
   it("notifies once when a shown sandbox chat's stream ends for good, and opens it afresh after it is left", async () => {
     const notifications = watchNotifications();

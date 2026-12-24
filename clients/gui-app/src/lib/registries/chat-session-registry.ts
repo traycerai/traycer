@@ -1582,17 +1582,14 @@ function useChatSessionBinding(
       const callbacks: ChatStreamCallbacks = {
         ...storeCallbacks,
         onConnectionStatus: (status, reason, retryCause, continuity) => {
-          const closedForGood =
-            status === "closed" &&
-            reason?.kind === "fatalError" &&
-            reason.details.retryable !== true;
           // Before the store hears of it, which would tell the person. A
           // replaced stream reports only its own plain close, so it never ends
           // the session of the one that replaced it.
           if (
-            closedForGood &&
+            status === "closed" &&
+            reason?.kind === "fatalError" &&
             activeHandle !== null &&
-            registry.endLeftSandboxSession(activeHandle)
+            registry.endLeftSandboxSession(activeHandle, reason.details)
           ) {
             return;
           }
