@@ -70,7 +70,7 @@ const mocks = vi.hoisted(() => ({
   environmentListFailed: false,
   report: { kind: "unknown" } as SandboxSessionReport,
   /** `host.status` as a named host answers it; `null` keeps the real client. */
-  hostStatus: null as (() => Promise<NamedHostStatus>) | null,
+  hostStatus: null as ((hostId: string) => Promise<NamedHostStatus>) | null,
 }));
 export { mocks };
 /**
@@ -121,10 +121,12 @@ vi.mock("@/lib/host/binding-host-client", async (importOriginal) => {
     ...actual,
     resolveNamedHostClient: (
       ...args: Parameters<typeof actual.resolveNamedHostClient>
-    ) =>
-      mocks.hostStatus === null
+    ) => {
+      const hostStatus = mocks.hostStatus;
+      return hostStatus === null
         ? actual.resolveNamedHostClient(...args)
-        : { request: mocks.hostStatus },
+        : { request: () => hostStatus(args[1]) };
+    },
   };
 });
 vi.mock("@/components/host/host-restart-sessions", () => ({

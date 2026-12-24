@@ -650,7 +650,9 @@ describe("sandbox row operations", () => {
     }
 
     it("confirms by itself when the host still lists only that terminal", async () => {
-      const hostStatus = vi.fn(() => Promise.resolve(statusOf([ASKED], 1, 0)));
+      const hostStatus = vi.fn<NonNullable<typeof mocks.hostStatus>>(() =>
+        Promise.resolve(statusOf([ASKED], 1, 0)),
+      );
       const { answer, binding, main, other, row } =
         await suspendAnyway(hostStatus);
       binding.auth.runSandboxVerb.mockImplementation(() => {
@@ -669,6 +671,7 @@ describe("sandbox row operations", () => {
       expect(
         await within(row).findByRole("button", { name: "Resume" }),
       ).toBeTruthy();
+      expect(hostStatus).toHaveBeenCalledExactlyOnceWith(main.hostId);
       expect(binding.auth.runSandboxVerb.mock.calls).toEqual([
         [
           main.id,
@@ -720,6 +723,19 @@ describe("sandbox row operations", () => {
         within(failure).getByRole("button", { name: "Suspend anyway" }),
       ).toBeTruthy();
       expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps a refusal the server offers no confirmation for, reading no host status", async () => {
+      const hostStatus = vi.fn(() => Promise.resolve(statusOf([ASKED], 1, 0)));
+      const { answer, binding, row } = await suspendAnyway(hostStatus);
+      await answerWith(answer, refusal(409, "sandbox_busy"));
+
+      const failure = await within(row).findByRole("alert");
+      expect(
+        within(failure).queryByRole("button", { name: "Suspend anyway" }),
+      ).toBeNull();
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+      expect(hostStatus).not.toHaveBeenCalled();
     });
 
     it("sends the plain Suspend only, reading no host status, when the server accepts it", async () => {

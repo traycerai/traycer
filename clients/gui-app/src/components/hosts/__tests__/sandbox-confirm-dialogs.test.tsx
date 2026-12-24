@@ -344,6 +344,22 @@ describe("sandbox confirm dialogs", () => {
       liveSessionReport(ONE_TERMINAL, true),
       { ...SANDBOX, os: "windows" },
     ],
+    [
+      "a chat of one's own has no name yet",
+      liveSessionReport(
+        { agents: [agentSessionFixture({ name: null })], terminals: [] },
+        true,
+      ),
+      SANDBOX,
+    ],
+    [
+      "a terminal of one's own has no name",
+      liveSessionReport(
+        { agents: [], terminals: [terminalSessionFixture({ name: null })] },
+        true,
+      ),
+      SANDBOX,
+    ],
     ["the report is not live", { kind: "stale", count: 1, at: 1_000 }, SANDBOX],
   ])("asks the plain Suspend question when %s", (_label, report, sandbox) => {
     mocks.report = report;
