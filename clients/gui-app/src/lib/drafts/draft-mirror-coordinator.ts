@@ -1,7 +1,5 @@
-import {
-  sendCheckedDraftDelete,
-  type DraftDeleteSelection,
-} from "./checked-draft-delete";
+import type { DraftDeleteSelection } from "./checked-draft-delete";
+import { draftPlace, type DraftPlace } from "./draft-place";
 import {
   afterPhoneDraftSave,
   pendingPhoneDraftWrite,
@@ -14,7 +12,6 @@ import {
   hostDispatchIsCurrent,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
-  draftMirrorRequestLifetime,
   draftMirrorWriteIsCurrent,
   draftMirrorWriteSignal,
   endDraftMirrorWrites,
@@ -86,9 +83,6 @@ import {
 import {
   isDraftDeleteAbsent,
   isDraftsCapabilityMissing,
-  DRAFT_LIST_OPTIONS,
-  RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-  RELEASED_DRAFT_UPSERT_OPTIONS,
 } from "./draft-capability";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 
@@ -964,11 +958,11 @@ const sink: DraftMirrorSink = {
     newChatDraftRememberSynced(draftId, hostRevision, collectedGeneration);
   },
   async prepareWrite(hostId, write, signal) {
-    const client = sessionClients.get(hostId);
-    if (client === undefined) return write;
+    const place = mirroredDraftPlace(hostId);
+    if (place === null) return write;
     const ownerUserId =
       sessions.get(hostId)?.accountId ?? currentDraftBlobOwnerId();
-    await putDraftBlobsForWrite(hostId, client, write, {
+    await putDraftBlobsForWrite(place.hostId, place.client, write, {
       ownerUserId,
       lifetime: mirroredDraftWriteSignal(signal, write.draftId, write.kind),
     });
@@ -1245,18 +1239,16 @@ function applyWaitsAcrossTask(document: DraftDocument): boolean {
 }
 
 /**
- * The images a document's apply reads from its owner host, with the client
- * it reads them on, or `null` when it reads none.
+ * The images a document's apply reads, with the place it reads them from, or
+ * `null` when it reads none.
  */
 function documentBlobRead(document: DraftDocument): {
-  readonly client: VersionedHostRequester<HostRpcRegistry>;
+  readonly place: DraftPlace;
   readonly hashes: readonly string[];
 } | null {
-  const client = sessionClients.get(document.ownerHostId);
+  const place = mirroredDraftPlace(document.ownerHostId);
   const hashes = blobHashesOfDocument(document);
-  return client === undefined || hashes.length === 0
-    ? null
-    : { client, hashes };
+  return place === null || hashes.length === 0 ? null : { place, hashes };
 }
 
 function rejectRetiredDraftDocument(document: DraftDocument): boolean {
@@ -1444,8 +1436,8 @@ async function prefetchDocumentBlobs(
   const read = documentBlobRead(document);
   if (read === null) return "continue";
   const images = await readDraftBlobsIntoLocalStore(
-    document.ownerHostId,
-    read.client,
+    read.place.hostId,
+    read.place.client,
     read.hashes,
   );
   if (
@@ -2078,17 +2070,10 @@ async function retractDraftThroughHost(
     if (outcome !== "failed") sink.settleDelete(hostId, draftId, outcome);
     return;
   }
-  const client = sessionClients.get(hostId);
-  if (client === undefined) return;
+  const place = mirroredDraftPlace(hostId);
+  if (place === null) return;
   try {
-    const response = await client.requestAsVersion(
-      "drafts.retract",
-      { draftId },
-      {
-        ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-        ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
-      },
-    );
+    const response = await place.retract(draftId, draftMirrorWriteSignal());
     if (!current()) return;
     sink.settleDelete(
       hostId,
@@ -2203,7 +2188,7 @@ export function captureComposerDraftDeliveries(
 export async function deleteDeliveredLandingDraft(
   target: LandingDraftDeleteTarget,
   draftId: string,
-  client: VersionedHostRequester<HostRpcRegistry> | null,
+  place: DraftPlace | null,
 ): Promise<DraftDeleteOutcome> {
   const session = sessions.get(target.hostId)?.session;
   if (session !== undefined)
@@ -2212,24 +2197,17 @@ export async function deleteDeliveredLandingDraft(
       target.accountId,
       target.retract === true,
     );
-  if (client === null || client.getRequestContextUserId() !== target.accountId)
+  if (
+    place === null ||
+    place.client.getRequestContextUserId() !== target.accountId
+  )
     return "failed";
   try {
-    const options = {
-      ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-      ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
-    };
+    const signal = draftMirrorWriteSignal();
     const removed =
       target.retract === true
-        ? (
-            await client.requestAsVersion(
-              "drafts.retract",
-              { draftId },
-              options,
-            )
-          ).retracted
-        : (await client.requestAsVersion("drafts.delete", { draftId }, options))
-            .deleted;
+        ? (await place.retract(draftId, signal)).retracted
+        : (await place.delete(draftId, signal)).deleted;
     return removed ? "deleted" : "absent";
   } catch (error) {
     if (isDraftDeleteAbsent(error)) return "absent";
@@ -2250,11 +2228,9 @@ export interface AcquireDraftMirrorArgs {
   readonly timing: Partial<DraftMirrorTiming> | undefined;
 }
 
+/** The one way to save a draft for computer `owner.hostId` in its place. */
 export function upsertMirroredDraft(
-  owner: {
-    readonly hostId: string;
-    readonly client: VersionedHostRequester<HostRpcRegistry>;
-  },
+  owner: { readonly hostId: string; readonly place: DraftPlace },
   draft: DraftWrite,
   signal: AbortSignal,
 ) {
@@ -2285,15 +2261,7 @@ export function upsertMirroredDraft(
         desktopLandingDraftAdmission(draft.draftId) === "allowed",
     );
   }
-  const sent = owner.client.requestAsVersion(
-    "drafts.upsert",
-    { draft },
-    {
-      ...RELEASED_DRAFT_UPSERT_OPTIONS,
-      signal,
-      dispatchSignal,
-    },
-  );
+  const sent = owner.place.save(draft, { signal, dispatchSignal });
   if (dispatchSignal !== signal)
     drainWhenDelivered(
       draft.draftId,
@@ -2317,17 +2285,14 @@ function buildDraftMirrorSession(
   args: AcquireDraftMirrorArgs,
   sessionOwner: string | null,
 ): DraftMirrorSession {
+  const place = draftPlace(args.hostId, args.client);
   const session = new DraftMirrorSession({
     hostId: args.hostId,
     sessionOwner,
     rpc: {
       list: async (draftIds) => {
         const signal = draftMirrorWriteSignal();
-        const listed = await args.client.requestAsVersion(
-          "drafts.list",
-          draftIds === null ? {} : { draftIds: [...draftIds] },
-          DRAFT_LIST_OPTIONS,
-        );
+        const listed = await place.list(draftIds);
         if (
           sessions.get(args.hostId)?.session === session &&
           draftMirrorWriteIsCurrent(signal) &&
@@ -2337,27 +2302,11 @@ function buildDraftMirrorSession(
         }
         return listed;
       },
-      upsert: (draft, signal) => upsertMirroredDraft(args, draft, signal),
-      deleteChecked: (command, signal) =>
-        sendCheckedDraftDelete(args.client, command, signal),
-      delete: (draftId, signal) =>
-        args.client.requestAsVersion(
-          "drafts.delete",
-          { draftId },
-          {
-            ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-            ...draftMirrorRequestLifetime(signal),
-          },
-        ),
-      retract: (draftId, signal) =>
-        args.client.requestAsVersion(
-          "drafts.retract",
-          { draftId },
-          {
-            ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-            ...draftMirrorRequestLifetime(signal),
-          },
-        ),
+      upsert: (draft, signal) =>
+        upsertMirroredDraft({ hostId: args.hostId, place }, draft, signal),
+      deleteChecked: place.deleteChecked,
+      delete: place.delete,
+      retract: place.retract,
     },
     streamClient: args.streamClient,
     sink,
@@ -2485,6 +2434,11 @@ export function draftMirrorClientForHost(
   return sessionClients.get(hostId) ?? null;
 }
 
+/** The place of the drafts for a computer this window mirrors, or `null`. */
+function mirroredDraftPlace(hostId: string): DraftPlace | null {
+  return draftPlace(hostId, draftMirrorClientForHost(hostId));
+}
+
 export function releaseDraftMirrorSession(hostId: string): void {
   const existing = sessions.get(hostId);
   if (existing === undefined) return;
@@ -2567,7 +2521,7 @@ export async function adoptUnadoptedLandingDraftsForHost(
   const owner = currentDraftBlobOwnerId();
   if (landingAdoptionHostId !== hostId || owner === null) return;
   const current = captureDraftMirrorApplyLifetime();
-  const client = sessionClients.get(hostId);
+  const place = mirroredDraftPlace(hostId);
   // `upsertDirty` awaits this before it collects a single write, so awaiting
   // each draft's blobs in turn put N serialized round trips in front of the
   // first upsert of every bootstrap flush. The uploads are independent.
@@ -2576,9 +2530,9 @@ export async function adoptUnadoptedLandingDraftsForHost(
     if (!current()) break;
     if (wanted !== null && !wanted.has(draft.id)) continue;
     adoptLandingDraft(draft.id, hostId);
-    if (client === undefined || !current()) continue;
+    if (place === null || !current()) continue;
     const hashes = blobHashesFromContent(draft.content);
-    uploads.push(putDraftBlobs(hostId, client, hashes, owner));
+    uploads.push(putDraftBlobs(place.hostId, place.client, hashes, owner));
   }
   await Promise.all(uploads);
 }
@@ -3057,17 +3011,12 @@ export function deleteLandingDraftThroughHost(
 ): void {
   const current = captureDraftMirrorApplyLifetime();
   deleteLandingDraftOnHost(draftId, hostId);
-  if (!current() || sessions.has(hostId) || client === null) return;
+  if (!current() || sessions.has(hostId)) return;
+  const place = draftPlace(hostId, client);
+  if (place === null) return;
   if (pendingLandingDraftDeleteHostId(draftId) !== hostId) return;
-  void client
-    .requestAsVersion(
-      "drafts.delete",
-      { draftId },
-      {
-        ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-        ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
-      },
-    )
+  void place
+    .delete(draftId, draftMirrorWriteSignal())
     .then((response) => {
       if (!current()) return;
       settleLandingDeleteOutcome(
