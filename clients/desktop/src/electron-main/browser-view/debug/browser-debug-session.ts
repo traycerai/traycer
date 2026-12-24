@@ -289,7 +289,8 @@ export class BrowserDebugSession {
       readViewportMetrics: () =>
         this.touchFrames.readViewportMetrics(undefined),
       onBindingCalled: (listener) => this.onBindingCalled(listener),
-      cancelTouch: () => this.touchFrames.sendCancel(undefined),
+      cancelTouch: (sessionId) => this.touchFrames.sendCancel(sessionId),
+      isEmbedPinchFree: () => this.touchFrames.isEmbedPinchFree(),
       onRenewed: (listener) => this.onRenewed(listener),
       now: () => Date.now(),
     });

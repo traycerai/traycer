@@ -135,6 +135,48 @@ describe("EmbedScroll", () => {
     ).toBe(1_700_000_000.08);
   });
 
+  it.each([
+    { reported: ["landed", "joined", "taken"], isPair: true },
+    { reported: ["landed", "landed", "taken"], isPair: true },
+    { reported: ["landed", "taken"], isPair: false },
+    { reported: ["landed", "taken", "joined"], isPair: false },
+    { reported: ["landed", "joined"], isPair: false },
+    { reported: ["landed", "joined", "taken", "joined"], isPair: false },
+  ])(
+    "takes $reported for a pair of fingers taken: $isPair",
+    ({ reported, isPair }) => {
+      const scroll = embedScroll("linux");
+      scroll.begin(PAGE);
+
+      report(scroll, reported);
+
+      expect(scroll.hasTakenPair()).toBe(isPair);
+    },
+  );
+
+  it.each([
+    {
+      what: "the next gesture",
+      forget: (scroll: EmbedScroll) => scroll.begin(PAGE),
+    },
+    {
+      what: "fingers landing anew",
+      forget: (scroll: EmbedScroll) => scroll.landAnew(),
+    },
+  ])("forgets the pair, and its fingers, at $what", ({ forget }) => {
+    const scroll = embedScroll("linux");
+    scroll.begin(PAGE);
+    report(scroll, ["landed", "joined", "taken"]);
+
+    forget(scroll);
+
+    expect(scroll.hasTakenPair()).toBe(false);
+    report(scroll, ["landed", "taken"]);
+    expect(scroll.hasTakenPair()).toBe(false);
+    // The same page is still heard.
+    expect(scroll.hasTaken()).toBe(true);
+  });
+
   it("tells a finger that lands during the scroll truly first, also one that lifted before", () => {
     const scroll = scrolling();
     const places = (
@@ -456,7 +498,7 @@ describe("the script of an embedded page", () => {
     },
   );
 
-  it("keeps to the first finger when a second one lands", () => {
+  it("reports a second finger as joined, and keeps to the first one's way", () => {
     const page = embeddedPage(0, 1);
     const scroller = box();
     page.swipe([scroller], UP);
@@ -467,7 +509,7 @@ describe("the script of an embedded page", () => {
 
     page.scroll(scroller, ON);
 
-    expect(page.reports).toEqual(["landed", "scroll"]);
+    expect(page.reports).toEqual(["landed", "joined", "scroll"]);
   });
 
   it.each(["touchend", "touchcancel"])(
