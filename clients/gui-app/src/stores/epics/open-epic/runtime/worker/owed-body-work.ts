@@ -1012,6 +1012,14 @@ export class OwedBodyWork {
   }
 
   /**
+   * Notes position-retired edits whose typed letters were also deleted by
+   * position-retired edits of the same document, for {@link readPlaced}.
+   */
+  noteGone(docGuid: string, updates: readonly Uint8Array[]): void {
+    this.own.noteGone(docGuid, updates);
+  }
+
+  /**
    * The edits whose placing in `docGuid` the server refused and that were not
    * placed there again, in the order they were placed.
    */

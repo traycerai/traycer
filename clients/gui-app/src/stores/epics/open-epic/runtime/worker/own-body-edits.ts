@@ -82,6 +82,26 @@ function deletedLength({ deletes }: BodyBatchProof): number {
   return length;
 }
 
+/** Deletions of anything but the edit's own letters. */
+function olderDeleted(edit: BodyBatchProof): number {
+  let own = 0;
+  for (const [client, typed] of edit.structs)
+    for (const { len } of intersectRanges(
+      typed.map(({ clock, end }) => ({ clock, len: end - clock })),
+      edit.deletes.clients.get(client) ?? [],
+    ))
+      own += len;
+  return deletedLength(edit) - own;
+}
+
+/** How much of what the edit typed is still there after it. */
+function left(edit: BodyBatchProof): number {
+  let typed = 0;
+  for (const ranges of edit.structs.values())
+    for (const { clock, end } of ranges) typed += end - clock;
+  return typed - (deletedLength(edit) - olderDeleted(edit));
+}
+
 /**
  * The letters an update brings in, and how many of each other kind of item,
  * without what it has at the clocks in `leftOut`.
@@ -168,11 +188,14 @@ function takenBack(
 /** Whether nothing of an edit is left once `leftOut` is. */
 function leavesNothing(
   { typed, placements }: OwnEdit,
-  { deletes }: BodyBatchProof,
+  { structs, deletes }: BodyBatchProof,
   leftOut: readonly ClockRange[],
 ): boolean {
-  if (typed === null || leftOut.length === 0 || deletes.clients.size > 0)
-    return false;
+  if (typed === null || leftOut.length === 0) return false;
+  const leftOutDs: DeletedRanges = {
+    clients: new Map([...structs.keys()].map((client) => [client, leftOut])),
+  };
+  if (!containsDeleteRanges(leftOutDs, deletes)) return false;
   const { text, others } = broughtIn(typed, leftOut);
   return (
     text === "" &&
@@ -222,7 +245,10 @@ function copiesOf(
       docGuid: placedIn,
       update,
       proof: placed,
-      sameDeletions: deletedLength(placed) === deletedLength(proof),
+      sameDeletions:
+        deletedLength(placed) === deletedLength(proof) ||
+        (olderDeleted(placed) === olderDeleted(proof) &&
+          left(placed) === left(proof)),
       leftOut,
     });
   }
@@ -360,6 +386,61 @@ function sessionSnapshot(
 export class OwnBodyEdits {
   private readonly edits = new Map<string, OwnEdit>();
   private readonly refused = new WeakSet<OwnEditPlacement>();
+  private readonly gone = new Map<string, OwnEditCopy>();
+
+  /**
+   * Notes letters this window typed and deleted again in `docGuid` when both
+   * edits were retired by chain position alone, so the statement bridges the
+   * gap without re-placing cancelled text.
+   */
+  noteGone(docGuid: string, updates: readonly Uint8Array[]): void {
+    const proofs = updates.map(readBodyBatchProof);
+    const deleted = Y.mergeDeleteSets(proofs.map(({ deletes }) => deletes));
+    const existing = this.gone.get(docGuid)?.proof;
+    const structs = new Map<number, OwnedRange[]>(
+      existing === undefined
+        ? []
+        : [...existing.structs].map(([client, ranges]) => [
+            client,
+            [...ranges],
+          ]),
+    );
+    const deletes = Y.createDeleteSet();
+    let added = false;
+    for (const { structs: typed } of proofs) {
+      // An edit is typed under one Yjs client. Bytes of several are not one edit.
+      if (typed.size > 1) continue;
+      for (const [client, ranges] of typed) {
+        const both = intersectRanges(
+          ranges.map(({ clock, end }) => ({ clock, len: end - clock })),
+          deleted.clients.get(client) ?? [],
+        );
+        if (both.length === 0) continue;
+        added = true;
+        structs.set(client, [
+          ...(structs.get(client) ?? []),
+          ...both.map(({ clock, len }) => ({ clock, end: clock + len })),
+        ]);
+        deletes.clients.set(client, [
+          ...(deletes.clients.get(client) ?? []),
+          ...both,
+        ]);
+      }
+    }
+    if (!added) return;
+    this.gone.set(docGuid, {
+      docGuid,
+      update: new Uint8Array(),
+      proof: {
+        structs,
+        deletes: Y.mergeDeleteSets(
+          existing === undefined ? [deletes] : [existing.deletes, deletes],
+        ),
+      },
+      sameDeletions: true,
+      leftOut: [],
+    });
+  }
 
   typed(id: OwnEditId, update: Uint8Array, restored: true | undefined): void {
     const key = editKey(id);
@@ -405,6 +486,7 @@ export class OwnBodyEdits {
       documents.add(docGuid);
       for (const { placedIn } of placements) documents.add(placedIn);
     }
+    for (const docGuid of this.gone.keys()) documents.add(docGuid);
     return [...documents];
   }
 
@@ -485,6 +567,12 @@ export class OwnBodyEdits {
         session.push(name);
         bySession.set(name.copy.docGuid, session);
       }
+    }
+    for (const [session, copy] of this.gone) {
+      if (session === docGuid) continue;
+      const existing = bySession.get(session) ?? [];
+      existing.push({ copy, deletions: true, leftOut: [] });
+      bySession.set(session, existing);
     }
     return [...bySession].flatMap(([session, copies]) => {
       const snapshot = sessionSnapshot(

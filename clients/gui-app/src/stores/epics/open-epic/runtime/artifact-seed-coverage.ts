@@ -10,6 +10,7 @@ import {
   type SessionRecords,
 } from "./session-records";
 import type { AcknowledgedBodyCarry } from "./worker/named-body-obligations";
+import type { OwedBodyWork } from "./worker/owed-body-work";
 import { readArtifactBodyReplayProof } from "./worker/stage-artifact-body-replay";
 
 export interface AcknowledgedArchiveProof {
@@ -97,4 +98,45 @@ export function proveAcknowledgedArchive(
   } finally {
     doc.destroy();
   }
+}
+
+/**
+ * Notes position-covered edits that cancelled themselves (letters typed and
+ * deleted again within position-covered edits of the same source document)
+ * when the server's records do not already hold them, so the window's placed
+ * statement bridges the clock gap without re-placing cancelled text.
+ */
+export function notePositionRetiredSelfDeletions(
+  archive: readonly AcknowledgedBodyCarry[],
+  seedPublishedSeq: number | undefined,
+  records: SessionRecords,
+  work: Pick<OwedBodyWork, "noteGone">,
+): void {
+  if (archive.length === 0 || seedPublishedSeq === undefined) return;
+  const edits = archive.flatMap((cut) => {
+    if (
+      cut.source.restored ||
+      !positionCoversAcknowledgement(cut.publishedSeq, seedPublishedSeq)
+    ) {
+      return [];
+    }
+    return [
+      {
+        source: cut.source,
+        edit: readBodyBatchProof(cut.source.rawUpdate),
+      },
+    ];
+  });
+  if (edits.length === 0) return;
+  const arrived = new ArrivedEdits(records, null);
+  for (const { source, edit } of edits) arrived.hold(source, () => edit);
+  const byDoc = new Map<string, Uint8Array[]>();
+  for (const { source, edit } of edits) {
+    if (arrived.has(source.sourceDocGuid, edit, () => source.rawUpdate))
+      continue;
+    const missing = byDoc.get(source.sourceDocGuid) ?? [];
+    missing.push(source.rawUpdate);
+    byDoc.set(source.sourceDocGuid, missing);
+  }
+  for (const [docGuid, updates] of byDoc) work.noteGone(docGuid, updates);
 }
