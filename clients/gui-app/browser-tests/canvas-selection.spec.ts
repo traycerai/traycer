@@ -383,7 +383,7 @@ test("a press on an arrow's head picks the arrow where the head is wider than th
   await expect(markNode(page, "arrow")).toHaveClass(/selected/);
 });
 
-test("a pen stroke resized much wider is not picked far from its ink", async ({
+test("a pen stroke resized much wider is picked on its ink and not far from it", async ({
   page,
 }) => {
   await open(page);
@@ -399,15 +399,17 @@ test("a pen stroke resized much wider is not picked far from its ink", async ({
   const corner = await centreOf(
     pen.locator(".react-flow__resize-control.handle.bottom.right"),
   );
-  await drag(page, [corner, { x: corner.x + 160, y: corner.y }]);
-  await expect.poll(async () => (await boxOf(pen)).width).toBeGreaterThan(180);
+  await drag(page, [corner, { x: corner.x + 560, y: corner.y }]);
+  await expect.poll(async () => (await boxOf(pen)).width).toBeGreaterThan(580);
   await deselect(page);
 
-  // Inside the box, 20px from the upright and far from the foot.
-  await page.mouse.click(620, 380);
+  // Inside the box, 22px from the middle of the upright and far from the foot.
+  await page.mouse.click(622, 380);
   await nextFrames(page, 2);
   await expect(pen).not.toHaveClass(/selected/);
 
+  // Stretched, the upright is 20px of ink: its middle is farther from its
+  // outline than the band reaches, and is ink all the same.
   await page.mouse.click(600, 380);
   await expect(pen).toHaveClass(/selected/);
 });
