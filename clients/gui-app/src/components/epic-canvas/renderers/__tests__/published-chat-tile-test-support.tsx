@@ -742,15 +742,19 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
     // The real actions run the clone offer, like the container below; their
     // own buttons are pinned by `dead-tile-banner-container.test.tsx`.
     SandboxEndActions: (props: {
-      readonly sourceHostId: string;
-      readonly sourceOwnerUserId: string;
-      readonly publishedSourceListing: CloudChatSummary | null;
+      readonly chat: {
+        readonly sourceHostId: string;
+        readonly sourceOwnerUserId: string;
+        readonly publishedSourceListing: CloudChatSummary | null;
+      };
     }) => (
       <span
         data-testid="sandbox-end-actions"
-        data-source-host={props.sourceHostId}
-        data-source-owner={props.sourceOwnerUserId}
-        data-source-harness={props.publishedSourceListing?.runSettingsSummary}
+        data-source-host={props.chat.sourceHostId}
+        data-source-owner={props.chat.sourceOwnerUserId}
+        data-source-harness={
+          props.chat.publishedSourceListing?.runSettingsSummary
+        }
       />
     ),
     // Stubbed at the container boundary - the real container runs the clone
@@ -784,7 +788,6 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
           environmentOwned={ownership.environmentOwned}
           showsPublishedCopy={props.showsPublishedCopy}
           onAction={() => undefined}
-          continueTargetLabel={null}
           actionPending={false}
           extraActions={
             props.renderExtraActions

@@ -437,12 +437,14 @@ function PublishedSandboxStateLine(props: {
     props.owner.sandbox.line,
     state.kind === "destroyed" ? (
       <SandboxEndActions
-        epicId={props.epicId}
-        tabId={props.tabId}
-        chatId={props.node.chatId}
-        sourceHostId={props.node.ownerHostId}
-        sourceOwnerUserId={props.node.ownerUserId}
-        publishedSourceListing={props.sourceListing}
+        chat={{
+          epicId: props.epicId,
+          tabId: props.tabId,
+          chatId: props.node.chatId,
+          sourceHostId: props.node.ownerHostId,
+          sourceOwnerUserId: props.node.ownerUserId,
+          publishedSourceListing: props.sourceListing,
+        }}
         ended={state.ended}
       />
     ) : null,

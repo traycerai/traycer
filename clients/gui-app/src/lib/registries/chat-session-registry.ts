@@ -72,7 +72,12 @@ import {
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { appLogger, describeLogError } from "@/lib/logger";
+import {
+  appLogger,
+  describeLogError,
+  describeLogErrorSummary,
+} from "@/lib/logger";
+import { CHAT_MOVE_FAILED } from "@/lib/chats/fatal-close-copy";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   createChatSessionStore,
@@ -283,6 +288,37 @@ export function evictStaleNotVisibleChatSessions(
       entryHostId === hostId &&
       handle.store.getState().fatalClose?.code === "CHAT_NOT_VISIBLE",
   );
+}
+
+/**
+ * Opens the chat's sessions at `hostId` again that an earlier move there
+ * closed. Only once the host has taken the new move: before that, it answers
+ * that it has no such chat.
+ */
+export function reopenFailedMoveChatSessions(
+  epicId: string,
+  chatId: string,
+  hostId: string,
+): void {
+  for (const handle of registry.listHandlesForHost(epicId, hostId)) {
+    const session = handle.store.getState();
+    if (
+      handle.chatId !== chatId ||
+      session.fatalClose?.code !== CHAT_MOVE_FAILED
+    ) {
+      continue;
+    }
+    try {
+      session.retryFromUser();
+    } catch (error) {
+      // The store is back in its closed state, and the tile offers its retry.
+      appLogger.warn("[chat] reopening a moved chat failed", {
+        epicId,
+        chatId,
+        error: describeLogErrorSummary(error),
+      });
+    }
+  }
 }
 
 /**

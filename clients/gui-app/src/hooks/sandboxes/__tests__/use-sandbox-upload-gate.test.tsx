@@ -1,5 +1,5 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -36,7 +36,10 @@ vi.mock(
   }),
 );
 
+import { MobileStatusBarTap } from "../../../../../mobile/src/status-bar-tap";
+import type { IStatusBarTapHost } from "@traycer-clients/shared/platform/runner-host";
 import { useSandboxUploadGate } from "@/hooks/sandboxes/use-sandbox-upload-gate";
+import { createAppQueryClient } from "@/lib/query-client";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -46,16 +49,30 @@ function row(state: SandboxSummary["state"]): SandboxSummary {
   return sandboxSummaryFixture({ hostId: HOST, state });
 }
 
-async function gateFor(hostId: string, rows: SandboxSummary[]) {
-  const binding = createFakeSandboxBinding();
+/**
+ * The app's auth is a class instance that holds its shell's objects, and the
+ * list's query key holds the auth.
+ */
+class BoundAuth {
+  constructor(readonly statusBarTap: IStatusBarTapHost | null) {}
+}
+
+async function gateFor(
+  hostId: string,
+  rows: SandboxSummary[],
+  statusBarTap: IStatusBarTapHost | null,
+) {
+  const fake = createFakeSandboxBinding();
+  const binding = {
+    ...fake,
+    auth: Object.assign(new BoundAuth(statusBarTap), fake.auth),
+  };
   sessions.binding = binding;
   binding.auth.listSandboxes.mockResolvedValue({
     kind: "ok",
     response: { sandboxes: rows },
   });
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-  });
+  const queryClient = createAppQueryClient();
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
@@ -105,22 +122,35 @@ describe("useSandboxUploadGate", () => {
     "reads $answer for a $state sandbox, session ready: $session",
     async ({ state, session, answer }) => {
       sessions.ready = session;
-      const { result } = await gateFor(HOST, [row(state)]);
+      const { result } = await gateFor(HOST, [row(state)], null);
 
       await waitFor(() => expect(result.current?.read()).toBe(answer));
     },
   );
 
+  it("reads open on a phone whose auth holds the status bar tap", async () => {
+    sessions.ready = true;
+    const { result } = await gateFor(
+      HOST,
+      [row("awake")],
+      new MobileStatusBarTap(window),
+    );
+
+    await waitFor(() => expect(result.current?.read()).toBe("open"));
+  });
+
   it("is no gate for a computer that is not a sandbox", async () => {
-    const { result } = await gateFor("host-laptop", [row("suspended")]);
+    const { result } = await gateFor("host-laptop", [row("suspended")], null);
 
     expect(result.current).toBeUndefined();
   });
 
   it("keeps telling an upload what happens after the surface that took it is gone", async () => {
-    const { result, unmount, listAnswers } = await gateFor(HOST, [
-      row("suspended"),
-    ]);
+    const { result, unmount, listAnswers } = await gateFor(
+      HOST,
+      [row("suspended")],
+      null,
+    );
     await waitFor(() => expect(result.current).toBeDefined());
     const gate = result.current;
     if (gate === undefined) throw new Error("expected a gate");

@@ -411,6 +411,7 @@ function messageActionsInput(
     activeInlineEdit: null,
     canModifyMessages: true,
     sendWaits: false,
+    sendWaitsRefusal: () => null,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,

@@ -270,46 +270,23 @@ describe("RequestQuestionCard open", () => {
     expect(press("US dollars").getAttribute("aria-describedby")).toBeNull();
   });
 
-  it("answers short fields on one page and pages the rest", () => {
-    const shortFields = questionInput("Import", [
+  it("shows one question at a time when a card has several", () => {
+    const fields = questionInput("Import", [
       choiceField("batch", { label: "Batch" }),
       choiceField("stop", { label: "Stop" }),
     ]);
-    const longFields = questionInput("Deploy", [
-      choiceField("env", {
-        label: "Environment",
-        options: [
-          plainOption("1", "Dev"),
-          plainOption("2", "Staging"),
-          plainOption("3", "Prod"),
-        ],
-      }),
-      choiceField("region", { label: "Region" }),
-    ]);
-    const one = inputRequest("open-short", shortFields, {});
-    const two = inputRequest("open-long", longFields, {});
-    seatRequests(session, OWNER_ACCESS, [one, two]);
-
-    const { unmount } = render(
-      withScope(
-        <RequestQuestionCard
-          askedAt={null}
-          stamp={stampOf(one.id, shortFields, null)}
-        />,
-      ),
-    );
-    expect(screen.getAllByRole("button", { name: "Option A" })).toHaveLength(2);
-    expect(press("Send answers")).toBeDefined();
-    unmount();
+    const request = inputRequest("open-paged", fields, {});
+    seatRequests(session, OWNER_ACCESS, [request]);
 
     render(
       withScope(
         <RequestQuestionCard
           askedAt={null}
-          stamp={stampOf(two.id, longFields, null)}
+          stamp={stampOf(request.id, fields, null)}
         />,
       ),
     );
+    expect(screen.getAllByRole("button", { name: "Option A" })).toHaveLength(1);
     expect(screen.getByText("1 of 2")).toBeDefined();
     expect(press("Skip all")).toBeDefined();
     fireEvent.click(press("Next"));
@@ -402,7 +379,6 @@ describe("RequestQuestionCard option details", () => {
     expect(screen.getByText("main links")).toBeDefined();
     expect(press("Top bar").getAttribute("aria-describedby")).not.toBeNull();
     expect(screen.getByText("Links across the top")).toBeDefined();
-    expect(screen.getByText("For late work")).toBeDefined();
     expect(screen.queryByText(/\[Home\]/)).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Side rail details" }),
@@ -412,6 +388,8 @@ describe("RequestQuestionCard option details", () => {
     expect(screen.getByText(/\[Home\] \[Docs\] \[Pricing\]/)).toBeDefined();
 
     fireEvent.click(press("Top bar"));
+    fireEvent.click(press("Next"));
+    expect(screen.getByText("For late work")).toBeDefined();
     fireEvent.click(press("Dark"));
     fireEvent.click(press("Send answers"));
     expect(session.sent).toContainEqual(

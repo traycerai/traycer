@@ -34,8 +34,9 @@ import {
   type CanvasAnnotationScope,
 } from "./canvas-annotation-action";
 import type { CanvasFrameRegistry } from "./canvas-frame-registry";
+import { HoverOutline, SelectionOutline } from "./canvas-outlines";
 
-function HoverOutline({
+function HoveredElementOutline({
   hovered,
   selected,
   dimensions,
@@ -49,32 +50,16 @@ function HoverOutline({
     (selected !== null && sameCanvasElement(selected, hovered))
   )
     return null;
-  const hoverBox = clipCanvasBox(hovered.box, { x: 0, y: 0, ...dimensions });
-  if (hoverBox === null) return null;
+  const box = clipCanvasBox(hovered.box, { x: 0, y: 0, ...dimensions });
+  if (box === null) return null;
   return (
-    <div
-      data-canvas-selection-outline=""
-      aria-hidden="true"
-      className="pointer-events-none absolute rounded-sm border-2 border-primary bg-primary/10 outline-2 outline-background motion-safe:transition-[left,top,width,height] motion-safe:duration-100 motion-safe:ease-out"
-      style={{
-        left: hoverBox.x,
-        top: hoverBox.y,
-        width: hoverBox.width,
-        height: hoverBox.height,
-      }}
-    >
-      <span
-        className={cn(
-          "absolute left-0 truncate rounded-sm border bg-popover px-1 font-mono text-ui-xs text-popover-foreground shadow-sm",
-          hoverBox.y >= 24 ? "bottom-full" : "top-0",
-        )}
-        style={{ maxWidth: dimensions.width - hoverBox.x }}
-      >
-        {hovered.tagName}
-        {hovered.elementId ? `#${hovered.elementId}` : ""} ·{" "}
-        {Math.round(hovered.box.width)}×{Math.round(hovered.box.height)}
-      </span>
-    </div>
+    <HoverOutline
+      box={box}
+      size={hovered.box}
+      name={`${hovered.tagName}${hovered.elementId ? `#${hovered.elementId}` : ""}`}
+      nameInside={box.y < 24}
+      nameMaxWidth={dimensions.width - box.x}
+    />
   );
 }
 
@@ -130,21 +115,6 @@ function SelectionActionBar(props: {
       {props.children}
     </div>,
     stage,
-  );
-}
-
-function SelectionOutline(props: { readonly box: CanvasBox }) {
-  return (
-    <div
-      data-canvas-selection-outline=""
-      className="absolute border border-primary ring-1 ring-primary bg-primary/5"
-      style={{
-        left: props.box.x,
-        top: props.box.y,
-        width: props.box.width,
-        height: props.box.height,
-      }}
-    />
   );
 }
 
@@ -518,7 +488,7 @@ export function CanvasSelectionOverlay(props: {
         />
       )}
       {pointerDown || capturing ? null : (
-        <HoverOutline
+        <HoveredElementOutline
           hovered={hovered}
           selected={selection?.element ?? null}
           dimensions={dimensions}

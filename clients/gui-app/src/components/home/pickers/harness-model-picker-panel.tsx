@@ -117,7 +117,7 @@ export interface HarnessModelPickerPanelBodyProps {
   ) => void;
   readonly onRefreshCatalog: () => Promise<void>;
   readonly hostUnavailableLabel: string | null;
-  readonly refreshDisabledReason?: string;
+  readonly refreshDisabledReason: string | undefined;
   readonly onOpenProviderSettings: (focusTab: string) => void;
   readonly onOpenHostUpdates: () => void;
   /** Closes the picker popover without opening Settings - used by the profile

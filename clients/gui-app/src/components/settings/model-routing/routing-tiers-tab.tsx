@@ -197,6 +197,7 @@ export function RoutingTiersTab(props: {
       <div className="md:min-h-0 md:flex-1">
         <SettingsMasterDetail
           railLabel="Tiers"
+          railSize="default"
           rail={mobile ? null : list}
           mobileSelect={mobile ? phoneNav : null}
           phoneDetailHidden={!open}

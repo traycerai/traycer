@@ -36,6 +36,7 @@ import {
 import { GENERAL } from "@/components/settings/panels/general-settings.definitions";
 import {
   alwaysAvailable,
+  isAccessRowAvailable,
   isVoiceInputRowAvailable,
 } from "@/lib/settings/settings-availability";
 
@@ -233,7 +234,7 @@ export const ACCESS_REGION: LayoutRegion<"access"> = {
   hint: null,
   keywords: ["access", "auto", "permissions", "approval"],
   rows: [TOOLBAR_LEFT_ORDER_ROW],
-  shellGate: alwaysAvailable,
+  shellGate: isAccessRowAvailable,
   availability: alwaysLive,
   // No Hide: the pill is a floor, never hidden.
   quickVerbs: SIZE_ONLY_VERBS,

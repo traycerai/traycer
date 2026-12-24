@@ -70,6 +70,11 @@ import type {
   WindowSummary,
 } from "../../../ipc-contracts/window-types";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import {
+  ENVIRONMENT_PROVIDERS_RESULT,
+  ENVIRONMENT_SECRETS_ANSWERS,
+  environmentProvidersFetch,
+} from "@traycer-clients/shared/test-fixtures/environment-providers-answers";
 import type {
   createSandboxViaHttp,
   cancelSandboxWakeViaHttp,
@@ -87,7 +92,6 @@ import type {
   runSandboxVerbViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
-  fetchEnvironmentProvidersViaHttp,
   fetchSandboxGrantsViaHttp,
   fetchTeamEnvironmentViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
@@ -189,17 +193,11 @@ const fetchSandboxGrantsViaHttpMock = vi.hoisted(() =>
     summary: { version: 3, grants: [], github: null },
   })),
 );
-/** The team environment and provider counts the two handlers read, observed. */
+/** The team environment its handler reads, observed. */
 const fetchTeamEnvironmentViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchTeamEnvironmentViaHttp>(async () => ({
     kind: "ok",
     environmentId: "env-acme",
-  })),
-);
-const fetchEnvironmentProvidersViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof fetchEnvironmentProvidersViaHttp>(async () => ({
-    kind: "ok",
-    counts: { providerSecretCount: 2, connectedPlanCount: 1 },
   })),
 );
 vi.mock(
@@ -232,7 +230,6 @@ vi.mock(
     >()),
     fetchSandboxGrantsViaHttp: fetchSandboxGrantsViaHttpMock,
     fetchTeamEnvironmentViaHttp: fetchTeamEnvironmentViaHttpMock,
-    fetchEnvironmentProvidersViaHttp: fetchEnvironmentProvidersViaHttpMock,
   }),
 );
 /**
@@ -573,7 +570,12 @@ class FakeWindowRegistry implements IpcWindowRegistry {
   createFailure: Error | null = null;
 
   add(windowId: string, webContentsId: number, window: IpcManagedWindow): void {
-    this.recordsByWindowId.set(windowId, { windowId, webContentsId, window });
+    this.recordsByWindowId.set(windowId, {
+      windowId,
+      webContentsId,
+      window,
+      initialRoute: null,
+    });
     this.windowIdByWebContentsId.set(webContentsId, windowId);
     this.mruWindowId = windowId;
     this.emitChange();
@@ -2371,6 +2373,8 @@ describe("RunnerIpcBridge", () => {
   });
 
   it("routes the team environment and provider reads to authn with the bearer, and rejects a malformed argument before any request", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
@@ -2393,7 +2397,6 @@ describe("RunnerIpcBridge", () => {
       throw new Error("an environment handler is missing");
     }
     fetchTeamEnvironmentViaHttpMock.mockClear();
-    fetchEnvironmentProvidersViaHttpMock.mockClear();
 
     await expect(
       teamEnvironment(bareEvent(), "bearer-1", "team-acme"),
@@ -2405,18 +2408,28 @@ describe("RunnerIpcBridge", () => {
       "team-acme",
     );
 
-    await expect(
-      providers(bareEvent(), "bearer-2", "env-acme"),
-    ).resolves.toEqual({
-      kind: "ok",
-      counts: { providerSecretCount: 2, connectedPlanCount: 1 },
-    });
-    expect(fetchEnvironmentProvidersViaHttpMock).toHaveBeenCalledTimes(1);
-    expect(fetchEnvironmentProvidersViaHttpMock).toHaveBeenLastCalledWith(
-      "http://localhost:5005",
-      "bearer-2",
-      "env-acme",
-    );
+    for (const { secrets } of ENVIRONMENT_SECRETS_ANSWERS) {
+      fetchMock.mockClear();
+      fetchMock.mockImplementation(environmentProvidersFetch(secrets));
+      await expect(
+        providers(bareEvent(), "bearer-2", "env-acme"),
+      ).resolves.toEqual(ENVIRONMENT_PROVIDERS_RESULT);
+      expect(
+        fetchMock.mock.calls.map(([input, init]) => [
+          input,
+          new Headers(init?.headers).get("authorization"),
+        ]),
+      ).toEqual([
+        [
+          "http://localhost:5005/api/v3/environments/env-acme/secrets?omit=holders,removed",
+          "Bearer bearer-2",
+        ],
+        [
+          "http://localhost:5005/api/v3/environments/env-acme/secrets/harness-connections",
+          "Bearer bearer-2",
+        ],
+      ]);
+    }
 
     for (const bad of [null, undefined, 7, {}]) {
       await expect(
@@ -2435,7 +2448,7 @@ describe("RunnerIpcBridge", () => {
       ).resolves.toMatchObject(INVOKE_FAILURE);
     }
     expect(fetchTeamEnvironmentViaHttpMock).toHaveBeenCalledTimes(1);
-    expect(fetchEnvironmentProvidersViaHttpMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     bridge.dispose();
   });
 
@@ -2896,6 +2909,98 @@ exit 1
             runnerHostFault: invalidValue,
             displayMessage: `config shell add: 'the local path' ${reason}`,
           });
+        }
+      } finally {
+        discover.mockRestore();
+        bridge.dispose();
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "shows a refused config save by its code, whatever team the line names",
+    async () => {
+      const { RunnerIpcBridge } = await import("../register-runner-ipc");
+      const discovery = await import("../../cli/cli-discovery");
+      const dir = await mkdtemp(join(tmpdir(), "traycer-save-refusal-"));
+      const command = join(dir, "traycer");
+      const stderrLine = join(dir, "stderr-line");
+      const discover = vi.spyOn(discovery, "discoverCli").mockResolvedValue({
+        kind: "bundled",
+        binaryPath: command,
+      });
+      const bridge = new RunnerIpcBridge({
+        host: new FakeHost(),
+        hostController: new FakeHostController(),
+        authnBaseUrl: "http://localhost:5005",
+        authRedirectUri: null,
+        tray: null,
+        zoomController: undefined,
+        authTokenStore: undefined,
+        window: buildWindow(),
+      });
+      try {
+        await writeFile(
+          command,
+          `#!/bin/sh
+cat '${stderrLine}' >&2
+exit 1
+`,
+          { mode: 0o700 },
+        );
+        bridge.install();
+        const saves = [
+          {
+            channel: RunnerHostInvoke.traycerConfigShellSet,
+            payload: { path: "/bin/sh", args: null },
+          },
+          {
+            channel: RunnerHostInvoke.traycerConfigShellAdd,
+            payload: { path: "/bin/sh" },
+          },
+          {
+            channel: RunnerHostInvoke.traycerConfigShellRemove,
+            payload: { path: "/bin/sh" },
+          },
+          {
+            channel: RunnerHostInvoke.traycerConfigShellReset,
+            payload: undefined,
+          },
+        ].map(({ channel, payload }) => {
+          const handler = ipcMainState.handlers.get(channel);
+          if (handler === undefined)
+            throw new Error("CLI config handler missing");
+          return () => handler(bareEvent(), payload);
+        });
+        const refusals = [
+          {
+            line: "error: This computer belongs to Acme. Change this in Settings \u25B8 Acme. [code=E_CONFIG_TEAM_HOST]",
+            code: "E_CONFIG_TEAM_HOST",
+            displayMessage:
+              "This computer belongs to a team. Change this in Settings \u25B8 your team.",
+          },
+          {
+            line: "error: Sign in first. [code=E_AUTH_NO_CREDENTIALS]",
+            code: "E_AUTH_NO_CREDENTIALS",
+            displayMessage: "Sign in to change this.",
+          },
+        ];
+        for (const { line, code, displayMessage } of refusals) {
+          await writeFile(stderrLine, `${line}\n`);
+          for (const save of saves) {
+            await expect(save()).resolves.toEqual({
+              runnerHostFault: { code, name: "ConfigCliDisplayError" },
+              displayMessage,
+            });
+          }
+          await writeFile(stderrLine, `error: [code=${code}] was not it\n`);
+          for (const save of saves) {
+            await expect(save()).resolves.toEqual({
+              ...INVOKE_FAILURE,
+              displayMessage: "The Traycer CLI exited with status 1.",
+            });
+          }
         }
       } finally {
         discover.mockRestore();

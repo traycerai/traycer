@@ -9,7 +9,16 @@ import {
   readHostInstallRecord,
   type HostInstallRecord,
 } from "../manifest/host-install";
-import { readHostStagedRecord } from "../manifest/host-staged";
+import {
+  readHostStagedRecord,
+  type HostStagedRecord,
+} from "../manifest/host-staged";
+import {
+  diskFullRefusal,
+  hostPackageRoomBytes,
+  hostSwitchRoomBytes,
+  volumeFreeBytes,
+} from "../store/disk-room";
 import { hostHomeDir, hostStagedDir } from "../store/paths";
 import { resolveChatStoreSurveyRoots } from "../host/chat-store-survey-roots";
 import { assertHostNotBusy } from "../host/busy-check";
@@ -28,13 +37,18 @@ import type { ServiceState, UpdateShutdownOptions } from "../service";
 import { createServiceInstallLifecycle } from "../service/install-lifecycle";
 import { releasedHostUpdateShutdown } from "../service/platforms/required-cooperative-stop";
 import type { ServiceRegistrationWarning } from "../service/registration-owner";
-import { reconcileHostStageWithAttempt } from "./stage-reconcile";
+import {
+  purgeHostStage,
+  reconcileHostStageWithAttempt,
+} from "./stage-reconcile";
 import { refuseOlderHostWhileDataMoved } from "./moved-data-root-guard";
 import {
   commitInstallFromSource,
   currentInstallPlatform,
   type InstallPhaseHooks,
 } from "./install";
+import { damagedProgramError } from "./extract";
+import { hashFileSha256 } from "./sha256";
 import { readExtractedStoreFormats } from "./version-sidecar";
 
 // `host apply` core - Host Update Layer Redesign Tech Plan, "New/changed
@@ -415,6 +429,8 @@ export async function applyHost(
   if (!opts.noService && !opts.force) {
     await assertHostNotBusy(opts.environment);
   }
+  await requireRoomToSwitch(opts, staged);
+  await requireStagedProgram(opts, staged);
   if (opts.onWillCommitStaged !== null) {
     await opts.onWillCommitStaged(staged.version);
   }
@@ -459,6 +475,7 @@ export async function applyHost(
     environment: opts.environment,
     sourceDir: stagedDir,
     executablePath: join(stagedDir, staged.executablePath),
+    executableSha256: staged.executableSha256,
     version: staged.version,
     runtimeVersion: staged.runtimeVersion,
     acquiredFromLocalSource: false,
@@ -540,4 +557,48 @@ export async function applyHost(
       : {}),
     postSwapWarning,
   };
+}
+
+/**
+ * Refuses, with the host still running, a switch its disk has no room for.
+ * The refused stage goes: kept, it would hold the room a new try needs. The
+ * refusal names what that try needs, because it starts from the download.
+ */
+async function requireRoomToSwitch(
+  opts: ApplyHostOptions,
+  staged: HostStagedRecord,
+): Promise<void> {
+  const hostHome = hostHomeDir(opts.environment);
+  const freeBytes = await volumeFreeBytes(hostHome);
+  if (freeBytes === null || freeBytes >= hostSwitchRoomBytes(staged.sizeBytes))
+    return;
+  await purgeHostStage(
+    opts.environment,
+    staged.stageId,
+    opts.verifyMutationCapability,
+  );
+  throw await diskFullRefusal(
+    hostHome,
+    hostPackageRoomBytes(staged.sizeBytes, 0),
+  );
+}
+
+/**
+ * Refuses, with the host still running, a stage whose program is no longer the
+ * one its record attests to. The stage goes, or every new try would find it
+ * again instead of downloading.
+ */
+async function requireStagedProgram(
+  opts: ApplyHostOptions,
+  staged: HostStagedRecord,
+): Promise<void> {
+  if (staged.executableSha256 === null) return;
+  const path = join(hostStagedDir(opts.environment), staged.executablePath);
+  if ((await hashFileSha256(path, null)) === staged.executableSha256) return;
+  await purgeHostStage(
+    opts.environment,
+    staged.stageId,
+    opts.verifyMutationCapability,
+  );
+  throw damagedProgramError(path);
 }

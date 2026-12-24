@@ -371,7 +371,12 @@ class FakeWindowRegistry implements IpcWindowRegistry {
   holdReturnFromCreate: Promise<void> | null = null;
 
   add(windowId: string, webContentsId: number, window: IpcManagedWindow): void {
-    this.recordsByWindowId.set(windowId, { windowId, webContentsId, window });
+    this.recordsByWindowId.set(windowId, {
+      windowId,
+      webContentsId,
+      window,
+      initialRoute: null,
+    });
     this.windowIdByWebContentsId.set(webContentsId, windowId);
     this.mruWindowId = windowId;
     this.emitChange();
@@ -1682,7 +1687,7 @@ describe("ownership IPC window admission", () => {
           202,
           admissionId,
         ),
-      ).toEqual([]);
+      ).toBeNull();
       windowB.sentMessages.length = 0;
       windows.bridge.replayCurrentStateToWindow("window-b");
       expect(
@@ -1791,6 +1796,13 @@ describe("ownership IPC window admission", () => {
           claimedUnder,
         ),
       ).resolves.toEqual({ released: false });
+      await expect(
+        draftWindowInvoke(
+          RunnerHostInvoke.ownershipSnapshot,
+          101,
+          claimedUnder,
+        ),
+      ).resolves.toBeNull();
       await loadDraftPicks(windows, 202);
       const current = windows.accounts.current().admissionId;
       await expect(

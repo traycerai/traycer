@@ -100,14 +100,15 @@ function landingFor(
   return `${first.entry.section}#${first.entry.anchor ?? "<top>"}`;
 }
 
-/** The layout regions a query offers - a launch result acts on one of these. */
-function launchesFor(
+/** The layout regions a query offers. A region result acts on one of these. */
+function regionsFor(
   query: string,
   context: SettingsAvailabilityContext,
 ): ReadonlyArray<string> {
-  return searchSettings(query, context).flatMap((result) =>
-    result.entry.launch === null ? [] : [result.entry.launch],
-  );
+  return searchSettings(query, context).flatMap((result) => {
+    const region = result.entry.region;
+    return typeof region === "string" ? [region] : [];
+  });
 }
 
 describe("settings search", () => {
@@ -142,7 +143,7 @@ describe("settings search", () => {
   it("tolerates a typo", () => {
     // The whole reason this runs through Fuse rather than `includes`.
     expect(labelsFor("minmap", DESKTOP)[0]).toBe("Minimap");
-    expect(labelsFor("typograpy", DESKTOP)).toContain("Fonts and text");
+    expect(labelsFor("typograpy", DESKTOP)).toContain("Text and size");
   });
 
   it("finds a setting by a word its label does not contain", () => {
@@ -155,6 +156,17 @@ describe("settings search", () => {
     );
     expect(labelsFor("dictation", DESKTOP)).toContain("Voice input");
     expect(labelsFor("proxy", DESKTOP)).toContain("Variables & shells");
+  });
+
+  it.each([
+    "buttons by the task title",
+    "dashboard",
+    "worker office",
+    "clean up worktrees",
+    "pin",
+  ])("finds the task title's buttons with %s", (query) => {
+    expect(labelsFor(query, DESKTOP)).toContain("Buttons by the task title");
+    expect(labelsFor(query, MOBILE)).not.toContain("Buttons by the task title");
   });
 
   it("reaches Start a task and the download card on Getting started", () => {
@@ -291,14 +303,12 @@ describe("settings search", () => {
       ["Message review", "message-review", "Message review"],
       ["Sandboxes", "sandboxes", "Sandboxes"],
       ["Members", "members", "Members"],
+      ["Worktrees", "worktrees", "Worktrees"],
     ] as const) {
       expect(pageScopeFor(query, section, label), query).toBe("Environment");
     }
     expect(pageScopeFor("Credits", "credits", "Credits")).toBe("Account");
-    // Worktrees retired into the host's Worktrees tab. It is not a page, so
-    // it has no section scope; the word still lands on that tab.
-    expect(pageScopeFor("Worktrees", "worktrees", "Worktrees")).toBeUndefined();
-    expect(landingsFor("Worktrees", DESKTOP)).toContain(
+    expect(landingsFor("Worktrees", DESKTOP)).not.toContain(
       "host#host-overview-tab-worktrees",
     );
   });
@@ -365,17 +375,16 @@ describe("settings search", () => {
   });
 
   it("reaches the Worker office default view row, group breadcrumb included", () => {
-    // The row used to sit under its own Worker office group; it is now a row
-    // of Appearance ▸ Tasks. A typo in its anchor or a group id that does
-    // not resolve would still compile and render. This proves the entry the
-    // page actually produced.
+    // The row's group is Worker office. A typo in its anchor or a group id
+    // that does not resolve would still compile and render. This proves the
+    // entry the page actually produced.
     expect(landingFor("office default view", DESKTOP)).toBe(
       "appearance#appearance-agent-office-default-view",
     );
     const results = searchSettings("office default view", DESKTOP);
     expect(results[0].entry.kind).toBe("setting");
     expect(results[0].entry.label).toBe("Worker office default view");
-    expect(results[0].entry.group).toBe("Tasks");
+    expect(results[0].entry.group).toBe("Worker office");
 
     // The legacy name still finds the renamed row.
     expect(landingFor("agent office", DESKTOP)).toBe(
@@ -393,7 +402,7 @@ describe("settings search", () => {
     );
   });
 
-  it("lands wallpaper-effect vocabulary on the Start page group, not the Appearance page", () => {
+  it("lands wallpaper-effect vocabulary on the Start page group, not the Customization page", () => {
     // These rows contribute to the Start page group. They used to contribute
     // to the page, so a search opened Appearance on Themes, where none of
     // them is.
@@ -436,19 +445,19 @@ describe("settings search", () => {
 
   describe("Layout", () => {
     it("reaches a region by its own name and by the words the old rows owned", () => {
-      // A region result carries the region rather than an element: the page
-      // draws every region section, so there is nothing on it to scroll to.
-      expect(launchesFor("minimap", DESKTOP)).toContain("minimap");
-      expect(launchesFor("context usage", DESKTOP)).toContain("contextUsage");
-      expect(launchesFor("home tab", DESKTOP)).toContain("homeTab");
-      expect(launchesFor("microphone", DESKTOP)).toContain("mic");
+      // A region result carries the region rather than an element's anchor:
+      // the landing finds that region's row.
+      expect(regionsFor("minimap", DESKTOP)).toContain("minimap");
+      expect(regionsFor("context usage", DESKTOP)).toContain("contextUsage");
+      expect(regionsFor("home tab", DESKTOP)).toContain("homeTab");
+      expect(regionsFor("microphone", DESKTOP)).toContain("mic");
       // The old names reach the same regions through the registry's keywords,
       // which is what keeps a reader who learned the previous page's wording
       // from landing nowhere.
-      expect(launchesFor("resource monitor", DESKTOP)).toContain(
+      expect(regionsFor("resource monitor", DESKTOP)).toContain(
         "resourceMonitor",
       );
-      expect(launchesFor("attach image", DESKTOP)).toContain("attachImage");
+      expect(regionsFor("attach image", DESKTOP)).toContain("attachImage");
       // Appearance no longer offers the row at all. Asserted on the LABEL
       // rather than on "no appearance hit for this query": the threshold is
       // loose enough that a two-word query weak-matches unrelated rows on the
@@ -462,36 +471,71 @@ describe("settings search", () => {
       ).toEqual([]);
     });
 
-    it("offers every region but the microphone and the minimap in the installed mobile app too", () => {
+    it("withholds only the microphone, the minimap and Access in the installed mobile app", () => {
       // A region the strip does not host is hosted by the header instead, so
       // no shell withholds one for that reason - the switch that used to gate
-      // the whole page is gone with the page. Two regions follow their own
+      // the whole page is gone with the page. Three regions follow their own
       // row's availability, which the mobile app lacks: the mic (it refuses
-      // dictation) and the minimap (its edge rail is never drawn there, so it
-      // has no row and no search entry).
+      // dictation), the minimap (its edge rail is never drawn there) and
+      // Access (a desktop-layout row).
       const cases: ReadonlyArray<readonly [string, string]> = [
         ["usage limits", "usageLimits"],
         ["resource monitor", "resourceMonitor"],
       ];
       for (const [query, region] of cases) {
-        expect(launchesFor(query, MOBILE), query).toContain(region);
+        expect(regionsFor(query, MOBILE), query).toContain(region);
       }
-      expect(launchesFor("microphone", MOBILE)).not.toContain("mic");
-      expect(launchesFor("minimap", MOBILE)).not.toContain("minimap");
+      expect(regionsFor("microphone", MOBILE)).not.toContain("mic");
+      expect(regionsFor("minimap", MOBILE)).not.toContain("minimap");
+      expect(regionsFor("access", MOBILE)).not.toContain("access");
     });
 
-    it("still lets the page win on its own name", () => {
-      expect(labelsFor("layout", DESKTOP)[0]).toBe("Layout");
+    it("finds the page by appearance, a word its name does not carry", () => {
+      expect(labelsFor("appearance", DESKTOP)).toContain("Customization");
     });
+
+    it("answers layout with Layout presets, before the rows that share the word", () => {
+      expect(labelsFor("layout", DESKTOP).slice(0, 4)).toEqual([
+        "Layout presets",
+        "Diff layout",
+        "Reset layout",
+        "Customize layout",
+      ]);
+    });
+
+    it.each([
+      {
+        query: "footer",
+        wide: "Usage and resources",
+        narrow: "Status bar on small screens",
+      },
+      { query: "header", wide: "Usage limits", narrow: "Usage limits" },
+      { query: "position", wide: "Placement", narrow: "Placement" },
+      {
+        query: "customize",
+        wide: "Customize layout",
+        narrow: "Customize layout",
+      },
+      { query: "diff layout", wide: "Diff layout", narrow: "Diff viewer" },
+      { query: "side by side", wide: "Diff layout", narrow: "Diff viewer" },
+    ])(
+      "answers $query with the control it names, not with Layout presets",
+      ({ query, wide, narrow }) => {
+        expect(labelsFor(query, DESKTOP)[0]).toBe(wide);
+        expect(labelsFor(query, { ...DESKTOP, phoneLayout: true })[0]).toBe(
+          narrow,
+        );
+      },
+    );
 
     it("lands a surface's own name on that surface's card", () => {
       // The surface groups are the page's only anchors, so a word about a
       // whole surface has a card to land on rather than one of its regions.
       expect(landingsFor("status bar", DESKTOP)).toContain(
-        "layout#layout-surface-status-bar",
+        "appearance#layout-surface-status-bar",
       );
       expect(landingsFor("top bar", DESKTOP)).toContain(
-        "layout#layout-surface-top-bar",
+        "appearance#layout-surface-top-bar",
       );
     });
 
@@ -504,7 +548,7 @@ describe("settings search", () => {
         phoneLayout: true,
       };
 
-      expect(launchesFor("minimap", NARROW_BROWSER)).toContain("minimap");
+      expect(regionsFor("minimap", NARROW_BROWSER)).toContain("minimap");
       for (const label of [
         "Tab overflow",
         "Readings on agent rows",
@@ -515,7 +559,7 @@ describe("settings search", () => {
       }
       // The installed app, the same phone layout at every width, has none of
       // the desktop-layout rows, whatever the window.
-      expect(launchesFor("minimap", MOBILE)).not.toContain("minimap");
+      expect(regionsFor("minimap", MOBILE)).not.toContain("minimap");
       expect(labelsFor("Reading width", MOBILE)).not.toContain("Reading width");
     });
 

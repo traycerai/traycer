@@ -37,11 +37,11 @@ import {
   vi,
   type Mock,
 } from "vitest";
+import type { ListedSecret } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import type {
   EnvironmentSecretRemovalV12,
-  EnvironmentSecretV12,
   EnvironmentSecretsDestroyResponseV11,
   EnvironmentSecretsReplaceValueRequest,
   EnvironmentSecretsReplaceValueResponse,
@@ -66,7 +66,6 @@ import { reachableHost } from "@/components/settings/environment/__tests__/mcp-s
 import { useSecretMcpServerNames } from "@/hooks/environment/team/use-mcp-servers";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { SecretEnvironmentRow } from "@/components/settings/secrets/secret-environment-row";
-import { SecretsRemovedRows } from "@/components/settings/secrets/secrets-removed-rows";
 import { SecretInlineDeletePanel } from "@/components/settings/secrets/secret-inline-delete-panel";
 import type { SecretAccessFields } from "@/hooks/environment/team/use-environment-secret-access";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
@@ -91,7 +90,6 @@ import {
   openLimitsEditor,
   openRowMenuAction,
   patternValues,
-  removalFixture,
   secretRowFixture,
 } from "./secret-row-test-support";
 
@@ -117,8 +115,6 @@ interface HarnessState {
   servers: EnvironmentMcpServerDeclaration[];
   /** Answers to successive replaces; the last one repeats. */
   replaceAnswers: EnvironmentSecretsReplaceValueResponse[];
-  /** The versions read waits for this before it answers. */
-  versionsGate: Promise<void> | null;
   /** What the versions read says about a removal. */
   versionsRemoval: EnvironmentSecretRemovalV12 | null;
   /** Versions reads the host has answered. */
@@ -141,7 +137,7 @@ interface RowCallbacks {
 }
 
 interface RowView {
-  readonly secret: EnvironmentSecretV12;
+  readonly secret: ListedSecret;
   readonly access: SecretAccessFields | null;
   readonly accessStale: boolean;
   readonly readOnly: boolean;
@@ -198,7 +194,6 @@ const FIXED_ACCESS: SecretAccessFields = {
 };
 const TYPED_VALUE = "sk_live_REPLACEMENT_VALUE_4d1e8b";
 const CURRENT_VALUE_SAVED_AT = Date.UTC(2026, 10, 3, 9, 30);
-const PENDING_VALUE_SAVED_AT = Date.UTC(2026, 10, 4, 9, 30);
 
 function fixedView(overrides: Partial<RowView>): RowView {
   return environmentView({
@@ -261,6 +256,8 @@ function RowUnderParent(props: {
           onDeliverySuperseded={callbacks.onDeliverySuperseded}
           replacedFromAdd={0}
           onRowPanelOpenChange={callbacks.onRowPanelOpenChange}
+          selection={null}
+          removing={false}
         />
       </ul>
     </ConfigurationSourceContext.Provider>
@@ -312,7 +309,6 @@ function mountSeededRow(
     replaceAnswers: [
       { outcome: "accepted", rotationId: "rot-1", versionId: VERSION_2_ID },
     ],
-    versionsGate: null,
     replaceGate: null,
     destroyGate: null,
     versionsRemoval: null,
@@ -347,8 +343,7 @@ function mountSeededRow(
         },
       ],
     }),
-    "environment.secrets.versions": async () => {
-      if (state.versionsGate !== null) await state.versionsGate;
+    "environment.secrets.versions": () => {
       state.versionsAnswered += 1;
       return { versions: [...state.versions], removal: state.versionsRemoval };
     },
@@ -888,24 +883,25 @@ describe("SecretEnvironmentRow for a fixed key", () => {
     expect(within(theRow()).queryByTestId("secret-row-expanded")).toBeNull();
   });
 
-  it("shows when the current value was saved, once the versions answer, not when the key last changed", async () => {
-    mountSeededRow(fixedView({}), (state) => {
-      state.versions = [
-        {
-          ...version(VERSION_1_ID, 1, true),
-          createdAt: CURRENT_VALUE_SAVED_AT,
-        },
-      ];
-    });
-
-    await waitFor(() => {
-      expect(theRow().textContent).toContain(
-        formatSecretUpdatedDate(CURRENT_VALUE_SAVED_AT),
-      );
-    });
-    expect(theRow().textContent).not.toContain(
-      formatSecretUpdatedDate(ADDED_AT),
+  it.each([
+    {
+      when: "the list's date for the current value, not when the key last changed",
+      currentVersionCreatedAt: CURRENT_VALUE_SAVED_AT,
+      shown: CURRENT_VALUE_SAVED_AT,
+    },
+    {
+      when: "when the key last changed, from a server whose list doesn't date values",
+      currentVersionCreatedAt: undefined,
+      shown: ADDED_AT,
+    },
+  ])("shows $when", ({ currentVersionCreatedAt, shown }) => {
+    mountRow(
+      fixedView({
+        secret: { ...fixedView({}).secret, currentVersionCreatedAt },
+      }),
     );
+
+    expect(theRow().textContent).toContain(formatSecretUpdatedDate(shown));
   });
 
   it.each([
@@ -1342,7 +1338,7 @@ describe("SecretEnvironmentRow for a fixed key", () => {
     },
   );
 
-  it("says it could not save when a delivery Retry throws", async () => {
+  it("says it couldn't confirm when a delivery Retry throws", async () => {
     const user = userEvent.setup();
     const mounted = mountRow(environmentView({ deliveryFailed: true }));
     mounted.harness.cloudResponses.set(PUT_KEY, () => {
@@ -1354,7 +1350,7 @@ describe("SecretEnvironmentRow for a fixed key", () => {
     );
 
     expect((await within(theRow()).findByRole("alert")).textContent).toBe(
-      "Couldn't save domain limits.",
+      "Couldn't confirm this change. Try again.",
     );
     expect(
       within(theRow()).getByTestId("secret-row-delivery-failed"),
@@ -1797,152 +1793,43 @@ describe("SecretEnvironmentRow for a fixed key", () => {
     },
   );
 
-  describe("opening Replace on the latest known current version", () => {
-    /** Mounts with the versions read answered, then lets it settle. */
-    async function mountAnswered(
-      view: RowView,
-      versions: SecretVersion[],
-    ): Promise<MountedRow> {
-      const mounted = mountSeededRow(view, (state) => {
-        state.versions = versions;
-      });
-      await waitFor(() => {
-        expect(mounted.state.versionsAnswered).toBeGreaterThan(0);
-        expect(mounted.harness.queryClient.isFetching()).toBe(0);
-      });
-      return mounted;
-    }
+  it("sends Replace against the list's current version, without reading the key's versions", async () => {
+    const user = userEvent.setup();
+    const mounted = mountRow(
+      fixedView({
+        secret: { ...fixedView({}).secret, currentVersionId: VERSION_2_ID },
+      }),
+    );
 
-    async function replaceSavedVersion(
-      user: UserEvent,
-      mounted: MountedRow,
-    ): Promise<string> {
-      await openRowMenuAction(user, theRow(), "secret-row-replace");
-      const form = await within(theRow()).findByTestId(
-        "secret-row-replace-form",
-      );
-      await user.type(
-        asInput(within(form).getByTestId("secret-editor-value")),
-        TYPED_VALUE,
-      );
-      await user.click(within(form).getByTestId("secret-editor-submit"));
-      await waitFor(() => {
-        expect(mounted.state.replaceRequests).toHaveLength(1);
-      });
-      return mounted.state.replaceRequests[0].expectedVersionId;
-    }
+    await openRowMenuAction(user, theRow(), "secret-row-replace");
+    const form = await within(theRow()).findByTestId("secret-row-replace-form");
+    await user.type(
+      asInput(within(form).getByTestId("secret-editor-value")),
+      TYPED_VALUE,
+    );
+    await user.click(within(form).getByTestId("secret-editor-submit"));
 
-    it("opens on v2 when the list names v1 and a versions read names v1 superseded and v2 current", async () => {
-      const user = userEvent.setup();
-      const mounted = await mountAnswered(fixedView({}), [
-        version(VERSION_2_ID, 2, true),
-        version(VERSION_1_ID, 1, false),
-      ]);
-
-      expect(await replaceSavedVersion(user, mounted)).toBe(VERSION_2_ID);
-    });
-
-    it("opens on the list's v2 when the cached read still has v1 current and v2 only pending, neither superseded nor destroyed", async () => {
-      const user = userEvent.setup();
-      const mounted = await mountAnswered(fixedView({}), [
-        {
-          ...version(VERSION_1_ID, 1, true),
-          createdAt: CURRENT_VALUE_SAVED_AT,
-        },
-        {
-          ...version(VERSION_2_ID, 2, false),
-          createdAt: PENDING_VALUE_SAVED_AT,
-          supersededAt: null,
-        },
-      ]);
-      await waitFor(() => {
-        expect(theRow().textContent).toContain(
-          formatSecretUpdatedDate(CURRENT_VALUE_SAVED_AT),
-        );
-      });
-      mounted.rendered.rerender(
-        mounted.view(
-          fixedView({
-            secret: secretRowFixture({
-              secretId: SECRET_ID,
-              name: "STRIPE_KEY",
-              destinations: ["api.stripe.com"],
-              currentVersionId: VERSION_2_ID,
-              updatedAt: ADDED_AT,
-            }),
-          }),
+    await waitFor(() => {
+      expect(
+        mounted.state.replaceRequests.map(
+          (request) => request.expectedVersionId,
         ),
-      );
-
-      expect(theRow().textContent).toContain(
-        formatSecretUpdatedDate(PENDING_VALUE_SAVED_AT),
-      );
-      expect(theRow().textContent).not.toContain(
-        formatSecretUpdatedDate(CURRENT_VALUE_SAVED_AT),
-      );
-      expect(await replaceSavedVersion(user, mounted)).toBe(VERSION_2_ID);
+      ).toEqual([VERSION_2_ID]);
     });
+    expect(mounted.harness.paramsOf("environment.secrets.versions")).toEqual(
+      [],
+    );
+  });
 
-    it("offers no Replace when the list names v1 and a versions read names v1 superseded with no current version", async () => {
-      const user = userEvent.setup();
-      await mountAnswered(fixedView({}), [version(VERSION_1_ID, 1, false)]);
+  it("offers no Replace when the list names no current value", async () => {
+    const user = userEvent.setup();
+    mountRow(
+      fixedView({
+        secret: { ...fixedView({}).secret, currentVersionId: null },
+      }),
+    );
 
-      await waitFor(async () => {
-        expect(await menuEntries(user)).toEqual(["secret-row-remove"]);
-      });
-    });
-
-    it("opens on the list's v2 when a cached versions read lists only v1 as current", async () => {
-      const user = userEvent.setup();
-      const mounted = await mountAnswered(fixedView({}), [
-        {
-          ...version(VERSION_1_ID, 1, true),
-          createdAt: CURRENT_VALUE_SAVED_AT,
-        },
-      ]);
-      await waitFor(() => {
-        expect(theRow().textContent).toContain(
-          formatSecretUpdatedDate(CURRENT_VALUE_SAVED_AT),
-        );
-      });
-      mounted.rendered.rerender(
-        mounted.view(
-          fixedView({
-            secret: secretRowFixture({
-              secretId: SECRET_ID,
-              name: "STRIPE_KEY",
-              destinations: ["api.stripe.com"],
-              currentVersionId: VERSION_2_ID,
-              updatedAt: ADDED_AT,
-            }),
-          }),
-        ),
-      );
-
-      expect(theRow().textContent).toContain(formatSecretUpdatedDate(ADDED_AT));
-      expect(theRow().textContent).not.toContain(
-        formatSecretUpdatedDate(CURRENT_VALUE_SAVED_AT),
-      );
-      expect(await replaceSavedVersion(user, mounted)).toBe(VERSION_2_ID);
-    });
-
-    it("offers no Replace when the list names no current value, even if a versions read names one", async () => {
-      const user = userEvent.setup();
-      await mountAnswered(
-        fixedView({
-          secret: secretRowFixture({
-            secretId: SECRET_ID,
-            name: "STRIPE_KEY",
-            destinations: ["api.stripe.com"],
-            currentVersionId: null,
-            updatedAt: ADDED_AT,
-          }),
-        }),
-        [version(VERSION_1_ID, 1, true)],
-      );
-
-      expect(await menuEntries(user)).toEqual(["secret-row-remove"]);
-    });
+    expect(await menuEntries(user)).toEqual(["secret-row-remove"]);
   });
 
   it("focuses Cancel when the editor opens while the access read is pending", async () => {
@@ -2048,9 +1935,12 @@ describe("useSecretMcpServerNames", () => {
       readonly environmentId: string | null;
       readonly resolved: boolean;
     }) =>
-      renderHook(() => useSecretMcpServerNames(environment, SECRET_ID, true), {
-        wrapper,
-      }).result;
+      renderHook(
+        () => useSecretMcpServerNames(environment, [SECRET_ID], true),
+        {
+          wrapper,
+        },
+      ).result;
 
     const before = serverReads(mounted);
     expect(named({ environmentId: ENV, resolved: false }).current).toEqual([]);
@@ -2062,120 +1952,6 @@ describe("useSecretMcpServerNames", () => {
     await waitFor(() => {
       expect(resolved.current).toEqual(["Linear"]);
     });
-  });
-});
-
-describe("Retry cleanup on a removed key", () => {
-  const removedEntry = {
-    id: SECRET_ID,
-    name: "OLD_KEY",
-    removal: removalFixture(true, ADDED_AT),
-  };
-
-  function RemovedUnderRole(props: { readonly readOnly: boolean }) {
-    return (
-      <ConfigurationSourceContext.Provider value={roleSource(props.readOnly)}>
-        <ul>
-          <SecretsRemovedRows
-            removing={[removedEntry]}
-            client={requireTeamHostClient()}
-            hostName={() => "dev-box"}
-            readOnly={props.readOnly}
-          />
-        </ul>
-      </ConfigurationSourceContext.Provider>
-    );
-  }
-
-  it("sends no destroy when the viewer becomes a reader while its versions read is held", async () => {
-    const user = userEvent.setup();
-    const mounted = mountRow(fixedView({}));
-    const removed = render(<RemovedUnderRole readOnly={false} />, {
-      wrapper: mounted.harness.Wrapper,
-    });
-
-    await user.click(await screen.findByTestId("secrets-removed-toggle"));
-    const row = await screen.findByTestId("removed-secret-row");
-    await user.click(within(row).getByTestId("removed-secret-row-name"));
-    const retry = await within(row).findByRole("button", {
-      name: "Retry cleanup of OLD_KEY",
-    });
-    const gate = Promise.withResolvers<void>();
-    mounted.state.versionsGate = gate.promise;
-    await user.click(retry);
-    removed.rerender(<RemovedUnderRole readOnly />);
-
-    const answered = mounted.state.versionsAnswered;
-    mounted.state.versionsGate = null;
-    gate.resolve();
-    await waitFor(() => {
-      expect(mounted.state.versionsAnswered).toBeGreaterThan(answered);
-    });
-    await waitFor(() => {
-      expect(mounted.harness.queryClient.isMutating()).toBe(0);
-    });
-    expect(destroyRequests(mounted)).toEqual([]);
-  });
-
-  it("sends no destroy when its row is collapsed while the versions read is held, with or without a role change", async () => {
-    const user = userEvent.setup();
-    const mounted = mountRow(fixedView({}));
-    const removed = render(<RemovedUnderRole readOnly={false} />, {
-      wrapper: mounted.harness.Wrapper,
-    });
-
-    for (const demote of [false, true]) {
-      await user.click(await screen.findByTestId("secrets-removed-toggle"));
-      const row = await screen.findByTestId("removed-secret-row");
-      await user.click(within(row).getByTestId("removed-secret-row-name"));
-      const retry = await within(row).findByRole("button", {
-        name: "Retry cleanup of OLD_KEY",
-      });
-      const gate = Promise.withResolvers<void>();
-      mounted.state.versionsGate = gate.promise;
-      await user.click(retry);
-      if (demote) removed.rerender(<RemovedUnderRole readOnly />);
-      await user.click(screen.getByTestId("secrets-removed-toggle"));
-      expect(screen.queryByTestId("removed-secret-row")).toBeNull();
-
-      const answered = mounted.state.versionsAnswered;
-      mounted.state.versionsGate = null;
-      gate.resolve();
-      await waitFor(() => {
-        expect(mounted.state.versionsAnswered).toBeGreaterThan(answered);
-      });
-      await waitFor(() => {
-        expect(mounted.harness.queryClient.isMutating()).toBe(0);
-      });
-      expect(destroyRequests(mounted)).toEqual([]);
-    }
-  });
-
-  it("sends one destroy for two presses of Retry cleanup", async () => {
-    const user = userEvent.setup();
-    const mounted = mountRow(fixedView({}));
-    render(<RemovedUnderRole readOnly={false} />, {
-      wrapper: mounted.harness.Wrapper,
-    });
-    await user.click(await screen.findByTestId("secrets-removed-toggle"));
-    const row = await screen.findByTestId("removed-secret-row");
-    await user.click(within(row).getByTestId("removed-secret-row-name"));
-    const retry = await within(row).findByRole("button", {
-      name: "Retry cleanup of OLD_KEY",
-    });
-
-    act(() => {
-      fireEvent.click(retry);
-      fireEvent.click(retry);
-    });
-
-    await waitFor(() => {
-      expect(destroyRequests(mounted)).toHaveLength(1);
-    });
-    await waitFor(() => {
-      expect(mounted.harness.queryClient.isMutating()).toBe(0);
-    });
-    expect(destroyRequests(mounted)).toHaveLength(1);
   });
 });
 

@@ -7,20 +7,20 @@ import {
   environmentSecretsConsentResponseSchema,
   environmentSecretsDestroyResponseSchema,
   environmentSecretsDestroyResponseSchemaV11,
+  environmentSecretRemovalSchemaV12,
+  environmentSecretSchemaV12,
   environmentSecretsListResponseSchemaV12,
   environmentSecretsRotationResponseSchema,
   environmentSecretsUndoResponseSchema,
   environmentSecretsVerifyResponseSchema,
   environmentSecretsVersionsResponseSchemaV11,
   type EnvironmentSecret,
-  type EnvironmentSecretV12,
   type EnvironmentSecretsConsentRequestV11,
   type EnvironmentSecretsConsentResponse,
   type EnvironmentSecretsCreateRequestV11,
   type EnvironmentSecretsCreateResponse,
   type EnvironmentSecretsDestroyRequestV11,
   type EnvironmentSecretsDestroyResponseV11,
-  type EnvironmentSecretsListResponseV12,
   type EnvironmentSecretsReplaceValueRequestV11,
   type EnvironmentSecretsReplaceValueResponse,
   type EnvironmentSecretsRotationRequestV11,
@@ -37,10 +37,12 @@ import {
   RETIRED_SECRET_CREATE_FIELDS,
   RETIRED_SECRET_ROW_FIELDS,
 } from "@traycer/protocol/host/released-wire-rows";
+import { SANDBOX_SECRET_ACCESS_MODES } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import { SANDBOX_PLAINTEXT_DISCLOSURE_VERSION } from "@traycer/protocol/host/secret-intake-catalogue";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   SECRETS_LIST_INCLUDES,
+  SECRETS_LIST_OMITS,
   authnSecretRowSchema,
   authnSecretsListSchema,
   type AuthnSecretRow,
@@ -48,6 +50,8 @@ import {
 import {
   CLOUD_UNAVAILABLE_MESSAGE,
   EnvironmentCloudError,
+  EnvironmentTransportError,
+  SECRETS_NO_ANSWER_MESSAGE,
   SIGN_IN_AGAIN_MESSAGE,
   environmentPath,
   errorBodyCode,
@@ -92,6 +96,50 @@ export function secretRemovedRefusal(
   };
 }
 
+/**
+ * The list as the app reads it: the host's answer, with what only the app's
+ * own asks add. An older authn sends none of it.
+ *
+ * `targetCounts` counts the hosts a removal waits on and has finished with.
+ * Beside it, `targets` holds only the hosts that couldn't delete their copy
+ * and the last host waited on; without it, every place that held a copy.
+ */
+const secretsListSchema = lazySchema(() =>
+  environmentSecretsListResponseSchemaV12.extend({
+    secrets: z.array(
+      environmentSecretSchemaV12.extend({
+        currentVersionCreatedAt: z.number().optional(),
+        access: z
+          .object({
+            accessMode: z.enum(SANDBOX_SECRET_ACCESS_MODES),
+            destinationPatterns: z.array(z.string()).readonly(),
+            accessRevision: z.number().int().nonnegative(),
+          })
+          .optional(),
+      }),
+    ),
+    removed: z.array(
+      z.object({
+        id: z.string().min(1),
+        name: z.string().min(1),
+        removal: environmentSecretRemovalSchemaV12.extend({
+          targetCounts: z
+            .object({
+              requested: z.number().int().nonnegative(),
+              confirmed: z.number().int().nonnegative(),
+            })
+            .optional(),
+        }),
+      }),
+    ),
+  }),
+);
+export type SecretsList = z.infer<typeof secretsListSchema>;
+export type ListedSecret = SecretsList["secrets"][number];
+/** Whether every sandbox gets a secret, and where it may be sent. */
+export type ListedSecretAccess = NonNullable<ListedSecret["access"]>;
+export type ListedSecretRemoval = SecretsList["removed"][number]["removal"];
+
 const CONSENT_NOT_OFFERED = "This consent is not offered.";
 const REFUSED = "Your environment did not accept this change.";
 const MAX_MESSAGE_LENGTH = 300;
@@ -135,11 +183,28 @@ function secretOf(row: AuthnSecretRow): EnvironmentSecret {
   };
 }
 
-function listRowOf(row: AuthnSecretRow): EnvironmentSecretV12 {
+/** Null unless the row has all three fields: an older authn sends none. */
+export function secretAccessOf(
+  row: Pick<
+    AuthnSecretRow,
+    "accessMode" | "destinationPatterns" | "accessRevision"
+  >,
+): ListedSecretAccess | null {
+  const { accessMode, destinationPatterns, accessRevision } = row;
+  return accessMode === undefined ||
+    destinationPatterns === undefined ||
+    accessRevision === undefined
+    ? null
+    : { accessMode, destinationPatterns, accessRevision };
+}
+
+function listRowOf(row: AuthnSecretRow): ListedSecret {
   return {
     ...secretOf(row),
     variables: row.variables.map((variable) => variable.name),
     providerVariables: [...RETIRED_PROVIDER_VARIABLES],
+    currentVersionCreatedAt: row.currentVersionCreatedAt,
+    access: secretAccessOf(row) ?? undefined,
   };
 }
 
@@ -243,17 +308,17 @@ const id = (value: string): string => `/${encodeURIComponent(value)}`;
 export async function listSecrets(
   cloud: EnvironmentCloud,
   environmentId: string,
-): Promise<EnvironmentSecretsListResponseV12> {
+): Promise<SecretsList> {
   const answer = await send(
     cloud,
     environmentId,
     "GET",
-    `?include=${SECRETS_LIST_INCLUDES.join(",")}`,
+    `?include=${SECRETS_LIST_INCLUDES.join(",")}&omit=${SECRETS_LIST_OMITS.join(",")}`,
     null,
     null,
   );
   const list = answerAs(answer, authnSecretsListSchema);
-  const result = environmentSecretsListResponseSchemaV12.safeParse({
+  const result = secretsListSchema.safeParse({
     secrets: list.secrets.map(listRowOf),
     removed: list.removed,
   });
@@ -299,6 +364,25 @@ export async function createSecret(
   return { outcome: "created", secret: secretOf(created.secret) };
 }
 
+/** A Verify whose answer was lost changed nothing, so nothing is unconfirmed. */
+async function sendVerify(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  suffix: string,
+  body: unknown,
+  secretValue: string | null,
+): Promise<SecretsAnswer> {
+  try {
+    return await send(cloud, environmentId, "POST", suffix, body, secretValue);
+  } catch (error) {
+    if (!(error instanceof EnvironmentTransportError)) throw error;
+    throw new EnvironmentTransportError(
+      SECRETS_NO_ANSWER_MESSAGE.check,
+      error.originalError,
+    );
+  }
+}
+
 export async function verifySecret(
   cloud: EnvironmentCloud,
   environmentId: string,
@@ -306,20 +390,18 @@ export async function verifySecret(
 ): Promise<EnvironmentSecretsVerifyResponse> {
   let answer: SecretsAnswer;
   if (request.target === "secret") {
-    answer = await send(
+    answer = await sendVerify(
       cloud,
       environmentId,
-      "POST",
       `${id(request.secretId)}/verify`,
       {},
       null,
     );
   } else {
     // authn's candidate body is strict: every binding field, no `target`.
-    answer = await send(
+    answer = await sendVerify(
       cloud,
       environmentId,
-      "POST",
       "/verify",
       {
         kind: request.kind,

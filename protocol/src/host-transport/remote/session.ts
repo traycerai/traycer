@@ -28,6 +28,7 @@ import {
 import {
   STREAM_CAPABILITY_MUX_V1,
   STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
+  STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP,
   hostStreamFatalErrorFrameSchema,
   hostStreamOpenAckFrameSchema,
   type ClientStreamOpenFrame,
@@ -44,6 +45,7 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
 import {
   HOST_TUNNEL_OPEN_METHOD,
   LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+  PAGE_EGRESS_OPEN_METHOD,
   streamMethodForbidsChunking,
   streamMethodIsTunnel,
 } from "@traycer/protocol/host/tunnel-stream";
@@ -246,6 +248,7 @@ const BULK_QOS_STREAM_METHODS: ReadonlySet<string> = new Set([
   // does; its own per-stream window (`tunnel-stream.ts`) sits above this.
   HOST_TUNNEL_OPEN_METHOD,
   LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+  PAGE_EGRESS_OPEN_METHOD,
 ]);
 
 function qosForStreamMethod(method: string): QosClassValue {
@@ -3949,6 +3952,15 @@ export class RemoteSession<
     this.localHostProvisionSupported = ack.data.capabilities.includes(
       STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
     );
+    if (
+      ack.data.capabilities.includes(STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP)
+    ) {
+      socket.surviveSleeps(() => {
+        // What is on screen may be from before the sleep, and a read that
+        // failed around it waits for this signal.
+        if (this.isReady()) this.emitAvailabilityRecovered();
+      });
+    }
     this.armPhaseTimer(
       generation,
       LOCAL_STREAM_OPEN_ACK_TIMEOUT_MS,

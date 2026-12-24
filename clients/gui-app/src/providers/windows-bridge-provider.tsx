@@ -29,7 +29,6 @@ import {
 } from "@/stores/epics/canvas/store";
 import {
   applyLandingDraftDesktopProjection,
-  projectDesktopAutomaticClosures,
   setLandingDraftDesktopProjectionBridge,
 } from "@/stores/home/landing-draft-store";
 import { useRunnerHost } from "@/providers/use-runner-host";
@@ -50,7 +49,6 @@ import {
   captureDesktopPendingBind,
   commitAppliedDesktopTabsSnapshot,
   desktopRestoredRouteWaiting,
-  desktopStartupDraftToKeepOpen,
   desktopPendingBindHasLiveProof,
   desktopPendingBindStillCurrent,
   configureBrowserTabsPersistence,
@@ -71,7 +69,6 @@ import { readPersistedCurrentRoute } from "@/lib/persistent-history";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import type {
   DesktopPerWindowSnapshot,
-  DesktopPerWindowStatePatch,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -327,6 +324,9 @@ function installDesktopWindowsBridge(
   };
   let accountScopedLanding = false;
   let appliedLandingAdmission: number | null = null;
+  // The account whose saved tabs the last load of tabs showed, if it did.
+  let savedTabsShownFor: string | null = null;
+  let closedDraftsCleanedUp = false;
   let refreshGeneration = 0;
   let applyingSnapshot = false;
   let admissionBeingApplied: number | null = null;
@@ -336,26 +336,22 @@ function installDesktopWindowsBridge(
   const agreedAdmission = (): number | null =>
     agreedDesktopLandingAdmission(appliedLandingAdmission);
   /**
-   * Whether the canvas holds the signed-in account's saved tabs. An
-   * account-scoped window shows a neutral, empty layout until the account's
-   * admission is agreed and its snapshot applied, and again once it is lost.
+   * Whether the canvas still holds `accountId`'s saved tabs. An account-scoped
+   * window shows an empty layout until its admission is agreed and its
+   * snapshot is applied, and again once it is lost.
    */
-  const showsSavedTabs = (): boolean =>
+  const showsSavedTabsFor = (accountId: string): boolean =>
     !lifecycle.cancelled &&
     tabsCompatible &&
+    savedTabsShownFor === accountId &&
     (!accountScopedLanding ||
       (appliedLandingAdmission !== null &&
         appliedLandingAdmission === agreedAdmission()));
-  /**
-   * Sweeps once a newly admitted account's tabs have replaced a layout its
-   * drafts were not judged against. The bootstrap sweeps for itself.
-   */
-  const reconcileDraftsOnAdmission = (
-    previous: number | null,
-    next: number | null,
-  ): void => {
-    if (tabsCompatible && next !== null && previous !== next)
-      reconcileLocalChatDrafts(showsSavedTabs);
+  const recordSavedTabsShown = (tabsShown: boolean | null): void => {
+    if (tabsShown === null) return;
+    savedTabsShownFor = tabsShown
+      ? (useAuthStore.getState().contextMetadata?.userId ?? null)
+      : null;
   };
   setDesktopEpicOwnershipBridge(bridge);
   setOwnershipAdmission(() => {
@@ -502,14 +498,18 @@ function installDesktopWindowsBridge(
     return true;
   };
 
-  const projectsAutomaticClosures = (
-    snapshot: DesktopPerWindowSnapshot,
-    nextAdmission: number | null,
-  ): boolean =>
-    !accountScopedLanding ||
-    (nextAdmission !== null &&
-      snapshot.landingAdmissionId === nextAdmission &&
-      agreedAdmission() === nextAdmission);
+  /**
+   * Once per window, after the first load that shows the account's saved tabs:
+   * an empty strip before that says nothing about which drafts are closed.
+   */
+  const cleanUpClosedDrafts = (): void => {
+    if (closedDraftsCleanedUp || !tabsCompatible || savedTabsShownFor === null)
+      return;
+    const accountId = savedTabsShownFor;
+    closedDraftsCleanedUp = reconcileLocalChatDrafts(accountId, () =>
+      showsSavedTabsFor(accountId),
+    );
+  };
 
   const applyNewestSnapshotNow = (
     incoming: DesktopPerWindowSnapshot,
@@ -553,7 +553,7 @@ function installDesktopWindowsBridge(
       }
       return true;
     };
-    const automaticClosures = applyPerWindowSnapshot(
+    const tabsShown = applyPerWindowSnapshot(
       first
         ? firstPerWindowSnapshot(snapshot)
         : withOwnershipMove(
@@ -563,6 +563,7 @@ function installDesktopWindowsBridge(
           ),
     );
     if (!stillAdmitted()) return;
+    recordSavedTabsShown(tabsShown);
     if (accountScopedLanding) {
       appliedLandingAdmission = nextAdmission;
       projectionBridge.setLandingAdmission(nextAdmission);
@@ -574,9 +575,7 @@ function installDesktopWindowsBridge(
       return;
     observeDesktopLandingRoute(snapshot);
     if (!stillAdmitted()) return;
-    if (projectsAutomaticClosures(snapshot, nextAdmission))
-      projectDesktopAutomaticClosures(automaticClosures);
-    reconcileDraftsOnAdmission(previousAdmission, nextAdmission);
+    cleanUpClosedDrafts();
   };
 
   const perWindowSubscription = bridge.perWindowState.onChange((snapshot) =>
@@ -741,7 +740,7 @@ function installDesktopWindowsBridge(
           hydrationSnapshot.landingDrafts.length > 0,
       );
       bindRestoredChat(hydratedTabs.route);
-      reconcileLocalChatDrafts(showsSavedTabs);
+      cleanUpClosedDrafts();
     } catch (error) {
       if (isCancelled()) return;
       // Fall back to not applying a snapshot (empty/absent snapshot
@@ -913,26 +912,21 @@ function withOwnershipMove(
     : snapshot;
 }
 
+/** Whether the snapshot's tabs were taken; null when it leaves them alone. */
 function applyPerWindowSnapshot(
   snapshot: DesktopPerWindowSnapshot,
-): NonNullable<DesktopPerWindowStatePatch["landingDraftEdits"]> {
+): boolean | null {
   const normalized = normalizePerWindowSnapshot(snapshot);
-  if (
+  const tabsShown =
     normalized.landingAccountChanged === true ||
     (normalized.landingDraftLineageOnly !== true &&
       normalized.landingDraftOwnershipChange === undefined &&
       normalized.landingDraftsRestored === undefined &&
       normalized.landingDraftsRemoved === undefined)
-  )
-    applyEpicCanvasDesktopProjection(normalized);
-  return applyLandingDraftDesktopProjection(
-    normalized.landingDraftsRestored === undefined
-      ? normalized
-      : {
-          ...normalized,
-          startupDraftId: desktopStartupDraftToKeepOpen(normalized),
-        },
-  );
+      ? applyEpicCanvasDesktopProjection(normalized)
+      : null;
+  applyLandingDraftDesktopProjection(normalized);
+  return tabsShown;
 }
 
 function normalizePerWindowSnapshot(

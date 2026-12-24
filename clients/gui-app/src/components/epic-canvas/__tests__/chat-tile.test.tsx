@@ -237,8 +237,14 @@ const cloudChatListTestState = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
   refetch: vi.fn<(...args: Array<unknown>) => Promise<unknown>>(),
 }));
+/** Hosts the app has a session with, apart from the authority's computers. */
+const remoteSessionTestState = vi.hoisted(() => ({
+  hostIds: new Set<string>(),
+  listeners: new Set<() => void>(),
+}));
 const poolChatRoutingTestState = vi.hoisted(() => ({
   authority: null as SelectionAuthorityFixture | null,
+  sandboxSessionReady: false,
   enabled: false,
   namedHostClientsEnabled: false,
   directoryEnabled: false,
@@ -248,6 +254,7 @@ const poolChatRoutingTestState = vi.hoisted(() => ({
 const poolDirectoryListeners = vi.hoisted(() => new Set<() => void>());
 const poolComposerActionsTestState = vi.hoisted(() => {
   const account = { user: null as AuthenticatedUser | null };
+  class SignedInAuth {}
   return {
     account,
     directoryEntry: null as HostDirectoryEntry | null,
@@ -255,7 +262,8 @@ const poolComposerActionsTestState = vi.hoisted(() => {
       readonly epicId: string;
       readonly teamId: string;
     }>,
-    auth: {
+    // A class instance, as the app's auth is: query keys hold it.
+    auth: Object.assign(new SignedInAuth(), {
       environmentCloud: () => ({ onOriginSignIn: () => true }),
       fetchAuthenticatedUser: () => Promise.resolve(account.user),
       getTeamEnvironment:
@@ -271,7 +279,7 @@ const poolComposerActionsTestState = vi.hoisted(() => {
       supportsCapacityWait: vi.fn<() => boolean>(),
       chosenSignIn: vi.fn<AuthService["chosenSignIn"]>(),
       signInCurrent: vi.fn<AuthService["signInCurrent"]>(),
-    },
+    }),
     openTransport:
       vi.fn<(hostId: string) => AttributableDurableStreamTransport>(),
   };
@@ -343,8 +351,18 @@ vi.mock(
     return {
       ...actual,
       hasReadyRemoteSession: (hostId: string) =>
+        remoteSessionTestState.hostIds.has(hostId) ||
+        poolChatRoutingTestState.sandboxSessionReady ||
         poolChatRoutingTestState.authority?.hasLiveTransport(hostId) ||
         actual.hasReadyRemoteSession(hostId),
+      subscribeRemoteSessionReadiness: (listener: () => void) => {
+        remoteSessionTestState.listeners.add(listener);
+        const unsubscribe = actual.subscribeRemoteSessionReadiness(listener);
+        return () => {
+          remoteSessionTestState.listeners.delete(listener);
+          unsubscribe();
+        };
+      },
     };
   },
 );
@@ -510,9 +528,23 @@ function requestFromHost(
   return new Promise(() => {});
 }
 
+/** Takes a file. Anything else, a provider's models too, is refused. */
+function requestWithOptionsFromHost(
+  hostId: string,
+  method: string,
+  params: HostRequestParams | undefined,
+): Promise<unknown> {
+  if (method !== "drafts.putBlob")
+    return Promise.reject(new Error(`${method} is not answered here`));
+  void requestFromHost(hostId, method, params);
+  return Promise.resolve({ ok: true });
+}
+
 const MOCK_HOST_CLIENT = {
   request: (method: string, params: HostRequestParams | undefined) =>
     requestFromHost(HOST_ID, method, params),
+  requestWithOptions: (method: string, params: HostRequestParams | undefined) =>
+    requestWithOptionsFromHost(HOST_ID, method, params),
   requestWithSignal: <Method extends keyof HostRpcRegistry & string>(
     method: Method,
     _params: RequestOfMethod<HostRpcRegistry, Method>,
@@ -525,6 +557,10 @@ const MOCK_HOST_CLIENT = {
     ...MOCK_HOST_CLIENT,
     request: (method: string, params: HostRequestParams | undefined) =>
       requestFromHost(hostId, method, params),
+    requestWithOptions: (
+      method: string,
+      params: HostRequestParams | undefined,
+    ) => requestWithOptionsFromHost(hostId, method, params),
     requestWithSignal: <Method extends keyof HostRpcRegistry & string>(
       method: Method,
       params: RequestOfMethod<HostRpcRegistry, Method>,
@@ -659,9 +695,10 @@ const MOCK_HOST_DIRECTORY = {
     return null;
   },
   knownHostIds: () =>
-    poolChatRoutingTestState.authority
-      ?.fleetComputers()
-      .map((host) => host.hostId) ?? [],
+    (
+      poolChatRoutingTestState.authority?.fleetComputers() ??
+      directoryListTestState.entries
+    )?.map((host) => host.hostId) ?? null,
   hasConcludedDiscovery: () =>
     poolChatRoutingTestState.directoryEnabled
       ? poolChatRoutingTestState.directoryConcluded
@@ -1475,6 +1512,8 @@ import {
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import { useSubagentOpenStore } from "@/stores/chats/subagent-open-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
@@ -1510,6 +1549,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { parkServingRetainForTile } from "@/lib/chats/chat-serving-witness";
 import {
   beginChatLiveMove,
+  clearChatLiveMove,
+  completeChatLiveMoveRequest,
   failChatLiveMove,
   getChatLiveMove,
   resetChatLiveMovesForTests,
@@ -1624,6 +1665,9 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { ChangeHostDialogMount } from "@/components/epic-canvas/renderers/change-host-dialog-mount";
+import { openMovedChatTab } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
+import { closeChangeHost } from "@/stores/chats/change-host-dialog-store";
 import {
   __resetChatOpenExpectationsForTests,
   installChatOpenExpectation,
@@ -1920,6 +1964,8 @@ const INITIAL_HANDOFF_SETTINGS: ChatRunSettings = {
   agentMode: "regular",
   profileId: null,
 };
+const LATE_LINE =
+  "Auto isn’t on yet. This chat may still run with Full access.";
 const SESSION_SETTINGS: ChatRunSettings = {
   ultracode: false,
   harnessId: "claude",
@@ -3964,6 +4010,7 @@ function chatTileTestTreeWithOptions(
           tileId="pane-test"
           isActive
         />
+        <ChangeHostDialogMount tabId={CHAT_TILE_TAB_ID} />
       </>
     ) : null,
     options.tabHostId,
@@ -4172,6 +4219,17 @@ async function waitForChatTileLoaded(): Promise<void> {
   await waitFor(() => {
     expect(screen.getByText("Host chat content")).not.toBeNull();
   });
+}
+
+/** The button is no dead one: a press sends nothing and says why. */
+function expectPressSays(button: HTMLButtonElement, reason: string): void {
+  const toastsBefore = toastTexts().length;
+  const sentBefore = chatHarness.sent.length;
+  expect(button.disabled).toBe(false);
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(button);
+  expect(chatHarness.sent).toHaveLength(sentBefore);
+  expect(toastTexts().slice(toastsBefore)).toEqual([reason]);
 }
 
 /**
@@ -10510,9 +10568,7 @@ describe("<ChatTile />", () => {
           "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this conversation stays readable.",
         ),
       ).toHaveLength(1);
-      expect(
-        screen.getAllByRole("button", { name: "Continue on another host" }),
-      ).toHaveLength(1);
+      expect(screen.getAllByRole("button", { name: "Clone" })).toHaveLength(1);
       expect(screen.getAllByRole("button", { name: "Details" })).toHaveLength(
         1,
       );
@@ -11753,7 +11809,10 @@ describe("<ChatTile />", () => {
       kind: "network-error",
       detail: "offline",
     });
+    // A failure's Details is drawn only while Settings can open.
+    setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
     onTestFinished(() => {
+      setSystemTabModalApi(null);
       listSandboxes.mockReset();
       runSandboxVerb.mockReset();
     });
@@ -15175,6 +15234,7 @@ describe("<ChatTile />", () => {
   it.each([
     ["a next-step suggestion", "/implementation-validation all"],
     ["Implement", "Implement"],
+    ["an edit's Send", "Send edit"],
   ] as const)(
     "holds %s until the chat's agent is installed",
     async (_name, label) => {
@@ -15190,29 +15250,101 @@ describe("<ChatTile />", () => {
           settings: SESSION_SETTINGS,
           messages: [
             hostUserMessage(),
-            label === "Implement"
-              ? planAssistantMessage()
-              : nextStepsAssistantMessage(),
+            ...(label === "Implement" ? [planAssistantMessage()] : []),
+            ...(label === "/implementation-validation all"
+              ? [nextStepsAssistantMessage()]
+              : []),
           ],
           activeTurn: null,
         });
       });
-      const button = (): HTMLButtonElement =>
-        label === "Implement"
-          ? screen.getByRole<HTMLButtonElement>("button", { name: "Implement" })
-          : getButtonContainingText(label);
+      if (label === "Send edit") {
+        await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
+      }
+      const button = (): HTMLButtonElement => {
+        if (label === "Send edit") return getButtonByAriaLabel(label);
+        if (label === "Implement") {
+          return screen.getByRole<HTMLButtonElement>("button", { name: label });
+        }
+        return getButtonContainingText(label);
+      };
+      const held = button();
+      const toastsBefore = toastTexts().length;
 
-      expect(button().disabled).toBe(true);
-      fireEvent.click(button());
+      expect(held.disabled).toBe(false);
+      expect(held.getAttribute("aria-disabled")).toBe("true");
+      act(() => held.focus());
+      fireEvent.click(held);
       expect(chatHarness.sent).toHaveLength(0);
+      expect(toastTexts().slice(toastsBefore)).toEqual([
+        "Preparing Claude Code… 40%",
+      ]);
 
       publishClaudeInstall({ status: "installed" });
 
-      expect(button().disabled).toBe(false);
-      fireEvent.click(button());
-      expect(chatHarness.sent).toHaveLength(1);
+      expect(document.activeElement).toBe(held);
+      expect(button()).toBe(held);
+      expect(held.getAttribute("aria-disabled")).toBeNull();
+      fireEvent.click(held);
+      expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
+        label === "Send edit" ? "editUserMessage" : "send",
+      ]);
     },
   );
+
+  it("says how to go on when the chat's agent failed to install", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    publishClaudeInstall({
+      status: "error",
+      reason: "network",
+      message: "Download failed",
+      retryAtMs: null,
+    });
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        activeTurn: null,
+      });
+    });
+    const toastsBefore = toastTexts().length;
+
+    fireEvent.click(getButtonContainingText("/implementation-validation all"));
+
+    expect(chatHarness.sent).toHaveLength(0);
+    expect(toastTexts().slice(toastsBefore)).toEqual([
+      "Claude Code setup failed - the download could not be reached. Retry when you're back online. In the agent picker, click Claude Code to retry or pick another agent.",
+    ]);
+  });
+
+  it("gives no install reason to a person who may only read the chat", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    publishClaudeInstall({ status: "downloading", percent: 40 });
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "viewer",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        activeTurn: null,
+      });
+    });
+    const step = getButtonContainingText("/implementation-validation all");
+    const toastsBefore = toastTexts().length;
+
+    expect(step.disabled).toBe(true);
+    expect(step.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(step);
+    expect(toastTexts().slice(toastsBefore)).toEqual([]);
+  });
 
   it("sends nothing from a folder dialog once the chat's agent starts installing, and says why", async () => {
     stageChatWorktreeDraft("/wt/a");
@@ -16879,6 +17011,64 @@ describe("<ChatTile />", () => {
       expect(chatDraftPlainText()).toBe("composedword");
     },
   );
+
+  it("keeps an offline computer's transcript until the cloud's copy is there, and keeps the box's text", async () => {
+    poolChatRoutingTestState.enabled = true;
+    poolChatRoutingTestState.directoryEnabled = true;
+    poolChatRoutingTestState.directoryConcluded = true;
+    poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
+    harness.teardown();
+    chatHarness.teardown();
+    harness.install(null, "editor");
+    chatHarness.installDeferred();
+    setLegendListScrollContainerScrollHeightOverride(700);
+    cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+    useComposerDraftStore.setState({ drafts: {} });
+    const authority = mountReadyNamedChatOwnerWithPool();
+    renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: "owner-1" });
+    await advanceLegendListTime(0);
+    const content = async (messageText: string, canAct: boolean) => {
+      act(() => {
+        const callbacks = chatHarness.callbacks();
+        callbacks.onConnectionStatus("open", null, null, null);
+        callbacks.onWindowedSnapshot(
+          poolWindowedSnapshot({
+            ownerUserId: "owner-1",
+            messageText,
+            canAct,
+          }),
+        );
+      });
+      await settleLegendList();
+    };
+    await content("Computer copy", true);
+    fireEvent.paste(screen.getByTestId("composer-editor"), {
+      clipboardData: {
+        files: [],
+        items: [],
+        types: ["text/plain"],
+        getData: (type: string) => (type === "text/plain" ? "kept words" : ""),
+      },
+    });
+    const connect = () =>
+      screen.getByRole("button", { name: "Connect a computer" });
+
+    act(() => {
+      authority.goCold(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+
+    expect(screen.getByText("Computer copy")).toBeTruthy();
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(connect()).toBeTruthy();
+
+    await content("Cloud copy", false);
+
+    expect(screen.getByText("Cloud copy")).toBeTruthy();
+    expect(screen.queryByText("Computer copy")).toBeNull();
+    expect(connect()).toBeTruthy();
+    expect(chatDraftPlainText()).toBe("kept words");
+  });
 
   it("ends the hold on a composing word when the box loses focus, with the word in the draft", async () => {
     poolChatRoutingTestState.enabled = true;
@@ -22228,7 +22418,19 @@ describe("<ChatTile />", () => {
     afterEach(() => {
       resetChatLiveMovesForTests();
       __resetAppLocalNotificationsStoreForTests();
+      closeChangeHost();
+      useEpicCanvasStore.getState().discardTabState(CHAT_TILE_TAB_ID);
     });
+
+    /** The dialog draws only while the chat has a tab on the task's canvas. */
+    function openThisChatTab(): void {
+      openMovedChatTab({
+        tabId: CHAT_TILE_TAB_ID,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        hostId: HOST_ID,
+      });
+    }
 
     function move(sourceHostId: string, targetHostId: string) {
       return {
@@ -22365,7 +22567,107 @@ describe("<ChatTile />", () => {
       },
     );
 
+    /** The destination closes this tile's chat: a move there ended without it. */
+    function closeForFailedMove(): void {
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "CHAT_MOVE_FAILED",
+              reason: "The move did not finish.",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+      });
+    }
+
+    it("moves the chat again from a failed move's Try again, waiting until the host takes it", async () => {
+      renderDestinationMidMove();
+      await screen.findByTestId("chat-live-move-status");
+      closeForFailedMove();
+      expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)?.accepted).toBe(false);
+      const retry = vi.fn(() => {
+        beginChatLiveMove({
+          ...move("host-source", HOST_ID),
+          carriedMessages: null,
+          carriedTranscriptWindow: null,
+          retry,
+        });
+      });
+      act(() => {
+        failChatLiveMove({
+          ...move("host-source", HOST_ID),
+          errorMessage: null,
+          retry,
+        });
+      });
+      const streams = chatHarness.streamCreations();
+
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(chatHarness.streamCreations()).toBe(streams);
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)?.phase).toBe("moving");
+
+      // Once the host has taken the move, that close is this move's failure.
+      act(() => {
+        completeChatLiveMoveRequest({
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          sourceHostId: "host-source",
+          ownerHostId: HOST_ID,
+          targetLabel: null,
+        });
+      });
+
+      expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)?.phase).toBe("failed");
+      expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)?.retry).toBe(retry);
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    });
+
+    it.each([
+      { tracked: "no tracked move", targetHostId: null },
+      { tracked: "a move to another host", targetHostId: "host-other" },
+    ])(
+      "opens the chat again from a failed move's Try again with $tracked",
+      async ({ targetHostId }) => {
+        chatHarness.installDeferred();
+        renderChatTile();
+        await advanceLegendListTime(0);
+        closeForFailedMove();
+        const retry = vi.fn();
+        if (targetHostId !== null) {
+          act(() => {
+            failChatLiveMove({
+              ...move("host-source", targetHostId),
+              errorMessage: null,
+              retry,
+            });
+          });
+        }
+        expect(
+          screen.getByText("This bot couldn’t move to the host."),
+        ).toBeTruthy();
+        expect(screen.getByText("The move did not finish.")).toBeTruthy();
+        const streams = chatHarness.streamCreations();
+
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+        expect(retry).not.toHaveBeenCalled();
+        expect(chatHarness.streamCreations()).toBe(streams + 1);
+      },
+    );
+
     it("shows a failed move with Retry and Change host, leaving the composer usable", async () => {
+      openThisChatTab();
       renderChatTile();
       await waitForChatTileLoaded();
       const retry = vi.fn();
@@ -22386,7 +22688,38 @@ describe("<ChatTile />", () => {
       fireEvent.click(screen.getByTestId("chat-live-move-change-host"));
       expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      expect(screen.queryByTestId("chat-live-move-failed")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByText("Couldn't move to Studio.")).toBeTruthy();
+    });
+
+    it("keeps the Change host dialog open while a new move starts and is refused", async () => {
+      openThisChatTab();
+      renderChatTile();
+      await waitForChatTileLoaded();
+      act(() => {
+        failChatLiveMove({
+          ...move(HOST_ID, "host-target"),
+          errorMessage: null,
+          retry: null,
+        });
+      });
+      fireEvent.click(screen.getByTestId("chat-live-move-change-host"));
+
+      act(() => {
+        beginChatLiveMove({
+          ...move(HOST_ID, "host-target"),
+          carriedMessages: null,
+          carriedTranscriptWindow: null,
+          retry: null,
+        });
+      });
+      expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
+
+      // A refused move leaves no move behind.
+      act(() => {
+        clearChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id);
+      });
+      expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
     });
 
     it("drops a failed move's banner on Dismiss", async () => {
@@ -22421,8 +22754,6 @@ describe("<ChatTile />", () => {
     const ON_AUTO: ChatRunSettings = { ...OWN, permissionMode: "auto" };
     const PICKED_MODEL = "claude-live, Thinking high";
     const AUTO_LABEL = "Auto — Experimental";
-    const LATE_LINE =
-      "Auto isn’t on yet. This chat may still run with Full access.";
 
     function catalogRow(
       id: GuiHarnessCatalogEntry["id"],
@@ -22687,7 +23018,8 @@ describe("<ChatTile />", () => {
         .keep(
           { ...chat, chatId: CHAT_ARTIFACT.id },
           { agent: null, permissionMode: "auto" },
-          { agent: null, permissionMode: "full_access" },
+          OWN,
+          null,
         );
 
       await sleepingChat(PERSONAL, OWN);
@@ -22793,6 +23125,10 @@ describe("<ChatTile />", () => {
           new Promise<{ updated: boolean }>((resolve) => {
             onTestFinished(() => resolve({ updated: true }));
           }),
+      },
+      {
+        answer: "takes no update",
+        write: () => Promise.resolve({ updated: false }),
       },
     ])(
       "shows the chat on Full access after ten seconds when the host $answer",
@@ -23049,6 +23385,17 @@ describe("<ChatTile />", () => {
       expect(writtenAgents().at(-1)).toEqual(["amp", "amp-live"]);
     });
 
+    /** The store of the live chat's session, as the app's driver has it. */
+    function liveSession(): ChatSessionStoreHandle["store"] {
+      const session = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        CHAT_ARTIFACT.id,
+        HOST_ID,
+      );
+      if (!session) throw new Error("the chat has no session");
+      return session.store;
+    }
+
     it("shows a model picked after the press all the time, and writes it only once the chat shows the held message", async () => {
       const asleep = await sleepingChat(PERSONAL, OWN);
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -23073,7 +23420,11 @@ describe("<ChatTile />", () => {
             chatId: CHAT_ARTIFACT.id,
             hostId: HOST_ID,
           },
-          messageId,
+          {
+            messageId,
+            settings: OWN,
+            answeredOver: liveSession().getState().chat,
+          },
         );
         usePendingSandboxSendStore.setState({ sends: {} });
       });
@@ -23119,6 +23470,316 @@ describe("<ChatTile />", () => {
 
       expect(composer().catalogSelection.harnessId).toBe("claude");
       expect(writtenAgents().at(-1)).toEqual(["claude", "claude-live"]);
+    });
+
+    const THIS_CHAT = {
+      userId: "owner-1",
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      hostId: HOST_ID,
+    };
+    const AUTO_PICK = { agent: null, permissionMode: "auto" } as const;
+
+    /** The tile's text a second after the host refuses the chat's stream. */
+    function hostCloses(code: string): void {
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code,
+              reason: "The chat could not be opened.",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+      });
+    }
+
+    async function textOfRefusedChat(code: string): Promise<string | null> {
+      const rendered = await wakingTile();
+      hostCloses(code);
+      await advanceLegendListTime(1_000);
+      const text = rendered.container.textContent;
+      rendered.unmount();
+      return text;
+    }
+
+    it.each([
+      "CHAT_STORE_UNUSABLE",
+      "CHAT_NOT_VISIBLE",
+      HOST_OLDER_THAN_DATA_FATAL_CODE,
+    ])(
+      "shows a chat refused with %s before it loaded as it does without a pick",
+      async (code) => {
+        const without = await textOfRefusedChat(code);
+        resetHostOlderThanDataRefusalsForTests();
+        useKeptPicksStore.getState().keep(THIS_CHAT, AUTO_PICK, OWN, null);
+
+        expect(await textOfRefusedChat(code)).toBe(without);
+      },
+    );
+
+    it("shows the chat at once when the host closes one that a kept Auto holds closed", async () => {
+      useKeptPicksStore.getState().keep(THIS_CHAT, AUTO_PICK, OWN, null);
+      workspaceRpcTestState.answerSettingsWrite = () =>
+        new Promise((resolve) => {
+          onTestFinished(() => resolve({ updated: true }));
+        });
+      await wakingTile();
+      hostShows({ ...IDLE, settings: OWN });
+      await advanceLegendListTime(1_000);
+      const preContent = `chat-tile-pre-content-${CHAT_ARTIFACT.id}`;
+      expect(screen.getByTestId(preContent)).toBeTruthy();
+
+      hostCloses(HOST_OLDER_THAN_DATA_FATAL_CODE);
+      await settleLegendList();
+
+      expect(screen.queryByTestId(preContent)).toBeNull();
+      expect(screen.getByText("Host chat content")).toBeTruthy();
+    });
+
+    it("opens a chat whose agent knows no Auto at once, on Full access, and says Auto is not on", async () => {
+      harnessCatalogTestState.harnesses = [
+        {
+          ...catalogRow("claude", EVERY_MODE, "claude-live"),
+          models: [
+            modelCatalogRow("claude", "claude-live"),
+            modelCatalogRow("claude", "claude-other"),
+          ],
+        },
+        catalogRow("cursor", ["full_access"], "composer-live"),
+      ];
+      const asleep = await sleepingChat(PERSONAL, {
+        ...OWN,
+        harnessId: "claude",
+        model: "claude-live",
+      });
+      act(() => composer().controls.selectModel("claude", "claude-other"));
+      act(() => composer().controls.setPermission("auto"));
+      asleep.unmount();
+
+      await wake({ ...OWN, harnessId: "cursor", model: "composer-live" });
+
+      expect(
+        screen.queryByTestId(`chat-tile-pre-content-${CHAT_ARTIFACT.id}`),
+      ).toBeNull();
+      expect(getButtonByAriaLabel("Full access")).toBeTruthy();
+      expect(screen.getByText(LATE_LINE)).toBeTruthy();
+      expect(workspaceRpcTestState.settingsWrites).toEqual([]);
+    });
+
+    it("shows the cloud's copy at once with Auto kept, and the live chat of the same tile only once the host has Auto", async () => {
+      let take: () => void = () => undefined;
+      workspaceRpcTestState.answerSettingsWrite = () =>
+        new Promise((resolve) => {
+          take = () => resolve({ updated: true });
+        });
+      // jsdom draws no transcript row without a height.
+      setLegendListScrollContainerScrollHeightOverride(700);
+      const tabId = "team-chat-kept-auto";
+      // The viewer started this team chat, so the cloud's copy takes their
+      // messages and shows its box.
+      cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+      cloudChatListTestState.creatorUserId = "owner-1";
+      cloudChatListTestState.ownerUserId = "env_team";
+      taskSandboxTestState.sandboxes = [
+        sandboxSummaryFixture({
+          hostId: HOST_ID,
+          state: "stopped",
+          environmentId: "team-env",
+        }),
+      ];
+      poolComposerActionsTestState.auth.getTeamEnvironment.mockResolvedValue({
+        kind: "ok",
+        environmentId: "team-env",
+      });
+      poolComposerActionsTestState.account.user = userWith(
+        userSubscription({
+          totalPlanCredits: 100,
+          consumedFromPlan: 0,
+          bonusCredits: 0,
+          consumedFromBonus: 0,
+          bundleRemaining: 100,
+        }),
+        [teamSubscription(100)],
+      );
+      sandboxCatalogueTestState.catalogue = { providers: [] };
+      const { node } = placeFreshPoolTile(tabId, "env_team");
+      useKeptPicksStore
+        .getState()
+        .keep({ ...THIS_CHAT, chatId: node.id }, AUTO_PICK, OWN, null);
+      function snapshot(messageText: string, canAct: boolean) {
+        const frame = poolWindowedSnapshot({
+          ownerUserId: "env_team",
+          messageText,
+          canAct,
+        });
+        return {
+          ...frame,
+          snapshot: {
+            ...frame.snapshot,
+            chat: { ...frame.snapshot.chat, settings: OWN },
+          },
+        };
+      }
+      const { opened, setTeamServing } = mountedPoolWire(
+        node,
+        true,
+        tabId,
+        null,
+      );
+      await advanceLegendListTime(0);
+
+      act(() =>
+        opened[0].session.emit(snapshot("The cloud's copy", false), null),
+      );
+      await settleLegendList();
+
+      expect(screen.getByText("The cloud's copy")).toBeTruthy();
+      expect(getButtonByAriaLabel(AUTO_LABEL)).toBeTruthy();
+      await advanceLegendListTime(11_000);
+      expect(screen.queryByText(LATE_LINE)).toBeNull();
+
+      act(() => setTeamServing("live"));
+      await advanceLegendListTime(0);
+      act(() => opened[1].session.emit(snapshot("The live chat", true), null));
+      await settleLegendList();
+
+      expect(screen.queryByText("The live chat")).toBeNull();
+
+      act(() => take());
+      await settleLegendList();
+
+      expect(screen.getByText("The live chat")).toBeTruthy();
+      expect(getButtonByAriaLabel(AUTO_LABEL)).toBeTruthy();
+    });
+
+    async function keepUnlistedProvider(own: ChatRunSettings): Promise<void> {
+      harnessCatalogTestState.harnesses = [
+        ...harnessCatalogTestState.harnesses,
+        unlisted("opencode"),
+      ];
+      const asleep = await sleepingChat(PERSONAL, own);
+      act(() => composer().controls.switchHarness("opencode"));
+      asleep.unmount();
+    }
+
+    it.each([
+      [
+        "a next-step suggestion",
+        nextStepsAssistantMessage,
+        () => getButtonContainingText("/implementation-validation all"),
+      ],
+      [
+        "Implement",
+        planAssistantMessage,
+        () =>
+          screen.getByRole<HTMLButtonElement>("button", { name: "Implement" }),
+      ],
+      [
+        "an edited message",
+        nextStepsAssistantMessage,
+        async () => {
+          await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
+          return getButtonByAriaLabel("Send edit");
+        },
+      ],
+    ] as const)(
+      "does not send %s while a kept provider has no listed models, and says why",
+      async (_name, answer, button) => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, true);
+        await keepUnlistedProvider(OWN);
+        await wakingTile();
+        hostShows({
+          ...IDLE,
+          settings: OWN,
+          messages: [hostUserMessage(), answer()],
+        });
+        await settleLegendList();
+
+        expectPressSays(
+          await button(),
+          "The agent's model is loading — try again in a moment.",
+        );
+      },
+    );
+
+    it("refuses a next step confirmed after a provider with no listed models was picked, and says why", async () => {
+      harnessCatalogTestState.harnesses = [
+        ...harnessCatalogTestState.harnesses,
+        unlisted("opencode"),
+      ];
+      const asleep = await sleepingChat(PERSONAL, ON_AUTO);
+      act(() => composer().controls.setPermission("full_access"));
+      asleep.unmount();
+      stageChatWorktreeDraft("/wt/a");
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      await wakingTile();
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: ON_AUTO,
+          messages: [hostUserMessage(), nextStepsAssistantMessage()],
+          activeTurn: null,
+          managedCommands: [runningShellOnProject()],
+        });
+      });
+      await settleLegendList();
+      fireEvent.click(
+        getButtonContainingText("/implementation-validation all"),
+      );
+      expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
+
+      act(() => composer().controls.switchHarness("opencode"));
+      await advanceLegendListTime(0);
+      const toastsBefore = toastTexts().length;
+      fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+      expect(sentFrames("send")).toEqual([]);
+      expect(toastTexts().slice(toastsBefore)).toContain(
+        "The agent's model is loading — try again in a moment.",
+      );
+    });
+
+    it("ends a provider picked over the copy when the chat got another model before that provider's models were listed", async () => {
+      harnessCatalogTestState.harnesses = [
+        ...harnessCatalogTestState.harnesses,
+        unlisted("opencode"),
+      ];
+      const handle = await closedChat(OWN);
+      const copy = await showCopy(PERSONAL, handle);
+      act(() => composer().controls.switchHarness("opencode"));
+      const moved: ChatRunSettings = { ...OWN, model: "other-model" };
+      hostShows({ ...IDLE, settings: moved });
+      await advanceLegendListTime(0);
+      harnessCatalogTestState.harnesses = harnessCatalogTestState.harnesses.map(
+        (row) =>
+          row.id === "opencode"
+            ? catalogRow("opencode", EVERY_MODE, "open-live")
+            : row,
+      );
+      hostShows({ ...IDLE, settings: moved });
+      await advanceLegendListTime(0);
+      expect(
+        Object.values(useKeptPicksStore.getState().byChat).map(
+          (kept) => kept.agent?.model,
+        ),
+      ).toEqual(["open-live"]);
+      copy.unmount();
+
+      await wake(moved);
+
+      expect(useKeptPicksStore.getState().byChat).toEqual({});
+      expect(writtenAgents()).toEqual([]);
     });
   });
 
@@ -23174,9 +23835,8 @@ describe("<ChatTile />", () => {
       taskSandboxTestState.personalEnvironmentId = PERSONAL_SANDBOX_ENVIRONMENT;
       taskSandboxTestState.sandboxes = [first];
       sandboxCatalogueTestState.catalogue = { providers: [] };
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 } },
-      });
+      const queryClient = createAppQueryClient();
+      onTestFinished(() => queryClient.clear());
       const view = render(chatTileTestTree(queryClient, true, CHAT_ARTIFACT));
       await waitForChatTileLoaded();
       return { ...view, queryClient };
@@ -23280,6 +23940,185 @@ describe("<ChatTile />", () => {
       return mounted;
     }
 
+    /** Claude with two models and Auto, as the box offers it. */
+    function offerAutoOnClaude(): void {
+      // The line Auto is offered from.
+      recordNegotiatedHostManifest(HOST_ID, {
+        "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
+      });
+      harnessCatalogTestState.toolbarModelsReady = true;
+      harnessCatalogTestState.harnesses = [
+        {
+          ...harnessCatalogRow({
+            id: "claude",
+            supportedPermissionModes: ["supervised", "full_access", "auto"],
+          }),
+          models: [
+            modelCatalogRow("claude", "claude-live"),
+            modelCatalogRow("claude", "claude-other"),
+          ],
+        },
+      ];
+      onTestFinished(() => {
+        useKeptPicksStore.setState({ byChat: {} });
+        workspaceRpcTestState.answerSettingsWrite = null;
+      });
+    }
+
+    function controls() {
+      const focused = getFocusedComposerControls();
+      if (focused === null) throw new Error("expected composer controls");
+      return focused.controls;
+    }
+
+    it("shows Auto and writes it again when a pick made as the sandbox suspended did not arrive", async () => {
+      offerAutoOnClaude();
+      const { queryClient } = await suspendUnder({
+        messages: [hostUserMessage()],
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+      });
+      let lose: () => void = () => undefined;
+      workspaceRpcTestState.answerSettingsWrite = () =>
+        new Promise((_resolve, reject) => {
+          lose = () => reject(new Error("the connection closed"));
+        });
+      workspaceRpcTestState.writtenRunSettings.length = 0;
+
+      act(() => controls().setPermission("auto"));
+      await advanceLegendListTime(0);
+      const onAuto = { ...SESSION_SETTINGS, permissionMode: "auto" };
+      expect(workspaceRpcTestState.writtenRunSettings).toEqual([onAuto]);
+      expect(
+        Object.values(useKeptPicksStore.getState().byChat).map(
+          (kept) => kept.permissionMode,
+        ),
+      ).toEqual(["auto"]);
+
+      // The host never answers: the write fails with the connection.
+      workspaceRpcTestState.answerSettingsWrite = null;
+      await act(async () => {
+        chatHarness
+          .callbacks()
+          .onConnectionStatus("reconnecting", null, null, null);
+        lose();
+        await Promise.resolve();
+      });
+      await listAnswers(queryClient, boxRow({ state: "suspended" }));
+      await listAnswers(queryClient, boxRow({ state: "awake" }));
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: SESSION_SETTINGS,
+          messages: [hostUserMessage()],
+          activeTurn: null,
+        });
+      });
+      await settleLegendList();
+
+      expect(getButtonByAriaLabel("Auto — Experimental")).toBeTruthy();
+      expect(workspaceRpcTestState.writtenRunSettings).toEqual([
+        onAuto,
+        onAuto,
+      ]);
+    });
+
+    it("takes a write the host answered as made: no line while the sandbox suspends, after a refused suspend, or in a reopened tile", async () => {
+      offerAutoOnClaude();
+      const mounted = await suspendUnder({
+        messages: [hostUserMessage()],
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+      });
+      act(() => controls().setPermission("auto"));
+      await advanceLegendListTime(11_000);
+      expect(screen.queryByText(LATE_LINE)).toBeNull();
+
+      // The suspend was refused: the same session, and no newer record.
+      await listAnswers(mounted.queryClient, boxRow({ state: "awake" }));
+      await advanceLegendListTime(11_000);
+      expect(screen.queryByText(LATE_LINE)).toBeNull();
+
+      mounted.unmount();
+      render(chatTileTestTree(mounted.queryClient, true, CHAT_ARTIFACT));
+      await advanceLegendListTime(0);
+
+      expect(
+        screen.queryByTestId(`chat-tile-pre-content-${CHAT_ARTIFACT.id}`),
+      ).toBeNull();
+      expect(screen.queryByText(LATE_LINE)).toBeNull();
+    });
+
+    it.each([
+      {
+        answer: "takes no update",
+        write: () => Promise.resolve({ updated: false }),
+      },
+      {
+        answer: "refuses",
+        write: () => Promise.reject(new Error("refused")),
+      },
+    ])(
+      "keeps Auto and says it is not on after ten seconds when the host $answer the write made as the sandbox suspended",
+      async ({ write }) => {
+        offerAutoOnClaude();
+        await suspendUnder({
+          messages: [hostUserMessage()],
+          queueItems: [],
+          settings: SESSION_SETTINGS,
+        });
+        workspaceRpcTestState.answerSettingsWrite = write;
+        act(() => controls().setPermission("auto"));
+        await advanceLegendListTime(10_000);
+
+        expect(screen.getByText(LATE_LINE)).toBeTruthy();
+        expect(
+          Object.values(useKeptPicksStore.getState().byChat).map(
+            (kept) => kept.permissionMode,
+          ),
+        ).toEqual(["auto"]);
+      },
+    );
+
+    it("never writes Auto with the old model after a model picked while awake", async () => {
+      offerAutoOnClaude();
+      const { queryClient } = await mountOverSandbox(
+        boxRow({ state: "awake" }),
+      );
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: SESSION_SETTINGS,
+          messages: [hostUserMessage()],
+          activeTurn: null,
+        });
+      });
+      await settleLegendList();
+      workspaceRpcTestState.writtenRunSettings.length = 0;
+      act(() => controls().selectModel("claude", "claude-other"));
+      await advanceLegendListTime(0);
+      expect(
+        workspaceRpcTestState.writtenRunSettings.map((sent) => sent.model),
+      ).toEqual(["claude-other"]);
+
+      await listAnswers(queryClient, boxRow({ state: "suspending" }));
+      workspaceRpcTestState.writtenRunSettings.length = 0;
+      act(() => controls().setPermission("auto"));
+      await settleLegendList();
+
+      expect(
+        workspaceRpcTestState.writtenRunSettings.map((sent) => [
+          sent.model,
+          sent.permissionMode,
+        ]),
+      ).toEqual([["claude-other", "auto"]]);
+    });
+
     describe("one message box through a sandbox's sleep and wake", () => {
       const TEAM_ENVIRONMENT = "team-env";
 
@@ -23320,6 +24159,19 @@ describe("<ChatTile />", () => {
        * sandbox rests and by the sandbox while the server calls it live.
        */
       async function mountTeamSandboxChat(first: SandboxSummary) {
+        return mountTeamSandboxTile(
+          first,
+          { ...CHAT_ARTIFACT, ownerUserId: "env_team" },
+          null,
+        );
+      }
+
+      /** `tabId` draws the tile from that canvas tab, and `node` from the tree. */
+      async function mountTeamSandboxTile(
+        first: SandboxSummary,
+        node: typeof CHAT_ARTIFACT & { readonly ownerUserId?: string },
+        tabId: string | null,
+      ) {
         installResolvedToolbarCatalog();
         setLegendListScrollContainerScrollHeightOverride(700);
         const list = sandboxList(first);
@@ -23336,6 +24188,7 @@ describe("<ChatTile />", () => {
           usePendingSandboxSendStore.setState({ sends: {} });
           useStagedSandboxStore.getState().clearAll();
           useWokenSandboxStore.setState({ byHostId: {} });
+          remoteSessionTestState.hostIds.clear();
         });
         sandboxCatalogueTestState.catalogue = { providers: [] };
         poolComposerActionsTestState.account.user = userWith(
@@ -23351,12 +24204,7 @@ describe("<ChatTile />", () => {
         cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
         cloudChatListTestState.creatorUserId = "owner-1";
         cloudChatListTestState.ownerUserId = "env_team";
-        const mounted = mountedPoolWire(
-          { ...CHAT_ARTIFACT, ownerUserId: "env_team" },
-          true,
-          null,
-          null,
-        );
+        const mounted = mountedPoolWire(node, true, tabId, null);
         const sessionOf = (hostId: string): FakeStreamSession => {
           const open = mounted.opened.findLast((o) => o.hostId === hostId);
           if (open === undefined) throw new Error(`no session with ${hostId}`);
@@ -23415,6 +24263,13 @@ describe("<ChatTile />", () => {
           sessionOf,
           emit,
           serves,
+          sessionComes: () => {
+            act(() => {
+              remoteSessionTestState.hostIds.add(HOST_ID);
+              for (const listener of [...remoteSessionTestState.listeners])
+                listener();
+            });
+          },
           cloudFrame,
           hostFrame,
           cloudCopy,
@@ -23491,6 +24346,344 @@ describe("<ChatTile />", () => {
         fireEvent.keyDown(editor, { key: "z", code: "KeyZ", ctrlKey: true });
         expect(typed()).not.toBe("abcde");
         expect("abcde".startsWith(typed())).toBe(true);
+      });
+
+      /** A tile with no owner key, over a chat the team sandbox's record names. */
+      async function mountUntaggedTile() {
+        harness.teardown();
+        harness.install(
+          {
+            ...SEED,
+            chats: [
+              listedChatRecord({
+                chatId: CHAT_ARTIFACT.id,
+                title: CHAT_ARTIFACT.name,
+                parentChatId: null,
+                ownerUserId: "env_team",
+                originHostId: HOST_ID,
+                docResident: true,
+              }),
+            ],
+          },
+          "editor",
+        );
+        const tabId = "untagged-tab";
+        const canvas = useEpicCanvasStore.getState();
+        canvas.openEpicTabWithId(tabId, EPIC_ID, "Task");
+        onTestFinished(() => {
+          useEpicCanvasStore.getState().discardTabState(tabId);
+        });
+        canvas.openTileInTab(tabId, CHAT_ARTIFACT);
+        const chat = await mountTeamSandboxTile(
+          teamRow("awake"),
+          CHAT_ARTIFACT,
+          tabId,
+        );
+        const ownerKey = () =>
+          Object.values(
+            useEpicCanvasStore.getState().canvasByTabId[tabId]
+              ?.tilesByInstanceId ?? {},
+          ).map((ref) =>
+            ref?.type === "chat" ? (ref.ownerUserId ?? null) : null,
+          );
+        return { ...chat, ownerKey };
+      }
+
+      it("gives a tile with no owner key the one its chat's record names, so its creator keeps a box while the sandbox sleeps", async () => {
+        const chat = await mountUntaggedTile();
+        await chat.serves("live");
+        await chat.hostCopy();
+        expect(chat.ownerKey()).toEqual(["env_team"]);
+
+        await sandboxGoesToSleep(chat);
+        await chat.cloudCopy();
+
+        expect(screen.getByText("Cloud copy")).toBeTruthy();
+        expect(box()).toBeTruthy();
+      });
+
+      /** The awake chat with a waiting message open for editing, changed. */
+      async function mountEditingAWaitingMessage() {
+        setCourierDetailedView(CHAT_ARTIFACT.id, true);
+        const chat = await mountAwakeChat();
+        const listing = (items: ReadonlyArray<ChatQueuedItem>) => {
+          const frame = chat.hostFrame();
+          return chat.emit(HOST_ID, {
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              queue: { status: "idle", items: [...items] },
+            },
+          });
+        };
+        await listing([queuedBehindTheTurn]);
+        fireEvent.click(
+          screen.getByRole("button", { name: "Edit queued message" }),
+        );
+        pasteIntoBox(" changed");
+        const { runSandboxVerb } = poolComposerActionsTestState.auth;
+        runSandboxVerb.mockImplementation(() => new Promise(() => undefined));
+        onTestFinished(() => {
+          runSandboxVerb.mockReset();
+        });
+        const edits = () =>
+          chat.opened
+            .flatMap((o) => o.session.sentFrames)
+            .filter((frame) => frame.kind === "queueEdit");
+        const sleepAndWake = async (items: ReadonlyArray<ChatQueuedItem>) => {
+          await chat.rows(teamRow("awake"));
+          await chat.serves("live");
+          await listing(items);
+        };
+        return { ...chat, edits, sleepAndWake, text: boxText() };
+      }
+
+      it("keeps an open edit through the sandbox's sleep and wake, starts it on Send, and saves once it is back", async () => {
+        const chat = await mountEditingAWaitingMessage();
+        const editor = box();
+        const toasts = toastTexts().length;
+
+        await sandboxGoesToSleep(chat);
+        await chat.cloudCopy();
+
+        expect(box()).toBe(editor);
+        expect(boxText()).toBe(chat.text);
+        expect(toastTexts().slice(toasts)).toEqual([]);
+        expect(sendIsOff()).toBe(false);
+        fireEvent.click(sendButton());
+        await advanceLegendListTime(0);
+        // The press started the sandbox: Send now waits for it.
+        expect(await refusalShown()).toContain(
+          `You can send once ${SANDBOX_NAME} is awake.`,
+        );
+        expect(chat.edits()).toEqual([]);
+        expect(boxText()).toBe(chat.text);
+
+        await chat.sleepAndWake([queuedBehindTheTurn]);
+        expect(box()).toBe(editor);
+        fireEvent.click(sendButton());
+        await advanceLegendListTime(0);
+
+        expect(chat.edits()).toHaveLength(1);
+      });
+
+      it("keeps the changed text as a draft, with a notice, when the message has left the queue by the wake", async () => {
+        const chat = await mountEditingAWaitingMessage();
+        await sandboxGoesToSleep(chat);
+        await chat.cloudCopy();
+        const toasts = toastTexts().length;
+
+        await chat.sleepAndWake([]);
+        // Another window cancelled it while the sandbox slept.
+        act(() =>
+          chat.sessionOf(HOST_ID).emit(
+            {
+              kind: "eventAppended",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ARTIFACT.id,
+              event: {
+                eventId: "event-queue-cancelled",
+                type: "queue.cancelled",
+                timestamp: 20,
+                clientActionId: null,
+                actor: null,
+                message: null,
+                turnId: null,
+                messageId: queuedBehindTheTurn.messageId,
+                queueItemId: queuedBehindTheTurn.queueItemId,
+                approvalId: null,
+                blockId: null,
+                severity: "info",
+                metadata: {},
+              },
+            },
+            null,
+          ),
+        );
+        await settleLegendList();
+
+        // The box of a finished edit is a new one, with the text.
+        expect(boxText()).toContain(chat.text);
+        expect(toastTexts().slice(toasts)).toEqual([
+          expect.stringContaining("removed"),
+        ]);
+        expect(chat.edits()).toEqual([]);
+      });
+
+      it("keeps the cloud's copy until the host has an Auto picked over the sleeping sandbox", async () => {
+        recordNegotiatedHostManifest(HOST_ID, {
+          "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
+        });
+        const written = Promise.withResolvers<{ updated: boolean }>();
+        workspaceRpcTestState.answerSettingsWrite = () => written.promise;
+        onTestFinished(() => {
+          workspaceRpcTestState.answerSettingsWrite = null;
+          useKeptPicksStore.setState({ byChat: {} });
+        });
+        const chat = await mountTeamSandboxChat(teamRow("suspended"));
+        harnessCatalogTestState.harnesses = [
+          {
+            ...harnessCatalogRow({
+              id: "codex",
+              supportedPermissionModes: ["supervised", "full_access", "auto"],
+            }),
+            models: [modelCatalogRow("codex", "queued-model")],
+          },
+        ];
+        await chat.cloudCopy();
+        const editor = box();
+        act(() => {
+          const composer = getFocusedComposerControls();
+          if (composer === null) throw new Error("expected composer controls");
+          composer.controls.setPermission("auto");
+        });
+        await chat.rows(teamRow("awake"));
+        await chat.serves("live");
+        const frame = chat.hostFrame();
+        const hostRuns = (permissionMode: ChatRunSettings["permissionMode"]) =>
+          chat.emit(HOST_ID, {
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              chat: {
+                ...frame.snapshot.chat,
+                settings: { ...SESSION_SETTINGS, permissionMode },
+              },
+            },
+          });
+
+        await hostRuns("full_access");
+
+        expect(screen.getByText("Cloud copy")).toBeTruthy();
+        expect(box()).toBe(editor);
+
+        written.resolve({ updated: true });
+        await hostRuns("auto");
+
+        expect(screen.getByText("Host copy")).toBeTruthy();
+        expect(box()).toBe(editor);
+      });
+
+      const LATE = `${SANDBOX_NAME} is running, but Traycer can’t connect`;
+
+      it("says after two minutes that it can't connect, keeps the box, and turns Send on once the host's copy is there", async () => {
+        const chat = await mountWakingChat();
+        const editor = box();
+
+        await advanceLegendListTime(119_000);
+        expect(screen.getByText(CONNECTING)).toBeTruthy();
+        await advanceLegendListTime(2_000);
+
+        expect(screen.getByText(LATE)).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
+        expect(box()).toBe(editor);
+        expect(sendIsOff()).toBe(true);
+
+        chat.sessionComes();
+        await advanceLegendListTime(0);
+        // There is a session, and the host's copy is not here yet.
+        expect(screen.getByText("Cloud copy")).toBeTruthy();
+        expect(box()).toBe(editor);
+        await chat.hostCopy();
+
+        expect(screen.queryByText(LATE)).toBeNull();
+        expect(box()).toBe(editor);
+        expect(sendIsOff()).toBe(false);
+      });
+
+      it("stops waiting 10 seconds after a late session that brings no copy", async () => {
+        const chat = await mountWakingChat();
+        await advanceLegendListTime(121_000);
+        chat.sessionComes();
+
+        await advanceLegendListTime(9_000);
+        expect(screen.getByText(CONNECTING)).toBeTruthy();
+        await advanceLegendListTime(2_000);
+
+        expect(screen.queryByText(CONNECTING)).toBeNull();
+        expect(screen.queryByText(LATE)).toBeNull();
+      });
+
+      it("shows today's screen after two minutes for a chat the awake sandbox has dropped, though there is a session with it", async () => {
+        const chat = await mountTeamSandboxChat(teamRow("suspended"));
+        await chat.cloudCopy();
+        chat.sessionComes();
+        await chat.rows(teamRow("awake"));
+        expect(screen.getByText(CONNECTING)).toBeTruthy();
+
+        await advanceLegendListTime(121_000);
+
+        expect(screen.queryByText(CONNECTING)).toBeNull();
+        expect(screen.queryByText(LATE)).toBeNull();
+      });
+
+      it("shows today's screen in a window loaded after the wake", async () => {
+        const chat = await mountTeamSandboxChat(teamRow("awake"));
+        await chat.cloudCopy();
+        expect(screen.queryByText(CONNECTING)).toBeNull();
+
+        await advanceLegendListTime(121_000);
+
+        expect(screen.queryByText(CONNECTING)).toBeNull();
+        expect(screen.queryByText(LATE)).toBeNull();
+      });
+
+      it("lists from the sandbox as soon as there is a session with it, while the cloud's copy is still shown", async () => {
+        const chat = await mountWakingChat();
+        const partial = `The rest is listed once ${SANDBOX_NAME} is running.`;
+        pasteIntoBox(" @");
+        await advanceLegendListTime(0);
+        expect(screen.getByText(partial)).toBeTruthy();
+
+        chat.sessionComes();
+        await advanceLegendListTime(0);
+
+        expect(screen.getByText("Cloud copy")).toBeTruthy();
+        expect(screen.queryByText(partial)).toBeNull();
+      });
+
+      it("tells a member who may not write that it is connecting, where a box would be", async () => {
+        const chat = await mountTeamSandboxChat(teamRow("suspended"));
+        cloudChatListTestState.creatorUserId = "someone-else";
+        cloudReadOfWriters("idle");
+        await chat.cloudCopy();
+        expect(screen.queryByTestId("composer-editor")).toBeNull();
+
+        await chat.rows(teamRow("awake"));
+
+        const line = screen.getByText(CONNECTING);
+        expect(screen.queryByTestId("composer-editor")).toBeNull();
+        // The read-only notice that takes the box's place, not the footer.
+        expect(line.closest("[data-mobile-shell-touch-scope]")).not.toBeNull();
+      });
+
+      it("keeps the box when a simple question comes to stand above it", async () => {
+        const chat = await mountAwakeChat();
+        const editor = box();
+        const frame = poolWindowedSnapshot({
+          ownerUserId: "env_team",
+          hostId: HOST_ID,
+          messageText: "Host copy",
+          canAct: true,
+          additionalMessages: [streamingInterviewAssistantMessage()],
+        });
+        const activeTurn = runningActiveTurn();
+
+        await chat.emit(HOST_ID, {
+          ...frame,
+          snapshot: {
+            ...frame.snapshot,
+            worktreeBinding: testWorktreeBinding(),
+            activeTurn,
+            runStatus: runStatusForActiveTurn(activeTurn),
+            pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+          },
+        });
+
+        await screen.findByRole("region", { name: "Question from the agent" });
+        expect(box()).toBe(editor);
       });
 
       it.each(["the server's answer", "a dropped connection"] as const)(
@@ -23713,23 +24906,6 @@ describe("<ChatTile />", () => {
           },
         },
         {
-          end: "the account changes",
-          happen: async () => {
-            const { profile } = useAuthStore.getState();
-            if (profile === null) throw new Error("expected a signed-in user");
-            act(() =>
-              useAuthStore.setState({
-                profile: { ...profile, userId: "another-viewer" },
-                contextMetadata: {
-                  userId: "another-viewer",
-                  username: "Other viewer",
-                },
-              }),
-            );
-            await advanceLegendListTime(0);
-          },
-        },
-        {
           end: "the shown session loses the task",
           happen: async (chat: TeamSandboxChat) => {
             const frame = chat.cloudFrame();
@@ -23921,6 +25097,29 @@ describe("<ChatTile />", () => {
       expect(chatHarness.sent).toHaveLength(0);
     });
 
+    it("puts a file picked over an awake sandbox up once, and keeps Send on", async () => {
+      poolChatRoutingTestState.sandboxSessionReady = true;
+      onTestFinished(() => {
+        poolChatRoutingTestState.sandboxSessionReady = false;
+      });
+      await mountOverSandbox(boxRow({ state: "awake" }));
+      const uploads = () =>
+        workspaceRpcTestState.methods.filter(
+          (method) => method === "drafts.putBlob",
+        );
+      const before = uploads().length;
+
+      attachToBox([
+        new File(["%PDF"], "report.pdf", { type: "application/pdf" }),
+      ]);
+      await screen.findByLabelText("Attached file report.pdf");
+
+      await waitFor(() => expect(uploads()).toHaveLength(before + 1));
+      await advanceLegendListTime(1_000);
+      expect(uploads()).toHaveLength(before + 1);
+      expect(sendButton().getAttribute("aria-disabled")).not.toBe("true");
+    });
+
     it("takes typing, a pasted image and an open model picker while the sandbox resumes", async () => {
       // A pasted image is kept in IndexedDB, which jsdom lacks.
       vi.stubGlobal("indexedDB", new IDBFactory());
@@ -23977,16 +25176,49 @@ describe("<ChatTile />", () => {
           settings: SESSION_SETTINGS,
         });
 
-        expect(button().disabled).toBe(true);
-        fireEvent.click(button());
-        expect(chatHarness.sent).toHaveLength(0);
+        expectPressSays(button(), ANY_MOMENT);
 
         await listAnswers(queryClient, boxRow({ state: "awake" }));
-        expect(sendButton().getAttribute("aria-disabled")).not.toBe("true");
+        expect(button().getAttribute("aria-disabled")).toBeNull();
         fireEvent.click(button());
         expect(chatHarness.sent.map((frame) => frame.kind)).toEqual(["send"]);
       },
     );
+
+    it("keeps a send the folder dialog asked about while the sandbox suspends, and sends it once it is awake", async () => {
+      stageChatWorktreeDraft("/wt/a");
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const { queryClient } = await mountOverSandbox(
+        boxRow({ state: "awake" }),
+      );
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: SESSION_SETTINGS,
+          messages: [hostUserMessage()],
+          activeTurn: null,
+          managedCommands: [runningShellOnProject()],
+        });
+      });
+      await settleLegendList();
+      fireEvent.click(sendButton());
+      expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
+
+      await listAnswers(queryClient, boxRow({ state: "suspending" }));
+      const toastsBefore = toastTexts().length;
+      fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+      expect(chatHarness.sent).toHaveLength(0);
+      expect(screen.getByTestId("teardown-commit-dialog")).toBeTruthy();
+      expect(toastTexts().slice(toastsBefore)).toContain(ANY_MOMENT);
+
+      await listAnswers(queryClient, boxRow({ state: "awake" }));
+      fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+      expect(chatHarness.sent.map((frame) => frame.kind)).toEqual(["send"]);
+    });
 
     it("keeps an edited message's Save off while the sandbox suspends", async () => {
       const { queryClient } = await suspendUnder({
@@ -23996,12 +25228,12 @@ describe("<ChatTile />", () => {
       });
       await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
 
-      expect(getButtonByAriaLabel("Send edit").disabled).toBe(true);
-      fireEvent.click(getButtonByAriaLabel("Send edit"));
-      expect(chatHarness.sent).toHaveLength(0);
+      expectPressSays(getButtonByAriaLabel("Send edit"), ANY_MOMENT);
 
       await listAnswers(queryClient, boxRow({ state: "awake" }));
-      expect(getButtonByAriaLabel("Send edit").disabled).toBe(false);
+      expect(
+        getButtonByAriaLabel("Send edit").getAttribute("aria-disabled"),
+      ).toBeNull();
     });
 
     /** The live chat with a turn running and one message waiting behind it. */

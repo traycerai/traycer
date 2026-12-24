@@ -181,6 +181,18 @@ export type StatusBarShownProfiles = Readonly<
   Record<string, StatusBarHostShownProfiles>
 >;
 
+/**
+ * The task menu's actions that can also show as buttons beside the task's
+ * title, in the menu's order, which is the order the buttons draw in.
+ */
+export const TASK_TITLE_ACTION_IDS = [
+  "dashboard",
+  "workerOffice",
+  "cleanUpWorktrees",
+] as const;
+
+export type TaskTitleActionId = (typeof TASK_TITLE_ACTION_IDS)[number];
+
 export interface LayoutArrangement {
   readonly dock: ReadonlyArray<DockRegionId>;
   readonly toolbarLeft: ReadonlyArray<ToolbarRegionId>;
@@ -249,6 +261,11 @@ export interface LayoutArrangement {
    * Shipped off: a new task opens with its sidebar expanded.
    */
   readonly sidebarStartCollapsed: boolean;
+  /**
+   * The menu actions shown as buttons beside the task's title, always in the
+   * menu's order. Arrangement rather than a value, so a preset leaves it alone.
+   */
+  readonly taskTitleActions: ReadonlyArray<TaskTitleActionId>;
   /** Tab overflow: scroll the tabs, or shrink them to fit. */
   readonly taskTabLayout: TaskTabLayout;
   /**
@@ -383,6 +400,7 @@ export const DEFAULT_ARRANGEMENT: LayoutArrangement = {
   tabStripPlacement: "left",
   sidebarSide: "left",
   sidebarStartCollapsed: false,
+  taskTitleActions: [],
   taskTabLayout: "scroll",
   readingWidth: "comfortable",
   wideReadingWidthPx: WIDE_READING_WIDTH_MIN_PX,
