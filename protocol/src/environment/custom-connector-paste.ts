@@ -1275,7 +1275,7 @@ export function readPaste(pasted: string): PasteReading {
   const text = pasted
     .replace(/[\u200b\ufeff]/g, "")
     .replace(/\u00a0/g, " ")
-    .replace(/[“”]/g, '"')
+    .replace(/[\u201c\u201d]/g, '"')
     .trim();
   const [, fenced] = /```[\w-]*\s*\n([\s\S]*?)```/.exec(text) ?? [];
   const body = (fenced ?? text).trim().replace(/^`([^`]+)`$/, "$1");
