@@ -3596,6 +3596,34 @@ describe("DesktopTouchGestures", () => {
       },
     );
 
+    it.each([
+      {
+        name: "forces its direction",
+        change: { unicodeBidi: "bidi-override" },
+      },
+      { name: "shows dots", change: { webkitTextSecurity: "disc" } },
+    ])("follows a selected box that $name, and back", async ({ change }) => {
+      vi.useFakeTimers();
+      const { harness, box, press } = textBox(
+        "\u05d0\u05d1\u05d2",
+        false,
+        [0, 3],
+      );
+      drawLetters(box, [[2, 1, 0]]);
+      const before = { ...box.style };
+      const release = await pressSelection(harness, [0, 3], press);
+      expect(selections(harness).at(-1)).toEqual(handles(44, 100, 20, 100));
+
+      Object.assign(box.style, change);
+      await readAgain(harness);
+      expect(selections(harness).at(-1)).toEqual(handles(30, 100, 54, 100));
+
+      Object.assign(box.style, before);
+      await readAgain(harness);
+      expect(selections(harness).at(-1)).toEqual(handles(44, 100, 20, 100));
+      release();
+    });
+
     it("keeps the computed handles when the browser's ranges throw", async () => {
       vi.useFakeTimers();
       const { harness, box, press } = textBox(
