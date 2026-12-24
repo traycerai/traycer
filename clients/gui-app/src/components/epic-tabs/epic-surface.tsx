@@ -1,4 +1,4 @@
-import { useMatch } from "@tanstack/react-router";
+import { useRouterState } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, type ReactNode } from "react";
 import { EpicRouteSessionBody } from "@/components/epic-canvas/epic-route-session-body";
 import { MobileEpicHeaderActionsBinder } from "@/components/epic-canvas/mobile/epic-mobile-header-actions";
@@ -48,36 +48,36 @@ export function EpicSurface(props: EpicSurfaceProps) {
       setEpicSurfaceVisibility(props.epicId, props.tabId, false);
     };
   }, [activity.visible, props.epicId, props.tabId]);
-  const activeRoute = useMatch({
-    from: "/epics/$epicId/$tabId",
-    shouldThrow: false,
-    select: (match) => ({
-      epicId: match.params.epicId,
-      tabId: match.params.tabId,
-      search: match.search,
-    }),
+  // Every kept surface reads the route, so each takes only what concerns it:
+  // its own search while the route shows this tab, nothing for any other. Not
+  // `useMatch`: that also wakes its reader when the route appears or leaves.
+  const activeSearch = useRouterState({
+    select: ({ matches }) => {
+      const match = matches.find(
+        (candidate) => candidate.routeId === "/epics/$epicId/$tabId",
+      );
+      return match?.params.epicId === props.epicId &&
+        match.params.tabId === props.tabId
+        ? match.search
+        : null;
+    },
     structuralSharing: true,
   });
   const isMobile = useIsMobileViewport();
   const sidebarSide = useArrangementValue("sidebarSide");
-  const route = activeRoute ?? null;
-  const activeSearch =
-    route !== null &&
-    route.epicId === props.epicId &&
-    route.tabId === props.tabId
-      ? route.search
-      : null;
   const routeMatches = activeSearch !== null;
   // From its Send until the route moves to the task, the draft's route shows
   // this tab, and the surface takes focus as it would on its own route.
   const reservation = useTaskReservationForTab(props.tabId);
-  const draftRoute = useMatch({
-    from: "/draft/$draftId",
-    shouldThrow: false,
-    select: (match) => match.params.draftId,
+  const shownBySend = useRouterState({
+    select: ({ matches }) =>
+      reservation !== null &&
+      matches.some(
+        (match) =>
+          match.routeId === "/draft/$draftId" &&
+          match.params.draftId === reservation.draftId,
+      ),
   });
-  const shownBySend =
-    reservation !== null && draftRoute === reservation.draftId;
   useEffect(() => {
     if (routeMatches) retireAdoptedTaskReservation(props.tabId);
   }, [props.tabId, routeMatches]);

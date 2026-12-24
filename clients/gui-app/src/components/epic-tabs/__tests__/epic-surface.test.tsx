@@ -51,8 +51,15 @@ let route: EpicMatch | null = null;
 const renderBody = vi.fn<(props: EpicRouteSessionBodyProps) => void>();
 
 vi.mock("@tanstack/react-router", () => ({
-  useMatch: (options: { readonly select: (match: EpicMatch) => unknown }) =>
-    route === null ? undefined : options.select(route),
+  useRouterState: (options: {
+    readonly select: (state: {
+      readonly matches: ReadonlyArray<EpicMatch & { readonly routeId: string }>;
+    }) => unknown;
+  }) =>
+    options.select({
+      matches:
+        route === null ? [] : [{ routeId: "/epics/$epicId/$tabId", ...route }],
+    }),
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({

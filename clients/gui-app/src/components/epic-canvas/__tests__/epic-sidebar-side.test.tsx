@@ -68,7 +68,9 @@ vi.mock("@/lib/epic-selectors", () => ({
 // `epic-surface.test.tsx` does: this suite is about which side the column
 // renders on, not about session bootstrap or browser-session plumbing.
 vi.mock("@tanstack/react-router", () => ({
-  useMatch: () => undefined,
+  useRouterState: (options: {
+    readonly select: (state: { readonly matches: readonly [] }) => unknown;
+  }) => options.select({ matches: [] }),
 }));
 
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
