@@ -1,9 +1,9 @@
 ---
 title: "Settings overview"
-description: "Open Settings as a dialog or a tab, search it, and find every section in the Guide, Application, Account and Host groups, including how the host picker scopes the Host group."
+description: "Open Settings as a dialog or a tab, search it, find every section, and see how the environment you pick decides whose settings you change."
 ---
 
-Settings is where you change how Traycer behaves: for this app, for your account, and for each machine that runs a host. This page explains how Settings is organized and links to a page for every section.
+Settings is where you change how Traycer behaves: for this app, for your account, and for your agents and the computers they run on. This page explains how Settings is organized and links to a page for every section.
 
 ## Open Settings
 
@@ -24,21 +24,20 @@ The **Search settings** box sits at the top of the Settings sidebar.
 
 ## Groups And Sections
 
-The sidebar has four groups. The group tells you whose setting it is:
+**Getting started** is at the top of the sidebar until you complete every guide. The other sections are in three groups. The group tells you whose setting it is:
 
 | Group | Whose settings | Applies to |
 | --- | --- | --- |
-| **Guide** | Your setup checklist. | This app. |
-| **Application** | The app itself. | This app on this device, whichever host you are looking at. |
+| **Application** | The app itself. | This app on this device. |
 | **Account** | Your Traycer account. | Every device you sign in on. |
-| **Host** | One machine running a Traycer host. | The host chosen in the [host picker](#host-picker). |
+| **Environment** | Your agents and the hosts they run on. | The [environment](#environments) you pick. |
 
 Every section, in sidebar order:
 
 | Group | Section | What it covers |
 | --- | --- | --- |
-| Guide | [Getting started](/settings/getting-started) | The initial tour and the setup guides. |
-| Application | [General](/settings/general) | Composer behavior, sleep while agents run, the branch prefix, experimental features, and resetting local app state. |
+| | [Getting started](/settings/getting-started) | The initial tour and the setup guides. |
+| Application | [General](/settings/general) | Composer behavior, sleep while agents run, archiving idle agents, the branch prefix, and resetting local app state. |
 | Application | [Appearance](/settings/appearance) | Themes, the start page, zoom, fonts, motion, the terminal, and icon colors. |
 | Application | [Browser](/settings/browser) | The in-app browser: search engine, saved website sessions, and where browser tabs open. |
 | Application | [Opening behavior](/settings/opening-behavior) | Where links and new tiles open. |
@@ -49,25 +48,44 @@ Every section, in sidebar order:
 | Account | [Sessions](/settings/account#sessions) | Where your account is signed in. |
 | Account | [Link mobile app](/settings/account#link-mobile-app) | Signing the mobile app in to your account. |
 | Account | [Usage](/settings/account#usage) | Token and cost usage across your agents. |
-| Host | [Overview](/settings/host) | The host's status, updates, ports, data, and installation. |
-| Host | [Providers](/settings/providers) | Coding agents, their accounts, models, and extensions. |
-| Host | [Worktrees](/settings/worktrees) | Traycer-created worktrees on the host, and automatic cleanup. |
-| Host | [Permissions](/settings/permissions) | The default permission mode, the Auto mode judge, rules, and recent decisions. |
-| Host | [Agent selection](/settings/agents) | How Traycer picks a coding agent, model, and reasoning effort for the Traycer agents it creates. |
-| Host | [Model routing](/settings/model-routing) | What Traycer tries when a usage limit or another provider problem interrupts an agent. |
-| Host | [Shell](/settings/shell) | The shell and environment the host uses for terminals and providers. |
-| Host | [Diagnostics](/settings/host-diagnostics) | The host's and CLI's log levels, and the host's recent logs. |
+| Account | **Credits** | Your credits, which pay for your sandboxes. |
+| Environment | [Hosts](/settings/host) | Each host's status, updates, ports, data, installation, and [logs](/settings/host-diagnostics). |
+| Environment | [Worktrees](/settings/worktrees) | Traycer-created worktrees on a host, and automatic cleanup. |
+| Environment | [Providers](/settings/providers) | Coding agents, their accounts, models, and plugins. |
+| Environment | **Connectors** | The services your agents can use. |
+| Environment | **Skills** | Instructions agents follow for a kind of task. |
+| Environment | [Permissions](/settings/permissions) | What your agents may do without asking. |
+| Environment | **Message review** | Messages sent to your team's bots. Only a team's admins see it. |
+| Environment | [Agents](/settings/agents) | How Traycer picks a coding agent, model, and reasoning effort for the Traycer agents it creates. |
+| Environment | [Model routing](/settings/model-routing) | What Traycer tries when a usage limit or another provider problem interrupts an agent. |
+| Environment | [Variables & shells](/settings/shell) | The variables agents start with, and the shell they run in. |
+| Environment | **Secrets** | Values and logins your agents use. |
+| Environment | **Sandboxes** | Your sandboxes, what each one costs, and how new ones are set up. |
+| Environment | **Storage** | What your hosts keep on disk. |
+| Environment | **Members** | Who is in the team, and what each person can change. Teams only. |
 
-There are two **Diagnostics** sections. The one under **Application** is about this app; the one under **Host** is about the selected host.
+## Environments
+
+An environment is a set of settings for your agents. The picker at the top of the **Environment** group shows the one you are looking at. Click it to switch:
+
+| Environment | Whose settings you see |
+| --- | --- |
+| **Personal** | Your own, for every computer and sandbox running Personal. |
+| **A team** | The team's. **View only** means you can read them but not change them. |
+| **A local computer** | That computer's own. Its **Hosts** section is called **Host**, and it has no **Sandboxes** or **Storage**. |
+
+Picking an environment changes what Settings shows. It doesn't move a computer to that environment. To see every environment, or to move a local computer into Personal, click **Manage** above the picker.
+
+Application and Account sections don't change with the environment.
 
 ## Host Picker
 
-Choose a [host](/concepts/hosts) at the top of the **Host** group to view or change its settings.
+Two sections show one [host](/concepts/hosts) at a time, from the environment you picked:
 
-- **Add host…** at the end of the list adds a new host.
-- **Permissions › Modes** is the one exception. The mode new conversations start in doesn't depend on the host you pick. The other Permissions tabs do.
+- **Hosts** lists the environment's computers and sandboxes. Select one to see it. To add one, click **Add a host**.
+- **Worktrees** has a host picker at the top of the page when there is more than one host to choose from.
 
-Application and Account sections don't change with the picker.
+The two share your choice: pick a host in one, and the other opens on it.
 
 ## Section Numbers
 
@@ -85,16 +103,17 @@ Only the first ten sidebar entries have a number:
 | 6 | Alerts |
 | 7 | Keybindings |
 | 8 | Layout |
-| 9 | Diagnostics (Application) |
+| 9 | Diagnostics |
 | 0 | Sessions |
 
-No other Account section, and no Host section, has a number. [Keybindings](/settings/keybindings) lists this shortcut as **Switch settings section by number**.
+No other Account section, and no Environment section, has a number. [Keybindings](/settings/keybindings) lists this shortcut as **Switch settings section by number**.
 
 ## In The Mobile App
 
 Settings in the [mobile app](/account/mobile-app) has the same groups, with a few differences:
 
-- There is no **Keybindings** or **Link mobile app** section.
+- There is no **Keybindings**, **Diagnostics** or **Link mobile app** section.
 - **Account** adds **Delete account**, which permanently deletes your Traycer account and its data.
 - Rows that need the desktop app are hidden, such as **Prevent sleep while running** in General and **Zoom** in Appearance.
 - Settings opens as a full page: a list of sections, then the section you tap.
+- Tapping the environment opens the list of environments to choose from.
