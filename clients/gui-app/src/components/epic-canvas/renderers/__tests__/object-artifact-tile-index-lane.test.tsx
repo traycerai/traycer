@@ -593,13 +593,20 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     expect(index.pinAnswerConfirmed("page")).toBe(false);
     expect(rig.lane.session.sentOfKind("pin")).toHaveLength(pinFrames + 1);
 
-    const reply = read(source, SHA_B);
-    expect(sessionReads).toHaveLength(0);
-    await act(async () => {
-      rig.lane.flush();
-      expect(deliveredBytes(await reply)).toEqual(FIRST_PAGE_BYTES);
-    });
-    expect(sessionReads.map((request) => request.sha256)).toEqual([SHA_B]);
+    vi.useFakeTimers();
+    try {
+      const reply = read(source, SHA_B);
+      // Let the read attempt dispatch while the peer still holds its reply.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sessionReads).toHaveLength(0);
+      await act(async () => {
+        rig.lane.flush();
+        expect(deliveredBytes(await reply)).toEqual(FIRST_PAGE_BYTES);
+      });
+      expect(sessionReads.map((request) => request.sha256)).toEqual([SHA_B]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("serves a file outside the page from the task peer, through the session's requester and not the tile's reader", async () => {
