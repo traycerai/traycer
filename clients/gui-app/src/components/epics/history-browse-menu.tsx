@@ -21,14 +21,27 @@ export interface HistoryBrowseMenuProps {
 
 /** One section's whole list, floating beside the sidebar. */
 export function HistoryBrowseMenu(props: HistoryBrowseMenuProps): ReactNode {
-  const { section, open, onOpenChange, trigger } = props;
+  const { section, open, onOpenChange, trigger, anchor } = props;
   const leftForElsewhere = useRef(false);
+  // A narrowed frame hides the sidebar, and leaves nothing to sit beside.
+  useEffect(() => {
+    const beside = anchor.current;
+    if (!open || beside === null) return;
+    const observer = new ResizeObserver(() => {
+      if (beside.getClientRects().length === 0) onOpenChange(false);
+    });
+    observer.observe(beside);
+    return () => observer.disconnect();
+  }, [anchor, onOpenChange, open]);
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverAnchor virtualRef={props.anchor} />
+      <PopoverAnchor virtualRef={anchor} />
       <PopoverContent
         aria-label={section.heading}
         layout="panel"
+        // History opens in a modal dialog too, which takes focus back from
+        // anything outside it.
+        container={props.frame}
         side="right"
         align="start"
         // Clears the sidebar's own padding and edge.

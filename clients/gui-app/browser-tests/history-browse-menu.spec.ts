@@ -2,17 +2,18 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { boxOf, fixture, nextFrames, type Box } from "./support/fixtures.ts";
 
-// The History "Browse all" list: windowing, the floating menu's placement and
-// the focus it hands back all need real boxes and real input. The fixture is
-// the real menu beside a stand-in sidebar, with 500 computers.
+// The History "Browse all" list: windowing, the floating menu's placement, the
+// drawer it covers and the focus it hands back all need real boxes and real
+// input. The first fixture is the real filters over 500 computers.
 
 const COMPUTERS_SHOWN_UNDER_ALL = 260;
 const SECTIONS = ["Labels", "Computers", "Repositories", "Folders"] as const;
 
+/** A section's button for its whole list: "Browse all …", or "Find a folder". */
 function browseAll(page: Page, section: string): Locator {
   return page
     .getByRole("region", { name: section })
-    .getByRole("button", { name: "Browse all" });
+    .getByRole("button", { name: /^(Browse all |Find a folder)/ });
 }
 
 async function openSection(page: Page, section: string): Promise<Locator> {
@@ -145,48 +146,175 @@ test.describe("in a small window", () => {
   });
 });
 
+test("inside the History dialog the menu takes the keyboard, and Escape closes it alone", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("history-browse-menu")}?dialog`);
+  const dialog = page.getByTestId("history-dialog");
+  await settledBox(page, dialog);
+  const trigger = browseAll(page, "Computers");
+  const menu = await openSection(page, "Computers");
+  const search = menu.getByRole("combobox");
+  await expect(search).toBeFocused();
+  await page.keyboard.type("sandbox");
+  await expect(menu.getByRole("status")).toContainText("matches");
+
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(dialog).toHaveAttribute("data-state", "open");
+  await expect(trigger).toBeFocused();
+});
+
 test("picks keep the menu open, and closing it hands focus back to Browse all", async ({
   page,
 }) => {
   await page.goto(fixture("history-browse-menu"));
-  const trigger = browseAll(page, "Repositories");
-  const menu = await openSection(page, "Repositories");
+  const trigger = browseAll(page, "Computers");
+  const menu = await openSection(page, "Computers");
+  const section = page.getByRole("region", { name: "Computers" });
+  const match = section.getByRole("group", { name: "Match Computers" });
+  await expect(match).toBeHidden();
 
-  await menu.getByRole("option", { name: /^repository-10 / }).click();
-  await menu.getByRole("option", { name: /^repository-11 / }).click();
+  await menu.getByRole("option", { name: /^sandbox-review-7401 / }).click();
+  await menu.getByRole("option", { name: /^sandbox-review-7398 / }).click();
   await expect(menu).toBeVisible();
   await expect(menu.getByRole("combobox")).toBeFocused();
+  const picked = ["sandbox-review-7401", "sandbox-review-7398"];
   await expect(
-    page
-      .getByRole("region", { name: "Repositories" })
-      .getByRole("button", { pressed: true }),
-  ).toHaveText(["repository-10", "repository-11"]);
+    page.getByRole("list", { name: "Filters on" }).getByRole("listitem"),
+  ).toHaveText(picked);
+  // The Any / All keys are pressed buttons too; the rows are the named ones.
+  await expect(
+    section.getByRole("button", { name: /^sandbox-review-/, pressed: true }),
+  ).toHaveText(picked);
+  await expect(match).toBeVisible();
 
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
   await expect(trigger).toBeFocused();
 
-  await openSection(page, "Repositories");
+  await openSection(page, "Computers");
   await trigger.click();
   await expect(menu).toBeHidden();
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
 });
 
-test("over a drawer the list fills it, and Back returns focus to Browse all", async ({
+test("over a drawer the list covers it, and leaving hands focus back a level at a time", async ({
   page,
 }) => {
   await page.goto(`${fixture("history-browse-menu")}?cover`);
-  const menu = await openSection(page, "Computers");
-  const drawer = await boxOf(page.getByTestId("sidebar"));
+  const filters = page.getByRole("button", { name: "Filters", exact: true });
+  await filters.click();
+  const drawer = page.getByTestId("history-filter-drawer");
+  const trigger = drawer.getByRole("button", {
+    name: "Browse all computers",
+    includeHidden: true,
+  });
+  /** Whether the button under the list still takes focus. */
+  const reachable = (): Promise<boolean> =>
+    trigger.evaluate((button: HTMLElement) => {
+      button.focus();
+      return document.activeElement === button;
+    });
+  await trigger.click();
+  const menu = page.getByRole("dialog", { name: "Computers" });
+  const drawerBox = await settledBox(page, drawer);
   const cover = await settledBox(page, menu);
   // The drawer's end border is outside the box the cover fills.
-  expect(cover).toEqual({ ...drawer, width: drawer.width - 1 });
-
+  expect(cover).toEqual({ ...drawerBox, width: drawerBox.width - 1 });
   // The list takes the height the heading, search and chips leave.
   const list = await boxOf(menu.getByRole("listbox"));
   expect(list.y + list.height).toBeCloseTo(cover.y + cover.height, 0);
+  expect(await reachable()).toBe(false);
+
+  // Tab goes round inside the list, never to what it covers.
+  const back = menu.getByRole("button", { name: "Back" });
+  const last = menu.getByRole("button", { name: "Removed" });
+  await last.focus();
+  await page.keyboard.press("Tab");
+  await expect(back).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(last).toBeFocused();
 
   await menu.getByRole("button", { name: "Back" }).click();
   await expect(menu).toBeHidden();
-  await expect(browseAll(page, "Computers")).toBeFocused();
+  await expect(trigger).toBeFocused();
+
+  await trigger.click();
+  await expect(menu.getByRole("combobox")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(trigger).toBeFocused();
+  // A closing drawer stays on screen while it animates out, so read its state.
+  await expect(drawer).toHaveAttribute("data-state", "open");
+  expect(await reachable()).toBe(true);
+
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await expect(filters).toBeFocused();
 });
+
+test("narrowing History until its sidebar goes closes the menu beside it", async ({
+  page,
+}) => {
+  await page.goto(fixture("history-page"));
+  const sidebar = page.getByRole("complementary", { name: "Filters" });
+  await sidebar.getByRole("button", { name: "Browse all computers" }).click();
+  const menu = page.getByRole("dialog", { name: "Computers" });
+  await expect(menu).toBeVisible();
+
+  // The element that holds the page sets the width History is given.
+  const setWidth = (width: string): Promise<void> =>
+    page.getByTestId("history-frame").evaluate((frame, next) => {
+      if (frame.parentElement === null) throw new Error("no holder");
+      frame.parentElement.style.width = next;
+    }, width);
+  await setWidth("800px");
+  await expect(sidebar).toBeHidden();
+  await expect(menu).toBeHidden();
+
+  // Closed, not merely concealed: it does not come back with the sidebar.
+  await setWidth("1180px");
+  await expect(sidebar).toBeVisible();
+  await expect(menu).toBeHidden();
+});
+
+// History's root font is under 16px, where rem-sized rows come out fractional.
+for (const { pointer, hasTouch, rowHeight } of [
+  { pointer: "touch", hasTouch: true, rowHeight: 44 },
+  { pointer: "a mouse", hasTouch: false, rowHeight: 34 },
+]) {
+  test.describe(`with ${pointer}`, () => {
+    test.use({ hasTouch, viewport: { width: 1280, height: 720 } });
+
+    test(`a list that fits has ${String(rowHeight)}px rows and nothing to scroll`, async ({
+      page,
+    }) => {
+      await page.goto(fixture("history-page"));
+      await page.addStyleTag({ content: "html { font-size: 15px }" });
+      expect(
+        await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
+      ).toBe(hasTouch);
+      await page
+        .getByRole("button", { name: "Browse all labels", exact: true })
+        .click();
+      const menu = page.getByRole("dialog", { name: "Labels" });
+      const rows = menu.getByRole("option");
+      await expect(rows).toHaveCount(7);
+      await settledBox(page, menu);
+
+      expect(
+        await rows.evaluateAll((elements) =>
+          elements.map((element) =>
+            element instanceof HTMLElement ? element.offsetHeight : 0,
+          ),
+        ),
+      ).toEqual(Array.from({ length: 7 }, () => rowHeight));
+      expect(
+        await menu
+          .getByRole("listbox")
+          .evaluate((list) => list.scrollHeight - list.clientHeight),
+      ).toBe(0);
+    });
+  });
+}

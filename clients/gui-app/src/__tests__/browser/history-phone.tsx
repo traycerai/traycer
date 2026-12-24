@@ -88,12 +88,22 @@ const LOCAL_HOST: LocalHostSnapshot = {
   displayName: "workstation-7",
   availability: "available",
 };
+/** The account's other computers. */
+const REMOTE_HOSTS = ["MacBook Air", "office-mac-mini", "bench-linux-01"].map(
+  (name) => ({
+    hostId: `fixture-host-${name}`,
+    label: name,
+    kind: "remote" as const,
+    websocketUrl: null,
+    version: null,
+    transportDialability: "not-dialable" as const,
+  }),
+);
+/** The last is gone from the account, as a task can outlive its computer. */
 const HOSTS = [
   LOCAL_HOST.hostId,
-  "MacBook Air",
-  "office-mac-mini",
-  "bench-linux-01",
-  "sandbox-review-7431",
+  ...REMOTE_HOSTS.map(({ hostId }) => hostId),
+  "fixture-host-gone-7431",
 ];
 
 const LABEL_COLORS = ["#f28b82", "#8ab4f8", "#81c995", "#fdd663", "#c58af9"];
@@ -282,7 +292,7 @@ useHistorySearchStore.setState({
       ? {
           labelNames: ["Security", "Release"],
           repos: ["traycerai/traycer-internal"],
-          chatHosts: ["bench-linux-01"],
+          chatHosts: ["fixture-host-bench-linux-01"],
         }
       : {},
   ),
@@ -504,7 +514,7 @@ function buildRouter() {
             invalidator={null}
             requestId={null}
             remoteFetcher={() =>
-              Promise.resolve({ kind: "hosts", entries: [] })
+              Promise.resolve({ kind: "hosts", entries: REMOTE_HOSTS })
             }
             fallback={<div data-fixture-runtime-fallback />}
           >

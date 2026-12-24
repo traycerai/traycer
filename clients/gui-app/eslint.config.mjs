@@ -3322,6 +3322,19 @@ export default tseslint.config(
     },
   },
   {
+    // History's whole-list rows are 44px under a finger at every root font
+    // size, and the list's height is counted in the same 44px: with
+    // `min-h-11` (41.25px at the default 15px root) the two would differ and
+    // a list that fits would still scroll.
+    files: ["src/components/epics/history-browse-list.tsx"],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        { allow: [...sanctionedArbitraryValues, "min-h-[44px]"] },
+      ],
+    },
+  },
+  {
     // The bots view's jump-back arrow is a REAL 44px circle under a finger:
     // at the default 15px root a rem-based `size-11` measures 41.25px.
     files: ["src/components/chat/scroll-to-end-pill.tsx"],

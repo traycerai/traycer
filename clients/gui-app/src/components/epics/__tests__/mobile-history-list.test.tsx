@@ -215,6 +215,28 @@ vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => ({
   useHostDirectoryEntry: () => null,
 }));
 
+// The one computer a filter names.
+vi.mock(
+  "@/hooks/host/use-host-directory-list-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/host/use-host-directory-list-query")
+    >()),
+    useHostDirectoryList: () => ({
+      data: [
+        {
+          hostId: "host-laptop",
+          label: "Work laptop",
+          kind: "local",
+          websocketUrl: null,
+          version: null,
+          transportDialability: "dialable",
+        },
+      ],
+    }),
+  }),
+);
+
 vi.mock("@/hooks/organization/use-organization-history-facets-query", () => ({
   useOrganizationHistoryFacetsQuery: () => ({
     data: { organizationFacets: { labelNames: testState.labelNames } },
@@ -1880,7 +1902,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
         search: patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
           labelNames: ["Ops"],
           ownershipScopes: ["shared"],
-          chatHosts: ["laptop"],
+          chatHosts: ["host-laptop"],
           repos: ["acme/web"],
         }),
       });
@@ -1890,7 +1912,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(chipNames()).toEqual([
         "Ops",
         "Shared with me",
-        "laptop",
+        "Work laptop",
         "web",
         "Design",
       ]);
@@ -1909,7 +1931,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
         screen.getByRole("button", { name: "Filters, 3 on" }),
       ).not.toBeNull();
       await holdRow(screen.getByTestId("epics-list-row-card"));
-      expect(chipNames()).toEqual(["Ops", "Shared with me", "laptop"]);
+      expect(chipNames()).toEqual(["Ops", "Shared with me", "Work laptop"]);
     });
   });
 

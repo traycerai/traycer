@@ -14,6 +14,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import type { LabelDefinition } from "@traycer/protocol/host/organization/schemas";
+import { useHistoryComputerNames } from "@/components/epics/use-history-computer-names";
 import {
   workspaceKey,
   type HistoryMatchMode,
@@ -130,6 +131,16 @@ export function useHistoryFilterSections(input: {
       ? null
       : mapHistoryFacets(whole.data.facets);
   const facets = { whole: wholeFacets, listed };
+  const computerName = useHistoryComputerNames(directory, [
+    ...search.chatHosts,
+    ...[...search.workspaces, ...input.availableWorkspaces].map(
+      (folder) => folder.hostId,
+    ),
+    ...[wholeFacets, listed].flatMap((read) => [
+      ...(read?.chatHosts ?? []).map((facet) => facet.hostId),
+      ...(read?.workspaces ?? []).map((facet) => facet.workspace.hostId),
+    ]),
+  ]);
 
   const sections: ReadonlyArray<HistoryFilterSection> = [
     labelSection({
@@ -158,7 +169,7 @@ export function useHistoryFilterSections(input: {
             ],
       ),
     }),
-    hostSection({ search, onSearchChange, facets, directory }),
+    hostSection({ search, onSearchChange, facets, directory, computerName }),
     repoSection({
       search,
       onSearchChange,
@@ -170,7 +181,7 @@ export function useHistoryFilterSections(input: {
       onSearchChange,
       facets,
       available: input.availableWorkspaces,
-      directory,
+      computerName,
     }),
   ];
   return sections.filter(
@@ -431,6 +442,7 @@ function hostSection(
   input: SectionInput & {
     readonly facets: FilterFacets;
     readonly directory: ReadonlyArray<HostDirectoryEntry> | undefined;
+    readonly computerName: (hostId: string) => string;
   },
 ): HistoryFilterSection {
   const { search, onSearchChange, directory } = input;
@@ -450,7 +462,7 @@ function hostSection(
         entry.sandbox !== null;
       return {
         value: hostId,
-        label: entry?.label ?? hostId,
+        label: input.computerName(hostId),
         icon: hostIcon(local, sandbox),
         count: counts.get(hostId) ?? null,
         detail: null,
@@ -531,7 +543,7 @@ function folderSection(
   input: SectionInput & {
     readonly facets: FilterFacets;
     readonly available: ReadonlyArray<HistoryWorkspaceRef>;
-    readonly directory: ReadonlyArray<HostDirectoryEntry> | undefined;
+    readonly computerName: (hostId: string) => string;
   },
 ): HistoryFilterSection {
   const { search, onSearchChange, facets } = input;
@@ -552,12 +564,9 @@ function folderSection(
     [...folders.values()],
     (folder) => folder.workspacePath,
   );
-  const hostLabels = new Map(
-    input.directory?.map((entry) => [entry.hostId, entry.label]),
-  );
   const options = [...folders]
     .map(([key, folder]): HistoryFilterOption => {
-      const computer = hostLabels.get(folder.hostId) ?? folder.hostId;
+      const computer = input.computerName(folder.hostId);
       return {
         value: key,
         // One path on two computers is two folders.
