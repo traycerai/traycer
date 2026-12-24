@@ -288,6 +288,16 @@ function rememberEndedAttempt(
   endedAttempts.set(attemptId, entry);
 }
 
+/** Whether a status says the attempt is still open: undecided and in time. */
+function stillOpen({ result, expiresAtMs }: ConnectorReturnEnvelope): boolean {
+  return (
+    (result.kind === "waiting" ||
+      result.kind === "choose-site" ||
+      result.kind === "choose-github") &&
+    expiresAtMs > Date.now()
+  );
+}
+
 /** A connector's new attempt makes every earlier page's Try again a used one. */
 function spendRetries(key: string): void {
   for (const entry of endedAttempts.values())
@@ -370,6 +380,7 @@ async function restoreRecord(
     },
     app,
   );
+  spendRetries(key);
   owners.set(key, owner);
   await owner.restore(record);
 }
@@ -1572,15 +1583,8 @@ class Connection {
     envelope: ConnectorReturnEnvelope,
     source: ReturnSource,
   ): "stop" | "continue" {
-    const { result, expiresAtMs } = envelope;
     // Only a live status can tell that a cancel didn't end the attempt.
-    if (
-      source === "status" &&
-      (result.kind === "waiting" ||
-        result.kind === "choose-site" ||
-        result.kind === "choose-github") &&
-      expiresAtMs > Date.now()
-    ) {
+    if (source === "status" && stillOpen(envelope)) {
       this.cancelOnly ||= this.cancelling;
       this.cancelling = false;
       if (this.cancelOnly) {
@@ -1590,7 +1594,7 @@ class Connection {
       }
       // A launch whose answer was lost must never be replayed.
       if (
-        result.kind === "waiting" &&
+        envelope.result.kind === "waiting" &&
         attempt.phaseId === null &&
         this.inherited === null
       ) {
@@ -1809,8 +1813,9 @@ class Connection {
       });
       if (this.live() && this.attempt === attempt && epoch === this.epoch)
         await this.accept(attempt, answer, "status");
-      // Still here, so the attempt hasn't ended.
-      if (epoch === this.epoch) this.againOnceEnded = false;
+      // An open attempt has no end for a queued Try again to wait for.
+      if (epoch === this.epoch && stillOpen(answer))
+        this.againOnceEnded = false;
     } catch (error) {
       if (!this.live() || epoch !== this.epoch || this.attempt !== attempt)
         return;
