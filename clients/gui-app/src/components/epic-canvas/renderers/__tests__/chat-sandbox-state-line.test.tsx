@@ -346,7 +346,7 @@ describe("a failed sandbox's chat actions", () => {
     expect(binding.auth.createSandbox).not.toHaveBeenCalled();
   });
 
-  it("keeps an ordinary failed sandbox's failed Destroy with a Retry that sends it again at once", async () => {
+  it("keeps an ordinary failed sandbox's failed Destroy with a Retry that asks in the Destroy dialog first", async () => {
     const summary = sandboxSummaryFixture({
       id: "sbx-failed",
       displayName: "build-box",
@@ -363,13 +363,23 @@ describe("a failed sandbox's chat actions", () => {
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain("Couldn't destroy build-box");
     await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Destroy build-box?",
+    });
+    expect(mocks.binding?.auth.destroySandbox).not.toHaveBeenCalled();
+
+    await userEvent.type(
+      within(dialog).getByRole("textbox", { name: "Type the name to confirm" }),
+      summary.displayName,
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Destroy" }),
+    );
     await waitFor(() =>
-      expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledTimes(1),
+      expect(
+        mocks.binding?.auth.destroySandbox,
+      ).toHaveBeenCalledExactlyOnceWith(summary.id, false, true),
     );
-    expect(mocks.binding?.auth.destroySandbox.mock.calls[0]?.[0]).toBe(
-      summary.id,
-    );
-    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("retries a failed team pod by starting it through Automations, never asking for a new sandbox", async () => {

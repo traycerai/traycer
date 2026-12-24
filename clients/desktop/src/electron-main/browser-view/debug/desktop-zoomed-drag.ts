@@ -363,14 +363,16 @@ export class DesktopZoomedDrag {
       if (finger === null || lastSent === undefined) return;
       drag.lastSent = lastSent;
       if (drag.velocity !== null) sampleVelocity(drag.velocity, finger, at);
+      const { last } = drag;
+      // Set first: the finger goes on while the page answers for the cancel.
+      drag.last = finger;
       if (drag.phase === "judging" && lastSent === drag.judgedAt)
         await this.takeUnlessRefused(drag, finger);
       else if (drag.phase === "taken" && drag.aim !== null)
         this.scrollBy(drag.aim, {
-          x: drag.last.x - finger.x,
-          y: drag.last.y - finger.y,
+          x: last.x - finger.x,
+          y: last.y - finger.y,
         });
-      drag.last = finger;
       return;
     }
     if (plan.nextContactCount > 0) return;

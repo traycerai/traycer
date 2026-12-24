@@ -20,6 +20,7 @@ import { EpicSessionProvider } from "@/providers/epic-session-provider";
 import { AgentBrowserPip } from "@/components/epic-canvas/pip/agent-browser-pip";
 import { BrowserSessionsProvider } from "@/components/epic-canvas/renderers/browser-sessions-provider";
 import { SimulatorCatalogProvider } from "@/components/epic-canvas/renderers/simulator-catalog-provider";
+import { ChangeHostDialogMount } from "@/components/epic-canvas/renderers/change-host-dialog-mount";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
 import {
   retireAdoptedTaskReservation,
@@ -139,6 +140,7 @@ export function EpicSurface(props: EpicSurfaceProps) {
                   epicId={props.epicId}
                   usageActive={Boolean(activity.focused && routeMatches)}
                 />
+                <ChangeHostDialogMount tabId={props.tabId} />
               </SimulatorCatalogProvider>
             </BrowserSessionsProvider>
           </EpicViewTabContext.Provider>
