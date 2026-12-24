@@ -26,6 +26,7 @@ import {
   sandboxOperationShown,
   sandboxRetryConfirmation,
   useSandboxOperation,
+  useSandboxOperationInFlight,
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import {
@@ -193,19 +194,42 @@ function FailedRowDetailsButton(props: {
   );
 }
 
-/** The failed-create row's safe actions, shared by Settings and the chat slot. */
-export function SandboxFailedRowActions(props: {
+interface SandboxFailedRowProps {
   readonly summary: SandboxSummary;
   /** `null` holds Retry back. */
   readonly configuration: SandboxPageConfiguration | null;
   readonly credits: SandboxPageConfiguration | null;
-}): ReactNode {
+}
+
+export function SandboxFailedRowActions(
+  props: SandboxFailedRowProps,
+): ReactNode {
+  return (
+    <SandboxFailedRow {...props}>{({ controls }) => controls}</SandboxFailedRow>
+  );
+}
+
+/**
+ * The failed-create row's safe actions, shared by Settings and the chat slot.
+ * `children` places the controls. The dialog is outside it, so a row that
+ * draws nothing keeps an open one.
+ */
+export function SandboxFailedRow(
+  props: SandboxFailedRowProps & {
+    readonly children: (row: {
+      readonly controls: ReactNode;
+      readonly dialogOpen: boolean;
+      readonly inFlight: boolean;
+    }) => ReactNode;
+  },
+): ReactNode {
   const { summary, configuration, credits } = props;
   // Not known whose sandbox it is: worded as for someone who cannot buy.
   const buysTeamCredits = useOffersAddCredits(credits);
   const create = useSandboxCreate("toast", buysTeamCredits);
   const destroy = useSandboxDestroy(summary);
   const operation = useSandboxOperation(summary.id);
+  const operationInFlight = useSandboxOperationInFlight(summary.id);
   const [destroyOpen, setDestroyOpen] = useState(false);
   const actions = sandboxRowActions({
     summary,
@@ -268,7 +292,7 @@ export function SandboxFailedRowActions(props: {
     );
   };
 
-  return (
+  const controls = (
     <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
       {pendingVerb !== null || actions.primary === "retry" ? (
         <FailedRowRetryButton
@@ -312,6 +336,15 @@ export function SandboxFailedRowActions(props: {
             : null
         }
       />
+    </div>
+  );
+  return (
+    <>
+      {props.children({
+        controls,
+        dialogOpen: destroyOpen,
+        inFlight: busy || operationInFlight,
+      })}
       <SandboxDestroyDialog
         sandbox={summary}
         name={summary.displayName}
@@ -320,6 +353,6 @@ export function SandboxFailedRowActions(props: {
         onOpenChange={setDestroyOpen}
         onDestroyed={null}
       />
-    </div>
+    </>
   );
 }

@@ -46,7 +46,10 @@ import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import { useSandboxSessionReport } from "@/hooks/sandboxes/use-sandbox-session-report";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
-import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import {
+  suspendAnywayTarget,
+  useSandboxOperation,
+} from "@/hooks/sandboxes/use-sandbox-operation";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
   SANDBOX_SESSIONS_CAPTION,
@@ -300,30 +303,18 @@ export function SuspendAnywayAction(props: {
 }): ReactNode {
   const { sandbox } = props;
   const list = useSandboxList(false);
-  const listed = list.data?.sandboxes.find((row) => row.id === sandbox.id);
-  if (
-    list.isError ||
-    listed?.state !== "awake" ||
-    listed.hostId !== sandbox.hostId ||
-    listed.environmentId !== sandbox.environmentId ||
-    listed.lastTransitionAt !== sandbox.lastTransitionAt ||
-    listed.frozen ||
-    listed.updating ||
-    listed.os !== "linux" ||
-    listed.kind === "automation"
-  )
-    return null;
-  return (
-    <ConfirmBusySuspend
-      key={JSON.stringify([
-        listed.id,
-        listed.hostId,
-        listed.environmentId,
-        listed.lastTransitionAt,
-      ])}
-      sandbox={listed}
-    />
+  const targetOf = (summary: SandboxSummary | undefined) =>
+    suspendAnywayTarget({
+      summary,
+      offered: true,
+      listFailed: list.isError,
+    });
+  const listed = targetOf(
+    list.data?.sandboxes.find((row) => row.id === sandbox.id),
   );
+  // The list may have moved on from what the surface shows.
+  if (listed === null || listed.key !== targetOf(sandbox)?.key) return null;
+  return <ConfirmBusySuspend key={listed.key} sandbox={listed.sandbox} />;
 }
 
 function ConfirmBusySuspend({
@@ -332,33 +323,52 @@ function ConfirmBusySuspend({
   readonly sandbox: SandboxSummary;
 }): ReactNode {
   const [open, setOpen] = useState(false);
-  const storage = storageCredits(useDialogConfiguration(sandbox));
   return (
     <>
-      <Button
-        type="button"
-        variant="link"
-        size="inline-xs"
-        onClick={() => setOpen(true)}
-      >
-        Suspend anyway
-      </Button>
-      <VerbConfirmDialog
+      <SuspendAnywayButton onClick={() => setOpen(true)} />
+      <SandboxSuspendAnywayDialog
         sandbox={sandbox}
-        name={sandbox.displayName}
         open={open}
         onOpenChange={setOpen}
-        verb="force-suspend"
-        title={`Suspend ${sandbox.displayName} anyway?`}
-        outcome="This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost."
-        caption={
-          storage === null
-            ? "Storage charges continue while suspended."
-            : `Storage uses ${storage} while suspended.`
-        }
-        actionLabel="Suspend anyway"
       />
     </>
+  );
+}
+
+export function SuspendAnywayButton(props: {
+  readonly onClick: () => void;
+}): ReactNode {
+  return (
+    <Button
+      type="button"
+      variant="link"
+      size="inline-xs"
+      onClick={props.onClick}
+    >
+      Suspend anyway
+    </Button>
+  );
+}
+
+export function SandboxSuspendAnywayDialog(
+  props: SandboxDialogProps,
+): ReactNode {
+  const { sandbox } = props;
+  const storage = storageCredits(useDialogConfiguration(sandbox));
+  return (
+    <VerbConfirmDialog
+      {...props}
+      name={sandbox.displayName}
+      verb="force-suspend"
+      title={`Suspend ${sandbox.displayName} anyway?`}
+      outcome="This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost."
+      caption={
+        storage === null
+          ? "Storage charges continue while suspended."
+          : `Storage uses ${storage} while suspended.`
+      }
+      actionLabel="Suspend anyway"
+    />
   );
 }
 

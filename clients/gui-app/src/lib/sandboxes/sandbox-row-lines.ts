@@ -23,6 +23,7 @@ import { STAGE_DEFAULT_IDLE_MINUTES } from "@traycer-clients/shared/sandboxes/sa
 import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
+import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import {
   AGENT_SANDBOX,
   awakePriceDollars,
@@ -80,6 +81,35 @@ export type SandboxPageConfiguration =
       readonly teamName: string;
       readonly environmentId: string | null;
     };
+
+/** What the page keeps a configuration's own view under. */
+export function configurationKeyOf(
+  configuration: SandboxPageConfiguration,
+): string {
+  return configuration.kind === "personal"
+    ? "personal"
+    : `team:${configuration.teamId}`;
+}
+
+/**
+ * The Environment group's pick as this page's configuration: Personal, or the
+ * team whose environment it names. Personal while that team is unresolved;
+ * its list waits for the teams there.
+ */
+export function configurationForPick(
+  configurations: readonly SandboxPageConfiguration[],
+  pick: EnvironmentPick,
+): SandboxPageConfiguration {
+  const team =
+    pick.kind === "team"
+      ? configurations.find(
+          (candidate) =>
+            candidate.kind === "team" &&
+            candidate.environmentId === pick.environmentId,
+        )
+      : undefined;
+  return team ?? configurations[0];
+}
 
 export function configurationCopy(
   configuration: SandboxPageConfiguration,

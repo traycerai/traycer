@@ -47,7 +47,7 @@ vi.mock("@/components/settings/environment/sandboxes-page-slot", async () => {
     await import("@/components/settings/panels/sandboxes-tab-state");
   return {
     SandboxesSettingsPanel: () => (
-      <div data-testid="sandboxes-tab">{useSandboxesTab().tab}</div>
+      <div data-testid="sandboxes-tab">{useSandboxesTab("personal").tab}</div>
     ),
   };
 });
