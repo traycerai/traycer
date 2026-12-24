@@ -100,17 +100,38 @@ export function barAxisLabels(
 
 const TICK_STEPS = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10] as const;
 
+/** How far a bar reaches above zero, or below it: each side stacks alone. */
+function barReach(column: UsageChartColumn, side: 1 | -1): number {
+  return column.segments.reduce(
+    (sum, segment) => sum + Math.max(0, segment.value * side),
+    0,
+  );
+}
+
 /**
- * Half the axis, which has three lines: none, this and twice this. The
- * smallest round step the tallest bar fits under, in whole `unit`s.
+ * The step between the axis's lines: none, this and twice this, and as far
+ * below as the lowest bar needs. The smallest round step the longest bar fits
+ * twice of, in whole `unit`s.
  */
-function halfAxis(tallest: number, unit: number): number {
-  const units = Math.max(1, tallest / 2 / unit);
+function axisStep(longest: number, unit: number): number {
+  const units = Math.max(1, longest / 2 / unit);
   const scale = 10 ** Math.floor(Math.log10(units));
   const step = TICK_STEPS.map((round) => round * scale).find(
     (round) => round >= units && Number.isInteger(round),
   );
   return (step ?? Math.ceil(units)) * unit;
+}
+
+/** Rounded where the bar ends, away from zero. */
+function barCorners(
+  ends: {
+    readonly top: string | undefined;
+    readonly bottom: string | undefined;
+  },
+  seriesKey: string,
+): number | number[] {
+  if (ends.top === seriesKey) return [4, 4, 0, 0];
+  return ends.bottom === seriesKey ? [0, 0, 4, 4] : 0;
 }
 
 /**
@@ -130,14 +151,13 @@ export function buildDashboardBarOption(input: {
   const whole = columns.every((column) =>
     column.segments.every((segment) => Number.isInteger(segment.value)),
   );
-  const half = halfAxis(
-    Math.max(0, ...columns.map((column) => column.total)),
-    whole ? 1 : 0.01,
-  );
-  const tops = columns.map(
-    (column) =>
-      column.segments.filter((segment) => segment.value > 0).at(-1)?.seriesKey,
-  );
+  const highest = Math.max(0, ...columns.map((column) => barReach(column, 1)));
+  const lowest = Math.max(0, ...columns.map((column) => barReach(column, -1)));
+  const step = axisStep(Math.max(highest, lowest), whole ? 1 : 0.01);
+  const ends = columns.map(({ segments }) => ({
+    top: segments.filter((segment) => segment.value > 0).at(-1)?.seriesKey,
+    bottom: segments.filter((segment) => segment.value < 0).at(-1)?.seriesKey,
+  }));
   return {
     animationDuration: 300,
     textStyle: { fontFamily: input.fontFamily },
@@ -151,14 +171,15 @@ export function buildDashboardBarOption(input: {
         interval: 0,
         margin: 10,
       },
-      axisLine: { lineStyle: { color: "var(--border)" } },
+      // The days stay under the plot when bars hang below zero.
+      axisLine: { onZero: false, lineStyle: { color: "var(--border)" } },
       axisTick: { show: false },
     },
     yAxis: {
       type: "value",
-      min: 0,
-      max: half * 2,
-      interval: half,
+      min: lowest === 0 ? 0 : -Math.ceil(lowest / step) * step,
+      max: (lowest === 0 ? 2 : Math.ceil(highest / step)) * step,
+      interval: step,
       axisLabel: {
         color: "var(--muted-foreground)",
         fontSize: 12,
@@ -184,7 +205,7 @@ export function buildDashboardBarOption(input: {
         itemStyle: {
           borderColor: "var(--dashboard-surface)",
           borderWidth: 1,
-          borderRadius: tops[index] === seriesKey ? [4, 4, 0, 0] : 0,
+          borderRadius: barCorners(ends[index], seriesKey),
         },
       })),
     })),
