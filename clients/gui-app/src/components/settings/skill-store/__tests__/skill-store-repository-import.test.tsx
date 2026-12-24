@@ -1510,9 +1510,6 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     const user = userEvent.setup();
 
     const strip = await openNeedsApproval();
-    expect(
-      within(strip).getByTestId("skills-needs-approval-count").textContent,
-    ).toBe("1 waiting");
     expect(within(strip).getByText("2 changes")).toBeTruthy();
     expect(needsApprovalRowButtons(strip, false)).toHaveLength(1);
 

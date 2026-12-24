@@ -394,6 +394,8 @@ export function byBotChat(
 
 /** One change that took effect, as `activity` sends it. */
 type ActivityChangeEntry = {
+  /** The version it made; null when it left nothing of the skill here. */
+  readonly version: string | null;
   readonly before: string | null;
   readonly at: number;
   readonly change:
@@ -414,6 +416,7 @@ type ActivityChangeEntry = {
  */
 export function activityChange(fields: {
   readonly at: number;
+  readonly version?: string | null;
   readonly before?: string | null;
   readonly kind?: "created" | "removed" | "restored" | "changed";
   readonly text?: boolean;
@@ -423,7 +426,10 @@ export function activityChange(fields: {
   readonly told?: boolean;
 }): ActivityChangeEntry {
   const kind = fields.kind ?? "changed";
+  // A removal leaves nothing here, so the store names no version for it.
+  const made = kind === "removed" ? null : "after";
   return {
+    version: fields.version === undefined ? made : fields.version,
     before: fields.before === undefined ? "before" : fields.before,
     at: fields.at,
     change:
@@ -433,6 +439,33 @@ export function activityChange(fields: {
     by: fields.by ?? byBot("Integration head"),
     mine: fields.mine ?? false,
     told: fields.told ?? true,
+  };
+}
+
+/** One thing that happened to pull request `number` of `acme/skills`, as `activity` sends it. */
+export function pullRequestEvent(fields: {
+  readonly at: number;
+  readonly kind: "raised" | "merged" | "closed";
+  readonly number: number;
+  readonly skillId: string | null;
+  readonly name: string;
+  readonly by: Author;
+  readonly mine?: boolean;
+}): {
+  readonly mine?: boolean;
+  readonly at: number;
+  readonly kind: "raised" | "merged" | "closed";
+  readonly number: number;
+  readonly skillId: string | null;
+  readonly name: string;
+  readonly by: Author;
+  readonly repository: string;
+  readonly url: string;
+} {
+  return {
+    ...fields,
+    repository: "acme/skills",
+    url: `https://github.com/acme/skills/pull/${String(fields.number)}`,
   };
 }
 
@@ -621,10 +654,10 @@ export class SkillStoreShell {
   skillsIn = new Map<string, ListedSkill[]>();
   reviewer = true;
   newSkillsMode: NewSkillsMode = "self_evolving";
+  /** The followed repository new skills are raised in; null while they are made in Traycer. */
+  newSkillsIn: { readonly sourceId: string } | null = null;
   /** What `repository/list` answers. */
   repositories: RepositoryRow[] = [];
-  /** The followed repository new skills are raised in as pull requests; null while they are made in Traycer. */
-  newSkillsIn: { readonly sourceId: string } | null = null;
   followedSkillsPropose = false;
   /** Traycer's skills as the environment has them; `traycer-skill` turns one on or off. */
   traycerSkills: TraycerSkill[] = [];
@@ -683,6 +716,8 @@ export class SkillStoreShell {
     readonly readAt: number;
     readonly seenUpTo: number | null;
     readonly skills: readonly unknown[];
+    /** What happened to pull requests; a case that leaves it out has none. */
+    readonly pullRequests?: readonly unknown[];
   } = () => ({
     readAt: Date.now(),
     seenUpTo: null,
@@ -1346,9 +1381,7 @@ export function needsApprovalRowButtons(
   return within(strip)
     .queryAllByRole("button", { hidden })
     .filter(
-      (button) =>
-        button.getAttribute("aria-label") !== "An admin decides." &&
-        !NEEDS_APPROVAL_HEADER_BUTTONS.has(button.textContent.trim()),
+      (button) => !NEEDS_APPROVAL_HEADER_BUTTONS.has(button.textContent.trim()),
     );
 }
 

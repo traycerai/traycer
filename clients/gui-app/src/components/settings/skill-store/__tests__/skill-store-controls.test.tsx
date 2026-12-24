@@ -300,10 +300,9 @@ describe("a waiting change on the Needs approval strip", () => {
           name: "Review with an agent",
         }) !== null,
       ).toBe(reviewer);
-      expect(
-        within(strip).queryByRole("button", { name: "An admin decides." }) !==
-          null,
-      ).toBe(!reviewer);
+      expect(within(strip).queryByText("An admin decides.") !== null).toBe(
+        !reviewer,
+      );
     },
   );
 
@@ -331,9 +330,7 @@ describe("a waiting change on the Needs approval strip", () => {
     expect(
       within(strip).getByRole("button", { name: "Review with an agent" }),
     ).toBeTruthy();
-    expect(
-      within(strip).queryByRole("button", { name: "An admin decides." }),
-    ).toBeNull();
+    expect(within(strip).queryByText("An admin decides.")).toBeNull();
   });
 });
 

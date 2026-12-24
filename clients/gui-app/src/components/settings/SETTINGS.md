@@ -1086,9 +1086,10 @@ row all open Alerts (`RETIRED_SECTION_REPLACEMENTS`), and it has no search
 entries. The hooks' wire methods stay registered for released peers.
 
 Sandboxes (`sandboxes`) names the environment once in its header. Editors see
-the shape, idle and removal controls with **Save defaults** on arrival; viewers
-see read-only defaults. Viewers see the named editors and admins, with loading,
-failure and retry states, plus **Members**. The list heading is **Your
+the **Size**, **Suspend when idle for** and **Destroy when asleep for** rows
+with **Save defaults** on arrival; viewers see the same rows read-only. Viewers
+see the named editors and admins, with loading, failure and retry states, plus
+**Members**. The list heading is **Your
 sandboxes**, or **{team}'s sandboxes**. The line under it is the count and
 today's cost (UTC day), or the filter summary while a filter applies. Each row
 gives the full name its own wrapping line, then starter and keeper. The
@@ -1127,10 +1128,11 @@ Destroy shows only where that action is offered now, and its **Retry** asks
 for the confirmation again. The host card's confirmations close once it no
 longer offers them. A size option carries its hourly rate
 (`from` unless the catalogue prices that shape exactly), and the sheet states
-the suspended and stopped rates beside the selection. The defaults shape
-control is the operating system, the resources, that rate, and how waking
-behaves (**Suspend keeps memory**, or **Suspend keeps the disk; processes
-restart on resume**). The out-of-credits chat
+the suspended and stopped rates beside the selection. The defaults size
+control is the operating system, the resources and that rate. Each of its
+options has what the size grows to under it. **never** is a unit of **Destroy
+when asleep for**, here and in a row's **Idle settings…**; an empty number is
+refused. The out-of-credits chat
 footer keeps the lifecycle state beside **Out of credits**, then the list's
 whose-credits sentence and a dated **Will be removed on** line above **Resume** or **Add
 credits**. Blocking lifecycle overlays on other tiles hide the underlying body
@@ -1238,6 +1240,14 @@ a file becomes a pull request there and the page then shows Activity; anything
 else added leads back to the list. Why adding failed stands in the dialog, above
 its buttons, not in a notice. Given a `repository`, the dialog opens on it found,
 to import more of it.
+
+Activity (`skill-store/activity-tab.tsx`) is one table: a row for each thing that
+happened in the period, a change to a skill or a pull request raised, merged or
+closed, newest first by time only. A dot marks what is new to the person and
+moves nothing. Every row of a pull request names who proposed it, since nobody
+knows who merged or closed it. Needs approval
+(`skill-store/needs-approval.tsx`) holds no heading or count of its own: its tab
+says both.
 
 Each provider keeps its MCP tab. On Personal or a team it switches the
 configuration's servers for that provider (an MCP server's `offFor`) and lists,

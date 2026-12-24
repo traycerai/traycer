@@ -595,8 +595,23 @@ export type SkillNotRaised = Extract<
 /** The answer to a write that came too late (409): nothing was written. */
 export const skillStaleSchema = z.object({ outcome: z.literal("stale") });
 
+/**
+ * A removed skill was not restored: another skill here has its name for the
+ * same agents. `repository` is there when that one follows a repository.
+ */
+export const skillNameTakenSchema = z.object({
+  code: z.literal("skill_name_taken"),
+  details: z.object({ name: z.string(), repository: z.string().optional() }),
+});
+
 /** One change that took effect here: never a decline, nor one still waiting. */
 const activityChangeSchema = z.object({
+  /**
+   * The version it made; null when it left nothing of the skill here (a
+   * removal, or a move to where this environment is not), and from a server
+   * from before it was sent.
+   */
+  version: z.string().nullable().default(null),
   /** The version used here just before it; null for a creation. */
   before: z.string().nullable(),
   at: z.number(),
@@ -635,7 +650,30 @@ const activitySkillSchema = z.object({
 export type ActivitySkill = z.infer<typeof activitySkillSchema>;
 
 /**
- * `activity`: each skill changed after the read's start, newest change first.
+ * One thing that happened to a pull request proposed for a skill: it was
+ * raised, then perhaps merged or closed.
+ */
+const pullRequestEventSchema = z.object({
+  at: z.number(),
+  kind: z.enum(["raised", "merged", "closed"]),
+  /** Null for a new skill that is not here yet. */
+  skillId: z.string().nullable(),
+  /** The name the pull request gives the skill. */
+  name: z.string(),
+  /** `owner/repo`; with the number, which pull request it is. */
+  repository: z.string(),
+  number: z.number(),
+  url: z.string(),
+  /** Who proposed it, on every event: who merged or closed it is not known. */
+  by: authorSchema,
+  /** The person raised it by hand; false for what became of it. */
+  mine: z.boolean().default(false),
+});
+export type PullRequestEvent = z.infer<typeof pullRequestEventSchema>;
+
+/**
+ * `activity`: each skill changed after the read's start, newest change first,
+ * and what happened to pull requests since then, newest first.
  * `readAt` is the store's clock when it read, what the person's seen moment
  * moves to once they have looked; `seenUpTo` is that moment, null when they
  * never looked.
@@ -644,6 +682,7 @@ export const skillActivitySchema = z.object({
   readAt: z.number(),
   seenUpTo: z.number().nullable(),
   skills: z.array(activitySkillSchema),
+  pullRequests: z.array(pullRequestEventSchema).default([]),
 });
 export type SkillActivity = z.infer<typeof skillActivitySchema>;
 
