@@ -8,10 +8,10 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import {
-  useCachedProvidersListReader,
+  useCachedProvidersListSource,
   type CachedProvidersListRead,
+  type CachedProvidersListSource,
 } from "@/hooks/providers/use-cached-providers-list";
-import { useHostClient } from "@/lib/host";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
   knownField,
@@ -173,7 +173,7 @@ type SessionFacts = Omit<SupportContextSnapshot, "agentId">;
 interface SessionFactSources {
   readonly router: AppRouter;
   readonly hostId: string | null;
-  readonly readProviders: () => CachedProvidersListRead;
+  readonly providers: CachedProvidersListSource;
 }
 
 function readActiveTab(): {
@@ -217,7 +217,7 @@ function readSessionFacts(sources: SessionFactSources): SessionFacts {
       harness.harnessId === null
         ? unavailableField()
         : knownField(harness.profileId),
-    ...providerFacts(harness.harnessId, sources.readProviders()),
+    ...providerFacts(harness.harnessId, sources.providers.read()),
   };
 }
 
@@ -277,6 +277,7 @@ function followSessionFacts(sources: SessionFactSources): () => void {
     useEpicCanvasStore.subscribe(follow),
     registry.subscribe(follow),
     sources.router.subscribe("onResolved", write),
+    sources.providers.subscribe(write),
   ];
   return () => {
     for (const unsubscribe of unsubscribes) unsubscribe();
@@ -307,10 +308,10 @@ export function SupportContextRegistryBridge(
 ): null {
   const { router } = props;
   const hostId = useAddressableHostId();
-  const readProviders = useCachedProvidersListReader(useHostClient());
+  const providers = useCachedProvidersListSource(hostId);
   useEffect(
-    () => followSessionFacts({ router, hostId, readProviders }),
-    [router, hostId, readProviders],
+    () => followSessionFacts({ router, hostId, providers }),
+    [router, hostId, providers],
   );
   return null;
 }

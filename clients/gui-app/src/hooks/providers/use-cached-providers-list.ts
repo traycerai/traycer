@@ -5,6 +5,7 @@ import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/ho
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import {
   removedProfilesForProvider,
   type RemovedProviderProfile,
@@ -51,19 +52,28 @@ export interface CachedProvidersListRead {
   readonly readFailed: boolean;
 }
 
-/** Read when called, never fetched: the caller is not drawn when the list changes. */
-export function useCachedProvidersListReader(
-  client: HostClient<HostRpcRegistry> | null,
-): () => CachedProvidersListRead {
+export interface CachedProvidersListSource {
+  readonly read: () => CachedProvidersListRead;
+  /** Hears a new list and a failed read alike. */
+  readonly subscribe: (onChange: () => void) => () => void;
+}
+
+/** Never fetches, and the caller is not drawn when the list changes. */
+export function useCachedProvidersListSource(
+  hostId: string | null,
+): CachedProvidersListSource {
   const queryClient = useQueryClient();
-  return useCallback(() => {
-    const hostId = activeHostId(client);
+  const subscribe = useQueryEntrySubscribe(
+    hostId === null ? null : providersListKey(hostId),
+  );
+  const read = useCallback(() => {
     if (hostId === null) return { list: undefined, readFailed: false };
     const state = queryClient.getQueryState<ProvidersListResponse>(
       providersListKey(hostId),
     );
     return { list: state?.data, readFailed: state?.status === "error" };
-  }, [client, queryClient]);
+  }, [hostId, queryClient]);
+  return useMemo(() => ({ read, subscribe }), [read, subscribe]);
 }
 
 export interface CachedProviderProfilesRead {

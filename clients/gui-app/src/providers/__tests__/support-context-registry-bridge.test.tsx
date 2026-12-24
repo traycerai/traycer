@@ -37,16 +37,10 @@ import { PRESTART_SETTINGS } from "@/lib/epics/__tests__/new-chat-prestart-fixtu
 
 const mocks = vi.hoisted(() => ({
   addressableHostId: "host-app-default" as string | null,
-  hostClient: null as { readonly getActiveHostId: () => string } | null,
 }));
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => mocks.addressableHostId,
-}));
-
-vi.mock("@/lib/host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostClient: () => mocks.hostClient,
 }));
 
 // A real router, never loaded: the bridge only reads `state`/`subscribe`, and
@@ -174,7 +168,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   queryClient.clear();
-  mocks.hostClient = null;
   coolAllEpics();
   __resetSupportContextRegistryForTests();
   mocks.addressableHostId = "host-app-default";
@@ -364,18 +357,22 @@ describe("SupportContextRegistryBridge provider facts", () => {
     });
   }
 
-  it("names the shown chat's provider as last read, and says when that read is old", async () => {
-    mocks.hostClient = { getActiveHostId: () => HOST_ID };
-    answerWithVersion("1.0.0");
+  it("follows the provider list as it arrives, changes and fails, without a draw", async () => {
     openTaskWithChat("epic-a", "model-a");
-    renderBridge();
+    const commits = renderBridge();
+    commits.length = 0;
+    expect(getSupportContextSnapshot()).toMatchObject({
+      providerSelectionClass: { status: "unavailable" },
+      providerVersion: { status: "unavailable" },
+    });
+
+    answerWithVersion("1.0.0");
     expect(getSupportContextSnapshot()).toMatchObject({
       providerSelectionClass: { status: "known", value: "bundled" },
       providerVersion: { status: "known", value: "1.0.0" },
     });
 
     answerWithVersion("2.0.0");
-    changeModel("epic-a", "model-a2");
     expect(getSupportContextSnapshot().providerVersion).toEqual({
       status: "known",
       value: "2.0.0",
@@ -389,10 +386,10 @@ describe("SupportContextRegistryBridge provider facts", () => {
         }),
       ),
     ).rejects.toThrow("no answer");
-    changeModel("epic-a", "model-a3");
     expect(getSupportContextSnapshot()).toMatchObject({
       providerSelectionClass: { status: "stale", value: "bundled" },
       providerVersion: { status: "stale", value: "2.0.0" },
     });
+    expect(commits).toEqual([]);
   });
 });

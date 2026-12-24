@@ -909,8 +909,7 @@ describe("<DesktopDialogHost />", () => {
     const first = store.openEpicTab("e-first", "First");
     store.openEpicTab("e-second", "Second");
     renderDesktopDialogHost(createRunnerHost([], [], []), "/");
-    await flushDialogEffects();
-    expect(dialogHostCommits).toContain("mount");
+    await waitFor(() => expect(dialogHostCommits).toContain("mount"));
     dialogHostCommits.length = 0;
 
     act(() => useEpicCanvasStore.getState().setActiveTab(first));
