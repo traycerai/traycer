@@ -64,6 +64,7 @@ import {
   taskContextsAt14,
 } from "@/lib/history-composition/test-support/history-wire-fixtures";
 import { OWNER_HOST_UNREACHABLE_NOTICE } from "@/lib/owner-host-write-error-toast";
+import { startSelectingTasks } from "@/components/epics/__tests__/history-more-menu";
 
 describe("History routes its loader, hook, and retained pages through one answering peer", () => {
   it.each(mixedDeleteCases)(
@@ -117,9 +118,7 @@ describe("History routes its loader, hook, and retained pages through one answer
       await waitFor(() =>
         expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(3),
       );
-      fireEvent.click(
-        screen.getByRole("button", { name: "Select history items" }),
-      );
+      await startSelectingTasks();
       for (const id of ids)
         fireEvent.click(screen.getByRole("checkbox", { name: `Select ${id}` }));
       fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
@@ -244,9 +243,7 @@ describe("History routes its loader, hook, and retained pages through one answer
       await waitFor(() =>
         expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(3),
       );
-      fireEvent.click(
-        screen.getByRole("button", { name: "Select history items" }),
-      );
+      await startSelectingTasks();
       for (const id of MIXED_HISTORY_IDS)
         fireEvent.click(screen.getByRole("checkbox", { name: `Select ${id}` }));
       fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
@@ -372,9 +369,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     await waitFor(() =>
       expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(2),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     for (const id of [
       "pool-delete-after-computer-loss",
       "computer-delete-after-target-loss",
@@ -507,9 +502,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     await waitFor(() =>
       expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(2),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     for (const id of [poolTaskId, computerTaskId])
       fireEvent.click(screen.getByRole("checkbox", { name: `Select ${id}` }));
     fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
@@ -608,9 +601,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     await waitFor(() =>
       expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(3),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     for (const id of MIXED_HISTORY_IDS)
       fireEvent.click(screen.getByRole("checkbox", { name: `Select ${id}` }));
     fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
@@ -762,9 +753,7 @@ describe("History routes its loader, hook, and retained pages through one answer
         params: { epicId: "pool-listed-local-home", pinned: true },
       });
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(
       screen.getByRole("checkbox", { name: "Select pool-listed-local-home" }),
     );
@@ -859,9 +848,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     await waitFor(() =>
       expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(2),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     for (const id of [CONTEXT_CLOUD_ROW_ID, CONTEXT_LOCAL_ROW_ID])
       fireEvent.click(screen.getByRole("checkbox", { name: `Select ${id}` }));
     fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
@@ -965,9 +952,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     await waitFor(() =>
       expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(2),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(
       screen.getByRole("checkbox", { name: `Select ${CONTEXT_CLOUD_ROW_ID}` }),
     );

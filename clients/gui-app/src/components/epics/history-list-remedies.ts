@@ -18,7 +18,8 @@ export interface HistoryListRemedies {
   /** null when nothing narrows the list: the account has no tasks. */
   readonly noMatches: HistoryNoMatches | null;
   readonly onApply: (patch: HistorySearchPatch) => void;
-  readonly onRetry: () => void;
+  /** null when reading the list again could not bring the tasks back. */
+  readonly onRetry: (() => void) | null;
 }
 
 /**
