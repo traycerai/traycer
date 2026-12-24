@@ -2,16 +2,20 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { fixture } from "./support/fixtures.ts";
 
-// SETTINGS > SKILLS WITH SKILLS OFF, IN REAL CHROME: Tab goes on round.
+// SETTINGS > SKILLS, IN REAL CHROME: where Tab goes on the page's Settings tab.
 //
-// Everything on the page's Settings tab after the switch is `inert` then, so
-// the switch is the window's last stop. Only a real browser leaves inert
-// controls out of Tab's way, so the fixture is the real Settings modal
-// (`settings-modal-only`) on its real Skills page.
+// With skills off, everything after the switch is `inert`, so the switch is
+// the window's last stop. The folder field goes away as Tab leaves it. Only a
+// real browser moves the keyboard by itself, so the fixture is the real
+// Settings modal (`settings-modal-only`) on its real Skills page.
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
-async function openSkillsTurnedOff(page: Page): Promise<void> {
+/** Opens the page's Settings tab in Personal, which holds `list` and `repositories`. */
+async function openSkillsSettings(
+  page: Page,
+  held: { readonly list: object; readonly repositories: readonly object[] },
+): Promise<void> {
   await page.goto(
     `${fixture("settings-modal-only")}?kind=settings&section=skills&theme=dark`,
   );
@@ -29,8 +33,8 @@ async function openSkillsTurnedOff(page: Page): Promise<void> {
       { environmentId: "env-personal", ownerKind: "user", ownerId: userId, roomId: "room-personal", label: "Personal" },
     ] } });
     const answers = {
-      list: { skills: [], reviewer: true, newSkillsMode: "self_evolving", skillsOn: false },
-      "repository/list": { repositories: [] },
+      list: { skills: [], reviewer: true, newSkillsMode: "self_evolving", ...${JSON.stringify(held.list)} },
+      "repository/list": { repositories: ${JSON.stringify(held.repositories)} },
       deleted: { skills: [] },
       activity: { skills: [], readAt: 1, seenUpTo: null },
     };
@@ -44,14 +48,20 @@ async function openSkillsTurnedOff(page: Page): Promise<void> {
     });
     useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
   })()`);
+  await page
+    .getByRole("dialog")
+    .getByRole("tab", { name: "Settings", exact: true })
+    .click();
 }
 
 test("Tab goes round the Settings window past what is locked while skills are off", async ({
   page,
 }) => {
-  await openSkillsTurnedOff(page);
+  await openSkillsSettings(page, {
+    list: { skillsOn: false },
+    repositories: [],
+  });
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("tab", { name: "Settings", exact: true }).click();
   const skills = dialog.getByRole("switch", { name: "Skills" });
   const firstControl = page
     .locator('[data-slot="dialog-content"] > header button:visible')
@@ -69,5 +79,47 @@ test("Tab goes round the Settings window past what is locked while skills are of
   await page.keyboard.press("Shift+Tab");
   await expect(
     dialog.getByRole("tab", { name: "Settings", exact: true }),
+  ).toBeFocused();
+});
+
+test("Tab goes on from the folder field, both ways, also when nothing was typed in it", async ({
+  page,
+}) => {
+  await openSkillsSettings(page, {
+    list: { newSkillsIn: { sourceId: "repo-skills", folder: null } },
+    repositories: [
+      {
+        sourceId: "repo-skills",
+        owner: "acme",
+        repo: "skills",
+        refKind: "branch",
+        ref: "main",
+        subpath: "",
+        follow: { newSkillsFolder: "skills" },
+        mayPropose: true,
+        skills: [],
+        lastCheckedAt: null,
+        failure: null,
+      },
+    ],
+  });
+  const dialog = page.getByRole("dialog");
+  const change = dialog.getByRole("button", { name: "Change the folder" });
+  const field = dialog.getByRole("textbox", { name: "Folder" });
+
+  await change.click();
+  await expect(field).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(field).toHaveCount(0);
+  await expect(
+    dialog.getByRole("combobox", { name: "From a followed repository" }),
+  ).toBeFocused();
+
+  await change.click();
+  await expect(field).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(field).toHaveCount(0);
+  await expect(
+    dialog.getByRole("combobox", { name: "Made here" }),
   ).toBeFocused();
 });
