@@ -26,9 +26,50 @@ import {
   renderSheet,
   renderSheetWithInitialShape,
 } from "./sandbox-shape-sheet.test-render";
+import {
+  stagePriceLabel,
+  type StageShape,
+} from "@/lib/sandboxes/sandbox-stage-model";
 import { renderWithQueryClient } from "@/components/composer/__tests__/composer-query-wrapper";
 import { SandboxShapeSheet } from "@/components/hosts/sandbox-shape-sheet";
 import { fireEvent, screen, within } from "@testing-library/react";
+
+/** A region whose rates charge for disk while awake, so its size shows in the price. */
+const DISK_BILLED_REGION = {
+  ...CATALOGUE.providers[0].regions[0],
+  pricing: {
+    vcpuHourMillicredits: 50,
+    memoryGbHourMillicredits: 25,
+    diskGbHourMillicredits: 1,
+    suspendedMemoryGbHourMillicredits: 30,
+    awakeDiskGbHourMillicredits: 2,
+    multiplier: 1,
+  },
+};
+
+function diskBilledCatalogue(
+  defaultDiskGb: number,
+  maxDiskGb: number,
+): SandboxCatalogue {
+  const [provider] = CATALOGUE.providers;
+  return {
+    providers: [
+      {
+        ...provider,
+        shape: {
+          ...provider.shape,
+          diskDefaultMb: defaultDiskGb * GIB,
+          diskMaxMb: maxDiskGb * GIB,
+        },
+        regions: [DISK_BILLED_REGION],
+      },
+    ],
+  };
+}
+
+function awakeIsDimmed(): boolean {
+  return costValue("Awake").classList.contains("text-muted-foreground");
+}
 
 describe("<SandboxShapeSheet />", () => {
   it("prices a selected nonfirst region from its unit rates", () => {
@@ -320,19 +361,7 @@ describe("<SandboxShapeSheet />", () => {
             },
             result: { warm: 2 },
           },
-          regions: [
-            {
-              ...provider.regions[0],
-              pricing: {
-                vcpuHourMillicredits: 50,
-                memoryGbHourMillicredits: 25,
-                diskGbHourMillicredits: 1,
-                suspendedMemoryGbHourMillicredits: 30,
-                awakeDiskGbHourMillicredits: 2,
-                multiplier: 1,
-              },
-            },
-          ],
+          regions: [DISK_BILLED_REGION],
         },
       ],
     };
@@ -393,5 +422,68 @@ describe("<SandboxShapeSheet />", () => {
       memoryMb: 8 * GIB,
       diskMb: 40 * GIB,
     });
+  });
+
+  it("keeps pricing the disk on show when a refresh changes the default disk", () => {
+    state.catalogueInUse = diskBilledCatalogue(20, 100);
+    const onUseShape =
+      vi.fn<(shape: StageShape, name: string, wake: string | null) => void>();
+    const { rerenderSameSheet } = renderSheet(onUseShape);
+    expect(costValue("Awake").textContent).toBe("$0.24/h");
+
+    const refreshed = diskBilledCatalogue(40, 100);
+    state.catalogueInUse = refreshed;
+    rerenderSameSheet();
+
+    expect(costValue("Awake").textContent).toBe("$0.24/h");
+    expect(awakeIsDimmed()).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: USE_THESE_SETTINGS }));
+    const [used] = onUseShape.mock.calls[0];
+    expect(used.diskMb).toBe(20 * GIB);
+    expect(costValue("Awake").textContent).toBe(
+      stagePriceLabel(refreshed, used),
+    );
+
+    fireEvent.change(diskField(), { target: { value: "" } });
+
+    expect(costValue("Awake").textContent).toBe("$0.24/h");
+    expect(awakeIsDimmed()).toBe(true);
+
+    fireEvent.change(diskField(), { target: { value: "40" } });
+    fireEvent.change(diskField(), { target: { value: "" } });
+    state.catalogueInUse = diskBilledCatalogue(60, 100);
+    rerenderSameSheet();
+
+    expect(costValue("Awake").textContent).toBe("$0.28/h");
+    expect(awakeIsDimmed()).toBe(true);
+  });
+
+  it("prices a refused disk once a refresh makes it valid", () => {
+    state.catalogueInUse = diskBilledCatalogue(20, 100);
+    const onUseShape =
+      vi.fn<(shape: StageShape, name: string, wake: string | null) => void>();
+    const { rerenderSameSheet } = renderSheet(onUseShape);
+
+    fireEvent.change(diskField(), { target: { value: "150" } });
+    expect(costValue("Awake").textContent).toBe("$0.24/h");
+    expect(awakeIsDimmed()).toBe(true);
+
+    const refreshed = diskBilledCatalogue(20, 200);
+    state.catalogueInUse = refreshed;
+    rerenderSameSheet();
+
+    expect(costValue("Awake").textContent).toBe("$0.50/h");
+    expect(awakeIsDimmed()).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: USE_THESE_SETTINGS }));
+    const [used] = onUseShape.mock.calls[0];
+    expect(used.diskMb).toBe(150 * GIB);
+    expect(costValue("Awake").textContent).toBe(
+      stagePriceLabel(refreshed, used),
+    );
+
+    fireEvent.change(diskField(), { target: { value: "" } });
+
+    expect(costValue("Awake").textContent).toBe("$0.50/h");
+    expect(awakeIsDimmed()).toBe(true);
   });
 });

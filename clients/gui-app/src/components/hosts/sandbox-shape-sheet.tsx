@@ -510,6 +510,27 @@ function shapeSheetProvider(
   return initial ?? stageProviderFor(catalogue, os);
 }
 
+/**
+ * The shape with its disk named. A `null` disk is the catalogue's default,
+ * which a refresh can change while the dialog is open.
+ */
+function withNamedDisk(
+  shape: StageShape,
+  provider: SandboxCatalogueProvider,
+): StageShape {
+  const quoted = stageQuotedSize(provider, shape);
+  return quoted === null ? shape : { ...shape, diskMb: quoted.shape.diskMb };
+}
+
+/** The form's shape with its disk named, `null` while any value is refused. */
+function offeredShapeOfForm(
+  form: ShapeForm,
+  provider: SandboxCatalogueProvider,
+): StageShape | null {
+  const { shape } = readForm(form, provider);
+  return shape === null ? null : withNamedDisk(shape, provider);
+}
+
 /** The form, and the last shape it had while no value was refused. */
 interface SheetState {
   readonly form: ShapeForm;
@@ -533,15 +554,15 @@ function ShapeSheetForm(props: {
   const ids = useId();
   const user = useAuthUser().data ?? null;
   const teamBalanceMc = useTeamBundleBalances();
-  const [{ form, offeredShape }, setState] = useState<SheetState>(() => ({
-    form: formOf(
-      initialShape,
-      stagedSandboxName(props.initialName),
+  const [{ form, offeredShape }, setState] = useState<SheetState>(() => {
+    const opening =
       shapeSheetProvider(catalogue, initialShape, initialShape.os) ??
-        catalogue.providers[0],
-    ),
-    offeredShape: initialShape,
-  }));
+      catalogue.providers[0];
+    return {
+      form: formOf(initialShape, stagedSandboxName(props.initialName), opening),
+      offeredShape: withNamedDisk(initialShape, opening),
+    };
+  });
   const [sizeCommitted, setSizeCommitted] = useState(true);
   const provider = shapeSheetProvider(catalogue, initialShape, form.os);
   if (provider === null) {
@@ -559,8 +580,11 @@ function ShapeSheetForm(props: {
       const next = { ...current.form, ...fields };
       return {
         form: next,
+        // The form being left may have become valid by a refresh, not an edit.
         offeredShape:
-          readForm(next, nextProvider).shape ?? current.offeredShape,
+          offeredShapeOfForm(next, nextProvider) ??
+          offeredShapeOfForm(current.form, provider) ??
+          current.offeredShape,
       };
     });
   const edit = (fields: Partial<ShapeForm>) => change(fields, provider);
@@ -571,7 +595,7 @@ function ShapeSheetForm(props: {
   const commitSize = () => setSizeCommitted(true);
   const { shape, problems } = readForm(form, provider);
   const wake = wakeString(provider.suspendFidelity);
-  const price = stagePrice(catalogue, offeredShape);
+  const price = stagePrice(catalogue, shape ?? offeredShape);
   const balance = stageBalanceMc(user, configuration, teamBalanceMc);
   const needsCredits = stageNeedsCredits(balance, price);
   const clauses = consequenceClauses({
