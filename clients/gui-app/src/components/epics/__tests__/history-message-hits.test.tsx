@@ -44,7 +44,6 @@ const testState = vi.hoisted(() => ({
   hostPresent: true,
   hostId: "host-test" as string | null,
   hostEntry: null as HostDirectoryEntry | null,
-  directoryCalls: 0,
   status: { kind: "absent" } as ChatSearchMessageHitsStatus,
   historyOverlayActive: false,
   hitsArgs: [] as Array<{
@@ -78,7 +77,6 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 }));
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: () => {
-    testState.directoryCalls += 1;
     return testState.hostEntry;
   },
 }));
@@ -223,19 +221,13 @@ function renderSection(overrides: {
   readonly query?: string;
   readonly filtersActive?: boolean;
   readonly taskListSettled?: boolean;
-  readonly display?: "list" | "count-only";
-  readonly standalone?: boolean;
 }): {
   readonly container: HTMLElement;
   readonly onRowKeyDown: () => void;
-  readonly onCountChange: (count: string | null) => void;
-  readonly onShowTasks: () => void;
   /** Re-renders the same props, so a changed `testState` is picked up. */
   readonly rerender: () => void;
 } {
   const onRowKeyDown = vi.fn<() => void>();
-  const onCountChange = vi.fn<(count: string | null) => void>();
-  const onShowTasks = vi.fn<() => void>();
   // A FRESH element each time, not one held in a variable: React bails out of
   // a subtree whose element is reference-identical to the last render's, so
   // re-rendering the same object would do nothing at all and every assertion
@@ -247,10 +239,6 @@ function renderSection(overrides: {
         filtersActive={overrides.filtersActive ?? false}
         taskListSettled={overrides.taskListSettled ?? true}
         onRowKeyDown={onRowKeyDown}
-        display={overrides.display ?? "list"}
-        standalone={overrides.standalone ?? false}
-        onCountChange={onCountChange}
-        onShowTasks={onShowTasks}
       />
     </QueryClientProvider>
   );
@@ -258,8 +246,6 @@ function renderSection(overrides: {
   return {
     container: view.container,
     onRowKeyDown,
-    onCountChange,
-    onShowTasks,
     rerender: () => {
       view.rerender(element());
     },
@@ -270,7 +256,6 @@ beforeEach(() => {
   testState.hostPresent = true;
   testState.hostId = "host-test";
   testState.hostEntry = null;
-  testState.directoryCalls = 0;
   testState.status = { kind: "absent" };
   testState.historyOverlayActive = false;
   testState.hitsArgs = [];
@@ -307,12 +292,6 @@ describe("HistoryMessageHits: when the question cannot be asked", () => {
     expect(testState.hitsArgs).toEqual([]);
   });
 
-  it("renders nothing for an absent status", () => {
-    const { container } = renderSection({});
-
-    expect(container.firstChild).toBeNull();
-  });
-
   it("searches every accessible task on the effective host", () => {
     testState.status = readyStatus([messageMatch("chat-1", 1)]);
 
@@ -335,15 +314,9 @@ const TANVEER_HOST: HostDirectoryEntry = {
   transportDialability: "dialable",
 };
 
-const TANVEER_NAME = "Agent matches Tanveer's MacBook";
-const THIS_MACHINE_NAME = "Agent matches this computer";
-
-/** The header band: the heading's parent, a direct sibling of its region. */
-function headerBand(): HTMLElement {
-  const band = screen.getByRole("heading").parentElement;
-  if (band === null) throw new Error("the heading has no header band");
-  return band;
-}
+const TANVEER_NAME = "Messages on Tanveer's MacBook";
+const THIS_MACHINE_NAME = "Messages on this computer";
+const FILTERS_NOTE = "filters don't apply to messages";
 
 describe("HistoryMessageHits: the header", () => {
   it("names the host in the heading, so the region's name carries it too", () => {
@@ -352,12 +325,9 @@ describe("HistoryMessageHits: the header", () => {
 
     renderSection({});
 
-    const heading = screen.getByRole("heading", {
-      name: TANVEER_NAME,
-    });
-    expect(heading.tagName).toBe("H3");
-    const region = screen.getByRole("region", { name: TANVEER_NAME });
-    expect(region.getAttribute("aria-labelledby")).toBe(heading.id);
+    const heading = screen.getByRole("heading", { level: 2 });
+    expect(heading.textContent).toBe(TANVEER_NAME);
+    expect(screen.getByRole("region", { name: TANVEER_NAME })).toBeTruthy();
   });
 
   it("falls back to this machine when the directory has no label", () => {
@@ -370,85 +340,31 @@ describe("HistoryMessageHits: the header", () => {
     ).toBeTruthy();
   });
 
-  it("is a direct sibling of its region, in the same scrolling flow", () => {
+  it("says filters don't apply to messages only while one is on", () => {
     testState.status = readyStatus([messageMatch("chat-1", 1)]);
 
-    const { container } = renderSection({});
-
-    const band = headerBand();
-    const region = screen.getByRole("region");
-    expect(band.parentElement).toBe(container);
-    expect(region.parentElement).toBe(container);
-    expect(band.nextElementSibling).toBe(region);
-    // The region is its own stacking context, so row content stays under
-    // the sticky header; the header itself carries no margin or focus escape.
-    expect(region.classList.contains("isolate")).toBe(true);
-    expect(band.className).not.toMatch(/(^|\s)-?m[trblxys]?-/);
-    expect(band.className).not.toContain("z-30");
-    expect(band.className).not.toContain("focus-visible:z");
-  });
-
-  it("owns the one top border, and no margin, in both placements", () => {
-    testState.status = readyStatus([messageMatch("chat-1", 1)]);
-
-    for (const standalone of [false, true]) {
-      renderSection({ standalone });
-      expect(headerBand().className).toContain("border-t");
-      expect(headerBand().className).not.toMatch(/(^|\s)-?m[trblxys]?-/);
-      cleanup();
-    }
-  });
-
-  it("draws no visible count line and no Tasks-style badge", () => {
-    testState.status = readyStatus([
-      messageMatch("chat-1", 1),
-      messageMatch("chat-2", 1),
-    ]);
-
-    renderSection({});
-
-    // Only the polite status carries the number, and it is sr-only.
-    const status = screen.getByRole("status");
-    expect(status.className).toContain("sr-only");
-    expect(status.textContent).toBe("2 agents");
-    expect(headerBand().textContent).not.toMatch(/\d/);
-  });
-
-  it("pins to the top and the bottom under All, to the top only standalone", () => {
-    testState.status = readyStatus([messageMatch("chat-1", 1)]);
-
-    renderSection({ standalone: false });
-    expect(headerBand().className).toContain("top-0");
-    expect(headerBand().className).toContain("bottom-0");
+    renderSection({ filtersActive: false });
+    expect(screen.getByRole("heading", { level: 2 }).textContent).not.toContain(
+      FILTERS_NOTE,
+    );
     cleanup();
 
-    renderSection({ standalone: true });
-    expect(headerBand().className).toContain("top-0");
-    expect(headerBand().className).not.toContain("bottom-0");
-  });
-
-  it("hands off to chat search with the plain 'Refine in messages search' label", () => {
-    testState.status = readyStatus([messageMatch("chat-1", 1)]);
-
-    renderSection({});
-
-    expect(
-      screen.getByRole("button", { name: "Refine in messages search" }),
-    ).toBeTruthy();
+    renderSection({ filtersActive: true });
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
+      `${THIS_MACHINE_NAME} · ${FILTERS_NOTE}`,
+    );
   });
 
   it("is not a row stop: only the hit controls carry the row-navigation hooks", () => {
     testState.status = readyStatus([messageMatch("chat-1", 1)]);
 
-    const { onRowKeyDown } = renderSection({});
-    const label = screen.getByRole("button", {
-      name: /^Agent matches/,
-    });
-    fireEvent.keyDown(label, { key: "ArrowDown" });
+    renderSection({});
 
-    expect(onRowKeyDown).not.toHaveBeenCalled();
-    expect(label.closest("[data-chat-search-nav]")).toBeNull();
-    expect(label.hasAttribute("data-history-row-target")).toBe(false);
+    const refine = screen.getByRole("button", {
+      name: "Refine in messages search",
+    });
+    expect(refine.closest("[data-chat-search-nav]")).toBeNull();
+    expect(refine.hasAttribute("data-history-row-target")).toBe(false);
     // The hit itself is the one control that does carry the hook.
     expect(
       screen
@@ -458,397 +374,58 @@ describe("HistoryMessageHits: the header", () => {
   });
 });
 
-describe("HistoryMessageHits: the header label scrolls its region", () => {
-  const scrollIntoView = vi.fn<(options: ScrollIntoViewOptions) => void>();
-  const nativeScrollIntoView = Reflect.getOwnPropertyDescriptor(
-    Element.prototype,
-    "scrollIntoView",
-  );
-  let reducedMotion = false;
-
-  beforeEach(() => {
-    scrollIntoView.mockReset();
-    reducedMotion = false;
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      writable: true,
-      value: scrollIntoView,
-    });
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches:
-        query === "(prefers-reduced-motion: reduce)" ? reducedMotion : false,
-      media: query,
-      onchange: null,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-      addListener: () => undefined,
-      removeListener: () => undefined,
-      dispatchEvent: () => false,
-    }));
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    if (nativeScrollIntoView === undefined) {
-      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
-    } else {
-      Object.defineProperty(
-        Element.prototype,
-        "scrollIntoView",
-        nativeScrollIntoView,
-      );
-    }
-  });
-
-  it("scrolls the region to its start, smoothly by default", () => {
-    testState.status = readyStatus([messageMatch("chat-1", 1)]);
-
-    renderSection({});
-    fireEvent.click(screen.getByRole("button", { name: /^Agent matches/ }));
-
-    expect(scrollIntoView).toHaveBeenCalledTimes(1);
-    expect(scrollIntoView).toHaveBeenCalledWith({
-      block: "start",
-      behavior: "smooth",
-    });
-    expect(scrollIntoView.mock.contexts[0]).toBe(screen.getByRole("region"));
-  });
-
-  it("jumps instantly under reduced motion", () => {
-    reducedMotion = true;
-    testState.status = readyStatus([messageMatch("chat-1", 1)]);
-
-    renderSection({});
-    fireEvent.click(screen.getByRole("button", { name: /^Agent matches/ }));
-
-    expect(scrollIntoView).toHaveBeenCalledWith({
-      block: "start",
-      behavior: "instant",
-    });
-  });
-});
-
-describe("HistoryMessageHits: when it draws no header", () => {
-  it("draws none below the minimum, with no runtime, or for an absent source", () => {
-    testState.status = readyStatus([messageMatch("chat-1", 1)]);
-    const short = renderSection({ query: "b", standalone: false });
-    expect(short.container.querySelector("h3")).toBeNull();
-    cleanup();
-
-    testState.hostPresent = false;
-    const bare = renderSection({ standalone: false });
-    expect(bare.container.querySelector("h3")).toBeNull();
-    cleanup();
-
-    testState.hostPresent = true;
-    testState.status = { kind: "absent" };
-    const absent = renderSection({ standalone: false });
-    expect(absent.container.querySelector("h3")).toBeNull();
-  });
-
-  it("draws none in count-only, however ready the answer", () => {
-    testState.status = readyStatus([messageMatch("chat-1", 1)]);
-
-    const { container } = renderSection({ display: "count-only" });
-
-    expect(container.querySelector("h3")).toBeNull();
-  });
-
-  it("draws none under All while the task list is unsettled and messages load", () => {
-    testState.status = { kind: "loading", failing: false };
-
-    const { container } = renderSection({ taskListSettled: false });
-
-    expect(container.querySelector("h3")).toBeNull();
-  });
-
-  it("does draw it standalone while loading, settled tasks or not", () => {
-    testState.status = { kind: "loading", failing: false };
-
-    renderSection({ standalone: true, taskListSettled: false });
-
-    expect(screen.getByRole("heading", { level: 3 })).toBeTruthy();
-  });
-});
-
-describe("HistoryMessageHits: the filters line", () => {
-  const LINE = "Filters apply to tasks only.";
-
-  it("is one muted line, only while a task filter is active", () => {
-    testState.status = readyStatus([
-      messageMatch("chat-1", 1),
-      messageMatch("chat-2", 1),
-    ]);
-
-    renderSection({ filtersActive: false });
-    expect(screen.queryByText(LINE)).toBeNull();
-    cleanup();
-
-    renderSection({ filtersActive: true });
-    const line = screen.getByText(LINE);
-    expect(line.tagName).toBe("P");
-    expect(line.className).toContain("text-muted-foreground");
-    // No icon, no callout box, and none of the old sentences.
-    expect(line.querySelector("svg")).toBeNull();
-    expect(line.parentElement?.getAttribute("role")).not.toBe("note");
-    expect(document.body.textContent).not.toContain("whole chat index");
-    expect(document.body.textContent).not.toContain("not filtered");
-  });
-
-  it("shows under standalone Messages too", () => {
-    testState.status = readyStatus([messageMatch("chat-1", 1)]);
-
-    renderSection({ filtersActive: true, standalone: true });
-
-    expect(screen.getAllByText(LINE)).toHaveLength(1);
-  });
-
-  it("is absent when the message group itself is not drawn", () => {
-    testState.status = readyStatus([messageMatch("chat-1", 1)]);
-
-    renderSection({ filtersActive: true, display: "count-only" });
-
-    expect(screen.queryByText(LINE)).toBeNull();
-  });
-});
-
 describe("HistoryMessageHits: the count line", () => {
-  it("is an always-mounted, sr-only status that says the search is running while it loads", () => {
-    testState.status = { kind: "loading", failing: false };
-
-    renderSection({});
-
-    const status = screen.getByRole("status");
-    expect(status.className).toContain("sr-only");
-    expect(status.textContent).toBe("Searching messages…");
-  });
-
-  it("keeps the same status node as the count arrives", () => {
-    testState.status = { kind: "loading", failing: false };
-    const { rerender } = renderSection({});
-    const before = screen.getByRole("status");
-
+  it("counts the agents found, with a plus while more pages remain", () => {
     testState.status = readyStatus([messageMatch("chat-1", 1)]);
-    rerender();
+    const { rerender } = renderSection({});
+    expect(screen.getByRole("status").textContent).toBe("1 agent");
 
-    expect(screen.getByRole("status")).toBe(before);
-    expect(before.textContent).toBe("1 agent");
-  });
-
-  it("adds a plus when more pages of chats remain", () => {
     testState.status = readyWithMore([
       messageMatch("chat-1", 1),
       messageMatch("chat-2", 1),
     ]);
-
-    renderSection({});
+    rerender();
 
     expect(screen.getByRole("status").textContent).toBe("2+ agents");
   });
 });
 
-describe("HistoryMessageHits: the count it reports upward", () => {
-  it("reports a primitive N once ready", () => {
-    testState.status = readyStatus([
-      messageMatch("chat-1", 1),
-      messageMatch("chat-2", 1),
-    ]);
-
-    const { onCountChange } = renderSection({});
-
-    expect(onCountChange).toHaveBeenLastCalledWith("2");
-  });
-
-  it("reports N+ while a next cursor exists", () => {
-    testState.status = readyWithMore([messageMatch("chat-1", 1)]);
-
-    const { onCountChange } = renderSection({});
-
-    expect(onCountChange).toHaveBeenLastCalledWith("1+");
-  });
-
-  it("reports 'pending' while the search is in flight", () => {
+describe("HistoryMessageHits: loading, unavailable, failure and no match", () => {
+  it("withholds the section until the task list has settled", () => {
     testState.status = { kind: "loading", failing: false };
-
-    const { onCountChange } = renderSection({});
-
-    expect(onCountChange).toHaveBeenLastCalledWith("pending");
-  });
-
-  it("reports nothing for a failed search, never a false zero", () => {
-    testState.status = { kind: "error", message: "The host went away." };
-
-    const { onCountChange } = renderSection({});
-
-    expect(onCountChange).toHaveBeenLastCalledWith(null);
-    expect(onCountChange).not.toHaveBeenCalledWith("0");
-  });
-
-  it("reports nothing for an absent status", () => {
-    const { onCountChange } = renderSection({});
-
-    expect(onCountChange).toHaveBeenLastCalledWith(null);
-  });
-
-  it("reports nothing below the body-search minimum", () => {
-    testState.status = readyStatus([messageMatch("chat-1", 1)]);
-
-    const { onCountChange } = renderSection({ query: "b" });
-
-    expect(onCountChange).toHaveBeenLastCalledWith(null);
-    expect(testState.hitsArgs).toEqual([]);
-  });
-
-  it("reports nothing with no host client to ask", () => {
-    testState.hostPresent = false;
-    testState.status = readyStatus([messageMatch("chat-1", 1)]);
-
-    const { onCountChange } = renderSection({});
-
-    expect(onCountChange).toHaveBeenLastCalledWith(null);
-  });
-
-  it("reports a real zero when a ready search found nothing", () => {
-    testState.status = readyStatus([]);
-
-    const { onCountChange } = renderSection({});
-
-    expect(onCountChange).toHaveBeenLastCalledWith("0");
-  });
-
-  it("does not report again when a re-render leaves the projection unchanged", () => {
-    testState.status = readyStatus([messageMatch("chat-1", 1)]);
-
-    const { onCountChange, rerender } = renderSection({});
-    rerender();
-    rerender();
-
-    expect(onCountChange).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("HistoryMessageHits: count-only display", () => {
-  it("draws nothing but still asks, so the Tasks badge stays live", () => {
-    testState.status = readyStatus([messageMatch("chat-1", 1)]);
-
-    const { container, onCountChange } = renderSection({
-      display: "count-only",
-    });
-
-    expect(container.firstChild).toBeNull();
-    expect(testState.hitsArgs[0]?.scopeKind).toBe("all-accessible-tasks");
-    expect(onCountChange).toHaveBeenLastCalledWith("1");
-  });
-
-  it("draws nothing even in standalone form", () => {
-    testState.status = readyStatus([messageMatch("chat-1", 1)]);
-
-    const { container } = renderSection({
-      display: "count-only",
-      standalone: true,
-    });
-
-    expect(container.firstChild).toBeNull();
-  });
-});
-
-describe("HistoryMessageHits: the standalone Messages pane", () => {
-  it("explains the two-character minimum and offers the way back to Tasks", () => {
-    const { onShowTasks } = renderSection({ query: "b", standalone: true });
-
     expect(
-      screen.getByText("Type 2 characters to search messages"),
-    ).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Show tasks" }));
-    expect(onShowTasks).toHaveBeenCalledTimes(1);
-    expect(testState.hitsArgs).toEqual([]);
-  });
+      renderSection({ taskListSettled: false }).container.firstChild,
+    ).toBeNull();
+    cleanup();
 
-  it("gives an empty query the same explanation", () => {
-    renderSection({ query: "", standalone: true });
-
+    testState.status = { kind: "absent" };
     expect(
-      screen.getByText("Type 2 characters to search messages"),
-    ).toBeTruthy();
-  });
-
-  it("says search is unavailable, and never reads the host directory, with no host runtime", () => {
-    testState.hostPresent = false;
-    testState.hostEntry = TANVEER_HOST;
-
-    renderSection({ standalone: true });
-
-    expect(
-      screen.getByText("Message search isn't available right now."),
-    ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Show tasks" })).toBeTruthy();
-    // Outside a runtime provider the directory hook throws, so the cheap gate
-    // must not reach for it at all.
-    expect(testState.directoryCalls).toBe(0);
-  });
-
-  it("gives the same bare line, with no host, when a runtime is present but the source is absent", () => {
-    testState.hostEntry = TANVEER_HOST;
-
-    const { container, onShowTasks } = renderSection({ standalone: true });
-
-    expect(container.textContent).toBe(
-      "Message search isn't available right now.Show tasks",
-    );
-    expect(container.querySelector("h3")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Show tasks" }));
-    expect(onShowTasks).toHaveBeenCalledTimes(1);
-  });
-
-  it("says search is unavailable for an absent status", () => {
-    renderSection({ standalone: true });
-
-    expect(
-      screen.getByText("Message search isn't available right now."),
-    ).toBeTruthy();
-  });
-
-  it("shows the loading section even before the task list has settled", () => {
-    testState.status = { kind: "loading", failing: false };
-
-    renderSection({ standalone: true, taskListSettled: false });
-
-    expect(screen.getByTestId("history-message-hits-loading")).toBeTruthy();
-  });
-
-  it("renders the hits themselves", () => {
-    testState.status = readyStatus([messageMatch("chat-1", 1)]);
-
-    renderSection({ standalone: true });
-
-    expect(screen.getByRole("button", { name: /Chat chat-1/ })).toBeTruthy();
-  });
-
-  it("stays silent, not explanatory, when it is only the group under All", () => {
-    const { container } = renderSection({ query: "b", standalone: false });
-
-    expect(container.firstChild).toBeNull();
-  });
-});
-
-describe("HistoryMessageHits: loading and failure", () => {
-  it("withholds the loading row until the task list has settled", () => {
-    testState.status = { kind: "loading", failing: false };
-
-    const { container } = renderSection({ taskListSettled: false });
-
-    expect(container.firstChild).toBeNull();
+      renderSection({ taskListSettled: false }).container.firstChild,
+    ).toBeNull();
   });
 
   it("shows the loading row once the task list has settled", () => {
     testState.status = { kind: "loading", failing: false };
 
-    renderSection({ taskListSettled: true });
+    renderSection({});
 
     expect(
       screen.getByRole("heading", { name: THIS_MACHINE_NAME }),
     ).toBeTruthy();
     expect(screen.getByTestId("history-message-hits-loading")).toBeTruthy();
+  });
+
+  it("says search is unavailable, with nothing to refine", () => {
+    testState.status = { kind: "absent" };
+
+    renderSection({});
+
+    expect(
+      screen.getByText("Message search isn't available right now."),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Refine in messages search" }),
+    ).toBeNull();
   });
 
   it("states a failed search in place of the rows", () => {
@@ -859,12 +436,16 @@ describe("HistoryMessageHits: loading and failure", () => {
     expect(screen.getByRole("alert").textContent).toBe("The host went away.");
   });
 
-  it("says so when the search found nothing", () => {
+  it("says which computer was searched when nothing was found", () => {
+    testState.hostEntry = TANVEER_HOST;
     testState.status = readyStatus([]);
 
-    renderSection({});
+    renderSection({ filtersActive: true });
 
-    expect(screen.getByText("No agents match.")).toBeTruthy();
+    expect(screen.getByTestId("history-message-hits-none").textContent).toBe(
+      "No messages match on Tanveer's MacBook. Messages on other computers aren't searched.",
+    );
+    expect(screen.queryByRole("heading")).toBeNull();
   });
 });
 
@@ -1064,11 +645,10 @@ describe("HistoryMessageHits: an agent matched by its title", () => {
       showMoreChats,
     };
 
-    const { onCountChange } = renderSection({});
+    renderSection({});
 
     expect(screen.getByRole("heading", { name: "Agents" })).toBeTruthy();
     expect(screen.getByRole("status").textContent).toBe("2+ agents");
-    expect(onCountChange).toHaveBeenLastCalledWith("2+");
     fireEvent.click(screen.getByRole("button", { name: /Chat titled/ }));
     expect(testState.openResult.mock.calls[0][1]).toEqual({
       hostId: "host-test",

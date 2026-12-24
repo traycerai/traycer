@@ -94,6 +94,7 @@ import {
   taskContextsAt14,
 } from "@/lib/history-composition/test-support/history-wire-fixtures";
 import { observeOwnHistoryRecordChange } from "@/hooks/home/use-optimistic-activity-history-items";
+import { startSelectingTasks } from "@/components/epics/__tests__/history-more-menu";
 
 describe("History routes its loader, hook, and retained pages through one answering peer", () => {
   const poolOwner = (id: string, userId: string) =>
@@ -862,9 +863,7 @@ describe("History routes its loader, hook, and retained pages through one answer
         params: { epicId: id, pinned: true },
       });
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(screen.getByRole("checkbox", { name: `Select ${id}` }));
     fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
     await waitForDeleteConfirmationReady();
@@ -1039,9 +1038,7 @@ describe("History routes its loader, hook, and retained pages through one answer
         });
       });
 
-      fireEvent.click(
-        screen.getByRole("button", { name: "Select history items" }),
-      );
+      await startSelectingTasks();
       fireEvent.click(screen.getByRole("checkbox", { name: `Select ${id}` }));
       fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
       await screen.findByText(`Delete "${id}"?`);
@@ -1107,9 +1104,7 @@ describe("History routes its loader, hook, and retained pages through one answer
         .filter((call) => call.method === "epic.getTaskContexts")
         .map((call) => call.authority.endpoint.hostId),
     ).toEqual([TEAM_HOST_ID]);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     for (const id of [CONTEXT_CLOUD_ROW_ID, CONTEXT_LOCAL_ROW_ID])
       fireEvent.click(screen.getByRole("checkbox", { name: `Select ${id}` }));
     fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
@@ -1280,9 +1275,7 @@ describe("History routes its loader, hook, and retained pages through one answer
       });
     });
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(
       screen.getByRole("checkbox", { name: `Select ${recentId}` }),
     );

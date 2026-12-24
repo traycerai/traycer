@@ -90,8 +90,6 @@ import {
   isStaleHistory,
   type HistoryStamp,
 } from "@/lib/history-search-admission";
-import { parseHistoryScope } from "@/lib/history-scope";
-import { armHistoryModalScope } from "@/lib/history-scope-handoff";
 import { revealSandboxesSetup } from "@/lib/settings-search/reveal-sandboxes-setup";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
@@ -742,7 +740,7 @@ function withSystemModal(
 
 /**
  * Sets what the modal replacing the Settings or History page at `location`
- * shows (Settings' section; History's search and scope), and returns which
+ * shows (Settings' section; History's search), and returns which
  * modal that is. Done before any navigation, so what the page itself keeps as
  * it unmounts (History's typed but unwritten query) lands after it.
  */
@@ -791,17 +789,20 @@ function openSystemModal(
 }
 
 /**
- * A `/epics` link's search and scope, carried into the History modal: the page
- * reads them from its URL, the modal from its store. A link with none keeps
- * the search the modal remembers.
+ * A `/epics` link's search, carried into the History modal: the page reads it
+ * from its URL, the modal from its store. A link with none, or with only the
+ * retired `historyScope`, keeps the search the modal remembers.
  */
 function seedHistoryModalFrom(
   search: Readonly<Record<string, unknown>> | undefined,
 ): void {
   const params = search ?? {};
-  if (Object.keys(params).some((key) => key.startsWith("history")))
+  if (
+    Object.keys(params).some(
+      (key) => key.startsWith("history") && key !== "historyScope",
+    )
+  )
     useHistorySearchStore.getState().update(parseHistorySearch(params));
-  armHistoryModalScope(parseHistoryScope(params));
 }
 
 /** The search a navigation with `search` lands on, from `prev`. */
@@ -2213,10 +2214,7 @@ export class TabNavigationController {
       this.showSystemModal(navigate, "settings");
       return true;
     }
-    // A plain History open starts on all scopes, as `openHistory` does; a
-    // link carries its own scope through `prepareSystemPageModal`.
     noteSystemModalRequest();
-    armHistoryModalScope("all");
     this.showSystemModal(navigate, "history");
     return true;
   }

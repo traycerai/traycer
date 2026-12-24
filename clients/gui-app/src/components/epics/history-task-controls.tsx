@@ -97,6 +97,7 @@ export function HistoryTaskControls(
               value={props.sort}
               onChange={props.onSortChange}
               createdSortAvailable={props.createdSortAvailable}
+              relevanceAvailable
             />
             <EpicsFilterPopover
               availableRepos={props.availableRepos}
@@ -139,7 +140,7 @@ export function HistoryTaskControls(
   );
 }
 
-function ActiveSelectionControls(props: {
+export function ActiveSelectionControls(props: {
   readonly selection: Extract<
     PanelSelectionControls,
     { readonly kind: "active" }
