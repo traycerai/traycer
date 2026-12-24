@@ -2,13 +2,18 @@ import { describe, expect, it } from "vitest";
 import {
   EPIC_STATUS_ARTIFACT_SYNC_MINOR,
   EPIC_STATUS_CHAT_MIGRATION_MINOR,
+  epicStatusFrameBelowArtifactPair,
   epicStatusFrameForNegotiatedMinor,
   epicStatusSubscribeServerFrameSchemaV12,
   epicStatusSubscribeServerFrameSchemaV13,
+  epicStatusSubscribeServerFrameSchemaV14,
   epicStatusSubscribeV13,
 } from "../status-subscribe";
 import { epicRetryChatMigrationV10 } from "../lane-unaries";
 import { hostStreamRpcRegistry } from "../../registry";
+import { STATUS_SNAPSHOT_V13 as SNAPSHOT } from "./epic-status-snapshot-fixture";
+
+const SNAPSHOT_V14 = { ...SNAPSHOT, artifactPair: "state1" } as const;
 
 /**
  * `epic.status.subscribe@1.3`: the chat migration's `chatMigrationResult`
@@ -47,25 +52,9 @@ const EMPTY_RESULT = {
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
 } as const;
 
-const SNAPSHOT = {
-  kind: "snapshot",
-  authorityEpoch: "epoch-1",
-  securityEpoch: 0,
-  permissionRole: null,
-  cloudSyncStatus: "connected",
-  durability: "cloud",
-  artifactSync: { rooms: "current", waitingNewArtifacts: 0 },
-  dirty: null,
-  migration: null,
-  deletion: { state: "none" },
-  chatMigrationGeneration: "generation-1",
-  hasBinaryPayload: false,
-} as const;
-
 describe("epic.status.subscribe@1.3", () => {
-  it("is the top of the line, at the floor the host gates the frame on", () => {
+  it("is installed at the floor the host gates the frame on", () => {
     const major = hostStreamRpcRegistry["epic.status.subscribe"][1];
-    expect(major.latestMinor).toBe(EPIC_STATUS_CHAT_MIGRATION_MINOR);
     expect(major.versions[EPIC_STATUS_CHAT_MIGRATION_MINOR].contract).toBe(
       epicStatusSubscribeV13,
     );
@@ -194,9 +183,10 @@ describe("epic.status.subscribe@1.3", () => {
     ).toBe(false);
   });
 
-  it("passes both through unchanged to a @1.3 peer", () => {
-    const result = epicStatusSubscribeServerFrameSchemaV13.parse(RESULT);
-    const snapshot = epicStatusSubscribeServerFrameSchemaV13.parse(SNAPSHOT);
+  it("passes the result through unchanged to a @1.3 peer, and the snapshot without its artifact pair", () => {
+    const result = epicStatusSubscribeServerFrameSchemaV14.parse(RESULT);
+    const snapshot =
+      epicStatusSubscribeServerFrameSchemaV14.parse(SNAPSHOT_V14);
     expect(
       epicStatusFrameForNegotiatedMinor(
         result,
@@ -208,7 +198,7 @@ describe("epic.status.subscribe@1.3", () => {
         snapshot,
         EPIC_STATUS_CHAT_MIGRATION_MINOR,
       ),
-    ).toEqual(snapshot);
+    ).toEqual(epicStatusSubscribeServerFrameSchemaV13.parse(SNAPSHOT));
   });
 
   it.each([0, 1, EPIC_STATUS_ARTIFACT_SYNC_MINOR])(
@@ -216,12 +206,12 @@ describe("epic.status.subscribe@1.3", () => {
     (minor) => {
       expect(
         epicStatusFrameForNegotiatedMinor(
-          epicStatusSubscribeServerFrameSchemaV13.parse(RESULT),
+          epicStatusSubscribeServerFrameSchemaV14.parse(RESULT),
           minor,
         ),
       ).toBeNull();
       const snapshot = epicStatusFrameForNegotiatedMinor(
-        epicStatusSubscribeServerFrameSchemaV13.parse(SNAPSHOT),
+        epicStatusSubscribeServerFrameSchemaV14.parse(SNAPSHOT_V14),
         minor,
       );
       expect(snapshot).not.toHaveProperty("chatMigrationGeneration");
@@ -256,11 +246,11 @@ describe("epic.status.subscribe@1.3", () => {
     });
 
     it.each([
-      ["snapshot", { ...SNAPSHOT, ...FLAGS }],
+      ["snapshot", { ...SNAPSHOT_V14, ...FLAGS }],
       ["cloudSyncStatus", CLOUD_SYNC_STATUS],
     ])("strips them from a %s for a @1.2 peer", (_label, frame) => {
       const projected = epicStatusFrameForNegotiatedMinor(
-        epicStatusSubscribeServerFrameSchemaV13.parse(frame),
+        epicStatusSubscribeServerFrameSchemaV14.parse(frame),
         EPIC_STATUS_ARTIFACT_SYNC_MINOR,
       );
       expect(projected).toMatchObject({ kind: frame.kind });
@@ -274,10 +264,39 @@ describe("epic.status.subscribe@1.3", () => {
     const { chatMigrationGeneration: _generation, ...expected } = SNAPSHOT;
     expect(
       epicStatusFrameForNegotiatedMinor(
-        epicStatusSubscribeServerFrameSchemaV13.parse(SNAPSHOT),
+        epicStatusSubscribeServerFrameSchemaV14.parse(SNAPSHOT_V14),
         EPIC_STATUS_ARTIFACT_SYNC_MINOR,
       ),
     ).toEqual(epicStatusSubscribeServerFrameSchemaV12.parse(expected));
+  });
+
+  it("projects a @1.3 server's frames directly: unchanged at @1.3, no generation and no result frame below", () => {
+    const snapshot = epicStatusSubscribeServerFrameSchemaV13.parse(SNAPSHOT);
+    const result = epicStatusSubscribeServerFrameSchemaV13.parse(RESULT);
+    const { chatMigrationGeneration: _generation, ...expected } = SNAPSHOT;
+
+    expect(
+      epicStatusFrameBelowArtifactPair(
+        snapshot,
+        EPIC_STATUS_CHAT_MIGRATION_MINOR,
+      ),
+    ).toEqual(snapshot);
+    expect(
+      epicStatusFrameBelowArtifactPair(
+        result,
+        EPIC_STATUS_CHAT_MIGRATION_MINOR,
+      ),
+    ).toEqual(result);
+
+    expect(
+      epicStatusFrameBelowArtifactPair(
+        snapshot,
+        EPIC_STATUS_ARTIFACT_SYNC_MINOR,
+      ),
+    ).toEqual(epicStatusSubscribeServerFrameSchemaV12.parse(expected));
+    expect(
+      epicStatusFrameBelowArtifactPair(result, EPIC_STATUS_ARTIFACT_SYNC_MINOR),
+    ).toBeNull();
   });
 });
 

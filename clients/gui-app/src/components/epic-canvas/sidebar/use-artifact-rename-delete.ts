@@ -5,20 +5,14 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
-import { useShallow } from "zustand/react/shallow";
-import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import {
   useEpicDeleteArtifact,
   useEpicRenameArtifact,
 } from "@/hooks/epic/use-epic-node-mutations";
-import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import {
-  describeTreeDeleteDisclosure,
-  type TreeDeleteDisclosure,
-} from "@/lib/epic-tree-cascade";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   findOpenArtifactInTab,
   useEpicCanvasStore,
@@ -44,7 +38,6 @@ export interface ArtifactRenameDelete {
   /** First-open latch: see the note beside `deleteDialogEverOpened`. */
   readonly renderDeleteDialog: boolean;
   readonly changeConfirmDeleteOpen: (open: boolean) => void;
-  readonly deleteDisclosure: TreeDeleteDisclosure;
   readonly deletePending: boolean;
   /** A rename of this artifact is in flight: the menu's Rename waits for it. */
   readonly renameBusy: boolean;
@@ -73,23 +66,13 @@ export function useArtifactRenameDelete(args: {
   const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
   const epicHandle = useOpenEpicHandle();
 
-  // `useShallow` is required, not decorative: a deriving selector returns a
-  // fresh object each call, so without it `useSyncExternalStore` sees a change
-  // on every notification and loops. See `epic-sidebar-filter.ts`.
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const restoreAvailable = useDeletedArtifactsAvailable(useEpicSessionHostId());
-  const { confirmedArtifacts, ...deleteDisclosure } = useEpicStore(
-    useShallow((state: OpenEpicState) => ({
-      ...describeTreeDeleteDisclosure({
-        tree: state.tree,
-        kind: "artifact",
-        nodeIds: [nodeId],
-        restoreAvailable,
-      }),
-      // The artifacts the person confirmed the delete against, read only
-      // while the dialog is open.
-      confirmedArtifacts: confirmDeleteOpen ? state.artifacts : null,
-    })),
+  // The index dialog owns the checked delete. This hook owns the tree write.
+  const deleteBlocked = useArtifactIndexSession() !== null;
+  // The artifacts the person confirmed the delete against, read only while
+  // the dialog is open.
+  const confirmedArtifacts = useEpicStore((state: OpenEpicState) =>
+    confirmDeleteOpen && !deleteBlocked ? state.artifacts : null,
   );
 
   const [isRenaming, setIsRenaming] = useState(false);
@@ -188,6 +171,8 @@ export function useArtifactRenameDelete(args: {
   };
 
   const confirmDelete = () => {
+    // The confirm button is disabled then; a keyboard submit is not the button.
+    if (deleteBlocked) return;
     markArtifactSelfDeleted(nodeId);
     const handleDeleteSuccess = () => {
       changeConfirmDeleteOpen(false);
@@ -236,7 +221,6 @@ export function useArtifactRenameDelete(args: {
     confirmDeleteOpen,
     renderDeleteDialog: confirmDeleteOpen || deleteDialogEverOpened,
     changeConfirmDeleteOpen,
-    deleteDisclosure,
     deletePending,
     renameBusy: renameArtifact.isPending,
   };

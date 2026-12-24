@@ -32,6 +32,7 @@ final class ArtifactSchemeHandler {
     private static final int SPAN_BYTES = 4 * 1024 * 1024;
     private static final long MAX_INTEGER = 9007199254740991L;
     private static final Pattern HOST = Pattern.compile("artifact-([a-z0-9_-]+)--([a-z0-9]+)\\.traycer-artifact\\.invalid");
+    private static final Pattern REPRESENTATION_ID = Pattern.compile("[a-f0-9]{64}");
     private static final Pattern RANGE = Pattern.compile("bytes=([0-9]+)-([0-9]*)");
     private static final String BASE_POLICY = "default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; form-action 'none'; base-uri 'none'";
     private final SandboxArtifactsPlugin plugin;
@@ -53,18 +54,20 @@ final class ArtifactSchemeHandler {
         final long offset;
         final long total;
         final String mediaType;
+        final String representationId;
         final byte[] bytes;
 
-        Reply(int status, long offset, long total, String mediaType, byte[] bytes) {
+        Reply(int status, long offset, long total, String mediaType, String representationId, byte[] bytes) {
             this.status = status;
             this.offset = offset;
             this.total = total;
             this.mediaType = mediaType;
+            this.representationId = representationId;
             this.bytes = bytes;
         }
 
         static Reply unavailable(int status) {
-            return new Reply(status, 0, 0, "text/plain; charset=utf-8", new byte[0]);
+            return new Reply(status, 0, 0, "text/plain; charset=utf-8", null, new byte[0]);
         }
 
         boolean valid(long expectedOffset, int length) {
@@ -195,13 +198,16 @@ final class ArtifactSchemeHandler {
             Long total = integer(call, "totalBytes");
             Long offset = integer(call, "offset");
             String mediaType = call.getString("mediaType");
+            String representationId = call.getString("representationId");
             String base64 = call.getString("base64");
             if (total != null && offset != null && mediaType != null && !mediaType.isEmpty() &&
                 mediaType.length() <= 1024 && !Pattern.compile("[\\x00-\\x1f\\x7f]").matcher(mediaType).find() &&
+                representationId != null && REPRESENTATION_ID.matcher(representationId).matches() &&
                 base64 != null && base64.length() <= ((SPAN_BYTES + 2) / 3) * 4) {
                 try {
                     byte[] bytes = Base64.decode(base64, Base64.NO_WRAP);
-                    if (bytes.length <= SPAN_BYTES) reply = new Reply(200, offset, total, mediaType, bytes);
+                    if (bytes.length <= SPAN_BYTES)
+                        reply = new Reply(200, offset, total, mediaType, representationId, bytes);
                 } catch (IllegalArgumentException exception) {
                     // A malformed reply settles the waiter as unavailable.
                 }
@@ -226,6 +232,7 @@ final class ArtifactSchemeHandler {
         private final Transfer transfer;
         private final long total;
         private final String mediaType;
+        private final String representationId;
         private byte[] span;
         private long spanOffset;
         private int spanPosition;
@@ -234,6 +241,7 @@ final class ArtifactSchemeHandler {
             this.transfer = transfer;
             this.total = first.total;
             this.mediaType = first.mediaType;
+            this.representationId = first.representationId;
             this.span = first.bytes;
         }
 
@@ -250,7 +258,8 @@ final class ArtifactSchemeHandler {
                 long next = spanOffset + span.length;
                 if (next >= total) return -1;
                 Reply reply = requestSpan(transfer, next, SPAN_BYTES);
-                if (!reply.valid(next, SPAN_BYTES) || reply.total != total || !reply.mediaType.equals(mediaType)) {
+                if (!reply.valid(next, SPAN_BYTES) || reply.total != total || !reply.mediaType.equals(mediaType) ||
+                    !representationId.equals(reply.representationId)) {
                     // A file that fails part-way must reach the WebView as an
                     // error, never as a shorter file that ended cleanly; a
                     // cancelled transfer keeps every later read failing too.

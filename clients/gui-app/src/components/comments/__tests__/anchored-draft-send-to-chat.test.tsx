@@ -133,7 +133,11 @@ const SCOPE = {
   hostId: "host-1",
   viewTabId: "tab-1",
 };
-const SURFACE = { scope: SCOPE, frameFor: () => null };
+const SURFACE = {
+  scope: SCOPE,
+  frameFor: () => null,
+  authorityFor: () => null,
+};
 const onClosed = vi.fn<() => void>();
 const hostClientDisposers: Array<() => void> = [];
 

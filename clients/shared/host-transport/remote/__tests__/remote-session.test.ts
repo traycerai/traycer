@@ -7327,6 +7327,9 @@ describe("local multiplexed RemoteSession transport", () => {
     let appliedCursor: { authorityEpoch: string; position: number } | null =
       null;
     let subscribeCount = 0;
+    const hostManifest = buildStreamManifest(hostStreamRpcRegistry, {
+      "epic.state.subscribe": [1],
+    });
 
     const session = createProtocolLocalSession({
       ...buildSessionOptions(relay, lease, null),
@@ -7377,13 +7380,12 @@ describe("local multiplexed RemoteSession transport", () => {
           const created = new FakeSocket(
             (data) => {
               if (typeof data === "string") {
-                const open = JSON.parse(data) as { readonly manifest: unknown };
                 queueMicrotask(() =>
                   created.onmessage?.({
                     type: "text",
                     data: JSON.stringify({
                       kind: "openAck",
-                      manifest: open.manifest,
+                      manifest: hostManifest,
                       capabilities: [STREAM_CAPABILITY_MUX_V1],
                       hostCredentialState: null,
                     }),
@@ -7405,6 +7407,7 @@ describe("local multiplexed RemoteSession transport", () => {
               if (message.type !== MuxFrameType.SUBSCRIBE) return;
               const parsed = z
                 .object({
+                  schemaVersion: z.object({ major: z.literal(1) }),
                   params: z.object({
                     resume: z
                       .object({

@@ -23,6 +23,9 @@ import {
 } from "@/stores/epics/canvas/types";
 import { WorkspaceFileIcon } from "@/components/epic-canvas/workspace-file/workspace-file-icons";
 import { useEpicNodeIconTone } from "@/components/epic-canvas/use-epic-node-icon-tone";
+import { useRegisteredArtifactIndexSession } from "@/hooks/epic/use-registered-artifact-index-session";
+import { useHeldIndexPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { pinnedFileViewer } from "@/stores/epics/artifact-index/pinned-artifact";
 
 /**
  * Single source of truth for rendering the icon of a tab/node anywhere in
@@ -145,18 +148,23 @@ function EpicNodeTabIconContent(props: {
 }
 
 /**
- * A file's viewer glyph read through the session registry, so a tab, a drag
- * preview or a mention of a file shows the glyph its sidebar row shows.
+ * A file's viewer glyph read by epic, so a tab, a drag preview or a mention of
+ * a file shows the glyph its sidebar row shows: from the file's pin where the
+ * task is read through the index lane, else from the session's projection.
  */
 function RegisteredFileArtifactIcon(props: {
   readonly epicId: string;
   readonly artifactId: string | null;
   readonly className: string;
 }) {
-  const viewer = useRegisteredEpicFileArtifactViewer(
+  const indexSession = useRegisteredArtifactIndexSession(props.epicId);
+  const pin = useHeldIndexPin(indexSession, props.artifactId, "row");
+  const projectedViewer = useRegisteredEpicFileArtifactViewer(
     props.epicId,
-    props.artifactId,
+    indexSession === null ? props.artifactId : null,
   );
+  const viewer =
+    indexSession === null ? projectedViewer : pinnedFileViewer(pin);
   return <FileArtifactIcon viewer={viewer} className={props.className} />;
 }
 

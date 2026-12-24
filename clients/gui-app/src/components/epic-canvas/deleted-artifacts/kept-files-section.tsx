@@ -30,6 +30,9 @@ import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { useIndexDeletionsGeneration } from "@/stores/epics/artifact-index/use-index-deletions-generation";
+import { keepPreviousDataForSameHost } from "@/hooks/host/keep-previous-data-same-host";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { epicMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 
 /** The same page size the tile asks of the Deleted list. */
@@ -107,18 +110,37 @@ export function KeptFilesSection(props: {
 
 type KeptListPage = Extract<KeptFilesListResponse, { state: "listed" }>;
 
-/** The kept list's pages, listed again whenever the task's deletions change. */
+const NO_CURSORS: readonly string[] = [];
+
+/**
+ * The kept list's pages. A deletion is what keeps files, so they are read
+ * again whenever the task's deletions change: on the index lane, each page
+ * is read under the generation of deletions the lane has stated, and the
+ * previous answer shows until the new one arrives; off it, a change to the
+ * projection's deleted set lists them again. Later pages belong to the
+ * generation their first page is read in.
+ */
 function useKeptFilePages(epicId: string) {
   const client = useTabHostClient();
   const queryClient = useQueryClient();
   const { hostId } = useReactiveHostReadiness(client);
-  const [cursors, setCursors] = useState<string[]>([]);
+  const generation = useIndexDeletionsGeneration();
+  const generationKey = generation?.key ?? null;
+  const [listed, setListed] = useState<{
+    readonly generation: string | null;
+    readonly cursors: readonly string[];
+  }>({ generation: generationKey, cursors: NO_CURSORS });
+  const cursors =
+    listed.generation === generationKey ? listed.cursors : NO_CURSORS;
   const first = useHostQuery({
     client,
     method: "epic.keptFiles.list",
     params: { epicId, cursor: null, limit: KEPT_FILES_PAGE },
-    cacheKeyIdentity: undefined,
-    options: { enabled: true },
+    cacheKeyIdentity: generation === null ? undefined : [generation.key],
+    options: {
+      enabled: generation?.stated ?? true,
+      placeholderData: keepPreviousDataForSameHost(hostId),
+    },
   });
   const pages = useHostQueries({
     client,
@@ -126,27 +148,53 @@ function useKeptFilePages(epicId: string) {
       method: "epic.keptFiles.list" as const,
       params: { epicId, cursor, limit: KEPT_FILES_PAGE },
     })),
-    cacheKeyIdentity: undefined,
+    cacheKeyIdentity: generation?.key,
     options: null,
   });
+  const firstPageOnly = useCallback((): void => {
+    setListed({ generation: generationKey, cursors: NO_CURSORS });
+  }, [generationKey]);
+  // A read of this task's list still in flight is discarded first: one
+  // pending with nothing cached would otherwise be reused, and its answer,
+  // read before the change, shown.
   const relist = useCallback((): void => {
-    setCursors([]);
-    void queryClient.invalidateQueries({
-      queryKey: hostQueryKeys.methodScope(hostId, "epic.keptFiles.list"),
-    });
-  }, [queryClient, hostId]);
-  // A deletion is what keeps files: list again whenever the deleted set changes.
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
+    firstPageOnly();
+    const method = "epic.keptFiles.list";
+    const filters = {
+      queryKey: hostQueryKeys.methodScope(hostId, method),
+      predicate: (query: { readonly queryKey: readonly unknown[] }) =>
+        hostQueryKeys.matchesTaskMethodOnAnyHost(
+          query.queryKey,
+          method,
+          epicId,
+        ),
+    };
+    void queryClient.cancelQueries(filters);
+    void queryClient.invalidateQueries(filters);
+  }, [firstPageOnly, queryClient, hostId, epicId]);
+  // Not read on the lane, where nothing is seen: the generation keys the
+  // pages there, entering the lane included.
+  const session = useArtifactIndexSession();
+  const deletedArtifacts = useEpicStore((state) =>
+    session === null ? state.deletedArtifacts : null,
+  );
   const seenDeletions = useRef(deletedArtifacts);
   useEffect(() => {
-    if (seenDeletions.current === deletedArtifacts) return;
+    const previous = seenDeletions.current;
     seenDeletions.current = deletedArtifacts;
+    if (previous === seenDeletions.current || seenDeletions.current === null)
+      return;
     relist();
   }, [deletedArtifacts, relist]);
   const loadMore = (cursor: string): void =>
-    setCursors((prior) =>
-      prior.includes(cursor) ? prior : [...prior, cursor],
-    );
+    setListed((prior) => {
+      const kept =
+        prior.generation === generationKey ? prior.cursors : NO_CURSORS;
+      return {
+        generation: generationKey,
+        cursors: kept.includes(cursor) ? kept : [...kept, cursor],
+      };
+    });
   return {
     client,
     hostId,
@@ -154,7 +202,7 @@ function useKeptFilePages(epicId: string) {
     pages,
     relist,
     loadMore,
-    firstPageOnly: () => setCursors([]),
+    firstPageOnly,
   };
 }
 
@@ -303,6 +351,9 @@ function KeptFilesList(props: {
           ) ?? null
         }
         loading={pages.some((page) => page.isFetching)}
+        firstPageSettled={
+          !first.isPlaceholderData && !first.isFetching && !first.isError
+        }
         nextCursor={view.nextCursor}
         onLoadMore={loadMore}
       />
@@ -384,6 +435,12 @@ function KeptFilesMore(props: {
     refetch(): unknown;
   } | null;
   readonly loading: boolean;
+  /**
+   * The first page shown is its generation's own, and read: a later page
+   * continues the first page it was read after, so none starts from one
+   * being read again, or one that failed to be.
+   */
+  readonly firstPageSettled: boolean;
   readonly nextCursor: string | null;
   readonly onLoadMore: (cursor: string) => void;
 }): ReactNode {
@@ -409,7 +466,7 @@ function KeptFilesMore(props: {
     <Button
       variant="outline"
       size="sm"
-      disabled={props.loading}
+      disabled={props.loading || !props.firstPageSettled}
       onClick={() => props.onLoadMore(nextCursor)}
     >
       {props.loading ? (

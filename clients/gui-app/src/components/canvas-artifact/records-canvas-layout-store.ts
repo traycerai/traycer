@@ -37,6 +37,7 @@ import {
   CanvasOutstandingCommands,
   type CanvasEditStamp,
 } from "./canvas-outstanding-commands";
+import type { CanvasRetypeChange } from "./canvas-inline-text-edit";
 import { CanvasUndoHistory } from "./canvas-undo-history";
 
 export interface CanvasStreamClient {
@@ -143,6 +144,7 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   private savedEditSeq = 0;
   private readonly outstanding = new CanvasOutstandingCommands();
   private readonly history = new CanvasUndoHistory();
+  private sendText: ((change: CanvasRetypeChange) => void) | null = null;
   private cursorSeq = 0;
   private dragSeq = 0;
   private cursorPublished = false;
@@ -686,14 +688,43 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   private step(kind: "undo" | "redo"): void {
     if (!this.canEdit()) return;
     if (this.numbered) {
-      for (const frame of this.history[kind](this.state.layout))
-        this.write(frame);
+      const step = this.history[kind](this.state.layout);
+      if ("edit" in step) this.sendText?.(step);
+      else for (const frame of step) this.write(frame);
       this.publish();
       return;
     }
     this.session?.sendClientFrame({ kind, hasBinaryPayload: false }, null);
     this.dismissWriteRefusal();
   }
+
+  readonly recordText = (sent: CanvasRetypeChange): void => {
+    if (!this.numbered) return;
+    this.history.recordText(sent);
+    this.publish();
+  };
+
+  readonly settleText = (
+    sent: CanvasRetypeChange,
+    tid: string | null,
+  ): void => {
+    this.history.settleText(sent, tid);
+    this.publish();
+  };
+
+  readonly putBackText = (sent: CanvasRetypeChange): void => {
+    this.history.putBackText(sent);
+    this.publish();
+  };
+
+  readonly sendTextsWith = (
+    send: (change: CanvasRetypeChange) => void,
+  ): (() => void) => {
+    this.sendText = send;
+    return () => {
+      this.sendText = null;
+    };
+  };
 
   /** No view shows this canvas any more: its cursor and undo history end. */
   leave(): void {

@@ -1478,7 +1478,6 @@ import {
   censusOf,
   classifiableChat,
   classifyTaskChat,
-  taskArtifactIds,
 } from "@/lib/bots-in-tasks/classify-task-chat";
 import {
   __getChatSessionRegistryForTests,
@@ -14012,10 +14011,12 @@ describe("<ChatTile />", () => {
         chatId: BOT_ID,
         title: "The bot",
         chatKind: "bot",
+        parentKind: "none",
       };
       const child: KindedRecord = {
         ...chatStarterRecord(null),
         parentChatId: BOT_ID,
+        parentKind: "chat",
         revision,
         ...(chatKind === null ? {} : { chatKind }),
       };
@@ -14050,7 +14051,6 @@ describe("<ChatTile />", () => {
         classifiableChat(row),
         censusOf({
           chatIds: Object.keys(state.chats.byId),
-          artifactIds: taskArtifactIds(state),
           uncheckedChatIds: [],
         }),
       );

@@ -11,6 +11,7 @@ function chat(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
     id,
     title: id,
     parentId: null,
+    parentKind: "none",
     threadOf: null,
     chatKind: null,
     appearance: undefined,
@@ -53,7 +54,6 @@ function idsOf(
   return chatWorkerRows({
     chatId,
     chats,
-    artifactIds: [],
     uncheckedChatIds: [],
   })
     .map((row) => row.id)

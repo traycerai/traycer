@@ -64,6 +64,7 @@ function botRow(id: string): TaskChatRow {
     id,
     title: "",
     parentId: null,
+    parentKind: "none",
     threadOf: null,
     chatKind: null,
     appearance: undefined,
@@ -253,11 +254,11 @@ describe("openTaskChat", () => {
             id: "chat-of-artifact",
             title: "",
             parentId: "artifact-1",
+            parentKind: "artifact",
             chatKind: undefined,
           },
         },
       },
-      artifacts: { ...held.artifacts, allIds: ["artifact-1"] },
     });
 
     openTaskChat(TASK_ID, "chat-of-artifact", null);

@@ -15,7 +15,7 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   editInBoardOrder,
   followInsertedIds,
-  insertedText,
+  hasInsertedText,
   noteSavedTid,
   savedTid,
 } from "@/lib/comments/board-file-order";
@@ -186,7 +186,7 @@ export function useArtboardEdit(
         const answer = outcome.value;
         return answer.ok
           ? answer.splices.length > 0 &&
-              insertedText(selection, answer.sha256After) === null
+              !hasInsertedText(selection, answer.sha256After)
           : MAY_BE_IN_FILE.has(answer.reason);
       },
     ).finally(() => setWaiting((count) => count - 1));

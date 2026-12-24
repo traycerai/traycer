@@ -114,6 +114,7 @@ export function useHostMentionEntries(
       providerId: "hosts",
       path: null,
       pickedAt: null,
+      serverRank: null,
     }));
     const ranked = rankRootSearchEntries(
       [...(existing.candidates ?? []), ...candidates],

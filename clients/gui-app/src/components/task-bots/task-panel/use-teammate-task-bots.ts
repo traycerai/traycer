@@ -11,6 +11,7 @@ import { changedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
+import { heldParentKindIn } from "./cloud-chat-roles";
 import {
   chatOnHostKey,
   teammateTaskBots,
@@ -27,14 +28,18 @@ export function useTeammateTaskBots(
   epicId: string,
 ): ReadonlyArray<TeammateTaskBot> {
   const rows = useTaskCloudChats(epicId);
-  const artifactIds = useTaskArtifactIds();
+  const held = useHeldParentKindChats();
   const recorded = useRecordedChatKeys(epicId);
   return useMemo(
     () =>
       rows === undefined
         ? []
-        : teammateTaskBots(rows, { artifactIds }, recorded),
-    [artifactIds, recorded, rows],
+        : teammateTaskBots(
+            rows,
+            { heldParentKind: heldParentKindIn(held) },
+            recorded,
+          ),
+    [held, recorded, rows],
   );
 }
 
@@ -66,8 +71,20 @@ function sameRecordKeys(left: ChatProjection, right: ChatProjection): boolean {
   return left.userId === right.userId && left.hostId === right.hostId;
 }
 
-/** Whether both hold the same chats, with the same keys. */
-function sameRecordedChats(left: ChatsSlice, right: ChatsSlice): boolean {
+/** What {@link heldParentKindIn} reads of a chat's record. */
+function sameHeldParentKind(
+  left: ChatProjection,
+  right: ChatProjection,
+): boolean {
+  return left.userId === right.userId && left.parentKind === right.parentKind;
+}
+
+/** Whether both hold the same chats, each alike by `same`. */
+function sameChats(
+  left: ChatsSlice,
+  right: ChatsSlice,
+  same: (left: ChatProjection, right: ChatProjection) => boolean,
+): boolean {
   const changed = changedRows(left.byId, right.byId);
   const ids = changed ?? Object.keys(right.byId);
   return (
@@ -76,7 +93,7 @@ function sameRecordedChats(left: ChatsSlice, right: ChatsSlice): boolean {
       (id) =>
         Object.hasOwn(left.byId, id) &&
         (left.byId[id] === right.byId[id] ||
-          sameRecordKeys(left.byId[id], right.byId[id])),
+          same(left.byId[id], right.byId[id])),
     )
   );
 }
@@ -109,7 +126,7 @@ function makeRecordedChatKeysReader(
   return ({ chats }) => {
     if (read?.chats === chats) return read.keys;
     const keys =
-      read !== null && sameRecordedChats(read.chats, chats)
+      read !== null && sameChats(read.chats, chats, sameRecordKeys)
         ? read.keys
         : recordedChatKeys(taskId, chats);
     read = { chats, keys };
@@ -123,6 +140,30 @@ function useRecordedChatKeys(taskId: string): ReadonlySet<string> {
   return useMaybeEpicStore(select, NO_KEYS);
 }
 
+/**
+ * The task's chats as {@link heldParentKindIn} reads them: the same slice until
+ * a chat is added or removed or one's owner or parent kind changes, so a new
+ * title builds no new list.
+ */
+function makeHeldParentKindChatsReader(): (state: OpenEpicState) => ChatsSlice {
+  let read: { readonly chats: ChatsSlice; readonly held: ChatsSlice } | null =
+    null;
+  return ({ chats }) => {
+    if (read?.chats === chats) return read.held;
+    const held =
+      read !== null && sameChats(read.chats, chats, sameHeldParentKind)
+        ? read.held
+        : chats;
+    read = { chats, held };
+    return held;
+  };
+}
+
+function useHeldParentKindChats(): ChatsSlice {
+  const select = useMemo(() => makeHeldParentKindChatsReader(), []);
+  return useMaybeEpicStore(select, EMPTY_PROJECTED_SLICES.chats);
+}
+
 function useTaskCloudChats(
   epicId: string,
 ): ReadonlyArray<CloudChatSummaryV14> | undefined {
@@ -132,27 +173,6 @@ function useTaskCloudChats(
     taskId: epicId,
     enabled: epicId.length > 0,
   }).data?.chats;
-}
-
-/**
- * The open task's artifact ids, deleted ones included, changing only as
- * artifacts are added or removed; `null` until the task's snapshot has
- * loaded, while an empty list would say the task has none.
- */
-export function useTaskArtifactIds(): ReadonlyArray<string> | null {
-  const loaded = useMaybeEpicStore((state) => state.snapshotLoaded, false);
-  const live = useMaybeEpicStore(
-    (state) => state.artifacts.allIds,
-    EMPTY_PROJECTED_SLICES.artifacts.allIds,
-  );
-  const deleted = useMaybeEpicStore(
-    (state) => state.deletedArtifacts.allIds,
-    EMPTY_PROJECTED_SLICES.deletedArtifacts.allIds,
-  );
-  return useMemo(
-    () => (loaded ? [...live, ...deleted] : null),
-    [deleted, live, loaded],
-  );
 }
 
 /**

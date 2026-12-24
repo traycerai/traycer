@@ -18,6 +18,8 @@ import type {
   CreateCommentThreadResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving";
+import { fenceArtifactReadSpan } from "@/lib/sandbox/artifact-serving/artifact-server";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import {
   pageIn,
@@ -47,6 +49,7 @@ import {
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import type { CanvasFrameEvents } from "../canvas-frame";
+import type { CanvasLayoutStorePort } from "../canvas-layout-store";
 import type { CanvasSelection } from "../canvas-selection-store";
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { canvasElement } from "./canvas-edit-test-support";
@@ -88,6 +91,31 @@ export class BoardFiles {
       mediaType: "text/html",
     };
   };
+
+  /** The reader every head is served through: the unfenced one until replaced. */
+  private reader: ArtifactReadSpan = this.readSpan;
+
+  /**
+   * Serves every head through a new fenced reader (an authority of its own)
+   * from the next `source`.
+   */
+  readThroughNewFencedReader(): void {
+    this.reader = fenceArtifactReadSpan(
+      (hash, offset, length, signal) =>
+        this.readSpan(hash, offset, length, signal),
+      () => true,
+    );
+  }
+
+  /** Serves every head through the unfenced reader again, from the next `source`. */
+  readThroughUnfencedReader(): void {
+    this.reader = this.readSpan;
+  }
+
+  /** What the board's file, as it is now, is read under (`canvasSourceAuthority`). */
+  authorityOf(path: string): number | null {
+    return canvasSourceAuthority(this.source(path, sha256(this.text(path))));
+  }
 
   write(path: string, text: string): string {
     this.texts.set(path, text);
@@ -137,7 +165,7 @@ export class BoardFiles {
               }),
         },
       },
-      readSpan: this.readSpan,
+      readSpan: this.reader,
       resolveOutsideReference: () => null,
     };
   }
@@ -435,7 +463,17 @@ export async function openLiveBoards(
   session: CommentSession,
   boards: Readonly<Record<string, string>>,
 ): Promise<LiveBoards> {
-  const [only] = await openSurfaces(session, boards, ["tile-1"]);
+  const [only] = await openSurfaces(session, boards, ["tile-1"], null);
+  return only;
+}
+
+/** The same, on a canvas whose undo history is `store`'s. */
+export async function openLiveBoardsWithHistory(
+  session: CommentSession,
+  boards: Readonly<Record<string, string>>,
+  store: CanvasLayoutStorePort,
+): Promise<LiveBoards> {
+  const [only] = await openSurfaces(session, boards, ["tile-1"], store);
   return only;
 }
 
@@ -444,10 +482,12 @@ export async function openTwoSurfaces(
   session: CommentSession,
   boards: Readonly<Record<string, string>>,
 ): Promise<readonly [LiveBoards, LiveBoards]> {
-  const [first, second] = await openSurfaces(session, boards, [
-    "tile-1",
-    "tile-2",
-  ]);
+  const [first, second] = await openSurfaces(
+    session,
+    boards,
+    ["tile-1", "tile-2"],
+    null,
+  );
   return [first, second];
 }
 
@@ -455,6 +495,7 @@ async function openSurfaces(
   session: CommentSession,
   boards: Readonly<Record<string, string>>,
   tiles: readonly string[],
+  store: CanvasLayoutStorePort | null,
 ): Promise<LiveBoards[]> {
   // Without layout every box is zero-sized and no pin is placed.
   vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
@@ -526,6 +567,7 @@ async function openSurfaces(
                     navigationOf={(path) => navigations.get(path) ?? null}
                     onEvents={onEvents.get(tile) ?? (() => undefined)}
                     editing={editing}
+                    store={store}
                   />
                 </CanvasSelectionProvider>
               </div>

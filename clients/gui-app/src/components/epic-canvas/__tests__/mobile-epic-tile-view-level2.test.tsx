@@ -336,6 +336,7 @@ function taskChat(id: string, parentId: string | null): ChatProjection {
     id,
     title: "A chat",
     parentId,
+    parentKind: parentId === null ? "none" : "chat",
     createdAt: 1,
     updatedAt: 1,
     userId: null,
