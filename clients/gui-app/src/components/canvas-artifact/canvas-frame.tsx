@@ -1,6 +1,7 @@
 import type { CanvasCommentView } from "./canvas-frame-registry";
 import type { CanvasLayoutStorePort } from "./canvas-layout-store";
 import type { CommentedNote, PlacedNote } from "./canvas-model";
+import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { CanvasNodeContext } from "./canvas-node-context";
 import {
   useCallback,
@@ -59,6 +60,12 @@ export interface CanvasFrameEvents {
     viewport: { readonly x: number; readonly y: number; readonly zoom: number },
     notes: ReadonlyMap<string, PlacedNote>,
   ) => ReactNode;
+  /** Laid over a drawn item, to show that a comment goes, or is going, on it. */
+  readonly renderNoteOutline?: (item: {
+    readonly noteId: string;
+    readonly note: CanvasNote;
+    readonly hovered: boolean;
+  }) => ReactNode;
   readonly onSource?: (path: string, source: SandboxSource | null) => void;
   readonly onDoubleClick?: (path: string, element: CanvasElement) => void;
   readonly onBridge: (path: string, bridge: SandboxBridgeHost | null) => void;

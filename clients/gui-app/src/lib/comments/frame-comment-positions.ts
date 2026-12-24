@@ -34,7 +34,7 @@ export function frameCommentStatus(
 export function deriveFrameCommentPositions(
   threads: readonly CommentThreadWire[],
   boards: readonly FrameCommentDocument[],
-  noteIds: ReadonlySet<string>,
+  noteIds: Pick<ReadonlySet<string>, "has">,
 ): AnchorPositionMap {
   const positions = new Map<string, number>();
   const byPath = new Map(

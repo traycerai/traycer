@@ -41,7 +41,7 @@ export function formatCommentsListThreadsXml(
     lines.push(
       "",
       `<artifact ${[
-        attribute("path", artifact.artifactPath),
+        exactAttribute("path", artifact.artifactPath),
         attribute("kind", artifact.kind),
         attribute("title", artifact.title),
       ].join(" ")}>`,
@@ -166,10 +166,10 @@ function canvasPointAttributes({
   y,
 }: CommentThreadWire["data"]): string | null {
   if (anchorKind !== "canvas-point") return null;
-  if (noteId !== undefined) return idAttribute("note", noteId);
+  if (noteId !== undefined) return exactAttribute("note", noteId);
   if (page === undefined || x === undefined || y === undefined) return null;
   return [
-    idAttribute("page", page),
+    exactAttribute("page", page),
     attribute("x", String(Math.round(x))),
     attribute("y", String(Math.round(y))),
   ].join(" ");
@@ -196,14 +196,14 @@ function attribute(name: string, value: string): string {
 }
 
 /**
- * A key of `canvas.json`, which can be any string, for the reader to look up
- * there. One that XML cannot carry is given as the JSON string that names it in
- * the file, under a `_json` name: a stand-in character would look like a key
- * and match none.
+ * What the reader looks something up by, which can be any string: an artifact's
+ * path, or a key of `canvas.json`. One that XML cannot carry is given as its
+ * JSON string, under a `_json` name: a stand-in character would look like the
+ * value and match nothing.
  */
-function idAttribute(name: string, id: string): string {
-  if (id.search(NOT_IN_XML) === -1) return attribute(name, id);
-  const json = JSON.stringify(id).replace(
+function exactAttribute(name: string, value: string): string {
+  if (value.search(NOT_IN_XML) === -1) return attribute(name, value);
+  const json = JSON.stringify(value).replace(
     NOT_IN_XML,
     (character) =>
       `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,

@@ -1761,18 +1761,27 @@ describe("CanvasArtifactEditor placing items", () => {
     },
   );
 
-  // A line of no length, or a mark of no width, shows no ink: a comment there
-  // is for what is under it. An arrow of no length still paints its head.
+  // A line of no length, or a mark of no width or colour, shows no ink: a
+  // comment there is for what is under it. An arrow of no length still paints
+  // its head, and a faint colour still shows.
   it.each([
     {
       where: "with the select tool",
       arm: () => undefined,
-      banded: ["unstroked-box", "line-of-no-length", "arrow-of-no-length"],
+      banded: [
+        "unstroked-box",
+        "line-of-no-length",
+        "arrow-of-no-length",
+        "uncoloured-box",
+        "transparent-oval",
+        "clear-line",
+        "faint-box",
+      ],
     },
     {
       where: "in comment mode",
       arm: () => pressCanvasKey("KeyC"),
-      banded: ["arrow-of-no-length"],
+      banded: ["arrow-of-no-length", "faint-box"],
     },
   ])(
     "bands a mark that shows no ink to be picked, not commented on: $where",
@@ -1785,6 +1794,13 @@ describe("CanvasArtifactEditor placing items", () => {
         store.addNote("unstroked-box", { type: "rect", size: 0 });
         store.addNote("line-of-no-length", { type: "line", ...noLength });
         store.addNote("arrow-of-no-length", { type: "arrow", ...noLength });
+        store.addNote("uncoloured-box", { type: "rect", color: "None" });
+        store.addNote("transparent-oval", {
+          type: "oval",
+          color: "transparent",
+        });
+        store.addNote("clear-line", { type: "line", color: "#ff000000" });
+        store.addNote("faint-box", { type: "rect", color: "rgb(0 0 0 / 0.5)" });
       });
 
       arm();
@@ -1818,7 +1834,11 @@ describe("CanvasArtifactEditor revealing a canvas point", () => {
 
     let revealed = false;
     act(() => {
-      revealed = view?.revealCanvasPoint("page-1", 120, 80) ?? false;
+      revealed =
+        view?.revealCanvasPin("page-1", {
+          box: { x: 120, y: 80 },
+          stacked: 0,
+        }) ?? false;
     });
 
     expect(revealed).toBe(true);

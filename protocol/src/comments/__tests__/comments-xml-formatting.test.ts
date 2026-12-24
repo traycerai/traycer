@@ -271,6 +271,28 @@ fixed
 `);
   });
 
+  it("gives a path XML cannot carry as the JSON string that names it", () => {
+    const xml = formatCommentsListThreadsXml({
+      response: {
+        artifacts: [
+          {
+            artifactPath: "/tmp/spec\u0001a/index.md",
+            kind: "spec",
+            title: "Spec A",
+            warning: "artifact comments are not available",
+            threads: [],
+          },
+        ],
+      },
+      platform: "POSIX",
+      query: { artifactPaths: null, status: "all" },
+    });
+
+    expect(xml).toContain(
+      '<artifact path_json="&quot;/tmp/spec\\u0001a/index.md&quot;" kind="spec"',
+    );
+  });
+
   it("formats set-status responses", () => {
     const response: CommentsSetThreadStatusResponse = {
       updated: [

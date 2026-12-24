@@ -651,9 +651,9 @@ async function openSurfaces(
         order: paths,
         sourceForBoard: (path) => files.source(path, heads.get(path) ?? ""),
         revealBoard: () => true,
-        revealCanvasPoint: () => true,
-        noteIds: new Set(),
-        revealNote: () => true,
+        notePages: new Map(),
+        placedNotesOn: () => new Map(),
+        revealCanvasPin: () => true,
         clearNodeSelection: () => undefined,
       });
     });

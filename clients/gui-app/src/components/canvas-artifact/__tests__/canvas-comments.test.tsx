@@ -133,9 +133,9 @@ function viewOf(
     order: [BOARD],
     sourceForBoard: () => null,
     revealBoard,
-    revealCanvasPoint: () => true,
-    noteIds: new Set(),
-    revealNote: () => true,
+    notePages: new Map(),
+    placedNotesOn: () => new Map(),
+    revealCanvasPin: () => true,
     clearNodeSelection: () => undefined,
     ...extra,
   };

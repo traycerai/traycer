@@ -8,6 +8,7 @@ import {
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-enabled";
 import {
+  focusOpenDraft,
   ownsAnchoredDraft,
   useAnchoredDraftStore,
   takeDraftTurn,
@@ -27,6 +28,7 @@ import {
   CanvasCommentPointPins,
   CanvasCommentsControl,
 } from "./canvas-comments";
+import { CanvasNoteOutline } from "./canvas-outlines";
 import type { CanvasSelection } from "./canvas-selection-store";
 import {
   useCallback,
@@ -62,6 +64,7 @@ import { createElementStamper } from "./element-stamper";
 import { LiveBoardRevisions } from "./live-board-revisions";
 import {
   isCanvasBoardRoot,
+  sameCanvasElement,
   useCanvasSelectionStore,
 } from "./canvas-selection-store";
 import {
@@ -134,12 +137,12 @@ export function CanvasSelectionProvider(
   const commentsEnabled = useFrameCommentsEnabled() && props.viewOnly !== true;
   const [commentMessage, setCommentMessage] = useState<string | null>(null);
   const openComment = useCallback(
-    (selection: CanvasSelection): void => {
+    async (selection: CanvasSelection): Promise<void> => {
       if (!commentsEnabled) return;
       const entry = registry.get(selection.boardPath);
       if (entry.bridge === null || entry.frame === null) return;
       const generation = useCanvasSelectionStore.getState().generation;
-      void openFrameCommentDraft({
+      await openFrameCommentDraft({
         epicId,
         ...owner,
         artifactType,
@@ -302,10 +305,15 @@ export function CanvasSelectionProvider(
           registry.view?.tool === "comment" &&
           holdsTurn()
         )
-          openComment(selection);
+          void openComment(selection).then(() => {
+            // The press took the keyboard to the board, and a box that was
+            // open already, as for the same element, does not take it back.
+            const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
+            if (ownsAnchoredDraft(draft, owner)) focusOpenDraft(epicId);
+          });
       });
     },
-    [artifactId, registry, selectionOwner, openComment, epicId],
+    [artifactId, registry, selectionOwner, openComment, epicId, owner],
   );
   const retire = useCallback(
     (path: string): void => {
@@ -395,30 +403,27 @@ export function CanvasSelectionProvider(
         if (!commentsEnabled) return;
         const { byEpicId, setDraft } = useAnchoredDraftStore.getState();
         const current = byEpicId[epicId];
-        // The same item clicked again keeps its comment; the box comes to the
-        // click.
-        const kept =
-          point.on !== null &&
+        // The same item clicked again keeps its comment, which moves to the
+        // click with its box.
+        const isOpenHere =
           ownsAnchoredDraft(current, owner) &&
-          current.artifactId === artifactId &&
+          current.artifactId === artifactId;
+        const kept =
+          isOpenHere &&
+          point.on !== null &&
           current.anchor.kind === "canvas-point" &&
           current.anchor.noteId === point.on.noteId
             ? current
             : null;
-        if (!yieldOpenDraft(epicId, kept !== null)) return;
+        if (!yieldOpenDraft(epicId, kept !== null)) {
+          if (isOpenHere) focusOpenDraft(epicId);
+          return;
+        }
         // The comment is on this spot now, so no element stays picked for it.
         dropElement();
         useCommentThreadsStore.getState().setActiveThread(epicId, null);
         const rect = { ...point.screen, width: 0, height: 0 };
-        if (kept !== null) {
-          setDraft(epicId, { ...kept, rect });
-          return;
-        }
-        setDraft(epicId, {
-          draftId: crypto.randomUUID(),
-          ...owner,
-          artifactId,
-          artifactType: "canvas",
+        const target = {
           anchor: {
             kind: "canvas-point",
             page: point.page,
@@ -428,6 +433,20 @@ export function CanvasSelectionProvider(
             noteId: point.on?.noteId,
           },
           quotedText: point.on?.quote ?? "",
+        } as const;
+        if (kept !== null) {
+          // A send with no answer yet is repeated as it was, from its own
+          // `submission`, or the comment could be saved twice.
+          setDraft(epicId, { ...kept, ...target, rect });
+          focusOpenDraft(epicId);
+          return;
+        }
+        setDraft(epicId, {
+          draftId: crypto.randomUUID(),
+          ...owner,
+          artifactId,
+          artifactType: "canvas",
+          ...target,
           selection: null,
           retargeted: false,
           rect,
@@ -439,6 +458,14 @@ export function CanvasSelectionProvider(
           page={page}
           viewport={viewport}
           notes={notes}
+        />
+      ),
+      renderNoteOutline: (item) => (
+        <CanvasNoteOutline
+          {...item}
+          epicId={epicId}
+          artifactId={artifactId}
+          owner={owner}
         />
       ),
       renderToolbarControls: (fullscreenBoard) =>
@@ -654,14 +681,19 @@ export function CanvasSelectionProvider(
         useCanvasSelectionStore
           .getState()
           .setTextRange(artifactId, path, range);
-        const selection = useCanvasSelectionStore.getState().selection;
+        const { selection, pendingPick } = useCanvasSelectionStore.getState();
         const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
         if (
           range !== null &&
+          // Text is selected by a drag, which picks nothing, so a press still
+          // waiting for its answer came after it.
+          pendingPick === null &&
           selection?.artifactId === artifactId &&
+          selection.boardPath === path &&
+          sameCanvasElement(selection.element, range.element) &&
           (registry.view?.tool === "comment" || ownsAnchoredDraft(draft, owner))
         )
-          openComment(selection);
+          void openComment(selection);
         parent?.onTextSelection?.(path, range);
       },
       onAddError: (path, error) => {

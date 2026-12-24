@@ -1,5 +1,6 @@
 import { HtmlSource } from "@traycer/html-source";
-import type { CanvasTool } from "./canvas-model";
+import type { CanvasTool, PlacedNote } from "./canvas-model";
+import type { StackedPin } from "@/lib/comments/stack-comment-pins";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
@@ -79,15 +80,12 @@ export interface CanvasCommentView {
   readonly order: readonly string[];
   readonly sourceForBoard: (path: string) => SandboxSource | null;
   readonly revealBoard: (path: string) => boolean;
-  /** Shows a canvas-point pin's page and centers its spot, once. */
-  readonly revealCanvasPoint: (page: string, x: number, y: number) => boolean;
-  /** The ids of the items drawn on the canvas, on every page. */
-  readonly noteIds: ReadonlySet<string>;
-  /**
-   * Shows a drawn item's page and centers a comment's pin on it, once: the one
-   * with `pinsAbove` others stacked over it.
-   */
-  readonly revealNote: (noteId: string, pinsAbove: number) => boolean;
+  /** The page of each item drawn on the canvas, by the item's id. */
+  readonly notePages: ReadonlyMap<string, string>;
+  /** A page's drawn items where they are now, someone else's drag included. */
+  readonly placedNotesOn: (page: string) => ReadonlyMap<string, PlacedNote>;
+  /** Shows a page and centers a pin of the canvas itself on it, once. */
+  readonly revealCanvasPin: (page: string, pin: StackedPin) => boolean;
   /** Deselects boards and notes; the editor owns those node flags. */
   readonly clearNodeSelection: () => void;
 }

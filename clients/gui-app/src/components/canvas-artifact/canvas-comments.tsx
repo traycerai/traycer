@@ -53,6 +53,7 @@ import { CANVAS_UNSTRETCH_CLASS } from "./canvas-wheel";
 import {
   orderFrameThreads,
   useOrderedFrameThreads,
+  type OrderedFrameThread,
 } from "@/components/comments/use-ordered-frame-threads";
 import { ToolbarActionButton } from "@/editor-core/toolbar/toolbar-action-button";
 import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
@@ -355,6 +356,32 @@ function canvasPinSpot(
 }
 
 /**
+ * The pins of a canvas page outside its boards, each where it is drawn. A
+ * resolved thread has one only while it is the open one.
+ */
+function canvasPins(
+  ordered: readonly OrderedFrameThread[],
+  openThreadId: string | null,
+  page: string,
+  notes: ReadonlyMap<string, PlacedNote>,
+) {
+  return stackPinsOnOneSpot(
+    ordered.flatMap(({ thread, number }) => {
+      const { threadId, resolved, data } = thread;
+      if (resolved && threadId !== openThreadId) return [];
+      const spot = canvasPinSpot(thread, page, notes);
+      if (spot === null) return [];
+      // A pin hangs left from its spot, over what it is on. Over a Text that
+      // would hide the last letters, so there it stands after them.
+      const after =
+        data.noteId !== undefined &&
+        notes.get(data.noteId)?.note.type === "title";
+      return [{ threadId, number, box: spot, after }];
+    }),
+  );
+}
+
+/**
  * The canvas-space pins outside every board, on the page being shown, in
  * either mode. Full screen shows none of them (`canvas-artifact-editor.tsx`).
  */
@@ -385,15 +412,7 @@ export function CanvasCommentPointPins(props: {
     scope.artifactId,
   );
   const pins = useMemo(
-    () =>
-      stackPinsOnOneSpot(
-        (ordered ?? []).flatMap(({ thread, number }) => {
-          const { threadId, resolved } = thread;
-          if (resolved && threadId !== activeThreadId) return [];
-          const spot = canvasPinSpot(thread, page, notes);
-          return spot === null ? [] : [{ threadId, number, box: spot }];
-        }),
-      ),
+    () => canvasPins(ordered ?? [], activeThreadId, page, notes),
     [ordered, activeThreadId, page, notes],
   );
   return (
@@ -404,7 +423,7 @@ export function CanvasCommentPointPins(props: {
       className="pointer-events-none absolute inset-0 z-30 overflow-hidden supports-[overflow:clip]:overflow-visible"
       data-slot="canvas-point-pins"
     >
-      {pins.map(({ threadId, number, box, stacked }) => {
+      {pins.map(({ threadId, number, box, after, stacked }) => {
         const status = pendingStatuses.get(threadId);
         return (
           <button
@@ -422,7 +441,8 @@ export function CanvasCommentPointPins(props: {
               // A pin stacked under others drops below their shared spot, and is
               // unstretched about that spot, so the drop keeps its size too.
               "mt-(--canvas-pin-drop) origin-(--canvas-pin-spot)",
-              "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 -translate-x-full scale-(--canvas-unstretch) items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
+              "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 scale-(--canvas-unstretch) items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
+              !after && "-translate-x-full",
               // Above its neighbours, so its ring is not cut off by a pin
               // stacked on the same spot.
               activeThreadId === threadId &&
@@ -435,7 +455,7 @@ export function CanvasCommentPointPins(props: {
                 left: box.x * viewport.zoom + viewport.x,
                 top: box.y * viewport.zoom + viewport.y,
                 "--canvas-pin-drop": `${stacked * PIN_STACK_STEP_REM}rem`,
-                "--canvas-pin-spot": `100% ${stacked * -PIN_STACK_STEP_REM}rem`,
+                "--canvas-pin-spot": `${after ? 0 : 100}% ${stacked * -PIN_STACK_STEP_REM}rem`,
               } as CSSProperties
             }
             onPointerDown={(event) => event.stopPropagation()}
@@ -450,21 +470,6 @@ export function CanvasCommentPointPins(props: {
         );
       })}
     </div>
-  );
-}
-
-/** How many pins the canvas stacks over an opened thread's own on its item. */
-function pinsAbove(
-  { threadId, data }: CommentThreadWire,
-  threads: readonly CommentThreadWire[],
-): number {
-  const onItem = threads.filter(
-    (other) =>
-      other.data.noteId === data.noteId &&
-      (!other.resolved || other.threadId === threadId),
-  );
-  return orderFrameThreads(onItem).findIndex(
-    ({ thread }) => thread.threadId === threadId,
   );
 }
 
@@ -535,7 +540,7 @@ export function CanvasCommentIndex(props: {
         source: text === null ? null : registry.parsedText(path, text),
       };
     }),
-    view?.noteIds ?? new Set<string>(),
+    view?.notePages ?? new Map<string, string>(),
   );
   // A surface with no view yet, or showing a page comments do not anchor to
   // (an older version), indexes nothing: what it would publish is the
@@ -561,12 +566,19 @@ export function CanvasCommentIndex(props: {
         );
         if (threads === null || thread === undefined) return false;
         if (thread.data.anchorKind === "canvas-point") {
-          const { noteId, page, x, y } = thread.data;
-          if (noteId !== undefined)
-            return view.revealNote(noteId, pinsAbove(thread, threads));
-          return page !== undefined && x !== undefined && y !== undefined
-            ? view.revealCanvasPoint(page, x, y)
-            : false;
+          const { noteId } = thread.data;
+          const page =
+            noteId === undefined
+              ? thread.data.page
+              : view.notePages.get(noteId);
+          if (page === undefined) return false;
+          const pin = canvasPins(
+            orderFrameThreads(threads),
+            threadId,
+            page,
+            view.placedNotesOn(page),
+          ).find((candidate) => candidate.threadId === threadId);
+          return pin !== undefined && view.revealCanvasPin(page, pin);
         }
         if (thread.data.artboard === undefined) {
           if (

@@ -1,13 +1,19 @@
 /** How much lower each pin of a stack sits: a pin (1.5rem) and a 0.25rem gap. */
 export const PIN_STACK_STEP_REM = 1.75;
 
-/** How far below its spot, in screen pixels, a pin with others over it hangs. */
-export function pinStackDrop(pinsAbove: number): number {
-  if (pinsAbove === 0) return 0;
+/** A pin at its spot, with how many others are stacked over it there. */
+export interface StackedPin {
+  readonly box: { readonly x: number; readonly y: number };
+  readonly stacked: number;
+}
+
+/** How far below its spot, in screen pixels, a stacked pin hangs. */
+export function pinStackDrop({ stacked }: StackedPin): number {
+  if (stacked === 0) return 0;
   const rem = Number.parseFloat(
     getComputedStyle(document.documentElement).fontSize,
   );
-  return pinsAbove * PIN_STACK_STEP_REM * rem;
+  return stacked * PIN_STACK_STEP_REM * rem;
 }
 
 /**
@@ -16,11 +22,8 @@ export function pinStackDrop(pinsAbove: number): number {
  * comment leaves the earlier pins where they were.
  */
 export function stackPinsOnOneSpot<
-  Pin extends {
-    readonly box: { readonly x: number; readonly y: number };
-    readonly number: number;
-  },
->(pins: readonly Pin[]): readonly (Pin & { readonly stacked: number })[] {
+  Pin extends Pick<StackedPin, "box"> & { readonly number: number },
+>(pins: readonly Pin[]): readonly (Pin & StackedPin)[] {
   const taken = new Map<string, number>();
   return [...pins]
     .sort((a, b) => a.number - b.number)

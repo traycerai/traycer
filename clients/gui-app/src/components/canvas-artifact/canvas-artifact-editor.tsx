@@ -52,6 +52,7 @@ import {
   isInkNote,
   noteDimensions,
   shownNoteColor,
+  type CanvasPageItems,
   type CanvasPoint,
   type CanvasTool,
   type CommentedNote,
@@ -78,11 +79,14 @@ import {
   FrameFullscreenContext,
   FrameCommentPortalContext,
 } from "@/components/comments/frame-comment-surface-context";
-import { pinStackDrop } from "@/lib/comments/stack-comment-pins";
+import {
+  pinStackDrop,
+  type StackedPin,
+} from "@/lib/comments/stack-comment-pins";
 import { cn } from "@/lib/utils";
 import { CanvasCursors } from "./canvas-presence";
 import { useCanvasPointer } from "./use-canvas-pointer";
-import { notePinSpot, resizedNote } from "./canvas-geometry";
+import { resizedNote } from "./canvas-geometry";
 import { CanvasDrawingLayer } from "./canvas-drawing-layer";
 import { CanvasMovingLayer } from "./canvas-moving-layer";
 import {
@@ -647,6 +651,20 @@ function shownNoteFrame(
   return { x, y, w: width, h: height };
 }
 
+function placeNotes(
+  notes: CanvasPageItems["notes"],
+  interactions: Readonly<Record<string, NodeInteraction | undefined>>,
+  remoteDrags: RemoteDrags["remoteNoteDrags"],
+): ReadonlyMap<string, PlacedNote> {
+  return new Map(
+    notes.map(([id, note]) => {
+      const local = interactions[`note:${id}`];
+      const frame = shownNoteFrame(note, local, remoteDrags.get(id));
+      return [id, { note, frame }];
+    }),
+  );
+}
+
 function isBoardNodeHidden(
   path: string,
   activeFullscreen: string | null,
@@ -752,8 +770,12 @@ function buildNoteFlowNode(input: {
     style: {
       visibility: input.activeFullscreen === null ? "visible" : "hidden",
       // React Flow gives a node's whole box the pointer. A mark's box covers
-      // what it was drawn around, so only its ink takes it back.
-      ...(isInkNote(note) ? { pointerEvents: "none" as const } : {}),
+      // what it was drawn around, so only its ink takes it back. A Text's box
+      // is where it can be picked and moved; with nothing to edit, as while
+      // commenting, it is no wider than its words.
+      ...(isInkNote(note) || (input.editingDisabled && note.type === "title")
+        ? { pointerEvents: "none" as const }
+        : {}),
     },
     data: {
       path: input.path,
@@ -1018,20 +1040,7 @@ function CanvasEditorSurface({
     [readOnly, commenting, spaceHeld, tool],
   );
   const placedNotes = useMemo<ReadonlyMap<string, PlacedNote>>(
-    () =>
-      new Map(
-        items.notes.map(([path, note]) => [
-          path,
-          {
-            note,
-            frame: shownNoteFrame(
-              note,
-              interactions[`note:${path}`],
-              remoteNoteDrags.get(path),
-            ),
-          },
-        ]),
-      ),
+    () => placeNotes(items.notes, interactions, remoteNoteDrags),
     [items.notes, interactions, remoteNoteDrags],
   );
   const commentSurfaces = canvasCommentSurfaces({
@@ -1226,9 +1235,8 @@ function CanvasEditorSurface({
       return next;
     });
   }, [playingBoard]);
-  /** Centers what is drawn `drop` screen pixels below a spot of the canvas. */
-  const revealBelow = useCallback(
-    (pageId: string, spot: CanvasPoint, drop: number): boolean => {
+  const revealCanvasPin = useCallback(
+    (pageId: string, pin: StackedPin): boolean => {
       // A vanished page keeps the sidebar thread where it is: no silent
       // relocation to another page.
       if (flow === null || !snapshot.pages.some((item) => item.id === pageId))
@@ -1241,8 +1249,8 @@ function CanvasEditorSurface({
       setChosenPage(pageId);
       cancelWheelSettlement();
       const zoom = Math.min(1, viewport.zoom);
-      const { x } = spot;
-      const y = spot.y + drop / zoom;
+      const { x } = pin.box;
+      const y = pin.box.y + pinStackDrop(pin) / zoom;
       if (activeFullscreen !== null) {
         closeFullscreen();
         // While fullscreen, onMove ignores the flow's viewport events, so
@@ -1276,36 +1284,25 @@ function CanvasEditorSurface({
       setViewport,
     ],
   );
-  const revealCanvasPoint = useCallback(
-    (pageId: string, x: number, y: number): boolean =>
-      revealBelow(pageId, { x, y }, 0),
-    [revealBelow],
-  );
-  const noteIds = useMemo(
-    () => new Set(Object.keys(snapshot.notes)),
-    [snapshot.notes],
-  );
-  const revealNote = useCallback(
-    (noteId: string, pinsAbove: number): boolean => {
-      if (!Object.hasOwn(snapshot.notes, noteId)) return false;
-      const note = snapshot.notes[noteId];
-      const notePage = note.page ?? snapshot.pages.at(0)?.id ?? "";
-      // Read at the press: someone else can be moving the item, and its pin is
-      // drawn where they have it.
+  const notePages = useMemo(() => {
+    const first = snapshot.pages.at(0)?.id ?? "";
+    return new Map(
+      Object.entries(snapshot.notes).map(([id, note]) => [
+        id,
+        note.page ?? first,
+      ]),
+    );
+  }, [snapshot]);
+  const placedNotesOn = useCallback(
+    (pageId: string): ReadonlyMap<string, PlacedNote> => {
       const { drags } = store.presence.getSnapshot();
-      const { remoteNoteDrags } = remoteDragsOn(notePage, drags);
-      const frame = shownNoteFrame(
-        note,
-        undefined,
-        remoteNoteDrags.get(noteId),
-      );
-      return revealBelow(
-        notePage,
-        notePinSpot({ note, frame }),
-        pinStackDrop(pinsAbove),
+      return placeNotes(
+        canvasPageItems(snapshot, pageId, null).notes,
+        {},
+        remoteDragsOn(pageId, drags).remoteNoteDrags,
       );
     },
-    [snapshot, store.presence, revealBelow],
+    [snapshot, store.presence],
   );
   const revealCommentBoard = useCallback(
     (path: string): boolean => {
@@ -1404,9 +1401,9 @@ function CanvasEditorSurface({
       order: snapshot.order,
       sourceForBoard,
       revealBoard: revealCommentBoard,
-      revealCanvasPoint,
-      noteIds,
-      revealNote,
+      notePages,
+      placedNotesOn,
+      revealCanvasPin,
       clearNodeSelection,
     });
     return () => frameEvents?.onCanvasView?.(null);
@@ -1420,9 +1417,9 @@ function CanvasEditorSurface({
     snapshot.order,
     sourceForBoard,
     revealCommentBoard,
-    revealCanvasPoint,
-    noteIds,
-    revealNote,
+    notePages,
+    placedNotesOn,
+    revealCanvasPin,
     clearNodeSelection,
   ]);
   const zoomAt = useCallback(

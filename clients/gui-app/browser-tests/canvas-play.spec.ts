@@ -3303,6 +3303,195 @@ test.describe("comments on items drawn on the canvas", () => {
     expect(await paintsAt(markNode(page, "oval"), curve)).toBe(true);
   });
 
+  function outlineOf(node: Locator): Locator {
+    return node.locator("[data-canvas-selection-outline]");
+  }
+
+  /** Adds a Text with the canvas's own tool, and ends its editing. */
+  async function addText(
+    page: Page,
+    at: Point,
+    words: string,
+  ): Promise<Locator> {
+    await page
+      .getByRole("application", { name: "Canvas", exact: true })
+      .focus();
+    await page.keyboard.press("t");
+    await page.mouse.click(at.x, at.y);
+    const field = page.getByRole("textbox", { name: "Title text" });
+    await field.fill(words);
+    await field.press("Escape");
+    await expect(field).toHaveCount(0);
+    return page.locator(".react-flow__node-title");
+  }
+
+  interface Box extends Point {
+    readonly width: number;
+    readonly height: number;
+  }
+
+  function expectSameBox(actual: Box, expected: Box): void {
+    expectAt(actual, expected);
+    expect(Math.abs(actual.width - expected.width)).toBeLessThan(2);
+    expect(Math.abs(actual.height - expected.height)).toBeLessThan(2);
+  }
+
+  test("in comment mode a drawn item is outlined by name under the pointer on its ink, and while its box is open", async ({
+    page,
+  }) => {
+    await open(page);
+    // 200 by 150 of the canvas, which opens at 60%.
+    await draw(page, "rect", [
+      { x: 100, y: 450 },
+      { x: 220, y: 540 },
+    ]);
+    const rect = markNode(page, "rect");
+    const onLine = { x: 101, y: 495 };
+    const inside = { x: 160, y: 495 };
+    await page.keyboard.press("c");
+
+    await page.mouse.move(inside.x, inside.y);
+    await nextFrames(page, 2);
+    await expect(outlineOf(rect)).toHaveCount(0);
+
+    await page.mouse.move(onLine.x, onLine.y);
+    await expect(outlineOf(rect)).toHaveText("rectangle · 200×150");
+    expect(
+      await page.evaluate(({ x, y }) => {
+        const under = document.elementFromPoint(x, y);
+        return under === null ? null : getComputedStyle(under).cursor;
+      }, onLine),
+    ).toBe("crosshair");
+
+    await page.mouse.click(onLine.x, onLine.y);
+    await page.mouse.move(inside.x, inside.y);
+    // The picked outline has no name, and needs no pointer.
+    await expect(outlineOf(rect)).toHaveText("");
+    expectSameBox(await boxOf(outlineOf(rect)), await boxOf(rect));
+
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(outlineOf(rect)).toHaveCount(0);
+  });
+
+  test("a Text is commented on by its words, and the canvas beside them is the canvas", async ({
+    page,
+  }) => {
+    await open(page);
+    const text = await addText(page, { x: 100, y: 480 }, "Launch");
+    const noteId = await idOfNode(text);
+    const words = await boxOf(text.locator("[data-canvas-note-text]"));
+    const whole = await boxOf(text);
+    const beside = {
+      x: (words.x + words.width + whole.x + whole.width) / 2,
+      y: words.y + words.height / 2,
+    };
+    await page.keyboard.press("c");
+
+    await page.mouse.click(beside.x, beside.y);
+    await expect
+      .poll(() => draftAnchor(page))
+      .toMatchObject({ kind: "canvas-point", label: "Pinned on canvas" });
+    await page.getByRole("button", { name: "Cancel" }).click();
+
+    await page.mouse.click(words.x + words.width / 2, beside.y);
+    await expect
+      .poll(() => draftAnchor(page))
+      .toMatchObject({ noteId, label: 'text "Launch"' });
+    await page.getByRole("button", { name: "Cancel" }).click();
+
+    // With the select tool the whole box is still the Text.
+    await commentsToggle(page).click();
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "false");
+    await page.mouse.click(beside.x, beside.y);
+    await expect(text).toContainClass("selected");
+  });
+
+  // Words wider than the Text's box are drawn smaller, to fit it.
+  for (const written of [
+    { kind: "short", words: "Launch" },
+    { kind: "shrunk", words: "Everything sign-up must do before it ships" },
+  ])
+    test(`the outline and the pin of a ${written.kind} Text go by its words`, async ({
+      page,
+    }) => {
+      await open(page);
+      const text = await addText(page, { x: 100, y: 480 }, written.words);
+      await addThread(page, await idOfNode(text), "words");
+      const words = await boxOf(text.locator("[data-canvas-note-text]"));
+
+      // The pin stands after the last letter, not over it.
+      const pin = await boxOf(pinOf(page, "words"));
+      expectAt(pin, { x: words.x + words.width, y: words.y });
+
+      await page.keyboard.press("c");
+      // Onto the words from elsewhere, as a hover begins.
+      await page.mouse.move(600, 600);
+      await page.mouse.move(words.x + 4, words.y + words.height / 2);
+      expectSameBox(await boxOf(outlineOf(text)), words);
+    });
+
+  // The band over such a shape is wider than the shape itself.
+  for (const mark of ["rect", "oval"] as const)
+    test(`a very small ${mark} is still hit on its line, and just outside it`, async ({
+      page,
+    }) => {
+      await open(page);
+      await draw(page, mark, [
+        { x: 200, y: 500 },
+        { x: 207, y: 507 },
+      ]);
+      const node = markNode(page, mark);
+      const noteId = await idOfNode(node);
+      const box = await boxOf(node);
+      await page.keyboard.press("c");
+
+      for (const x of [box.x + 1, box.x - 4]) {
+        await page.mouse.click(x, box.y + box.height / 2);
+        await expect
+          .poll(() => draftAnchor(page))
+          .toMatchObject({ kind: "canvas-point", noteId });
+        await page.getByRole("button", { name: "Cancel" }).click();
+      }
+    });
+
+  // Zoomed in, the head is longer than such a line and wider than the band
+  // along it. With no line to follow, the browser draws the head to the right.
+  for (const arrow of [
+    { called: "a very short arrow", drawn: { x: 0, y: -3 }, behind: "above" },
+    { called: "an arrow of no length", drawn: null, behind: "left" },
+  ] as const)
+    test(`in comment mode the back of the head is still ${arrow.called}`, async ({
+      page,
+    }) => {
+      await open(page);
+      await page.getByRole("button", { name: /, zoom$/ }).click();
+      await page.getByRole("menuitem", { name: "200%" }).click();
+      await expect(
+        page.getByRole("button", { name: "200%, zoom" }),
+      ).toBeVisible();
+      await waitForSettle(page);
+      const tip = { x: 400, y: 560 };
+      await draw(
+        page,
+        "arrow",
+        arrow.drawn === null
+          ? [tip]
+          : [{ x: tip.x + arrow.drawn.x, y: tip.y + arrow.drawn.y }, tip],
+      );
+      const noteId = await idOfNode(markNode(page, "arrow"));
+      await page.keyboard.press("c");
+
+      // The head is 32px long here.
+      await page.mouse.click(
+        arrow.behind === "left" ? tip.x - 27 : tip.x,
+        arrow.behind === "above" ? tip.y - 27 : tip.y,
+      );
+
+      await expect
+        .poll(() => draftAnchor(page))
+        .toMatchObject({ kind: "canvas-point", noteId });
+    });
+
   test("a comment's pin follows its item while it is dragged and resized", async ({
     page,
   }) => {
@@ -3359,5 +3548,90 @@ test.describe("comments on items drawn on the canvas", () => {
     expectAt(first, alone);
     expect(second.x).toBeCloseTo(first.x, 0);
     expect(second.y).toBeGreaterThanOrEqual(first.y + first.height);
+  });
+});
+
+test.describe("a press that leaves the comment box open keeps the keyboard in it", () => {
+  const COMMENT_BOX = '[data-slot="anchored-draft-popover"] [contenteditable]';
+
+  /**
+   * Types into the box just opened, leaving the caret before the last letter.
+   * The letter typed there is what makes the editor's own caret current: it
+   * hears of an arrow key a moment late, and a press can beat it.
+   */
+  async function typeAndStepBack(page: Page): Promise<void> {
+    await expect(page.locator(COMMENT_BOX)).toBeFocused();
+    await page.keyboard.type("clk");
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.type("i");
+    await expect(page.locator(COMMENT_BOX)).toHaveText("clik");
+  }
+
+  /** The letter typed after the press goes where the caret was left. */
+  async function expectStillTyping(page: Page): Promise<void> {
+    await expect(page.locator(COMMENT_BOX)).toBeFocused();
+    await page.keyboard.type("c");
+    await expect(page.locator(COMMENT_BOX)).toHaveText("click");
+    // Outside the box, "c" is the shortcut that leaves comment mode.
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
+  }
+
+  /** Two items below the boards, with a comment box open on the first. */
+  async function commentOnRectangle(page: Page): Promise<void> {
+    await open(page);
+    await draw(page, "rect", [
+      { x: 100, y: 450 },
+      { x: 220, y: 540 },
+    ]);
+    await draw(page, "oval", [
+      { x: 320, y: 450 },
+      { x: 440, y: 540 },
+    ]);
+    await page.keyboard.press("c");
+    await page.mouse.click(101, 495);
+    await typeAndStepBack(page);
+  }
+
+  test("after another click on the item commented on", async ({ page }) => {
+    await commentOnRectangle(page);
+
+    // Its top line; the box stands below the first click.
+    await page.mouse.click(160, 451);
+
+    await expectStillTyping(page);
+  });
+
+  for (const press of [
+    { on: "another item", at: { x: 321, y: 495 } },
+    { on: "blank canvas", at: { x: 600, y: 520 } },
+  ])
+    test(`after declining to discard it for a comment on ${press.on}`, async ({
+      page,
+    }) => {
+      const questions: string[] = [];
+      page.on("dialog", (dialog) => {
+        questions.push(dialog.message());
+        return dialog.dismiss();
+      });
+      await commentOnRectangle(page);
+
+      await page.mouse.click(press.at.x, press.at.y);
+
+      await expectStillTyping(page);
+      expect(questions).toHaveLength(1);
+    });
+
+  test("after another press on the board element commented on", async ({
+    page,
+  }) => {
+    await open(page);
+    await commentsToggle(page).click();
+    const element = await pointOnBoard(page, "A", '[data-tid="name"]');
+    await page.mouse.click(element.x, element.y);
+    await typeAndStepBack(page);
+
+    await page.mouse.click(element.x, element.y);
+
+    await expectStillTyping(page);
   });
 });

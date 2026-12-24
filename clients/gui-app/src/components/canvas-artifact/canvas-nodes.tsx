@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
 } from "react";
 import {
   NodeResizer,
@@ -444,6 +445,52 @@ function pressActsOnInk(note: CanvasNote, actions: CanvasNodeActions): boolean {
   return actions.selectionEnabled && (!actions.commentMode || showsInk(note));
 }
 
+/** A drawn item's box, which comment mode shows as something to comment on. */
+function CanvasNoteBox({
+  noteId,
+  note,
+  selected,
+  actions,
+  children,
+}: {
+  readonly noteId: string;
+  readonly note: CanvasNote;
+  readonly selected: boolean;
+  readonly actions: CanvasNodeActions;
+  readonly children: ReactNode;
+}) {
+  const [hovered, setHovered] = useState(false);
+  const type = note.type ?? "sticky";
+  return (
+    <>
+      <div
+        className={cn(
+          "relative h-full w-full",
+          actions.commentMode && "cursor-crosshair",
+          selected && "outline outline-1 outline-ring",
+          type === "sticky" &&
+            "rounded-sm border border-border bg-(--canvas-note-fill) p-3 shadow-sm",
+          type === "title" && "p-1",
+        )}
+        style={
+          {
+            "--canvas-note-fill": note.color ?? "var(--card)",
+          } as CSSProperties
+        }
+        onPointerEnter={(event) => setHovered(event.pointerType !== "touch")}
+        onPointerLeave={() => setHovered(false)}
+      >
+        {children}
+      </div>
+      {actions.frameEvents?.renderNoteOutline?.({
+        noteId,
+        note,
+        hovered: hovered && actions.commentMode,
+      })}
+    </>
+  );
+}
+
 export const CanvasNoteNode = memo(function CanvasNoteNode({
   id,
   data,
@@ -471,19 +518,11 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
   const barVisible =
     actions.selectionEnabled && !readOnly && (selected || editing);
   return (
-    <div
-      className={cn(
-        "relative h-full w-full",
-        selected && "outline outline-1 outline-ring",
-        type === "sticky" &&
-          "rounded-sm border border-border bg-(--canvas-note-fill) p-3 shadow-sm",
-        type === "title" && "p-1",
-      )}
-      style={
-        {
-          "--canvas-note-fill": note.color ?? "var(--card)",
-        } as CSSProperties
-      }
+    <CanvasNoteBox
+      noteId={data.path}
+      note={note}
+      selected={selected}
+      actions={actions}
     >
       <CanvasNoteToolbar id={data.path} note={note} visible={barVisible} />
       <NodeResizer
@@ -521,6 +560,6 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
             actions.growNoteHeight(data.path, next);
         }}
       />
-    </div>
+    </CanvasNoteBox>
   );
 });

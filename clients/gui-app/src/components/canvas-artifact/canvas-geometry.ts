@@ -1,8 +1,13 @@
+import { parse } from "culori";
 import { getStrokeOutlinePoints, getStrokePoints } from "perfect-freehand";
 import { z } from "zod";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
+import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import {
+  NO_WORDS,
   noteDimensions,
+  TITLE_FONT_SIZE,
+  titleLine,
   type CanvasPoint,
   type CanvasTool,
   type PlacedNote,
@@ -160,12 +165,13 @@ function lineAxis(
   return { start: start - origin, end: endpoint - origin };
 }
 /** A line's two ends, in the drawing of its box. */
-export function lineEnds(note: CanvasNote): {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-} {
+interface LineEnds {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+}
+export function lineEnds(note: CanvasNote): LineEnds {
   const horizontal = lineAxis(note.x ?? 0, note.x2, note.w ?? 200);
   const vertical = lineAxis(note.y ?? 0, note.y2, note.h ?? 160);
   return {
@@ -174,6 +180,19 @@ export function lineEnds(note: CanvasNote): {
     x2: horizontal.end,
     y2: vertical.end,
   };
+}
+/**
+ * What an arrow covers from end to end: its line, or its head where that starts
+ * further back than a short line does. With no line to follow, the browser
+ * draws the head pointing right.
+ */
+export function arrowReach(ends: LineEnds, headLength: number): LineEnds {
+  const { x1, y1, x2, y2 } = ends;
+  const length = Math.hypot(x2 - x1, y2 - y1);
+  if (length >= headLength) return ends;
+  if (length === 0) return { ...ends, x1: x2 - headLength };
+  const share = headLength / length;
+  return { ...ends, x1: x2 - (x2 - x1) * share, y1: y2 - (y2 - y1) * share };
 }
 /** An oval's curve, in the drawing of its box. */
 export function ovalCurve(note: CanvasNote): {
@@ -190,19 +209,57 @@ export function ovalCurve(note: CanvasNote): {
     ry: Math.max(1, height / 2 - 2),
   };
 }
-/** Whether a mark paints anything: a line of no length or no width does not. */
+function paintsNothing(color: string): boolean {
+  return color.trim().toLowerCase() === "none" || parse(color)?.alpha === 0;
+}
+/** Whether a mark paints anything: one with no colour, width or length does not. */
 export function showsInk(note: CanvasNote): boolean {
   if (note.size !== undefined && note.size <= 0) return false;
+  if (note.color !== undefined && paintsNothing(note.color)) return false;
   if (note.type !== "line") return true;
   const { x1, y1, x2, y2 } = lineEnds(note);
   return x1 !== x2 || y1 !== y2;
 }
 /**
+ * Where the words of a Text are painted in its box, which can be far wider: at
+ * its top left, inside its padding, and smaller where they would not fit
+ * (`CanvasTextNote`). Null where the browser cannot measure text.
+ */
+function titleWords(note: CanvasNote): CanvasBox | null {
+  const measuring = document.createElement("canvas").getContext("2d");
+  if (measuring === null) return null;
+  const size = note.size ?? TITLE_FONT_SIZE;
+  const root = getComputedStyle(document.documentElement);
+  const family = root.getPropertyValue("--traycer-font-heading");
+  measuring.font = `600 ${size}px ${family}`;
+  const { width } = measuring.measureText(titleLine(note.text) || NO_WORDS);
+  const padding = 0.25 * Number.parseFloat(root.fontSize);
+  const room = noteDimensions(note).width - 2 * padding;
+  const shrink = Math.min(1, room / width);
+  const lineHeight = 1.5;
+  return {
+    x: padding,
+    y: padding,
+    width: width * shrink,
+    height: size * shrink * lineHeight,
+  };
+}
+/** What of a drawn item's box its outline goes around: all, or a Text's words. */
+export function noteOutline(note: CanvasNote): CanvasBox {
+  const words = note.type === "title" ? titleWords(note) : null;
+  return words ?? { x: 0, y: 0, ...noteDimensions(note) };
+}
+/**
  * Where a drawn item's comment pin sits: the top right corner of its box, as a
  * board's element has it. The corner of a line's, an oval's or a pen stroke's
- * box can be far from anything drawn, so there the pin sits on the ink.
+ * box can be far from anything drawn, so there the pin sits on the ink. A
+ * Text's pin sits at the end of its words.
  */
 export function notePinSpot({ note, frame }: PlacedNote): CanvasPoint {
+  if (note.type === "title") {
+    const words = noteOutline(note);
+    return { x: frame.x + words.x + words.width, y: frame.y + words.y };
+  }
   let share = pinShares.get(note);
   if (share === undefined) {
     share = pinShareOfBox(note);

@@ -301,6 +301,14 @@ export function shownNoteColor(note: CanvasNote): string {
     ? "var(--foreground)"
     : "var(--card)";
 }
+/** The one line a Text shows, a line break in it as a space. */
+export function titleLine(text: string | undefined): string {
+  return (text ?? "").replace(/\s*\n\s*/g, " ");
+}
+/** What stands in for the words of an empty Text or Note. */
+export const NO_WORDS = "Type something";
+/** How large a Text's words are, unless it sets a size. */
+export const TITLE_FONT_SIZE = 30;
 /** A drawn item where the canvas shows it, a move or resize under way included. */
 export interface PlacedNote {
   readonly note: CanvasNote;
@@ -330,20 +338,29 @@ const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
  */
 const NOT_SHOWN =
   /[\p{Cs}\p{Noncharacter_Code_Point}\p{Bidi_Control}\u00AD\u200B\u2060-\u206F\uFFF9-\uFFFB]/gu;
+/** What kind of item it is, as a comment on it names it. */
+export function noteName(note: CanvasNote): string {
+  return NOTE_QUOTE_NAMES[note.type ?? "sticky"];
+}
+/** Joining marks with no character before them to join, which show nothing. */
+const JOINS_NOTHING = /(^|[\s\p{Cc}])\p{Default_Ignorable_Code_Point}+/gu;
 /** A drawn item as a comment quotes it, the way one quotes an element (`button "Pay now"`). */
 export function canvasNoteQuote(note: CanvasNote): string {
-  const name = NOTE_QUOTE_NAMES[note.type ?? "sticky"];
+  const name = noteName(note);
   const words = (note.text ?? "")
     .replace(NOT_SHOWN, "")
+    .replace(JOINS_NOTHING, "$1")
     .replace(/[\s\p{Cc}]+/gu, " ")
     .trim();
   // Cut between graphemes, so an emoji or an accented letter is never split.
-  let cut = 0;
-  for (const { index, segment } of GRAPHEMES.segment(words)) {
-    if (index + segment.length > NOTE_QUOTE_MAX_LENGTH) break;
-    cut = index + segment.length;
+  let quoted = "";
+  for (const { segment } of GRAPHEMES.segment(words)) {
+    // A letter under more marks than a quote has room for hides no other.
+    if (segment.length > NOTE_QUOTE_MAX_LENGTH) continue;
+    if (quoted.length + segment.length > NOTE_QUOTE_MAX_LENGTH) break;
+    quoted += segment;
   }
-  const quoted = words.slice(0, cut).trimEnd();
+  quoted = quoted.trimEnd();
   return quoted === "" ? name : `${name} "${quoted}"`;
 }
 /** "boards/sign-in.html" reads as "sign-in" when the agent gave no title. */

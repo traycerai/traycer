@@ -5,8 +5,13 @@ import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { focusCanvasAround } from "@/lib/canvas-page";
 import { cn } from "@/lib/utils";
 import { CanvasImage } from "./canvas-image";
-import { lineEnds, ovalCurve, penOutline } from "./canvas-geometry";
-import { noteDimensions } from "./canvas-model";
+import { arrowReach, lineEnds, ovalCurve, penOutline } from "./canvas-geometry";
+import {
+  NO_WORDS,
+  noteDimensions,
+  TITLE_FONT_SIZE,
+  titleLine,
+} from "./canvas-model";
 /**
  * The band laid over a mark's ink to take the pointer for it, `width` canvas
  * pixels across: a 2-pixel line is too thin to press, and nothing else of the
@@ -24,8 +29,23 @@ function inkGrab(width: number) {
     pointerEvents: "stroke",
   } as const;
 }
-// An arrow's head is this many times as wide as its line.
+/**
+ * What takes the pointer for a closed shape. A band no narrower than the shape
+ * leaves no inside, and a browser strokes a line that wide with a hole where
+ * the shape is. That one is filled instead, out to where the band would end.
+ */
+function shapeGrab(size: { width: number; height: number }, width: number) {
+  return width < Math.min(size.width, size.height)
+    ? { reach: 0, band: inkGrab(width) }
+    : {
+        reach: width / 2,
+        band: { fill: "transparent", pointerEvents: "fill" } as const,
+      };
+}
+// An arrow's head, in widths of its line: how wide it is, and how far behind
+// the arrow's end it starts.
 const ARROW_HEAD_WIDTH = 6;
+const ARROW_HEAD_LENGTH = 8;
 function CanvasLine({
   note,
   grabWidth,
@@ -37,8 +57,14 @@ function CanvasLine({
   const { width, height } = noteDimensions(note);
   const color = note.color ?? "var(--foreground)";
   const stroke = note.size ?? 2;
-  const painted = note.type === "arrow" ? stroke * ARROW_HEAD_WIDTH : stroke;
   const ends = lineEnds(note);
+  const painted =
+    note.type === "arrow"
+      ? {
+          ends: arrowReach(ends, stroke * ARROW_HEAD_LENGTH),
+          width: stroke * ARROW_HEAD_WIDTH,
+        }
+      : { ends, width: stroke };
   return (
     <svg
       className="h-full w-full overflow-visible"
@@ -51,7 +77,7 @@ function CanvasLine({
           id={markerId}
           markerWidth="10"
           markerHeight="10"
-          refX="8"
+          refX={ARROW_HEAD_LENGTH}
           refY="3"
           orient="auto"
           markerUnits="strokeWidth"
@@ -66,7 +92,10 @@ function CanvasLine({
         markerEnd={note.type === "arrow" ? `url(#${markerId})` : undefined}
       />
       {grabWidth === null ? null : (
-        <line {...ends} {...inkGrab(Math.max(grabWidth, painted))} />
+        <line
+          {...painted.ends}
+          {...inkGrab(Math.max(grabWidth, painted.width))}
+        />
       )}
     </svg>
   );
@@ -100,7 +129,6 @@ function CanvasShape({
     );
   }
   const stroke = note.size ?? 2;
-  const grab = grabWidth === null ? null : inkGrab(Math.max(grabWidth, stroke));
   const box = {
     x: 1,
     y: 1,
@@ -109,6 +137,10 @@ function CanvasShape({
     rx: 4,
   };
   const oval = ovalCurve(note);
+  const shape =
+    note.type === "rect" ? box : { width: 2 * oval.rx, height: 2 * oval.ry };
+  const grab =
+    grabWidth === null ? null : shapeGrab(shape, Math.max(grabWidth, stroke));
   return (
     <svg
       className="h-full w-full overflow-visible"
@@ -119,12 +151,28 @@ function CanvasShape({
       {note.type === "rect" ? (
         <>
           <rect {...box} fill="none" stroke={color} strokeWidth={stroke} />
-          {grab === null ? null : <rect {...box} {...grab} />}
+          {grab === null ? null : (
+            <rect
+              x={box.x - grab.reach}
+              y={box.y - grab.reach}
+              width={box.width + 2 * grab.reach}
+              height={box.height + 2 * grab.reach}
+              rx={box.rx + grab.reach}
+              {...grab.band}
+            />
+          )}
         </>
       ) : (
         <>
           <ellipse {...oval} fill="none" stroke={color} strokeWidth={stroke} />
-          {grab === null ? null : <ellipse {...oval} {...grab} />}
+          {grab === null ? null : (
+            <ellipse
+              {...oval}
+              rx={oval.rx + grab.reach}
+              ry={oval.ry + grab.reach}
+              {...grab.band}
+            />
+          )}
         </>
       )}
     </svg>
@@ -152,7 +200,7 @@ function CanvasTextNote({
     height: number;
   } | null>(null);
   const titleMeasure = useRef<HTMLSpanElement>(null);
-  const fontSize = note.size ?? (title ? 30 : 14);
+  const fontSize = note.size ?? (title ? TITLE_FONT_SIZE : 14);
   useLayoutEffect(() => {
     const container = content.current;
     const measureText = titleMeasure.current;
@@ -160,8 +208,7 @@ function CanvasTextNote({
     const fit = (): void => {
       const editor = container.querySelector("textarea");
       measureText.textContent =
-        (editor?.value ?? note.text ?? "").replace(/\s*\n\s*/g, " ") ||
-        "Type something";
+        titleLine(editor?.value ?? note.text) || NO_WORDS;
       const width = measureText.offsetWidth;
       if (width === 0) return;
       container.style.fontSize = `${fontSize * Math.min(1, container.clientWidth / width)}px`;
@@ -274,10 +321,15 @@ function CanvasTextNoteDisplay({
       }}
     >
       {/* Measure intrinsic text, never the minimum height inherited from the note. */}
-      <div data-canvas-note-text="">
-        {(note.type === "title"
-          ? note.text?.replace(/\s*\n\s*/g, " ")
-          : note.text) || <span className="opacity-50">Type something</span>}
+      <div
+        data-canvas-note-text=""
+        // A Text is its words: they keep the pointer where its box lets go of
+        // it (`buildNoteFlowNode`).
+        className={cn(note.type === "title" && "pointer-events-auto w-fit")}
+      >
+        {(note.type === "title" ? titleLine(note.text) : note.text) || (
+          <span className="opacity-50">{NO_WORDS}</span>
+        )}
       </div>
     </div>
   );
@@ -313,11 +365,9 @@ function CanvasTextNoteEditor({
       ref={input}
       data-canvas-note-text=""
       aria-label={note.type === "title" ? "Title text" : "Sticky note text"}
-      placeholder="Type something"
+      placeholder={NO_WORDS}
       defaultValue={
-        note.type === "title"
-          ? (note.text ?? "").replace(/\s*\n\s*/g, " ")
-          : (note.text ?? "")
+        note.type === "title" ? titleLine(note.text) : (note.text ?? "")
       }
       wrap={note.type === "title" ? "off" : "soft"}
       rows={1}

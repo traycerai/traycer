@@ -18,6 +18,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -31,11 +32,15 @@ import {
   disposeBridges,
   realBridgeWithPages,
 } from "./canvas-edit-test-support";
+import { BoardFiles } from "./live-board-test-support";
 import { CanvasSelectionOverlay } from "../canvas-selection-overlay";
 import { CanvasFrameEventsContext } from "../canvas-surface-context";
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
-import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import {
+  registerOpenDraftBox,
+  useAnchoredDraftStore,
+} from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 
 // The panels and annotation action are other tests' subjects, and the real ones
@@ -544,6 +549,21 @@ describe("CanvasSelectionProvider board selection", () => {
  * A minimal `onCanvasView` report with comment mode wired to the given spy,
  * matching the shape the toolbar/editor's real view supplies.
  */
+/** Stands in for the box of the open draft, to see it given the keyboard. */
+function watchOpenBox(): Mock<() => void> {
+  const draftId = useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId;
+  if (draftId === undefined) throw new Error("no comment box is open");
+  const focus = vi.fn<() => void>();
+  onTestFinished(
+    registerOpenDraftBox("epic-1", {
+      draftId,
+      discard: () => false,
+      focus,
+    }),
+  );
+  return focus;
+}
+
 function reportCommentingView(
   provider: MountedProvider,
   commenting: boolean,
@@ -560,11 +580,39 @@ function reportCommentingView(
       order: [],
       sourceForBoard: () => null,
       revealBoard: () => true,
-      revealCanvasPoint: () => true,
-      noteIds: new Set(),
-      revealNote: () => true,
+      notePages: new Map(),
+      placedNotesOn: () => new Map(),
+      revealCanvasPin: () => true,
       clearNodeSelection: () => undefined,
     }),
+  );
+}
+
+/** A view whose pick can become a comment box, once the page describes it. */
+function commentingOnBoard(
+  description: Promise<CanvasElement | null>,
+): MountedProvider {
+  commentsFlag.enabled = true;
+  const provider = mountProvider("artifact-a");
+  vi.spyOn(provider.host, "describeElement").mockReturnValue(description);
+  act(() => {
+    provider.events().onFrame?.(BOARD, document.createElement("iframe"));
+  });
+  reportCommentingView(provider, true, vi.fn<(enabled: boolean) => void>());
+  return provider;
+}
+
+/**
+ * Lets everything the page has answered reach the draft store. No step
+ * after an answer waits on anything but a resolved promise, so all of them
+ * have run by the next task.
+ */
+async function settle(): Promise<void> {
+  await act(
+    () =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      }),
   );
 }
 
@@ -657,20 +705,6 @@ describe("CanvasSelectionProvider comment mode", () => {
   });
 
   describe("a board pick answered after a comment was started in another view", () => {
-    /** A view whose pick can become a comment box, once the page describes it. */
-    function commentingOnBoard(
-      description: Promise<CanvasElement | null>,
-    ): MountedProvider {
-      commentsFlag.enabled = true;
-      const provider = mountProvider("artifact-a");
-      vi.spyOn(provider.host, "describeElement").mockReturnValue(description);
-      act(() => {
-        provider.events().onFrame?.(BOARD, document.createElement("iframe"));
-      });
-      reportCommentingView(provider, true, vi.fn<(enabled: boolean) => void>());
-      return provider;
-    }
-
     function commentOnItemElsewhere(): void {
       const other = mountProvider("artifact-b");
       act(() =>
@@ -680,20 +714,6 @@ describe("CanvasSelectionProvider comment mode", () => {
           page: "flow",
           on: { noteId: "note-7", quote: "rectangle" },
         }),
-      );
-    }
-
-    /**
-     * Lets everything the page has answered reach the draft store. No step
-     * after an answer waits on anything but a resolved promise, so all of them
-     * have run by the next task.
-     */
-    async function settle(): Promise<void> {
-      await act(
-        () =>
-          new Promise<void>((resolve) => {
-            setTimeout(resolve, 0);
-          }),
       );
     }
 
@@ -731,6 +751,126 @@ describe("CanvasSelectionProvider comment mode", () => {
 
       expectCommentElsewhereKept();
     });
+
+    it("keeps the keyboard from that view's box on a press here", async () => {
+      commentsFlag.enabled = true;
+      commentOnItemElsewhere();
+      const focus = watchOpenBox();
+      const provider = commentingOnBoard(Promise.resolve(null));
+
+      await answer(provider.pick(), element("div.a"));
+      await settle();
+      act(() =>
+        provider.events().onPaneComment?.({
+          screen: { x: 10, y: 10 },
+          canvas: { x: 10, y: 10 },
+          page: "flow",
+          on: null,
+        }),
+      );
+
+      expect(focus).not.toHaveBeenCalled();
+      expectCommentElsewhereKept();
+    });
+  });
+
+  describe("a page's report of the text selected on it", () => {
+    const first = element("div.a");
+    const second = { ...element("div.b"), marker: 2 };
+
+    /** A board whose file can be read, as the words selected on it are. */
+    function commentingOnReadableBoard(): MountedProvider {
+      const provider = commentingOnBoard(Promise.resolve(null));
+      const files = new BoardFiles();
+      const hash = files.write(BOARD, "<div>big</div>");
+      act(() => {
+        provider.events().onSource?.(BOARD, files.source(BOARD, hash));
+        provider.events().onServedSource?.(BOARD, hash);
+      });
+      return provider;
+    }
+
+    function reportSelected(
+      provider: MountedProvider,
+      path: string,
+      on: CanvasElement,
+    ): void {
+      act(() =>
+        provider.events().onTextSelection?.(path, {
+          element: on,
+          start: 0,
+          end: 3,
+          quote: "big",
+          rects: [],
+        }),
+      );
+    }
+
+    function commentedElement(): string | undefined {
+      return useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.selection
+        ?.element.selector;
+    }
+
+    // Selecting text picks nothing, so the report belongs to an earlier press.
+    it("opens no comment while a later press still waits for the page's answer", async () => {
+      const provider = commentingOnReadableBoard();
+      await answer(provider.pick(), first);
+      await settle();
+      const pick = provider.pick();
+
+      reportSelected(provider, BOARD, first);
+      await settle();
+      await answer(pick, second);
+      await settle();
+
+      expect(commentedElement()).toBe("div.b");
+    });
+
+    // The reader is selecting in the page, and a press there is what hands
+    // the keyboard back to the box.
+    it("leaves the keyboard where it is, which a press does not", async () => {
+      const provider = commentingOnReadableBoard();
+      await answer(provider.pick(), first);
+      await settle();
+      const focus = watchOpenBox();
+
+      reportSelected(provider, BOARD, first);
+      await settle();
+      expect(focus).not.toHaveBeenCalled();
+
+      await answer(provider.pick(), first);
+      await settle();
+      expect(focus).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      { about: "the element picked before", path: BOARD, reported: first },
+      { about: "another board's element", path: OTHER_BOARD, reported: second },
+    ])(
+      "moves no box for a late report about $about",
+      async ({ path, reported }) => {
+        const provider = commentingOnReadableBoard();
+        await answer(provider.pick(), first);
+        await settle();
+        // With the select tool the box stays, and a press only picks.
+        reportCommentingView(
+          provider,
+          false,
+          vi.fn<(enabled: boolean) => void>(),
+        );
+        await answer(provider.pick(), second);
+        await settle();
+
+        reportSelected(provider, path, reported);
+        await settle();
+        expect(commentedElement()).toBe("div.a");
+
+        // A report about the element selected now does move it.
+        reportSelected(provider, BOARD, second);
+        await settle();
+        expect(commentedElement()).toBe("div.b");
+      },
+    );
   });
 
   it("turns comment mode off on Escape, alongside the selection - composer lifecycle, not the editor's own state", () => {
@@ -906,9 +1046,9 @@ describe("CanvasSelectionProvider Escape", () => {
         order: [],
         sourceForBoard: () => null,
         revealBoard: () => true,
-        revealCanvasPoint: () => true,
-        noteIds: new Set(),
-        revealNote: () => true,
+        notePages: new Map(),
+        placedNotesOn: () => new Map(),
+        revealCanvasPin: () => true,
         clearNodeSelection,
       }),
     );
@@ -934,9 +1074,9 @@ describe("CanvasSelectionProvider Escape", () => {
         order: [],
         sourceForBoard: () => null,
         revealBoard: () => true,
-        revealCanvasPoint: () => true,
-        noteIds: new Set(),
-        revealNote: () => true,
+        notePages: new Map(),
+        placedNotesOn: () => new Map(),
+        revealCanvasPin: () => true,
         clearNodeSelection,
       }),
     );
