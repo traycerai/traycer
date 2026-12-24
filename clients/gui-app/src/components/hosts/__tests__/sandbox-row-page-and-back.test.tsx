@@ -82,7 +82,7 @@ function Settings(): ReactNode {
   return <SettingsModalContent section={section} />;
 }
 
-function showSection(section: "general" | "sandboxes"): void {
+function showSection(section: "general" | "sandboxes" | "host"): void {
   act(() => useSettingsSectionStore.getState().setSection(section));
 }
 
@@ -203,6 +203,19 @@ describe("a row's page on Settings › Hosts, and back", () => {
 
     expect(scrolledTo).toEqual([SANDBOX_ID]);
     expect(document.activeElement).toBe(sidebarItem);
+  });
+
+  it("leaves the scrolling alone when Hosts is opened again after another page", async () => {
+    await mountOpenRow();
+    fireEvent.click(screen.getByRole("button", { name: "More in Hosts" }));
+    await showsItsPage();
+    showSection("general");
+    pane().scrollTop = SCROLLED;
+
+    showSection("host");
+    expect(await screen.findByTestId("hosts-return-link")).toBeTruthy();
+
+    expect(pane().scrollTop).toBe(SCROLLED);
   });
 
   it("leaves the scrolling alone for a page opened from anywhere else", async () => {

@@ -746,6 +746,14 @@ function isHostStatus(query: Query): boolean {
   return query.queryKey.includes("host.status");
 }
 
+/** Has the list start with an Automations row that has not started. */
+function listUnstartedAutomations(w: World): void {
+  w.binding.auth.getSandboxAutomation.mockResolvedValue({
+    kind: "ok",
+    automation: { available: true, sandbox: null, pods: [] },
+  });
+}
+
 /** Asks every host for its sessions again. */
 async function readHosts(w: World): Promise<void> {
   await act(async () => {
@@ -1753,6 +1761,19 @@ describe("Settings › Sandboxes with a long list", () => {
       expect(document.activeElement).toBe(document.body);
     });
 
+    it("takes no focus when a row that has none starts failing", async () => {
+      const w = world(0);
+      await mountPanel(w);
+      pressRow(0);
+      const drawn = nameOf(0);
+
+      listRowAs(w, 0, "failed");
+      await readList(w);
+
+      expect(nameOf(0)).not.toBe(drawn);
+      expect(document.activeElement).toBe(document.body);
+    });
+
     it.each(["More in Hosts", "box-0", "its open menu"])(
       "moves focus from %s to the row's name when the row starts failing",
       async (name) => {
@@ -1934,10 +1955,7 @@ describe("Settings › Sandboxes with a long list", () => {
 
     it("does not fold out the Automations row that has not started", async () => {
       const w = world(0);
-      w.binding.auth.getSandboxAutomation.mockResolvedValue({
-        kind: "ok",
-        automation: { available: true, sandbox: null, pods: [] },
-      });
+      listUnstartedAutomations(w);
       act(() => {
         render(<SandboxesSettingsPanel />, { wrapper: w.harness.Wrapper });
       });
@@ -2102,6 +2120,31 @@ describe("Settings › Sandboxes with a long list", () => {
 
       expect(drawnRows()[0]).toBe(rowId(PAGE_ROWS));
       expect(foldOutOf(PAGE_ROWS)).not.toBeNull();
+    });
+
+    it("counts the Automations row that has not started on the way to its page", async () => {
+      const w = world(0);
+      const { queryClient } = w.harness;
+      // Kept while the page is away, as the app keeps it.
+      queryClient.setDefaultOptions({
+        queries: {
+          ...queryClient.getDefaultOptions().queries,
+          gcTime: Infinity,
+        },
+      });
+      listUnstartedAutomations(w);
+      await showList(w);
+      await advanceUntil(() => drawnRows().length === PAGE_ROWS - 1);
+      goToPage(2);
+      const first = PAGE_ROWS - 1;
+      expect(drawnRows()[0]).toBe(rowId(first));
+      pressRow(first);
+
+      await leaveAndChange(w, () => undefined);
+      await showList(w);
+
+      expect(drawnRows()[0]).toBe(rowId(first));
+      expect(foldOutOf(first)).not.toBeNull();
     });
 
     it.each([
