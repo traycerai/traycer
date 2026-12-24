@@ -577,6 +577,7 @@ async function pressAndAnswer(
               sandboxId: DESTROY_TARGET.id,
               hostId: DESTROY_TARGET.hostId,
               name: DESTROY_TARGET.displayName,
+              guard: "idle",
             },
           ],
         })

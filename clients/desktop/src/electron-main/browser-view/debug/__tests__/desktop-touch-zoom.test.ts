@@ -2712,7 +2712,7 @@ describe("one finger dragging a zoomed page a phone holds", () => {
       backendNodeId: 1,
     });
     debug.responses.set("Page.createIsolatedWorld", { executionContextId: 3 });
-    debug.responses.set("Runtime.evaluate:.turn().then", {
+    debug.responses.set("Runtime.evaluate:moveHeard.then", {
       result: { value: refusesTheMove },
     });
     debug.responses.set("DOM.resolveNode", { object: { objectId: "under" } });

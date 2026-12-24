@@ -106,6 +106,8 @@ interface ZoomedDrag {
   velocity: FingerVelocity | null;
   readonly judged: PromiseWithResolvers<void>;
   phase: DragPhase;
+  /** The step it was judged at. The one before may be answered after that. */
+  judgedAt: DesktopTouchPoint | null;
   /** When the page's answers come too late. */
   answerBy: number;
   /** The place sent for the page to refuse, on the phone's tile. */
@@ -149,20 +151,31 @@ const WATCH_FINGER = String.raw`(() => {
   const waiting = [];
   port1.onmessage = () => waiting.shift()();
   const turn = () => new Promise((resolve) => { waiting.push(resolve); port2.postMessage(0); });
-  const drag = { refused: false, turn };
+  const drag = {
+    refused: false,
+    hearMove: () => {},
+    awaitMove: () => {
+      drag.hearMove();
+      drag.moveHeard = new Promise((resolve) => { drag.hearMove = resolve; });
+    },
+  };
   globalThis.traycerZoomedDrag = drag;
   const note = async (event) => {
     if (!event.isTrusted) return;
     if (event.type === "touchstart" && event.touches.length === 1) drag.refused = false;
     await turn();
     if (event.defaultPrevented) drag.refused = true;
+    if (event.type === "touchmove") drag.hearMove();
   };
   addEventListener("touchstart", note, { capture: true, passive: true });
   addEventListener("touchmove", note, { capture: true, passive: true });
 })()`;
 
-/** Asked after a move, once the page's own listeners have heard it. */
-const IS_REFUSED = String.raw`globalThis.traycerZoomedDrag.turn().then(() => globalThis.traycerZoomedDrag.refused)`;
+/**
+ * Waits for the first move the page hears after `JUDGE_DRAG`: Chromium calls
+ * a move done up to a frame before the page's own listeners hear it.
+ */
+const IS_REFUSED = String.raw`globalThis.traycerZoomedDrag.moveHeard.then(() => globalThis.traycerZoomedDrag.refused)`;
 
 /**
  * Walks outward from a node, across the frames its process can read. "top" when
@@ -174,6 +187,7 @@ const JUDGE_DRAG = String.raw`function (fingerX, fingerY, watched, sureHosts) {
   if (watched && globalThis.traycerZoomedDrag?.refused !== false) return "page";
   ${SCROLL_ROOM}
   if (watched && isFrame(this)) return "page";
+  if (watched) globalThis.traycerZoomedDrag.awaitMove();
   const least = Math.max(Math.abs(fingerX), Math.abs(fingerY)) / 2;
   const ways = [[true, fingerY], [false, fingerX]].filter(([, by]) => Math.abs(by) >= least);
   let page = null;
@@ -353,7 +367,8 @@ export class DesktopZoomedDrag {
       if (finger === null || lastSent === undefined) return;
       drag.lastSent = lastSent;
       if (drag.velocity !== null) sampleVelocity(drag.velocity, finger, at);
-      if (drag.phase === "judging") await this.takeUnlessRefused(drag, finger);
+      if (drag.phase === "judging" && lastSent === drag.judgedAt)
+        await this.takeUnlessRefused(drag, finger);
       else if (drag.phase === "taken" && drag.aim !== null)
         this.scrollBy(drag.aim, {
           x: drag.last.x - finger.x,
@@ -402,6 +417,7 @@ export class DesktopZoomedDrag {
       velocity: null,
       judged: Promise.withResolvers<void>(),
       phase: "watching",
+      judgedAt: null,
       answerBy: 0,
       ahead: null,
       isAnswerLate: false,
@@ -443,6 +459,7 @@ export class DesktopZoomedDrag {
       return input;
     }
     drag.phase = "judging";
+    drag.judgedAt = point;
     drag.answerBy = this.port.now() + ANSWER_LIMIT_MS;
     const way = { x: finger.x - drag.start.x, y: finger.y - drag.start.y };
     const isHandedOn = await this.inTime(drag, this.isHandedOn(drag, way));

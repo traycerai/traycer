@@ -261,6 +261,7 @@ function inputFor(
     activeInlineEdit,
     canModifyMessages: true,
     agentInstalling: false,
+    agentInstallRefusal: () => null,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,
