@@ -33,6 +33,8 @@ export interface AskSandboxSetupBot {
    * it. `null` for a new chat, whose own send delivers it.
    */
   readonly chatHostId: string | null;
+  /** Why it can't be asked right now, or `null` while it can. */
+  readonly offReason: string | null;
 }
 
 /**
@@ -95,6 +97,8 @@ export function useAskBotToFixSetup(input: {
       onError: () => settle("refused"),
     });
   };
+  const outcome =
+    last !== null && last.buildId === build?.buildId ? last.outcome : null;
   return {
     /** `null` with nothing for the bot to fix, or no way to ask it. */
     askToFix:
@@ -103,7 +107,9 @@ export function useAskBotToFixSetup(input: {
         : null,
     isPending: fix.isPending,
     /** What became of the last ask, where it was about `build`. */
-    outcome:
-      last !== null && last.buildId === build?.buildId ? last.outcome : null,
+    outcome,
+    /** Why it can't be asked right now, while an ask is still to be made. */
+    offReason:
+      fix.isPending || outcome === "taken" ? null : (ask?.offReason ?? null),
   };
 }

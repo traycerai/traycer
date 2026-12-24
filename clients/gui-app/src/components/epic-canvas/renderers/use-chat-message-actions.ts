@@ -274,6 +274,12 @@ export interface ChatMessageActionsInput {
    * edit's Save starts a turn, so it waits like Send; Delete does not.
    */
   readonly agentInstalling: boolean;
+  /**
+   * Why the agent can't start, as of the call, or `null` once it can: for an
+   * edit whose send is decided after the press (the revert question answered,
+   * its images uploaded).
+   */
+  readonly agentInstallRefusal: () => string | null;
   readonly canAct: boolean;
   /**
    * The host's delivery view of this chat's opening prompt, or `null` when there
@@ -691,6 +697,7 @@ export function useChatMessageActions(
     activeInlineEdit,
     canModifyMessages,
     agentInstalling,
+    agentInstallRefusal,
     canAct,
     messageDelivery,
     setupCardShown,
@@ -934,7 +941,12 @@ export function useChatMessageActions(
       revertFileChanges: boolean,
       revertArtifacts: boolean,
     ) => {
-      if (!canSaveEdit) return;
+      if (!canModifyMessages) return;
+      const installing = agentInstallRefusal();
+      if (installing !== null) {
+        toast(installing);
+        return;
+      }
       // Read again at the send itself: an image removed while its upload was
       // in flight can empty an edit Send was pressed on. With nothing of the
       // person's own left, a reply's held quote included, nothing is sent and
@@ -1006,7 +1018,8 @@ export function useChatMessageActions(
       }
     },
     [
-      canSaveEdit,
+      agentInstallRefusal,
+      canModifyMessages,
       chatActions,
       chatId,
       dispatchUi,
