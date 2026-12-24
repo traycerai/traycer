@@ -706,10 +706,15 @@ describe("PendingInterviewCard keyboard navigation", () => {
     fireEvent.keyDown(card(), { key: "Enter", metaKey: true });
     expect(onSubmit).not.toHaveBeenCalled();
 
-    // Skip remains the documented exit, so the card is still resolvable.
+    // Skip remains the documented exit, so the card is still resolvable, and
+    // it is reached before the answer is sent.
+    const skip = screen.getByRole<HTMLButtonElement>("button", {
+      name: /Skip/,
+    });
+    expect(skip.disabled).toBe(false);
     expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: /Skip/ }).disabled,
-    ).toBe(false);
+      skip.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
   });
 
   // CONTROL: the same question WITH an option submits normally, so the arm

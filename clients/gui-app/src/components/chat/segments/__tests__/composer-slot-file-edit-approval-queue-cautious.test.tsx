@@ -1,4 +1,5 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatFileEditApprovalStateSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatFileEditApprovalState } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -182,6 +183,30 @@ describe("a cautious file-edit card in the queue", () => {
     ).toBeNull();
     within(rowFor("solo")).getByRole("button", { name: "Allow" }).click();
     expect(onDecision).toHaveBeenCalledWith("solo", true);
+  });
+});
+
+describe("the file card's answers", () => {
+  it("tabs to Deny before Allow on each row, and to Deny both before Allow both", async () => {
+    renderQueue(
+      [fileEdit({ approvalId: "a" }), fileEdit({ approvalId: "b" })],
+      vi.fn(),
+    );
+
+    const user = userEvent.setup();
+    const stops: string[] = [];
+    for (let stop = 0; stop < 6; stop += 1) {
+      await user.tab();
+      stops.push(document.activeElement?.textContent ?? "");
+    }
+    expect(stops).toEqual([
+      "Deny",
+      "Allow",
+      "Deny",
+      "Allow",
+      "Deny both",
+      "Allow both",
+    ]);
   });
 });
 

@@ -228,6 +228,18 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
           ) : null}
         </div>
         <div className="ml-auto flex items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!canSkip}
+            onClick={skip}
+          >
+            Skip
+            <ShortcutHint>
+              <Kbd>Esc</Kbd>
+            </ShortcutHint>
+          </Button>
           {isLast ? (
             <Button
               type="button"
@@ -252,18 +264,6 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
               <PrimaryActionShortcutHint />
             </Button>
           )}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={!canSkip}
-            onClick={skip}
-          >
-            Skip
-            <ShortcutHint>
-              <Kbd>Esc</Kbd>
-            </ShortcutHint>
-          </Button>
         </div>
       </div>
     </section>

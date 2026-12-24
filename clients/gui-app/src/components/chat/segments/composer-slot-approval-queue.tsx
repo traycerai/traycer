@@ -224,20 +224,6 @@ export function ComposerSlotApprovalQueue(
             type="button"
             size="sm"
             variant="outline"
-            disabled={!canAct || bulkApprovable.length === 0}
-            onClick={() => {
-              for (const approval of bulkApprovable) {
-                onDecision(approval.approvalId, true);
-              }
-            }}
-          >
-            <Check className="size-3.5" aria-hidden />
-            {bulkAnswerLabel("Allow", bulkApprovable.length, actionable.length)}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
             disabled={!canAct}
             onClick={() => {
               for (const approval of actionable) {
@@ -247,6 +233,20 @@ export function ComposerSlotApprovalQueue(
           >
             <X className="size-3.5" aria-hidden />
             {bulkAnswerLabel("Deny", actionable.length, actionable.length)}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!canAct || bulkApprovable.length === 0}
+            onClick={() => {
+              for (const approval of bulkApprovable) {
+                onDecision(approval.approvalId, true);
+              }
+            }}
+          >
+            <Check className="size-3.5" aria-hidden />
+            {bulkAnswerLabel("Allow", bulkApprovable.length, actionable.length)}
           </Button>
         </div>
       ) : null}
@@ -364,18 +364,6 @@ function ApprovalRow(props: ApprovalRowProps) {
           <Button
             type="button"
             size="sm"
-            variant="default"
-            disabled={!canAct}
-            onClick={() => {
-              onDecision(approval.approvalId, true);
-            }}
-          >
-            <Check className="size-3.5" aria-hidden />
-            Allow
-          </Button>
-          <Button
-            type="button"
-            size="sm"
             variant="outline"
             disabled={!canAct}
             onClick={() => {
@@ -384,6 +372,18 @@ function ApprovalRow(props: ApprovalRowProps) {
           >
             <X className="size-3.5" aria-hidden />
             Deny
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="default"
+            disabled={!canAct}
+            onClick={() => {
+              onDecision(approval.approvalId, true);
+            }}
+          >
+            <Check className="size-3.5" aria-hidden />
+            Allow
           </Button>
         </div>
       ) : null}

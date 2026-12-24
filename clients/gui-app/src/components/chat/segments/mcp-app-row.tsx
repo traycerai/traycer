@@ -1072,10 +1072,6 @@ function AppApprovalCard(props: {
         </pre>
       </div>
       <div className="flex items-center justify-end gap-2">
-        <Button type="button" size="sm" onClick={() => onDecide(true)}>
-          <Check className="size-3.5" aria-hidden />
-          Allow
-        </Button>
         <Button
           type="button"
           size="sm"
@@ -1084,6 +1080,10 @@ function AppApprovalCard(props: {
         >
           <X className="size-3.5" aria-hidden />
           Deny
+        </Button>
+        <Button type="button" size="sm" onClick={() => onDecide(true)}>
+          <Check className="size-3.5" aria-hidden />
+          Allow
         </Button>
       </div>
     </div>

@@ -910,6 +910,11 @@ describe("<McpAppRow /> approving a tool call", () => {
     expect(card.textContent).toContain("delete_row");
     expect(card.textContent).toContain(SERVER);
     expect(mcpRpc.callTool).toHaveBeenCalledTimes(1);
+    expect(
+      within(card)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Deny", "Allow"]);
 
     fireEvent.click(within(card).getByRole("button", { name: "Allow" }));
 

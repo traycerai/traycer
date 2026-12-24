@@ -112,20 +112,6 @@ export function ComposerSlotFileEditApprovalQueue(
             type="button"
             size="sm"
             variant="outline"
-            disabled={!props.canAct || bulkApprovable.length === 0}
-            onClick={() => {
-              for (const approval of bulkApprovable) {
-                props.onDecision(approval.approvalId, true);
-              }
-            }}
-          >
-            <Check className="size-3.5" aria-hidden />
-            {bulkAnswerLabel("Allow", bulkApprovable.length, count)}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
             disabled={!props.canAct}
             onClick={() => {
               for (const approval of props.approvals) {
@@ -135,6 +121,20 @@ export function ComposerSlotFileEditApprovalQueue(
           >
             <X className="size-3.5" aria-hidden />
             {bulkAnswerLabel("Deny", count, count)}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!props.canAct || bulkApprovable.length === 0}
+            onClick={() => {
+              for (const approval of bulkApprovable) {
+                props.onDecision(approval.approvalId, true);
+              }
+            }}
+          >
+            <Check className="size-3.5" aria-hidden />
+            {bulkAnswerLabel("Allow", bulkApprovable.length, count)}
           </Button>
         </div>
       ) : null}
@@ -215,18 +215,6 @@ function FileEditApprovalRow(props: FileEditApprovalRowProps) {
         <Button
           type="button"
           size="sm"
-          variant="default"
-          disabled={!props.canAct}
-          onClick={() => {
-            props.onDecision(props.approval.approvalId, true);
-          }}
-        >
-          <Check className="size-3.5" aria-hidden />
-          Allow
-        </Button>
-        <Button
-          type="button"
-          size="sm"
           variant="outline"
           disabled={!props.canAct}
           onClick={() => {
@@ -235,6 +223,18 @@ function FileEditApprovalRow(props: FileEditApprovalRowProps) {
         >
           <X className="size-3.5" aria-hidden />
           Deny
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="default"
+          disabled={!props.canAct}
+          onClick={() => {
+            props.onDecision(props.approval.approvalId, true);
+          }}
+        >
+          <Check className="size-3.5" aria-hidden />
+          Allow
         </Button>
       </div>
     </div>

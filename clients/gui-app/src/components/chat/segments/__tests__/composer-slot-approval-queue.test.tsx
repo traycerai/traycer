@@ -5,6 +5,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatApprovalStateSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatApprovalState } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -279,6 +280,37 @@ describe("<ComposerSlotApprovalQueue />", () => {
       ["answerable-a", false],
       ["answerable-b", false],
       ["cautious", false],
+    ]);
+  });
+
+  it("tabs to Deny before Allow on each row, and to Deny both before Allow both", async () => {
+    render(
+      <ComposerSlotApprovalQueue
+        approvals={[
+          approval({ approvalId: "answerable-a" }),
+          approval({ approvalId: "answerable-b" }),
+        ]}
+        canAct
+        onDecision={vi.fn()}
+        highlightedApprovalId={null}
+        ruleDraftWorkspace={UNKNOWN_WORKSPACE}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    const user = userEvent.setup();
+    const stops: string[] = [];
+    for (let stop = 0; stop < 6; stop += 1) {
+      await user.tab();
+      stops.push(document.activeElement?.textContent ?? "");
+    }
+    expect(stops).toEqual([
+      "Deny",
+      "Allow",
+      "Deny",
+      "Allow",
+      "Deny both",
+      "Allow both",
     ]);
   });
 
