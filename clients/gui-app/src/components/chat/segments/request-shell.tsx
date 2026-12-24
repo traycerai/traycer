@@ -401,6 +401,11 @@ export function OutcomeLine(props: {
   readonly at: number | null;
   /** What opens under the line; `null` for a line with nothing more. */
   readonly details: ReactNode;
+  /**
+   * `when-opened` leaves details that are heavy to draw out until the line
+   * first opens, and keeps them from then on.
+   */
+  readonly detailsMount: "with-line" | "when-opened";
   readonly notice: ReactNode;
   /** Opened at mount: a row a reader asked to see in an activity group. */
   readonly initiallyOpen: boolean;
@@ -510,13 +515,26 @@ export function OutcomeLine(props: {
           >
             {/* Indented to the verdict: the row's inset, the icon, the gap. */}
             <div className="flex min-w-0 flex-col gap-2 pt-1 pr-1 pb-1.5 pl-6.5 text-ui-sm">
-              {props.details}
+              <LineDetails open={open} mount={props.detailsMount}>
+                {props.details}
+              </LineDetails>
             </div>
           </div>
         </div>
       ) : null}
     </div>
   );
+}
+
+function LineDetails(props: {
+  readonly open: boolean;
+  readonly mount: "with-line" | "when-opened";
+  readonly children: ReactNode;
+}): ReactNode {
+  const shown = props.open || props.mount === "with-line";
+  const [opened, setOpened] = useState(shown);
+  if (shown && !opened) setOpened(true);
+  return opened ? props.children : null;
 }
 
 /** One fact under a line or in a shell's body, in the detailed view. */
