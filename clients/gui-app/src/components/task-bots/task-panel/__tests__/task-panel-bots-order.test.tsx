@@ -34,7 +34,7 @@ function mountWithOrder(
 ): MountedPanel {
   botsListState.teammates = teammateTaskBots(
     [TEAMMATE],
-    { artifactIds: [] },
+    { heldParentKind: () => null },
     new Set(),
   );
   const mounted = mountBotsList(chats);

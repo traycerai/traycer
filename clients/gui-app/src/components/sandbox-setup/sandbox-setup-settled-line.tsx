@@ -1,30 +1,38 @@
 import type { ReactNode } from "react";
-import { Check, Minus } from "lucide-react";
+import { Minus, Undo2, X } from "lucide-react";
 import { OutcomeLine } from "@/components/chat/segments/request-shell";
-import type { SandboxSetupRepository } from "./sandbox-setup-account";
-import { sandboxSetupRepositoryWords } from "./sandbox-setup-card-model";
 
-const outcomes = {
-  saved: { verdict: "Setup saved", icon: Check, tone: "success" },
-  discarded: { verdict: "Setup discarded", icon: Minus, tone: "muted" },
-  replaced: { verdict: "Setup replaced", icon: Minus, tone: "muted" },
+const looks = {
+  discarded: { icon: X, tone: "muted" },
+  replaced: { icon: Undo2, tone: "muted" },
+  /** An account service that does not say what became of it. */
+  closed: { icon: Minus, tone: "muted" },
 } as const;
 
-/** A decided proposal, as one line that opens to `details` where it has any. */
+/** A version past deciding, as one line that opens to `details` where it has any. */
 export function SandboxSetupSettledLine(props: {
-  readonly outcome: keyof typeof outcomes;
-  readonly repositories: readonly SandboxSetupRepository[];
+  readonly look: keyof typeof looks;
+  readonly verdict: string;
+  readonly subject: string;
   readonly details: ReactNode;
+  readonly action: ReactNode;
+  /** What became of the last press on `action`, under the line. */
+  readonly notice: ReactNode;
 }) {
   return (
     <OutcomeLine
-      {...outcomes[props.outcome]}
+      {...looks[props.look]}
+      verdict={props.verdict}
       verdictKind="words"
-      subject={sandboxSetupRepositoryWords(props.repositories, [])}
+      subject={props.subject}
+      subjectFit="wrap-narrow"
       mono={false}
       at={null}
       details={props.details}
-      notice={null}
+      // A long chat can hold many of them.
+      detailsMount="when-opened"
+      action={props.action}
+      notice={props.notice}
       initiallyOpen={false}
       findUnitId={null}
     />

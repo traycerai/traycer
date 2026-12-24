@@ -1,4 +1,5 @@
 import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
+import type { ArtifactRecord } from "./artifact-record";
 import { OwedBodyWork } from "./runtime/worker/owed-body-work";
 import { OwnBodyEdits } from "./runtime/worker/own-body-edits";
 import type {
@@ -279,10 +280,17 @@ export function isEpicSessionHandleDead(handle: OpenEpicStoreHandle): boolean {
  */
 const EPIC_SESSION_SCOPE = "epic";
 
-interface PoolReplacementWrite {
+export interface PoolReplacementWrite {
   readonly command: AdoptedCommand<EpicWriteCommandIntent>;
   readonly dispatch: PoolReplacementWriteEvidence["dispatch"];
   readonly baseline: PoolReplacementWriteEvidence["baseline"];
+  /**
+   * See `PoolReplacementWriteEvidence.ended`. An ended write keeps its waiter
+   * here: only what its end tells the writes behind it moves.
+   */
+  readonly ended: PoolReplacementWriteEvidence["ended"];
+  /** See `PoolReplacementWriteEvidence.confirmed`. */
+  readonly confirmed: PoolReplacementWriteEvidence["confirmed"];
 }
 
 /**
@@ -310,16 +318,15 @@ function collectPoolReplacementWrites(
       .map((entry) => [entry.command.commandId, entry]),
   );
   const writes: PoolReplacementWrite[] = [];
-  for (const { commandId, dispatch, baseline } of evidence) {
-    const projected = commands.get(commandId);
-    const command = projected ?? preparing.get(commandId)?.command;
+  // Each write the fence listed, from its evidence: the person may have
+  // dismissed one that ended since.
+  for (const entry of evidence) {
+    const { commandId } = entry.command;
     preparing.delete(commandId);
-    if (
-      command !== undefined &&
-      (projected === undefined || projected.state === "pending")
-    ) {
-      writes.push({ command, dispatch, baseline });
-    }
+    writes.push({
+      ...entry,
+      command: commands.get(commandId) ?? entry.command,
+    });
   }
   for (const { command, activationPosted } of preparing.values()) {
     const projected = commands.get(command.commandId);
@@ -330,6 +337,8 @@ function collectPoolReplacementWrites(
       command,
       dispatch: activationPosted ? "sent-or-possibly-sent" : "not-sent",
       baseline: null,
+      ended: null,
+      confirmed: [],
     });
   }
   return writes;
@@ -766,6 +775,19 @@ export interface RetainedHandleIdentity {
 export interface HeldArtifactBody {
   readonly artifactId: string;
   readonly source: OpenEpicStoreHandle;
+  /**
+   * What the held bytes are, from a source that reads its index lane, in
+   * order of evidence: the live record their writer was granted on; else the
+   * kind a tile showed the body as, the kind the words were typed in; else
+   * the source's pin answer. The two first can differ only for a tab opened
+   * as one kind whose artifact became another before its writer was
+   * granted; the grant is then what the words were written to. It is never
+   * the artifact's current state and never authority over it: adoption
+   * still needs a current live answer on the destination, of this kind. The
+   * source's lane closes with the move, so nothing else says what the bytes
+   * are. `null` for a source that reads its projection, read there as now.
+   */
+  readonly sourceRecord: ArtifactRecord | null;
   readonly binding: WriteBinding | undefined;
   readonly ownsBinding: () => boolean;
   readonly release: () => void;

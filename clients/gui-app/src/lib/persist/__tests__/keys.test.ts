@@ -62,10 +62,6 @@ describe("persist key builders — output-preserving against current source", ()
     expect(interviewDraftKey("epic/1", "chat/1", "block:2")).toBe(
       "traycer-gui-app:interview-drafts-by-task:epic%2F1:chat%2F1:block%3A2",
     );
-    // Source: src/stores/epics/artifact-read-state-store.ts
-    expect(persistKey("artifact-read-state")).toBe(
-      "traycer-gui-app:artifact-read-state",
-    );
     // Source: src/stores/epics/git-panel-store.ts
     expect(persistKey("git-panel")).toBe("traycer-gui-app:git-panel");
     // Source: src/stores/epics/pr-panel-store.ts

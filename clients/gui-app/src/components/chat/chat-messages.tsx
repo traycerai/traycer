@@ -8844,6 +8844,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
 
   const drawnReplyQuote = useDrawnReplyQuoteReader();
+  const isBotConversationRow = useCallback(
+    (message: ChatMessageModel): boolean =>
+      courierSkin &&
+      (oldHistoryCutNow === null ||
+        !isOldHistoryRow(oldHistoryCutNow, message)),
+    [courierSkin, oldHistoryCutNow],
+  );
   const {
     onRenderedDataChange: onChatFindRenderedDataChange,
     scheduleMountedHighlightSync: scheduleChatFindMountedHighlightSync,
@@ -8853,12 +8860,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     onIndexReadFailed: onChatFindIndexReadFailed,
   } = useChatFindController({
     instanceId,
-    messages,
-    messagesRef,
+    messages: renderedMessages,
+    messagesRef: renderedMessagesRef,
+    transcriptRef: messagesRef,
     backgroundToolBlockIds,
     backgroundToolBlockIdsRef,
     splitLongTurns,
     drawnReplyQuote,
+    isBotConversationRow,
     getFindCoverageMessage,
     getFindPlacement,
     requestIndexJump: requestFindIndexJump,
@@ -9545,6 +9554,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                 hostId={hostId}
                 epicId={epicId}
                 chatId={taskId}
+                // An old chat's classic part draws the whole transcript.
+                corpus={
+                  courierSkin && oldHistoryCutNow === null
+                    ? "conversation"
+                    : "transcript"
+                }
                 demandSource={chatFindIndexDemand}
                 hasUnhydratedRows={chatFindIndexHasUnhydratedRows}
                 onAnswer={setChatFindIndexAnswer}

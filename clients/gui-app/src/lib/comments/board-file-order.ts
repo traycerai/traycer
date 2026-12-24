@@ -11,7 +11,8 @@ export interface BoardFile {
  * - `save`: a comment whose element id the live page adopts in place.
  * - `resave`: a comment sent again after its page was loaded again. Its id
  *   arrives as a new page.
- * - `edit`: an element edit, which always arrives as a new page.
+ * - `edit`: an element edit, which arrives as a new page unless the live page
+ *   took it in.
  */
 type BoardWork = "save" | "resave" | "edit";
 
@@ -140,10 +141,11 @@ export async function editInBoardOrder<T>(
   }
 }
 
+/** An id this app wrote into a file, or a text it changed there. */
 interface InsertedId {
   readonly sha256After: string;
-  readonly at: number;
-  readonly length: number;
+  /** Where the file grew, or shrank, and by how much. */
+  readonly shifts: readonly { readonly at: number; readonly length: number }[];
 }
 
 interface KnownInsertedId extends InsertedId {
@@ -154,9 +156,14 @@ interface KnownInsertedId extends InsertedId {
    * another was served this one, so only a newer one lets it go.
    */
   readonly textAfter: string | null;
+  /**
+   * What `textAfter` was derived under (`canvasSourceAuthority`). It is handed
+   * out only under that authority.
+   */
+  readonly authority: number | null;
 }
 
-/** The ids this app writes, by file and by the hash each was written on. */
+/** What this app writes, by file and by the hash each was written on. */
 const insertedIds = new Map<string, Map<string, KnownInsertedId>>();
 /** How many surfaces show each artifact. */
 const surfaces = new Map<string, number>();
@@ -186,10 +193,16 @@ export function showBoardFiles(artifactId: string): () => void {
 export function recordInsertedId(
   file: BoardFile,
   sha256Before: string,
-  inserted: InsertedId & { readonly textAfter: string },
+  inserted: InsertedId & {
+    readonly textAfter: string;
+    readonly authority: number | null;
+  },
 ): void {
   const key = fileKey(file);
   const known = insertedIds.get(key) ?? new Map<string, KnownInsertedId>();
+  // A text that is typed back makes the file it was before, and what led away
+  // from that no longer does.
+  known.delete(inserted.sha256After);
   known.set(sha256Before, { ...inserted, served: false });
   insertedIds.set(key, known);
 }
@@ -233,17 +246,51 @@ export function noteMissedRevision(file: BoardFile, sha256: string): void {
   if (newest?.sha256After === sha256) insertedIds.delete(key);
 }
 
-/** The file's text at a revision this app made, while a view may need it. */
-export function insertedText(file: BoardFile, sha256: string): string | null {
+/** Whether this app wrote to the file since, and no page was served that yet. */
+export function isBehindFile(file: BoardFile, sha256: string): boolean {
+  return insertedIds.get(fileKey(file))?.get(sha256)?.served === false;
+}
+
+/**
+ * The file's text at a revision this app made, while a view may need it and
+ * only under the authority it was derived under.
+ */
+export function insertedText(
+  file: BoardFile,
+  sha256: string,
+  authority: number | null,
+): string | null {
   for (const inserted of insertedIds.get(fileKey(file))?.values() ?? [])
-    if (inserted.sha256After === sha256) return inserted.textAfter;
+    if (inserted.sha256After === sha256)
+      return inserted.authority === authority ? inserted.textAfter : null;
   return null;
 }
 
 /**
+ * Whether this app knows the file's text at a revision it made, whatever it was
+ * read under: the live page took that revision in. Hands out no text.
+ */
+export function hasInsertedText(file: BoardFile, sha256: string): boolean {
+  for (const inserted of insertedIds.get(fileKey(file))?.values() ?? [])
+    if (inserted.sha256After === sha256) return inserted.textAfter !== null;
+  return false;
+}
+
+function markerAfter(
+  marker: number | null,
+  { shifts }: InsertedId,
+): number | null {
+  return marker === null
+    ? null
+    : shifts
+        .filter(({ at }) => at < marker)
+        .reduce((moved, { length }) => moved + length, marker);
+}
+
+/**
  * The selection as it reads on the revision `sha256`, or on the newest one
- * known when that is `null`: each id this app wrote since moves what comes
- * after it. `null` when anything else changed the file.
+ * known when that is `null`: each id and text this app wrote since moves what
+ * comes after it. `null` when anything else changed the file.
  */
 export function followInsertedIds(
   selection: CanvasSelection,
@@ -258,7 +305,7 @@ export function followInsertedIds(
       if (sha256 !== null) return null;
       break;
     }
-    if (marker !== null && marker > inserted.at) marker += inserted.length;
+    marker = markerAfter(marker, inserted);
     servedSha256 = inserted.sha256After;
   }
   return servedSha256 === selection.servedSha256

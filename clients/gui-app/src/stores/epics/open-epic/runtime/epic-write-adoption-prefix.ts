@@ -1,5 +1,7 @@
 import type { AdoptedCommand } from "@traycer-clients/shared/replica-runtime";
 import {
+  carriedLaneAdmission,
+  isLaneWriteIntent,
   readWriteCommandIntent,
   type EpicWriteCommandIntent,
 } from "./epic-write-command";
@@ -11,6 +13,17 @@ import {
 export interface EpicWriteAdoptionCandidate {
   readonly command: AdoptedCommand<EpicWriteCommandIntent>;
   readonly baseline: EpicWriteAdoptionProof;
+}
+
+/** A candidate as the replacement session posts it to its write queue. */
+export interface EpicWriteAdoptionRow extends EpicWriteAdoptionCandidate {
+  /**
+   * For a lane write, the authority the replacement session binds its
+   * execution to: the one its status, records and index lane all answer for
+   * as it prepares. `null` where they agree on none, which abandons it, and
+   * for every other write.
+   */
+  readonly laneAuthority: string | null;
 }
 
 function readAdoptedCommand(
@@ -57,32 +70,60 @@ function precedeInPrefixOrder(
   return true;
 }
 
+/**
+ * Whether the row's proof fits its write: a lane proof only on a lane write
+ * whose enqueue evidence is complete, and a projection proof only on a write
+ * that carries none.
+ */
+function provesItsWrite(
+  command: AdoptedCommand<EpicWriteCommandIntent>,
+  baseline: EpicWriteAdoptionProof,
+  laneAuthority: string | null,
+  structuralPredecessors: ReadonlyMap<string, number>,
+): boolean {
+  const { intent } = command;
+  if (baseline.kind === "lane") return carriedLaneAdmission(intent) !== null;
+  if (
+    laneAuthority !== null ||
+    (isLaneWriteIntent(intent) && intent.lane !== undefined)
+  ) {
+    return false;
+  }
+  const witness = baseline.kind === "dependent" ? baseline.witness : baseline;
+  return (
+    witness.kind === intent.kind &&
+    (baseline.kind !== "dependent" ||
+      precedeInPrefixOrder(baseline.predecessorIds, structuralPredecessors))
+  );
+}
+
 export function readEpicWriteAdoptionPrefix(
   value: unknown,
-): EpicWriteAdoptionCandidate[] | null {
+): EpicWriteAdoptionRow[] | null {
   if (!Array.isArray(value) || value.length === 0) return null;
-  const prefix: EpicWriteAdoptionCandidate[] = [];
+  const prefix: EpicWriteAdoptionRow[] = [];
   const structuralPredecessors = new Map<string, number>();
   const rows: readonly unknown[] = value;
   for (const row of rows) {
     if (typeof row !== "object" || row === null) return null;
     const command = readAdoptedCommand(Reflect.get(row, "command"));
     const baseline = readEpicWriteAdoptionProof(Reflect.get(row, "baseline"));
-    const witness =
-      baseline?.kind === "dependent" ? baseline.witness : baseline;
+    const laneAuthority: unknown = Reflect.get(row, "laneAuthority");
     if (
       command === null ||
       baseline === null ||
-      witness?.kind !== command.intent.kind ||
-      (baseline.kind === "dependent" &&
-        !precedeInPrefixOrder(baseline.predecessorIds, structuralPredecessors))
+      (laneAuthority !== null &&
+        (typeof laneAuthority !== "string" || laneAuthority.length === 0)) ||
+      !provesItsWrite(command, baseline, laneAuthority, structuralPredecessors)
     ) {
       return null;
     }
-    prefix.push({ command, baseline });
+    prefix.push({ command, baseline, laneAuthority });
+    // A lane move is no projection write: no dependent proof names it.
     if (
-      command.intent.kind === "reparent-artifact" ||
-      command.intent.kind === "delete-artifact"
+      baseline.kind !== "lane" &&
+      (command.intent.kind === "reparent-artifact" ||
+        command.intent.kind === "delete-artifact")
     ) {
       structuralPredecessors.set(command.commandId, prefix.length - 1);
     }

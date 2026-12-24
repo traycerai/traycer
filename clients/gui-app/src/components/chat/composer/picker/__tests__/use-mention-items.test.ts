@@ -380,6 +380,7 @@ describe("mentionNoMatchDismissVerdict", () => {
     workspaceError: null,
     epicRequestCount: 1,
     epicError: null,
+    titleSearchUnanswered: false,
     terminalRequested: true,
     terminalLoading: false,
     terminalFetching: false,

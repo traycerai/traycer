@@ -100,13 +100,24 @@ const tileNavigation = vi.hoisted(() => ({
 // The card renders its live form only inside an Epic session (the gate asks
 // the session handle); outside one it is inert, which the bot transcript
 // suite covers. This suite is the in-session half.
-vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => {
-    hookCalls.openEpicHandle += 1;
-    return { epicId: "epic-1" };
-  },
-  useOpenEpicHandle: () => ({ epicId: "epic-1" }),
-}));
+vi.mock("@/providers/use-open-epic-handle", async () => {
+  const { createStore } = await import("zustand/vanilla");
+  const { NO_INDEX_WRITES } =
+    await import("@/stores/epics/artifact-index/index-write-overlay");
+  // One handle for every render, as a session's is: its store answers the
+  // drawn index's `indexWrites` read.
+  const handle = {
+    epicId: "epic-1",
+    store: createStore(() => ({ indexWrites: NO_INDEX_WRITES })),
+  };
+  return {
+    useMaybeOpenEpicHandle: () => {
+      hookCalls.openEpicHandle += 1;
+      return handle;
+    },
+    useOpenEpicHandle: () => handle,
+  };
+});
 vi.mock("@/lib/epic-selectors", () => ({
   useArtifactById: (id: string | null) => {
     hookCalls.artifactById += 1;

@@ -370,10 +370,14 @@ describe("<HtmlArtifactCommentSurface /> keeping the page through a first commen
     if (frame === null || frame.source.kind !== "artifact")
       throw new Error("no artifact frame");
     return (
-      frame.sourceEquivalent?.(frame.source, {
-        ...frame.source,
-        manifest: next.manifest,
-      }) === true
+      frame.sourceEquivalent?.(
+        frame.source,
+        {
+          ...frame.source,
+          manifest: next.manifest,
+        },
+        true,
+      ) === true
     );
   }
 
@@ -459,17 +463,21 @@ describe("<HtmlArtifactCommentSurface /> keeping the page through a first commen
     if (frame === null || frame.source.kind !== "artifact")
       throw new Error("no artifact frame");
     expect(
-      frame.sourceEquivalent?.(frame.source, {
-        ...frame.source,
-        manifest: {
-          files: {
-            "index.html": {
-              ...source.manifest.files["index.html"],
-              sha256: insertion.sha256After,
+      frame.sourceEquivalent?.(
+        frame.source,
+        {
+          ...frame.source,
+          manifest: {
+            files: {
+              "index.html": {
+                ...source.manifest.files["index.html"],
+                sha256: insertion.sha256After,
+              },
             },
           },
         },
-      }),
+        true,
+      ),
     ).toBe(true);
     const mounted = frame.remountKey;
 
@@ -506,10 +514,14 @@ describe("<HtmlArtifactCommentSurface /> keeping the page through a first commen
         ]),
       );
       return (
-        frame.sourceEquivalent?.(frame.source, {
-          ...frame.source,
-          manifest: { files },
-        }) === true
+        frame.sourceEquivalent?.(
+          frame.source,
+          {
+            ...frame.source,
+            manifest: { files },
+          },
+          true,
+        ) === true
       );
     }
 

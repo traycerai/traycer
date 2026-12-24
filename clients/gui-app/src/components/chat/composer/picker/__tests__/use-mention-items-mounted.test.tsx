@@ -1,8 +1,10 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode, type ReactNode } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
 import type { WorkspaceEntry } from "@/lib/composer/types";
+import { createAppQueryClient } from "@/lib/query-client";
 import type { MentionFlowStep } from "@/lib/composer/mentions";
 import type { UseEpicMentionEntriesParams } from "@/hooks/composer/use-epic-mention-entries";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -286,8 +288,16 @@ const FILE_STEP: MentionFlowStep = {
   workspacePath: null,
 };
 
+const queryClient = createAppQueryClient();
+
 function StrictWrapper(props: { readonly children: ReactNode }): ReactNode {
-  return <StrictMode>{props.children}</StrictMode>;
+  return (
+    <StrictMode>
+      <QueryClientProvider client={queryClient}>
+        {props.children}
+      </QueryClientProvider>
+    </StrictMode>
+  );
 }
 
 function renderMentionItems(
@@ -362,6 +372,7 @@ function openEpicHandleHolding(
 
 afterEach(() => {
   cleanup();
+  queryClient.clear();
   mentionDirectory.data = [];
   stableMocks.epicMentionRequests.length = 0;
   teamLookup.error = null;

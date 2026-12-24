@@ -13,6 +13,7 @@ import {
   ExpiredEpicWriteOutcomeError,
   PoolReplacementAbandonedWriteError,
   poolReplacementWriteFailureDetail,
+  SupersededEpicWriteError,
 } from "@/lib/local-epic-write-outcome";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
@@ -93,7 +94,7 @@ async function enqueueAndWait(
       method,
     );
   }
-  throw new Error("A newer authoritative change superseded this write");
+  throw new SupersededEpicWriteError();
 }
 
 /**

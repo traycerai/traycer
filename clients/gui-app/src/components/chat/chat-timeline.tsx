@@ -7,7 +7,6 @@ import {
 } from "@/components/courier/courier-lines";
 import { SandboxSetupTranscriptContext } from "@/components/sandbox-setup/sandbox-setup-transcript-context";
 import { OldHistoryFoldRow } from "@/components/courier/old-history-fold-row";
-import { SandboxSetupSwitchRows } from "@/components/sandbox-setup/sandbox-setup-transcript";
 import {
   sameSetupTranscriptLayout,
   setupTranscriptLayout,
@@ -564,7 +563,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   >(null);
   // `rows` is rebuilt on every streamed delta. The layout keeps its identity
   // until what the setup rows draw moves, so neither `extraData` nor the list
-  // header and footer change on a delta that leaves the setup rows alone.
+  // header changes on a delta that leaves the setup rows alone.
   const setupLayout = useStableValue(
     setupTranscript === null
       ? null
@@ -591,16 +590,11 @@ export const ChatTimeline = memo(function ChatTimeline({
     ),
     [header, setupHeader],
   );
+  // The list takes a null footer for no footer, which changes how it holds to
+  // the end, so the fragment keeps one present in a bot's chat.
   const listFooter = useMemo(
-    () => (
-      <>
-        {setupRows === null ? null : (
-          <SandboxSetupSwitchRows switches={setupRows.footer} />
-        )}
-        {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
-      </>
-    ),
-    [courierSkin, setupRows],
+    () => <>{courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}</>,
+    [courierSkin],
   );
 
   const sharedState = useMemo<ChatTimelineRowSharedState>(
@@ -665,12 +659,8 @@ export const ChatTimeline = memo(function ChatTimeline({
       );
       // One shape with or without setup rows: the row keeps its slot, so setup
       // rows appearing or going never remount it and lose its local state.
-      const updates = setupRows?.beforeRows.get(item.key);
       return (
         <>
-          {updates === undefined ? null : (
-            <SandboxSetupSwitchRows switches={updates} />
-          )}
           {row}
           {setupRows?.afterWorktree?.rowKey === item.key
             ? setupRows.afterWorktree.content

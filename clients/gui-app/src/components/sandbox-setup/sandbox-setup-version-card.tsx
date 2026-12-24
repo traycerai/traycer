@@ -9,9 +9,11 @@ import type {
   SandboxSetupVersion,
 } from "./sandbox-setup-account";
 import {
+  sandboxSetupAbout,
   sandboxSetupFailingLabel,
   sandboxSetupNotRunLabel,
   sandboxSetupRepositoryWords,
+  sandboxSetupVersionName,
 } from "./sandbox-setup-card-model";
 import { SandboxSetupChecksRow } from "./sandbox-setup-checks-row";
 import { SandboxSetupInstallsRow } from "./sandbox-setup-installs-row";
@@ -22,9 +24,8 @@ const pills = {
   waiting: { label: "Waiting for an editor", variant: "warning" },
   changed: { label: "Setup changed", variant: "warning" },
   replaced: { label: "Replaced", variant: "secondary" },
-  building: { label: "Building", variant: "secondary" },
-  built: { label: "Image ready", variant: "success" },
-  failed: { label: "Build failed", variant: "destructive" },
+  saved: { label: "Saved", variant: "success" },
+  failed: { label: "Image did not build", variant: "destructive" },
 } as const;
 
 export type SandboxSetupVersionPill = keyof typeof pills;
@@ -67,17 +68,26 @@ export function SandboxSetupVersionCard(props: {
   readonly repositories: readonly SandboxSetupRepository[];
   /** `null` where the viewer cannot read what the setup holds. */
   readonly version: SandboxSetupVersion | null;
+  /** Absent for a proposal written before versions were counted. */
+  readonly versionNumber: number | undefined;
   readonly badge: ReactNode;
-  /** Said in place of the setup's own summary. */
+  /** Said in place of the setup's own summary; empty to say neither. */
   readonly note: string | null;
+  /** A paragraph of its own, above the rows. */
+  readonly message: string | null;
+  /** It can no longer be decided, so nothing in it calls for attention. */
+  readonly past: boolean;
+  /** Drawn under the setup's own rows. */
+  readonly lastRow: ReactNode;
   readonly footer: ReactNode;
 }) {
-  const { version } = props;
+  const { version, message, lastRow } = props;
+  const name = sandboxSetupVersionName(props.versionNumber);
   const environment = useSandboxSetupEnvironment(props.environmentId);
-  const title = `Setup for ${sandboxSetupRepositoryWords(props.repositories, version?.content.repositories ?? [])}`;
+  const title = `Setup for ${sandboxSetupRepositoryWords(props.repositories, version)}`;
   const about = [
     environment.name,
-    props.note ?? version?.content.card.summary ?? null,
+    props.note ?? (version === null ? null : sandboxSetupAbout(version)),
   ].filter((part) => part !== null && part !== "");
   return (
     <section
@@ -91,6 +101,7 @@ export function SandboxSetupVersionCard(props: {
     >
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <div className="me-auto min-w-0 font-medium wrap-anywhere">{title}</div>
+        {name === null ? null : <Badge variant="outline">{name}</Badge>}
         {props.badge}
       </div>
       {about.length === 0 ? null : (
@@ -98,16 +109,25 @@ export function SandboxSetupVersionCard(props: {
           {about.join(" · ")}
         </p>
       )}
-      {version === null ? null : (
+      {message === null ? null : <p className="wrap-anywhere">{message}</p>}
+      {version === null && lastRow === null ? null : (
         // The chevron says a row opens, so it shows at rest: a finger has no
         // hover to bring it up.
         <div className="-mx-1 flex min-w-0 flex-col [&_[data-row-caret]]:translate-x-0 [&_[data-row-caret]]:opacity-100">
-          <SandboxSetupInstallsRow
-            environmentId={props.environmentId}
-            version={version}
-          />
-          <SandboxSetupChecksRow content={version.content} />
-          <SandboxSetupScriptRow version={version} />
+          {version === null ? null : (
+            <>
+              <SandboxSetupInstallsRow
+                environmentId={props.environmentId}
+                version={version}
+              />
+              <SandboxSetupChecksRow
+                content={version.content}
+                past={props.past}
+              />
+              <SandboxSetupScriptRow version={version} />
+            </>
+          )}
+          {lastRow}
         </div>
       )}
       {props.footer}

@@ -328,6 +328,7 @@ it("updates archived rows as an unchecked chat and its parent resolve", () => {
     chatProjection(chatId, {
       title: "Archived helper",
       parentId: "missing-parent",
+      parentKind: "chat",
       userId: ownerUserId,
       archivedAt: 7,
     }),
@@ -433,14 +434,7 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
         warmEpic(taskId, []);
         const handle = __getOpenEpicRegistryForTests().peek(taskId);
         if (handle === null) throw new Error(`${taskId} is not warm`);
-        const state = handle.store.getState();
-        const artifacts = { ...state.artifacts };
-        const deletedArtifacts = { ...state.deletedArtifacts };
-        handle.store.setState({
-          chats: EMPTY_CHATS_SLICE,
-          artifacts,
-          deletedArtifacts,
-        });
+        handle.store.setState({ chats: EMPTY_CHATS_SLICE });
         mapSet.mockClear();
         weakMapSetCalls.length = 0;
         function Session(props: { readonly children: ReactNode }): ReactNode {
@@ -487,10 +481,7 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
             return false;
           }
           const inputs = value.inputs;
-          return (
-            Array.isArray(inputs) &&
-            (inputs.includes(artifacts) || inputs.includes(deletedArtifacts))
-          );
+          return Array.isArray(inputs) && inputs.includes(EMPTY_CHATS_SLICE);
         });
         expect(cachedTaskDerivations).toHaveLength(0);
         unmount();
@@ -1193,6 +1184,7 @@ describe("what goes with a bot when it is archived", () => {
       id,
       title: id,
       ...facts,
+      parentKind: facts.parentId === null ? "none" : "chat",
       appearance: undefined,
       createdAt: 1,
       updatedAt: 1,
@@ -1238,7 +1230,6 @@ describe("what goes with a bot when it is archived", () => {
     const group = botGroup({
       botId: "bot",
       chats,
-      artifactIds: [],
       uncheckedChatIds: [],
       archived: false,
     });
@@ -1250,7 +1241,6 @@ describe("what goes with a bot when it is archived", () => {
     const group = botGroup({
       botId: "bot",
       chats,
-      artifactIds: [],
       uncheckedChatIds: [],
       archived: true,
     });
@@ -1352,20 +1342,17 @@ describe("what goes with a bot when it is archived", () => {
     const live = botGroup({
       botId: "bot",
       chats: mixed,
-      artifactIds: [],
       uncheckedChatIds: [],
       archived: false,
     });
     const archived = botGroup({
       botId: "bot",
       chats: mixed,
-      artifactIds: [],
       uncheckedChatIds: [],
       archived: true,
     });
     const archivedBots = archivedTaskBots({
       chats: mixed,
-      artifactIds: [],
       uncheckedChatIds: [],
     });
 
@@ -1417,7 +1404,6 @@ describe("what goes with a bot when it is archived", () => {
       ids(
         archivedTaskBots({
           chats: [moving, underMoving],
-          artifactIds: [],
           uncheckedChatIds: [],
         }).map((bot) => bot.chat),
       ),
@@ -1426,7 +1412,6 @@ describe("what goes with a bot when it is archived", () => {
       ids(
         archivedTaskBots({
           chats: [{ ...moving, pendingMove: false }, underMoving],
-          artifactIds: [],
           uncheckedChatIds: [],
         }).map((bot) => bot.chat),
       ),

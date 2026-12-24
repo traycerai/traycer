@@ -69,6 +69,8 @@ export interface PointerFramesPort {
     parentFrameId: string,
     withinSessionId: string | undefined,
   ): Promise<PointerFrameSession | null>;
+  /** The size of an embedded page's pixel in those of the tab's own page. */
+  embedZoom(): number;
 }
 
 /** Where one input, or one hover move before it, is sent. */
@@ -507,9 +509,11 @@ export class BrowserPointerFrames {
     const scaleY =
       Math.hypot(border[6] - border[0], border[7] - border[1]) / height;
     if (scaleX <= 0 || scaleY <= 0) return null;
+    // A page embedded in another embedded one has pixels of the same size.
+    const zoom = sessionId === undefined ? this.port.embedZoom() : 1;
     return {
-      x: (u * Math.hypot(across.x, across.y)) / scaleX,
-      y: (v * Math.hypot(down.x, down.y)) / scaleY,
+      x: (u * Math.hypot(across.x, across.y)) / scaleX / zoom,
+      y: (v * Math.hypot(down.x, down.y)) / scaleY / zoom,
     };
   }
 

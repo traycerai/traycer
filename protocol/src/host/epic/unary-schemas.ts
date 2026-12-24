@@ -1978,42 +1978,6 @@ export const teamShareGrantSchema = lazySchema(() =>
 );
 export type TeamShareGrant = z.infer<typeof teamShareGrantSchema>;
 
-// ─── Unified artifact light (RPC registry only) ──────────────────────────────
-// Specs, tickets, stories, and reviews share mostly the same catalog
-// fields, differing only in two optional columns (`assignee` and `status`).
-// The `epic.*` RPC surface uses a single `kind` discriminator rather than
-// four per-kind top-level schemas.
-
-export const epicArtifactLightSchema = lazySchema(() =>
-  z.object({
-    kind: EpicArtifactKindSchemaPreHtml,
-    id: z.string(),
-    epicId: z.string(),
-    title: z.string(),
-    createdAt: z.number(),
-    updatedAt: z.number(),
-    createdBy: z.string(),
-    assignee: z.string().optional(),
-    status: z.optional(TicketStatusSchemaPreCancelled),
-  }),
-);
-export type EpicArtifactLight = z.infer<typeof epicArtifactLightSchema>;
-
-export const epicArtifactLightDeltaSchema = lazySchema(() =>
-  z.object({
-    kind: EpicArtifactKindSchemaPreHtml,
-    id: z.string(),
-    epicId: z.string(),
-    title: z.string().optional(),
-    updatedAt: z.number().optional(),
-    assignee: z.string().optional(),
-    status: z.optional(TicketStatusSchemaPreCancelled),
-  }),
-);
-export type EpicArtifactLightDelta = z.infer<
-  typeof epicArtifactLightDeltaSchema
->;
-
 // ─── Artifact CRUD (epic.createArtifact / deleteArtifact / updateArtifactStatus / renameArtifact) ──
 
 export const createArtifactRequestSchemaPreHtml = lazySchema(() =>

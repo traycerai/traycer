@@ -528,9 +528,8 @@ function resolveCloudRowTaskChatMark(
     return AGENT_ANSWER;
   }
   if (cloudRow.parentChatId === null) return cloudBotAnswer(chatId);
-  if (Object.hasOwn(state.artifacts.byId, cloudRow.parentChatId)) {
-    return NOT_ANSWERED;
-  }
+  // A parent that is not one of the task's chats (an artifact, or a chat not
+  // held) gives no mark; the observers watch chats and the census, not artifacts.
   if (Object.hasOwn(state.chats.byId, cloudRow.parentChatId)) {
     return AGENT_ANSWER;
   }

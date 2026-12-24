@@ -270,6 +270,7 @@ function headerStripDragStateEqual(
 function isDragStateIdle(state: EpicDndState): boolean {
   return (
     !state.headerTearOffPreview &&
+    !state.activeSourceStale &&
     state.headerStripOffsets.size === 0 &&
     state.tileStripOffsets.size === 0 &&
     [
@@ -295,6 +296,11 @@ function isDragStateIdle(state: EpicDndState): boolean {
 interface EpicDndState {
   /** Typed canvas/rail drag source, null when no canvas drag is active. */
   readonly activeSource: EpicCanvasDragSourceData | null;
+  /**
+   * The active sidebar artifact drag no longer holds (`watchSidebarDrag`), so
+   * no drop target shows it would take it.
+   */
+  readonly activeSourceStale: boolean;
   /**
    * Tile ref backing the drag-overlay chip, resolved ONCE at drag start
    * (content-derived; never re-resolved during the gesture).
@@ -406,10 +412,12 @@ interface EpicDndState {
     readonly rootViewTabId: string | null;
   }) => void;
   readonly dragEnded: () => void;
+  readonly activeSourceStaleChanged: (stale: boolean) => void;
 }
 
 export const useEpicDndStore = create<EpicDndState>()((set, get) => ({
   activeSource: null,
+  activeSourceStale: false,
   activeOverlayTile: null,
   activeHeaderTab: null,
   activeHeaderTabGhost: null,
@@ -430,6 +438,7 @@ export const useEpicDndStore = create<EpicDndState>()((set, get) => ({
   canvasDragStarted: (source, overlayTile) => {
     set({
       activeSource: source,
+      activeSourceStale: false,
       activeOverlayTile: overlayTile,
       activeHeaderTab: null,
       activeHeaderTabGhost: null,
@@ -452,6 +461,7 @@ export const useEpicDndStore = create<EpicDndState>()((set, get) => ({
   headerTabDragStarted: (tab, size, axis, ghost) => {
     set({
       activeSource: null,
+      activeSourceStale: false,
       activeOverlayTile: null,
       activeHeaderTab: tab,
       activeHeaderTabGhost: ghost,
@@ -547,6 +557,7 @@ export const useEpicDndStore = create<EpicDndState>()((set, get) => ({
     }
     set({
       activeSource: null,
+      activeSourceStale: false,
       activeOverlayTile: null,
       activeHeaderTab: null,
       activeHeaderTabGhost: null,
@@ -565,6 +576,9 @@ export const useEpicDndStore = create<EpicDndState>()((set, get) => ({
       reparentRootPanelId: null,
       reparentRootViewTabId: null,
     });
+  },
+  activeSourceStaleChanged: (stale) => {
+    if (get().activeSourceStale !== stale) set({ activeSourceStale: stale });
   },
 }));
 

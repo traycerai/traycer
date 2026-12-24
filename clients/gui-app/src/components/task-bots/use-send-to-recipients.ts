@@ -16,25 +16,15 @@ export function useTaskRecipients(
   const sessionHostId = useEpicSessionHostId();
   const epicId = useEpicStore((state) => state.epicId);
   const chats = useEpicStore((state) => state.chats);
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const chatMigration = useEpicStore((state) => state.chatMigration);
   return useMemo(
     () =>
       taskRecipients(
-        { epicId, chats, artifacts, deletedArtifacts, chatMigration },
+        { epicId, chats, chatMigration },
         sessionHostId,
         sourceHostId,
       ),
-    [
-      artifacts,
-      chatMigration,
-      chats,
-      deletedArtifacts,
-      epicId,
-      sessionHostId,
-      sourceHostId,
-    ],
+    [chatMigration, chats, epicId, sessionHostId, sourceHostId],
   );
 }
 

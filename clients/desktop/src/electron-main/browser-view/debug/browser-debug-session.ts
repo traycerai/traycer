@@ -266,6 +266,7 @@ export class BrowserDebugSession {
         withinSessionId: string | undefined,
       ) =>
         this.outOfProcessFrameSession(frameId, parentFrameId, withinSessionId),
+      embedZoom: () => this.embedZoom(),
     };
     this.pointerFrames = new BrowserPointerFrames(framePort);
     this.personFrames = new BrowserPointerFrames(framePort);
@@ -288,7 +289,8 @@ export class BrowserDebugSession {
       readViewportMetrics: () =>
         this.touchFrames.readViewportMetrics(undefined),
       onBindingCalled: (listener) => this.onBindingCalled(listener),
-      cancelTouch: () => this.touchFrames.sendCancel(undefined),
+      cancelTouch: (sessionId) => this.touchFrames.sendCancel(sessionId),
+      isEmbedPinchFree: () => this.touchFrames.isEmbedPinchFree(),
       onRenewed: (listener) => this.onRenewed(listener),
       now: () => Date.now(),
     });
@@ -773,6 +775,16 @@ export class BrowserDebugSession {
   }
 
   /**
+   * The size of an embedded page's pixel in those of the tab's own page: the
+   * phone's layout leaves the tab's own page unzoomed, and no other.
+   */
+  private embedZoom(): number {
+    return this.viewportDensityOverride === null
+      ? 1
+      : this.webContents.getZoomFactor();
+  }
+
+  /**
    * What scroll travel is multiplied by where the window reports no scale of
    * its own: Chromium divides it by the box's.
    */
@@ -1100,7 +1112,13 @@ export class BrowserDebugSession {
         return this.touchFrames
           .whileUnanswered(plan.sessionId, () => {
             const answers = this.touchFrames
-              .takeStep(touchInput.type, mappedPoints, plan.numbers)
+              .takeStep(
+                touchInput.type,
+                mappedPoints,
+                plan.numbers,
+                command.timestamp,
+                this.viewportDensityOverride?.scale ?? 1,
+              )
               .map((step) =>
                 this.webContents.debugger.sendCommand(
                   method,
@@ -1360,9 +1378,11 @@ export class BrowserDebugSession {
       });
       // Not known to be in one, it can only be in one that starts where the tab
       // does. Any other has moved to the point since.
+      const zoom = this.embedZoom();
+      const inTab = { x: press.input.x * zoom, y: press.input.y * zoom };
       if (
         press.inputSession === null ||
-        (!pressed.isInFrame && !isNear(press.input, pressedAt))
+        (!pressed.isInFrame && !isNear(inTab, pressedAt))
       )
         return "outer";
       if (!isDue()) return "late";
@@ -2198,6 +2218,8 @@ export class BrowserDebugSession {
       this.frameRoutes.handleFrameDetached(event.params, event.sessionId);
     }
     if (event.method === "Runtime.bindingCalled") {
+      if (event.sessionId !== undefined)
+        this.touchFrames.noteBindingCalled(event.sessionId, event.params);
       for (const listener of this.bindingCalledListeners) {
         listener(event.params);
       }

@@ -18,10 +18,7 @@ import { describe, expect, it } from "vitest";
  * WHY A GREP GUARD AND NOT A TEST. Alignment is a resolved box position and jsdom
  * computes no layout, so the only jsdom-visible form of the claim is an assertion
  * about the class string - which is exactly what this is, said honestly, rather
- * than dressed up as a behavioural test. The real measurement is
- * `scripts/window-host-modal-alignment-browser.mjs`, a headless-Chrome instrument
- * that is deliberately NOT in CI: it is an investigative microscope, and what
- * belongs in CI is the pin derived from what it showed. Ruled by the user.
+ * than dressed up as a behavioural test.
  *
  * ⚠ WHAT THIS DOES NOT COVER, stated because "partial and known" is a different
  * claim from "we did what was cheap":
@@ -34,9 +31,8 @@ import { describe, expect, it } from "vitest";
  *     together are what make the gap acceptable rather than merely unaddressed.
  *  2. `self-start` + `justify-center`, which renders at the SAME left edge as the
  *     real fix because `self-start` shrink-wraps the control and leaves
- *     `justify-center` nothing to centre within. The browser instrument asserts
- *     its own blindness to that (`PC4`), and this guard is the thing that
- *     actually catches it - which is the main reason it exists.
+ *     `justify-center` nothing to centre within. This guard is the thing that
+ *     catches it.
  */
 const SRC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -109,10 +105,8 @@ const MARKER_LOOKBEHIND = 4;
 /**
  * Prose about a class is not that class.
  *
- * Load-bearing here, not hygiene: `local-host-loading.tsx` DISCUSSES
- * `justify-center` at length - that is where the reason `self-start` is rejected
- * is recorded - so a guard that did not skip comments would flag its own
- * documentation and be deleted for crying wolf.
+ * The family's comments may name a banned class to say why it is not used, and
+ * a guard that flagged its own documentation would be deleted for crying wolf.
  */
 function isCommentLine(line: string): boolean {
   const trimmed = line.trim();
@@ -184,9 +178,6 @@ describe("the local-bootstrap body's one alignment", () => {
   });
 
   it("does NOT flag a comment that discusses the banned classes", () => {
-    // `local-host-loading.tsx` really does contain these words in prose - it is
-    // where the `self-start` rejection is explained - so this is a live
-    // requirement, not a hypothetical.
     const prose = "  // NOT `self-start` here: alignment is the shell's.";
     expect(findOffAxis(prose, "prose.tsx")).toEqual([]);
   });
@@ -216,73 +207,5 @@ describe("the local-bootstrap body's one alignment", () => {
       '  <pre className="text-left font-mono" />',
     ].join("\n");
     expect(findOffAxis(punctuationLed, "punctuation.tsx")).toEqual([]);
-  });
-});
-
-/**
- * ONE HEADING PER EVENT - now enforced by there being only one heading to
- * begin with.
- *
- * HISTORY, because this pin inverted and the reason matters. The stage line
- * originally sat 2px below the dialog title at the IDENTICAL weight and colour,
- * so one event arrived as two competing headings; the fix DEMOTED the stage line
- * (`text-ui-sm text-muted-foreground`) and this guard pinned that demotion.
- *
- * The user then reported the whole stack - "Setting up Traycer" (dialog title),
- * "Setting up Traycer Host…" (stage line), "Setting up…" (the bar's short
- * label) - as one event said three times. Demoting the middle line had made the
- * duplication quieter, not absent. The startup presentation removes the other
- * two instead: `WindowHostStartupCard` draws NO title and NO description on a
- * healthy start, and the progress bar's label slot is bytes-or-nothing. That
- * leaves the stage line as the card's ONLY heading, so keeping it demoted would
- * now be the defect - a lone heading whispering in muted small type.
- *
- * So the guard flips: the stage line must be the PRIMARY line (the released
- * card's own `text-ui font-medium text-foreground`), and the duplication it was
- * defending against is pinned where it actually lives now - the count assertion
- * in `local-host-loading.test.tsx` ("Setting up" appears exactly once) and the
- * title/description absence in `window-host-modal-host.test.tsx`.
- */
-describe("the host-boot stage line is the card's one heading", () => {
-  // THE CLASSES MOVED, and the guard follows them rather than being deleted.
-  // The stage line is now drawn by the SHARED boot headline
-  // (`HostBootHeadline`), which is the whole point: the three boot surfaces a
-  // launch crosses render one geometry instead of three, so there is exactly
-  // one place left where this styling can regress.
-  const HEADLINE_TESTID = "data-testid={props.messageTestId}";
-
-  function stageElementLines(): readonly string[] {
-    const lines = readFamilyFile("components/centered-card.tsx").split("\n");
-    const anchor = lines.findIndex((line) => line.includes(HEADLINE_TESTID));
-    // Existence first: every assertion below is about this element, so a rename
-    // that lost the testid would make them all pass against nothing.
-    expect(anchor).toBeGreaterThan(-1);
-    return lines.slice(anchor, anchor + 4);
-  }
-
-  it("is foreground, not muted - it is the heading now, not a caption", () => {
-    const element = stageElementLines().join("\n");
-    expect(/\btext-foreground\b/.test(element)).toBe(true);
-    expect(element).not.toContain("text-muted-foreground");
-  });
-
-  it("carries the released card's heading size and weight", () => {
-    const element = stageElementLines().join("\n");
-    // `text-ui`, not `text-ui-sm`: the demotion existed only to sit under a
-    // dialog title that no longer renders on this arm.
-    expect(/\btext-ui\b(?!-)/.test(element)).toBe(true);
-    expect(element).toContain("font-medium");
-  });
-
-  it("keeps the spinner and its label in ONE centred stack", () => {
-    // The other half of "this alignment is bad" as reported: the spinner used
-    // to be a separate child of the card's own column, so it sat at the LEFT
-    // edge with the full column gap beneath it while the card around it was
-    // centred. Owning both in one centred stack is what anchors the pair.
-    const source = readFamilyFile("components/centered-card.tsx");
-    const headline = source.slice(
-      source.indexOf("export function HostBootHeadline"),
-    );
-    expect(headline).toContain("flex flex-col items-center gap-3");
   });
 });

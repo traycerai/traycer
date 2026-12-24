@@ -1,10 +1,15 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { TreePanelActions } from "@/components/epic-canvas/sidebar/epic-sidebar";
+import {
+  EpicLeftPanelSlots,
+  TreePanelActions,
+} from "@/components/epic-canvas/sidebar/epic-sidebar";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import {
   registerInitialChatHandoff,
   useInitialChatHandoffStore,
@@ -13,11 +18,44 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "epic-1";
+const CHAT_ID = "chat-1";
+const HOST_ID = "test-host";
+
+beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId: "user-1", userName: "Owner", email: "o@example.com" },
+  });
+  registerInitialChatHandoff({
+    hostId: HOST_ID,
+    userId: "user-1",
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    content: { type: "doc", content: [] },
+    settings: {
+      ultracode: false,
+      harnessId: "codex",
+      model: "codex-test",
+      permissionMode: "supervised",
+      reasoningEffort: "high",
+      serviceTier: null,
+      agentMode: "epic",
+      profileId: null,
+    },
+    worktreeIntent: null,
+    placement: null,
+    opensNewTask: true,
+    messageId: "msg-1",
+    clientActionId: "cai-1",
+    createdAt: 1,
+  });
+});
 
 afterEach(() => {
   cleanup();
   useInitialChatHandoffStore.getState().resetForTests();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
 describe("<TreePanelActions /> for a sent task", () => {
@@ -29,33 +67,6 @@ describe("<TreePanelActions /> for a sent task", () => {
       writeCommand: null,
     });
     handle.store.setState({ snapshotLoaded: true, permissionRole: null });
-    useAuthStore.setState({
-      status: "signed-in",
-      profile: { userId: "user-1", userName: "Owner", email: "o@example.com" },
-    });
-    registerInitialChatHandoff({
-      hostId: "test-host",
-      userId: "user-1",
-      epicId: EPIC_ID,
-      chatId: "chat-1",
-      content: { type: "doc", content: [] },
-      settings: {
-        ultracode: false,
-        harnessId: "codex",
-        model: "codex-test",
-        permissionMode: "supervised",
-        reasoningEffort: "high",
-        serviceTier: null,
-        agentMode: "epic",
-        profileId: null,
-      },
-      worktreeIntent: null,
-      placement: null,
-      opensNewTask: true,
-      messageId: "msg-1",
-      clientActionId: "cai-1",
-      createdAt: 1,
-    });
 
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -81,5 +92,37 @@ describe("<TreePanelActions /> for a sent task", () => {
     expect(add).toHaveProperty("disabled", false);
     expect(add.className).toContain("aria-disabled:cursor-not-allowed");
     expect(add.dataset.retainEnabledAppearance).toBeUndefined();
+  });
+});
+
+describe("the Comments header for a sent task", () => {
+  it("names its first chat a new bot before the task has a session", () => {
+    const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+    useEpicCanvasStore.getState().openTileInTab(
+      tabId,
+      makeOpenableNodeRef({
+        id: CHAT_ID,
+        instanceId: `${CHAT_ID}-instance`,
+        type: "chat",
+        name: "Chat",
+        hostId: HOST_ID,
+      }),
+    );
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TooltipProvider>
+          <EpicLeftPanelSlots epicId={EPIC_ID} panelId="comments">
+            {(panel) =>
+              panel.Subtitle === null ? null : (
+                <panel.Subtitle epicId={EPIC_ID} tabId={tabId} />
+              )
+            }
+          </EpicLeftPanelSlots>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByText("New bot")).toBeTruthy();
   });
 });
