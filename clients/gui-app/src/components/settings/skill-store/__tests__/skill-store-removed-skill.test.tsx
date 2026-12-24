@@ -153,9 +153,16 @@ describe("a removed skill opened from a chat's skill card", () => {
     ).toBeTruthy();
   });
 
-  it("lists every version in History with the removal chosen and its text under it, never Current, and Restore this version on none", async () => {
+  it("lists every version in History with the removal chosen and its text shown as lost, never Current, and Restore this version on none", async () => {
     const user = userEvent.setup();
-    const dialog = await openRemovedNotes(shellWithNotesRemoved("v1"));
+    const shell = shellWithNotesRemoved("v1");
+    // A removal keeps the text it removed.
+    shell.addVersion(
+      "notes-gone",
+      { "SKILL.md": "the first draft\n" },
+      { name: "notes", gone: true },
+    );
+    const dialog = await openRemovedNotes(shell);
     const restoreThisVersion = (): HTMLElement | null =>
       within(dialog).queryByRole("button", { name: "Restore this version" });
 
@@ -168,10 +175,9 @@ describe("a removed skill opened from a chat's skill card", () => {
         "Removed. Agents stopped using it, and it went under Deleted.",
       ),
     ).toBeTruthy();
-    expect(
-      await within(dialog).findByText("what the removal kept"),
-    ).toBeTruthy();
-    expect(within(dialog).queryByTestId("diff-patch")).toBeNull();
+    await waitFor(() => {
+      expect(diffLines()).toEqual({ removed: ["the first draft"], added: [] });
+    });
     expect(within(dialog).getAllByRole("listitem")).toHaveLength(2);
     expect(within(dialog).queryByText("Current")).toBeNull();
     expect(restoreThisVersion()).toBeNull();

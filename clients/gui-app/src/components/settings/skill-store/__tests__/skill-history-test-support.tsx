@@ -65,3 +65,14 @@ export async function expectPlainText(
   expect(within(dialog).queryByText("This version")).toBeNull();
   return within(dialog).getByRole("heading", { name: heading });
 }
+
+/**
+ * The button of a file a version added, changed or deleted: Git's mark, read
+ * by its word, then the path. The two are spaced only by layout.
+ */
+export function markedFile(
+  mark: "Added" | "Modified" | "Deleted",
+  path: string,
+): RegExp {
+  return new RegExp(`^${mark}\\s*${path.replaceAll(".", "\\.")}$`);
+}

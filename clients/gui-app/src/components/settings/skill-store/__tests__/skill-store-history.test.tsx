@@ -18,6 +18,7 @@ import {
   entriesOf,
   expectPlainText,
   isAbove,
+  markedFile,
   openHistory,
   skillInUse,
 } from "./skill-history-test-support";
@@ -152,17 +153,6 @@ describe("what History draws", () => {
     expect(within(dialog).getAllByText("Current")).toHaveLength(1);
   });
 });
-
-/**
- * The button of a file a version added, changed or deleted: Git's mark, read
- * by its word, then the path. The two are spaced only by layout.
- */
-function markedFile(
-  mark: "Added" | "Modified" | "Deleted",
-  path: string,
-): RegExp {
-  return new RegExp(`^${mark}\\s*${path.replaceAll(".", "\\.")}$`);
-}
 
 function entryNamed(dialog: HTMLElement, reason: string): HTMLElement {
   const entry = within(dialog)
@@ -397,12 +387,12 @@ describe("what a chosen version shows", () => {
     return shell;
   }
 
-  it("says a move from the whole environment to Everywhere with the page's reach words", async () => {
+  it("puts a move's sentence, in the page's reach words, on top of an entry that also changed the text", async () => {
     const shell = twoVersions();
-    shell.addVersion("v1", { "SKILL.md": "text\n" }, {});
+    shell.addVersion("v1", { "SKILL.md": "old line\n" }, {});
     shell.addVersion(
       "v2",
-      { "SKILL.md": "text\n" },
+      { "SKILL.md": "new line\n" },
       { places: [{ kind: "all_users" }] },
     );
     mountSkillsPage(shell, "team", "admin");
@@ -410,14 +400,19 @@ describe("what a chosen version shows", () => {
 
     const dialog = await openHistory(user);
 
-    expect(
-      await within(dialog).findByText(
-        "Moves it from All of Acme to Everywhere.",
-      ),
-    ).toBeTruthy();
+    const moved = await within(dialog).findByText(
+      "Moves it from All of Acme to Everywhere.",
+    );
+    expect(isAbove(moved, within(dialog).getByText("SKILL.md"))).toBe(true);
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["old line"],
+        added: ["new line"],
+      });
+    });
   });
 
-  it("draws only the text, with nothing above it, where a member's read-back has no place on one side of a move", async () => {
+  it("draws the text once, with nothing above it, where a member's read-back has no place on one side of a move", async () => {
     const shell = twoVersions();
     shell.addVersion("v1", { "SKILL.md": "# Steps\n" }, { places: [] });
     shell.addVersion(
@@ -510,16 +505,16 @@ describe("what a chosen version shows", () => {
     );
   });
 
-  it("opens a version that changed only another file on that file, with SKILL.md still offered first, unmarked and whole", async () => {
+  it("opens a version that changed only another file on that file, with SKILL.md still offered first, unmarked, its text drawn once", async () => {
     const shell = twoVersions();
     shell.addVersion(
       "v1",
-      { "SKILL.md": "same line\n", "notes.txt": "old notes\n" },
+      { "SKILL.md": "# Steps\n", "notes.txt": "old notes\n" },
       {},
     );
     shell.addVersion(
       "v2",
-      { "SKILL.md": "same line\n", "notes.txt": "new notes\n" },
+      { "SKILL.md": "# Steps\n", "notes.txt": "new notes\n" },
       {},
     );
     mountSkillsPage(shell, "team", "admin");
@@ -545,12 +540,7 @@ describe("what a chosen version shows", () => {
 
     await user.click(skillFile);
 
-    await waitFor(() => {
-      expect(screen.getByTestId("diff-patch").textContent).toContain(
-        " same line",
-      );
-    });
-    expect(diffLines()).toEqual({ removed: [], added: [] });
+    await expectPlainText(dialog, "Steps");
   });
 
   it("marks a file the version added or deleted, leaves out one it did not touch, and opens on the first that changed", async () => {
@@ -630,7 +620,7 @@ describe("what a chosen version shows", () => {
     });
   });
 
-  it("draws the text once under what a version with no changed file did, with nothing above it where there is nothing to say", async () => {
+  it("draws the text once where no file changed, under what the version did instead, or under nothing", async () => {
     const shell = twoVersions();
     shell.histories.set("notes", [
       historyVersion({ version: "v1", reason: "First draft" }),
@@ -641,7 +631,7 @@ describe("what a chosen version shows", () => {
     ]);
     shell.skills = [skillInUse("v5", { shared: "v5" })];
     const bot: Place = { kind: "bot", chatId: "chat-scribe", name: "Scribe" };
-    const files = { "SKILL.md": "# Steps\n" };
+    const files = { "SKILL.md": "# Steps\n", "kept.txt": "kept\n" };
     shell.addVersion("v1", files, { name: "notes" });
     shell.addVersion("v2", files, { name: "notes" });
     shell.addVersion("v3", files, { name: "renamed" });
@@ -663,6 +653,8 @@ describe("what a chosen version shows", () => {
       "Moves it from All of Acme to Only Scribe.",
     );
     expect(isAbove(moved, await expectPlainText(dialog, "Steps"))).toBe(true);
+    // The row offers a file beside SKILL.md only where the version changed it.
+    expect(within(dialog).queryByText("kept.txt")).toBeNull();
     expect(within(dialog).queryByText("No file changes.")).toBeNull();
     expect(restoreThisVersion()).not.toBeNull();
 

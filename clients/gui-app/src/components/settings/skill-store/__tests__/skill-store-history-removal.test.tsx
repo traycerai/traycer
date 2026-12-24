@@ -4,8 +4,8 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   entriesOf,
-  expectPlainText,
   isAbove,
+  markedFile,
   openHistory,
   skillInUse,
 } from "./skill-history-test-support";
@@ -147,7 +147,7 @@ describe("a removal and a restore in History", () => {
     shell.addVersion("v2", texts.removed, { name: "notes" });
     shell.addVersion("v3", texts.removed, { name: "notes", gone: true });
     shell.addVersion("v4", texts.back, { name: "notes" });
-    shell.addVersion("v5", { "SKILL.md": "# Latest\n" }, { name: "notes" });
+    shell.addVersion("v5", { "SKILL.md": "latest line\n" }, { name: "notes" });
     return shell;
   }
 
@@ -159,12 +159,12 @@ describe("a removal and a restore in History", () => {
     await user.click(within(dialog).getByRole("button", { name: reason }));
   }
 
-  it("draws under Removed the text as it was when it was removed, once and plainly, with no Restore this version", async () => {
+  it("shows under Removed the whole text as lost, as it was when it was removed, with no Restore this version", async () => {
     mountSkillsPage(
       removedAndBroughtBack({
-        first: "# First\n",
-        removed: { "SKILL.md": "# Reworded steps\n" },
-        back: { "SKILL.md": "# Reworded steps\n" },
+        first: "first line\n",
+        removed: { "SKILL.md": "reworded line\n" },
+        back: { "SKILL.md": "reworded line\n" },
       }),
       "team",
       "admin",
@@ -175,78 +175,65 @@ describe("a removal and a restore in History", () => {
     await chooseEntry(user, dialog, /Cleaning up/);
 
     const said = await within(dialog).findByText(REMOVED_SAID);
-    const text = await expectPlainText(dialog, "Reworded steps");
-    expect(isAbove(said, text)).toBe(true);
+    await waitFor(() => {
+      expect(diffLines()).toEqual({ removed: ["reworded line"], added: [] });
+    });
+    expect(isAbove(said, within(dialog).getByTestId("diff-patch"))).toBe(true);
     expect(
       within(dialog).queryByRole("button", { name: "Restore this version" }),
     ).toBeNull();
   });
 
-  it("draws under a restore of the same text that text once and plainly, and restores that version from there", async () => {
-    const shell = removedAndBroughtBack({
-      first: "# First\n",
-      removed: { "SKILL.md": "# Reworded steps\n" },
-      back: { "SKILL.md": "# Reworded steps\n" },
-    });
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const dialog = await openHistory(user);
-
-    await chooseEntry(user, dialog, /Put it back/);
-
-    const said = await within(dialog).findByText(BROUGHT_BACK_SAID);
-    const text = await expectPlainText(dialog, "Reworded steps");
-    expect(isAbove(said, text)).toBe(true);
-    await user.click(
-      within(dialog).getByRole("button", { name: "Restore this version" }),
-    );
-    await findNotice("Restored");
-    expect(shell.writes()).toEqual([
-      {
-        kind: "restore",
-        skillId: "notes",
-        base: "v5",
-        version: "v4",
-        reason: "Restored",
-      },
-    ]);
-  });
-
-  it("compares a restore that brought another text back with the text that was removed, under what it did", async () => {
-    const shell = removedAndBroughtBack({
-      first: "removed line\n",
-      removed: { "SKILL.md": "removed line\n", "kept.txt": "same\n" },
-      back: { "SKILL.md": "newer line\n", "kept.txt": "same\n" },
-    });
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const dialog = await openHistory(user);
-
-    await chooseEntry(user, dialog, /Put it back/);
-
-    const said = await within(dialog).findByText(BROUGHT_BACK_SAID);
-    await waitFor(() => {
-      expect(diffLines()).toEqual({
-        removed: ["removed line"],
-        added: ["newer line"],
+  it.each([
+    { brought: "the text that was removed", back: "reworded line" },
+    { brought: "another text", back: "newer line" },
+  ])(
+    "shows under a restore that brought $brought all of it as gained, and restores that version from there",
+    async ({ back }) => {
+      const shell = removedAndBroughtBack({
+        first: "first line\n",
+        removed: { "SKILL.md": "reworded line\n" },
+        back: { "SKILL.md": `${back}\n` },
       });
-    });
-    expect(isAbove(said, within(dialog).getByTestId("diff-patch"))).toBe(true);
-    expect(within(dialog).getByText("Before")).toBeTruthy();
-    expect(within(dialog).getByText("This version")).toBeTruthy();
-    expect(within(dialog).queryByText("kept.txt")).toBeNull();
-  });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await openHistory(user);
 
-  it("chooses a file of a text that stands plainly by the comparison's row: every file, SKILL.md first, none marked", async () => {
+      await chooseEntry(user, dialog, /Put it back/);
+
+      const said = await within(dialog).findByText(BROUGHT_BACK_SAID);
+      await waitFor(() => {
+        expect(diffLines()).toEqual({ removed: [], added: [back] });
+      });
+      expect(isAbove(said, within(dialog).getByTestId("diff-patch"))).toBe(
+        true,
+      );
+      await user.click(
+        within(dialog).getByRole("button", { name: "Restore this version" }),
+      );
+      await findNotice("Restored");
+      expect(shell.writes()).toEqual([
+        {
+          kind: "restore",
+          skillId: "notes",
+          base: "v5",
+          version: "v4",
+          reason: "Restored",
+        },
+      ]);
+    },
+  );
+
+  it("chooses a removed or restored skill's files by the comparison's row, SKILL.md first, each marked as lost or gained", async () => {
     const files = {
       "notes.txt": "kept notes\n",
       "logo.bin": "\u0000\u0001",
-      "references/guide.md": "# Guide\n",
-      "SKILL.md": "# Steps\n",
+      "references/guide.md": "a guide\n",
+      "SKILL.md": "the steps\n",
     };
     mountSkillsPage(
       removedAndBroughtBack({
-        first: "# First\n",
+        first: "first line\n",
         removed: files,
         back: files,
       }),
@@ -255,29 +242,35 @@ describe("a removal and a restore in History", () => {
     );
     const user = userEvent.setup();
     const dialog = await openHistory(user);
+    const file = (mark: "Added" | "Deleted", path: string): HTMLElement =>
+      within(dialog).getByRole("button", { name: markedFile(mark, path) });
 
     await chooseEntry(user, dialog, /Cleaning up/);
 
-    // Each button's name is the file's whole path and nothing else: no mark.
     const skillFile = await within(dialog).findByRole("button", {
-      name: "SKILL.md",
+      name: markedFile("Deleted", "SKILL.md"),
     });
     expect(skillFile.getAttribute("aria-pressed")).toBe("true");
     for (const path of ["logo.bin", "notes.txt", "references/guide.md"])
-      expect(
-        isAbove(skillFile, within(dialog).getByRole("button", { name: path })),
-      ).toBe(true);
-    const text = await expectPlainText(dialog, "Steps");
-    expect(isAbove(skillFile, text)).toBe(true);
-
-    await user.click(within(dialog).getByRole("button", { name: "notes.txt" }));
-    expect(await within(dialog).findByText("kept notes")).toBeTruthy();
-    expect(within(dialog).queryByRole("heading", { name: "Steps" })).toBeNull();
-
-    await user.click(within(dialog).getByRole("button", { name: "logo.bin" }));
+      expect(isAbove(skillFile, file("Deleted", path))).toBe(true);
+    await user.click(file("Deleted", "notes.txt"));
+    await waitFor(() => {
+      expect(diffLines()).toEqual({ removed: ["kept notes"], added: [] });
+    });
+    await user.click(file("Deleted", "logo.bin"));
     expect(
       await within(dialog).findByText("No preview for this file."),
     ).toBeTruthy();
+
+    await chooseEntry(user, dialog, /Put it back/);
+
+    await within(dialog).findByRole("button", {
+      name: markedFile("Added", "SKILL.md"),
+    });
+    await user.click(file("Added", "references/guide.md"));
+    await waitFor(() => {
+      expect(diffLines()).toEqual({ removed: [], added: ["a guide"] });
+    });
   });
 
   it.each<{
@@ -306,11 +299,11 @@ describe("a removal and a restore in History", () => {
   ])(
     "says it couldn't read the skill, with Retry, where the $what under Removed cannot be read",
     async ({ fail, mend }) => {
-      // No other version has the removal's text, so it is read for it alone.
+      // The newest entry, open first, does not read the removed text.
       const shell = removedAndBroughtBack({
-        first: "# First\n",
-        removed: { "SKILL.md": "# Taken away\n" },
-        back: { "SKILL.md": "# Back again\n" },
+        first: "first line\n",
+        removed: { "SKILL.md": "taken away\n" },
+        back: { "SKILL.md": "back again\n" },
       });
       fail(shell);
       mountSkillsPage(shell, "team", "admin");
@@ -324,7 +317,9 @@ describe("a removal and a restore in History", () => {
       ).toBeTruthy();
       mend(shell);
       await user.click(within(dialog).getByRole("button", { name: "Retry" }));
-      await expectPlainText(dialog, "Taken away");
+      await waitFor(() => {
+        expect(diffLines()).toEqual({ removed: ["taken away"], added: [] });
+      });
     },
   );
 });
