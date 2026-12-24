@@ -137,7 +137,10 @@ function workRequestOf(widget: ItemsWidget): DashboardWorkRequest {
   };
 }
 
-/** The ways on from a list that shows the newest few. */
+/**
+ * The ways on from a list that shows the newest few. A widget that goes by
+ * last change counts other items than the list it opens, so it says no number.
+ */
 function ItemsControls(props: {
   readonly widget: ItemsWidget;
   readonly data: HostWorkItemsListResponseV20 | undefined;
@@ -175,7 +178,9 @@ function ItemsControls(props: {
           data-testid="factory-recent-work-more"
           onClick={showAll}
         >
-          {total === null ? "Show all" : `Show all ${formatCount(total)}`}
+          {total === null || widget.query.sortBy === "updated"
+            ? "Show all"
+            : `Show all ${formatCount(total)}`}
         </Button>
       ) : null}
     </div>

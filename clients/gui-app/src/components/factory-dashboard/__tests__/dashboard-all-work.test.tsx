@@ -326,6 +326,28 @@ describe("the dashboard's list of all work", () => {
     expect(lists.at(-1)).toMatchObject({ limit: 50, basis: "delivered" });
   });
 
+  it.each([
+    ["first delivery", "delivered", "Show all 14"],
+    ["last change", "updated", "Show all"],
+  ] as const)(
+    "counts on its link only the items the list opens, from a widget that lists by %s",
+    async (_name, sortBy, words) => {
+      renderWorkDashboard({
+        age: "current",
+        tabs: tabsWithWorkWidget("recentWork", (widget) =>
+          widget.source === "items"
+            ? { ...widget, query: { ...widget.query, sortBy } }
+            : widget,
+        ),
+        overrides: {},
+      });
+
+      expect(
+        (await screen.findByTestId("factory-recent-work-more")).textContent,
+      ).toBe(words);
+    },
+  );
+
   it("leaves the next tab at its top when Work is removed", async () => {
     const { changeTabs } = renderShared();
     const revised = await figure("revised");
