@@ -620,7 +620,11 @@ function catchUpHostLists(input: {
 /** The pressed wake being followed, per account and host. */
 const followedPresses = new Map<
   string,
-  { readonly operationId: string | undefined; readonly stop: () => void }
+  {
+    readonly operationId: string | undefined;
+    readonly lastTransitionAt: number;
+    readonly stop: () => void;
+  }
 >();
 
 /**
@@ -652,6 +656,9 @@ export function followPressedWake(input: {
   const current = (): boolean => auth.signInCurrent(chosen);
   const key = wakeKey(userId, hostId);
   const running = followedPresses.get(key);
+  // An answer held back can be older than the wake followed since.
+  if (running !== undefined && row.lastTransitionAt < running.lastTransitionAt)
+    return false;
   if (state === "awake") {
     running?.stop();
     followedPresses.delete(key);
@@ -662,7 +669,11 @@ export function followPressedWake(input: {
     return false;
   running?.stop();
   const controller = new AbortController();
-  const press = { operationId, stop: () => controller.abort() };
+  const press = {
+    operationId,
+    lastTransitionAt: row.lastTransitionAt,
+    stop: () => controller.abort(),
+  };
   followedPresses.set(key, press);
   const unsubscribeAccount = useAuthStore.subscribe(() => {
     if (!current()) controller.abort();

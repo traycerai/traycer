@@ -2091,6 +2091,25 @@ describe("a wake a button recorded", () => {
     expect(binding.directory.refresh).toHaveBeenCalledTimes(5);
   });
 
+  it.each(["awake", "starting"] as const)(
+    "keeps following the newer wake when an older %s answer arrives late",
+    async (state) => {
+      const newer = moved("resuming", OPERATION_B, 3);
+      const { binding, listed } = listing(newer);
+      binding.directory.findById.mockReturnValue(directoryEntry("awake"));
+
+      expect(press(newer)).toBe(false);
+      expect(press(moved(state, OPERATION_A, 2))).toBe(false);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(binding.directory.refresh).not.toHaveBeenCalled();
+      listed.row = moved("awake", OPERATION_B, 4);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
+      expect(wakeMutations()).toBe(0);
+    },
+  );
+
   it("ends the follow and reads the computer lists at once when the same operation is answered awake", async () => {
     const { binding, listed } = listing(resuming);
     binding.directory.findById.mockReturnValue(directoryEntry("awake"));
