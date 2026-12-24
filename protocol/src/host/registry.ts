@@ -10924,7 +10924,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           upgradeFromPreviousVersion: epicCreateCommentThreadUpgradeV12ToV13,
         },
         // 1.4 adds the caller's ids and the element id insert. An older host
-        // would drop both and mint its own, so the GUI sends them to 1.4 only.
+        // drops `ids` and mints its own. It drops `insert` but keeps
+        // `anchor.elementId` (1.2 and 1.3; below that the whole anchor goes),
+        // so it saves a comment on an id it never wrote to the page.
         4: {
           contract: epicCreateCommentThreadV14,
           upgradeFromPreviousVersion: epicCreateCommentThreadUpgradeV13ToV14,
