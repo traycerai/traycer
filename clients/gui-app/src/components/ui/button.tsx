@@ -170,6 +170,11 @@ const buttonVariants = cva(
         // hover underline says it can be followed.
         "plain-link":
           "text-current underline-offset-4 hover:underline active:underline",
+        // A small action beside a field's label or its problem: quiet next to
+        // what it belongs to, and underlined at rest, because nothing else
+        // there says it can be pressed.
+        "quiet-link":
+          "text-muted-foreground underline underline-offset-3 hover:text-foreground",
       },
       size: {
         default: DEFAULT_BUTTON_SIZE,
@@ -249,6 +254,9 @@ const buttonVariants = cva(
         // fixed height.
         "card-row":
           "h-auto min-w-0 justify-start gap-3 rounded-xl px-4 py-3 text-left",
+        // The last row of a table of fields, which adds one more.
+        "table-foot":
+          "h-8 w-full justify-start rounded-none px-2.5 focus-visible:ring-inset",
         // `card-row` drawn as a chip under a message: the thread a bot's
         // conversation opened from it, two short lines in a tighter box.
         "thread-chip":

@@ -1669,3 +1669,36 @@ it.each([
   expect(form.box).not.toContain(KEY);
   expect(form.box).toContain("npx acme-mcp && true");
 });
+
+it.each([
+  [
+    "another address of a connected browser connector",
+    () =>
+      typed(
+        openEditForm({
+          ...savedConnector({ url: ADDRESS }, { signIn: "browser" }),
+          connected: true,
+        }),
+        "https://api.other.test/mcp",
+      ),
+    "https://api.other.test/mcp",
+    "Disconnect it before changing the address",
+  ],
+  [
+    "a command that only installs",
+    () => typed(openAddForm([]), "npm install @acme/mcp"),
+    "npm install @acme/mcp",
+    "This only installs it",
+  ],
+  [
+    "GitHub's address where GitHub isn't offered",
+    () => typed(openAddForm([]), "https://api.githubcopilot.com/mcp/"),
+    "https://api.githubcopilot.com/mcp/",
+    GITHUB_ACCOUNT_COPY.reserved,
+  ],
+])("keeps %s readable when it is refused", (_name, open, text, line) => {
+  const { form, step } = submit(open());
+  expect(step).toBe("stopped");
+  expect(form.errors.box).toBe(line);
+  expect(form.box).toBe(text);
+});

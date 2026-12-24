@@ -19,6 +19,7 @@ import { CONNECTOR_LIST_SERVICES } from "@traycer/protocol/environment/connector
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { ConnectorServicesFencedRead } from "@/hooks/environment/use-connector-services";
+import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import type {
   EnvironmentMcpServer,
   GuardedConnectorFence,
@@ -565,6 +566,21 @@ export function connectorListings(input: {
     },
   );
   return [...services, ...own];
+}
+
+/** The services that stand as tiles whose press connects them. */
+export function offeredServices(
+  listings: readonly ConnectorListing[],
+  github: Pick<GithubConnection, "row">,
+  githubServers: number,
+): readonly string[] {
+  const accounts = github.row?.github.accounts.length;
+  return [
+    ...listings.flatMap(({ key, service, standing, blocked }) =>
+      service !== undefined && standing === "absent" && !blocked ? [key] : [],
+    ),
+    ...(accounts === 0 && githubServers === 0 ? ["github"] : []),
+  ];
 }
 
 function catalogueCategory(catalogueId: string | null): string {

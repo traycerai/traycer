@@ -2,7 +2,6 @@ import type {
   ProviderNativeMutateErrorCode,
   ProviderNativeMutateErrorCodeV15,
 } from "@traycer/protocol/host/provider-native-schemas";
-import { teamCustodySentence } from "@/lib/sandboxes/secrets-page-copy";
 
 /**
  * The words of the MCP servers and Skills pages and of each provider's MCP
@@ -16,10 +15,6 @@ export function serverSwitchFailed(server: string, enabled: boolean): string {
 
 export const MCP_PAGE_DESCRIPTION = "Tools agents can call.";
 
-export function editServerTitle(server: string): string {
-  return `Edit ${server}`;
-}
-
 export function mcpReadFailed(name: string): string {
   return `Couldn't read ${name}'s MCP servers.`;
 }
@@ -30,25 +25,6 @@ export function skillsReadFailed(name: string): string {
 
 export function skillRepositoriesReadFailed(name: string): string {
   return `Couldn't read ${name}'s repositories.`;
-}
-
-export const SECRET_OPTION_LINE =
-  "Pick or add a secret. It is sent only to this server's address.";
-
-/** Personal's computers receive it as a value; a team's sentence is the one every team value shares. */
-export function custodySentence(personal: boolean, name: string): string {
-  return personal
-    ? "Stored encrypted in Traycer's cloud. Computers running Personal receive the value, readable by their tools and agents; sandboxes use it without seeing it."
-    : teamCustodySentence(name);
-}
-
-/**
- * A command server asked for a secret: the broker cannot bind one. `variable`
- * is the variable name typed, or `null` before one is.
- */
-export function stdioSecretRefusal(variable: string | null): string {
-  const secret = variable === null ? "a secret" : `a secret for ${variable}`;
-  return `A server that runs as a command can't use ${secret}. Add the server without it, or choose Remote if the server has a web address.`;
 }
 
 export function serversCardHeading(name: string, provider: string): string {
@@ -172,27 +148,6 @@ export function removeSecretLine(secret: string, owned: boolean): string {
 
 export const REMOVE_SERVER_LABEL = "Remove server";
 
-/** A secret's hosts, as the chips name them: two by name, then a count. */
-export function hostsPhrase(hosts: readonly string[]): string {
-  const [first, second, third] = hosts;
-  if (hosts.length === 0) return "";
-  if (hosts.length === 1) return first;
-  if (hosts.length === 2) return `${first} and ${second}`;
-  if (hosts.length === 3) return `${first}, ${second} and ${third}`;
-  return `${first}, ${second} and ${hosts.length - 2} more`;
-}
-
-/** A refused server write's facts: the server and the secret it named. */
-export interface ServerRefusalContext {
-  readonly configuration: string;
-  readonly server: string;
-  /** The picked or bound secret, with the hosts it is sent to. */
-  readonly secret: {
-    readonly name: string;
-    readonly hosts: readonly string[];
-  } | null;
-}
-
 /**
  * Why a server's switch was refused: a taken name as a save words it, any
  * other code as the switch failing.
@@ -204,24 +159,6 @@ export function serverSwitchRefusal(
   enabled: boolean,
 ): string {
   if (reason === "name_taken")
-    return serverRefusal(reason, { configuration, server, secret: null });
+    return `${configuration} already has a server named ${server}. Pick another name.`;
   return serverSwitchFailed(server, enabled);
-}
-
-/** Why a server write was refused, by the host's or authn's code. */
-export function serverRefusal(
-  reason: string | null,
-  context: ServerRefusalContext,
-): string {
-  if (reason === "name_taken")
-    return `${context.configuration} already has a server named ${context.server}. Pick another name.`;
-  if (reason === "stdio_credential") return stdioSecretRefusal(null);
-  if (
-    (reason === "secret_not_bindable" ||
-      reason === "secret_destination_mismatch") &&
-    context.secret !== null &&
-    context.secret.hosts.length > 0
-  )
-    return `${context.secret.name} is only ever sent to ${hostsPhrase(context.secret.hosts)}, not to this server's address. Pick another secret, or add one for this address.`;
-  return "Couldn't save this server. Try again.";
 }

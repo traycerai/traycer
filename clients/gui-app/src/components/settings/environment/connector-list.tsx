@@ -22,7 +22,8 @@ export type ConnectorCategory = (typeof CONNECTOR_CATEGORIES)[number] | null;
 
 /** Opens the form for a connector of the person's own, from the button pressed. */
 export type AddCustom = (
-  startingName: string,
+  /** What the form starts with. */
+  text: string,
   button: HTMLButtonElement,
 ) => void;
 

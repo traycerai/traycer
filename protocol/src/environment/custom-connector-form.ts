@@ -1292,7 +1292,8 @@ function boxProblem(form: CustomConnectorForm): CustomConnectorForm | null {
     message: string,
     boxOffer: CustomConnectorForm["boxOffer"],
   ): CustomConnectorForm => ({
-    ...showText(form, text, isUnknownWord(text)),
+    // A word that may be a key is hidden whole. What was read stays readable.
+    ...showText(form, text, boxOffer === "key"),
     errors: { box: message },
     boxOffer,
   });

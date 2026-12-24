@@ -88,7 +88,7 @@ import {
   useConfigurationMcpServersQuery,
   useConnectorAction,
   type ConnectorAction,
-  type EnvironmentMcpServer,
+  type GuardedConnectorFence,
 } from "@/hooks/environment/team/use-mcp-servers";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
@@ -111,6 +111,7 @@ import {
   connectorListings,
   githubServerRows,
   listedConnectorModel,
+  offeredServices,
   renderedAbsenceFence,
   renderedToolsFence,
   serverListingKey,
@@ -126,7 +127,12 @@ import {
   EnvironmentConnectorList,
   GithubAlone,
 } from "./environment-connector-list";
-import { McpServerDialog } from "./mcp-server-dialog";
+import {
+  AddConnectorDialog,
+  ConnectorKeyDialog,
+  EditConnectorDialog,
+} from "./mcp-server-dialog";
+import type { ConnectorFormTarget } from "./use-custom-connector-form";
 import { OnHostOnlyServersLine } from "./on-host-only-entries";
 import { useConfigurationName, useMcpProviders } from "./mcp-servers-model";
 import { dropSecondPress } from "./drop-second-press";
@@ -448,7 +454,7 @@ interface NewTokenConnector {
 }
 
 interface ExistingTokenConnector {
-  readonly server: EnvironmentMcpServer;
+  readonly server: ConfigurationConnectorServer;
   readonly enableAfterSave: boolean;
   readonly failed: ReturnView | null;
   readonly opener: HTMLElement | null;
@@ -456,7 +462,8 @@ interface ExistingTokenConnector {
 
 /** A connector somebody adds themselves, from the button they pressed. */
 interface CustomConnector {
-  readonly startingName: string;
+  /** What the form starts with. */
+  readonly text: string;
   readonly opener: HTMLElement;
 }
 
@@ -504,10 +511,62 @@ interface ServiceDisconnect {
   readonly send: () => void;
 }
 
+/** A connector's form, or only its key where that is all its service still needs. */
+function EditingDialog(props: {
+  readonly editing: ExistingTokenConnector;
+  readonly fence: GuardedConnectorFence | "pending" | null;
+  readonly onIssue: (issue: ConfigurationWriteIssue) => void;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { onIssue } = props;
+  const { server, enableAfterSave, failed, opener } = props.editing;
+  const dialog = {
+    notice: failed?.line ?? null,
+    returnFocusTo: opener,
+    fence: props.fence,
+    onClose: props.onClose,
+  };
+  if (!enableAfterSave || server.url === null)
+    return (
+      <EditConnectorDialog
+        {...dialog}
+        server={server}
+        onSaved={() => onIssue(null)}
+      />
+    );
+  const service = connectorDisplayName(server);
+  return (
+    <ConnectorKeyDialog
+      {...dialog}
+      service={service}
+      name={server.name}
+      url={server.url}
+      server={server}
+      onSaved={(switchedOn) =>
+        onIssue(
+          switchedOn === "refused" || switchedOn === "unknown"
+            ? {
+                kind: "refused",
+                line:
+                  switchedOn === "unknown"
+                    ? `Token saved. Couldn't confirm whether ${service} is on. Refresh and check.`
+                    : `Token saved. ${service} is off. Check its token and try turning it on again.`,
+              }
+            : null,
+        )
+      }
+    />
+  );
+}
+
 function ConnectorWriteDialogs(props: {
   readonly disconnect: ServiceDisconnect | null;
   readonly onCloseDisconnect: () => void;
   readonly adding: CustomConnector | null;
+  /** The services the form offers in place of a custom connector. */
+  readonly offered: readonly string[];
+  readonly onConnect: (target: ConnectorFormTarget) => void;
+  readonly onAdded: () => void;
   readonly onCloseAdding: () => void;
   readonly fallback: NewTokenConnector | null;
   readonly combined: RenderedConnectorRows;
@@ -523,59 +582,42 @@ function ConnectorWriteDialogs(props: {
   useLayoutEffect(() => {
     if (failed?.line) dismissFailedReturn(failed);
   }, [failed]);
-  const editingFence =
-    editing === null
-      ? null
-      : renderedToolsFence(props.combined, editing.server, props.listed);
   return (
     <>
       {props.adding !== null ? (
-        <McpServerDialog
-          server={null}
-          startingName={props.adding.startingName}
+        <AddConnectorDialog
+          text={props.adding.text}
+          services={props.offered}
           returnFocusTo={props.adding.opener}
+          notice={null}
           fence={null}
+          onConnect={props.onConnect}
+          onSaved={props.onAdded}
           onClose={props.onCloseAdding}
         />
       ) : null}
       {props.fallback !== null ? (
-        <McpServerDialog
+        <ConnectorKeyDialog
+          service={props.fallback.entry.name}
+          name={props.fallback.name}
+          url={props.fallback.entry.url}
           server={null}
-          initialEntry={{
-            name: props.fallback.name,
-            url: props.fallback.entry.url,
-          }}
-          displayName={props.fallback.entry.name}
           returnFocusTo={props.fallback.opener}
           notice={props.fallback.failed?.line ?? null}
-          tokenOnly
           fence={renderedAbsenceFence(props.combined, props.fallback.entry.id)}
+          onSaved={() => props.onIssue(null)}
           onClose={props.onCloseFallback}
         />
       ) : null}
       {editing !== null ? (
-        <McpServerDialog
-          server={editing.server}
-          lockName={catalogueLabel(editing.server) !== null}
-          displayName={connectorDisplayName(editing.server)}
-          returnFocusTo={editing.opener}
-          notice={editing.failed?.line ?? null}
-          tokenOnly={editing.enableAfterSave}
-          enableAfterSave={editing.enableAfterSave}
-          fence={editingFence}
-          onSaved={(outcome) => {
-            props.onIssue(
-              outcome === "refused" || outcome === "unknown"
-                ? {
-                    kind: "refused",
-                    line:
-                      outcome === "unknown"
-                        ? `Token saved. Couldn't confirm whether ${connectorDisplayName(editing.server)} is on. Refresh and check.`
-                        : `Token saved. ${connectorDisplayName(editing.server)} is off. Check its token and try turning it on again.`,
-                  }
-                : null,
-            );
-          }}
+        <EditingDialog
+          editing={editing}
+          fence={renderedToolsFence(
+            props.combined,
+            editing.server,
+            props.listed,
+          )}
+          onIssue={props.onIssue}
           onClose={props.onCloseEditing}
         />
       ) : null}
@@ -946,7 +988,8 @@ function EnvironmentMcpServers({
     target: Exclude<ConnectorPress["target"], { kind: "github" }>,
     label: string,
     entry: ConnectorCatalogueEntry | undefined,
-    opener: HTMLElement | null,
+    /** "form": the open form says how it ended, and no other opens on it. */
+    opener: HTMLElement | "form" | null,
   ): void => {
     if (environmentId === null || !pageCurrent()) return;
     const pressId = startPress();
@@ -996,8 +1039,9 @@ function EnvironmentMcpServers({
           failed,
         });
         if (
-          code !== "oauth_client_unconfigured" &&
-          code !== "connector_credential_conflict"
+          opener === "form" ||
+          (code !== "oauth_client_unconfigured" &&
+            code !== "connector_credential_conflict")
         )
           return;
         const existing =
@@ -1301,16 +1345,42 @@ function EnvironmentMcpServers({
     });
   };
   const onAddCustom = canEdit
-    ? (startingName: string, opener: HTMLElement): void => {
+    ? (text: string, opener: HTMLElement): void => {
         startPress();
-        setAdding({ startingName, opener });
+        setAdding({ text, opener });
       }
     : null;
+  const connectFromForm = (target: ConnectorFormTarget): void => {
+    // Its row must be in sight, whatever was searched for.
+    setSearch("");
+    if (target.kind === "custom") {
+      const { serverId, updatedAt, name: label } = target;
+      begin({ kind: "custom", serverId, updatedAt }, label, undefined, "form");
+      return;
+    }
+    if (target.catalogueId === "github") {
+      github.connect(null);
+      return;
+    }
+    const listing = listings.find(({ key }) => key === target.catalogueId);
+    if (listing !== undefined && adding !== null)
+      pressConnector(listing, adding.opener);
+  };
   const writeDialogs = (
     <ConnectorWriteDialogs
       disconnect={disconnect}
       onCloseDisconnect={() => setDisconnect(null)}
       adding={adding}
+      offered={offeredServices(
+        listings,
+        github,
+        githubServers.managed.length + githubServers.legacy.length,
+      )}
+      onConnect={connectFromForm}
+      onAdded={() => {
+        setIssue(null);
+        setSearch("");
+      }}
       onCloseAdding={() => setAdding(null)}
       fallback={dialogs.fallback}
       combined={combined}

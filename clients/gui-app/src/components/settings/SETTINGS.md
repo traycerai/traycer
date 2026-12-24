@@ -1271,9 +1271,22 @@ that needs none, it removes the server, or disconnects the whole service where
 its events are connected. Someone who can't change connectors sees tiles that
 can't be pressed, and Tools read-only. Tool names on this page truncate, with the
 full name on hover; a provider tab's tool names still wrap.
-Add (`mcp-server-dialog.tsx`) writes `mcpServers.put@1.1`; a remote server's
-Secret is picked from the configuration's secrets or typed, and a command
-server is refused one. Remove asks first, naming where the server goes from,
+Add and edit are one form (`mcp-server-dialog.tsx`). What it reads from a paste,
+what it shows and every word of it come from the protocol's
+`custom-connector-form.ts` and its neighbours, which the dashboard's form shares;
+`use-custom-connector-form.ts` joins them to the requests, the browser sign-in
+and the cursor. It asks authn how a new address signs in (`mcp-servers/check`)
+with the address alone, and tries a key only when the person presses Add or
+Save. A typed key, a header's value and the address are handed over once, at the
+send (`useSubmittedSecretInput`), and are in no mutation's variables. An edit
+reads only the names of what is saved (`mcp-servers/:id/sign-in`). A connector
+that signs in through the browser is saved first, without an item, and the form
+waits on the sign-in it started, with the buttons of its row
+(`connector-attempt.tsx`); a second Connect changes that same connector. An edit
+to Browser login only saves: its row then offers Connect. `ConnectorKeyDialog` is
+the same form with only the key, for a service that takes nothing else. What a
+form holds lives above its dialog, whose inside the app unmounts while the page
+is out of sight. Remove asks first, naming where the server goes from,
 and says whether its secret stays on Secrets (picked) or is deleted with it
 (added with the server, `credential.owned`).
 

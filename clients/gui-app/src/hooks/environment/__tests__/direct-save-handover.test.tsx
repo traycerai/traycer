@@ -2,11 +2,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useConfigurationMcpServerSave } from "@/hooks/environment/team/use-mcp-servers";
 import {
-  initialMcpServerForm,
-  mcpServerSave,
-} from "@/components/settings/environment/mcp-server-form";
+  useCustomConnectorSave,
+  type CustomConnectorSubmission,
+} from "@/hooks/environment/team/use-custom-connector";
 import { useEnvironmentUndoMutation } from "@/hooks/environment/use-environment-undo-mutation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -39,6 +38,24 @@ const item = {
   revision: 2,
   updatedAt: 1,
   writtenBy: { source: "user", hostId: null, hostName: null },
+};
+const connector: CustomConnectorSubmission = {
+  seen: null,
+  definition: {
+    name: "example",
+    transport: "http",
+    url: "https://example.test",
+    command: null,
+    args: [],
+  },
+  credential: { pat: null, customHeaders: null },
+  awaitsSignIn: false,
+  switchOn: false,
+};
+const newConnector = {
+  environmentId: "env-personal",
+  serverId: null,
+  fence: null,
 };
 let runtime: OwnEnvironmentAuthRuntime;
 let transport: OwnEnvironmentTransport;
@@ -159,21 +176,15 @@ describe("direct saves hand over", () => {
   it("MCP save waits for authn and then for the host", async () => {
     const { answerWrite, answerHost, hostSent, request } = holdAnswers();
     const { result } = renderHook(
-      () => useConfigurationMcpServerSave(() => ({ kind: "none" }), false),
+      () =>
+        useCustomConnectorSave(
+          () => connector,
+          () => true,
+        ),
       { wrapper },
     );
-    const save = mcpServerSave(
-      {
-        ...initialMcpServerForm(null),
-        name: "example",
-        url: "https://example.test",
-      },
-      null,
-      "env-personal",
-      null,
-    );
     let settled = false;
-    const mutation = result.current.mutateAsync(save).then((value) => {
+    const mutation = result.current.mutateAsync(newConnector).then((value) => {
       settled = true;
       return value;
     });
@@ -195,8 +206,8 @@ describe("direct saves hand over", () => {
     expect(await mutation).toEqual({
       outcome: "forbidden",
       reason: null,
-      serverId: null,
-      enableOutcome: null,
+      server: null,
+      switchedOn: null,
     });
   });
 
@@ -208,7 +219,10 @@ describe("direct saves hand over", () => {
       const { result } = renderHook(
         () => ({
           undo: useEnvironmentUndoMutation(),
-          mcp: useConfigurationMcpServerSave(() => ({ kind: "none" }), false),
+          mcp: useCustomConnectorSave(
+            () => connector,
+            () => true,
+          ),
         }),
         { wrapper },
       );
@@ -216,18 +230,7 @@ describe("direct saves hand over", () => {
       const run = () => {
         if (kind === "undo")
           return result.current.undo.mutateAsync({ noticeId });
-        return result.current.mcp.mutateAsync(
-          mcpServerSave(
-            {
-              ...initialMcpServerForm(null),
-              name: "example",
-              url: "https://example.test",
-            },
-            null,
-            "env-personal",
-            null,
-          ),
-        );
+        return result.current.mcp.mutateAsync(newConnector);
       };
       await expect(run()).rejects.toBeDefined();
       expect(request).not.toHaveBeenCalled();

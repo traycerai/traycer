@@ -20,6 +20,9 @@ const textareaVariants = cva(
         default: "px-2.5 py-2 text-ui md:text-ui-sm",
         sm: "px-2.5 py-2 text-ui-sm",
         xs: "px-2 py-1.5 text-ui-xs",
+        // As tall as an `Input` until its text wraps, for a field that takes
+        // one long line.
+        line: "min-h-8 resize-none overflow-hidden px-2.5 py-1.25 text-ui wrap-anywhere md:text-ui-sm",
         /**
          * The CODE type scale, which tracks the user's Appearance ▸ Code font
          * size (`--text-code-sm` is `var(--code-font-size, 12px)`).

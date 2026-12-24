@@ -15,12 +15,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { attemptPhase, attemptStatus } from "./connector-attempt-status";
 import {
   ConnectorLine,
   ConnectorRowHead,
   ConnectorRowPanel,
   ConnectorStatus,
-  type ConnectorTone,
 } from "./connector-list-row";
 import {
   canCancelReturn,
@@ -32,66 +32,6 @@ import {
 import { ConnectorReturnPicker } from "./connector-return-controls";
 import { useKnownConfigurationName } from "./mcp-servers-model";
 import { useReturnCode } from "./use-return-code";
-
-type AttemptPhase =
-  | "failed"
-  | "opening"
-  | "connecting"
-  | "checking"
-  | "cancelling"
-  | "cancel-failed"
-  | "choosing"
-  | "codes-spent"
-  | "browser-failed"
-  | "waiting";
-
-function attemptPhase(view: ReturnView): AttemptPhase {
-  const { kind } = view.state;
-  if (kind === "failed") return "failed";
-  if (view.doing === "cancelling") return "cancelling";
-  if (kind === "sites" || kind === "choose-github") return "choosing";
-  if (kind === "starting" || view.doing === "opening") return "opening";
-  if (view.doing === "connecting") return "connecting";
-  if (kind === "cancel-retry") return "cancel-failed";
-  if (kind !== "waiting") return "checking";
-  if (view.exhausted) return "codes-spent";
-  return view.browserFailed ? "browser-failed" : "waiting";
-}
-
-/** How an open attempt stands, in one line. */
-function attemptStatus(
-  view: ReturnView,
-  phase: Exclude<AttemptPhase, "failed">,
-  name: string,
-): { readonly tone: ConnectorTone; readonly line: string } {
-  switch (phase) {
-    case "opening":
-      return { tone: "busy", line: COPY.opening(name) };
-    case "connecting":
-      return { tone: "busy", line: COPY.connecting(name) };
-    case "checking":
-      return { tone: "busy", line: COPY.checking(name) };
-    case "cancel-failed":
-      return { tone: "failed", line: COPY.cancelFailed };
-    case "codes-spent":
-      return { tone: "failed", line: COPY.tooManyCodes };
-    case "browser-failed":
-      return { tone: "failed", line: COPY.browserFailed };
-    case "cancelling":
-    case "choosing":
-      return { tone: "busy", line: COPY.waiting(name) };
-    case "waiting": {
-      const line = view.second
-        ? COPY.oneMoreApproval(view.workspace)
-        : COPY.waiting(name);
-      const copied = view.state.kind === "waiting" && view.state.copied;
-      return {
-        tone: "busy",
-        line: copied ? `${line} · ${COPY.linkCopied}` : line,
-      };
-    }
-  }
-}
 
 /** Copies what the person can send to whoever has to act. */
 export function CopyMessageButton(props: {
@@ -152,7 +92,7 @@ function TroubleMenu(props: {
 }
 
 /** What can be done about an open attempt now. */
-function AttemptActions(props: {
+export function AttemptActions(props: {
   readonly view: ReturnView;
   readonly onEnterCode: () => void;
 }): ReactNode {
@@ -250,7 +190,7 @@ function shownReturnCode(typed: string): string {
 }
 
 /** Where the code from the browser's last page is typed. */
-function ReturnCodeEntry(props: {
+export function ReturnCodeEntry(props: {
   readonly view: ReturnView;
   readonly name: string;
   readonly onBack: () => void;
@@ -348,7 +288,7 @@ export function ConnectorAttempt(props: AttemptProps): ReactNode {
   const phase = attemptPhase(view);
   if (phase === "failed") return null;
   const entering = typing === view.phase && phase === "waiting";
-  const status = attemptStatus(view, phase, name);
+  const status = attemptStatus(view, phase, name, COPY.waiting(name));
   const notice = returnNotice(view);
   // Linear's admin-only page never returns here. The next start avoids it.
   const offersNonAdmin =
