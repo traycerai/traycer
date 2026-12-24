@@ -694,6 +694,20 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
   );
 
   bridge.handleInvoke(
+    RunnerHostInvoke.cancelSandboxSetupBuild,
+    async (_event, bearer: unknown, environmentId: unknown, input: unknown) => {
+      assertString(bearer, "cancelSandboxSetupBuild.bearer");
+      assertString(environmentId, "cancelSandboxSetupBuild.environmentId");
+      const approval = sandboxSetupApprovalSchema.parse(input);
+      return sandboxSetupBuildCalls.cancelSandboxSetupBuild(
+        bearer,
+        environmentId,
+        approval,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
     RunnerHostInvoke.useSandboxSetupBuild,
     async (
       _event,
