@@ -232,34 +232,35 @@ export type ChangeView =
 
 /**
  * What View shows of a run: the skill just before its first change beside the
- * version its last one made, or only the skill before one that left nothing of
- * it here (a removal, or a move to where this environment is not). Null for
- * any other change without a `version`, from a store that does not say what it
- * made.
+ * version its last one made. Null where the server did not say which that is.
  */
 export function viewOf(run: ChangeRun): ChangeView | null {
-  const { change, version } = run[0];
+  const { version } = run[0];
   const { before } = run[run.length - 1];
-  if (version !== null) return { before, after: version };
-  const leftNothing =
-    change.kind === "removed" || (change.kind === "changed" && change.places);
-  return leftNothing && before !== null ? { before, after: null } : null;
+  return version === undefined ? null : viewBetween(before, version);
 }
 
 /**
  * What View shows of a decision: what the admin decided on beside what they
- * decided against, or only the skill before a removal they accepted. Null for a
- * declined removal, which left the skill as it was.
+ * decided against. Null for a declined removal, which left the skill as it was.
  */
 export function viewOfDecision({
   outcome,
   before,
   version,
 }: SkillDecision): ChangeView | null {
-  if (version !== null) return { before, after: version };
-  return outcome === "accepted" && before !== null
-    ? { before, after: null }
-    : null;
+  return outcome === "declined" && version === null
+    ? null
+    : viewBetween(before, version);
+}
+
+/** Only the skill before where nothing of it is left, and null where nothing was. */
+function viewBetween(
+  before: string | null,
+  after: string | null,
+): ChangeView | null {
+  if (after !== null) return { before, after };
+  return before === null ? null : { before, after: null };
 }
 
 /** The bell's line for one environment, and its newest change's time. */

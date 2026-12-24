@@ -564,10 +564,10 @@ export const skillNameTakenSchema = z.object({
 const activityChangeSchema = z.object({
   /**
    * The version it made; null when it left nothing of the skill here (a
-   * removal, or a move to where this environment is not), and from a server
-   * from before it was sent.
+   * removal, or a move to where this environment is not). A server from before
+   * it was sent leaves it out.
    */
-  version: z.string().nullable().default(null),
+  version: z.string().nullable().optional(),
   /** The version used here just before it; null for a creation. */
   before: z.string().nullable(),
   at: z.number(),

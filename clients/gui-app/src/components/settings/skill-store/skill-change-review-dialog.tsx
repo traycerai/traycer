@@ -287,8 +287,8 @@ function HeaderMark(props: { readonly mark: SkillMark }): ReactNode {
       sideOffset={undefined}
       align="center"
     >
-      <Badge variant="muted" className="shrink-0">
-        {props.mark.label}
+      <Badge variant="muted" className="min-w-0 shrink">
+        <span className="truncate">{props.mark.label}</span>
       </Badge>
     </TooltipWrapper>
   );
