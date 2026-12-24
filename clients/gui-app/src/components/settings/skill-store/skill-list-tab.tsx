@@ -21,7 +21,13 @@ import {
 } from "./skill-list-view";
 import type { OpenOverList } from "./skill-open-selection";
 import { SkillTable } from "./skill-table";
-import { matchingRows, tableContents, ticksInTable } from "./skill-table-model";
+import {
+  markedForBot,
+  matchingRows,
+  placeValue,
+  tableContents,
+  ticksInTable,
+} from "./skill-table-model";
 
 interface SkillListTabProps {
   readonly environment: SkillsPickEnvironment;
@@ -53,14 +59,17 @@ function SkillList(
   props: SkillListTabProps & { readonly rows: readonly ListRow[] },
 ): ReactNode {
   const { environment, onView } = props;
-  const table = tableContents(environment, props.rows, props.view.offered);
+  const { openedFor } = props.view;
+  // Any change to "Who gets it" makes a new set, and the list is no longer
+  // about that bot.
+  const bot = openedFor?.who === props.view.ticks.who ? openedFor.bot : null;
+  const table = tableContents(
+    environment,
+    bot === null ? props.rows : markedForBot(bot, props.rows),
+    props.view.offered,
+  );
   const view = { ...props.view, ticks: ticksInTable(table, props.view.ticks) };
   const matching = matchingRows(table, view.search, view.ticks, null);
-  // Any change to "Who gets it" makes a new set, and the line goes with it.
-  const reachedBot =
-    view.openedFor?.who === props.view.ticks.who
-      ? view.openedFor.botName
-      : null;
   const searchField = useRef<HTMLInputElement>(null);
   // "Clear" goes with what it cleared, so the keyboard goes on from the
   // search. On a touch screen that would open the keyboard over the list.
@@ -106,9 +115,9 @@ function SkillList(
           {countWords(matching.length, table.rows.length)}
         </span>
       </div>
-      {reachedBot === null ? null : (
+      {bot === null ? null : (
         <p className="text-ui-sm wrap-anywhere text-muted-foreground">
-          Everything that reaches {reachedBot}.
+          Everything that reaches {placeValue(environment, bot).label}.
         </p>
       )}
       <SkillTable

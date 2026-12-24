@@ -42,7 +42,7 @@ export interface SkillListView {
   readonly offered: readonly TaskOrBotPlace[];
   /** The bot whose settings opened the list, and what that ticked in "Who gets it"; null otherwise. */
   readonly openedFor: {
-    readonly botName: string;
+    readonly bot: Extract<TaskOrBotPlace, { kind: "bot" }>;
     readonly who: ReadonlySet<string>;
   } | null;
   readonly sort: SkillSort;

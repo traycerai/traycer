@@ -509,8 +509,60 @@ export function viewForBot(bot: BotPick): SkillListView {
     ...OPENING_VIEW,
     ticks: { ...OPENING_VIEW.ticks, who },
     offered,
-    openedFor: { botName: bot.name, who },
+    openedFor: { bot: place, who },
   };
+}
+
+/**
+ * The rows with "not in use" as this bot has it. Of several skills with one
+ * name it gets the nearest: its own, its task's, the environment's, Traycer's,
+ * then Everywhere's. Two equally near keep the service's mark, which settles
+ * those. Rows that do not reach the bot stay as they are.
+ */
+export function markedForBot(
+  bot: BotPlace,
+  rows: readonly ListRow[],
+): readonly ListRow[] {
+  const nearest = new Map<string, ListRow>();
+  for (const row of rows) {
+    const held = nearest.get(row.name);
+    const ahead =
+      held === undefined ? -1 : distanceTo(bot, row) - distanceTo(bot, held);
+    if (ahead < 0 || (ahead === 0 && row.notInUse === null))
+      nearest.set(row.name, row);
+  }
+  return rows.map((row) => {
+    const used = nearest.get(row.name) ?? row;
+    const distance = distanceTo(bot, row);
+    return row.notInUse === null &&
+      distance !== Number.POSITIVE_INFINITY &&
+      distance > distanceTo(bot, used)
+      ? { ...row, notInUse: { usedInstead: used.skill } }
+      : row;
+  });
+}
+
+function distanceTo(bot: BotPlace, row: ListRow): number {
+  return Math.min(
+    ...row.places.map((place) => {
+      switch (place.kind) {
+        case "bot":
+          return placeKey(place) === placeKey(bot)
+            ? 0
+            : Number.POSITIVE_INFINITY;
+        case "factory":
+          return placeKey(place) === placeKey(taskOf(bot))
+            ? 1
+            : Number.POSITIVE_INFINITY;
+        case "environment":
+          return 2;
+        case "all_environments":
+          return 3;
+        case "all_users":
+          return 4;
+      }
+    }),
+  );
 }
 
 /** More tasks and bots than this, and the filter's list gets a search. */
