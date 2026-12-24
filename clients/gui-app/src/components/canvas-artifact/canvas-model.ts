@@ -278,6 +278,35 @@ export function noteDimensions(note: CanvasNote): {
     height: Math.max(12, note.h ?? (note.type === "title" ? 64 : 160)),
   };
 }
+/**
+ * A mark that is ink alone: an outline, a line or a pen stroke. Only its ink
+ * takes the pointer, so what it is drawn around stays in reach.
+ */
+export function isInkNote(note: CanvasNote): boolean {
+  return (
+    note.type === "rect" ||
+    note.type === "oval" ||
+    note.type === "line" ||
+    note.type === "arrow" ||
+    note.type === "pen"
+  );
+}
+const NOTE_QUOTE_NAMES = {
+  sticky: "note",
+  title: "text",
+  rect: "rectangle",
+  oval: "oval",
+  line: "line",
+  arrow: "arrow",
+  pen: "pen stroke",
+  image: "image",
+} as const;
+/** A drawn item as a comment quotes it, the way one quotes an element (`button "Pay now"`). */
+export function canvasNoteQuote(note: CanvasNote): string {
+  const name = NOTE_QUOTE_NAMES[note.type ?? "sticky"];
+  const text = (note.text ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+  return text.length === 0 ? name : `${name} "${text}"`;
+}
 /** "boards/sign-in.html" reads as "sign-in" when the agent gave no title. */
 export function boardName(path: string): string {
   return (path.split("/").at(-1) ?? path).replace(/\.html?$/i, "");

@@ -388,9 +388,11 @@ export function CanvasSelectionProvider(
             page: point.page,
             x: point.canvas.x,
             y: point.canvas.y,
-            label: "Pinned on canvas",
+            label: point.on ?? "Pinned on canvas",
           },
-          quotedText: "",
+          // The pin is a spot, so the quote is what tells a reader of the
+          // thread which drawn item it was put on.
+          quotedText: point.on ?? "",
           selection: null,
           retargeted: false,
           rect: { ...point.screen, width: 0, height: 0 },

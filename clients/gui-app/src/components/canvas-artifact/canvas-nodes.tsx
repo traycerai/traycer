@@ -464,8 +464,9 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
         visible={!readOnly && (selected || editing)}
       />
       <NodeResizer
-        handleClassName="z-10"
-        lineClassName="z-10"
+        // An ink mark's box lets the pointer through, and these take it back.
+        handleClassName="pointer-events-auto z-10"
+        lineClassName="pointer-events-auto z-10"
         isVisible={!actions.viewOnly && selected}
         minWidth={12}
         minHeight={12}
@@ -478,7 +479,11 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
         editing={editing}
         onEdit={() => actions.setEditingNote(data.path)}
         onCommit={(text) => {
-          if (text !== null) actions.setNoteText(data.path, text);
+          // A text label is its text and nothing else: left empty it would
+          // stay on the canvas as a placeholder nobody wrote.
+          if (type === "title" && (text ?? note.text ?? "").trim() === "")
+            actions.removeNote(data.path);
+          else if (text !== null) actions.setNoteText(data.path, text);
           actions.setEditingNote(null);
         }}
         onGrow={(height) => {

@@ -7,6 +7,17 @@ import { cn } from "@/lib/utils";
 import { CanvasImage } from "./canvas-image";
 import { penOutline } from "./canvas-geometry";
 import { noteDimensions } from "./canvas-model";
+/**
+ * Laid over a mark's ink to take the pointer for it: a 2-pixel line is too
+ * thin to press, and nothing else of the mark's box takes the pointer (see
+ * `isInkNote`).
+ */
+const INK_GRAB = {
+  fill: "none",
+  stroke: "transparent",
+  strokeWidth: 16,
+  pointerEvents: "stroke",
+} as const;
 function lineAxis(
   start: number,
   end: number | undefined,
@@ -22,6 +33,12 @@ function CanvasLine({ note }: { readonly note: CanvasNote }) {
   const horizontal = lineAxis(note.x ?? 0, note.x2, note.w ?? 200);
   const vertical = lineAxis(note.y ?? 0, note.y2, note.h ?? 160);
   const color = note.color ?? "var(--foreground)";
+  const ends = {
+    x1: horizontal.start,
+    y1: vertical.start,
+    x2: horizontal.end,
+    y2: vertical.end,
+  };
   return (
     <svg
       className="h-full w-full overflow-visible"
@@ -43,14 +60,12 @@ function CanvasLine({ note }: { readonly note: CanvasNote }) {
         </marker>
       </defs>
       <line
-        x1={horizontal.start}
-        y1={vertical.start}
-        x2={horizontal.end}
-        y2={vertical.end}
+        {...ends}
         stroke={color}
         strokeWidth={note.size ?? 2}
         markerEnd={note.type === "arrow" ? `url(#${markerId})` : undefined}
       />
+      <line {...ends} {...INK_GRAB} />
     </svg>
   );
 }
@@ -69,9 +84,25 @@ function CanvasShape({ note }: { readonly note: CanvasNote }) {
         aria-label="Pen stroke"
       >
         <path d={pen.path} fill={color} />
+        {/* The path outlines the stroke, so its inside is ink too. */}
+        <path d={pen.path} {...INK_GRAB} pointerEvents="all" />
       </svg>
     );
   }
+  const stroke = note.size ?? 2;
+  const box = {
+    x: 1,
+    y: 1,
+    width: Math.max(1, width - 2),
+    height: Math.max(1, height - 2),
+    rx: 4,
+  };
+  const oval = {
+    cx: width / 2,
+    cy: height / 2,
+    rx: Math.max(1, width / 2 - 2),
+    ry: Math.max(1, height / 2 - 2),
+  };
   return (
     <svg
       className="h-full w-full overflow-visible"
@@ -80,26 +111,15 @@ function CanvasShape({ note }: { readonly note: CanvasNote }) {
       aria-label={note.type}
     >
       {note.type === "rect" ? (
-        <rect
-          x="1"
-          y="1"
-          width={Math.max(1, width - 2)}
-          height={Math.max(1, height - 2)}
-          rx="4"
-          fill="none"
-          stroke={color}
-          strokeWidth={note.size ?? 2}
-        />
+        <>
+          <rect {...box} fill="none" stroke={color} strokeWidth={stroke} />
+          <rect {...box} {...INK_GRAB} />
+        </>
       ) : (
-        <ellipse
-          cx={width / 2}
-          cy={height / 2}
-          rx={Math.max(1, width / 2 - 2)}
-          ry={Math.max(1, height / 2 - 2)}
-          fill="none"
-          stroke={color}
-          strokeWidth={note.size ?? 2}
-        />
+        <>
+          <ellipse {...oval} fill="none" stroke={color} strokeWidth={stroke} />
+          <ellipse {...oval} {...INK_GRAB} />
+        </>
       )}
     </svg>
   );

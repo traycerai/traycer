@@ -40,10 +40,12 @@ import type { CanvasLayoutStorePort } from "./canvas-layout-store";
 import { useCanvasLayoutState } from "./use-canvas-layout";
 import {
   boardFrame,
+  canvasNoteQuote,
   canvasPageItems,
   canvasToolForKey,
   createCursorThrottle,
   isCanvasTextInput,
+  isInkNote,
   noteDimensions,
   type CanvasPoint,
   type CanvasTool,
@@ -718,6 +720,9 @@ function buildNoteFlowNode(input: {
     zIndex: input.zIndex,
     style: {
       visibility: input.activeFullscreen === null ? "visible" : "hidden",
+      // React Flow gives a node's whole box the pointer. A mark's box covers
+      // what it was drawn around, so only its ink takes it back.
+      ...(isInkNote(input.note) ? { pointerEvents: "none" as const } : {}),
     },
     data: {
       path: input.path,
@@ -1528,6 +1533,10 @@ function CanvasEditorSurface({
         if (viewOnly || activeStore.current !== store) return;
         if (Object.hasOwn(snapshot.notes, id)) store.setNoteText(id, text);
       },
+      removeNote: (id) => {
+        if (viewOnly || activeStore.current !== store) return;
+        if (Object.hasOwn(snapshot.notes, id)) store.removeNotes([id]);
+      },
       updateNote: (id, patch) => {
         if (Object.hasOwn(snapshot.notes, id))
           store.updateNote(id, patch, false);
@@ -1636,6 +1645,20 @@ function CanvasEditorSurface({
       return;
     setCommenting(next === "comment");
     if (next !== "comment") setTool(next);
+  };
+  // A comment-mode click outside the boards: on blank canvas, or on an item
+  // drawn there, which the thread then quotes.
+  const pinComment = (
+    event: { readonly clientX: number; readonly clientY: number },
+    on: string | null,
+  ): void => {
+    const screen = { x: event.clientX, y: event.clientY };
+    frameEvents?.onPaneComment?.({
+      screen,
+      canvas: toCanvas(screen),
+      page,
+      on,
+    });
   };
   const createNote = (note: CanvasNote): void => {
     const id = crypto.randomUUID();
@@ -1833,24 +1856,16 @@ function CanvasEditorSurface({
                     edges={[]}
                     nodeTypes={NODE_TYPES}
                     onNodesChange={changeNodes}
-                    onNodeClick={(_event, node) => {
-                      if (!readOnly && node.data.board !== null)
+                    onNodeClick={(event, node) => {
+                      if (readOnly) return;
+                      if (node.data.board !== null)
                         frameEvents?.onBoardSelect?.(node.data.path);
+                      else if (commentMode && node.data.note !== null)
+                        pinComment(event, canvasNoteQuote(node.data.note));
                     }}
                     onPaneClick={(event) => {
                       if (readOnly) return;
-                      if (
-                        activeTool === "comment" &&
-                        frameEvents?.commentsEnabled === true
-                      )
-                        frameEvents.onPaneComment?.({
-                          screen: { x: event.clientX, y: event.clientY },
-                          canvas: toCanvas({
-                            x: event.clientX,
-                            y: event.clientY,
-                          }),
-                          page,
-                        });
+                      if (commentMode) pinComment(event, null);
                       else if (activeTool === "select") {
                         frameEvents?.onBoardSelect?.(null);
                         clearNodeSelection();
