@@ -6,8 +6,8 @@ import { boxOf, fixture } from "./support/fixtures.ts";
 // breakpoint the heads hide and each row stacks, as the app's other tables in
 // Settings do. The real `ActivityTab` is mounted by the `skill-activity-narrow`
 // fixture over two changes and two pull requests, one of each by a bot with a
-// very long name, and a repository's update; `?width=` is the tab's width in
-// px.
+// very long name, a repository's update and a declined removal; `?width=` is
+// the tab's width in px.
 
 const HEADS = ["Skill", "What happened", "Who", "When"] as const;
 const LONG_BOT_NAME =
@@ -17,7 +17,7 @@ const NARROW_WIDTHS = [276, 360] as const;
 async function openActivity(page: Page, width: number): Promise<Locator> {
   await page.goto(`${fixture("skill-activity-narrow")}?width=${String(width)}`);
   const table = page.getByRole("table", { name: "Activity" });
-  // The head row and the five things that happened.
+  // The head row and the six things that happened.
   await expect(table.getByRole("row")).not.toHaveCount(0);
   await expect(table.getByText("Pull request #1234 merged")).toBeVisible();
   return table;
@@ -34,6 +34,7 @@ const ROWS = [
   "Created",
   "Pull request #7 raised",
   "Updated from tinyforge/agent-skills",
+  "Removal declined",
 ] as const;
 
 test("puts every row's cells under their heads in a wide table", async ({
@@ -109,7 +110,7 @@ async function isShownIn(part: Locator, clip: Locator): Promise<boolean> {
   );
 }
 
-test('keeps every row on one line in a 553px table, dropping "Proposed by" where it does not fit beside the name', async ({
+test('keeps every row on one line and one height in a 553px table, where "Proposed by" gives way on a raised pull request and stays on a merged one', async ({
   page,
 }) => {
   const table = await openActivity(page, 553);
@@ -128,20 +129,42 @@ test('keeps every row on one line in a 553px table, dropping "Proposed by" where
     }
   }
 
-  // Who did it has one line's room, which hides what wraps out of it. Neither
-  // name fits there with "Proposed by"; the short one fits alone, whole.
-  for (const [happened, proposer] of [
-    ["Pull request #1234 merged", LONG_BOT_NAME],
-    ["Pull request #7 raised", "Scribe"],
-  ] as const) {
-    const who = cellsOf(table, happened).nth(2);
-    const name = who.getByText(proposer, { exact: true });
-    const line = name.locator("..");
-    const lead = who.getByText("Proposed by", { exact: true });
-    await expect(name).toBeVisible();
-    expect(await isShownIn(name, line)).toBe(true);
-    expect(await isShownIn(lead, line)).toBe(false);
+  // The declined removal has no View to make it as high as the others.
+  const heights: number[] = [];
+  for (const happened of ROWS) {
+    const row = table.getByRole("row").filter({ hasText: happened });
+    heights.push((await boxOf(row)).height);
   }
+  expect(heights).toEqual(ROWS.map(() => heights[0]));
+
+  // Who did it has one line's room, which hides what wraps out of it. A short
+  // name that does not fit beside "Proposed by" stands alone on the row that
+  // raised the pull request.
+  const raiser = cellsOf(table, "Pull request #7 raised").nth(2);
+  const alone = raiser.getByText("Scribe", { exact: true });
+  const line = alone.locator("..");
+  await expect(alone).toBeVisible();
+  expect(await isShownIn(alone, line)).toBe(true);
+  expect(
+    await isShownIn(
+      raiser.getByText("Proposed by", { exact: true }),
+      line,
+    ),
+  ).toBe(false);
+  // Merged, the words stay, since the name alone would say who merged it: the
+  // name is cut instead, and whole on hover.
+  const merged = `Proposed by ${LONG_BOT_NAME}`;
+  const stayed = cellsOf(table, "Pull request #1234 merged")
+    .nth(2)
+    .getByText(merged, { exact: true });
+  await expect(stayed).toBeVisible();
+  expect(
+    await stayed.evaluate(
+      (element) => element.scrollWidth > element.clientWidth,
+    ),
+  ).toBe(true);
+  await stayed.hover();
+  await expect(page.getByRole("tooltip")).toHaveText(merged);
   // "What happened" gives up "Pull request" the same way.
   const what = cellsOf(table, "Pull request #1234 merged").nth(1);
   const number = what.getByText("#1234 merged", { exact: true });

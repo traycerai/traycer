@@ -23,7 +23,8 @@ import { createPageQueryClient } from "./page-query-client";
  * THE ACTIVITY TABLE AT A WIDE AND A NARROW WIDTH, in real Chrome.
  *
  * The real `ActivityTab` over two changes and two pull requests, some by a bot
- * with a very long name, and a repository's own update, whose words are long. Whether the columns sit under their heads, or a
+ * with a very long name, a repository's own update, whose words are long, and a
+ * declined removal, which has no View. Whether the columns sit under their heads, or a
  * row stacks and nothing runs over, is grid layout, which jsdom does not do.
  * `?width=<px>` is the tab's width.
  *
@@ -115,6 +116,28 @@ const ACTIVITY = {
           told: false,
         },
       ],
+    },
+  ],
+  decisions: [
+    {
+      request: "old-runbook-gone",
+      at: NOW - 110 * MINUTE,
+      outcome: "declined",
+      kind: "removal",
+      skillId: "old-runbook",
+      name: "old-runbook",
+      owner: { kind: "team", name: "Acme" },
+      before: "old-runbook-v1",
+      version: null,
+      by: {
+        person: "Dana",
+        avatarUrl: null,
+        bot: null,
+        source: null,
+        agent: null,
+      },
+      askedBy: BOT,
+      mine: false,
     },
   ],
   pullRequests: [
