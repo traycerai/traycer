@@ -44,6 +44,7 @@ import {
   canvasToolForKey,
   createCursorThrottle,
   isCanvasTextInput,
+  isInkNote,
   noteDimensions,
   type CanvasPoint,
   type CanvasTool,
@@ -799,6 +800,9 @@ function CanvasEditorSurface({
       ),
   );
   const [tool, setTool] = useState<CanvasTool>("select");
+  // The colour last picked for a drawing. The next one starts in it, so
+  // marking up a dark board does not mean recolouring every arrow.
+  const [inkColor, setInkColor] = useState<string | null>(null);
   // One board plays in place at a time. The state is ephemeral by design:
   // never persisted or synced, and a page switch or reload stops it.
   const [playingBoard, setPlayingBoard] = useState<string | null>(null);
@@ -1533,8 +1537,10 @@ function CanvasEditorSurface({
         if (Object.hasOwn(snapshot.notes, id)) store.removeNotes([id]);
       },
       updateNote: (id, patch) => {
-        if (Object.hasOwn(snapshot.notes, id))
-          store.updateNote(id, patch, false);
+        if (!Object.hasOwn(snapshot.notes, id)) return;
+        store.updateNote(id, patch, false);
+        if (patch.color !== undefined && isInkNote(snapshot.notes[id]))
+          setInkColor(patch.color);
       },
       growNoteHeight: (id, height) => {
         if (Object.hasOwn(snapshot.notes, id))
@@ -1643,7 +1649,8 @@ function CanvasEditorSurface({
   };
   const createNote = (note: CanvasNote): void => {
     const id = crypto.randomUUID();
-    store.addNote(id, { ...note, page });
+    const ink = inkColor !== null && isInkNote(note) ? { color: inkColor } : {};
+    store.addNote(id, { ...note, ...ink, page });
     if (!SELECT_AFTER_CREATE.has(note.type ?? "sticky")) return;
     // The new item replaces whatever was selected, so the note bar
     // describes it rather than the board picked before.
@@ -1988,6 +1995,7 @@ function CanvasEditorSurface({
                       <CanvasDrawingLayer
                         key={activeTool}
                         tool={activeTool}
+                        inkColor={inkColor ?? "var(--foreground)"}
                         viewport={viewport}
                         toCanvas={toCanvas}
                         onCreate={createNote}

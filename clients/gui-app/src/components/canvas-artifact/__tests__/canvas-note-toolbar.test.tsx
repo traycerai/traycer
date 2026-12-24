@@ -80,13 +80,10 @@ describe("CanvasNoteToolbar text size", () => {
     expect(updateNote).toHaveBeenCalledTimes(SIZE_BUTTONS.length);
   });
 
-  it.each(["rect", "oval", "line", "arrow", "pen", "image"] as const)(
-    "shows no toolbar for a %s",
-    (type) => {
-      mountToolbar({ type });
-      expect(screen.queryByRole("toolbar")).toBeNull();
-    },
-  );
+  it("shows no toolbar for an image", () => {
+    mountToolbar({ type: "image" });
+    expect(screen.queryByRole("toolbar")).toBeNull();
+  });
 });
 
 describe("CanvasNoteToolbar colour", () => {
