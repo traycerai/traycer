@@ -8,14 +8,13 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useFixSandboxSetup } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
+import type { SandboxSetupFix } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
 import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import { formatRelativeTimestamp } from "@/lib/relative-time";
 import { formatCredits } from "@/lib/sandboxes/sandbox-pricing";
 import { cn } from "@/lib/utils";
 import type { SandboxSetupSettings } from "./sandbox-setup-account";
 import { SandboxSetupError } from "./sandbox-setup-cards";
-import { SandboxSetupLogDialog } from "./sandbox-setup-log-dialog";
 import {
   approvedSetupBuild,
   platformName,
@@ -51,20 +50,16 @@ export interface SandboxSetupUseBuild {
 
 /** Every platform's builds in one list, newest first. */
 export function SandboxSetupBuilds(props: {
-  readonly environmentId: string;
   readonly platforms: readonly PlatformSetupSettings[];
   readonly now: number;
   readonly useBuild: SandboxSetupUseBuild;
-  readonly beforeFixOpen: (() => void) | null;
+  readonly fix: SandboxSetupFix;
+  readonly onOpenLog: (buildId: string) => void;
 }) {
   const { useBuild } = props;
   const [shownCount, setShownCount] = useState(shownAtOnce);
   const { userId } = useSandboxSetupIdentity();
-  // The open log and the fix are held here, not in a row: a newer build can
-  // push theirs out of the shown rows. The log stays open, and the fix's task
-  // still opens once its log is ready.
-  const [openLogBuildId, setOpenLogBuildId] = useState<string | null>(null);
-  const { fixFor, pendingBuildId, failedBuildId } = useFixSandboxSetup(props);
+  const { fixFor, pendingBuildId, failedBuildId } = props.fix;
   const builds = props.platforms
     .flatMap((platform) =>
       platform.builds.map((build) => ({ build, platform })),
@@ -102,7 +97,7 @@ export function SandboxSetupBuilds(props: {
                   : null
               }
               pendingUseId={useBuild.pendingBuildId}
-              onOpenLog={() => setOpenLogBuildId(build.buildId)}
+              onOpenLog={() => props.onOpenLog(build.buildId)}
             />
           );
         })}
@@ -124,13 +119,6 @@ export function SandboxSetupBuilds(props: {
         <SandboxSetupError operation="load" />
       )}
       {useBuild.failed ? <SandboxSetupError operation="save" /> : null}
-      {openLogBuildId === null ? null : (
-        <SandboxSetupLogDialog
-          environmentId={props.environmentId}
-          buildId={openLogBuildId}
-          onClose={() => setOpenLogBuildId(null)}
-        />
-      )}
     </>
   );
 }

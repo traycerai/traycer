@@ -2,6 +2,7 @@ import "../../../../../__tests__/test-browser-apis";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { preparePendingBrowserTile } from "@/lib/browser-view/tiles/pending-browser-tab";
+import { makeSnapshotTextDiffTile } from "@/lib/chat/snapshot-diff-tile";
 import {
   fakePrepareOpenTab,
   independentScope,
@@ -289,6 +290,47 @@ describe("buildDesktopProjectionPatch", () => {
         ? patchedTile.pending?.requestId
         : undefined,
     ).toBe(request.requestId);
+  });
+
+  /** A tab showing two texts it carries, beside a chat in the same pane. */
+  function openTextDiffBesideChat() {
+    const node = makeSnapshotTextDiffTile({
+      hostId: "host-1",
+      chatId: CHAT_A.id,
+      textId: "setup-script:version-1",
+      filePath: "setup.sh",
+      beforeContent: "echo text-before",
+      afterContent: "echo text-after",
+      title: "Setup script",
+    });
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, CHAT_A);
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, node);
+  }
+
+  it("never saves a text diff tab: neither text is written, and a reload drops it alone", () => {
+    openTextDiffBesideChat();
+
+    const echo = echoSnapshot();
+    const written = JSON.stringify(echo.canvasByTabId);
+    expect(written).not.toContain("text-before");
+    expect(written).not.toContain("text-after");
+
+    const reloaded = parseCanvasByTabId(echo.canvasByTabId)[TAB_ID];
+    expect(Object.keys(reloaded.tilesByInstanceId)).toEqual([
+      CHAT_A.instanceId,
+    ]);
+  });
+
+  it("keeps the live text diff tab across the echo of its own write", () => {
+    openTextDiffBesideChat();
+    const before = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+
+    const patch = buildDesktopProjectionPatch(
+      useEpicCanvasStore.getState(),
+      echoSnapshot(),
+    );
+
+    expect(patch.canvasByTabId?.[TAB_ID]).toBe(before);
   });
 
   it("control: parsing the raw echo alone (no live state) still drops the pending tile and its slot", () => {

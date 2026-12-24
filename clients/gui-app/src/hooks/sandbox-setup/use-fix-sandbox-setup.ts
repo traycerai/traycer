@@ -12,7 +12,7 @@ import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys
 
 const fixPrompt = "The build of this environment's setup failed. Fix it.";
 
-interface SandboxSetupFix {
+export interface SandboxSetupFix {
   /** The press that fixes a build; null while no task can be opened for it. */
   readonly fixFor: (build: SandboxSetupBuild) => (() => void) | null;
   readonly pendingBuildId: string | null;

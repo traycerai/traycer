@@ -6256,10 +6256,10 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     );
     expect(before).toContain("different");
     mount();
-    await waitFor(() =>
-      expect(
-        usePendingSandboxSendStore.getState().sends[SEND_ID],
-      ).toBeUndefined(),
+    // The recovery draft hashes the crop's bytes first.
+    await untilLanded(
+      () =>
+        !Object.hasOwn(usePendingSandboxSendStore.getState().sends, SEND_ID),
     );
     expect(localStorage.getItem(returnedOwnerKey)).toBe(before);
     const separate = useLandingDraftStore

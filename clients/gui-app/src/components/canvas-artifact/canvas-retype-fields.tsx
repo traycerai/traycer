@@ -1,4 +1,5 @@
 import { useState, useSyncExternalStore } from "react";
+import { savedTid } from "@/lib/comments/board-file-order";
 import type { CanvasElementLocator } from "@/lib/sandbox/canvas-bridge";
 import { cn } from "@/lib/utils";
 import {
@@ -39,10 +40,11 @@ interface KeptField extends RetypeField {
 }
 
 /**
- * Whether the board has a text that was sent and never answered. Only an id
- * finds the same element in another version: at the place of one without, there
- * can be a different element by now, and the typed text would go with the field.
- * The version it was sent on says nothing: a text typed back is in it already.
+ * Whether the board has a text that was sent and never answered. Only an id the
+ * file has finds the same element in another version: at the place of one
+ * without, there can be a different element by now, and the typed text would go
+ * with the field. The version it was sent on says nothing: a text typed back is
+ * in it already.
  */
 function hasUnansweredText(
   { selection, unanswered, sentOn }: KeptField,
@@ -52,7 +54,7 @@ function hasUnansweredText(
     unanswered === null ||
     document === undefined ||
     document.sha256 === sentOn ||
-    selection.element.tid === null
+    savedTid(selection.element.tid) === null
   )
     return false;
   const element = canvasSourceElement(document, selection.element);
@@ -68,7 +70,9 @@ async function readRetypeText(
     const entry = registry.get(selection.boardPath);
     return entry.bridge === request.bridge && entry.sha256 === request.sha256;
   };
-  const { tid, marker } = request.element;
+  const { marker } = request.element;
+  // A comment that failed takes the id it had put on the element with it.
+  const tid = savedTid(request.element.tid);
   let locator: CanvasElementLocator;
   if (tid !== null) locator = { tid };
   else if (marker !== null) locator = { marker };
@@ -176,7 +180,11 @@ export function CanvasRetypeFields({
           onSaved={(sha256After) => {
             // An edit that changed nothing brings no version to wait for.
             if (sha256After === registry.get(boardPath).sha256) close(field);
-            else keep(field, { saved: true });
+            else
+              keep(field, {
+                saved: true,
+                sentOn: registry.get(boardPath).sha256,
+              });
           }}
         />
       ))}

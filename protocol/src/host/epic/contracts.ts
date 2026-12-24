@@ -44,7 +44,9 @@ import {
   createCommentThreadRequestSchemaPreCanvasPoint,
   createCommentThreadRequestSchemaPreAnchor,
   createCommentThreadRequestSchemaPreHtml,
+  createCommentThreadRequestSchemaPreIds,
   createCommentThreadResponseSchema,
+  createCommentThreadResponseSchemaPreIds,
   createEpicRequestSchema,
   createEpicRequestSchemaV12,
   createEpicRequestSchemaV13,
@@ -1214,7 +1216,7 @@ export const epicCreateCommentThreadV10 = defineRpcContract({
   method: "epic.createCommentThread",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: createCommentThreadRequestSchemaPreHtml,
-  responseSchema: createCommentThreadResponseSchema,
+  responseSchema: createCommentThreadResponseSchemaPreIds,
 });
 
 /** 1.1 adds the new artifact kinds; 1.0 keeps its frozen schemas. */
@@ -1222,7 +1224,7 @@ export const epicCreateCommentThreadV11 = defineRpcContract({
   method: "epic.createCommentThread",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: createCommentThreadRequestSchemaPreAnchor,
-  responseSchema: createCommentThreadResponseSchema,
+  responseSchema: createCommentThreadResponseSchemaPreIds,
 });
 export const epicCreateCommentThreadUpgradeV10ToV11 = defineUpgradePath<
   typeof epicCreateCommentThreadV10,
@@ -1239,7 +1241,7 @@ export const epicCreateCommentThreadV12 = defineRpcContract({
   method: "epic.createCommentThread",
   schemaVersion: { major: 1, minor: 2 } as const,
   requestSchema: createCommentThreadRequestSchemaPreCanvasPoint,
-  responseSchema: createCommentThreadResponseSchema,
+  responseSchema: createCommentThreadResponseSchemaPreIds,
 });
 export const epicCreateCommentThreadUpgradeV11ToV12 = defineUpgradePath<
   typeof epicCreateCommentThreadV11,
@@ -1259,8 +1261,8 @@ export const epicCreateCommentThreadUpgradeV11ToV12 = defineUpgradePath<
 export const epicCreateCommentThreadV13 = defineRpcContract({
   method: "epic.createCommentThread",
   schemaVersion: { major: 1, minor: 3 } as const,
-  requestSchema: createCommentThreadRequestSchema,
-  responseSchema: createCommentThreadResponseSchema,
+  requestSchema: createCommentThreadRequestSchemaPreIds,
+  responseSchema: createCommentThreadResponseSchemaPreIds,
 });
 export const epicCreateCommentThreadUpgradeV12ToV13 = defineUpgradePath<
   typeof epicCreateCommentThreadV12,
@@ -1270,6 +1272,27 @@ export const epicCreateCommentThreadUpgradeV12ToV13 = defineUpgradePath<
   to: epicCreateCommentThreadV13.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
+});
+
+/**
+ * 1.4 adds the caller's ids, the element id insert and the comment's id in the
+ * answer; 1.3 keeps its frozen schemas.
+ */
+export const epicCreateCommentThreadV14 = defineRpcContract({
+  method: "epic.createCommentThread",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  requestSchema: createCommentThreadRequestSchema,
+  responseSchema: createCommentThreadResponseSchema,
+});
+export const epicCreateCommentThreadUpgradeV13ToV14 = defineUpgradePath<
+  typeof epicCreateCommentThreadV13,
+  typeof epicCreateCommentThreadV14
+>({
+  from: epicCreateCommentThreadV13.schemaVersion,
+  to: epicCreateCommentThreadV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  // Empty equals no id a caller sent, so it never confirms one.
+  upgradeResponse: (response) => ({ ...response, commentId: "" }),
 });
 
 export const epicReplyToCommentThreadV10 = defineRpcContract({

@@ -371,7 +371,10 @@ describe("<PptxPreview />", () => {
   it("posts on linked text, restores keyboard focus on Escape, and opens a pinned thread", async () => {
     stubFetchWith(buildPptx(DECK));
     const scope = comments.scope;
-    const createThread = vi.fn(() => ({ threadId: "posted" }));
+    const createThread = vi.fn(() => ({
+      threadId: "posted",
+      commentId: "comment-1",
+    }));
     const host = createKeyedLostAnswerHost("pool", () => ({
       "epic.createCommentThread": createThread,
       "epic.listCollaborators": () => ({

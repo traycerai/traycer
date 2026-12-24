@@ -265,6 +265,7 @@ function endpointWithBehavior(
       return (
         behavior.createThread?.(params) ?? {
           threadId: `thread-${hostId}`,
+          commentId: `comment-${hostId}`,
         }
       );
     },
@@ -1084,7 +1085,10 @@ describe("a framed create settling after a session handover", () => {
 
       committedThreads = [threadWire("thread-committed")];
       await act(async () => {
-        originalReply.resolve({ threadId: "thread-committed" });
+        originalReply.resolve({
+          threadId: "thread-committed",
+          commentId: "comment-thread-committed",
+        });
         await originalReply.promise;
       });
       const key = commentThreadsQueryKey(

@@ -251,7 +251,6 @@ export interface LandingSendsLedger {
     earlierEditIds: ReadonlySet<string>,
     hasReceipt: (draftId: string) => boolean,
   ): "present" | "reinstalled" | "superseded";
-  occupyDraftSlot?(address: DraftTakeAddress, clearRevision: number): void;
   releaseDraftSlot?(
     address: DraftTakeAddress,
     draftId: string,
@@ -1139,16 +1138,6 @@ export class LandingSendStore {
       return this.acknowledgeDraftRestore(request.claim);
     if (request.kind === "read-chat-draft-return")
       return this.readChatDraftReturn(request);
-    if (request.kind === "occupy-draft-slot") {
-      const address = requestDraftAddress(request.accountId, request.address);
-      if (
-        address !== null &&
-        this.isCurrentDraftAccount(request.accountId) &&
-        !this.isRetiredAccount(request.accountId)
-      )
-        this.options.ledger.occupyDraftSlot?.(address, request.clearRevision);
-      return unchanged({ kind: "chat-draft-send-settled" });
-    }
     if (request.kind === "release-draft-slot") {
       const address = requestDraftAddress(request.accountId, request.address);
       if (

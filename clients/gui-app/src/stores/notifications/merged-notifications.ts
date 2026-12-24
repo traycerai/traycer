@@ -3357,6 +3357,7 @@ function navigationPayloadFromKnown(
         epicId: known.epicId,
         chatId: known.chatId,
         requestId: known.requestId,
+        requestBlockId: known.blockId,
       };
     case "agent_stalled":
     case "workspace_operation_failed":

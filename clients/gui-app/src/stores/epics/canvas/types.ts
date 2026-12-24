@@ -425,6 +425,9 @@ export interface GitDiffRepositoryContext {
  *   edits, which carry their hashes on the `artifact_operation` block (artifacts
  *   have no `file_change` block), so the card / change row can open the same
  *   merged diff full-screen in the canvas.
+ * - `snapshot-text`: the one kind that carries its two texts, for a change
+ *   whose content is in no snapshot store. It reads neither the chat nor its
+ *   host.
  */
 export interface SnapshotSegmentDiffTilePayload {
   readonly kind: "snapshot-segment";
@@ -469,6 +472,17 @@ export interface SnapshotHashDiffTilePayload {
   readonly title: string | null;
 }
 
+export interface SnapshotTextDiffTilePayload {
+  readonly kind: "snapshot-text";
+  readonly chatId: string;
+  /** What the texts are of; the tile's identity within the chat. */
+  readonly textId: string;
+  readonly filePath: string;
+  readonly beforeContent: string;
+  readonly afterContent: string;
+  readonly title: string;
+}
+
 export type GitDiffTilePayload =
   | GitDiffFileTilePayload
   | GitDiffBundleTilePayload;
@@ -477,7 +491,8 @@ export type SnapshotDiffTilePayload =
   | SnapshotSegmentDiffTilePayload
   | SnapshotCumulativeDiffTilePayload
   | SnapshotCumulativeBundleDiffTilePayload
-  | SnapshotHashDiffTilePayload;
+  | SnapshotHashDiffTilePayload
+  | SnapshotTextDiffTilePayload;
 
 export interface GitDiffTileRef {
   readonly id: string;

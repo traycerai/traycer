@@ -354,6 +354,7 @@ vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-actions", () => ({
     pendingAction: undefined,
     isError: false,
     data: undefined,
+    refusal: null,
   }),
 }));
 
@@ -839,7 +840,6 @@ describe("sandbox setup build failure in Settings", () => {
     });
     const repository = within(repositories).getByRole("listitem");
     expect(repository.textContent).toBe("acme/widgetBuild failed");
-    expect(within(repository).queryByRole("button")).toBeNull();
 
     const builds = screen.getByRole("region", { name: "Builds" });
     const rows = within(builds).getAllByRole("listitem");
@@ -1009,6 +1009,60 @@ describe("sandbox setup build failure in Settings", () => {
     const { drafts } = useLandingDraftStore.getState();
     expect(drafts).toHaveLength(1);
     expect(drafts[0].sandboxSetupFixFile).toMatchObject({
+      buildId: approvedFailure.buildId,
+    });
+  });
+
+  it.each([
+    { from: "the repository's row menu", fromRow: true },
+    { from: "the Builds list", fromRow: false },
+  ])("runs one fix when it is opened from $from", async ({ fromRow }) => {
+    state.logPages.set(null, {
+      text: "system step failed\n",
+      before: null,
+      detail: null,
+    });
+    const readStarted = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    state.logReadGate = () => {
+      readStarted.resolve();
+      return answer.promise;
+    };
+    const { approvedFailure } = renderSettingsWithFailedApproval(
+      "script",
+      null,
+      null,
+    );
+    const [buildMenu] = await findBuildMenus("Linux");
+    const repositoryMenu = await screen.findByRole("button", {
+      name: "Actions for acme/widget",
+    });
+    const [opened, other] = fromRow
+      ? [repositoryMenu, buildMenu]
+      : [buildMenu, repositoryMenu];
+    fireEvent.click(
+      within(openMenu(opened)).getByRole("menuitem", {
+        name: "Fix with an agent",
+      }),
+    );
+    await readStarted.promise;
+
+    const menu = openMenu(other);
+    const otherFix = within(menu).getByRole("menuitem", {
+      name: "Fix with an agent",
+    });
+    await waitFor(() =>
+      expect(otherFix.getAttribute("aria-disabled")).toBe("true"),
+    );
+    fireEvent.keyDown(menu, { key: "Escape" });
+
+    const draftOpened = nextActiveDraft();
+    answer.resolve();
+    await draftOpened;
+    const { drafts } = useLandingDraftStore.getState();
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0].sandboxSetupFixFile).toMatchObject({
+      versionId: approvedFailure.versionId,
       buildId: approvedFailure.buildId,
     });
   });
@@ -1318,8 +1372,10 @@ describe("sandbox setup task transcript projection", () => {
       </TestRouterProvider>,
     );
 
-    expect(await screen.findByText("The setup changed")).toBeTruthy();
-    fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+    expect(await screen.findByText("Setup changed")).toBeTruthy();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Ask the bot to update" }),
+    );
 
     const draftId = useLandingDraftStore.getState().activeDraftId;
     if (draftId === null) throw new Error("expected Update to open a draft");
@@ -1392,7 +1448,7 @@ describe("sandbox setup task transcript projection", () => {
         </QueryClientProvider>
       </TestRouterProvider>,
     );
-    await screen.findByText("The setup changed");
+    await screen.findByText("Setup changed");
     const title = screen.getByText(/^Setup for/);
     // Ordinary transcript text after the card, which find should reach.
     const control = document.createElement("p");
@@ -1483,6 +1539,9 @@ describe("sandbox setup task transcript projection", () => {
       </TestRouterProvider>,
     );
 
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Setup saved/ }),
+    );
     const fixButton = await screen.findByRole("button", {
       name: "Fix with an agent",
     });
@@ -1729,6 +1788,7 @@ function outOfDateProposalRead(): SandboxSetupProposalRead {
         script: "#!/bin/sh\necho proposed\n",
         needsSecrets: false,
         repositories,
+        repositoryVersions: [],
         card: {
           summary: "Install tools",
           installed: [],

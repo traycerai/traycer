@@ -612,6 +612,7 @@ import {
   makeSnapshotCumulativeBundleDiffTile,
   makeSnapshotCumulativeDiffTile,
   makeSnapshotHashDiffTile,
+  makeSnapshotTextDiffTile,
   makeSnapshotSegmentDiffTile,
   withSnapshotDiffChatHost,
 } from "@/lib/chat/snapshot-diff-tile";
@@ -3555,6 +3556,8 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
       },
       hash: (request) =>
         rowTarget(makeSnapshotHashDiffTile({ ...chat, ...request })),
+      text: (request) =>
+        rowTarget(makeSnapshotTextDiffTile({ ...chat, ...request })),
     };
   }, [
     diffChatHostId,

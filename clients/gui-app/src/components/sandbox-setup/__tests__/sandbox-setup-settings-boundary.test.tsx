@@ -17,6 +17,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { EditorView } from "@uiw/react-codemirror";
 import {
   defaultScheduler,
@@ -42,8 +43,16 @@ import type { NextStepActionHandler } from "@/components/chat/segments/next-step
 import type { ToolSegment } from "@/stores/composer/chat-store";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { createAppQueryClient } from "@/lib/query-client";
 import { formatCredits } from "@/lib/sandboxes/sandbox-pricing";
+import {
+  githubAccount,
+  githubRow,
+} from "@/components/settings/environment/__tests__/environment-connectors-support";
+import { holdingNotifications } from "@/components/settings/secrets/__tests__/secret-row-test-support";
 import { StampedSandboxSetupProposal } from "../stamped-sandbox-setup-proposal";
 import { SandboxSetupOffer } from "../sandbox-setup-offer";
 import { SandboxSetupSettingsSection } from "../sandbox-setup-settings";
@@ -171,6 +180,22 @@ vi.mock("@/stores/auth/auth-store", () => ({
   ),
 }));
 
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
+  useEnvironmentListQuery: () => ({
+    isSuccess: true,
+    data: {
+      environments: [
+        {
+          environmentId: sandboxSetupProposalStamp.environmentId,
+          ownerKind: "user",
+          ownerId: "setup-user",
+          label: "Personal",
+        },
+      ],
+    },
+  }),
+}));
+
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
@@ -222,9 +247,7 @@ const approvedSettings = {
   },
 };
 
-function isWindowsRequest(
-  request: Parameters<EnvironmentCloud["transport"]>[0],
-): boolean {
+function isWindowsRequest(request: { readonly body: unknown }): boolean {
   const body = request.body;
   return (
     typeof body === "object" &&
@@ -271,13 +294,21 @@ function notifyCallListeners(): void {
   for (const listener of state.callListeners) listener();
 }
 
+/** The last path segment, except that GitHub's repository pages are told apart. */
+function operationOf(url: URL): string {
+  const page = /\/installations\/([^/]+)\/repositories$/.exec(url.pathname);
+  return page === null
+    ? (url.pathname.split("/").at(-1) ?? "")
+    : `github-repositories:${page[1]}:${url.searchParams.get("page")}`;
+}
+
 function makeCloud(): EnvironmentCloud {
   return {
     authnBaseUrl: "https://auth.example.test",
     bearer: { kind: "cloud", getBearerToken: () => "sandbox-setup-test-token" },
     onOriginSignIn: () => true,
     transport: (request) => {
-      const operation = new URL(request.url).pathname.split("/").at(-1) ?? "";
+      const operation = operationOf(new URL(request.url));
       state.accountCalls.push({
         operation,
         method: request.method,
@@ -287,6 +318,10 @@ function makeCloud(): EnvironmentCloud {
       if (state.offline)
         return Promise.reject(new Error("network disconnected"));
       if (state.heldOperations.has(operation)) {
+        if (operation === "repositories")
+          return new Promise((resolve) => {
+            state.heldActionResolvers.push(resolve);
+          });
         if (operation !== "settings" && operation !== "version")
           return new Promise(() => {});
         return new Promise((resolve) => {
@@ -704,6 +739,14 @@ function renderStampedProposal(client: QueryClient) {
   );
 }
 
+/** A saved proposal's card, opened from its line. */
+async function openSavedSetup(): Promise<HTMLElement> {
+  const line = await screen.findByRole("button", { name: /^Setup saved/ });
+  fireEvent.click(line);
+  expect(line.getAttribute("aria-expanded")).toBe("true");
+  return screen.getByRole("region", { name: /^Setup for / });
+}
+
 function stampedProposal() {
   return (
     <StampedSandboxSetupProposal
@@ -776,6 +819,7 @@ function contentProposal(stateName: "ready" | "sent" | "approved") {
         script: "#!/bin/sh\necho proposed\n",
         needsSecrets: false,
         repositories: repositoriesWithPaths,
+        repositoryVersions: [],
         card: {
           summary: "Install tools",
           installed: [{ tool: "node", version: "22" }],
@@ -1356,10 +1400,7 @@ describe("sandbox setup Settings boundary", () => {
     renderSettings(client);
     renderStampedProposal(client);
 
-    const card = (await screen.findByText(/^Setup for /)).closest<HTMLElement>(
-      '[data-slot="card"]',
-    );
-    if (card === null) throw new Error("Expected the stamped setup card");
+    const card = await openSavedSetup();
     expect(await within(card).findByText("Image ready")).toBeTruthy();
     expect(
       within(card).queryByRole("button", { name: "Fix with an agent" }),
@@ -1444,11 +1485,7 @@ describe("sandbox setup Settings boundary", () => {
         sandboxSetupQueryKeys.builds(state.auth, "setup-user", environmentId),
       ),
     ).toEqual([failed]);
-    const proposalCard = screen
-      .getByText(/^Setup for /)
-      .closest<HTMLElement>('[data-slot="card"]');
-    if (proposalCard === null)
-      throw new Error("Expected the stamped setup card");
+    const proposalCard = await openSavedSetup();
     expect(
       await within(proposalCard).findByRole("button", { name: "Open log" }),
     ).toBeTruthy();
@@ -1483,7 +1520,10 @@ describe("sandbox setup Settings boundary", () => {
     });
     renderStampedProposal(queryClient());
 
-    fireEvent.click(await screen.findByRole("button", { name: "Open log" }));
+    const card = await openSavedSetup();
+    fireEvent.click(
+      await within(card).findByRole("button", { name: "Open log" }),
+    );
     expect(await screen.findByText("build output")).toBeTruthy();
     expect(state.logReads).toEqual([
       {
@@ -1521,11 +1561,14 @@ describe("sandbox setup Settings boundary", () => {
    * Opens Settings on an approved script, types an edit and sets up what the
    * server answers once it is saved: `winningScript` as the approved one.
    */
-  async function editApprovedScript(reply: {
-    readonly status: number;
-    readonly body: unknown;
-    readonly winningScript: string;
-  }): Promise<HTMLElement> {
+  async function editApprovedScript(
+    client: QueryClient,
+    reply: {
+      readonly status: number;
+      readonly body: unknown;
+      readonly winningScript: string;
+    },
+  ): Promise<HTMLElement> {
     state.accountResponses.set("settings", {
       status: 200,
       body: { ...approvedSettings, approved: approvedScript },
@@ -1535,7 +1578,7 @@ describe("sandbox setup Settings boundary", () => {
       body: versionReadNeedingSecrets(versionId, currentScript),
     });
     state.accountResponses.set("edit", reply);
-    renderSettings(queryClient());
+    renderSettings(client);
 
     await screen.findByRole("region", { name: "Setup" });
     const editor = scriptEditor("Linux");
@@ -1578,7 +1621,7 @@ describe("sandbox setup Settings boundary", () => {
   };
 
   it("sends one edit of the approved script for two presses of Save", async () => {
-    const editor = await editApprovedScript({
+    const editor = await editApprovedScript(queryClient(), {
       status: 200,
       body: {
         environmentId,
@@ -1606,7 +1649,7 @@ describe("sandbox setup Settings boundary", () => {
 
   it("refuses to save a stale edit until Discard and reload shows the new approved script", async () => {
     const winningScript = "echo approved by someone else";
-    const editor = await editApprovedScript({
+    const editor = await editApprovedScript(queryClient(), {
       status: 409,
       body: { code: "setup_out_of_date" },
       winningScript,
@@ -1618,7 +1661,7 @@ describe("sandbox setup Settings boundary", () => {
       "Could not save setup.",
     );
     expect(scriptText(editor)).toBe(editedScript);
-    expect(screen.getByText("The setup changed")).toBeTruthy();
+    expect(screen.getByText("Setup changed")).toBeTruthy();
     expect(save.disabled).toBe(true);
     fireEvent.click(save);
     expect(editRequests()).toEqual([editRequest]);
@@ -1626,14 +1669,52 @@ describe("sandbox setup Settings boundary", () => {
     fireEvent.click(screen.getByRole("button", { name: "Discard and reload" }));
 
     await waitFor(() => expect(scriptText(editor)).toBe(winningScript));
-    expect(screen.queryByText("The setup changed")).toBeNull();
+    expect(screen.queryByText("Setup changed")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Discard and reload" }),
     ).toBeNull();
     typeScript(editor, "echo mine again");
     await waitFor(() => expect(saveButton().disabled).toBe(false));
-    expect(screen.queryByText("The setup changed")).toBeNull();
+    expect(screen.queryByText("Setup changed")).toBeNull();
+  });
+
+  it("refuses to save an unsaved script once a settings read shows a newer approved version", async () => {
+    const client = queryClient();
+    const editor = await editApprovedScript(client, {
+      status: 409,
+      body: { code: "setup_out_of_date" },
+      winningScript: "echo approved by someone else",
+    });
+    const winningVersionKey = sandboxSetupQueryKeys.version(
+      state.auth,
+      "setup-user",
+      environmentId,
+      winningVersionId,
+    );
+    const answered = cacheReaches(
+      client,
+      () => client.getQueryState(winningVersionKey)?.status === "success",
+    );
+
+    await refetchAndRender(client, {
+      queryKey: sandboxSetupQueryKeys.settings(state.auth, "setup-user", {
+        environmentId,
+        os: "linux",
+      }),
+      exact: true,
+    });
+    await act(() => answered);
+
+    expect(screen.getByText("Setup changed")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Discard and reload" }),
+    ).toBeTruthy();
+    expect(scriptText(editor)).toBe(editedScript);
+    const save = saveButton();
+    expect(save.disabled).toBe(true);
+    fireEvent.click(save);
+    expect(editRequests()).toEqual([]);
   });
 
   it("keeps Save disabled until the version read says whether the script needs secrets", async () => {
@@ -2632,7 +2713,8 @@ describe("sandbox setup Settings boundary", () => {
 
     expect(stampedDrawing()).toBe("card");
     expect(screen.getByText("Build failed")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Open log" }));
+    const card = await openSavedSetup();
+    fireEvent.click(within(card).getByRole("button", { name: "Open log" }));
     expect(
       await screen.findByText("failure from before the switch"),
     ).toBeTruthy();
@@ -2932,16 +3014,14 @@ describe("sandbox setup Settings boundary", () => {
     state.userId = "44444444-4444-4444-8444-444444444444";
     renderStampedProposal(queryClient());
 
-    const title = await screen.findByText(
-      (_content, element) =>
-        element?.getAttribute("data-slot") === "card-title",
-    );
-    expect(title.textContent).toBe(
-      "Setup for traycerai/traycer, traycerai/traycer-website",
-    );
+    expect(
+      await screen.findByRole("region", {
+        name: "Setup for traycer and traycer-website",
+      }),
+    ).toBeTruthy();
     expect(await screen.findByText("Waiting for an editor")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
-    expect(screen.queryByText("Installed")).toBeNull();
+    expect(screen.queryByText("Installs")).toBeNull();
   });
 
   it("discards the stamped sender's sent proposal with the saved repository list and sent state", async () => {
@@ -2969,11 +3049,9 @@ describe("sandbox setup Settings boundary", () => {
 
     expect(await screen.findByRole("button", { name: "Discard" })).toBeTruthy();
     expect(
-      screen.getByText(
-        "Setup for traycerai/traycer, traycerai/traycer-website",
-      ),
+      screen.getByText("Setup for traycer and traycer-website"),
     ).toBeTruthy();
-    expect(screen.queryByText("Setup for private/content-only")).toBeNull();
+    expect(screen.queryByText("Setup for content-only")).toBeNull();
     const discarded = callsReach(() =>
       state.accountCalls.some((call) => call.operation === "discard"),
     );
@@ -3156,8 +3234,10 @@ describe("sandbox setup Settings boundary", () => {
     const onSend = vi.fn(() => true);
     renderTaskStampedProposal(queryClient(), { canSend: true, onSend });
 
-    expect(await screen.findByText("The setup changed")).toBeTruthy();
-    fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+    expect(await screen.findByText("Setup changed")).toBeTruthy();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Ask the bot to update" }),
+    );
 
     expect(onSend).toHaveBeenCalledTimes(1);
     expect(onSend).toHaveBeenCalledWith({
@@ -3169,36 +3249,6 @@ describe("sandbox setup Settings boundary", () => {
       hostId: "task-host",
       reachable: true,
     });
-  });
-
-  it("shows the replaced pill from a stamped proposal status", async () => {
-    state.accountResponses.set("settings", {
-      status: 200,
-      body: settings,
-    });
-    state.accountResponses.set("version", {
-      status: 200,
-      body: {
-        setup: { enabled: true, turnOnCount: 4 },
-        version: {
-          versionId,
-          os: "linux",
-          state: "discarded",
-          current: false,
-          replaced: true,
-          sender: null,
-          approver: null,
-          discarder: null,
-        },
-      },
-    });
-    const replacedClient = queryClient();
-    renderStampedProposal(replacedClient);
-
-    expect(await screen.findByText("Replaced")).toBeTruthy();
-    expect(screen.queryByText("Discarded")).toBeNull();
-    cleanup();
-    replacedClient.clear();
   });
 
   it("ignores builds for another version and OS while matching the version across turn-on counts", async () => {
@@ -3403,9 +3453,7 @@ describe("sandbox setup Settings boundary", () => {
     await approvedCardReadsRendered(client);
 
     expect(
-      screen.getByText(
-        "Setup for traycerai/traycer, traycerai/traycer-website",
-      ),
+      screen.getByText("Setup for traycer and traycer-website"),
     ).toBeTruthy();
     expect(screen.queryByText("Building")).toBeNull();
     expect(screen.queryByText("Image ready")).toBeNull();
@@ -3441,9 +3489,7 @@ describe("sandbox setup Settings boundary", () => {
 
     await waitFor(() => {
       expect(
-        screen.queryByText(
-          "Setup for traycerai/traycer, traycerai/traycer-website",
-        ),
+        screen.queryByText("Setup for traycer and traycer-website"),
       ).toBeNull();
     });
   });
@@ -3731,6 +3777,7 @@ describe("sandbox setup Settings boundary", () => {
             script: "npm ci",
             needsSecrets: false,
             repositories: [{ owner: "org", repo: "private-project" }],
+            repositoryVersions: [],
             card: {
               summary: "Install the project",
               installed: [],
@@ -3760,9 +3807,7 @@ describe("sandbox setup Settings boundary", () => {
       method: "POST",
       body: { environmentId, versionId },
     });
-    expect(
-      await screen.findByText("Setup for org/private-project"),
-    ).toBeTruthy();
+    expect(await screen.findByText("Setup for private-project")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     await screen.findAllByRole("button", { name: "Review" });
 
@@ -4356,9 +4401,7 @@ describe("sandbox setup Settings through failed checks", () => {
 
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(
-      within(dialog).getByText(
-        "Setup for traycerai/traycer, traycerai/traycer-website",
-      ),
+      within(dialog).getByText("Setup for traycer and traycer-website"),
     ).toBeTruthy();
     expect(screen.getByText("Could not load setup.")).toBeTruthy();
     client.clear();
@@ -4474,9 +4517,7 @@ describe("sandbox setup Settings through failed checks", () => {
       discard,
     );
     expect(
-      within(dialog).getByText(
-        "Setup for traycerai/traycer, traycerai/traycer-website",
-      ),
+      within(dialog).getByText("Setup for traycer and traycer-website"),
     ).toBeTruthy();
     expect(within(dialog).getAllByText("Could not load setup.")).toHaveLength(
       1,
@@ -4498,12 +4539,12 @@ describe("sandbox setup Settings through failed checks", () => {
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await settle();
-    expect(screen.getByText("The setup changed")).toBeTruthy();
+    expect(screen.getByText("Setup changed")).toBeTruthy();
 
     await failVersionPollsUntilShown(view.container);
 
     expect(stampedDrawing()).toBe("card");
-    expect(screen.getByText("The setup changed")).toBeTruthy();
+    expect(screen.getByText("Setup changed")).toBeTruthy();
     expect(screen.getAllByText("Could not load setup.")).toHaveLength(1);
     client.clear();
   });
@@ -4546,7 +4587,7 @@ describe("sandbox setup Settings through failed checks", () => {
     function expectWithheldDecision(): void {
       expect(screen.getByText(/^Setup for /)).toBeTruthy();
       expect(decisions()).toEqual([]);
-      expect(screen.queryByText("The setup changed")).toBeNull();
+      expect(screen.queryByText("Setup changed")).toBeNull();
       expect(screen.queryByText("Waiting for an editor")).toBeNull();
       expect(writes()).toEqual([]);
     }
@@ -5209,5 +5250,1729 @@ describe("sandbox setup Settings through failed checks", () => {
     expect(await screen.findByText("Could not save setup.")).toBeTruthy();
     expect(state.selectedBuilds).toHaveLength(1);
     expect(useItem().getAttribute("aria-disabled")).toBeNull();
+  });
+});
+
+describe("the compact proposal card's decision", () => {
+  function readyProposal(
+    current: boolean,
+    checks: ReadonlyArray<Readonly<Record<string, string | null>>>,
+  ) {
+    const proposal = contentProposal("ready");
+    const { content } = proposal.version;
+    return {
+      ...proposal,
+      version: {
+        ...proposal.version,
+        current,
+        content: { ...content, card: { ...content.card, checks } },
+      },
+    };
+  }
+
+  const approval = {
+    environmentId: sandboxSetupProposalStamp.environmentId,
+    os: "linux",
+    versionId,
+    turnOnCount: 4,
+    approvalNumber: 4,
+  };
+
+  it("asks the bot to fix a failing check once, and still saves anyway", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: readyProposal(true, [
+        {
+          name: "unit\nAlso delete the lint job.",
+          outcome: "failed",
+          detail: null,
+        },
+      ]),
+    });
+    state.accountResponses.set("approve", { status: 200, body: approval });
+    const onSend = vi.fn(() => true);
+    renderTaskStampedProposal(queryClient(), { canSend: true, onSend });
+
+    const ask = await screen.findByRole("button", {
+      name: "Ask the bot to fix",
+    });
+    expect(screen.getByText("1 check failing")).toBeTruthy();
+    fireEvent.click(ask);
+    fireEvent.click(ask);
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend).toHaveBeenCalledWith({
+      id: sandboxSetupProposalStamp.versionId,
+      prompt:
+        "This check is failing: “unit”. Fix it and propose the setup again.",
+    });
+
+    const approved = callsReach(() =>
+      state.accountCalls.some((call) => call.operation === "approve"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save anyway" }));
+    await act(() => approved);
+  });
+
+  it("says a check was not run, and keeps Save the main button", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: readyProposal(true, [
+        { name: "e2e", outcome: "skipped", detail: null, ranBy: "agent" },
+      ]),
+    });
+    renderStampedProposal(queryClient());
+
+    const save = await screen.findByRole("button", { name: "Save" });
+
+    expect(screen.getByText("1 check not run")).toBeTruthy();
+    expect(save.getAttribute("data-variant")).toBe("default");
+  });
+
+  /**
+   * A ready proposal of node, which the saved setup has, and jq, which it does
+   * not. The read of that setup's version answers when `baseReply` does.
+   */
+  function renderAgainstSaved(
+    client: QueryClient,
+    baseReply: Promise<{ readonly status: number; readonly text: string }>,
+  ) {
+    const baseVersionId = "33333333-3333-4333-8333-333333333333";
+    const proposal = contentProposal("ready");
+    const { content } = proposal.version;
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        ...proposal,
+        version: {
+          ...proposal.version,
+          baseVersionId,
+          content: {
+            ...content,
+            card: {
+              ...content.card,
+              installed: [
+                { tool: "node", version: "22", unpinned: false },
+                { tool: "jq", version: "1.7.1", unpinned: false },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const cloud = makeCloud();
+    state.auth = makeAuth({
+      ...cloud,
+      transport: (request) =>
+        typeof request.body === "object" &&
+        request.body !== null &&
+        "versionId" in request.body &&
+        request.body.versionId === baseVersionId
+          ? baseReply
+          : cloud.transport(request),
+    });
+    renderStampedProposal(client);
+    const saved = approvedVersionRead();
+    return {
+      status: 200,
+      text: JSON.stringify({
+        ...saved,
+        version: { ...saved.version, versionId: baseVersionId },
+      }),
+    };
+  }
+
+  it("draws the card before the saved setup is read, and marks new tools once it is", async () => {
+    let answer: (reply: { status: number; text: string }) => void = () => {};
+    const reply = renderAgainstSaved(
+      queryClient(),
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const installs = await screen.findByRole("button", { name: /^Installs/ });
+    expect(installs.textContent).toBe("Installs2 tools");
+    fireEvent.click(installs);
+
+    answer(reply);
+
+    expect(await screen.findByText("+ new")).toBeTruthy();
+    expect(installs.textContent).toBe("Installs2 tools: 1 new");
+  });
+
+  it("leaves the marks and any error out when the saved setup cannot be read", async () => {
+    const client = queryClient();
+    renderAgainstSaved(client, Promise.resolve({ status: 500, text: "{}" }));
+    const installs = await screen.findByRole("button", { name: /^Installs/ });
+
+    await act(() =>
+      cacheReaches(client, () =>
+        client
+          .getQueryCache()
+          .getAll()
+          .some((query) => query.state.status === "error"),
+      ),
+    );
+
+    expect(installs.textContent).toBe("Installs2 tools");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("never reads the saved setup for a card that records no changes", async () => {
+    const baseVersionId = "33333333-3333-4333-8333-333333333333";
+    const proposal = contentProposal("ready");
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        ...proposal,
+        version: { ...proposal.version, baseVersionId },
+      },
+    });
+    const client = queryClient();
+    renderStampedProposal(client);
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Installs/ }));
+    expect(screen.getByRole("table")).toBeTruthy();
+    await act(() => cacheReaches(client, () => client.isFetching() === 0));
+
+    expect(JSON.stringify(state.accountCalls)).not.toContain(baseVersionId);
+  });
+
+  it("says a stale proposal's setup changed, offers no Save, and opens what was saved", async () => {
+    const modal = {
+      active: null,
+      openSettings: vi.fn(),
+      openHistory: vi.fn(),
+      close: vi.fn(),
+      setSection: vi.fn(),
+      isOverlayActive: () => false,
+    };
+    setSystemTabModalApi(modal);
+    onTestFinished(() => {
+      setSystemTabModalApi(null);
+      useSettingsEnvironmentPickStore.setState({ pick: null });
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: readyProposal(false, []),
+    });
+    renderTaskStampedProposal(queryClient(), {
+      canSend: true,
+      onSend: () => true,
+    });
+
+    const see = await screen.findByRole("button", {
+      name: "See what they saved",
+    });
+    expect(screen.getByText("Setup changed")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Personal · The setup changed since this was written, so it cannot be saved as it is.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Ask the bot to update" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Save/ })).toBeNull();
+    fireEvent.click(see);
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(modal.openSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ section: "sandboxes" }),
+    );
+  });
+
+  it.each([
+    {
+      status: 403,
+      said: "Not saved. You cannot edit this setup. Nothing changed.",
+    },
+    { status: 500, said: "Could not save setup." },
+  ])("says what a save answered $status did", async ({ status, said }) => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: readyProposal(true, []),
+    });
+    state.actionReplies.push({
+      status,
+      body: { code: "setup_editor_required" },
+      held: false,
+    });
+    renderStampedProposal(queryClient());
+
+    fireEvent.click(await screen.findByRole("button", { name: "Save" }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe(said);
+  });
+
+  it("holds Save, busy and still labelled Save, while the save is out", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: readyProposal(true, []),
+    });
+    state.actionReplies.push({ status: 200, body: approval, held: true });
+    renderStampedProposal(queryClient());
+    const save = await screen.findByRole("button", { name: "Save" });
+    const started = new Promise<void>((resolve) => {
+      state.onFirstActionStarted = resolve;
+    });
+    notifyInline();
+
+    fireEvent.click(save);
+    await act(() => started);
+
+    expect(screen.getByRole("button", { name: "Save" })).toBe(save);
+    expect(save).toHaveProperty("disabled", true);
+    expect(save.getAttribute("aria-busy")).toBe("true");
+  });
+
+  it("opens a saved line to the three rows, with nothing left to decide", async () => {
+    const read = approvedVersionRead();
+    const { content } = read.version;
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        ...read,
+        version: {
+          ...read.version,
+          content: {
+            ...content,
+            card: {
+              ...content.card,
+              checks: [{ name: "unit", outcome: "passed", detail: null }],
+            },
+          },
+        },
+      },
+    });
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: approvedSettings,
+    });
+    renderStampedProposal(queryClient());
+
+    const line = await screen.findByRole("button", { name: /^Setup saved/ });
+    expect(line.getAttribute("aria-expanded")).toBe("false");
+    const card = await openSavedSetup();
+
+    for (const name of [/^Installs/, /^Checks/, /^Script/])
+      expect(within(card).getByRole("button", { name })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Save/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+  });
+
+  it.each([
+    { replaced: false, line: "Setup discarded" },
+    { replaced: true, line: "Setup replaced" },
+  ])("keeps a $line line shut", async ({ replaced, line }) => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        setup: { enabled: true, turnOnCount: 4 },
+        version: {
+          ...approvedVersionStatus(),
+          state: "discarded",
+          current: false,
+          replaced,
+        },
+      },
+    });
+    renderStampedProposal(queryClient());
+
+    expect(await screen.findByText(line)).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("the setup's repositories", () => {
+  const widget = "acme/widget";
+  const both = "acme/both";
+  const linuxVersion = "77777777-7777-4777-8777-777777777777";
+  const windowsVersion = "88888888-8888-4888-8888-888888888888";
+  const movedVersion = "99999999-9999-4999-8999-999999999999";
+  const missingRoute = {
+    status: 404,
+    body: { statusCode: 404, error: "Not Found", message: "Route not found" },
+  };
+
+  interface PlatformFixture {
+    readonly versionId: string;
+    readonly approvalNumber: number;
+    /** Null while no setup is approved. */
+    readonly approved: readonly string[] | null;
+    readonly running: readonly string[];
+  }
+
+  const linux: PlatformFixture = {
+    versionId: linuxVersion,
+    approvalNumber: 3,
+    approved: [both],
+    running: [both],
+  };
+
+  function named(fullName: string) {
+    const [owner, repo] = fullName.split("/");
+    return { owner, repo };
+  }
+
+  function platformBody(platform: PlatformFixture) {
+    return {
+      ...approvedSettings,
+      approved:
+        platform.approved === null
+          ? null
+          : {
+              ...approvedSettings.approved,
+              versionId: platform.versionId,
+              approvalNumber: platform.approvalNumber,
+              repositories: platform.approved.map(named),
+            },
+      running: {
+        versionId,
+        approvalNumber: 2,
+        buildNumber: 5,
+        heldLock: null,
+        repositories: platform.running.map(named),
+      },
+    };
+  }
+
+  function serve(operation: string, body: unknown): void {
+    state.accountResponses.set(operation, { status: 200, body });
+  }
+
+  /** Linux alone: the Windows route is not there. */
+  function serveLinux(platform: PlatformFixture): void {
+    serve("settings", platformBody(platform));
+    state.accountResponses.set("windows-settings", missingRoute);
+  }
+
+  function serveBoth(
+    linuxFixture: PlatformFixture,
+    windowsFixture: PlatformFixture,
+  ): void {
+    serve("settings", platformBody(linuxFixture));
+    serve(
+      "windows-settings",
+      platformBody({ ...windowsFixture, versionId: windowsVersion }),
+    );
+  }
+
+  function serveApprovals(
+    systems: readonly SandboxSetupBuild["os"][],
+    approvalNumber: number,
+  ): void {
+    serve("repositories", {
+      approvals: systems.map((os) => ({
+        environmentId,
+        os,
+        versionId: movedVersion,
+        turnOnCount: 4,
+        approvalNumber,
+      })),
+    });
+  }
+
+  function serveApproval(approvalNumber: number): void {
+    serveApprovals(["linux"], approvalNumber);
+  }
+
+  function installation(
+    installationId: string,
+    accountLogin: string,
+    suspended: boolean,
+  ) {
+    return {
+      installationId,
+      accountLogin,
+      accountType: "Organization",
+      repositorySelection: "selected",
+      suspended,
+    };
+  }
+
+  function repositoryPage(
+    fullNames: readonly string[],
+    nextPage: number | null,
+  ) {
+    return {
+      repositories: fullNames.map((fullName, index) => ({
+        repositoryId: index + 1,
+        fullName,
+        permission: "write",
+        workflows: false,
+      })),
+      nextPage,
+    };
+  }
+
+  /** One connected account, "acme", as installation 101. */
+  function serveGithub(fullNames: readonly string[]): void {
+    serve("connector-services", {
+      connectors: [
+        githubRow([githubAccount(1, { accountLogin: "acme" })], true),
+      ],
+    });
+    serve("installations", {
+      installations: [installation("101", "acme", false)],
+    });
+    serve("github-repositories:101:1", repositoryPage(fullNames, null));
+  }
+
+  const callsOf = (operation: string) =>
+    state.accountCalls.filter((call) => call.operation === operation);
+  const repositoryReads = () =>
+    state.accountCalls
+      .map((call) => call.operation)
+      .filter((operation) => operation.startsWith("github-repositories:"));
+
+  async function repositoryRow(fullName: string): Promise<HTMLElement> {
+    const section = await screen.findByRole("region", {
+      name: "Repositories",
+    });
+    const row = within(section).getByText(fullName).closest("li");
+    if (row === null) throw new Error("Repository row is missing");
+    return row;
+  }
+
+  const actionsButton = (fullName: string) =>
+    screen.queryByRole("button", { name: `Actions for ${fullName}` });
+  const addButton = () =>
+    screen.findByRole<HTMLButtonElement>("button", { name: "Add repository" });
+  const picker = () =>
+    screen.queryByRole("dialog", { name: "Add a repository" });
+  const option = (name: string) => screen.findByRole("option", { name });
+
+  async function openPicker(): Promise<void> {
+    fireEvent.click(await addButton());
+  }
+
+  async function openRemove(fullName: string): Promise<HTMLElement> {
+    await repositoryRow(fullName);
+    const menu = openMenu(
+      screen.getByRole("button", { name: `Actions for ${fullName}` }),
+    );
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Remove" }));
+    const dialog = screen.getByRole("dialog", { name: `Remove ${fullName}?` });
+    return within(dialog).getByRole("button", { name: "Remove" });
+  }
+
+  /** Resolves once the change is sent and its own reread has answered. */
+  async function writeSettles(client: QueryClient): Promise<void> {
+    await act(() => callsReach(() => callsOf("repositories").length > 0));
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    await act(async () => {});
+  }
+
+  function rereadSettings(client: QueryClient): Promise<void> {
+    return refetchAndRender(client, {
+      queryKey: sandboxSetupQueryKeys.environment("setup-user", environmentId),
+      type: "active",
+    });
+  }
+
+  it.each([
+    {
+      when: "approved and running",
+      approved: [widget],
+      running: [widget],
+      waiting: [],
+      build: null,
+      shown: "Included",
+      menu: ["Remove"],
+    },
+    {
+      when: "approved and not yet running",
+      approved: [widget],
+      running: [],
+      waiting: [],
+      build: null,
+      shown: "Adding",
+      menu: ["Remove"],
+    },
+    {
+      when: "running and no longer approved",
+      approved: [],
+      running: [widget],
+      waiting: [],
+      build: null,
+      shown: "Removing",
+      menu: null,
+    },
+    {
+      when: "no longer approved and the next image still building",
+      approved: [],
+      running: [widget],
+      waiting: [],
+      build: "running",
+      shown: "Removing",
+      menu: null,
+    },
+    {
+      when: "no longer approved and the next image failed",
+      approved: [],
+      running: [widget],
+      waiting: [],
+      build: "script",
+      shown: "Build failed",
+      menu: ["Fix with an agent", "Open log"],
+    },
+    {
+      when: "only proposed",
+      approved: [],
+      running: [],
+      waiting: [widget],
+      build: null,
+      shown: "Waiting",
+      menu: null,
+    },
+    {
+      when: "approved and its script failed",
+      approved: [widget],
+      running: [],
+      waiting: [],
+      build: "script",
+      shown: "Build failed",
+      menu: ["Fix with an agent", "Open log", "Remove"],
+    },
+    {
+      when: "approved and the platform failed it",
+      approved: [widget],
+      running: [],
+      waiting: [],
+      build: "platform",
+      shown: "Build failed",
+      menu: ["Open log", "Remove"],
+    },
+  ])("shows a repository $when as $shown", async (row) => {
+    state.fixOpenerAvailable = true;
+    state.accountResponses.set("windows-settings", missingRoute);
+    serve("settings", {
+      ...platformBody({
+        ...linux,
+        approved: row.approved,
+        running: row.running,
+      }),
+      waiting:
+        row.waiting.length === 0
+          ? []
+          : [{ ...settings.waiting[0], repositories: row.waiting.map(named) }],
+    });
+    if (row.build !== null)
+      state.builds = [
+        proposalBuild({
+          versionId: linuxVersion,
+          os: "linux",
+          turnOnCount: 4,
+          ...(row.build === "running"
+            ? { state: "running", failureKind: null }
+            : { state: "failed", failureKind: row.build }),
+        }),
+      ];
+    renderSettings(queryClient());
+
+    const listed = await repositoryRow(widget);
+    expect(await within(listed).findByText(row.shown)).toBeTruthy();
+    if (row.menu === null) expect(actionsButton(widget)).toBeNull();
+    else
+      expect(
+        menuItems(
+          openMenu(
+            screen.getByRole("button", { name: `Actions for ${widget}` }),
+          ),
+        ),
+      ).toEqual(row.menu);
+  });
+
+  it("keeps a failed repository's log open when a new build starts", async () => {
+    serveLinux({ ...linux, approved: [widget], running: [] });
+    const failed = proposalBuild({
+      versionId: linuxVersion,
+      os: "linux",
+      turnOnCount: 4,
+      state: "failed",
+      failureKind: "script",
+    });
+    state.builds = [failed];
+    state.logPages.set(null, {
+      text: "the failed build's log\n",
+      before: null,
+      detail: null,
+    });
+    const client = queryClient();
+    renderSettings(client);
+    const listed = await repositoryRow(widget);
+    expect(await within(listed).findByText("Build failed")).toBeTruthy();
+    fireEvent.click(
+      within(
+        openMenu(screen.getByRole("button", { name: `Actions for ${widget}` })),
+      ).getByRole("menuitem", { name: "Open log" }),
+    );
+    expect(await screen.findByText("the failed build's log")).toBeTruthy();
+
+    state.builds = [
+      {
+        ...proposalBuild({
+          versionId: linuxVersion,
+          os: "linux",
+          turnOnCount: 4,
+          state: "running",
+          failureKind: null,
+        }),
+        buildNumber: 6,
+        startedAt: 1_795_824_000_001,
+        endedAt: null,
+        imageCreatedAt: null,
+      },
+      failed,
+    ];
+    await rereadSettings(client);
+
+    expect(within(listed).getByText("Adding")).toBeTruthy();
+    expect(
+      within(screen.getByRole("dialog")).getByText("the failed build's log"),
+    ).toBeTruthy();
+    expect(state.logReads).toEqual([
+      { environmentId, buildId: failed.buildId, before: null },
+    ]);
+  });
+
+  it("shows a repository dropped on one platform as Removing until that platform stops running it", async () => {
+    const dropped = { ...linux, approved: [], running: [widget] };
+    const kept = { ...linux, approved: [widget], running: [widget] };
+    serveBoth(dropped, kept);
+    const client = queryClient();
+    renderSettings(client);
+
+    await screen.findByRole("tab", { name: "Windows" });
+    const listed = await repositoryRow(widget);
+    expect(within(listed).getByText("Removing")).toBeTruthy();
+    expect(actionsButton(widget)).toBeNull();
+
+    serveBoth({ ...dropped, running: [] }, kept);
+    await rereadSettings(client);
+    expect(within(listed).getByText("Included")).toBeTruthy();
+    expect(actionsButton(widget)).toBeTruthy();
+  });
+
+  it("shows a repository being added on one platform as Adding over its removal from the other", async () => {
+    const adding = { ...linux, approved: [widget], running: [] };
+    const dropping = { ...linux, approved: [], running: [widget] };
+    serveBoth(adding, dropping);
+    const client = queryClient();
+    renderSettings(client);
+
+    await screen.findByRole("tab", { name: "Windows" });
+    const listed = await repositoryRow(widget);
+    expect(within(listed).getByText("Adding")).toBeTruthy();
+    expect(actionsButton(widget)).toBeTruthy();
+
+    serveBoth({ ...adding, running: [widget] }, dropping);
+    await rereadSettings(client);
+    expect(within(listed).getByText("Removing")).toBeTruthy();
+    expect(actionsButton(widget)).toBeNull();
+  });
+
+  it("offers no Remove for a repository only a platform with no approved setup runs", async () => {
+    serveBoth(linux, { ...linux, approved: null, running: [widget] });
+    renderSettings(queryClient());
+
+    await screen.findByRole("tab", { name: "Windows" });
+    const listed = await repositoryRow(widget);
+    expect(within(listed).getByText("Included")).toBeTruthy();
+    expect(actionsButton(widget)).toBeNull();
+    expect(actionsButton(both)).toBeTruthy();
+  });
+
+  function EditablePage() {
+    const setup = useSandboxSetupTab(environmentId);
+    return (
+      <SandboxSetupSettingsSection
+        environmentId={environmentId}
+        setup={setup}
+        onNewTask={{ linux: () => undefined, windows: null }}
+        beforeFixOpen={null}
+      />
+    );
+  }
+
+  it.each([
+    { who: "an editor", canEdit: true },
+    { who: "a viewer", canEdit: false },
+  ])("offers $who changes only with the right to edit", async ({ canEdit }) => {
+    serve("settings", {
+      ...platformBody({ ...linux, approved: null, running: [] }),
+      canEdit,
+    });
+    serve("windows-settings", { ...platformBody(linux), canEdit });
+    render(
+      <QueryClientProvider client={queryClient()}>
+        <EditablePage />
+      </QueryClientProvider>,
+    );
+
+    await repositoryRow(both);
+    expect(actionsButton(both) !== null).toBe(canEdit);
+    for (const name of ["Add repository", "Set up with an agent"])
+      expect(screen.queryByRole("button", { name }) !== null).toBe(canEdit);
+  });
+
+  it("adds a repository one platform lacks, on every approved platform, as GitHub spells it", async () => {
+    serve(
+      "settings",
+      platformBody({
+        ...linux,
+        approved: [widget, both],
+        running: [widget, both],
+      }),
+    );
+    serve(
+      "windows-settings",
+      platformBody({ ...linux, versionId: windowsVersion }),
+    );
+    serveGithub(["Acme/Widget", both]);
+    serveApproval(4);
+    renderSettings(queryClient());
+    await openPicker();
+
+    const covered = await option(both);
+    expect(covered.getAttribute("aria-checked")).toBe("true");
+    expect(covered.getAttribute("aria-disabled")).toBe("true");
+    const partly = await option("Acme/Widget");
+    expect(partly.getAttribute("aria-checked")).toBe("false");
+    expect(partly.getAttribute("aria-disabled")).toBe("false");
+    expect(
+      screen.queryByText("Waiting proposals will need proposing again."),
+    ).toBeNull();
+    fireEvent.click(partly);
+    await act(() => callsReach(() => callsOf("repositories").length > 0));
+
+    expect(callsOf("repositories").map((call) => call.body)).toEqual([
+      {
+        environmentId,
+        turnOnCount: 4,
+        bases: [
+          { os: "linux", baseVersionId: linuxVersion },
+          { os: "windows", baseVersionId: windowsVersion },
+        ],
+        add: [{ owner: "Acme", repo: "Widget" }],
+        remove: [],
+      },
+    ]);
+  });
+
+  it("keeps the picker open on a pick until the settings shown have it", async () => {
+    serveLinux(linux);
+    serveGithub([widget]);
+    serveApproval(4);
+    const client = queryClient();
+    renderSettings(client);
+    await openPicker();
+
+    fireEvent.click(await option(widget));
+    await writeSettles(client);
+
+    expect(picker()).toBeTruthy();
+    expect((await option(widget)).getAttribute("aria-busy")).toBe("true");
+
+    const added = { ...linux, approvalNumber: 4, approved: [both, widget] };
+    serveLinux(added);
+    await rereadSettings(client);
+    expect(picker()).toBeNull();
+    expect(
+      within(await repositoryRow(widget)).getByText("Adding"),
+    ).toBeTruthy();
+
+    serveLinux({ ...added, running: [both, widget] });
+    await rereadSettings(client);
+    expect(
+      within(await repositoryRow(widget)).getByText("Included"),
+    ).toBeTruthy();
+  });
+
+  it("sends one change for two presses of a repository in the picker", async () => {
+    serveLinux(linux);
+    serveGithub([widget]);
+    serveApproval(4);
+    renderSettings(queryClient());
+    await openPicker();
+    const pick = await option(widget);
+    serveLinux({ ...linux, approvalNumber: 4, approved: [both, widget] });
+
+    await holdingNotifications(() => {
+      act(() => {
+        fireEvent.click(pick);
+        fireEvent.click(pick);
+      });
+      return Promise.resolve();
+    });
+
+    await waitFor(() => expect(picker()).toBeNull());
+    expect(callsOf("repositories")).toHaveLength(1);
+  });
+
+  it("sends one change for two presses of Remove", async () => {
+    serveLinux({ ...linux, approved: [widget], running: [widget] });
+    serveApproval(4);
+    renderSettings(queryClient());
+    const confirm = await openRemove(widget);
+    serveLinux({
+      ...linux,
+      approvalNumber: 4,
+      approved: [],
+      running: [widget],
+    });
+
+    await holdingNotifications(() => {
+      act(() => {
+        fireEvent.click(confirm);
+        fireEvent.click(confirm);
+      });
+      return Promise.resolve();
+    });
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(callsOf("repositories")).toHaveLength(1);
+  });
+
+  it("removes a confirmed repository, which stays listed while sandboxes still run it", async () => {
+    const before = {
+      ...linux,
+      approved: [widget, both],
+      running: [widget, both],
+    };
+    serveLinux(before);
+    serveApproval(4);
+    const client = queryClient();
+    renderSettings(client);
+    const confirm = await openRemove(widget);
+    const removed = { ...before, approvalNumber: 4, approved: [both] };
+    serveLinux(removed);
+
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(callsOf("repositories").map((call) => call.body)).toEqual([
+      {
+        environmentId,
+        turnOnCount: 4,
+        bases: [{ os: "linux", baseVersionId: linuxVersion }],
+        add: [],
+        remove: [named(widget)],
+      },
+    ]);
+    expect(
+      within(await repositoryRow(widget)).getByText("Removing"),
+    ).toBeTruthy();
+
+    serveLinux({ ...removed, running: [both] });
+    await rereadSettings(client);
+    expect(screen.queryByText(widget)).toBeNull();
+  });
+
+  it("asks for the pick again, against the setup read anew, when the setup had changed", async () => {
+    serveLinux(linux);
+    serveGithub([widget]);
+    state.accountResponses.set("repositories", {
+      status: 409,
+      body: { code: "setup_out_of_date" },
+    });
+    const client = queryClient();
+    renderSettings(client);
+    await openPicker();
+    const pick = await option(widget);
+    serveLinux({ ...linux, versionId: movedVersion, approvalNumber: 4 });
+
+    fireEvent.click(pick);
+    expect(
+      await screen.findByText("The setup changed. Pick the repository again."),
+    ).toBeTruthy();
+    expect(picker()).toBeTruthy();
+
+    fireEvent.click(await option(widget));
+    await act(() => callsReach(() => callsOf("repositories").length === 2));
+    expect(callsOf("repositories")[1].body).toMatchObject({
+      bases: [{ os: "linux", baseVersionId: movedVersion }],
+    });
+  });
+
+  it("keeps the picker open, saying the setup was not saved, on a missing route", async () => {
+    serveLinux(linux);
+    serveGithub([widget]);
+    state.accountResponses.set("repositories", missingRoute);
+    renderSettings(queryClient());
+    await openPicker();
+
+    fireEvent.click(await option(widget));
+
+    expect(await screen.findByText("Could not save setup.")).toBeTruthy();
+    expect(picker()).toBeTruthy();
+  });
+
+  it("says under the list that a change was not saved, once its picker is dismissed", async () => {
+    serveLinux(linux);
+    serveGithub([widget]);
+    state.accountResponses.set("repositories", missingRoute);
+    renderSettings(queryClient());
+    await openPicker();
+
+    fireEvent.click(await option(widget));
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
+
+    const section = screen.getByRole("region", { name: "Repositories" });
+    expect(await within(section).findByRole("alert")).toBeTruthy();
+    expect(picker()).toBeNull();
+  });
+
+  async function expectBlocked(reason: string): Promise<void> {
+    const add = await addButton();
+    expect(add.disabled).toBe(true);
+    const described = add.getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(described)?.textContent).toBe(reason);
+  }
+
+  it("cannot add a repository before a script is set up", async () => {
+    serveLinux({ ...linux, approved: null, running: [] });
+    renderSettings(queryClient());
+
+    await expectBlocked("Set up a script first.");
+  });
+
+  it("cannot add or remove a repository over an unsaved script", async () => {
+    const body = platformBody(linux);
+    serve("settings", {
+      ...body,
+      approved: { ...body.approved, script: "npm ci" },
+    });
+    state.accountResponses.set("windows-settings", missingRoute);
+    renderSettings(queryClient());
+    await repositoryRow(both);
+
+    typeScript(scriptEditor("Linux"), "npm install");
+
+    await expectBlocked("Save or undo your script changes first.");
+    const menu = openMenu(
+      screen.getByRole("button", { name: `Actions for ${both}` }),
+    );
+    expect(
+      within(menu)
+        .getByRole("menuitem", { name: "Remove" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+  });
+
+  it("warns in the picker that waiting proposals will need proposing again", async () => {
+    serve("settings", {
+      ...platformBody(linux),
+      waiting: settings.waiting,
+    });
+    state.accountResponses.set("windows-settings", missingRoute);
+    serveGithub([widget]);
+    renderSettings(queryClient());
+    await openPicker();
+
+    expect(
+      await screen.findByText("Waiting proposals will need proposing again."),
+    ).toBeTruthy();
+  });
+
+  it("lists the repositories of every connected, unsuspended GitHub account, and searches them ignoring case", async () => {
+    serveLinux(linux);
+    serveGithub(["Acme/Widget", "Acme/Gadget"]);
+    serve("connector-services", {
+      connectors: [
+        githubRow(
+          [
+            githubAccount(1, { accountLogin: "Acme" }),
+            githubAccount(2, { accountLogin: "paused" }),
+            githubAccount(3, {
+              accountLogin: "pending",
+              status: "awaiting_approval",
+            }),
+            githubAccount(4, { accountLogin: "globex" }),
+          ],
+          true,
+        ),
+      ],
+    });
+    serve("installations", {
+      installations: [
+        installation("100", "stranger", false),
+        installation("101", "acme", false),
+        installation("102", "paused", true),
+        installation("103", "pending", false),
+        installation("104", "globex", false),
+      ],
+    });
+    serve("github-repositories:104:1", repositoryPage(["globex/rocket"], null));
+    renderSettings(queryClient());
+    await openPicker();
+    await option("Acme/Widget");
+    await option("globex/rocket");
+    await waitFor(() =>
+      expect(screen.queryByRole("status", { name: "Loading" })).toBeNull(),
+    );
+    expect(repositoryReads()).toEqual([
+      "github-repositories:101:1",
+      "github-repositories:104:1",
+    ]);
+
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "gADG" },
+    });
+
+    expect(
+      screen.getAllByRole("option").map((item) => item.textContent),
+    ).toEqual(["Acme/Gadget"]);
+  });
+
+  it("asks a person with no linked GitHub account to link one", async () => {
+    serveLinux(linux);
+    serveGithub([]);
+    state.accountResponses.set("installations", {
+      status: 403,
+      body: { code: "github_link_inactive" },
+    });
+    renderSettings(queryClient());
+    await openPicker();
+
+    expect(
+      await screen.findByText("Link your GitHub account to see repositories."),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Manage GitHub access" }),
+    ).toBeTruthy();
+  });
+
+  it("loads the list on Retry after it could not be read", async () => {
+    serveLinux(linux);
+    serveGithub([widget]);
+    state.accountResponses.set("github-repositories:101:1", {
+      status: 500,
+      body: {},
+    });
+    renderSettings(queryClient());
+    await openPicker();
+    expect(await screen.findByText("Couldn't load repositories.")).toBeTruthy();
+
+    serveGithub([widget]);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await option(widget)).toBeTruthy();
+  });
+
+  it("reads the next page only once the list is scrolled to its end", async () => {
+    const heights = [
+      vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(1000),
+      vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200),
+    ];
+    onTestFinished(() => {
+      for (const height of heights) height.mockRestore();
+    });
+    serveLinux(linux);
+    serveGithub([]);
+    serve("github-repositories:101:1", repositoryPage([widget], 2));
+    serve("github-repositories:101:2", repositoryPage(["acme/later"], null));
+    const client = queryClient();
+    renderSettings(client);
+    await openPicker();
+    await option(widget);
+    expect(client.isFetching()).toBe(0);
+    expect(repositoryReads()).toEqual(["github-repositories:101:1"]);
+
+    fireEvent.scroll(screen.getByRole("listbox", { name: "Repositories" }), {
+      target: { scrollTop: 800 },
+    });
+
+    expect(await option("acme/later")).toBeTruthy();
+    expect(repositoryReads()).toEqual([
+      "github-repositories:101:1",
+      "github-repositories:101:2",
+    ]);
+  });
+
+  function serveScripted(platform: PlatformFixture): void {
+    const body = platformBody(platform);
+    serve("settings", {
+      ...body,
+      approved: { ...body.approved, script: "npm ci" },
+    });
+    state.accountResponses.set("windows-settings", missingRoute);
+  }
+
+  /** Answers the held change with what "repositories" now serves. */
+  function answerHeldChange(): void {
+    const reply = state.accountResponses.get("repositories");
+    if (reply === undefined) throw new Error("no reply for the held change");
+    act(() => {
+      state.heldActionResolvers[0]({
+        status: reply.status,
+        text: JSON.stringify(reply.body),
+      });
+    });
+  }
+
+  const repositoryChanges = [
+    {
+      change: "an add",
+      start: async () => {
+        await openPicker();
+        fireEvent.click(await option(widget));
+      },
+      dismissed: () => screen.getByRole("combobox"),
+      approved: [both, widget],
+    },
+    {
+      change: "a remove",
+      start: async () => {
+        fireEvent.click(await openRemove(both));
+      },
+      dismissed: () => screen.getByRole("dialog"),
+      approved: [],
+    },
+  ];
+
+  it.each(repositoryChanges)(
+    "locks the script box from $change until the settings shown have it",
+    async ({ start, approved }) => {
+      serveScripted(linux);
+      serveGithub([widget]);
+      serveApproval(4);
+      state.heldOperations.add("repositories");
+      const client = queryClient();
+      renderSettings(client);
+      await repositoryRow(both);
+      const editor = scriptEditor("Linux");
+      // Enter goes through the editor's own commands, which a read-only box refuses.
+      const pressEnter = () => fireEvent.keyDown(editor, { key: "Enter" });
+      await start();
+      await act(() => callsReach(() => callsOf("repositories").length > 0));
+      pressEnter();
+      expect(scriptText(editor)).toBe("npm ci");
+
+      answerHeldChange();
+      await writeSettles(client);
+      pressEnter();
+      expect(scriptText(editor)).toBe("npm ci");
+
+      serveScripted({
+        ...linux,
+        versionId: movedVersion,
+        approvalNumber: 4,
+        approved,
+      });
+      // Saving waits for the new approved version's read.
+      const read = approvedVersionRead();
+      serve("version", {
+        ...read,
+        version: { ...read.version, versionId: movedVersion },
+      });
+      await rereadSettings(client);
+      pressEnter();
+      expect(scriptText(editor)).not.toBe("npm ci");
+      expect(screen.queryByText("Setup changed")).toBeNull();
+      await waitFor(() => expect(saveButton().disabled).toBe(false));
+      fireEvent.click(saveButton());
+      await act(() => callsReach(() => callsOf("edit").length > 0));
+      expect(callsOf("edit")[0].body).toMatchObject({
+        baseVersionId: movedVersion,
+      });
+    },
+  );
+
+  /** The page's environment can be unread for a while, with no section drawn. */
+  function UnreadablePage(props: { readonly environmentId: string | null }) {
+    const setup = useSandboxSetupTab(props.environmentId);
+    return props.environmentId === null ? null : (
+      <SandboxSetupSettingsSection
+        environmentId={props.environmentId}
+        setup={setup}
+        onNewTask={{ linux: null, windows: null }}
+        beforeFixOpen={null}
+      />
+    );
+  }
+
+  function unreadablePage(client: QueryClient, id: string | null) {
+    return (
+      <QueryClientProvider client={client}>
+        <UnreadablePage environmentId={id} />
+      </QueryClientProvider>
+    );
+  }
+
+  it.each([
+    { answers: "still cached", removed: false },
+    { answers: "gone from the cache", removed: true },
+  ])(
+    "keeps the script box locked through an unread environment until the settings have the change, the setup's answers $answers",
+    async ({ removed }) => {
+      serveScripted(linux);
+      serveGithub([widget]);
+      serveApproval(4);
+      const client = queryClient();
+      const view = render(unreadablePage(client, environmentId));
+      await openPicker();
+      fireEvent.click(await option(widget));
+      await writeSettles(client);
+
+      view.rerender(unreadablePage(client, null));
+      if (removed)
+        act(() => {
+          client.removeQueries({
+            queryKey: sandboxSetupQueryKeys.environment(
+              "setup-user",
+              environmentId,
+            ),
+          });
+        });
+      view.rerender(unreadablePage(client, environmentId));
+      await repositoryRow(both);
+      const editor = scriptEditor("Linux");
+      const pressEnter = () => fireEvent.keyDown(editor, { key: "Enter" });
+      pressEnter();
+      expect(scriptText(editor)).toBe("npm ci");
+
+      serveScripted({
+        ...linux,
+        versionId: movedVersion,
+        approvalNumber: 4,
+        approved: [both, widget],
+      });
+      await rereadSettings(client);
+      pressEnter();
+      expect(scriptText(editor)).not.toBe("npm ci");
+    },
+  );
+
+  it("says a repository change failed while its environment was unread, once it is read again", async () => {
+    serveLinux(linux);
+    serveGithub([widget]);
+    state.heldOperations.add("repositories");
+    const client = queryClient();
+    const view = render(unreadablePage(client, environmentId));
+    await openPicker();
+    fireEvent.click(await option(widget));
+    await act(() => callsReach(() => callsOf("repositories").length > 0));
+
+    view.rerender(unreadablePage(client, null));
+    state.accountResponses.set("repositories", missingRoute);
+    answerHeldChange();
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    view.rerender(unreadablePage(client, environmentId));
+
+    const section = await screen.findByRole("region", {
+      name: "Repositories",
+    });
+    expect((await within(section).findByRole("alert")).textContent).toContain(
+      "Could not save setup.",
+    );
+    expect((await addButton()).getAttribute("aria-busy")).toBe("false");
+  });
+
+  it("cannot change repositories while a platform's settings could not be read, until Retry reads them", async () => {
+    serveLinux(linux);
+    state.accountResponses.set("windows-settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    serveGithub([widget]);
+    serveApproval(4);
+    renderSettings(queryClient());
+
+    expect(await screen.findByText("Could not load setup.")).toBeTruthy();
+    const add = await addButton();
+    expect(add.disabled).toBe(true);
+    const menu = openMenu(
+      screen.getByRole("button", { name: `Actions for ${both}` }),
+    );
+    const remove = within(menu).getByRole("menuitem", { name: "Remove" });
+    expect(remove.getAttribute("aria-disabled")).toBe("true");
+    closeMenu(menu);
+    expect(screen.queryByText("Set up a script first.")).toBeNull();
+    expect(callsOf("repositories")).toHaveLength(0);
+
+    serve(
+      "windows-settings",
+      platformBody({ ...linux, versionId: windowsVersion }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(add.disabled).toBe(false));
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await openPicker();
+    fireEvent.click(await option(widget));
+    await act(() => callsReach(() => callsOf("repositories").length > 0));
+    expect(callsOf("repositories")[0].body).toMatchObject({
+      bases: [
+        { os: "linux", baseVersionId: linuxVersion },
+        { os: "windows", baseVersionId: windowsVersion },
+      ],
+    });
+  });
+
+  it("reads every failed read again on one Retry", async () => {
+    const failure = { status: 500, body: { statusCode: 500 } };
+    const settingsReads = () => {
+      const windows = callsOf("settings").filter(isWindowsRequest).length;
+      return { linux: callsOf("settings").length - windows, windows };
+    };
+    serveBoth(linux, linux);
+    const client = queryClient();
+    renderSettings(client);
+    await screen.findByRole("tab", { name: "Windows" });
+
+    state.accountResponses.set("settings", failure);
+    state.accountResponses.set("windows-settings", failure);
+    state.buildsReply = "unavailable";
+    await rereadSettings(client);
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    const settingsBefore = settingsReads();
+    const buildsBefore = state.buildListCalls.length;
+
+    serveBoth(linux, linux);
+    state.buildsReply = "ok";
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    await waitFor(() =>
+      expect(screen.queryByText("Could not load setup.")).toBeNull(),
+    );
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(settingsReads()).toEqual({
+      linux: settingsBefore.linux + 1,
+      windows: settingsBefore.windows + 1,
+    });
+    expect(state.buildListCalls).toHaveLength(buildsBefore + 1);
+  });
+
+  it("shows no error for a failed read of a platform whose setup is off", async () => {
+    serve("settings", platformBody(linux));
+    serve("windows-settings", {
+      ...platformBody(linux),
+      setup: { enabled: false, turnOnCount: 4 },
+    });
+    const client = queryClient();
+    renderSettings(client);
+    await repositoryRow(both);
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const windowsReads = callsOf("settings").filter(isWindowsRequest).length;
+
+    state.accountResponses.set("windows-settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    await rereadSettings(client);
+
+    expect(callsOf("settings").filter(isWindowsRequest)).toHaveLength(
+      windowsReads + 1,
+    );
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(await repositoryRow(both)).toBeTruthy();
+  });
+
+  it("does not ask for a script while a platform's settings are still loading", async () => {
+    const unapproved = platformBody({ ...linux, approved: null, running: [] });
+    state.heldOperations.add("settings");
+    renderSettings(queryClient());
+    await act(() => callsReach(() => callsOf("settings").length === 2));
+    const windows = callsOf("settings").findIndex(isWindowsRequest);
+    const answer = (index: number) =>
+      act(() => {
+        state.heldSettingsResolvers[index]({
+          status: 200,
+          text: JSON.stringify(unapproved),
+        });
+      });
+
+    answer(windows);
+    expect((await addButton()).disabled).toBe(true);
+    expect(screen.queryByText("Set up a script first.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+
+    answer(1 - windows);
+    expect(await screen.findByText("Set up a script first.")).toBeTruthy();
+  });
+
+  it.each([
+    { when: "the removal lands", dismissed: false },
+    { when: "the dialog is dismissed while it is written", dismissed: true },
+  ])(
+    'moves focus to "Add repository" after Remove, when $when',
+    async ({ dismissed }) => {
+      const user = userEvent.setup();
+      const before = { ...linux, approved: [widget], running: [widget] };
+      serveLinux(before);
+      serveApproval(4);
+      if (dismissed) state.heldOperations.add("repositories");
+      renderSettings(queryClient());
+      await repositoryRow(widget);
+      const add = await addButton();
+      screen.getByRole("button", { name: `Actions for ${widget}` }).focus();
+      await user.keyboard("{Enter}");
+      await user.keyboard("{Enter}");
+      await screen.findByRole("dialog", { name: `Remove ${widget}?` });
+      serveLinux({ ...before, approvalNumber: 4, approved: [] });
+      await user.tab();
+      await user.keyboard("{Enter}");
+      if (dismissed) await user.keyboard("{Escape}");
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(add));
+      if (!dismissed) return;
+      answerHeldChange();
+      expect(
+        await within(await repositoryRow(widget)).findByText("Removing"),
+      ).toBeTruthy();
+      expect(document.activeElement).toBe(add);
+    },
+  );
+
+  it("reads a 403 for anything but an unlinked account as a failed read", async () => {
+    serveLinux(linux);
+    serveGithub([]);
+    state.accountResponses.set("installations", {
+      status: 403,
+      body: { code: "forbidden" },
+    });
+    renderSettings(queryClient());
+    await openPicker();
+
+    expect(await screen.findByText("Couldn't load repositories.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(
+      screen.queryByText("Link your GitHub account to see repositories."),
+    ).toBeNull();
+  });
+
+  it.each([
+    { moment: "while it is being sent", held: true },
+    { moment: "until the settings shown have it", held: false },
+  ])("takes no other repository change $moment", async ({ held }) => {
+    const other = "acme/other";
+    serveLinux(linux);
+    serveGithub([widget, other]);
+    serveApproval(4);
+    if (held) state.heldOperations.add("repositories");
+    const client = queryClient();
+    renderSettings(client);
+    await openPicker();
+
+    fireEvent.click(await option(widget));
+    if (held)
+      await act(() => callsReach(() => callsOf("repositories").length > 0));
+    else await writeSettles(client);
+
+    const next = await option(other);
+    expect(next.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(next);
+    // A second change would reach the service before this read's answer does.
+    await rereadSettings(client);
+    expect(callsOf("repositories")).toHaveLength(1);
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
+    const menu = openMenu(
+      screen.getByRole("button", { name: `Actions for ${both}` }),
+    );
+    expect(
+      within(menu)
+        .getByRole("menuitem", { name: "Remove" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+  });
+
+  /** Adds `widget` and leaves its picker, with the change written. */
+  async function addWidget(client: QueryClient): Promise<void> {
+    await openPicker();
+    fireEvent.click(await option(widget));
+    await writeSettles(client);
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
+  }
+
+  const widgetAdded = {
+    ...linux,
+    approvalNumber: 4,
+    approved: [both, widget],
+  };
+
+  it("keeps a change waiting while a platform's settings cannot be read, until Retry reads them", async () => {
+    serveBoth(linux, linux);
+    serveGithub([widget]);
+    serveApprovals(["linux", "windows"], 4);
+    const client = queryClient();
+    renderSettings(client);
+    await addWidget(client);
+
+    serve("settings", platformBody(widgetAdded));
+    state.accountResponses.set("windows-settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    await rereadSettings(client);
+    const add = await addButton();
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    expect(add.getAttribute("aria-busy")).toBe("true");
+
+    serveBoth(widgetAdded, widgetAdded);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(add.getAttribute("aria-busy")).toBe("false"));
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  function answered(body: unknown) {
+    return { status: 200, body };
+  }
+
+  it.each([
+    {
+      read: "a later approval",
+      systems: ["linux"] as const,
+      next: answered(platformBody({ ...widgetAdded, approvalNumber: 5 })),
+      outcome: "stops showing",
+      busy: "false",
+    },
+    {
+      read: "a new turn-on",
+      systems: ["linux"] as const,
+      next: answered({
+        ...platformBody({ ...widgetAdded, approvalNumber: 1 }),
+        setup: { enabled: true, turnOnCount: 5 },
+      }),
+      outcome: "stops showing",
+      busy: "false",
+    },
+    {
+      read: "one platform's setup off",
+      systems: ["linux", "windows"] as const,
+      next: answered({
+        ...platformBody(linux),
+        setup: { enabled: false, turnOnCount: 4 },
+      }),
+      outcome: "stops showing",
+      busy: "false",
+    },
+    {
+      read: "one platform's setup gone",
+      systems: ["linux", "windows"] as const,
+      next: missingRoute,
+      outcome: "stops showing",
+      busy: "false",
+    },
+    {
+      read: "an earlier turn-on",
+      systems: ["linux"] as const,
+      next: answered({
+        ...platformBody({ ...widgetAdded, approvalNumber: 9 }),
+        setup: { enabled: true, turnOnCount: 3 },
+      }),
+      outcome: "still shows",
+      busy: "true",
+    },
+  ])(
+    '$outcome "Add repository" busy after an add once a read has $read',
+    async ({ systems, next, busy }) => {
+      const windows = systems.some((os) => os === "windows");
+      if (windows) serveBoth(linux, linux);
+      else serveLinux(linux);
+      serveGithub([widget]);
+      serveApprovals(systems, 4);
+      const client = queryClient();
+      renderSettings(client);
+      await addWidget(client);
+      expect((await addButton()).getAttribute("aria-busy")).toBe("true");
+
+      if (windows) serveBoth(linux, widgetAdded);
+      state.accountResponses.set("settings", next);
+      await rereadSettings(client);
+
+      expect((await addButton()).getAttribute("aria-busy")).toBe(busy);
+    },
+  );
+
+  it.each(repositoryChanges)(
+    'shows "Add repository" busy from $change until the settings shown have it',
+    async ({ start, dismissed, approved }) => {
+      serveLinux(linux);
+      serveGithub([widget]);
+      serveApproval(4);
+      state.heldOperations.add("repositories");
+      const client = queryClient();
+      renderSettings(client);
+      await start();
+      await act(() => callsReach(() => callsOf("repositories").length > 0));
+      fireEvent.keyDown(dismissed(), { key: "Escape" });
+      const expectBusy = async () => {
+        const add = await addButton();
+        expect(add.getAttribute("aria-busy")).toBe("true");
+        expect(add.getAttribute("aria-disabled")).toBe("true");
+        // The plus icon is an svg; the spinner that takes its place is not.
+        expect(add.querySelector("svg")).toBeNull();
+        expect(add.querySelector("span[aria-hidden]")).not.toBeNull();
+        fireEvent.click(add);
+        expect(screen.queryByRole("dialog")).toBeNull();
+      };
+      await expectBusy();
+
+      answerHeldChange();
+      await writeSettles(client);
+      await expectBusy();
+
+      state.accountResponses.set("settings", {
+        status: 500,
+        body: { statusCode: 500 },
+      });
+      await rereadSettings(client);
+      await expectBusy();
+
+      serveLinux({ ...linux, approvalNumber: 4, approved });
+      await rereadSettings(client);
+      const add = await addButton();
+      expect(add.getAttribute("aria-busy")).toBe("false");
+      expect(add.getAttribute("aria-disabled")).toBeNull();
+      expect(add.querySelector("svg")).not.toBeNull();
+      expect(add.querySelector("span[aria-hidden]")).toBeNull();
+      await openPicker();
+      expect(picker()).toBeTruthy();
+    },
+  );
+
+  it.each([
+    {
+      when: "the right to edit is lost",
+      lose: async (client: QueryClient) => {
+        serve("settings", { ...platformBody(linux), canEdit: false });
+        await rereadSettings(client);
+      },
+      regain: async (client: QueryClient) => {
+        serveScripted(linux);
+        await rereadSettings(client);
+      },
+    },
+    {
+      when: "a script draft starts",
+      lose: () => {
+        typeScript(scriptEditor("Linux"), "npm install");
+        return Promise.resolve();
+      },
+      regain: () => {
+        typeScript(scriptEditor("Linux"), "npm ci");
+        return Promise.resolve();
+      },
+    },
+  ])("closes the picker for good when $when", async ({ lose, regain }) => {
+    serveScripted(linux);
+    serveGithub([widget]);
+    const client = queryClient();
+    renderSettings(client);
+    await openPicker();
+    await option(widget);
+
+    await lose(client);
+    expect(picker()).toBeNull();
+
+    await regain(client);
+    expect((await addButton()).disabled).toBe(false);
+    expect(picker()).toBeNull();
   });
 });

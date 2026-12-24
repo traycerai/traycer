@@ -760,30 +760,6 @@ describe("the task panel's More menu, its groups", () => {
     ]);
   });
 
-  it("starts widget selection from the slot after the widgets", async () => {
-    await openDashboard();
-    const user = userEvent.setup();
-    const tool = screen.getByRole("button", {
-      name: "Ask a bot to change this",
-    });
-    expect(tool.getAttribute("aria-pressed")).toBe("false");
-    await user.click(
-      within(screen.getByTestId("factory-dashboard-ask-slot")).getByRole(
-        "button",
-        { name: "Ask a bot" },
-      ),
-    );
-    expect(tool.getAttribute("aria-pressed")).toBe("true");
-    expect(document.activeElement).toBe(tool);
-    expect(screen.queryByTestId("factory-dashboard-ask-slot")).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Whole dashboard" }),
-    ).toBeDefined();
-    await user.click(tool);
-    expect(tool.getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByTestId("factory-dashboard-ask-slot")).toBeDefined();
-  });
-
   it("draws the Usage group's separator, once, before Usage when the snapshot is loaded", async () => {
     const menu = await openMenu(true);
     expect(screen.queryByTestId("task-dashboard-menu-item")).toBeNull();

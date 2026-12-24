@@ -8,7 +8,10 @@ import {
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
-import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
+import {
+  useIsMutatingOf,
+  useMutationStateOf,
+} from "@/hooks/use-mutation-state-of";
 import {
   SandboxDestroySkippedError,
   type SandboxDestroyRequest,
@@ -117,6 +120,21 @@ export function useSandboxOperation(
 }
 
 /**
+ * Whether a verb or a Destroy of this sandbox is unsettled, from the press on.
+ * `useSandboxOperation` answers a moment later, once the mutation carries the
+ * account that pressed.
+ */
+export function useSandboxOperationInFlight(sandboxId: string): boolean {
+  const verbs = useIsMutatingOf({
+    mutationKey: sandboxMutationKeys.verb(sandboxId),
+  });
+  const destroys = useIsMutatingOf({
+    mutationKey: sandboxMutationKeys.destroy(sandboxId),
+  });
+  return verbs + destroys > 0;
+}
+
+/**
  * The operation a surface shows, by what it offers now. Failures follow a
  * sandbox across surfaces, and a pod's Retry may act only where that surface
  * offers the action now, so a pod's failure shows only there. For any other
@@ -182,6 +200,31 @@ export function suspendTarget(
     summary.kind !== "automation"
     ? summary
     : null;
+}
+
+/**
+ * What "Suspend anyway" may act on, on every surface that offers it: a sandbox
+ * its Suspend may act on, from a list whose last read answered. `key` names
+ * the one stretch awake, so a confirmation opened on another is out of date.
+ */
+export function suspendAnywayTarget(input: {
+  readonly summary: SandboxSummary | undefined;
+  readonly offered: boolean;
+  readonly listFailed: boolean;
+}): { readonly sandbox: SandboxSummary; readonly key: string } | null {
+  const { summary } = input;
+  if (summary === undefined || input.listFailed) return null;
+  const sandbox = suspendTarget(summary, input.offered);
+  if (sandbox === null) return null;
+  return {
+    sandbox,
+    key: JSON.stringify([
+      sandbox.id,
+      sandbox.hostId,
+      sandbox.environmentId,
+      sandbox.lastTransitionAt,
+    ]),
+  };
 }
 
 function isRowVerb(value: unknown): value is SandboxRowVerb {
