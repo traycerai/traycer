@@ -2,6 +2,7 @@ import type {
   EnvironmentConfigurationMcpServerPutRequestV11,
   EnvironmentMcpServerCredentialV11,
 } from "@traycer/protocol/host/environment/configuration-contracts";
+import { isGithubMcpUrl } from "@traycer/protocol/environment/connector-catalogue";
 import type { EnvironmentSecret } from "@traycer/protocol/host/environment-schemas";
 import type {
   EnvironmentMcpServer,
@@ -76,33 +77,6 @@ export function initialMcpServerForm(
     secretValue: "",
     variable: "",
   };
-}
-
-/** Keep the reserved endpoint out of custom connectors, including toolset routes. */
-export function isGithubMcpUrl(value: string | null): boolean {
-  if (!value) return false;
-  let url: URL;
-  try {
-    url = new URL(value);
-    if (
-      decodeURIComponent(url.hostname).toLowerCase().replace(/\.+$/, "") !==
-      "api.githubcopilot.com"
-    )
-      return false;
-  } catch {
-    return false;
-  }
-  let path = url.pathname;
-  for (let i = 0; i < 4; i++) {
-    if (/^\/+mcp(?:\/|$)/i.test(path.replaceAll("\\", "/"))) return true;
-    if (!path.includes("%")) return false;
-    try {
-      path = new URL(url.origin + decodeURIComponent(path)).pathname;
-    } catch {
-      return true;
-    }
-  }
-  return true;
 }
 
 /** The host a remote server's address names, or null for no address. */

@@ -1,4 +1,5 @@
 import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
+import { isGithubMcpUrl } from "@traycer/protocol/environment/connector-catalogue";
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -39,7 +40,6 @@ import {
   initialMcpServerForm,
   connectorCredential,
   type ConnectorSecret,
-  isGithubMcpUrl,
   mcpServerCredential,
   mcpServerSave,
   mcpServerReady,

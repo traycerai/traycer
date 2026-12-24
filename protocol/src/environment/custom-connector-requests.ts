@@ -44,6 +44,8 @@ export const customConnectorKeyHeaderSchema = lazySchema(() =>
  * `customHeaderChanges` on a patch. `rename` moves a saved value to another
  * name, because the form never holds the value. The key's own header is not
  * one of these: only `keyHeader` names it.
+ * Names compare without case, and a name in `set` takes the place of the saved
+ * header of that name.
  */
 export const customHeaderChangesSchema = lazySchema(() =>
   z.strictObject({

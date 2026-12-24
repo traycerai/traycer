@@ -34,7 +34,10 @@ import {
   ConnectorUsage,
 } from "./connector-catalogue-row";
 import { GitlabProjects } from "./gitlab-projects";
-import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
+import {
+  connectorCatalogueName,
+  isGithubMcpUrl,
+} from "@traycer/protocol/environment/connector-catalogue";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import {
   useCallback,
@@ -157,7 +160,6 @@ import { McpServerDialog } from "./mcp-server-dialog";
 import { OnHostOnlyServersLine } from "./on-host-only-entries";
 import {
   initialMcpServerForm,
-  isGithubMcpUrl,
   mcpServerSave,
   mcpServerReady,
   type McpServerForm,

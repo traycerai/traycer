@@ -3,7 +3,10 @@ import {
   type ConnectorServicesFencedRead,
 } from "@/hooks/environment/use-connector-services";
 import type { QueryClient } from "@tanstack/react-query";
-import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
+import {
+  connectorCatalogueName,
+  isGithubMcpUrl,
+} from "@traycer/protocol/environment/connector-catalogue";
 import type {
   ConnectorAttemptRecord,
   ConnectorAttemptScope,
@@ -56,7 +59,6 @@ import {
   isAccessDenial,
   teamsRefusalLine,
 } from "./connector-refusal";
-import { isGithubMcpUrl } from "./mcp-server-form";
 import {
   continuingToEvents,
   createToolsRow,

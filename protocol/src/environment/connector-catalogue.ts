@@ -536,6 +536,33 @@ export function canonicalizeMcpEndpointUrl(
   };
 }
 
+/** Keep the reserved endpoint out of custom connectors, including toolset routes. */
+export function isGithubMcpUrl(value: string | null): boolean {
+  if (!value) return false;
+  let url: URL;
+  try {
+    url = new URL(value);
+    if (
+      decodeURIComponent(url.hostname).toLowerCase().replace(/\.+$/, "") !==
+      "api.githubcopilot.com"
+    )
+      return false;
+  } catch {
+    return false;
+  }
+  let path = url.pathname;
+  for (let i = 0; i < 4; i++) {
+    if (/^\/+mcp(?:\/|$)/i.test(path.replaceAll("\\", "/"))) return true;
+    if (!path.includes("%")) return false;
+    try {
+      path = new URL(url.origin + decodeURIComponent(path)).pathname;
+    } catch {
+      return true;
+    }
+  }
+  return true;
+}
+
 /** Matches an HTTP(S) MCP URL to its built-in MCP catalogue entry, if any. */
 export function mcpCatalogueEntryForUrl(
   raw: string | null | undefined,
