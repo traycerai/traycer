@@ -5284,11 +5284,11 @@ function withLandingHostRows(
     written.delete(next.id);
     written.set(next.id, next);
     if (next.closed && activeDraftId === next.id) activeDraftId = null;
-    // A successor of this device's resume draft (a host re-mint, or a fork
-    // made on another device) is the same draft to the person: "New task"
-    // follows it, as it follows a fork made here (`forkDraft`). The ancestor
-    // may already be gone (its tombstone can arrive first), so this matches
-    // on the remembered id, not on a row.
+    // The remembered id moves on to a successor of this device's resume draft
+    // (a host re-mint, or a fork made on another device). It matches on the
+    // id, not on a row: the ancestor's tombstone can arrive first. "New task"
+    // comes back to the successor only while it is open here
+    // (`openResumeDraft`).
     if (document.supersedes !== null && resumeDraftId === document.supersedes)
       resumeDraftId = next.id;
   }

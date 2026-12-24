@@ -84,6 +84,11 @@ import {
   isDraftDeleteAbsent,
   isDraftsCapabilityMissing,
 } from "./draft-capability";
+import {
+  flattenStripItemRefs,
+  tabItemId,
+  tabRefKey,
+} from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 
@@ -514,25 +519,32 @@ function rememberCloudDraftRowHost(key: string, hostId: string): boolean {
 }
 
 /**
- * The draft in front here when a host deleted it, for the successor naming it:
- * a host sends the two together, and the deletion lands while the successor
- * still waits for its reads. Kept only while the strip stays as the deletion
- * left it, so opening, choosing or closing a tab ends it.
+ * The open draft tabs hosts deleted here, and whether each was the active one,
+ * for the successors naming them: a host sends the two together, and the
+ * deletion lands while the successor still waits for its reads. Opening,
+ * choosing or closing a tab ends them all.
  */
-let deletedFrontDraft: {
-  readonly draftId: string;
-  readonly strip: string;
-} | null = null;
+const deletedDraftTabs = new Map<string, boolean>();
+/** The strip before the first of them, each successor in its draft's place. */
+let stripBeforeDeletion: readonly string[] = [];
 
-/** The tabs this window shows, and the one in front. */
-function shownStrip(): string {
-  const { items, activeItemId } = useTabsStore.getState();
-  return JSON.stringify([items, activeItemId]);
+let hostMovesTabs = false;
+
+/** Runs a host's change to the drafts: the tabs it moves are not the person's. */
+function asHostChange<T>(change: () => T): T {
+  hostMovesTabs = true;
+  try {
+    return change();
+  } finally {
+    hostMovesTabs = false;
+  }
 }
 
-useTabsStore.subscribe(() => {
-  if (deletedFrontDraft !== null && deletedFrontDraft.strip !== shownStrip())
-    deletedFrontDraft = null;
+useTabsStore.subscribe((state, previous) => {
+  if (deletedDraftTabs.size === 0 || hostMovesTabs) return;
+  const shown = JSON.stringify([state.items, state.activeItemId]);
+  if (shown !== JSON.stringify([previous.items, previous.activeItemId]))
+    deletedDraftTabs.clear();
 });
 
 /**
@@ -916,10 +928,7 @@ const sink: DraftMirrorSink = {
     draftRuntimeRegistry.flush(draftId);
   },
   applyDelete(draftId, revision, hostId) {
-    // Another draft's deletion changes the strip too, and is not the person's.
-    const front = draftIsInFront(draftId)
-      ? draftId
-      : (deletedFrontDraft?.draftId ?? null);
+    rememberDeletedDraftTab(draftId);
     // A tombstone can arrive while the first landing upsert awaits its images.
     const knownLanding = knownLandingDraftIds.has(draftId);
     if (knownLanding && !desktopLandingSends())
@@ -933,12 +942,10 @@ const sink: DraftMirrorSink = {
         .getState()
         .drafts.some((draft) => draft.id === draftId)
     )
-      applyLandingHostDelete(draftId);
+      asHostChange(() => applyLandingHostDelete(draftId));
     applyComposerLineDelete(draftId, revision, hostId);
     applyInterviewHostDelete(draftId);
     applyNewChatHostDelete(draftId);
-    deletedFrontDraft =
-      front === null ? null : { draftId: front, strip: shownStrip() };
   },
   collectDirtyWrites(hostId) {
     return Promise.resolve(collectAllDirtyWrites(hostId));
@@ -1307,18 +1314,23 @@ function handleRejectedDraftDocument(document: DraftDocument): boolean {
 }
 
 /**
- * Whether `draftId` is the open draft in front, with nothing on its way out.
- * A draft with an unsent edit is never deleted by a host's tombstone.
+ * Records the open tab of a draft a host is about to delete. One with work on
+ * its way out is not recorded, and one with an unsent edit is never deleted.
  */
-function draftIsInFront(draftId: string): boolean {
-  const { drafts, activeDraftId } = useLandingDraftStore.getState();
+function rememberDeletedDraftTab(draftId: string): void {
+  const { drafts, omittedDrafts, activeDraftId } =
+    useLandingDraftStore.getState();
   const draft = drafts.find((row) => row.id === draftId);
-  return (
-    draft !== undefined &&
-    activeDraftId === draftId &&
-    landingDraftOpenHere(draft) &&
-    !draftHasWorkInFlight(draft)
-  );
+  const row = draft ?? omittedDrafts.get(draftId);
+  if (
+    row === undefined ||
+    !landingDraftOpenHere(row) ||
+    (draft !== undefined && draftHasWorkInFlight(draft))
+  )
+    return;
+  if (deletedDraftTabs.size === 0)
+    stripBeforeDeletion = useTabsStore.getState().stripOrder.map(tabRefKey);
+  deletedDraftTabs.set(draftId, activeDraftId === draftId);
 }
 
 /**
@@ -1503,7 +1515,7 @@ function scheduleLandingApplyTurn(): void {
   const timer = setTimeout(() => {
     landingApplyTurn = null;
     try {
-      installLandingTurn(landingTurnRows.splice(0));
+      asHostChange(() => installLandingTurn(landingTurnRows.splice(0)));
     } finally {
       resolve();
     }
@@ -1757,7 +1769,9 @@ function installLandingTurn(rows: ReadonlyArray<WaitingLandingRow>): void {
         plain.push(row);
       } else {
         installPlain();
-        row.settle(installLandingSuccessor(row.document));
+        row.settle(
+          installLandingSuccessor(row.document, row.document.supersedes),
+        );
       }
     } catch (error: unknown) {
       row.fail(error);
@@ -1768,36 +1782,61 @@ function installLandingTurn(rows: ReadonlyArray<WaitingLandingRow>): void {
 
 /**
  * A successor takes over a tab only from an ancestor open here that holds no
- * unsent work, or that was in front until its host deleted it just now
- * (`deletedFrontDraft`). Every other one lands in the Drafts control, with no
+ * unsent work, or that was open until its host deleted it just now
+ * (`deletedDraftTabs`). Every other one lands in the Drafts control, with no
  * tab and no focus. It lands as a draft of its own beside an ancestor whose
  * unsent work stays, and when it already has a row here.
  */
 function installLandingSuccessor(
   document: Extract<DraftDocument, { kind: "landing" }>,
+  predecessorId: string,
 ): boolean {
   const ofItsOwn =
     supersededDraftHoldsLocalWork(document) ||
     useLandingDraftStore
       .getState()
       .drafts.some((draft) => draft.id === document.draftId);
-  if (!ofItsOwn && rekeyLandingTabInPlace(document)) return true;
-  const takesFront =
-    !ofItsOwn && deletedFrontDraft?.draftId === document.supersedes;
+  if (!ofItsOwn && rekeyLandingTabInPlace(document)) {
+    takeDeletedPlace(predecessorId, document.draftId);
+    return true;
+  }
+  const wasActive = ofItsOwn ? undefined : deletedDraftTabs.get(predecessorId);
   const taken = applyLandingHostDocument(
     ofItsOwn ? { ...document, supersedes: null } : document,
     document.portable.content,
   );
-  if (!taken || !takesFront) return taken;
-  deletedFrontDraft = null;
+  if (!taken || wasActive === undefined) return taken;
   reopenLandingDraftView(document.draftId);
-  tabCommandCoordinator.activateTab({
-    kind: "draft",
-    draftId: document.draftId,
-    settings: null,
-    create: false,
-  });
+  takeDeletedPlace(predecessorId, document.draftId);
+  deletedDraftTabs.delete(predecessorId);
+  if (wasActive)
+    tabCommandCoordinator.activateTab({
+      kind: "draft",
+      draftId: document.draftId,
+      settings: null,
+      create: false,
+    });
   return true;
+}
+
+/** Moves the tab of `draftId` to where its predecessor's was in the strip. */
+function takeDeletedPlace(predecessorId: string, draftId: string): void {
+  const place = stripBeforeDeletion.indexOf(
+    tabRefKey({ kind: "draft", id: predecessorId }),
+  );
+  if (deletedDraftTabs.size === 0 || place === -1) return;
+  const ref: TabRef = { kind: "draft", id: draftId };
+  const before = new Set(stripBeforeDeletion.slice(0, place));
+  stripBeforeDeletion = stripBeforeDeletion.map((key, index) =>
+    index === place ? tabRefKey(ref) : key,
+  );
+  const { items } = useTabsStore.getState();
+  tabCommandCoordinator.moveStripItem({
+    itemId: tabItemId(ref),
+    targetIndex: items.filter((item) =>
+      flattenStripItemRefs(item).some((tab) => before.has(tabRefKey(tab))),
+    ).length,
+  });
 }
 
 function landingComposerWrite(draft: LandingDraftTab) {
@@ -2464,7 +2503,7 @@ useAuthStore.subscribe((state, previous) => {
   const previousAccountId = previous.contextMetadata?.userId ?? null;
   if (accountId === previousAccountId) return;
   draftMirrorAccountLifetime += 1;
-  deletedFrontDraft = null;
+  deletedDraftTabs.clear();
   deletedComposerLines.clear();
   if (cloudScopeIdByHost.delete(POOL_HOST_ID)) notifyCloudScopeListeners();
   endCloudDraftReadScope();
@@ -2567,7 +2606,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   cloudDraftHeads.clear();
   cloudDraftRowHosts.clear();
   cloudDraftHeadAbandonListeners.clear();
-  deletedFrontDraft = null;
+  deletedDraftTabs.clear();
   retiredStashIdsThisSession.clear();
   resetDraftBlobTransportForTests();
   resetCloudDraftImageRecoveryForTests();

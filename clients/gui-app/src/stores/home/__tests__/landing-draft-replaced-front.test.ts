@@ -6,6 +6,11 @@ import type {
   ServerFrameHandler,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
+import { landingDraftKey, persistKey, STORE_KEYS } from "@/lib/persist";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import { tabRefKey } from "@/stores/tabs/layout";
+import type { TabRef } from "@/stores/tabs/types";
 import {
   landingDocument,
   OWNER_HOST_ID,
@@ -90,6 +95,43 @@ function stripIds(): string[] {
     .map(({ id }) => id);
 }
 
+function stripKeys(): string[] {
+  return useTabsStore.getState().stripOrder.map(tabRefKey);
+}
+
+function selectedRefKey(): string | null {
+  const state = useTabsStore.getState();
+  if (state.activeItemId === null) return null;
+  const active = state.items.find(({ id }) => id === state.activeItemId);
+  if (active === undefined) return null;
+  if (active.kind === "tab") return tabRefKey(active.ref);
+  const side = active[active.focusedSide];
+  return side.kind === "tab" ? tabRefKey(side.ref) : null;
+}
+
+function addTaskTab(id: string): TabRef {
+  useEpicCanvasStore.getState().openEpicTabWithId(id, `epic-${id}`, "Task");
+  return { kind: "epic", id };
+}
+
+function selectRef(ref: TabRef): void {
+  const activation = tabCommandCoordinator.activateTab({ kind: "ref", ref });
+  if (activation === null)
+    throw new Error(`could not select ${tabRefKey(ref)}`);
+}
+
+function expectLayout(
+  refs: readonly TabRef[],
+  selectedRef: TabRef | null,
+  activeDraftId: string | null,
+): void {
+  expect(stripKeys()).toEqual(refs.map(tabRefKey));
+  expect(selectedRefKey()).toBe(
+    selectedRef === null ? null : tabRefKey(selectedRef),
+  );
+  expect(useLandingDraftStore.getState().activeDraftId).toBe(activeDraftId);
+}
+
 function frontId(): string | null {
   const state = useTabsStore.getState();
   const active = state.items.find(({ id }) => id === state.activeItemId);
@@ -160,6 +202,63 @@ async function loadOldDraft(): Promise<ControlledStream> {
   return stream;
 }
 
+async function loadRows(
+  rows: readonly Extract<DraftDocument, { kind: "landing" }>[],
+): Promise<ControlledStream> {
+  const stream = await startSession(rows, [], HOST);
+  await vi.waitFor(() => {
+    expect(
+      rows.every((row) =>
+        useLandingDraftStore
+          .getState()
+          .drafts.some((draft) => draft.id === row.draftId),
+      ),
+    ).toBe(true);
+  });
+  return stream;
+}
+
+function omitListedDraft(draftId: string): void {
+  const state = useLandingDraftStore.getState();
+  const draft = state.drafts.find(({ id }) => id === draftId);
+  if (draft === undefined || draft.adoption.state !== "adopted")
+    throw new Error("expected an adopted draft from the host listing");
+  const omittedDrafts = new Map(state.omittedDrafts);
+  omittedDrafts.set(draftId, {
+    id: draftId,
+    adoptionHostId: draft.adoption.hostId,
+    closed:
+      draft.pendingView?.kind === "close-requested"
+        ? "requested"
+        : draft.closed,
+    closedOnThisDevice: draft.closedOnThisDevice === true,
+  });
+  useLandingDraftStore.setState({
+    drafts: state.drafts.filter(({ id }) => id !== draftId),
+    omittedDrafts,
+  });
+}
+
+async function reloadLandingAndTabs(): Promise<void> {
+  const tabKey = persistKey(STORE_KEYS.tabs);
+  const storedDrafts = window.localStorage.getItem(landingDraftKey(ACCOUNT_A));
+  const storedTabs = window.localStorage.getItem(tabKey);
+  if (storedDrafts === null || storedTabs === null)
+    throw new Error("the landing and tab stores did not persist before reload");
+  resetDraftMirrorCoordinatorForTests();
+  __resetTabSyncCoordinatorForTesting();
+  const ready = Promise.withResolvers<void>();
+  installTabSyncCoordinator({ readyPromise: ready.promise });
+  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  useTabsStore.setState(useTabsStore.getInitialState(), true);
+  window.localStorage.setItem(landingDraftKey(ACCOUNT_A), storedDrafts);
+  window.localStorage.setItem(tabKey, storedTabs);
+  await useLandingDraftStore.persist.rehydrate();
+  await useTabsStore.persist.rehydrate();
+  ready.resolve();
+  await ready.promise;
+}
+
 function replacement(
   id: string,
   value: string,
@@ -167,6 +266,17 @@ function replacement(
   return {
     ...landingDocument(id, 2, value),
     supersedes: OLD_ID,
+  };
+}
+
+function replacementOf(
+  id: string,
+  predecessorId: string,
+  value: string,
+): Extract<DraftDocument, { kind: "landing" }> {
+  return {
+    ...landingDocument(id, 2, value),
+    supersedes: predecessorId,
   };
 }
 
@@ -249,6 +359,8 @@ beforeEach(async () => {
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   bindAccount(ACCOUNT_A);
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useLayoutStore.setState(useLayoutStore.getInitialState(), true);
   __resetTabSyncCoordinatorForTesting();
   installTabSyncCoordinator({ readyPromise: Promise.resolve() });
   await Promise.resolve();
@@ -263,6 +375,8 @@ afterEach(() => {
   __resetTabSyncCoordinatorForTesting();
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useLayoutStore.setState(useLayoutStore.getInitialState(), true);
   useAuthStore.setState({
     status: "signed-out",
     profile: null,
@@ -271,7 +385,7 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-describe("a replacement after a front draft is deleted", () => {
+describe("a replacement after an open draft is deleted", () => {
   it.each([
     { label: "desktop", mobile: false },
     { label: "phone", mobile: true },
@@ -298,6 +412,513 @@ describe("a replacement after a front draft is deleted", () => {
   );
 
   it.each([
+    { label: "overtaken", deleteFirst: false },
+    { label: "deletion first", deleteFirst: true },
+  ])(
+    "keeps a background tab's place on desktop when $label",
+    async ({ deleteFirst }) => {
+      const stream = await loadRows([
+        landingDocument(OLD_ID, 1, "background draft text"),
+      ]);
+      vi.useFakeTimers();
+      openTab(OLD_ID, "background draft text");
+      const task = addTaskTab("task-t");
+      const x = addTaskTab("task-x");
+      selectRef(task);
+      const next = replacement("background-successor", "replacement text");
+
+      if (deleteFirst) {
+        emitDelete(stream, OLD_ID, 1);
+        await flushFrameWork(50);
+        emitUpsert(stream, next, 2);
+      } else {
+        emitUpsert(stream, next, 1);
+        await flushFrameWork(2);
+        emitDelete(stream, OLD_ID, 2);
+      }
+      await flushFrameWork(20);
+
+      expectLayout([{ kind: "draft", id: next.draftId }, task, x], task, null);
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === next.draftId)?.content,
+      ).toEqual(typed("replacement text"));
+    },
+  );
+
+  it.each([
+    { label: "overtaken", deleteFirst: false },
+    { label: "deletion first", deleteFirst: true },
+  ])(
+    "keeps the phone's background tab place when $label",
+    async ({ deleteFirst }) => {
+      setMobileApp(true);
+      const stream = await loadRows([
+        landingDocument(OLD_ID, 1, "phone background draft"),
+      ]);
+      vi.useFakeTimers();
+      openTab(OLD_ID, "phone background draft");
+      const task = addTaskTab("phone-task-t");
+      selectRef(task);
+      const next = replacement(
+        "phone-background-successor",
+        "phone replacement",
+      );
+
+      if (deleteFirst) {
+        emitDelete(stream, OLD_ID, 1);
+        await flushFrameWork(50);
+        emitUpsert(stream, next, 2);
+      } else {
+        emitUpsert(stream, next, 1);
+        await flushFrameWork(2);
+        emitDelete(stream, OLD_ID, 2);
+      }
+      await flushFrameWork(20);
+
+      expectLayout([{ kind: "draft", id: next.draftId }, task], task, null);
+      expect(resumableLandingDraftId()).toBe(next.draftId);
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === next.draftId)?.content,
+      ).toEqual(typed("phone replacement"));
+    },
+  );
+
+  it.each([
+    {
+      label: "A replacement first",
+      replacementOrder: ["A", "B"] as const,
+      deletionFirst: false,
+    },
+    {
+      label: "B replacement first",
+      replacementOrder: ["B", "A"] as const,
+      deletionFirst: false,
+    },
+    {
+      label: "both deletions first",
+      replacementOrder: ["A", "B"] as const,
+      deletionFirst: true,
+    },
+  ])(
+    "restores both background tabs in order when $label",
+    async ({ replacementOrder, deletionFirst }) => {
+      const stream = await loadRows([
+        landingDocument("draft-a", 1, "A text"),
+        landingDocument("draft-b", 1, "B text"),
+      ]);
+      vi.useFakeTimers();
+      openTab("draft-a", "A text");
+      const task = addTaskTab("two-task-t");
+      openTab("draft-b", "B text");
+      const x = addTaskTab("two-task-x");
+      selectRef(task);
+      const successors = {
+        A: replacementOf("draft-a-next", "draft-a", "A replacement"),
+        B: replacementOf("draft-b-next", "draft-b", "B replacement"),
+      };
+      if (deletionFirst) {
+        emitDelete(stream, "draft-a", 1);
+        emitDelete(stream, "draft-b", 2);
+        await flushFrameWork(50);
+        replacementOrder.forEach((name, index) =>
+          emitUpsert(stream, successors[name], index + 3),
+        );
+      } else {
+        replacementOrder.forEach((name, index) =>
+          emitUpsert(stream, successors[name], index + 1),
+        );
+        await flushFrameWork(2);
+        emitDelete(stream, "draft-a", 3);
+        emitDelete(stream, "draft-b", 4);
+      }
+      await flushFrameWork(20);
+
+      expectLayout(
+        [
+          { kind: "draft", id: successors.A.draftId },
+          task,
+          { kind: "draft", id: successors.B.draftId },
+          x,
+        ],
+        task,
+        null,
+      );
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === successors.A.draftId)?.content,
+      ).toEqual(typed("A replacement"));
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === successors.B.draftId)?.content,
+      ).toEqual(typed("B replacement"));
+    },
+  );
+
+  it.each([
+    {
+      label: "A replacement first, overtaken",
+      replacementOrder: ["A", "B"] as const,
+      deletionFirst: false,
+    },
+    {
+      label: "B replacement first, overtaken",
+      replacementOrder: ["B", "A"] as const,
+      deletionFirst: false,
+    },
+    {
+      label: "A replacement first after deletion",
+      replacementOrder: ["A", "B"] as const,
+      deletionFirst: true,
+    },
+  ])(
+    "restores the active draft's place when $label",
+    async ({ replacementOrder, deletionFirst }) => {
+      const stream = await loadRows([
+        landingDocument("front-a", 1, "A text"),
+        landingDocument("background-b", 1, "B text"),
+      ]);
+      vi.useFakeTimers();
+      openTab("background-b", "B text");
+      openTab("front-a", "A text");
+      const task = addTaskTab("active-task-t");
+      selectRef({ kind: "draft", id: "front-a" });
+      const successors = {
+        A: replacementOf("front-a-next", "front-a", "A replacement"),
+        B: replacementOf("background-b-next", "background-b", "B replacement"),
+      };
+
+      if (deletionFirst) {
+        emitDelete(stream, "front-a", 1);
+        emitDelete(stream, "background-b", 2);
+        await flushFrameWork(50);
+        replacementOrder.forEach((name, index) =>
+          emitUpsert(stream, successors[name], index + 3),
+        );
+      } else {
+        replacementOrder.forEach((name, index) =>
+          emitUpsert(stream, successors[name], index + 1),
+        );
+        await flushFrameWork(2);
+        emitDelete(stream, "front-a", 3);
+        emitDelete(stream, "background-b", 4);
+      }
+      await flushFrameWork(20);
+
+      expectLayout(
+        [
+          { kind: "draft", id: successors.B.draftId },
+          { kind: "draft", id: successors.A.draftId },
+          task,
+        ],
+        { kind: "draft", id: successors.A.draftId },
+        successors.A.draftId,
+      );
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === successors.A.draftId)?.content,
+      ).toEqual(typed("A replacement"));
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === successors.B.draftId)?.content,
+      ).toEqual(typed("B replacement"));
+    },
+  );
+
+  it("keeps the deleted draft's place while another open draft is re-keyed", async () => {
+    const stream = await loadRows([
+      landingDocument("place-c", 1, "C text"),
+      landingDocument("place-a", 1, "A text"),
+    ]);
+    vi.useFakeTimers();
+    openTab("place-c", "C text");
+    openTab("place-a", "A text");
+    const task = addTaskTab("place-task-t");
+    selectRef(task);
+    emitDelete(stream, "place-a", 1);
+    await flushFrameWork(0);
+    const cNext = replacementOf("place-c-next", "place-c", "C replacement");
+    emitUpsert(stream, cNext, 2);
+    await flushFrameWork(20);
+    emitDelete(stream, "place-c", 3);
+    await flushFrameWork(20);
+    const aNext = replacementOf("place-a-next", "place-a", "A replacement");
+    emitUpsert(stream, aNext, 4);
+    await flushFrameWork(20);
+
+    expectLayout(
+      [
+        { kind: "draft", id: cNext.draftId },
+        { kind: "draft", id: aNext.draftId },
+        task,
+      ],
+      task,
+      null,
+    );
+  });
+
+  it("restores a split draft as its own tab before the task side", async () => {
+    const stream = await loadRows([
+      landingDocument("split-a", 1, "split draft text"),
+    ]);
+    vi.useFakeTimers();
+    const aRef: TabRef = { kind: "draft", id: "split-a" };
+    openTab("split-a", "split draft text");
+    const task = addTaskTab("split-task-t");
+    const splitId = "draft-task-split";
+    useTabsStore.getState().pair({
+      left: aRef,
+      right: task,
+      splitId,
+      leftRatio: 0.5,
+    });
+    useTabsStore.getState().focusSplitSide({ splitId, side: "right" });
+    const x = addTaskTab("split-task-x");
+    selectRef(task);
+    const next = replacementOf("split-a-next", "split-a", "split replacement");
+    emitUpsert(stream, next, 1);
+    await flushFrameWork(2);
+    emitDelete(stream, "split-a", 2);
+    await flushFrameWork(20);
+
+    expectLayout([{ kind: "draft", id: next.draftId }, task, x], task, null);
+  });
+
+  it("restores the background replacement without leaving Home", async () => {
+    useLayoutStore.setState({ overrides: { homeTab: { shown: "shown" } } });
+    const stream = await loadRows([
+      landingDocument("home-a", 1, "home draft text"),
+    ]);
+    vi.useFakeTimers();
+    openTab("home-a", "home draft text");
+    const x = addTaskTab("home-task-x");
+    selectRef({ kind: "home", id: "home" });
+    const next = replacementOf("home-a-next", "home-a", "home replacement");
+    emitUpsert(stream, next, 1);
+    await flushFrameWork(2);
+    emitDelete(stream, "home-a", 2);
+    await flushFrameWork(20);
+
+    expectLayout([{ kind: "draft", id: next.draftId }, x], null, null);
+  });
+
+  it("restores an omitted draft's place after a reload and another host's tombstone", async () => {
+    await loadOldDraft();
+    vi.useFakeTimers();
+    const task = addTaskTab("omitted-task-t");
+    selectRef(task);
+    omitListedDraft(OLD_ID);
+    await vi.waitFor(() => {
+      expect(window.localStorage.getItem(landingDraftKey(ACCOUNT_A))).toContain(
+        OLD_ID,
+      );
+    });
+    await reloadLandingAndTabs();
+    expectLayout([{ kind: "draft", id: OLD_ID }, task], task, null);
+
+    await startSession([], [OLD_ID], "other-host");
+    await vi.waitFor(() => {
+      expect(useLandingDraftStore.getState().omittedDrafts.has(OLD_ID)).toBe(
+        false,
+      );
+    });
+    releaseDraftMirrorSession("other-host");
+    vi.useRealTimers();
+    const next = replacement("omitted-successor", "replacement after reload");
+    await startSession([next], [], "third-host");
+    expectLayout([{ kind: "draft", id: next.draftId }, task], task, null);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === next.draftId)?.content,
+    ).toEqual(typed("replacement after reload"));
+  });
+
+  it("keeps X selected when the person chooses it before the replacement", async () => {
+    const stream = await loadOldDraft();
+    vi.useFakeTimers();
+    openTab(OLD_ID, "old draft text");
+    const task = addTaskTab("selection-task-t");
+    const x = addTaskTab("selection-task-x");
+    selectRef(task);
+    emitDelete(stream, OLD_ID, 1);
+    await flushFrameWork(0);
+    selectRef(x);
+    const next = replacement("selection-successor", "selection replacement");
+    emitUpsert(stream, next, 2);
+    await flushFrameWork(20);
+
+    expectInDrafts(next.draftId, "selection replacement", null);
+    expectLayout([task, x], x, null);
+  });
+
+  it("does not restore a background tab the person closed before deletion", async () => {
+    const stream = await loadOldDraft();
+    vi.useFakeTimers();
+    const task = addTaskTab("close-background-task-t");
+    selectRef(task);
+    tabCommandCoordinator.closeRef({ kind: "draft", id: OLD_ID });
+    emitDelete(stream, OLD_ID, 1);
+    await flushFrameWork(0);
+    const next = replacement(
+      "closed-background-successor",
+      "closed replacement",
+    );
+    emitUpsert(stream, next, 2);
+    await flushFrameWork(20);
+
+    expectInDrafts(next.draftId, "closed replacement", null);
+    expectLayout([task], task, null);
+  });
+
+  it("does not make a place from an absent listing for a background draft", async () => {
+    await loadOldDraft();
+    vi.useFakeTimers();
+    const task = addTaskTab("absent-background-task-t");
+    const x = addTaskTab("absent-background-task-x");
+    selectRef(task);
+    releaseDraftMirrorSession(HOST);
+    vi.useRealTimers();
+    await loadRows([]);
+    expectLayout([task, x], task, null);
+    releaseDraftMirrorSession(HOST);
+    const next = replacement(
+      "absent-background-successor",
+      "absent replacement",
+    );
+    await startSession([next], [], "third-host");
+
+    expectInDrafts(next.draftId, "absent replacement", null);
+    expectLayout([task, x], task, null);
+  });
+
+  it("clears a background place across an account change", async () => {
+    const stream = await loadOldDraft();
+    vi.useFakeTimers();
+    const task = addTaskTab("account-background-task-t");
+    selectRef(task);
+    emitDelete(stream, OLD_ID, 1);
+    await flushFrameWork(0);
+    bindAccount(ACCOUNT_B);
+    bindAccount(ACCOUNT_A);
+    vi.useRealTimers();
+    const next = replacement(
+      "account-background-successor",
+      "account replacement",
+    );
+    await startSession([next], [], "third-host");
+
+    expectInDrafts(next.draftId, "account replacement", null);
+    expectLayout([task], task, null);
+  });
+
+  it("keeps an already-local closed successor closed", async () => {
+    const closedDocument = landingDocument(
+      "already-closed-successor",
+      1,
+      "saved closed text",
+    );
+    const next = {
+      ...closedDocument,
+      portable: {
+        ...closedDocument.portable,
+        closed: true,
+      },
+    };
+    const stream = await loadRows([
+      landingDocument(OLD_ID, 1, "old draft text"),
+      next,
+    ]);
+    openTab(next.draftId, "saved closed text");
+    useLandingDraftStore.getState().closeDraft(next.draftId);
+    vi.useFakeTimers();
+    openTab(OLD_ID, "old draft text");
+    const task = addTaskTab("closed-successor-task-t");
+    selectRef(task);
+    emitDelete(stream, OLD_ID, 1);
+    await flushFrameWork(0);
+    emitUpsert(
+      stream,
+      replacementOf("already-closed-successor", OLD_ID, "updated closed text"),
+      2,
+    );
+    await flushFrameWork(20);
+
+    expectLayout([task], task, null);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === next.draftId)?.closed,
+    ).toBe(true);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === next.draftId)?.content,
+    ).toEqual(typed("saved closed text"));
+  });
+
+  it.each([
+    { label: "stored words", editorSnapshot: false },
+    { label: "editor words", editorSnapshot: true },
+  ])(
+    "keeps unsent background $label in its place",
+    async ({ editorSnapshot }) => {
+      const stream = await loadOldDraft();
+      const task = addTaskTab(`unsent-task-${String(editorSnapshot)}`);
+      selectRef(task);
+      const words = editorSnapshot ? "editor words" : "stored words";
+      vi.useFakeTimers();
+      if (editorSnapshot) {
+        const runtime = draftRuntimeRegistry.getOrHydrate(OLD_ID);
+        if (runtime === null) throw new Error("expected the draft runtime");
+        runtime.setSnapshot(typed(words), null);
+      } else {
+        useLandingDraftStore
+          .getState()
+          .setDraftContent(OLD_ID, typed(words), null);
+      }
+      const next = replacement("unsent-background-successor", "host words");
+      emitUpsert(stream, next, 1);
+      await flushFrameWork(2);
+      emitDelete(stream, OLD_ID, 2);
+      await flushFrameWork(20);
+
+      expectLayout([{ kind: "draft", id: OLD_ID }, task], task, null);
+      expect(
+        useLandingDraftStore.getState().drafts.find(({ id }) => id === OLD_ID)
+          ?.content,
+      ).toEqual(typed(words));
+      expectInDrafts(next.draftId, "host words", null);
+    },
+  );
+
+  it("uses a deleted background place only for the first successor", async () => {
+    const stream = await loadOldDraft();
+    vi.useFakeTimers();
+    const task = addTaskTab("one-use-task-t");
+    const x = addTaskTab("one-use-task-x");
+    selectRef(task);
+    const first = replacement("one-use-first", "first replacement");
+    emitUpsert(stream, first, 1);
+    await flushFrameWork(2);
+    emitDelete(stream, OLD_ID, 2);
+    await flushFrameWork(20);
+    const second = replacement("one-use-second", "second replacement");
+    emitUpsert(stream, second, 3);
+    await flushFrameWork(20);
+
+    expectLayout([{ kind: "draft", id: first.draftId }, task, x], task, null);
+    expectInDrafts(second.draftId, "second replacement", null);
+  });
+
+  it.each([
     { label: "desktop", mobile: false },
     { label: "phone", mobile: true },
   ])(
@@ -317,7 +938,7 @@ describe("a replacement after a front draft is deleted", () => {
     },
   );
 
-  it("keeps the background tab when a fast replacement takes the deleted front", async () => {
+  it("returns a fast front replacement to its original strip place", async () => {
     const stream = await loadOldDraft();
     vi.useFakeTimers();
     openTab("background-x", "background X");
@@ -329,8 +950,8 @@ describe("a replacement after a front draft is deleted", () => {
     await flushFrameWork(20);
 
     expectOpenInFront(next.draftId, "new front words", [
-      "background-x",
       next.draftId,
+      "background-x",
     ]);
     expect(
       useLandingDraftStore
@@ -529,7 +1150,7 @@ describe("a replacement after a front draft is deleted", () => {
     expect(stripIds()).toEqual([]);
   });
 
-  it("does not remember a clean draft that was behind X when deleted", async () => {
+  it("keeps a clean background draft's place when its replacement arrives", async () => {
     const stream = await loadOldDraft();
     vi.useFakeTimers();
     openTab("front-x", "X words");
@@ -542,8 +1163,19 @@ describe("a replacement after a front draft is deleted", () => {
     emitUpsert(stream, next, 2);
     await flushFrameWork(20);
 
-    expectInDrafts(next.draftId, "replacement words", "front-x");
-    expect(stripIds()).toEqual(["front-x"]);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === next.draftId)?.content,
+    ).toEqual(typed("replacement words"));
+    expectLayout(
+      [
+        { kind: "draft", id: next.draftId },
+        { kind: "draft", id: "front-x" },
+      ],
+      { kind: "draft", id: "front-x" },
+      "front-x",
+    );
   });
 
   it.each([
