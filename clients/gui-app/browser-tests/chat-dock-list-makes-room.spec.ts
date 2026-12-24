@@ -5,7 +5,8 @@ import { centreOf, fixture } from "./support/fixtures.ts";
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
 const COMPOSER = "[data-composer-shell]";
 const CHIP = '[data-testid="chat-dock-chip-background"]';
-const LIST = '[data-testid="chat-dock-attached-panel"]';
+/** The open list with its resize handle: all that the dock grows by. */
+const LIST = '[data-testid="chat-dock-attached-panel-slot"]';
 const SLOT = '[data-testid="chat-dock-attached-panel-slot"]';
 const LOWER_SURFACES = "[data-chat-lower-surfaces-overlay]";
 const DOCK = '[data-testid="chat-lower-dock"]';

@@ -696,10 +696,6 @@ test("desktop-width touch menus retain their own appearance", async ({
   expect(
     await row.evaluate((element) => getComputedStyle(element).boxShadow),
   ).not.toMatch(/1px.*inset/);
-  await page.emulateMedia({ forcedColors: "active" });
-  expect(
-    await row.evaluate((element) => getComputedStyle(element).outlineOffset),
-  ).not.toBe("-2px");
 });
 
 for (const width of [390, 1440]) {

@@ -39,8 +39,8 @@ const PROGRESS_TOLERANCE = 0.03;
  * about 150ms, and a pop-in a frame or two, so this sits between the two.
  */
 const MIN_CROSSING_MS = 60;
-/** Wider than the strip at the tab's narrowest (about 192px). */
-const OVERFLOWING_TAB_COUNT = 10;
+/** Wider than the strip at the tab's narrowest (about 120px). */
+const OVERFLOWING_TAB_COUNT = 14;
 const SHRUNK_TAB_COUNT = 12;
 /**
  * A slot opens in 320ms and reopened tabs are staggered up to 240ms apart, so

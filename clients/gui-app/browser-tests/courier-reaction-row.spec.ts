@@ -459,7 +459,8 @@ test.describe("reaction row keyboard and dismissal", () => {
       { steps: 8 },
     );
     await expectActionsShown(targetCapsule);
-    await other.getByText("All green.").hover();
+    // On the words: the paragraph is as wide as the time beside them.
+    await other.getByText("All green.").hover({ position: { x: 8, y: 8 } });
     await expect(page.getByTestId("courier-reaction-row")).toBeVisible();
     await expect(otherCapsule).not.toHaveCSS("opacity", "1");
 
