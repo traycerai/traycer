@@ -552,6 +552,12 @@ describe("a chat whose stated kind is agent", () => {
       isCopy: true,
       shown: false,
     },
+    {
+      who: "a copy's viewer with its last known row",
+      isViewer: true,
+      isCopy: true,
+      shown: true,
+    },
   ])(
     "says where the worker runs to $who: $shown",
     ({ isViewer, isCopy, shown }) => {

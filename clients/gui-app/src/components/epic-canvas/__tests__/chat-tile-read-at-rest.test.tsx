@@ -423,7 +423,10 @@ function assistantMessageWithMcpApp(): SnapshotMessage {
   };
 }
 
-function assistantMessageWithFileChange(): SnapshotMessage {
+function assistantMessageWithFileChange(): Extract<
+  SnapshotMessage,
+  { role: "assistant" }
+> {
   return {
     role: "assistant",
     messageId: "assistant-file-change",
@@ -1424,6 +1427,23 @@ describe("the folders row over the cloud's copy of a chat", () => {
     // no read of its own.
     expect(folderRequests(peers)).toEqual(askedAtRest);
     expect(new Set(askedAtRest)).toEqual(new Set(askedWhileLive));
+  });
+
+  it("shows the context use the chat had live", async () => {
+    snapshotMessages.push({
+      ...assistantMessageWithFileChange(),
+      usage: {
+        inputTokens: 50_000,
+        outputTokens: 1_000,
+        totalTokens: 51_000,
+        contextTokens: 50_000,
+        contextWindow: 200_000,
+      },
+    });
+    await openLiveThenFromCloud();
+
+    await screen.findByTestId("last-known-workspace");
+    expect(screen.getByTestId("context-usage-chip")).toBeTruthy();
   });
 
   it("shows no row for a chat that was never live in this app", async () => {

@@ -27,6 +27,10 @@ import {
 } from "@/lib/registries/__tests__/cached-chat-session-fixture";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  readKeptPicks,
+  useKeptPicksStore,
+} from "@/stores/composer/kept-picks-store";
 import { liveChatFolder } from "@/stores/chats/__tests__/live-chat-folder-fixtures";
 import {
   readLastLiveChat,
@@ -513,6 +517,29 @@ describe("replaceMovedChatTabsInEpic", () => {
       name: undefined,
     });
   }
+
+  it("drops the picks kept for the moved chat on its other computers, and no others", () => {
+    onTestFinished(() => useKeptPicksStore.setState({ byChat: {} }));
+    const moved = {
+      userId: VIEWER_ID,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      hostId: OLD_HOST,
+    };
+    const onNewHost = { ...moved, hostId: NEW_HOST };
+    const otherChat = { ...moved, chatId: "chat-other" };
+    for (const chat of [moved, onNewHost, otherChat]) {
+      useKeptPicksStore
+        .getState()
+        .keep(chat, { agent: null, permissionMode: "full_access" }, null, null);
+    }
+
+    moveTabsBackTo(NEW_HOST);
+
+    expect(readKeptPicks(moved)).toBeNull();
+    expect(readKeptPicks(onNewHost)?.permissionMode).toBe("full_access");
+    expect(readKeptPicks(otherChat)?.permissionMode).toBe("full_access");
+  });
 
   it("ends the destination's stale refusal as tabs move back there, and no other session", () => {
     const destination = {
