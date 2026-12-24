@@ -402,9 +402,8 @@ function SandboxesLine(): ReactNode {
     limit: TASK_SANDBOX_PAGE_ROWS,
   });
   const charged = view?.chargedMc ?? null;
-  const loading = view?.loading ?? without === "loading";
   if (charged === null)
-    return loading && !hasNone ? <p className="h-4" /> : null;
+    return without === "loading" && !hasNone ? <p className="h-4" /> : null;
   if (charged === 0) return null;
   const amount = formatSandboxMillicredits(charged);
   const open = openerFor("usage");

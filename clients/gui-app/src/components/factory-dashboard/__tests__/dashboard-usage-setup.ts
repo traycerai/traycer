@@ -17,16 +17,17 @@ import {
   type FactoryWidgetV2,
   type HostWorkAgentsResponse,
 } from "@traycer/protocol/host/factory-dashboard";
-import type { HostSandboxUsageSummaryRequest } from "@traycer/protocol/host/usage-analytics/schemas";
+import type {
+  HostSandboxUsageSummaryRequest,
+  HostSandboxUsageSummaryResponse,
+} from "@traycer/protocol/host/usage-analytics/schemas";
 import { ChatUsageDialog } from "@/components/chat/chat-usage-dialog";
 import { TaskDashboardMenuDialog } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import {
   agentsAnswer,
   DASHBOARD_AGENTS,
   DASHBOARD_EPIC_ID,
-  DASHBOARD_NOW,
   usageAnswer,
-  usageFigures,
 } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
 import {
   builtInTab,
@@ -78,7 +79,16 @@ export const host: {
   threadOf: Readonly<Record<string, string>>;
   /** The charge of `sandbox-N` in dollars, by N. */
   charges: readonly number[];
-} = { usage: (answer) => answer, agents: null, threadOf: {}, charges: [] };
+  sandboxes: (
+    answer: HostSandboxUsageSummaryResponse,
+  ) => HostSandboxUsageSummaryResponse;
+} = {
+  usage: (answer) => answer,
+  agents: null,
+  threadOf: {},
+  charges: [],
+  sandboxes: (answer) => answer,
+};
 
 const sessions: OpenedStoreForTest[] = [];
 
@@ -87,6 +97,7 @@ beforeEach(() => {
   host.agents = null;
   host.threadOf = {};
   host.charges = [];
+  host.sandboxes = (answer) => answer;
 });
 
 afterEach(() => {
@@ -198,40 +209,14 @@ function chargesAnswer(request: HostSandboxUsageSummaryRequest) {
   });
 }
 
-/** The task's usage, or one agent's own with a turn of it. */
-function usageOf(request: UsageSummaryRequest): UsageSummaryResponse {
-  const answer = host.usage(usageAnswer(request));
-  if (typeof request.chatId !== "string") return answer;
-  return {
-    ...answer,
-    summary: {
-      ...answer.summary,
-      chatId: request.chatId,
-      turnRows: [
-        {
-          factId: "fact-1",
-          occurredAt: DASHBOARD_NOW,
-          harnessId: "claude",
-          model: "claude-sonnet-5",
-          outcome: "completed",
-          usageCompleteness: "measured",
-          tokens: usageFigures(1, 1).tokens,
-          reasoningTokens: null,
-          costUsd: 1,
-          costProvenance: "providerReported",
-          cacheSavingsUsd: null,
-          toolCallCount: 0,
-          toolCallErrorCount: 0,
-        },
-      ],
-    },
-  };
-}
-
 /** The session, the computer's answers and the client every surface uses. */
 export function serve(tabs: readonly FactoryDashboardTab[]) {
-  const usage = vi.fn(usageOf);
-  const sandboxes = vi.fn(chargesAnswer);
+  const usage = vi.fn((request: UsageSummaryRequest) =>
+    host.usage(usageAnswer(request)),
+  );
+  const sandboxes = vi.fn((request: HostSandboxUsageSummaryRequest) =>
+    host.sandboxes(chargesAnswer(request)),
+  );
   const task = createDashboardHost({
     tabs,
     overrides: {

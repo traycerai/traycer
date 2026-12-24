@@ -31,8 +31,8 @@ import { useThreadBotNames } from "@/hooks/factory-dashboard/use-thread-bot-name
 import { useWorkAgentsQuery } from "@/hooks/factory-dashboard/use-work-agents-query";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
-  AGENT_COLUMN_LABELS,
   agentCell,
+  agentColumnLabel,
   agentCountsLine,
   agentListFromUsage,
   agentUsageUnread,
@@ -45,6 +45,7 @@ import {
   type AgentRow,
 } from "@/lib/factory-dashboard/dashboard-agents";
 import {
+  barLabel,
   chartDays,
   type ChartDays,
 } from "@/lib/factory-dashboard/dashboard-bar-chart";
@@ -54,7 +55,6 @@ import { usageWindowDays } from "@/lib/factory-dashboard/dashboard-usage";
 import { factoryWidgetTitle } from "@/lib/factory-dashboard/factory-dashboard-model";
 import { formatCount } from "@/lib/factory-dashboard/factory-metric-value";
 import { formatUsd } from "@/lib/usage-analytics/cost-format";
-import { formatDayLabel } from "@/lib/usage-analytics/format-metric-value";
 import { cn } from "@/lib/utils";
 
 interface AgentsRead {
@@ -208,7 +208,7 @@ function AgentsState(props: {
               scope="col"
               className={cn(LIST_HEAD_CELL, "text-right")}
             >
-              {AGENT_COLUMN_LABELS[column]}
+              {agentColumnLabel(column, weekly)}
             </th>
           ))}
         </tr>
@@ -234,6 +234,7 @@ function AgentsState(props: {
                 row={row}
                 botName={botNames.get(row.agentId) ?? null}
                 status={props.statuses.get(row.agentId) ?? null}
+                showsCost={columns.includes("cost")}
               />
             }
             agent={row}
@@ -348,9 +349,21 @@ function CostFigure(props: {
   return agent === null || agentUsageUnread(agent) ? (
     cost
   ) : (
+    <OwnUsage agent={agent} cost={cost} />
+  );
+}
+
+function OwnUsage(props: {
+  readonly agent: AgentRow;
+  /** `null` where the row shows no cost to press. */
+  readonly cost: ReactNode;
+}): ReactNode {
+  const { agent, cost } = props;
+  return (
     <DashboardAgentCost
       agentId={agent.agentId}
       fallback={agentFallbackName(agent)}
+      workerCount={agent.workerCount}
       cost={cost}
     />
   );
@@ -421,12 +434,13 @@ function CostByDay(props: {
 }): ReactNode {
   const { costs } = props;
   const { days, peakUsd } = props.dayBars;
+  const { weekly } = useDashboardTabScope().range;
   const most = [...costs].sort((a, b) => b[1] - a[1]).at(0);
-  if (most === undefined) return null;
+  if (most === undefined || most[1] === 0) return null;
   return (
     <span
       role="img"
-      aria-label={`Most on ${formatDayLabel(most[0])}, ${formatUsd(most[1])}*`}
+      aria-label={`${barLabel(most[0], weekly)} cost the most, ${formatUsd(most[1])}*`}
       className={cn(
         "ml-auto flex h-6 w-24 items-end justify-end",
         days.keys.length > 14 ? "gap-px" : "gap-0.5",
@@ -453,8 +467,10 @@ function AgentIdentity(props: {
   /** The bot a thread is of, where the list spans more than one. */
   readonly botName: string | null;
   readonly status: AgentStatus | null;
+  readonly showsCost: boolean;
 }): ReactNode {
   const { row } = props;
+  const namesUsage = !props.showsCost && !agentUsageUnread(row);
   return (
     <span className="flex min-w-0 flex-col gap-0.5">
       <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -472,10 +488,15 @@ function AgentIdentity(props: {
         </span>
         <AgentStatusMark status={props.status} />
       </span>
-      {row.workerCount === 0 ? null : (
-        <span className="text-ui-xs text-muted-foreground">
-          includes {formatCount(row.workerCount)}{" "}
-          {row.workerCount === 1 ? "worker" : "workers"}
+      {row.workerCount === 0 && !namesUsage ? null : (
+        <span className="flex flex-wrap items-baseline gap-x-2 text-ui-xs text-muted-foreground">
+          {row.workerCount === 0 ? null : (
+            <span>
+              includes {formatCount(row.workerCount)}{" "}
+              {row.workerCount === 1 ? "worker" : "workers"}
+            </span>
+          )}
+          {namesUsage ? <OwnUsage agent={row} cost={null} /> : null}
         </span>
       )}
     </span>

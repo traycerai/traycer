@@ -8,6 +8,7 @@ import {
   formatCount,
   NO_FIGURE,
 } from "@/lib/factory-dashboard/factory-metric-value";
+import { perWeekTitle } from "@/lib/factory-dashboard/factory-dashboard-model";
 import { formatUsd } from "@/lib/usage-analytics/cost-format";
 import { formatMetricValue } from "@/lib/usage-analytics/format-metric-value";
 import { sumTokenTotals } from "@/lib/usage-analytics/usage-chart-data";
@@ -37,18 +38,26 @@ export interface AgentList {
   readonly totals: AgentFigures;
 }
 
-export const AGENT_COLUMN_LABELS: Readonly<
-  Record<FactoryAgentsWidgetColumn, string>
-> = {
-  delivered: "Delivered",
-  revised: "Revised",
-  openDefects: "Open defects",
-  turns: "Turns",
-  tokens: "Tokens",
-  costByDay: "Cost per day",
-  cost: "Est. model cost",
-  costPerDelivery: "Per delivery",
-};
+const AGENT_COLUMN_LABELS: Readonly<Record<FactoryAgentsWidgetColumn, string>> =
+  {
+    delivered: "Delivered",
+    revised: "Revised",
+    openDefects: "Open defects",
+    turns: "Turns",
+    tokens: "Tokens",
+    costByDay: "Cost per day",
+    cost: "Est. model cost",
+    costPerDelivery: "Per delivery",
+  };
+
+/** A column's heading; the small bars are weeks where the charts' are. */
+export function agentColumnLabel(
+  column: FactoryAgentsWidgetColumn,
+  weekly: boolean,
+): string {
+  const label = AGENT_COLUMN_LABELS[column];
+  return weekly ? perWeekTitle(label) : label;
+}
 
 /** What a computer without `host.work.agents` still answers, from its usage. */
 export const USAGE_AGENT_COLUMNS: readonly FactoryAgentsWidgetColumn[] = [
@@ -69,7 +78,6 @@ const NO_WORK_FIGURES = {
   delivered: null,
   revised: null,
   openDefects: null,
-  turns: null,
   costByDay: null,
 } as const;
 
@@ -84,27 +92,32 @@ export function agentListFromUsage(response: UsageSummaryResponse): AgentList {
         agentId: bucket.chatId,
         kind: lineage.kind === "unknown" ? null : lineage.kind,
         workerCount: lineage.kind === "unknown" ? 0 : lineage.workerCount,
+        turns: bucket.factCount,
         tokens: sumTokenTotals(bucket.tokens),
         costUsd: chatCost(bucket),
       };
     }),
     totals: {
       ...NO_WORK_FIGURES,
+      turns: totals.factCount,
       tokens: sumTokenTotals(totals.tokens),
       costUsd: totals.knownCostUsd,
     },
   };
 }
 
-/** Tokens at no cost are usage no price was found for, which is not free. */
+function hasUsage(figures: AgentFigures): boolean {
+  return figures.tokens > 0 || (figures.turns ?? 0) > 0;
+}
+
+/** Usage at no cost is usage no price was found for, which is not free. */
 function modelCost(figures: AgentFigures): number | null {
-  return figures.costUsd === 0 && figures.tokens > 0 ? null : figures.costUsd;
+  return figures.costUsd === 0 && hasUsage(figures) ? null : figures.costUsd;
 }
 
 /** No usage and no cost to show in the period: figures no one can put at 0. */
 export function agentUsageUnread(figures: AgentFigures): boolean {
-  const { costUsd, tokens, turns } = figures;
-  return costUsd === null && tokens === 0 && (turns ?? 0) === 0;
+  return figures.costUsd === null && !hasUsage(figures);
 }
 
 /** Model cost over deliveries; `null` with nothing delivered or no cost. */

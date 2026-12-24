@@ -1,15 +1,12 @@
 import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
-import { useSandboxReadsEnabled } from "@/hooks/sandboxes/use-sandbox-list-query";
-import {
-  useTaskSandboxRows,
-  type TaskSandboxRows,
-} from "@/hooks/sandboxes/use-task-sandbox-rows";
+import { useTaskSandboxRows } from "@/hooks/sandboxes/use-task-sandbox-rows";
 import {
   taskSandboxReporting,
   useTaskSandboxList,
 } from "@/hooks/usage-analytics/use-task-sandbox-list";
 import {
+  readableSummary,
   useTaskSandboxView,
   type TaskSandboxView,
 } from "@/hooks/usage-analytics/use-task-sandbox-view";
@@ -23,11 +20,11 @@ export interface DashboardSandboxes {
   readonly view: TaskSandboxView | null;
   /** Why there is no view to draw. */
   readonly without: "loading" | "unavailable" | "no charges";
+  /** The task runs on no sandbox, and never did. */
+  readonly hasNone: boolean;
   /** The rows are by charge, though time awake was asked for. */
   readonly byChargeInstead: boolean;
   readonly paging: SandboxUsagePaging;
-  /** The task runs on no sandbox, and never did. */
-  readonly hasNone: boolean;
 }
 
 /**
@@ -41,7 +38,6 @@ export function useDashboardSandboxes(
   const { client, epicId, hostId, open, range } = useDashboardTabScope();
   const version = useHostMethodSchemaVersion(hostId, METHOD);
   const taskData = useTaskSandboxRows(epicId);
-  const readable = useSandboxReadsEnabled();
   const list = useTaskSandboxList({
     client,
     epicId,
@@ -51,44 +47,37 @@ export function useDashboardSandboxes(
     enabled: open && version !== null,
     reporting: taskSandboxReporting(taskData),
   });
+  const { hosts } = taskData;
   const known = taskData.membershipResolved && taskData.listAvailable;
   const view = useTaskSandboxView({
     summary: list.summary,
     loading: list.loading,
     hasMore: list.paging.hasMore,
     taskRows: known ? taskData.taskRows : null,
-    taskHosts: taskData.hosts,
+    taskHosts: hosts,
     sandboxes: taskData.rows,
   });
   return {
     view,
-    without: withoutView(taskData, readable, list.loading),
+    without: withoutView({
+      loading: list.loading || taskData.listPending,
+      read: known && readableSummary(list.summary) !== null,
+    }),
+    hasNone:
+      known &&
+      taskData.taskRows.length === 0 &&
+      hosts.kind === "hosts" &&
+      hosts.hosts.every((host) => host.sandboxEnd === null),
     byChargeInstead: sortBy === "awake" && list.summary?.sortedBy === "charge",
     paging: list.paging,
-    hasNone: neverOnSandbox(taskData),
   };
 }
 
-function withoutView(
-  taskData: TaskSandboxRows,
-  readable: boolean,
-  loading: boolean,
-): DashboardSandboxes["without"] {
-  if (loading) return "loading";
-  if (taskData.membershipResolved && taskData.listAvailable)
-    return "no charges";
-  return !readable || taskData.listError || taskData.hosts.kind === "error"
-    ? "unavailable"
-    : "loading";
-}
-
-function neverOnSandbox(taskData: TaskSandboxRows): boolean {
-  const { hosts, listAvailable, membershipResolved, taskRows } = taskData;
-  return (
-    membershipResolved &&
-    listAvailable &&
-    taskRows.length === 0 &&
-    hosts.kind === "hosts" &&
-    hosts.hosts.every((host) => host.sandboxEnd === null)
-  );
+/** Only charges that were read can say there were none. */
+function withoutView(charges: {
+  readonly loading: boolean;
+  readonly read: boolean;
+}): DashboardSandboxes["without"] {
+  if (charges.loading) return "loading";
+  return charges.read ? "no charges" : "unavailable";
 }

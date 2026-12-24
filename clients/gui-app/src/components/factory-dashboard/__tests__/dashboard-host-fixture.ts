@@ -50,7 +50,6 @@ export const DASHBOARD_METHODS = [
   "host.factory.dashboard.reset",
   "host.factory.dashboard.request",
   "host.factory.metrics",
-  "host.factory.metrics.custom",
   "host.work.agents",
   "host.work.items.list",
   "host.work.items.read",

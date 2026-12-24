@@ -631,9 +631,9 @@ describe("the task panel's More menu, its groups", () => {
     expect(
       screen.getByRole("button", { name: "Period: Last 30 days" }),
     ).toBeDefined();
-    expect(screen.queryByText("area=alerts")).toBeNull();
+    expect(screen.queryByText("area: alerts")).toBeNull();
     await user.click(screen.getByRole("tab", { name: "Work" }));
-    expect(screen.getByText("area=alerts")).toBeDefined();
+    expect(screen.getByText("area: alerts")).toBeDefined();
   });
 
   it("opens on Usage each time, wherever the last visit ended", async () => {

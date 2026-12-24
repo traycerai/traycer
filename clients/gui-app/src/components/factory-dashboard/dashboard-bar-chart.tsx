@@ -345,6 +345,7 @@ function BarChartLegend(
           weekly={weekly}
           formatValue={formatValue}
           picked={picked}
+          named={named}
         />
       )}
     </div>
@@ -358,16 +359,18 @@ function BarChartLegend(
 function PickedValues(
   props: Pick<BarSeriesProps, "scale" | "weekly" | "formatValue"> & {
     readonly picked: UsageChartColumn;
+    /** The period's row names the series. */
+    readonly named: boolean;
   },
 ): ReactNode {
-  const { scale, weekly, formatValue, picked } = props;
+  const { scale, weekly, formatValue, picked, named } = props;
   const row = useRef<HTMLUListElement>(null);
-  const [named, setNamed] = useState(true);
+  const [fits, setFits] = useState(true);
   useLayoutEffect(() => {
     const own = row.current;
     const period = own?.previousElementSibling;
     if (own !== null && period instanceof HTMLElement)
-      setNamed(own.offsetHeight <= period.offsetHeight);
+      setFits(own.offsetHeight <= period.offsetHeight);
   }, []);
   return (
     <ul
@@ -378,18 +381,18 @@ function PickedValues(
       <li className="font-medium text-foreground">
         {barTotalText(picked, weekly, formatValue)}
       </li>
-      {scale.order.length < 2
-        ? null
-        : heldSegments(picked, scale).map((segment) => (
+      {named
+        ? heldSegments(picked, scale).map((segment) => (
             <LegendEntry
               key={segment.seriesKey}
               color={scale.colorVar(segment.seriesKey)}
-              label={named ? scale.labelFor(segment.seriesKey) : null}
+              label={fits ? scale.labelFor(segment.seriesKey) : null}
               value={formatValue(segment.value)}
               hidden={null}
               onToggle={null}
             />
-          ))}
+          ))
+        : null}
     </ul>
   );
 }

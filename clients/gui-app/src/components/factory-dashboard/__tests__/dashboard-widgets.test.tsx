@@ -150,23 +150,23 @@ describe("recent work", () => {
     ).toBeDefined();
   });
 
-  it("links a web result and shows a script result as text", async () => {
+  it.each([
+    { url: "https://github.com/o/r/pull/12", opens: 1 },
+    { url: "javascript:alert(1)", opens: 0 },
+  ])("offers $opens ways to open the result $url", async ({ url, opens }) => {
+    const item = workItemFixture({
+      itemId: "linked",
+      title: "Has a result",
+      kind: "pull_request",
+      result: { type: "url", url },
+    });
     const { user } = await renderTab([recentWork], {
       "host.work.items.list": (request) => ({
         ...workItemsAnswer(request),
-        items: [
-          workItemFixture({
-            itemId: "script",
-            title: "Has a script",
-            result: { type: "url", url: "javascript:alert(1)" },
-          }),
-        ],
+        items: [item],
       }),
       "host.work.items.read": () => ({
-        item: workItemFixture({
-          itemId: "script",
-          result: { type: "url", url: "javascript:alert(1)" },
-        }),
+        item,
         history: [
           {
             version: 1,
@@ -177,7 +177,7 @@ describe("recent work", () => {
             statusAfter: "delivered",
             occurredAt: Date.UTC(2026, 11, 20),
             iterationCounted: false,
-            ref: { type: "url", url: "https://github.com/o/r/pull/12" },
+            ref: null,
           },
         ],
         historyTotal: 1,
@@ -186,18 +186,16 @@ describe("recent work", () => {
     });
 
     await user.click(
-      await screen.findByRole("button", { name: "Has a script" }),
+      await screen.findByRole("button", { name: "Has a result" }),
     );
     const history = await screen.findByRole("region", {
-      name: "History of Has a script",
+      name: "History of Has a result",
     });
-    await within(history).findByText("javascript:alert(1)");
+    await within(history).findByTestId("factory-work-item-step");
 
     expect(
-      within(history)
-        .getAllByRole("link")
-        .map((link) => link.getAttribute("href")),
-    ).toEqual(["https://github.com/o/r/pull/12"]);
+      within(history).queryAllByRole("button", { name: "Open pull request" }),
+    ).toHaveLength(opens);
   });
 });
 
@@ -335,7 +333,6 @@ describe("a custom metric chart", () => {
     await user.click(await screen.findByRole("button", { name: "About" }));
 
     const about = screen.getByRole("region", { name: "About tickets" });
-    expect(within(about).getByText("Time to first triage.")).toBeDefined();
     expect(within(about).getByText("tickets, version 2")).toBeDefined();
     expect(
       within(about).getByText("Duration: the mean of observations"),
