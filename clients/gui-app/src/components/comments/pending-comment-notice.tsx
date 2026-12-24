@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
+import { useTaskPanelDrawerCloseThen } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { Button } from "@/components/ui/button";
 import {
   commentDraftOwner,
@@ -59,6 +60,7 @@ function EditButton(props: {
 }) {
   const { request, draft } = props.entry;
   const { epicId, artifactId, ids } = request;
+  const closeDrawerThen = useTaskPanelDrawerCloseThen();
   const canOpen = useSyncExternalStore(
     subscribeToCommentEditors,
     () => commentDraftOwner(epicId, artifactId, draft) !== null,
@@ -71,8 +73,12 @@ function EditButton(props: {
       size="sm"
       disabled={!canOpen}
       onClick={() => {
+        const edit = (): void => editPendingComment(epicId, ids.threadId);
         props.onReveal();
-        editPendingComment(epicId, ids.threadId);
+        // The phone's drawer lies over the box, and a press that closes it
+        // lands outside the box, which would ask about discarding the text.
+        if (closeDrawerThen === null) edit();
+        else closeDrawerThen(edit);
       }}
     >
       Edit
