@@ -51,6 +51,14 @@ export interface DesktopTouchViewportMetrics {
   readonly contentHeight: number;
 }
 
+/** An embedded page's element in the page around it. */
+export interface DesktopOuterFrame {
+  readonly sessionId: string | undefined;
+  readonly ownerNodeId: number;
+  /** The outermost frame of that session. Null for the tab's own page. */
+  readonly rootFrameId: string | null;
+}
+
 export interface DesktopTouchFramesPort extends PointerFramesPort {
   /** While true Chromium answers no question to the tab's own page. */
   isPageChanging(): boolean;
@@ -70,6 +78,10 @@ export interface DesktopTouchPlan {
    * when `recipient.kind === "oopif"`, or `null` when targeting `top`.
    */
   readonly localPoints: readonly DesktopTouchPoint[] | null;
+  /** The outermost frame of `sessionId`. Null for the tab's own page. */
+  readonly rootFrameId: string | null;
+  /** The frames around the page the gesture is in, innermost first. */
+  readonly outerFrames: readonly DesktopOuterFrame[];
   readonly previousContactCount: number;
   readonly nextContactCount: number;
   /**
@@ -494,6 +506,8 @@ export class DesktopTouchFrames {
       pageScale,
       viewport: rootMetrics,
       localPoints,
+      rootFrameId: hops.at(-1)?.frameId ?? null,
+      outerFrames: outerFramesOf(hops),
       previousContactCount: previous.size,
       nextContactCount: next.size,
       isPlain,
@@ -814,6 +828,18 @@ export class DesktopTouchFrames {
       project,
     };
   }
+}
+
+function outerFramesOf(
+  hops: readonly TouchFrameHop[],
+): readonly DesktopOuterFrame[] {
+  return hops
+    .map(({ parentSessionId, ownerNodeId }, index) => ({
+      sessionId: parentSessionId,
+      ownerNodeId,
+      rootFrameId: hops[index - 1]?.frameId ?? null,
+    }))
+    .reverse();
 }
 
 function composeStepMappers(

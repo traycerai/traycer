@@ -1,5 +1,5 @@
 import type { ThemePreset } from "../theme-presets";
-import type { ThemeToken } from "./theme-definition";
+import type { ThemeColors, ThemeToken } from "./theme-definition";
 
 /** Built-in overrides, migrated verbatim from the former CSS selectors. */
 export const builtinPalettes: Partial<
@@ -369,6 +369,10 @@ export const builtinPalettes: Partial<
       border: "#bcc0cc",
       input: "#bcc0cc",
       ring: "#8839ef",
+      // A step darker than the shared one: a dot of it on this accent is under
+      // 3:1 there. The dark theme starts from this one, so it names the shared
+      // dark value again.
+      info: "oklch(0.55 0.15 250)",
       success: "oklch(0.7 0.13 145)",
       "term-ansi-black": "#5c5f77",
       "term-ansi-red": "#d20f39",
@@ -409,6 +413,7 @@ export const builtinPalettes: Partial<
       input: "#45475a",
       ring: "#cba6f7",
       success: "oklch(0.79 0.15 145)",
+      info: "oklch(0.72 0.13 250)",
       "term-ansi-black": "#45475a",
       "term-ansi-red": "#f38ba8",
       "term-ansi-green": "#a6e3a1",
@@ -609,6 +614,8 @@ export const builtinPalettes: Partial<
       border: "#a8aecb",
       input: "#a8aecb",
       ring: "#256bd4",
+      // As in Catppuccin's light theme, on a darker accent still.
+      info: "oklch(0.52 0.15 250)",
       success: "oklch(0.71 0.13 152)",
       "term-ansi-black": "#b4b5b9",
       "term-ansi-red": "#f52a65",
@@ -649,6 +656,7 @@ export const builtinPalettes: Partial<
       input: "#3b4261",
       ring: "#7aa2f7",
       success: "oklch(0.77 0.14 152)",
+      info: "oklch(0.72 0.13 250)",
       "term-ansi-black": "#32344a",
       "term-ansi-red": "#f7768e",
       "term-ansi-green": "#9ece6a",
@@ -1051,4 +1059,16 @@ export function getBuiltinThemeColors(
     ...builtinPalettes[preset]?.light,
     ...(appearance === "dark" ? builtinPalettes[preset]?.dark : {}),
   };
+}
+
+/**
+ * The tokens a theme paints with: its base preset's, under the colours it sets
+ * itself. A built-in theme sets none.
+ */
+export function resolveThemeColors(
+  base: ThemePreset,
+  appearance: "light" | "dark",
+  custom: ThemeColors | undefined,
+): ThemeColors {
+  return { ...getBuiltinThemeColors(base, appearance), ...custom };
 }
