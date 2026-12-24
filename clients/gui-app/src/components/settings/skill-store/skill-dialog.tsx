@@ -63,6 +63,7 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import {
   authorName,
+  authorNameInLine,
   ownerEnvironmentName,
   skillModeLabel,
   sourceUpdateName,
@@ -527,7 +528,7 @@ function RemovedLine(props: {
   readonly at: number;
 }): ReactNode {
   const age = useCompactRelativeTime(props.at);
-  return removedLine(authorName(props.by), age);
+  return removedLine(authorNameInLine(props.by), age);
 }
 
 /**
