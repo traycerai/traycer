@@ -101,6 +101,8 @@ const disk = vi.hoisted(() => ({
   freeBytes: null as number | null,
   askedAt: [] as string[],
   fullAt: null as string | null,
+  // While this folder exists, nothing is free.
+  takenUpBy: null as string | null,
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -113,6 +115,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         const path = String(args[0]);
         if (disk.fullAt !== null && path.endsWith(disk.fullAt)) {
           disk.askedAt.push(path);
+          disk.takenUpBy = dirname(path);
           throw Object.assign(new Error("ENOSPC: simulated"), {
             code: "ENOSPC",
           });
@@ -125,7 +128,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     statfs: async (path: string) => {
       if (disk.freeBytes === null) return actual.statfs(path);
       disk.askedAt.push(path);
-      return { bavail: disk.freeBytes, bsize: 1 };
+      const takenUp = disk.takenUpBy !== null && existsSync(disk.takenUpBy);
+      return { bavail: takenUp ? 0 : disk.freeBytes, bsize: 1 };
     },
     rename: async (...args: Parameters<typeof actual.rename>) => {
       await actual.rename(...args);
@@ -578,6 +582,7 @@ describe("downloadAndStageHost", () => {
     disk.freeBytes = null;
     disk.askedAt = [];
     disk.fullAt = null;
+    disk.takenUpBy = null;
   });
 
   afterEach(() => {
@@ -620,13 +625,14 @@ describe("downloadAndStageHost", () => {
     {
       when: "there is no room to unpack the download",
       fill: (): void => {
-        disk.freeBytes = 0;
+        disk.freeBytes = 7;
       },
       client: (): RegistryClient => compressedArchiveClient("1.5.0"),
     },
     {
       when: "the disk fills while the unpacked files are flushed",
       fill: (): void => {
+        disk.freeBytes = 7;
         disk.fullAt = executableBasename();
       },
       client: (): RegistryClient =>
@@ -655,7 +661,11 @@ describe("downloadAndStageHost", () => {
           beforeExtract: async () => {},
           ownAttempt: null,
         }),
-      ).rejects.toMatchObject({ code: "E_HOST_DISK_FULL" });
+      ).rejects.toMatchObject({
+        code: "E_HOST_DISK_FULL",
+        // What is free once the refused try has gone, not while it is there.
+        details: { freeBytes: 7 },
+      });
 
       expect(existsSync(stagedDirFor(ENV))).toBe(false);
       // The first place asked, or the file flushed, is in the temp folder.

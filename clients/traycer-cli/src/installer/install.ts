@@ -490,12 +490,8 @@ export async function stageHostInstallSource(
             ? { storeFormats: plan.descriptor.storeFormats }
             : null,
     };
-  } catch (cause) {
-    const err = await describeDiskFull(
-      cause,
-      staging.stagingDir,
-      hostPackageRoomBytes(staging.sizeBytes, staging.sizeBytes),
-    );
+  } catch (err) {
+    const diskFull = isDiskFullError(err);
     // The owner-tokened temp (and its archive, if separate) is
     // exclusively ours until committed - a thrown extract/resolve must
     // not leak it. Mirrors `discardStagedHostInstallSource`'s cleanup
@@ -510,12 +506,21 @@ export async function stageHostInstallSource(
         archiveIsTemporary: staging.archiveIsTemporary,
         stagingDir: staging.stagingDir,
         swapped: false,
-        archiveConsumed: isDiskFullError(err),
+        archiveConsumed: diskFull,
         verifyMutationCapability: opts.verifyMutationCapability,
       },
       logger,
     );
-    throw err;
+    // After the cleanup, so that the refusal names what a new try lacks and
+    // not also what the failed one had taken up.
+    throw await describeDiskFull(
+      err,
+      hostHomeDir(opts.environment),
+      hostPackageRoomBytes(
+        staging.sizeBytes,
+        staging.archiveIsTemporary ? 0 : staging.sizeBytes,
+      ),
+    );
   }
 }
 

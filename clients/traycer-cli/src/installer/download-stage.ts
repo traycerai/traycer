@@ -603,6 +603,31 @@ export async function downloadAndStageHostInSegment(
   // out) leaves a downloaded, sha256- and signature-verified archive that a
   // retry can reuse as-is. See the `finally`.
   let archiveConsumed = false;
+  // Verification stays outside the best-effort I/O catches — an unadmitted
+  // delete must never run — but a capability loss inside the `finally` below
+  // must not THROW either: it would replace the primary outcome (the
+  // promote-time error the caller classifies, or a completed promotion)
+  // with E_CLI_LOCK_BUSY. Losing the capability skips the destructive
+  // edge and leaves the leftovers to the next admitted run's sweep.
+  const cleanupAdmitted = async (reason: string): Promise<boolean> => {
+    try {
+      await requireCliUpdateMutationCapability(capability, {
+        ...contenderOptions,
+        reason,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const dropOwnedTemp = async (): Promise<void> => {
+    if (ownedPath === null || ownedConsumed) return;
+    if (await cleanupAdmitted("host-download-temp-cleanup")) {
+      await rm(ownedPath, { recursive: true, force: true }).catch(
+        () => undefined,
+      );
+    }
+  };
   try {
     const owned = await createOwnedTempDir(opts.environment, "dl-");
     ownedPath = owned.path;
@@ -840,39 +865,18 @@ export async function downloadAndStageHostInSegment(
     archiveConsumed = true;
     return outcome;
   } catch (err) {
-    const failure = await describeDiskFull(
+    // Kept, the archive would take up room the next try needs first.
+    archiveConsumed = isDiskFullError(err);
+    // Before the room is measured, so that the refusal names what a new try
+    // lacks and not also what this one had taken up.
+    if (archiveConsumed) await dropOwnedTemp();
+    throw await describeDiskFull(
       err,
       hostHomeDir(opts.environment),
       hostPackageRoomBytes(asset.sizeBytes, asset.sizeBytes),
     );
-    // Kept, the archive would take up room the next try needs first.
-    archiveConsumed = isDiskFullError(failure);
-    throw failure;
   } finally {
-    // Verification stays outside the best-effort I/O catches — an unadmitted
-    // delete must never run — but a capability loss inside this `finally`
-    // must not THROW either: it would replace the primary outcome (the
-    // promote-time error the caller classifies, or a completed promotion)
-    // with E_CLI_LOCK_BUSY. Losing the capability skips the destructive
-    // edge and leaves the leftovers to the next admitted run's sweep.
-    const cleanupAdmitted = async (reason: string): Promise<boolean> => {
-      try {
-        await requireCliUpdateMutationCapability(capability, {
-          ...contenderOptions,
-          reason,
-        });
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    if (ownedPath !== null && !ownedConsumed) {
-      if (await cleanupAdmitted("host-download-temp-cleanup")) {
-        await rm(ownedPath, { recursive: true, force: true }).catch(
-          () => undefined,
-        );
-      }
-    }
+    await dropOwnedTemp();
     // The verified archive is not auto-cleaned on success (by contract -
     // see registry/client.ts's `downloadAndVerify`): the caller owns
     // releasing it once it has extracted what it needs. Whichever release

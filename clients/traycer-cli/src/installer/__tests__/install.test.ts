@@ -82,8 +82,23 @@ const mocks = vi.hoisted(() => ({
   // Runs before each rename that is let through, with its destination.
   onRename: null as ((to: string) => void) | null,
   // What the volume says is free; `null` leaves the real answer.
-  freeBytes: null as number | null,
+  freeBytes: null as (() => number) | null,
+  // Ends the unpacking once every file is there.
+  unpackFailure: null as Error | null,
 }));
+
+vi.mock("../extract", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../extract")>();
+  return {
+    ...actual,
+    extractHostSource: async (
+      opts: Parameters<typeof actual.extractHostSource>[0],
+    ) => {
+      await actual.extractHostSource(opts);
+      if (mocks.unpackFailure !== null) throw mocks.unpackFailure;
+    },
+  };
+});
 
 // Paths whose bytes the disk refuses to give, as a program holding one does.
 const unreadable = vi.hoisted(() => new Set<string>());
@@ -137,7 +152,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     statfs: async (path: string) =>
       mocks.freeBytes === null
         ? actual.statfs(path)
-        : { bavail: mocks.freeBytes, bsize: 1 },
+        : { bavail: mocks.freeBytes(), bsize: 1 },
     unlink: async (path: PathLike) => {
       if (path === mocks.forceUnlinkFailureForPath) {
         throw Object.assign(new Error("simulated unlink failure"), {
@@ -2180,6 +2195,7 @@ describe("installHost on a full disk", () => {
 
   afterEach(() => {
     mocks.freeBytes = null;
+    mocks.unpackFailure = null;
     mocks.registryClient = null;
     rmSync(sandboxRoot, { recursive: true, force: true });
   });
@@ -2214,31 +2230,32 @@ describe("installHost on a full disk", () => {
     return client;
   }
 
-  it("refuses before unpacking, and leaves the install, no temp folder and no archive", async () => {
-    const source = join(sandboxRoot, "installed");
-    writeLocalHostSource(source, "v1");
-    await installHost({
-      environment: ENV,
-      source: { kind: "local-file", path: source },
-      onProgress: () => undefined,
-      lifecycle: null,
-      recordVersionOverride: null,
-      storeFormatFloor: ungatedStoreFormatFloorEvidence("host install", false),
-    });
-    const installed = readFileSync(
-      join(installDirFor(ENV), "install.json"),
-      "utf8",
-    );
-    let archive = "";
-    mocks.registryClient = compressedDownload((archivePath) => {
-      archive = archivePath;
-    });
-    mocks.freeBytes = 0;
-
-    await expect(
-      installHost({
+  it.each([
+    {
+      when: "before unpacking",
+      unpackFailure: null,
+      freeBytes: (): number => 7,
+    },
+    {
+      // Room for the check before the unpacking, and 7 bytes once everything
+      // of the refused try is gone: only those count for the next one.
+      when: "when the unpacking fills the disk",
+      unpackFailure: Object.assign(new Error("ENOSPC: simulated"), {
+        code: "ENOSPC",
+      }),
+      freeBytes: (archive: string): number =>
+        existsSync(archive) || readdirSync(stagingRootFor(ENV)).length > 0
+          ? 1_000_000_000
+          : 7,
+    },
+  ])(
+    "refuses $when, and leaves the install, no temp folder and no archive",
+    async ({ unpackFailure, freeBytes }) => {
+      const source = join(sandboxRoot, "installed");
+      writeLocalHostSource(source, "v1");
+      await installHost({
         environment: ENV,
-        source: { kind: "registry", versionRequest: "3.0.0" },
+        source: { kind: "local-file", path: source },
         onProgress: () => undefined,
         lifecycle: null,
         recordVersionOverride: null,
@@ -2246,19 +2263,46 @@ describe("installHost on a full disk", () => {
           "host install",
           false,
         ),
-      }),
-    ).rejects.toMatchObject({ code: "E_HOST_DISK_FULL" });
+      });
+      const installed = readFileSync(
+        join(installDirFor(ENV), "install.json"),
+        "utf8",
+      );
+      let archive = "";
+      mocks.registryClient = compressedDownload((archivePath) => {
+        archive = archivePath;
+      });
+      mocks.freeBytes = () => freeBytes(archive);
+      mocks.unpackFailure = unpackFailure;
 
-    expect(archive).not.toBe("");
-    expect(existsSync(archive)).toBe(false);
-    expect(readdirSync(stagingRootFor(ENV))).toEqual([]);
-    expect(readFileSync(join(installDirFor(ENV), "install.json"), "utf8")).toBe(
-      installed,
-    );
-    expect(readFileSync(join(installDirFor(ENV), "traycer-host"), "utf8")).toBe(
-      "binary-v1",
-    );
-  });
+      await expect(
+        installHost({
+          environment: ENV,
+          source: { kind: "registry", versionRequest: "3.0.0" },
+          onProgress: () => undefined,
+          lifecycle: null,
+          recordVersionOverride: null,
+          storeFormatFloor: ungatedStoreFormatFloorEvidence(
+            "host install",
+            false,
+          ),
+        }),
+      ).rejects.toMatchObject({
+        code: "E_HOST_DISK_FULL",
+        details: { freeBytes: 7 },
+      });
+
+      expect(archive).not.toBe("");
+      expect(existsSync(archive)).toBe(false);
+      expect(readdirSync(stagingRootFor(ENV))).toEqual([]);
+      expect(
+        readFileSync(join(installDirFor(ENV), "install.json"), "utf8"),
+      ).toBe(installed);
+      expect(
+        readFileSync(join(installDirFor(ENV), "traycer-host"), "utf8"),
+      ).toBe("binary-v1");
+    },
+  );
 });
 
 describe("stageHostInstallSource while the data folder is moved", () => {
