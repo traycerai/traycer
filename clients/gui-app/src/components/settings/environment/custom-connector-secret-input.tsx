@@ -40,7 +40,8 @@ export function ConnectorSecretInput(props: {
         aria-describedby={props.problemId ?? undefined}
         onChange={(event) => props.onChange(event.currentTarget.value)}
       />
-      <InputGroupAddon align="inline-end">
+      {/* Taller than the field, its padding would push the text off centre. */}
+      <InputGroupAddon align="inline-end" className="-my-1.5">
         <InputGroupButton
           size="icon-xs"
           aria-label={props.eye}

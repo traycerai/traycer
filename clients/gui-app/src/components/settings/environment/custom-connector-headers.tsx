@@ -16,7 +16,6 @@ import {
   CUSTOM_CONNECTOR_WORDS as WORDS,
   headerLine,
 } from "@traycer/protocol/environment/custom-connector-form-words";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -43,7 +42,7 @@ export function ConnectorHeaders(props: {
   const { form } = work;
   const withKey = form.signIn === "key";
   return (
-    <div className="@container flex min-w-0 flex-col gap-1.5">
+    <div className="@container flex min-w-0 flex-col gap-1.75">
       <span id={`${id}headers`} className="text-ui-sm font-medium">
         {WORDS.headers}
       </span>
@@ -57,7 +56,7 @@ export function ConnectorHeaders(props: {
             role="row"
             className={cn(
               ROW,
-              "border-b bg-foreground/5 text-ui-xs font-medium text-muted-foreground @max-[16.25rem]:sr-only",
+              "border-b bg-foreground/6 text-[0.78125rem]/4.5 font-medium text-muted-foreground @max-[16.25rem]:sr-only",
             )}
           >
             <span role="columnheader" className="px-2.5 py-1.5">
@@ -96,7 +95,10 @@ function RowLine(props: {
   readonly text: string | null;
 }): ReactNode {
   return props.text === null ? null : (
-    <p id={props.id} className={cn("px-2.5 pb-1.5 text-ui-xs", props.tone)}>
+    <p
+      id={props.id}
+      className={cn("px-2.5 py-1.5 text-[0.8125rem]/4.75", props.tone)}
+    >
       {props.text}
     </p>
   );
@@ -126,17 +128,19 @@ function KeyHeaderRow(props: {
             }
           />
         </div>
-        <div role="cell" className={cn(VALUE_CELL, "min-h-8 gap-1.5 px-2.5")}>
+        <div role="cell" className={cn(VALUE_CELL, "min-h-8 gap-1.75 px-2.5")}>
           <span
             className={cn(
-              "flex min-w-0 items-center gap-1.5",
+              "flex min-w-0 items-center gap-1.75",
               replaced && "line-through opacity-50",
             )}
           >
             {sameHeaderName(name, "Authorization") ? (
               <span>{WORDS.bearer}</span>
             ) : null}
-            <Badge variant="outline">{WORDS.key}</Badge>
+            <span className="rounded-md border bg-foreground/6 px-1.75 py-0.5 text-[0.78125rem]/4.5 whitespace-nowrap">
+              {WORDS.key}
+            </span>
           </span>
         </div>
         <div role="cell" className={REMOVE_CELL} />
@@ -217,7 +221,7 @@ function HeaderRow(props: {
               <Button
                 type="button"
                 variant="quiet-link"
-                size="inline-xs"
+                size="field-link"
                 onClick={() =>
                   work.change(
                     (current) => replaceHeaderValue(current, row.id),

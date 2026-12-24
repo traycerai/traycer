@@ -518,7 +518,7 @@ describe("overlay cap and scroll classes", () => {
     assertColumn(dialog);
     const fields = innerOverflowYAuto(dialog);
     assertScrollClasses(fields);
-    expectFocusRingInset(fields, ["-m-1", "p-1"]);
+    expectFocusRingInset(fields, ["px-5", "pt-4", "pb-5"]);
     assertOutsideScroll(
       within(dialog).getByRole("button", { name: "Cancel" }),
       fields,
