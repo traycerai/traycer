@@ -86,8 +86,8 @@ describe("the chat a window restores in front", () => {
   });
 });
 
-describe("letters typed while no chat is there to take them", () => {
-  it("are dropped when the window shows without its tasks, also if those come later", async () => {
+describe("the chat a window restores, when its tasks come late", () => {
+  it("still gets the letters after the window has shown without its tasks", async () => {
     const { ACCOUNT_LAUNCH_WAIT_MS } =
       await import("@/providers/account-preferences-gate");
     const letRecordsThrough = restored.holdAccountRecords();
@@ -105,13 +105,50 @@ describe("letters typed while no chat is there to take them", () => {
       vi.useRealTimers();
     }
     expect(screen.queryByTestId("app")).not.toBeNull();
-    expect(press("i")).toBe(false);
+    expect(press("i")).toBe(true);
 
     letRecordsThrough();
     await boxMayOpen();
-    expect(lettersFor()).toBeNull();
+    expect(lettersFor()).toBe("hi");
   });
 
+  it("is not named by a load whose account goes away while it runs", async () => {
+    const { focusedChatTile } =
+      await import("@/lib/composer/focused-chat-tile");
+    const { tabCommandCoordinator } =
+      await import("@/stores/tabs/tab-command-coordinator");
+    restored.start(support.PROMPT_ANSWERS, APP);
+    await restored.firstLoadDone();
+    expect(press("h")).toBe(true);
+    const inFront = Promise.withResolvers<unknown>();
+    const restoreLayout = tabCommandCoordinator.restoreHydratedLayout.bind(
+      tabCommandCoordinator,
+    );
+    const load = vi
+      .spyOn(tabCommandCoordinator, "restoreHydratedLayout")
+      .mockImplementation((layout) => {
+        restoreLayout(layout);
+        // The window's empty layout can load again before the account's.
+        const tile = focusedChatTile();
+        if (tile === null) return;
+        load.mockRestore();
+        inFront.resolve(tile);
+        support.signOut();
+      });
+    support.signIn();
+    expect(await inFront.promise).toEqual(restored.savedTile);
+    await waitFor(() => {
+      expect(support.openTasks()).toEqual([]);
+    });
+    expect(lettersFor()).toBeNull();
+
+    support.signIn();
+    await boxMayOpen();
+    expect(lettersFor()).toBe("h");
+  });
+});
+
+describe("letters typed while no chat is there to take them", () => {
   it("are dropped when main cannot keep tabs", async () => {
     const firstRead = Promise.withResolvers<void>();
     restored.start(
@@ -129,16 +166,25 @@ describe("letters typed while no chat is there to take them", () => {
   });
 
   it("are dropped when the account's tasks cannot be read", async () => {
-    restored.start({ ...support.PROMPT_ANSWERS, laterReadsFail: true }, APP);
+    const firstFailure = Promise.withResolvers<void>();
+    const laterRead = vi.fn(() => {
+      firstFailure.resolve();
+      return Promise.reject(new Error("synthetic read failure"));
+    });
+    restored.start({ ...support.PROMPT_ANSWERS, laterRead }, APP);
     await restored.firstLoadDone();
     expect(press("h")).toBe(true);
-    support.signIn();
-    await waitFor(
-      () => {
-        expect(press("i")).toBe(false);
-      },
-      { timeout: 4_000 },
-    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      support.signIn();
+      await firstFailure.promise;
+      expect(press("i")).toBe(true);
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(laterRead).toHaveBeenCalledTimes(4);
+    expect(press("j")).toBe(false);
     expect(support.openTasks()).toEqual([]);
   });
 
@@ -160,12 +206,12 @@ describe("letters typed while no chat is there to take them", () => {
       useTabsStore.getState().focusRef({ kind: "history", id: "history" });
       noteDesktopStartupNavigation();
     });
+    expect(press("i")).toBe(false);
 
     letRecordsThrough();
     await waitFor(() => {
       expect(support.openTasks()).toEqual([restored.savedTile.viewTabId]);
     });
-    expect(press("i")).toBe(false);
     expect(restored.boxDraft()).toBeNull();
   });
 });

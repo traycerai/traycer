@@ -32,6 +32,7 @@ import {
   bindAccountPreferences,
   openDesktopPreferences,
 } from "@/lib/persist/preference-storage";
+import { createDesktopWindowsBridgeForTests } from "@/lib/windows/test-support/desktop-windows-bridge";
 import type {
   DesktopPerWindowSnapshot,
   DesktopWindowsBridge,
@@ -65,19 +66,19 @@ const PROFILE = {
 };
 
 /** What main answers the window, and when. */
-export interface MainAnswers {
+interface MainAnswers {
   readonly firstRead: Promise<void>;
   readonly localHostId: Promise<string | null>;
   readonly keepsTabs: boolean;
-  /** Every read of the window's tasks after the first fails. */
-  readonly laterReadsFail: boolean;
+  /** Settles before each read of the window's tasks after the first answers. */
+  readonly laterRead: () => Promise<void>;
 }
 
 export const PROMPT_ANSWERS: MainAnswers = {
   firstRead: Promise.resolve(),
   localHostId: Promise.resolve(RESTORED_HOST),
   keepsTabs: true,
-  laterReadsFail: false,
+  laterRead: () => Promise.resolve(),
 };
 
 export interface RestoredWindow {
@@ -91,6 +92,15 @@ export interface RestoredWindow {
   /** The draft whose message box may open before the chat's session. */
   readonly boxDraft: () => BoundRestoredChatDraft | null;
   readonly close: () => Promise<void>;
+}
+
+/** The sign-in ends. */
+export function signOut(): void {
+  useAuthStore.setState({
+    status: "signed-out",
+    profile: null,
+    contextMetadata: null,
+  });
 }
 
 /** The stored sign-in is read. */
@@ -170,28 +180,16 @@ function windowsBridge(
   };
   windows.on("change", onWindowChange);
   stops.push(() => windows.off("change", onWindowChange));
-  const nothing = { dispose: () => undefined };
   return {
+    ...createDesktopWindowsBridgeForTests(
+      { claims: [], releases: [], focusRequests: [], perWindowUpdates: [] },
+      { ok: true },
+    ),
     windowId: WINDOW_ID,
-    list: () => Promise.resolve([]),
-    onChange: () => nothing,
-    requestNew: () => Promise.resolve(),
-    requestFocus: () => Promise.resolve(),
-    requestClose: () => Promise.resolve(),
-    requestOpenEpicInNewWindow: () =>
-      Promise.resolve({ result: "moved" as const, windowId: "window-2" }),
-    ownership: {
-      snapshot: () => Promise.resolve([]),
-      claim: () => Promise.resolve({ ok: true as const }),
-      release: () => Promise.resolve(),
-      onChange: () => nothing,
-    },
     perWindowState: {
       get: async () => {
         reads += 1;
-        if (reads === 1) await answers.firstRead;
-        else if (answers.laterReadsFail)
-          throw new Error("synthetic read failure");
+        await (reads === 1 ? answers.firstRead : answers.laterRead());
         return windows.landingProjection(WINDOW_ID);
       },
       capabilities: () =>
@@ -205,18 +203,6 @@ function windowsBridge(
         handlers.add(handler);
         return { dispose: () => handlers.delete(handler) };
       },
-    },
-    authSession: {
-      get: () =>
-        Promise.resolve({
-          status: "signed-out" as const,
-          token: null,
-          profile: null,
-          credentialVersion: 0,
-        }),
-      set: () =>
-        Promise.resolve({ outcome: "accepted" as const, credentialVersion: 0 }),
-      onChange: () => nothing,
     },
   };
 }
