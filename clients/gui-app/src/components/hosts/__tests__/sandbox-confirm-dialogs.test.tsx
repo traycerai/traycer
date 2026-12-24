@@ -998,12 +998,10 @@ describe("sandbox confirm dialogs", () => {
         />,
       );
       expect(
-        screen.getByText(
-          "Destroy after suspended or stopped for (empty: never)",
-        ),
+        screen.getByRole("textbox", { name: "Suspend when idle for" }),
       ).toBeDefined();
       fireEvent.change(
-        screen.getByTestId("sandbox-idle-settings-resting-value"),
+        screen.getByRole("textbox", { name: "Destroy when asleep for" }),
         { target: { value: "2" } },
       );
 

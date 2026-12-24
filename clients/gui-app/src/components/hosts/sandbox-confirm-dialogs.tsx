@@ -1001,7 +1001,7 @@ function IdleSettingsForm(props: {
       }}
     >
       <SandboxPeriodField
-        label="Suspend when idle for (at least 2 minutes)"
+        label="Suspend when idle for"
         draft={idle}
         placeholder={String(SANDBOX_DEFAULT_IDLE_MINUTES)}
         disabled={props.pending}
@@ -1015,7 +1015,7 @@ function IdleSettingsForm(props: {
         and hardly computes for 15 minutes no longer counts.
       </p>
       <SandboxPeriodField
-        label="Destroy after suspended or stopped for (empty: never)"
+        label="Destroy when asleep for"
         draft={resting}
         placeholder="never"
         disabled={props.pending}

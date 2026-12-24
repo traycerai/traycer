@@ -10,7 +10,9 @@ import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -30,8 +32,13 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import {
+  sandboxIdleRefusal,
+  sandboxPeriodDraft,
   sandboxPeriodLabel,
+  sandboxPeriodMinutes,
+  sandboxRestingRefusal,
   type SandboxPageConfiguration,
+  type SandboxPeriodUnit,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   configurationShapeOptions,
@@ -47,23 +54,25 @@ import {
   type StageSize,
 } from "@/lib/sandboxes/sandbox-stage-model";
 import {
-  KEPT_UNTIL_YOU_DESTROY_IT,
   SANDBOXES_CANT_BE_CREATED,
-  sandboxSizeLabel,
+  sandboxGrowthLabel,
+  sandboxOsLabel,
+  sandboxShapeLabel,
+  sentenceCase,
   shortAwakePriceLabel,
   wakeString,
 } from "@/lib/sandboxes/sandbox-strings";
 
-/** The idle period's floor, refused below, never clamped. */
-const IDLE_FLOOR_MINUTES = 2;
+const SIZE_LABEL = "Size";
+const IDLE_LABEL = "Suspend when idle for";
+const RESTING_LABEL = "Destroy when asleep for";
 
-type PeriodUnit = "minutes" | "hours" | "days";
+type DefaultsPeriodUnit = SandboxPeriodUnit | "never";
 
-const UNIT_MINUTES: Record<PeriodUnit, number> = {
-  minutes: 1,
-  hours: 60,
-  days: 24 * 60,
-};
+const IDLE_UNITS: readonly DefaultsPeriodUnit[] = ["minutes", "hours", "days"];
+const RESTING_UNITS: readonly DefaultsPeriodUnit[] = [...IDLE_UNITS, "never"];
+
+const SIZE_GROUPS = ["linux", "windows"] as const;
 
 /** The key a configuration's environment is listed under: `personal` or the team id. */
 function configurationEnvironmentKey(
@@ -72,11 +81,7 @@ function configurationEnvironmentKey(
   return configuration.kind === "team" ? configuration.teamId : "personal";
 }
 
-/**
- * One shape option: operating system, resources, hourly rate (`from` unless
- * the catalogue prices that shape exactly) and how waking it behaves.
- */
-function shapePricePart(
+function sizePrice(
   catalogue: SandboxCatalogue,
   shape: StageSize,
 ): string | null {
@@ -86,28 +91,38 @@ function shapePricePart(
   return price.exact ? label : `from ${label}`;
 }
 
-function shapeLine(catalogue: SandboxCatalogue, shape: StageSize): string {
-  const provider = stageProviderFor(catalogue, shape.os);
-  const wake = provider === null ? null : wakeString(provider.suspendFidelity);
+/** `Linux · 2 vCPU · 4 GB`. */
+function sizeLabel(size: StageSize): string {
+  return `${sandboxOsLabel(size.os)} · ${sandboxShapeLabel(size.cpus, size.memoryMb)}`;
+}
+
+/**
+ * What a size's label leaves out: what it grows to, its hourly rate (`from`
+ * unless the catalogue prices that shape exactly) and how waking it behaves.
+ */
+function sizeDetail(catalogue: SandboxCatalogue, size: StageSize): string {
+  const provider = stageProviderFor(catalogue, size.os);
+  const growth = sandboxGrowthLabel(
+    size.cpus,
+    size.memoryMb,
+    stageGrowth(catalogue, size),
+  );
   return [
-    shape.os === "linux" ? "Linux" : "Windows",
-    sandboxSizeLabel(shape.cpus, shape.memoryMb, stageGrowth(catalogue, shape)),
-    shapePricePart(catalogue, shape),
-    wake,
+    growth === null ? null : sentenceCase(growth),
+    sizePrice(catalogue, size),
+    provider === null ? null : wakeString(provider.suspendFidelity),
   ]
     .filter((part): part is string => part !== null)
     .join(" · ");
 }
 
-/** Who these defaults apply to, under the short Defaults heading. */
+/** Who these defaults apply to, over the rows. */
 function defaultsScopeSentence(
   configuration: SandboxPageConfiguration,
 ): string {
-  if (configuration.kind === "team") {
-    const name = configuration.teamName;
-    return `New ${name} sandboxes use these defaults. Shared by ${name}, not a spending limit. Existing sandboxes keep their Idle settings.`;
-  }
-  return "New Personal sandboxes use these defaults. Existing sandboxes keep their Idle settings.";
+  const name =
+    configuration.kind === "team" ? configuration.teamName : "Personal";
+  return `Used when a new ${name} sandbox starts.`;
 }
 
 /** A size's option key, at the same geometry as its quote and saved defaults. */
@@ -191,14 +206,14 @@ export function SandboxDefaultsSection(props: {
       data-testid="sandboxes-defaults"
     >
       <h2 className="text-ui font-medium">Defaults</h2>
-      <p className="text-ui-xs text-muted-foreground wrap-anywhere">
+      <p className="text-ui-sm text-muted-foreground wrap-anywhere">
         {defaultsScopeSentence(props.configuration)}
       </p>
-      {body.kind === "list" ? (
-        <SandboxDefaultsList catalogue={body.catalogue} shape={body.shape} />
-      ) : null}
       {environment !== null && !mayChangeConfiguration(environment.role) ? (
         <DefaultsEditors environmentId={environment.environmentId} />
+      ) : null}
+      {body.kind === "list" ? (
+        <SandboxDefaultsList catalogue={body.catalogue} shape={body.shape} />
       ) : null}
       {read !== null && read.kind === "failed" ? (
         <div className="flex flex-wrap items-center gap-2">
@@ -251,7 +266,7 @@ function DefaultsEditors(props: { readonly environmentId: string }): ReactNode {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <p
-        className="text-ui-xs text-muted-foreground wrap-anywhere"
+        className="text-ui-sm text-muted-foreground wrap-anywhere"
         data-testid="sandboxes-defaults-editors"
       >
         {description}
@@ -278,108 +293,120 @@ function DefaultsEditors(props: { readonly environmentId: string }): ReactNode {
   );
 }
 
-/** Labelled Shape, idle and destruction facts, including while they load. */
-function defaultsFacts(
-  catalogue: SandboxCatalogue | null,
-  shape: StageShape | null,
-): {
-  readonly shape: string;
-  readonly idle: string;
-  readonly destruction: string;
-} {
-  if (catalogue === null || shape === null) {
-    return {
-      shape: catalogue === null ? "…" : SANDBOXES_CANT_BE_CREATED,
-      idle: "…",
-      destruction: "…",
-    };
-  }
-  const resting = shape.destroyAfterRestingMinutes;
-  return {
-    shape: shapeLine(catalogue, shape),
-    idle: sandboxPeriodLabel(shape.idleMinutes),
-    destruction:
-      resting === null || resting === 0
-        ? KEPT_UNTIL_YOU_DESTROY_IT
-        : `removed after ${sandboxPeriodLabel(resting)} suspended or stopped`,
-  };
-}
-
-/** The defaults as labelled facts, including while the catalogue is loading. */
-function SandboxDefaultsList(props: {
-  readonly catalogue: SandboxCatalogue | null;
-  readonly shape: StageShape | null;
+/** The rows in one card, over what a save leaves alone and the save itself. */
+function DefaultsCard(props: {
+  readonly children: ReactNode;
+  readonly action: ReactNode;
 }): ReactNode {
-  const facts = defaultsFacts(props.catalogue, props.shape);
   return (
-    <div
-      className="flex min-w-0 flex-col gap-1 text-ui-sm text-muted-foreground wrap-anywhere"
-      data-testid="sandboxes-defaults-summary"
-    >
-      <p data-testid="sandboxes-defaults-shape">{`Shape · ${facts.shape}`}</p>
-      <p data-testid="sandboxes-defaults-idle">{`Idle · ${facts.idle}`}</p>
-      <p data-testid="sandboxes-defaults-resting">{`Destruction · ${facts.destruction}`}</p>
+    <div className="divide-y divide-border/60 overflow-clip rounded-lg border border-border/60 bg-card/40">
+      {props.children}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <p className="text-ui-sm text-muted-foreground">
+          Existing sandboxes keep their own settings.
+        </p>
+        {props.action}
+      </div>
     </div>
   );
 }
 
-interface PeriodField {
-  readonly amount: string;
-  readonly unit: PeriodUnit;
+function refusalId(controlId: string): string {
+  return `${controlId}-refusal`;
 }
 
-function periodField(minutes: number | null): PeriodField {
-  if (minutes === null) return { amount: "", unit: "days" };
-  if (minutes % UNIT_MINUTES.days === 0) {
-    return { amount: String(minutes / UNIT_MINUTES.days), unit: "days" };
-  }
-  if (minutes % UNIT_MINUTES.hours === 0) {
-    return { amount: String(minutes / UNIT_MINUTES.hours), unit: "hours" };
-  }
-  return { amount: String(minutes), unit: "minutes" };
+/** One setting: its label left, its value or control right, stacked on a phone. */
+function DefaultsRow(props: {
+  readonly label: string;
+  /** The control the label names, or `null` where the value is only read. */
+  readonly controlId: string | null;
+  readonly refusal: string | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { controlId } = props;
+  return (
+    <div className="grid grid-cols-1 items-start gap-x-6 gap-y-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,20rem)]">
+      {controlId === null ? (
+        <span className="text-ui-sm font-medium">{props.label}</span>
+      ) : (
+        <Label htmlFor={controlId} className="sm:min-h-8">
+          {props.label}
+        </Label>
+      )}
+      <div className="flex min-w-0 flex-col gap-1.5">
+        {props.children}
+        {controlId === null || props.refusal === null ? null : (
+          <p
+            id={refusalId(controlId)}
+            role="alert"
+            className="text-ui-xs text-destructive"
+          >
+            {props.refusal}
+          </p>
+        )}
+      </div>
+    </div>
+  );
 }
 
-/** A period's minutes; `null` for an empty field, `NaN` for one that does not parse. */
-function periodMinutes(field: PeriodField): number | null {
-  if (field.amount.trim().length === 0) return null;
-  const amount = Number(field.amount);
-  if (!Number.isInteger(amount) || amount <= 0) return Number.NaN;
-  return amount * UNIT_MINUTES[field.unit];
+/** The defaults as read-only rows, ellipses while they load. */
+function SandboxDefaultsList(props: {
+  readonly catalogue: SandboxCatalogue | null;
+  readonly shape: StageShape | null;
+}): ReactNode {
+  const { catalogue, shape } = props;
+  return (
+    <div data-testid="sandboxes-defaults-summary">
+      <DefaultsCard action={null}>
+        <DefaultsRow label={SIZE_LABEL} controlId={null} refusal={null}>
+          <div
+            className="text-ui-sm wrap-anywhere"
+            data-testid="sandboxes-defaults-size"
+          >
+            {catalogue === null || shape === null ? (
+              <p>{catalogue === null ? "…" : SANDBOXES_CANT_BE_CREATED}</p>
+            ) : (
+              <>
+                <p>{sizeLabel(shape)}</p>
+                <p className="text-ui-xs text-muted-foreground">
+                  {sizeDetail(catalogue, shape)}
+                </p>
+              </>
+            )}
+          </div>
+        </DefaultsRow>
+        <DefaultsRow label={IDLE_LABEL} controlId={null} refusal={null}>
+          <p className="text-ui-sm" data-testid="sandboxes-defaults-idle">
+            {shape === null ? "…" : sandboxPeriodLabel(shape.idleMinutes)}
+          </p>
+        </DefaultsRow>
+        <DefaultsRow label={RESTING_LABEL} controlId={null} refusal={null}>
+          <p className="text-ui-sm" data-testid="sandboxes-defaults-resting">
+            {shape === null
+              ? "…"
+              : restingValue(shape.destroyAfterRestingMinutes)}
+          </p>
+        </DefaultsRow>
+      </DefaultsCard>
+    </div>
+  );
 }
 
-/** The form's defaults, or why they are not ones a save may write. */
-function defaultsOfForm(
-  catalogue: SandboxCatalogue,
-  picked: StageSize | null,
-  idle: PeriodField,
-  resting: PeriodField,
-):
-  | { readonly defaults: SandboxConfigurationDefaults }
-  | { readonly problem: string } {
-  if (picked === null) return { problem: "Pick a shape." };
-  const idleMinutes = periodMinutes(idle);
-  if (
-    idleMinutes === null ||
-    Number.isNaN(idleMinutes) ||
-    idleMinutes < IDLE_FLOOR_MINUTES
-  ) {
-    return {
-      problem: `Idle period must be at least ${IDLE_FLOOR_MINUTES} minutes.`,
-    };
-  }
-  const restingMinutes = periodMinutes(resting);
-  if (restingMinutes !== null && Number.isNaN(restingMinutes)) {
-    return {
-      problem:
-        '"Destroy after suspended or stopped for" must be a whole number, or empty.',
-    };
-  }
-  const defaults = stageShapeDefaults(catalogue, {
-    ...picked,
-    idleMinutes,
-    destroyAfterRestingMinutes: restingMinutes,
-  });
-  return defaults === null ? { problem: "Pick a shape." } : { defaults };
+function restingValue(minutes: number | null): string {
+  return minutes === null ? "never" : sandboxPeriodLabel(minutes);
+}
+
+/** A period as typed. `never` keeps the number, for a unit picked after it. */
+interface DefaultsPeriod {
+  readonly value: string;
+  readonly unit: DefaultsPeriodUnit;
+}
+
+/** The period in minutes; `null` for never, and for an empty number. */
+function defaultsPeriodMinutes(period: DefaultsPeriod): number | null {
+  return period.unit === "never"
+    ? null
+    : sandboxPeriodMinutes({ value: period.value, unit: period.unit });
 }
 
 function SandboxDefaultsForm(props: {
@@ -393,144 +420,217 @@ function SandboxDefaultsForm(props: {
   const options = configurationShapeOptions(catalogue);
   const initialKey = sizeKey(catalogue, initialShape);
   const [size, setSize] = useState(initialKey);
-  const [idle, setIdle] = useState(periodField(initialShape.idleMinutes));
-  const [resting, setResting] = useState(
-    periodField(initialShape.destroyAfterRestingMinutes),
+  const [idle, setIdle] = useState<DefaultsPeriod>(() =>
+    sandboxPeriodDraft(initialShape.idleMinutes),
+  );
+  const [resting, setResting] = useState<DefaultsPeriod>(() =>
+    initialShape.destroyAfterRestingMinutes === null
+      ? { value: "", unit: "never" }
+      : sandboxPeriodDraft(initialShape.destroyAfterRestingMinutes),
   );
   const picked =
     options.find((option) => sizeKey(catalogue, option) === size) ?? null;
-  const result = defaultsOfForm(catalogue, picked, idle, resting);
+  const idleMinutes = defaultsPeriodMinutes(idle);
+  const restingMinutes = defaultsPeriodMinutes(resting);
+  const idleRefusal = sandboxIdleRefusal(idleMinutes);
+  const restingRefusal = sandboxRestingRefusal(restingMinutes);
   const changed =
     size !== initialKey ||
-    periodMinutes(idle) !== initialShape.idleMinutes ||
-    periodMinutes(resting) !== initialShape.destroyAfterRestingMinutes;
+    idleMinutes !== initialShape.idleMinutes ||
+    restingMinutes !== initialShape.destroyAfterRestingMinutes;
+  const periodsRefused =
+    idleMinutes === null || idleRefusal !== null || restingRefusal !== null;
+  const defaults =
+    picked === null || periodsRefused
+      ? null
+      : stageShapeDefaults(catalogue, {
+          ...picked,
+          idleMinutes,
+          destroyAfterRestingMinutes: restingMinutes,
+        });
+  const sizeRefusal =
+    changed && !periodsRefused && defaults === null ? "Pick a size." : null;
   return (
     <form
       noValidate
-      className="flex flex-col gap-3"
       data-testid="sandboxes-defaults-form"
       onSubmit={(event) => {
         event.preventDefault();
-        if ("defaults" in result) props.onSave(result.defaults);
+        if (defaults !== null) props.onSave(defaults);
       }}
     >
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="flex flex-col gap-1.5 sm:col-span-2">
-          <Label htmlFor={`${ids}-shape`}>Shape</Label>
-          <Select value={size} onValueChange={setSize}>
-            <SelectTrigger
-              id={`${ids}-shape`}
-              className="w-full"
-              data-testid="sandboxes-defaults-shape-select"
-            >
-              <SelectValue>
-                {picked === null ? null : shapeLine(catalogue, picked)}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {options.map((option) => (
-                <SelectItem
-                  key={sizeKey(catalogue, option)}
-                  value={sizeKey(catalogue, option)}
-                >
-                  <span className="min-w-0 wrap-anywhere">
-                    {shapeLine(catalogue, option)}
-                  </span>
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <PeriodInput
+      <DefaultsCard
+        action={
+          <Button
+            type="submit"
+            disabled={!changed || defaults === null || props.saving}
+            data-testid="sandboxes-defaults-save"
+          >
+            Save defaults
+            {props.saving ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId="sandboxes-defaults-saving"
+                variant={undefined}
+                tone="muted"
+              />
+            ) : null}
+          </Button>
+        }
+      >
+        <SizeRow
+          id={`${ids}-size`}
+          catalogue={catalogue}
+          options={options}
+          picked={picked}
+          value={size}
+          refusal={sizeRefusal}
+          onChange={setSize}
+        />
+        <PeriodRow
           id={`${ids}-idle`}
-          label="Suspend when idle for (at least 2 minutes)"
-          placeholder={null}
-          field={idle}
+          label={IDLE_LABEL}
+          units={IDLE_UNITS}
+          period={idle}
+          refusal={idleRefusal}
           testId="sandboxes-defaults-idle-input"
           onChange={setIdle}
         />
-        <PeriodInput
+        <PeriodRow
           id={`${ids}-resting`}
-          label="Destroy after suspended or stopped for (empty: never)"
-          placeholder="Never"
-          field={resting}
+          label={RESTING_LABEL}
+          units={RESTING_UNITS}
+          period={resting}
+          refusal={restingRefusal}
           testId="sandboxes-defaults-resting-input"
           onChange={setResting}
         />
-      </div>
-      {"problem" in result && changed ? (
-        <p
-          className="m-0 text-ui-sm text-destructive"
-          role="alert"
-          data-testid="sandboxes-defaults-problem"
-        >
-          {result.problem}
-        </p>
-      ) : null}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          type="submit"
-          size="sm"
-          disabled={!changed || !("defaults" in result) || props.saving}
-          data-testid="sandboxes-defaults-save"
-        >
-          Save defaults
-          {props.saving ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId="sandboxes-defaults-saving"
-              variant={undefined}
-              tone="muted"
-            />
-          ) : null}
-        </Button>
-      </div>
+      </DefaultsCard>
     </form>
   );
 }
 
-function PeriodInput(props: {
+function SizeRow(props: {
+  readonly id: string;
+  readonly catalogue: SandboxCatalogue;
+  readonly options: readonly StageSize[];
+  /** The option `value` names, or `null` when it is no longer offered. */
+  readonly picked: StageSize | null;
+  readonly value: string;
+  readonly refusal: string | null;
+  readonly onChange: (value: string) => void;
+}): ReactNode {
+  const { id, catalogue, options, picked, refusal } = props;
+  return (
+    <DefaultsRow label={SIZE_LABEL} controlId={id} refusal={refusal}>
+      <Select value={props.value} onValueChange={props.onChange}>
+        <SelectTrigger
+          id={id}
+          className="w-full"
+          aria-invalid={refusal !== null}
+          aria-describedby={refusal === null ? undefined : refusalId(id)}
+        >
+          <SelectValue>
+            {picked === null ? null : sizeLabel(picked)}
+          </SelectValue>
+          {picked === null ? null : (
+            <span className="ml-auto text-muted-foreground tabular-nums">
+              {sizePrice(catalogue, picked)}
+            </span>
+          )}
+        </SelectTrigger>
+        <SelectContent align="end" className="max-w-[min(90vw,26rem)]">
+          {SIZE_GROUPS.map((os) => (
+            <SizeOptionGroup
+              key={os}
+              label={sandboxOsLabel(os)}
+              catalogue={catalogue}
+              options={options.filter((option) => option.os === os)}
+            />
+          ))}
+        </SelectContent>
+      </Select>
+    </DefaultsRow>
+  );
+}
+
+function SizeOptionGroup(props: {
+  readonly label: string;
+  readonly catalogue: SandboxCatalogue;
+  readonly options: readonly StageSize[];
+}): ReactNode {
+  const { catalogue, options } = props;
+  if (options.length === 0) return null;
+  return (
+    <SelectGroup>
+      <SelectLabel>{props.label}</SelectLabel>
+      {options.map((option) => (
+        <SelectItem
+          key={sizeKey(catalogue, option)}
+          value={sizeKey(catalogue, option)}
+        >
+          <span className="flex min-w-0 flex-col gap-0.5 py-1">
+            <span className="font-medium">
+              {sandboxShapeLabel(option.cpus, option.memoryMb)}
+            </span>
+            <span className="text-ui-xs text-muted-foreground">
+              {sizeDetail(catalogue, option)}
+            </span>
+          </span>
+        </SelectItem>
+      ))}
+    </SelectGroup>
+  );
+}
+
+function PeriodRow(props: {
   readonly id: string;
   readonly label: string;
-  readonly placeholder: string | null;
-  readonly field: PeriodField;
+  /** The units offered; `never` only where the period may be never. */
+  readonly units: readonly DefaultsPeriodUnit[];
+  readonly period: DefaultsPeriod;
+  readonly refusal: string | null;
   readonly testId: string;
-  readonly onChange: (field: PeriodField) => void;
+  readonly onChange: (period: DefaultsPeriod) => void;
 }): ReactNode {
+  const { id, label, units, period, refusal } = props;
+  const never = period.unit === "never";
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={props.id}>{props.label}</Label>
-      <div className="flex gap-2">
+    <DefaultsRow label={label} controlId={id} refusal={refusal}>
+      <div className="flex min-w-0 gap-2">
         <Input
-          id={props.id}
-          type="number"
+          id={id}
           inputMode="numeric"
-          min={1}
-          value={props.field.amount}
-          placeholder={props.placeholder ?? undefined}
+          value={never ? "" : period.value}
+          // An empty period is never too, where never is offered.
+          placeholder={!never && units.includes("never") ? "Never" : undefined}
+          disabled={never}
+          aria-invalid={refusal !== null}
+          aria-describedby={refusal === null ? undefined : refusalId(id)}
           data-testid={props.testId}
           onChange={(event) =>
-            props.onChange({ ...props.field, amount: event.target.value })
+            props.onChange({ ...period, value: event.target.value })
           }
         />
         <Select
-          value={props.field.unit}
+          value={period.unit}
           onValueChange={(value) => {
-            if (value === "minutes" || value === "hours" || value === "days") {
-              props.onChange({ ...props.field, unit: value });
-            }
+            const unit = units.find((candidate) => candidate === value);
+            if (unit !== undefined) props.onChange({ ...period, unit });
           }}
         >
-          <SelectTrigger aria-label={`${props.label} unit`}>
+          <SelectTrigger className="w-28 shrink-0" aria-label={`${label} unit`}>
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="minutes">minutes</SelectItem>
-            <SelectItem value="hours">hours</SelectItem>
-            <SelectItem value="days">days</SelectItem>
+          <SelectContent align="end">
+            {units.map((unit) => (
+              <SelectItem key={unit} value={unit}>
+                {unit}
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
       </div>
-    </div>
+    </DefaultsRow>
   );
 }
