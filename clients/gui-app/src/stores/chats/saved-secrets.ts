@@ -80,7 +80,8 @@ export class SavedSecrets {
   ) {}
 
   tell(requestId: string, saved: SavedSecret): void {
-    if (this.tellings.has(requestId)) return;
+    // A host that can't be told leaves the request on the card, for the person.
+    if (this.tellings.has(requestId) || !this.view.getState().canTell) return;
     this.keep(requestId, {
       ...saved,
       actionId: null,
@@ -158,17 +159,17 @@ export class SavedSecrets {
 
   /** A snapshot, once the store holds the requests it names. */
   snapshot(environmentSecretsUsable: boolean | null): void {
-    this.view.setState({
-      environmentSecretsUsable,
-      canTell: this.deps.client() !== null,
-    });
+    const canTell = this.deps.client() !== null;
+    this.view.setState({ environmentSecretsUsable, canTell });
     for (const [requestId, telling] of this.tellings) {
       if (telling.timer !== null || this.deps.requestOpen(requestId)) continue;
       this.drop(requestId);
       // A frame that went out may be what answered it.
       if (!telling.sent) this.deps.answeredByOther(telling.name);
     }
-    this.resumed();
+    if (canTell) this.resumed();
+    // The host came back as one that can't be told.
+    else this.dispose();
   }
 
   dispose(): void {

@@ -88,6 +88,8 @@ interface Cloud {
   saved: boolean;
   /** The holdings read answers a server failure. */
   listFails: boolean;
+  /** The environment's list of computers names the sandbox. */
+  placed: boolean;
   /** The non-GET requests authn received. */
   readonly writes: () => { readonly route: string; readonly body: unknown }[];
   /** How many times who holds what was asked. */
@@ -124,7 +126,7 @@ function sandboxCloud(options: {
       ],
     }),
     "environment.host.list": () => ({
-      hosts: [{ ...reachableHost, hostId: HOST_ID }],
+      hosts: cloud.placed ? [{ ...reachableHost, hostId: HOST_ID }] : [],
     }),
     "environment.readNow": () => ({ applied: true }),
   });
@@ -139,6 +141,7 @@ function sandboxCloud(options: {
     harness,
     saved: false,
     listFails: false,
+    placed: true,
     writes: () =>
       harness.cloudRequests
         .filter((request) => request.method !== "GET")
@@ -344,7 +347,7 @@ describe("a secret saved from a sandbox's chat", () => {
 
     await screen.findByText(SAVED_LINE);
     await waitFor(() =>
-      expect(button("Replace").getAttribute("aria-disabled")).toBe("false"),
+      expect(button("Replace").hasAttribute("disabled")).toBe(false),
     );
     expect(button(KEEP)).toBeDefined();
     expect(field().value).toBe(VALUE);
@@ -441,6 +444,18 @@ describe("a secret saved from a sandbox's chat", () => {
 
     expect(await screen.findByText(ACME_LINE)).toBeDefined();
     expect(cloud.holdingsReads()).toBe(asked + 1);
+  });
+
+  it("finds a new sandbox with Retry when the team's list was read before it was on it", async () => {
+    const cloud = sandboxCloud({ principal: "team", mayWrite: true });
+    cloud.placed = false;
+    openCard(cloud.harness);
+    await screen.findByText("Couldn't check where this is saved.");
+
+    cloud.placed = true;
+    fireEvent.click(button("Retry"));
+
+    expect(await screen.findByText(ACME_LINE)).toBeDefined();
   });
 
   it("keeps saying it is telling the agent while the connection is lost", async () => {

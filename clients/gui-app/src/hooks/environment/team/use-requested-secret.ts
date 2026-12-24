@@ -115,10 +115,18 @@ export function useRequestedSecretPlace(
   const { isError: listFailed, refetch: refetchList } = environments;
   const { refetch: refetchCapabilities } = capabilities.query;
   const { refetch: refetchHoldings } = holdings;
+  const reread = useCallback(
+    () => refreshComputerPlacementReads(queryClient, hostId),
+    [queryClient, hostId],
+  );
   const retry = useCallback(() => {
+    if (environmentId === null) {
+      // Not only what failed: the sandbox may be newer than a list that was read.
+      reread();
+      return;
+    }
     retryPlacement();
     if (listFailed) void refetchList();
-    if (environmentId === null) return;
     void refetchCapabilities();
     void refetchHoldings();
   }, [
@@ -126,13 +134,10 @@ export function useRequestedSecretPlace(
     listFailed,
     refetchList,
     environmentId,
+    reread,
     refetchCapabilities,
     refetchHoldings,
   ]);
-  const reread = useCallback(
-    () => refreshComputerPlacementReads(queryClient, hostId),
-    [queryClient, hostId],
-  );
 
   const place = ((): SecretPlace => {
     if (placement.local) return { kind: "this_machine" };

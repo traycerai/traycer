@@ -379,8 +379,7 @@ function SecretCardActions(props: {
           size="sm"
           variant={keep === null ? "default" : "outline"}
           className={keep === null ? REQUEST_PRIMARY_TARGET : REQUEST_TARGET}
-          disabled={props.disabled || save === null}
-          aria-disabled={props.saving}
+          disabled={props.disabled || props.saving || save === null}
         >
           {save?.kind === "replace" ? "Replace" : "Save"}
           <Spinner shown={props.spinning || checking} />

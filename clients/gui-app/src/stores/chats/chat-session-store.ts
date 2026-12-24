@@ -12623,7 +12623,12 @@ export function createChatSessionStoreWithNotificationDependencies(
         );
         return true;
       }
-      return savedSecrets.acknowledge(frame);
+      if (!savedSecrets.acknowledge(frame)) return false;
+      // The host sends a refusal's words again, as a notice of its own.
+      if (frame.status === "rejected") {
+        suppressNoticeAfterDispatch(frame.clientActionId);
+      }
+      return true;
     }
 
     function noteTriggerCompletion(event: OpenRuntimeEvent): void {

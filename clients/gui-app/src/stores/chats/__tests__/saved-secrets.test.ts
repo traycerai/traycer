@@ -52,7 +52,10 @@ function notices() {
     .errorNotices.map((notice) => notice.message);
 }
 
-/** The host's answer to the latest `requestSecretSaved` frame, or `actionId`. */
+/**
+ * The host's answer to the latest `requestSecretSaved` frame, or `actionId`. A
+ * refusal is two frames, as the host sends it: the ack, and a notice.
+ */
 function answer(code: string | null, actionId: string | null): void {
   const clientActionId = actionId ?? frames().at(-1)?.clientActionId;
   if (clientActionId === undefined) throw new Error("Expected a frame");
@@ -67,6 +70,18 @@ function answer(code: string | null, actionId: string | null): void {
     code,
     backgroundStopTaskIds: [],
     token: null,
+  });
+  if (code === null) return;
+  session.callbacks().onErrorNotice({
+    kind: "errorNotice",
+    hasBinaryPayload: false,
+    ...REQUEST_IDS,
+    notice: {
+      code,
+      message: "The host's words.",
+      severity: "warning",
+      clientActionId,
+    },
   });
 }
 
@@ -181,7 +196,16 @@ describe("a secret saved in the environment, told to the host", () => {
 
     answer("NOT_AUTHORIZED", null);
 
-    expect(notices()).toEqual(["The host's words."]);
+    // The ack's notice and the host's own, which the toasts show as one.
+    const refusal = {
+      code: "NOT_AUTHORIZED",
+      message: "The host's words.",
+      clientActionId: frames()[0].clientActionId,
+    };
+    expect(session.handle.store.getState().errorNotices).toMatchObject([
+      refusal,
+      refusal,
+    ]);
     expect(view().telling.size).toBe(0);
   });
 
@@ -213,6 +237,19 @@ describe("a secret saved in the environment, told to the host", () => {
     expect(frames()).toHaveLength(1);
     answer(null, null);
     expect(view().telling.size).toBe(0);
+  });
+
+  it("gives the request back to the person when the host comes back without the frame", () => {
+    secrets().tell(REQUEST.id, SAVED);
+
+    disconnect(null);
+    session.line.secretSaved = false;
+    seatRequests(session, OWNER_ACCESS, [REQUEST]);
+
+    expect(view().canTell).toBe(false);
+    expect(view().telling.size).toBe(0);
+    expect(notices()).toEqual([]);
+    expect(frames()).toHaveLength(1);
   });
 
   it("says nothing for a request its own lost frame may have answered", () => {
@@ -257,6 +294,7 @@ describe("a host below chat.subscribe@1.70", () => {
 
     expect(view().canTell).toBe(false);
     secrets().tell(REQUEST.id, SAVED);
+    expect(view().telling.size).toBe(0);
     vi.advanceTimersByTime(120_000);
 
     expect(frames()).toEqual([]);
