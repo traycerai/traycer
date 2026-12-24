@@ -66,7 +66,9 @@ function ChatDraftPane(props: ChatDraftFrameProps): ReactNode {
     null,
   );
   return (
-    <div className="relative flex h-full min-h-0 flex-col">
+    // `contain-layout`: the box's sheet for a long message is laid out against
+    // this tab, as a chat's is against its tile.
+    <div className="relative flex h-full min-h-0 flex-col contain-layout">
       {sentTo === null && startMessage !== null ? (
         <div className="flex min-h-0 flex-1 flex-col px-4 pt-4">
           <div
@@ -94,6 +96,7 @@ function ChatDraftPane(props: ChatDraftFrameProps): ReactNode {
       )}
       <div
         ref={setDock}
+        data-chat-lower-surfaces-overlay=""
         // The transcript's scrollbar gutter, as the chat's dock reserves it.
         className="group/lower-surfaces pointer-events-none relative z-10 max-h-full shrink-0 overflow-hidden [scrollbar-gutter:stable]"
       >

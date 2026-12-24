@@ -223,3 +223,29 @@ test("a message whose bot could not be created goes back in the box", async ({
   await expect(page.locator(BUBBLE)).toContainText(FIRST_MESSAGE);
   await expect(page.locator(EDITOR)).toHaveText("");
 });
+
+test("a long message's sheet opens over the whole tab, and stays inside it", async ({
+  page,
+}) => {
+  await openNewBot(page);
+  for (let line = 0; line < 18; line += 1) {
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.type("more");
+  }
+  const shell = page.locator("[data-chat-composer] [data-composer-shell]");
+  const list = await page.getByTestId("task-panel-draft-bot-row").boundingBox();
+  await page.getByRole("button", { name: /expand/i }).click();
+
+  await expect(shell).toHaveAttribute("data-composer-expanded", "");
+  const sheet = await shell.boundingBox();
+  if (sheet === null || list === null) throw new Error("expected both boxes");
+  expect(sheet.x).toBeGreaterThanOrEqual(list.x + list.width);
+  expect(sheet.height).toBeGreaterThan(600);
+  // Its top edge is painted, not cut off with the box's own strip.
+  expect(
+    await shell.evaluate((element) => {
+      const { x, y, width } = element.getBoundingClientRect();
+      return element.contains(document.elementFromPoint(x + width / 2, y + 8));
+    }),
+  ).toBe(true);
+});
