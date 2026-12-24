@@ -254,7 +254,8 @@ export function SkillsPage(props: {
             onRetry={lists.reread}
           />
         </TabsContent>
-        <TabsContent value="settings">
+        {/* Its controls are the stops for Tab. The panel itself would be one that nothing shows. */}
+        <TabsContent value="settings" tabIndex={-1}>
           <SkillsSettingsTab
             environment={environment}
             failed={failed}

@@ -99,6 +99,7 @@ const EXPLAINED_REFUSALS: ReadonlyMap<string, string> = new Map([
     "It is followed already. Its new skills come by themselves.",
   ],
   ["skill_decide_first", DECIDE_FIRST],
+  ["skill_new_skills_elsewhere", "New skills no longer go to that repository."],
 ]);
 
 /** The line a refusal's notice shows under the first; undefined for one the app cannot explain. */
