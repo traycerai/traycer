@@ -361,6 +361,7 @@ function createSink(options: {
       queueThroughApply(applyUpsert),
       rememberSynced,
     ),
+    flushEdit: () => undefined,
     applyDelete: (draftId) => {
       deletes.push(draftId);
     },
@@ -441,6 +442,7 @@ function createRetractTrackingSink(
       queueThroughApply(applyUpsert),
       () => undefined,
     ),
+    flushEdit: () => undefined,
     applyDelete: (_draftId) => {
       void _draftId;
     },
@@ -2239,6 +2241,7 @@ describe("DraftMirrorSession", () => {
         queueThroughApply(applyComposerUpsert),
         () => undefined,
       ),
+      flushEdit: () => undefined,
       applyDelete: (draftId) => {
         applyComposerHostDelete(draftId);
       },
@@ -2398,6 +2401,7 @@ describe("DraftMirrorSession", () => {
         queueThroughApply(applyComposerUpsert),
         () => undefined,
       ),
+      flushEdit: () => undefined,
       applyDelete: (draftId) => {
         applyComposerHostDelete(draftId);
       },
@@ -2626,6 +2630,7 @@ describe("DraftMirrorSession", () => {
         queueThroughApply(() => Promise.resolve()),
         landingDraftRememberSynced,
       ),
+      flushEdit: () => undefined,
       applyDelete: () => undefined,
       collectDirtyWrites: (hostId) =>
         Promise.resolve(
@@ -3729,6 +3734,7 @@ describe("DraftMirrorSession", () => {
       readonly deletes: string[];
     } = {
       ...baseSink,
+      flushEdit: () => undefined,
       applyDelete: (draftId, revision, hostId) => {
         baseSink.applyDelete(draftId, revision, hostId);
         if (draftId === "tomb-race" && revision === 6) {
@@ -3936,5 +3942,134 @@ describe("DraftMirrorSession", () => {
 
     expect(pendingDeletes).toEqual(new Set(["incoming-delete"]));
     expect(sink.settles).toEqual([]);
+  });
+
+  it.each([
+    { label: "delete frame", listedTombstone: false },
+    { label: "listed tombstone", listedTombstone: true },
+  ])(
+    "flushes an editor before checking a $label",
+    async ({ listedTombstone }) => {
+      const id = "flush-before-delete";
+      const events: string[] = [];
+      const dirty = new Set<string>();
+      const sink = createSink({
+        dirty,
+        writes: [],
+        heldDraftIds: () => new Set([id]),
+      });
+      Object.defineProperty(sink, "flushEdit", {
+        value: (draftId: string) => {
+          events.push("flushEdit");
+          dirty.add(draftId);
+        },
+      });
+      Object.defineProperty(sink, "isDirty", {
+        value: (draftId: string) => {
+          events.push("isDirty");
+          return dirty.has(draftId);
+        },
+      });
+      Object.defineProperty(sink, "applyDelete", {
+        value: (draftId: string) => {
+          events.push("applyDelete");
+          sink.deletes.push(draftId);
+        },
+      });
+      const stream = createStreamHarness();
+      const session = new DraftMirrorSession({
+        hostId: HOST_ID,
+        rpc: createRpc({
+          list: () =>
+            Promise.resolve(
+              listResponse(
+                [],
+                0,
+                listedTombstone ? [{ draftId: id, revision: 2 }] : [],
+              ),
+            ),
+          upsert: (write) =>
+            Promise.resolve({
+              draft: landingDocument({ draftId: write.draftId, revision: 1 }),
+            }),
+          delete: () => Promise.resolve({ deleted: true }),
+        }),
+        streamClient: stream.client,
+        sink,
+        timing: { debounceMs: 0, maxWaitMs: 0 },
+        now: () => 0,
+      });
+      session.start();
+      await vi.waitFor(() => {
+        expect(stream.subscribeCalls.count).toBe(1);
+      });
+      if (!listedTombstone) {
+        stream.emit({
+          kind: "delete",
+          hasBinaryPayload: false,
+          storeSeq: 1,
+          draftId: id,
+          revision: 2,
+        });
+      }
+      await vi.waitFor(() => {
+        expect(events).toEqual(["flushEdit", "isDirty"]);
+      });
+
+      expect(sink.deletes).toEqual([]);
+      session.close();
+    },
+  );
+
+  it("does not flush edits for an upsert or a row absent from the list", async () => {
+    const events: string[] = [];
+    const sink = createSink({ dirty: new Set(), writes: [] });
+    Object.defineProperty(sink, "flushEdit", {
+      value: (draftId: string) => {
+        events.push(draftId);
+      },
+    });
+    const stream = createStreamHarness();
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      rpc: createRpc({
+        list: () => Promise.resolve(listResponse([], 21, [])),
+        upsert: (write) =>
+          Promise.resolve({
+            draft: landingDocument({ draftId: write.draftId, revision: 1 }),
+          }),
+        delete: () => Promise.resolve({ deleted: true }),
+      }),
+      streamClient: stream.client,
+      sink,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+      now: () => 0,
+    });
+    session.start();
+    await vi.waitFor(() => {
+      expect(stream.subscribeCalls.count).toBe(1);
+    });
+    await session.refresh();
+    const document = landingDocument({
+      draftId: "ordinary-upsert",
+      revision: 1,
+    });
+    stream.emit({
+      kind: "upsert",
+      hasBinaryPayload: false,
+      storeSeq: 22,
+      draftId: document.draftId,
+      revision: document.revision,
+      draft: document,
+    });
+    await vi.waitFor(() => {
+      expect(sink.upserts.map(({ draftId }) => draftId)).toEqual([
+        "ordinary-upsert",
+      ]);
+    });
+    await session.refresh();
+
+    expect(events).toEqual([]);
+    session.close();
   });
 });
