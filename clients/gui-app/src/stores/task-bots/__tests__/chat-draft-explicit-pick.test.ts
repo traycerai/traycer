@@ -134,6 +134,7 @@ async function rig(): Promise<Rig> {
       fork: null,
       anchorTitle: null,
       anchorText: null,
+      startMessage: null,
     },
     null,
   );

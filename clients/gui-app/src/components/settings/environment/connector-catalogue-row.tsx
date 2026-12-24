@@ -108,6 +108,8 @@ export function ConnectorCatalogueRow(
     !props.canEdit || (attempt?.state.kind === "failed" && props.connected)
       ? null
       : attempt;
+  // A failed attempt took nothing from the row: its line joins the rest.
+  const idle = !connection || connection.state.kind === "failed";
   return (
     <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 rounded-lg border border-border/60 p-3">
       <span className="flex min-w-0 grow items-center gap-3">
@@ -126,12 +128,11 @@ export function ConnectorCatalogueRow(
           Connected
         </span>
       ) : null}
-      {connection ? (
-        <ConnectorReturnControls view={connection} />
-      ) : (
+      {idle ? (
         <ConnectorUsage service={props.service} usage={props.usage} />
-      )}
-      {!connection || connection.state.kind === "failed" ? props.actions : null}
+      ) : null}
+      {connection ? <ConnectorReturnControls view={connection} /> : null}
+      {idle ? props.actions : null}
     </div>
   );
 }
