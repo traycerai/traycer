@@ -396,6 +396,32 @@ describe("a change in which boards are live", () => {
 });
 
 describe("a change to one item", () => {
+  it("moves a board along with someone else's drag, and draws no other", () => {
+    const { store } = mountEditor({
+      boards: BOARDS,
+      liveSlotBudget: BOARDS.length,
+    });
+    const dragTo = (x: number, y: number): void =>
+      act(() =>
+        store.peer.last.drag({
+          page: "page-1",
+          user: { name: "Grace", color: "#445566" },
+          items: [{ kind: "board", id: HOME, x, y }],
+        }),
+      );
+    const home = element(`.react-flow__node[data-id="board:${HOME}"]`);
+    drawn.length = 0;
+
+    dragTo(40, 20);
+    expect(home.style.transform).toBe("translate(40px,20px)");
+
+    dragTo(90, 70);
+    expect(home.style.transform).toBe("translate(90px,70px)");
+    expect(partsDrawn()).toEqual(
+      [`board:${HOME}`, `frame:${HOME}`, ...overlaysOf(HOME)].sort(),
+    );
+  });
+
   it("draws only the note that is picked", () => {
     mountEditor({ boards: BOARDS, liveSlotBudget: BOARDS.length });
     drawn.length = 0;
