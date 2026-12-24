@@ -267,6 +267,7 @@ describe("Settings modal promotion", () => {
         repos: ["repo-a"],
         labelNames: ["Ops"],
         ownershipScopes: ["mine"],
+        chatHosts: ["host-a"],
         taskKinds: ["factory"],
       },
     });
@@ -286,6 +287,7 @@ describe("Settings modal promotion", () => {
       historyRepos: ["repo-a"],
       historyLabels: ["Ops"],
       historyOwnership: ["mine"],
+      historyChatHosts: ["host-a"],
       historyKinds: ["factory"],
     });
     expect(router.state.location.search).not.toHaveProperty("historyOverlay");

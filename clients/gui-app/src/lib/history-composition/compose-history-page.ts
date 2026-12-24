@@ -224,7 +224,10 @@ function localRowsStatement(
     case "cursor-page":
       return "none";
     case "unprovable-filter":
-      return "suppressed-unprovable-filter";
+      // A host that holds no such row left none out: its own word stands.
+      return read.localHomeRows.length + read.preservedRows.length > 0
+        ? "suppressed-unprovable-filter"
+        : read.localRows;
   }
 }
 

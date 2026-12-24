@@ -373,14 +373,17 @@ export function EpicsListReducedCoverage(): ReactNode {
   return (
     <div className="mb-2 flex flex-wrap items-center gap-2 px-3">
       {line}
-      <Button
-        type="button"
-        size="xs"
-        variant="outline"
-        onClick={remedies.onRetry}
-      >
-        Retry
-      </Button>
+      {remedies.onRetry === null ? null : (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          className="h-6.5"
+          onClick={remedies.onRetry}
+        >
+          Retry
+        </Button>
+      )}
     </div>
   );
 }

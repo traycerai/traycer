@@ -52,6 +52,7 @@ export function HistoryFilterChips(props: {
               type="button"
               variant="muted"
               size="icon-xs"
+              className="size-6.5"
               aria-label={`Remove ${option.label}`}
               onClick={(event) => {
                 keepFocus(event);
