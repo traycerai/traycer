@@ -186,7 +186,7 @@ export function ThreadDraftMessageFixture(): ReactNode {
         <EpicSessionContext value={SESSION}>
           <div
             data-testid="pane"
-            className="h-dvh bg-canvas text-canvas-foreground"
+            className="h-safe-dvh bg-canvas text-canvas-foreground"
           >
             <DraftPane />
           </div>

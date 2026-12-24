@@ -1838,6 +1838,8 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const [initial] = useState(draft);
   const [problem, setProblem] = useState<string | null>(null);
+  const [editorReady, setEditorReady] = useState(false);
+  const onEditorReady = useCallback(() => setEditorReady(true), []);
   const saveFailed = useCallback(
     () => setProblem("Couldn't save this draft on this device."),
     [],
@@ -2119,6 +2121,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         draft={draft}
         editorRef={editorRef}
         active={active}
+        editorReady={editorReady}
         sending={pending}
       />
       <ComposerBody
@@ -2170,7 +2173,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         paste={paste}
         hasPastedImageBytes={null}
         ingestPastedComposerImages={images.ingestPastedComposerImages}
-        onEditorReady={null}
+        onEditorReady={onEditorReady}
         hostId={activeHostId}
         terminalLoginSurface={null}
         onSubmit={() => {
@@ -2188,10 +2191,12 @@ function DraftStartMessage(props: {
   readonly draft: ChatDraft;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly active: boolean;
+  /** Whether the box has shown its editor, which a quote goes into. */
+  readonly editorReady: boolean;
   readonly sending: boolean;
 }) {
-  const { draft, editorRef, active, sending } = props;
-  const canQuote = active && !sending;
+  const { draft, editorRef, active, editorReady, sending } = props;
+  const canQuote = active && editorReady && !sending;
   const quoteIntoBox = useCallback(
     (quote: QuoteTextSnapshot): boolean => {
       const editor = editorRef.current;

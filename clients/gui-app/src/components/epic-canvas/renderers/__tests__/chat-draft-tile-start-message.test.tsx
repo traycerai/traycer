@@ -47,6 +47,12 @@ function seatEditor(ready: boolean) {
   return setContent;
 }
 
+function showEditor(): void {
+  act(() => {
+    bodySeam.latestProps?.onEditorReady?.();
+  });
+}
+
 function quoteAllOf(element: HTMLElement): void {
   window.getSelection()?.selectAllChildren(element);
   act(() => {
@@ -63,6 +69,7 @@ describe("the message a new thread starts from", () => {
     const region = screen.getByRole("region", REGION);
     expect(within(region).getByText("fix").tagName).toBe("STRONG");
     const setContent = seatEditor(true);
+    showEditor();
 
     quoteAllOf(within(region).getByText("Tests are running."));
 
@@ -89,15 +96,29 @@ describe("the message a new thread starts from", () => {
       "keep **this** as is",
     );
     const setContent = seatEditor(true);
+    showEditor();
 
     quoteAllOf(message);
 
     expect(setContent).toHaveBeenCalledOnce();
   });
 
+  it("offers no quote until the box has shown its editor", async () => {
+    await mountStartedOn({ from: "person", text: "keep this" });
+    const setContent = seatEditor(true);
+
+    quoteAllOf(screen.getByText("keep this"));
+    expect(setContent).not.toHaveBeenCalled();
+
+    showEditor();
+    quoteAllOf(screen.getByText("keep this"));
+    expect(setContent).toHaveBeenCalledOnce();
+  });
+
   it("keeps the selection while the box cannot take a quote", async () => {
     await mountStartedOn({ from: "person", text: "keep this" });
     const setContent = seatEditor(false);
+    showEditor();
 
     quoteAllOf(screen.getByText("keep this"));
 
