@@ -1169,7 +1169,8 @@ shown out of credits only if it still is. Any other is left as it is and listed
 as skipped, with the reason. The list is read again while a long batch runs, so
 no sandbox goes on an old answer. One that has left the list is not sent, and
 counts as gone. **Retry** sends the failed ones again. The confirmation closes
-once every one is gone, and stays while any was skipped or failed.
+once every one is gone, and stays while any was skipped or failed, with the
+first of those scrolled into view as the batch ends.
 
 Every row is one line on the list's shared subgrid (`panels/sandbox-row-layout.tsx`):
 its tick box where the list has them, a state dot, the name over what the

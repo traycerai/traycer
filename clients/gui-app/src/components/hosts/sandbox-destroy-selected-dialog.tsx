@@ -2,8 +2,10 @@ import {
   useCallback,
   useId,
   useLayoutEffect,
+  useRef,
   useState,
   type ReactNode,
+  type Ref,
 } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
@@ -62,9 +64,10 @@ export function SandboxDestroySelectedDialog(props: {
     useRoleMayDestroySandboxes(),
     onOpenChange,
   );
+  const { results } = batch;
   // With none left to name or to try again, the rows say the rest.
   const allGone = opened.every(({ id }) => {
-    const kind = batch.results?.get(id)?.outcome.kind;
+    const kind = results?.get(id)?.outcome.kind;
     if (kind === "destroyed" || kind === "destroying") return true;
     return kind !== "skipped" && !current.has(id);
   });
@@ -93,9 +96,18 @@ export function SandboxDestroySelectedDialog(props: {
   // How many the first press sent: they leave the list as they go.
   const [sent, setSent] = useState(0);
   const inputId = useId();
+  const firstLeft = opened.find(
+    ({ id }) =>
+      leftReason(results?.get(id)?.outcome ?? null, current.has(id)) !== null,
+  );
+  const firstLeftRow = useRef<HTMLSpanElement>(null);
+  // Once as each batch ends, so the list stays where the person moves it.
+  useLayoutEffect(() => {
+    if (results !== null)
+      firstLeftRow.current?.scrollIntoView({ block: "nearest" });
+  }, [results]);
 
-  const count =
-    batch.sending || batch.results !== null ? sent : batch.pending.length;
+  const count = batch.sending || results !== null ? sent : batch.pending.length;
   const ending = sandboxBatchEnds(
     batch.pending.map((target) => ends.get(target.sandboxId) ?? null),
   );
@@ -116,9 +128,10 @@ export function SandboxDestroySelectedDialog(props: {
             {opened.map((sandbox) => (
               <BatchTarget
                 key={sandbox.id}
+                rowRef={sandbox === firstLeft ? firstLeftRow : null}
                 opened={sandbox}
                 current={current.get(sandbox.id) ?? null}
-                result={batch.results?.get(sandbox.id) ?? null}
+                result={results?.get(sandbox.id) ?? null}
                 onEnds={onEnds}
               />
             ))}
@@ -135,12 +148,12 @@ export function SandboxDestroySelectedDialog(props: {
         </>
       }
       cascadeSummary={null}
-      actionLabel={batch.results === null ? `Destroy ${count}` : "Retry"}
+      actionLabel={results === null ? `Destroy ${count}` : "Retry"}
       isPending={batch.sending}
       onConfirm={() => {
         if (blocked) return;
         if (asksWord) setWordGiven(true);
-        if (batch.results === null) setSent(batch.pending.length);
+        if (results === null) setSent(batch.pending.length);
         batch.send();
       }}
     >
@@ -204,13 +217,14 @@ function leftReason(
 
 /** One target as it is now, and once the batch ends what became of it. */
 function BatchTarget(props: {
+  readonly rowRef: Ref<HTMLSpanElement>;
   readonly opened: SandboxSummary;
   /** `null` once it has left the list. */
   readonly current: SandboxSummary | null;
   readonly result: SandboxBatchResult | null;
   readonly onEnds: (id: string, ends: number | null) => void;
 }): ReactNode {
-  const { opened, current, result, onEnds } = props;
+  const { rowRef, opened, current, result, onEnds } = props;
   const outcome = result?.outcome ?? null;
   // Only an awake host is read: a report never wakes one that rests.
   const { report } = useSandboxSessionReport(
@@ -232,6 +246,7 @@ function BatchTarget(props: {
   const name = current?.displayName ?? result?.name ?? opened.displayName;
   return (
     <span
+      ref={rowRef}
       data-testid="sandbox-destroy-selected-target"
       className="grid grid-cols-[0.5rem_minmax(0,1fr)] gap-x-3 px-3 py-2"
     >
