@@ -717,6 +717,57 @@ describe("a repository none of whose skills can come", () => {
   });
 });
 
+describe("skills the scan could not read", () => {
+  it("stand under the found ones, without a box and not counted, with Follow and with Import", async () => {
+    const unreadable = [
+      {
+        file: "skills/lint/SKILL.md",
+        message:
+          "The header of skills/lint/SKILL.md is not valid. Put a description with a colon in quotes.",
+      },
+      {
+        file: "skills/ship/SKILL.md",
+        message: "skills/ship/SKILL.md is too large to read.",
+      },
+    ];
+    const shell = new SkillStoreShell();
+    shell.onRepositoryScan = () =>
+      answered({
+        outcome: "ok",
+        source: BRANCH_SCAN_SOURCE,
+        truncated: false,
+        mayPropose: true,
+        skills: [scanned("deploy", {}), scanned("review", {})],
+        unreadable,
+      });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await findAcmeSkills(user);
+    const found = within(dialog).getByRole("group", { name: "Skills found" });
+    const expectUnderTheFound = () => {
+      for (const { message } of unreadable)
+        expect(
+          within(found)
+            .getByText("review")
+            .compareDocumentPosition(within(found).getByText(message)),
+        ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    };
+
+    expectUnderTheFound();
+    expect(within(found).queryByRole("checkbox")).toBeNull();
+    expect(within(found).getByText("2")).toBeTruthy();
+    expect(addButton(dialog, 2)).toBeTruthy();
+
+    await user.click(choice(dialog, "Import"));
+
+    expectUnderTheFound();
+    // The header's box and one for each found skill.
+    expect(within(found).getAllByRole("checkbox")).toHaveLength(3);
+    expect(within(found).getByText("2 of 2")).toBeTruthy();
+    expect(addButton(dialog, 2)).toBeTruthy();
+  });
+});
+
 describe("the box over the found skills", () => {
   it("keeps the keyboard while it ticks and clears them all", async () => {
     const shell = shellFinding(

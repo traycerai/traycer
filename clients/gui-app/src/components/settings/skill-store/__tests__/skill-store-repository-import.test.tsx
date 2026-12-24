@@ -680,6 +680,17 @@ describe("Add skill from a repository", () => {
         "No skills found here. A skill folder needs a SKILL.md with a name and a description.",
     },
     {
+      name: "an empty list of unreadable skills",
+      input: "acme/empty-repo",
+      answer: {
+        outcome: "empty",
+        source: BRANCH_SCAN_SOURCE,
+        unreadable: [],
+      },
+      message:
+        "No skills found here. A skill folder needs a SKILL.md with a name and a description.",
+    },
+    {
       name: "invalid input",
       input: "not a repo url",
       answer: { outcome: "invalid_input" },
@@ -701,6 +712,33 @@ describe("Add skill from a repository", () => {
     await submitRepoInput(user, dialog, input);
 
     expect(await within(dialog).findByText(message)).toBeTruthy();
+  });
+
+  it("says why each skill could not be read, in place of No skills found, where none could", async () => {
+    const messages = [
+      "The header of skills/deploy/SKILL.md is not valid. Put a description with a colon in quotes.",
+      "skills/ship/SKILL.md is too large to read.",
+    ];
+    const shell = new SkillStoreShell();
+    shell.onRepositoryScan = () =>
+      answered({
+        outcome: "empty",
+        source: BRANCH_SCAN_SOURCE,
+        unreadable: messages.map((message, index) => ({
+          file: `skills/${String(index)}/SKILL.md`,
+          message,
+        })),
+      });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+
+    await submitRepoInput(user, dialog, "acme/skills");
+
+    const said = await within(dialog).findByRole("alert");
+    for (const message of messages)
+      expect(within(said).getByText(message)).toBeTruthy();
+    expect(within(dialog).queryByText(/No skills found here/)).toBeNull();
   });
 
   it.each([
