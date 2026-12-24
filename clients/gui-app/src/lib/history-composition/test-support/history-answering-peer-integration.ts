@@ -559,7 +559,7 @@ const mixedDeleteCases = [
   {
     name: "retains a successful computer delete beside the pool refusal",
     failingPeerIds: [],
-    summary: "Deleted 2 of 3; 1 failed.",
+    summary: "Deleted 2 of 3 tasks",
     unsupportedComputer: false,
     unknownCount: 0,
     description: OWNER_DELETE_REFUSAL("team-shared-cloud-row"),
@@ -577,7 +577,7 @@ const mixedDeleteCases = [
   {
     name: "reports an unknown computer delete beside the pool refusal",
     failingPeerIds: [TEAM_HOST_ID],
-    summary: "Deleted 1 of 2; 1 failed.",
+    summary: "Deleted 1 of 2 tasks",
     unsupportedComputer: false,
     unknownCount: 1,
     description: OWNER_DELETE_REFUSAL("team-shared-cloud-row"),
@@ -594,7 +594,7 @@ const mixedDeleteCases = [
   {
     name: "counts an unsupported computer delete as a definitive refusal",
     failingPeerIds: [TEAM_HOST_ID],
-    summary: "Deleted 1 of 3; 2 failed.",
+    summary: "Deleted 1 of 3 tasks",
     unsupportedComputer: true,
     unknownCount: 0,
     description: `${OWNER_DELETE_REFUSAL("team-shared-cloud-row")} · ${HOST_UNSUPPORTED_MESSAGE}`,

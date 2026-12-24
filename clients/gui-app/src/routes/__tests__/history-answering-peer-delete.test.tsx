@@ -272,7 +272,7 @@ describe("History routes its loader, hook, and retained pages through one answer
           ),
       ).toHaveLength(code === "E_IDEMPOTENCY_OUTCOME_UNKNOWN" ? 1 : 0);
       if (code === "E_WRITE_NOT_STARTED")
-        expect(warning).toHaveBeenCalledWith("Deleted 1 of 3; 2 failed.", {
+        expect(warning).toHaveBeenCalledWith("Deleted 1 of 3 tasks", {
           description: "Couldn't delete tasks.",
         });
       expect(warning).toHaveBeenCalledTimes(
@@ -404,7 +404,7 @@ describe("History routes its loader, hook, and retained pages through one answer
       expect(findBatchDeleteMutation(queryClient)?.state.status).toBe(
         "success",
       );
-      expect(warning).toHaveBeenCalledWith("Deleted 1 of 2; 1 failed.", {
+      expect(warning).toHaveBeenCalledWith("Deleted 1 of 2 tasks", {
         description: OWNER_HOST_UNREACHABLE_NOTICE,
       });
     });
@@ -521,7 +521,7 @@ describe("History routes its loader, hook, and retained pages through one answer
       expect(findBatchDeleteMutation(queryClient)?.state.status).toBe(
         "success",
       );
-      expect(warning).toHaveBeenCalledWith("Deleted 1 of 2; 1 failed.", {
+      expect(warning).toHaveBeenCalledWith("Deleted 1 of 2 tasks", {
         description: HOST_UNSUPPORTED_MESSAGE,
       });
     });

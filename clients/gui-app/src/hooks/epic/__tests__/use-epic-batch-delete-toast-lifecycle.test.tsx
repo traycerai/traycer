@@ -475,7 +475,7 @@ describe("the delete's progress toast", () => {
       });
       expect(mocks.toastDismiss).toHaveBeenCalledWith(id);
       expect(mocks.toastWarning.mock.calls.at(0)?.[0]).toBe(
-        "Deleted 1 of 2; 1 failed.",
+        "Deleted 1 of 2 tasks",
       );
       expect(orderOf(mocks.toastDismiss)).toBeLessThan(
         orderOf(mocks.toastWarning),
@@ -928,7 +928,7 @@ describe("the delete's progress toast", () => {
         expect(mocks.toastWarning).toHaveBeenCalledTimes(1);
       });
       expect(mocks.toastWarning.mock.calls[0]?.[0]).toBe(
-        "Deleted 2 of 3; 1 failed.",
+        "Deleted 2 of 3 tasks",
       );
     });
 

@@ -206,7 +206,7 @@ describe("History routes its loader, hook, and retained pages through one answer
         .getAll()
         .find((entry) => entry.options.mutationKey?.[0] === "epic.batchDelete");
       expect(mutation?.state.status).toBe("success");
-      expect(warning).toHaveBeenCalledWith("Deleted 1 of 2; 1 failed.", {
+      expect(warning).toHaveBeenCalledWith("Deleted 1 of 2 tasks", {
         description: OWNER_DELETE_REFUSAL("pool-refused-row"),
       });
     });

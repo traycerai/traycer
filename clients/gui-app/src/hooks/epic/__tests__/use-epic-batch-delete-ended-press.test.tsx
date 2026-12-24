@@ -324,7 +324,7 @@ describe("a History delete over a computer and the pool whose sign-in ended betw
     );
     expect(mocks.reportableWarningToast).toHaveBeenCalledTimes(1);
     expect(mocks.reportableWarningToast.mock.calls[0]?.[0]).toBe(
-      "Deleted 1 of 2; 1 failed.",
+      "Deleted 1 of 2 tasks",
     );
     expect(
       mocks.reportableWarningToast.mock.calls[0]?.[1]?.description,

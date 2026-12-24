@@ -9,7 +9,12 @@ import {
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
-import type { DeleteTasksDialog } from "@/components/epics/delete-tasks-dialog";
+import type { DeleteTasksDialogProps } from "@/components/epics/delete-tasks-dialog";
+import {
+  retryHistoryDelete,
+  takeHistoryDeleteRetries,
+  type HistoryDeleteRetry,
+} from "@/components/epics/history-delete-retry";
 import { historyItemDisplayTitle } from "@/components/epics/history-item-title";
 import type { PanelSelectionControls } from "@/components/epics/history-task-controls";
 import {
@@ -18,11 +23,14 @@ import {
   sweepOpeningHostId,
 } from "@/components/epics/sweep-host-model";
 import type { SweepWorktreesFlow } from "@/components/epics/sweep-worktrees-flow";
+import type { DeleteTasksRequest } from "@/components/epics/use-delete-tasks-summary";
+import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { canDeleteHistoryItem } from "@/components/home/data/home-page.data";
 import {
   readPendingDeleteEpicIds,
   useEpicBatchDelete,
+  useEpicDeleteDestination,
   useEpicDeleteRequestUserId,
   usePendingDeleteEpicIds,
 } from "@/hooks/epic/use-epic-batch-delete-mutation";
@@ -31,7 +39,6 @@ import type { UseHistoryQueryResult } from "@/hooks/home/use-history-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useWorktreeHostIndexForClient } from "@/hooks/worktree/use-task-worktree-metadata-query";
 import type { UnsupportedHistoryFilterReason } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
-import { epicDisplayTitle } from "@/lib/display-title";
 import {
   historyActionScopeMatches,
   historyRowEvidence,
@@ -54,6 +61,13 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 
 const EMPTY_WORKTREES: readonly WorktreeHostEntryV12[] = [];
+
+/**
+ * Select all's walk through the pages that are not loaded yet. `incomplete` is
+ * one that ended by itself with pages missing, which the person is told; one
+ * they ended themselves goes back to `idle`.
+ */
+type SelectAllWalk = "idle" | "running" | "incomplete";
 
 interface SelectAllControllerSlot {
   current: AbortController | null;
@@ -104,6 +118,7 @@ export interface HistorySelectionInput {
     | "isFetchingNextPage"
     | "cloudPagePending"
     | "isCountPending"
+    | "error"
     | "currentUserId"
     | "localContextMatchKey"
   >;
@@ -120,13 +135,18 @@ export interface HistorySelection {
   readonly abortSelectAll: () => void;
   /** Whether an action chosen under `scope` would still act in that scope. */
   readonly matchesHistoryScope: (scope: HistoryActionScope) => boolean;
-  readonly deleteDialog: ComponentProps<typeof DeleteTasksDialog>;
+  readonly deleteDialog: DeleteTasksDialogProps;
   readonly sweepFlow: ComponentProps<typeof SweepWorktreesFlow>;
 }
 
 type PendingHistoryDelete = HistoryActionScope & {
   readonly ids: ReadonlyArray<string>;
   readonly selectedRows: ReadonlyMap<string, HistoryRowEvidence>;
+  /** The rows as they were when the delete was asked for. */
+  readonly rows: ReadonlyMap<string, HistoryItem>;
+  readonly fromSelectAll: boolean;
+  /** The computer the delete goes to. A pool decides it for each row. */
+  readonly deletingHostId: string | null;
 };
 
 function useHistoryDeleteConfirmation(
@@ -169,9 +189,26 @@ function useHistoryDeleteConfirmation(
     );
     return ids.length === 0 ? null : ids;
   }, [deletePeerId, hostId, pendingDelete, pendingRows, poolConfigured]);
+  const request = useMemo<DeleteTasksRequest | null>(() => {
+    if (pendingDelete === null) return null;
+    const { ids, rows, listPeerId, peerId } = pendingDelete;
+    return {
+      ids,
+      tasks: ids.flatMap((id) => {
+        const item = itemsByEpicId.get(id) ?? rows.get(id);
+        if (item === undefined) return [];
+        const deletingHostId = poolConfigured
+          ? historyRowPeerId(listPeerId, peerId, pendingRows.get(id), false)
+          : pendingDelete.deletingHostId;
+        return [{ item, deletingHostId }];
+      }),
+      fromSelectAll: pendingDelete.fromSelectAll,
+      worktreeHostId: poolConfigured ? peerId : hostId,
+    };
+  }, [hostId, itemsByEpicId, pendingDelete, pendingRows, poolConfigured]);
   return {
     itemsByEpicId,
-    pendingDeleteIds: pendingDelete?.ids ?? null,
+    request,
     pendingRows,
     worktreeDeleteIds,
     worktreeHostId: poolConfigured ? (pendingDelete?.peerId ?? null) : null,
@@ -245,38 +282,6 @@ function historyMatchingSetKey(search: HistorySearchState): string {
 }
 
 /**
- * Select all can pick Tasks loaded beyond the rows on screen, so a bulk delete
- * says it reaches them too.
- */
-function describeDeleteDescription(ids: ReadonlyArray<string> | null): string {
-  if (ids !== null && ids.length > 1) {
-    return "This deletes every selected task, including any not on screen. This action cannot be undone.";
-  }
-  return "This action cannot be undone.";
-}
-
-function describeDeleteTitle(
-  ids: ReadonlyArray<string> | null,
-  items: ReadonlyArray<HistoryItem>,
-): string {
-  if (ids === null || ids.length === 0) return "";
-  if (ids.length > 1) return `Delete ${ids.length} tasks?`;
-  const match = items.find((item) => item.epicId === ids[0]);
-  if (match === undefined) return "Delete 1 task?";
-  // `match.title` is RAW; apply the source-aware "Untitled task" fallback (prompt
-  // slice, else literal) for the rendered confirmation. Phases already carry
-  // their own baked fallback.
-  const matchTitle =
-    match.taskType === "phase"
-      ? match.title
-      : epicDisplayTitle({
-          title: match.title,
-          initialUserPrompt: match.initialUserPrompt,
-        });
-  return `Delete "${matchTitle}"?`;
-}
-
-/**
  * History's selection, Select all, and the delete and sweep they lead to.
  * Every admission a delete passes - the row's permission, a delete or move
  * already in flight, the account and computer it was chosen under - is asked
@@ -306,13 +311,22 @@ export function useHistorySelection(
     isFetchingNextPage,
     cloudPagePending,
     isCountPending,
+    error,
     currentUserId,
     localContextMatchKey,
   } = input.history;
 
   const selectAllController = useRef<AbortController | null>(null);
+  const [selectAllWalk, setSelectAllWalk] = useState<SelectAllWalk>("idle");
+  // Ending a walk keeps what it has selected so far.
   const abortSelectAll = useCallback(() => {
     abortSelectAllController(selectAllController);
+    setSelectAllWalk((walk) => (walk === "running" ? "idle" : walk));
+  }, []);
+  const interruptSelectAll = useCallback(() => {
+    if (selectAllController.current === null) return;
+    abortSelectAllController(selectAllController);
+    setSelectAllWalk("incomplete");
   }, []);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -323,14 +337,11 @@ export function useHistorySelection(
   const matchingSetKey = historyMatchingSetKey(search);
   useEffect(
     () => abortSelectAll,
-    [
-      abortSelectAll,
-      matchingSetKey,
-      hostId,
-      currentUserId,
-      localContextMatchKey,
-      filterUnsupported,
-    ],
+    [abortSelectAll, matchingSetKey, hostId, currentUserId, filterUnsupported],
+  );
+  useEffect(
+    () => interruptSelectAll,
+    [interruptSelectAll, localContextMatchKey],
   );
   // A fetch that starts for the same request (a refetch of the first page,
   // the search contexts or PR activity) can change what the walk is
@@ -341,8 +352,8 @@ export function useHistorySelection(
   useEffect(() => {
     const resorted = sortRef.current !== sort;
     sortRef.current = sort;
-    if (isFetching && !resorted) abortSelectAll();
-  }, [abortSelectAll, isFetching, sort]);
+    if (isFetching && !resorted) interruptSelectAll();
+  }, [interruptSelectAll, isFetching, sort]);
   const [pendingDelete, setPendingDelete] =
     useState<PendingHistoryDelete | null>(null);
   // Explicit user overrides of the per-worktree checkbox. Absent entries fall
@@ -357,6 +368,7 @@ export function useHistorySelection(
   // The account the delete would be sent as, read from the client
   // `useEpicBatchDelete` sends through.
   const readDeleteRequestUserId = useEpicDeleteRequestUserId();
+  const readDeleteDestination = useEpicDeleteDestination();
   // The account a selection was started under, read at the click that starts
   // it (`bindSelectionAccountIfStarting`). A delete of the selection is bound
   // to it, not to whoever is signed in when the dialog opens: a selection made
@@ -372,6 +384,9 @@ export function useHistorySelection(
     readonly listPeerId: string | null;
   } | null>(null);
   const selectedRowsRef = useRef(new Map<string, HistoryRowEvidence>());
+  // Whether Select all had a part in the selection, which can then hold tasks
+  // the person never looked at.
+  const usedSelectAllRef = useRef(false);
   const matchesHistoryScope = useCallback(
     (scope: HistoryActionScope): boolean => {
       const currentPeerId = servingPeerHostIdOf(
@@ -390,7 +405,7 @@ export function useHistorySelection(
 
   const {
     itemsByEpicId,
-    pendingDeleteIds,
+    request: deleteRequest,
     pendingRows,
     worktreeDeleteIds,
     worktreeHostId,
@@ -421,11 +436,12 @@ export function useHistorySelection(
     },
     [defaultCheckedByPath, worktreeCheckOverrides],
   );
-  const toggleWorktreePathChecked = useCallback(
-    (worktreePath: string, checked: boolean) => {
+  const checkWorktreePaths = useCallback(
+    (worktreePaths: ReadonlyArray<string>, checked: boolean) => {
       setWorktreeCheckOverrides((prev) => {
         const next = new Map(prev);
-        next.set(worktreePath, checked);
+        for (const worktreePath of worktreePaths)
+          next.set(worktreePath, checked);
         return next;
       });
     },
@@ -451,7 +467,6 @@ export function useHistorySelection(
   const [sweepEpicIds, setSweepEpicIds] =
     useState<ReadonlyArray<string> | null>(null);
   const previousScope = useRef({
-    matchingSetKey,
     hostId,
     currentUserId,
     deletePeerId,
@@ -459,7 +474,6 @@ export function useHistorySelection(
   });
   useEffect(() => {
     if (
-      previousScope.current.matchingSetKey === matchingSetKey &&
       previousScope.current.hostId === hostId &&
       previousScope.current.currentUserId === currentUserId &&
       previousScope.current.deletePeerId === deletePeerId &&
@@ -467,13 +481,13 @@ export function useHistorySelection(
     )
       return;
     previousScope.current = {
-      matchingSetKey,
       hostId,
       currentUserId,
       deletePeerId,
       filterUnsupported,
     };
     abortSelectAll();
+    setSelectAllWalk("idle");
     setSelectedIds(new Set());
     setSelectionMode(false);
     closeDeleteDialog();
@@ -485,8 +499,26 @@ export function useHistorySelection(
     deletePeerId,
     filterUnsupported,
     hostId,
-    matchingSetKey,
   ]);
+  // A filter or a search keeps the selection and takes out what it hides, once
+  // its own rows are in: until then the list is a guess from the last ones.
+  const [narrowedToKey, setNarrowedToKey] = useState(matchingSetKey);
+  const matchingRowsSettled =
+    !isCountPending && !rowsWithheld && error === null;
+  if (narrowedToKey !== matchingSetKey && matchingRowsSettled) {
+    setNarrowedToKey(matchingSetKey);
+    const listed = new Set(items.map((item) => item.epicId));
+    setSelectedIds(new Set([...selectedIds].filter((id) => listed.has(id))));
+  }
+  const previousMatchingSetKey = useRef(matchingSetKey);
+  useEffect(() => {
+    if (previousMatchingSetKey.current === matchingSetKey) return;
+    previousMatchingSetKey.current = matchingSetKey;
+    abortSelectAll();
+    setSelectAllWalk("idle");
+    closeDeleteDialog();
+    setSweepEpicIds(null);
+  }, [abortSelectAll, closeDeleteDialog, matchingSetKey]);
   const sweepHostClient = useHostClientForHostId(null);
   const requestSweep = useCallback(
     (epicId: string) => {
@@ -581,7 +613,12 @@ export function useHistorySelection(
     mutationFn: (controller: AbortController) =>
       fetchAllItems(controller.signal),
     onSuccess: (loadedItems, controller) => {
-      if (loadedItems === null || controller.signal.aborted) return;
+      if (controller.signal.aborted) return;
+      if (loadedItems === null) {
+        setSelectAllWalk("incomplete");
+        return;
+      }
+      setSelectAllWalk("idle");
       const currentPendingDeleteEpicIds = readPendingDeleteEpicIds(queryClient);
       const eligible = [...loadedItems, ...visibleItemsRef.current].filter(
         (item) =>
@@ -598,8 +635,30 @@ export function useHistorySelection(
       clearSelectAllController(selectAllController, controller);
     },
   });
-  const selectAllPending = selectAllMutation.isPending;
+  const selectAllPending = selectAllWalk === "running";
   const selectAll = selectAllMutation.mutate;
+  // The walk selects each page as it lands, so the count moves with it and
+  // stopping keeps what is already there.
+  useEffect(() => {
+    if (!selectAllPending || selectAllController.current === null) return;
+    if (poolConfigured) {
+      for (const item of items) {
+        if (selectableIdSet.has(item.epicId))
+          selectedRowsRef.current.set(item.epicId, historyRowEvidence(item));
+      }
+    }
+    setSelectedIds((prev) =>
+      selectableItemIds.every((id) => prev.has(id))
+        ? prev
+        : new Set([...prev, ...selectableItemIds]),
+    );
+  }, [
+    items,
+    poolConfigured,
+    selectAllPending,
+    selectableIdSet,
+    selectableItemIds,
+  ]);
 
   // Binds a selection that is starting now to the account signed in now: at
   // the click, before anything the selection awaits. Select all's page walk
@@ -613,6 +672,7 @@ export function useHistorySelection(
         listPeerId: hostId,
       };
       selectedRowsRef.current.clear();
+      usedSelectAllRef.current = false;
     }
   }, [deletePeerId, hostId, readDeleteRequestUserId, selectedIds]);
 
@@ -662,6 +722,7 @@ export function useHistorySelection(
           if (row !== undefined) selectedRows.set(id, row);
         }
       }
+      const deleting = new Set(deletableIds);
       setPendingDelete({
         ids: deletableIds,
         userId: fromSelection
@@ -670,6 +731,13 @@ export function useHistorySelection(
         peerId: fromSelection ? selectionAccount.peerId : deletePeerId,
         listPeerId: fromSelection ? selectionAccount.listPeerId : hostId,
         selectedRows,
+        rows: new Map(
+          items.flatMap((row) =>
+            deleting.has(row.epicId) ? [[row.epicId, row]] : [],
+          ),
+        ),
+        fromSelectAll: fromSelection && usedSelectAllRef.current,
+        deletingHostId: readDeleteDestination().hostId,
       });
     },
     [
@@ -677,12 +745,67 @@ export function useHistorySelection(
       hostId,
       items,
       poolConfigured,
+      readDeleteDestination,
       readDeleteRequestUserId,
       selectableIdSet,
       selectedIds,
       selectionEnabled,
     ],
   );
+
+  // The tasks a delete left behind, asked about again under today's rules: the
+  // account that chose them must still be the one signed in, and a task that
+  // may not be deleted now is left out.
+  const requestRetry = useCallback(
+    (retry: HistoryDeleteRetry) => {
+      const userId = readDeleteRequestUserId();
+      if (userId === null || userId !== retry.userId) return false;
+      const authorizedNow = authorizesCloudCapability(
+        useAuthStore.getState().status,
+      );
+      const pendingIds = readPendingDeleteEpicIds(queryClient);
+      const { frozenTasks } = useTaskMoveDialogStore.getState();
+      const rows = new Map<string, HistoryItem>();
+      for (const id of retry.ids) {
+        const item =
+          visibleItemsRef.current.find((row) => row.epicId === id) ??
+          retry.rows.get(id);
+        if (item === undefined || !canDeleteHistoryItem(item, authorizedNow))
+          continue;
+        if (pendingIds.has(id) || frozenTasks.has(id)) continue;
+        rows.set(id, item);
+      }
+      if (rows.size === 0) return false;
+      setPendingDelete({
+        ids: [...rows.keys()],
+        userId,
+        peerId: deletePeerId,
+        listPeerId: hostId,
+        selectedRows: new Map(
+          poolConfigured
+            ? [...rows].map(([id, item]) => [id, historyRowEvidence(item)])
+            : [],
+        ),
+        rows,
+        fromSelectAll: false,
+        deletingHostId: readDeleteDestination().hostId,
+      });
+      return true;
+    },
+    [
+      deletePeerId,
+      hostId,
+      poolConfigured,
+      queryClient,
+      readDeleteDestination,
+      readDeleteRequestUserId,
+    ],
+  );
+  const onScreen = usePaneFocused();
+  useEffect(() => {
+    if (!selectionEnabled || !onScreen || hostId === null) return;
+    return takeHistoryDeleteRetries(requestRetry);
+  }, [hostId, onScreen, requestRetry, selectionEnabled]);
 
   const visibleSelectedIds = useMemo(() => {
     return Array.from(selectedIds).filter((id) => selectableIdSet.has(id));
@@ -714,12 +837,14 @@ export function useHistorySelection(
   );
   const enterSelectionMode = useCallback(() => {
     if (!selectionEnabled) return;
+    setSelectAllWalk("idle");
     setSelectedIds(new Set());
     setSelectionMode(true);
   }, [selectionEnabled]);
+  const selectAllUnwinding = selectAllMutation.isPending;
   const selectAllVisible = useCallback(() => {
     if (
-      selectAllPending ||
+      selectAllUnwinding ||
       isFetchingNextPage ||
       isCountPending ||
       cloudPagePending
@@ -733,7 +858,9 @@ export function useHistorySelection(
     // Individual loaded rows remain selectable when paging is blocked.
     if (hasUnloadedItems && !hasNextPage) return;
     bindSelectionAccountIfStarting();
+    usedSelectAllRef.current = true;
     if (!hasUnloadedItems) {
+      setSelectAllWalk("idle");
       if (poolConfigured) {
         for (const item of items) {
           if (selectableIdSet.has(item.epicId))
@@ -745,6 +872,7 @@ export function useHistorySelection(
     }
     const controller = new AbortController();
     setSelectAllController(selectAllController, controller);
+    setSelectAllWalk("running");
     selectAll(controller);
   }, [
     bindSelectionAccountIfStarting,
@@ -755,7 +883,7 @@ export function useHistorySelection(
     isFetchingNextPage,
     isCountPending,
     cloudPagePending,
-    selectAllPending,
+    selectAllUnwinding,
     items,
     poolConfigured,
     selectableIdSet,
@@ -766,6 +894,7 @@ export function useHistorySelection(
     // toggle back to "Select all" rather than exiting the selection chrome.
     setSelectedIds(new Set());
     abortSelectAll();
+    setSelectAllWalk("idle");
   }, [abortSelectAll]);
   const cancelSelection = useCallback(() => {
     setSelectedIds(new Set());
@@ -826,9 +955,13 @@ export function useHistorySelection(
       ids: [...ids],
       // Asked when the request is built, from the rows on screen then: a row
       // that was local here can finish promotion to cloud before it is sent.
+      // A task asked about again may not be loaded here, and then the row it
+      // was chosen from answers.
       isLocalHomedNow: (epicId) =>
-        visibleItemsRef.current.find((item) => item.epicId === epicId)
-          ?.isLocalHome === true,
+        (
+          visibleItemsRef.current.find((item) => item.epicId === epicId) ??
+          scope.rows.get(epicId)
+        )?.isLocalHome === true,
       // Checked against the account the request is sent as, when it is sent.
       // An account change also clears the selection and closes this dialog
       // (the scope reset above), but that reset follows History's own
@@ -845,6 +978,18 @@ export function useHistorySelection(
         : {}),
       worktreeCleanup:
         approvedWorktrees.length > 0 ? { candidates: approvedWorktrees } : null,
+      leftBehind: {
+        titleOf: (epicId) => {
+          const item = itemsByEpicId.get(epicId) ?? scope.rows.get(epicId);
+          return item === undefined ? null : historyItemDisplayTitle(item);
+        },
+        onTryAgain: (epicIds) =>
+          retryHistoryDelete({
+            ids: epicIds,
+            rows: scope.rows,
+            userId: scope.userId,
+          }),
+      },
     });
     // The mutation cache owns the deletion after kickoff, exactly as the
     // Sweep flow's kickoff does. Do not hold the person in the modal while the
@@ -866,6 +1011,28 @@ export function useHistorySelection(
     closeDeleteDialog();
   };
 
+  const pendingConfirmation = useMemo(
+    () =>
+      deleteRequest === null
+        ? null
+        : {
+            request: deleteRequest,
+            worktrees: {
+              candidates: worktreeCandidates,
+              isChecking: worktreeCandidatesFetching,
+              isPathChecked: isWorktreePathChecked,
+              onCheckPaths: checkWorktreePaths,
+            },
+          },
+    [
+      checkWorktreePaths,
+      deleteRequest,
+      isWorktreePathChecked,
+      worktreeCandidates,
+      worktreeCandidatesFetching,
+    ],
+  );
+
   const selection: PanelSelectionControls = selectionMode
     ? {
         kind: "active",
@@ -875,6 +1042,7 @@ export function useHistorySelection(
           hasNextPage,
           rowsWithheld,
           isBusy: [
+            selectAllUnwinding,
             isFetching,
             isCountPending,
             cloudPagePending,
@@ -883,7 +1051,10 @@ export function useHistorySelection(
         }),
         selectedCount,
         isSelectAllPending: selectAllPending,
-        allVisibleSelected: isEveryHistoryItemSelected({
+        // Nothing is missing any more once the rest has been scrolled into.
+        isSelectAllIncomplete:
+          selectAllWalk === "incomplete" && hasUnloadedItems,
+        allSelected: isEveryHistoryItemSelected({
           selectableCount: selectableItemIds.length,
           selectedCount,
           hasUnloadedItems,
@@ -891,6 +1062,7 @@ export function useHistorySelection(
         isDeletePending: deleteMutation.isPending,
         canSweepSelected,
         onSelectAll: selectAllVisible,
+        onStopSelectAll: abortSelectAll,
         onDeselectAll: deselectAllVisible,
         onCancel: cancelSelection,
         onDeleteSelected: () => {
@@ -926,17 +1098,9 @@ export function useHistorySelection(
     abortSelectAll,
     matchesHistoryScope,
     deleteDialog: {
-      open: pendingDeleteIds !== null,
-      onOpenChange: (open) => {
-        if (!open) closeDeleteDialog();
-      },
-      title: describeDeleteTitle(pendingDeleteIds, items),
-      description: describeDeleteDescription(pendingDeleteIds),
-      isCheckingWorktrees: worktreeCandidatesFetching,
+      pending: pendingConfirmation,
+      onClose: closeDeleteDialog,
       onConfirm: handleConfirmDelete,
-      candidates: worktreeCandidates,
-      isPathChecked: isWorktreePathChecked,
-      onTogglePath: toggleWorktreePathChecked,
     },
     sweepFlow: {
       epicIds: sweepEpicIds,

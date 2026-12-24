@@ -53,6 +53,16 @@ const MAX_NAMED_TASKS = 3;
 
 export const DELETE_TASKS_DESCRIPTION = "This can't be undone.";
 
+/**
+ * The sentence above the worktrees. `computer` is the one they are read from,
+ * as "this computer" or a name; null when there is no other to confuse it with.
+ */
+export function worktreeListDescription(computer: string | null): string {
+  return computer === null
+    ? "Only worktrees nothing else is using are listed."
+    : `Only worktrees on ${computer} that nothing else is using are listed.`;
+}
+
 function agentSentence(
   outcome: DeleteAgentOutcome,
   subject: "It" | "The agent" | "They",

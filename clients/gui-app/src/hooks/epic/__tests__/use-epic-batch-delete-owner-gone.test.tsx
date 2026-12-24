@@ -247,7 +247,7 @@ describe("Task delete while the active host is down", () => {
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
     expect(mocks.reportableWarningToast).toHaveBeenCalledTimes(1);
     expect(mocks.reportableWarningToast.mock.calls[0]?.[0]).toBe(
-      "Deleted 2 of 3; 1 failed.",
+      "Deleted 2 of 3 tasks",
     );
     expect(mocks.reportableWarningToast.mock.calls[0]?.[1]).toEqual({
       description: EPIC_DELETE_HOST_UNREACHABLE_MESSAGE,
@@ -441,7 +441,7 @@ describe("Task delete while the active host is down", () => {
     });
 
     expect(mocks.reportableWarningToast.mock.calls[0]?.[0]).toBe(
-      "Deleted 1 of 2; 1 failed.",
+      "Deleted 1 of 2 tasks",
     );
     expect(mocks.reportableWarningToast.mock.calls[0]?.[1]).toEqual({
       description: EPIC_DELETE_HOST_UNREACHABLE_MESSAGE,
