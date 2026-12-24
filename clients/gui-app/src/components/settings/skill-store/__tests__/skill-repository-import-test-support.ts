@@ -17,9 +17,11 @@ export const BRANCH_SCAN_SOURCE = {
 export async function openAddSkillDialog(
   user: UserEvent,
 ): Promise<HTMLElement> {
-  const button = await screen.findByRole("button", { name: "Add skill" });
-  await waitFor(() => {
-    expect(button.hasAttribute("disabled")).toBe(false);
+  // The page draws its button before it knows the environment, and another one after.
+  const button = await waitFor(() => {
+    const shown = screen.getByRole("button", { name: "Add skill" });
+    expect(shown.hasAttribute("disabled")).toBe(false);
+    return shown;
   });
   await user.click(button);
   return screen.findByRole("dialog", { name: "Add skill" });
