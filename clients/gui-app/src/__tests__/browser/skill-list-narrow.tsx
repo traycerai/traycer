@@ -1,7 +1,12 @@
 import { useMemo, type ReactNode } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { pickListing } from "@/components/settings/skill-store/skill-list-model";
+import { NeedsApproval } from "@/components/settings/skill-store/needs-approval";
+import {
+  listRows,
+  waitingRows,
+} from "@/components/settings/skill-store/skill-list-model";
 import { SkillListTab } from "@/components/settings/skill-store/skill-list-tab";
+import { OPENING_VIEW } from "@/components/settings/skill-store/skill-list-view";
 import {
   skillListSchema,
   type SkillList,
@@ -26,6 +31,9 @@ import { createPageQueryClient } from "./page-query-client";
  * under the `@container/skills` 28rem breakpoint is the claim, and jsdom lays
  * out no grid. `?width=<px>` is the list's width; the settings pane gives it
  * about that much beside the sidebar in a narrow window.
+ *
+ * Under it stands the real `NeedsApproval` of the same skills, as the Needs
+ * approval tab shows it at that width.
  */
 
 const NOW = Date.now();
@@ -214,27 +222,33 @@ const SKILL_LIST_QUERY = queryOptions({
 
 export function SkillListPage(): ReactNode {
   const list = useQuery(SKILL_LIST_QUERY);
-  const listing = useMemo(
+  const rows = useMemo(
     () =>
       list.data === undefined || list.data === null
         ? undefined
-        : pickListing(PICK, list.data),
+        : listRows(ENVIRONMENT, list.data),
     [list.data],
   );
   return (
     <div style={{ width: WIDTH_PX }} className="bg-background text-foreground">
       <SkillListTab
         pick={PICK}
-        list={list}
-        listing={listing}
+        rows={rows}
         failed={false}
         onRetry={noop}
-        search=""
+        view={OPENING_VIEW}
         onSearch={noop}
-        onPick={noop}
-        onChangeNewSkills={noop}
         onOpen={noop}
       />
+      {list.data === undefined || list.data === null ? null : (
+        <NeedsApproval
+          environment={ENVIRONMENT}
+          rows={waitingRows(ENVIRONMENT, list.data.skills)}
+          newSkillsMode={list.data.newSkillsMode}
+          onChangeNewSkills={noop}
+          onOpenReview={noop}
+        />
+      )}
     </div>
   );
 }

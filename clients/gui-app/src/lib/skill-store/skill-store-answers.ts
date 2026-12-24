@@ -141,8 +141,9 @@ export type Author = z.infer<typeof authorSchema>;
 
 /**
  * One place a skill applies. `name` is null for a task or bot this person
- * cannot open, as is a bot's saved look. A bot names the task it is in; a
- * server from before that leaves it out, which reads as null.
+ * cannot open, as is a bot's saved look. A bot names the task it is in,
+ * `taskName` null when this person cannot open that task; what a server from
+ * before a field leaves out reads as null.
  */
 const placeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("all_users") }),
@@ -157,6 +158,7 @@ const placeSchema = z.discriminatedUnion("kind", [
     kind: z.literal("bot"),
     chatId: z.string(),
     taskId: z.string().nullable().default(null),
+    taskName: z.string().nullable().default(null),
     name: z.string().nullable(),
     appearance: savedBotAppearanceSchema,
   }),

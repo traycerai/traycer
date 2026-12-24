@@ -12,7 +12,7 @@ import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { OPEN_HOVER_CARD } from "./support/hover-card.ts";
 
 // Pictures of the desktop task list in the dark theme, at the strip's default
-// width: grouped by Task / Factory, grouped by environment and by ownership, the view menu, a
+// width: the flat list, grouped by environment and by ownership, the view menu, a
 // single environment flat and grouped, a new-task draft in each grouping, the
 // title band's controls, and a task's hover card in each of the ways it names
 // its environment and labels. Each is saved with the test's output path, and into
@@ -49,7 +49,7 @@ const FLAT: Shot = {
   query: "listing=mixed",
   tabs: MIXED_TASKS,
   draft: false,
-  headings: 1,
+  headings: 0,
   peopleIcons: 2,
 };
 const BY_ENVIRONMENT: Shot = {
@@ -71,7 +71,7 @@ const SINGLE_ENVIRONMENT: Shot = {
   query: "listing=1&team=0",
   tabs: 4,
   draft: false,
-  headings: 1,
+  headings: 0,
   peopleIcons: 0,
 };
 const SINGLE_ENVIRONMENT_GROUPED: Shot = {
@@ -154,16 +154,16 @@ async function shoot(
 const viewOptions = (page: Page): Locator =>
   page.getByTestId("task-list-view-options");
 
-test("Task / Factory is the default, with the people icon on the team's and shared rows", async ({
+test("one flat list is the default, with the people icon on the team's and shared rows", async ({
   page,
 }, testInfo) => {
   await openList(page, FLAT);
 
   await expect(page.locator("[data-task-list-section]")).toHaveCount(1);
-  await expect(page.getByRole("button", { name: "Tasks, 6" })).toBeVisible();
+  await expect(page.getByTestId("task-list-header")).toHaveText("Tabs6");
   await expect(page.getByTestId("task-list-row-people")).toHaveCount(2);
   await expect(viewOptions(page)).not.toHaveAttribute("data-grouped", /.*/);
-  await shoot(page, testInfo, "task-factory-default", null);
+  await shoot(page, testInfo, "flat-default", null);
 });
 
 test("grouped by environment: Personal, the team and Shared, no people icon", async ({
@@ -192,7 +192,7 @@ test("grouped by ownership: Mine and By others, with the people icon on the othe
   await shoot(page, testInfo, "grouped-ownership", null);
 });
 
-test("the view menu offers Task / Factory, Ownership and Environment", async ({
+test("the view menu offers None, Task / Factory, Ownership and Environment", async ({
   page,
 }, testInfo) => {
   await openList(page, FLAT);
@@ -201,6 +201,7 @@ test("the view menu offers Task / Factory, Ownership and Environment", async ({
   const menu = page.getByRole("menu");
   await expect(menu).toBeVisible();
   await expect(menu.getByRole("menuitemradio")).toHaveText([
+    "None",
     "Task / Factory",
     "Ownership",
     "Environment",

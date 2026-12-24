@@ -9,15 +9,10 @@ import {
 import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
 import { PhoneNavDrawer } from "@/components/layout/shell/phone-shell";
 import { PhoneSidebarDrawer } from "@/components/layout/shell/phone-sidebar-drawer";
-import {
-  useMobileSidebarButton,
-  useMobileStripForm,
-} from "@/components/layout/tabs/mobile-strip-form-context";
+import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { useAppColumnChromeInput } from "@/components/layout/use-app-column-chrome-input";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { sideTabStripEdge } from "@/lib/layout/layout-arrangement";
-import { isMobileApp } from "@/lib/mobile-app";
 
 export interface ShellStrip {
   readonly chrome: AppColumnChrome;
@@ -32,8 +27,6 @@ export function useShellStrip(): ShellStrip {
   const chromeInput = useAppColumnChromeInput();
   const form = useMobileStripForm();
   const mobileHeaderActive = useMobileHeaderActive();
-  const isMobile = useIsMobileViewport();
-  const duo = useMobileSidebarButton() !== null;
   const edge = sideTabStripEdge(chromeInput.placement);
   // Hidden, the drawer holds the strip and the column draws as it does upright.
   if (form === "hidden") {
@@ -43,11 +36,9 @@ export function useShellStrip(): ShellStrip {
       drawer: <PhoneSidebarDrawer />,
     };
   }
-  // The phone's drawer: where the header has the menu button that opens it, and
-  // in the app's strip forms for the edge swipe. The open Duo's docked sidebar
-  // is already what that swipe would bring.
-  const phoneDrawer =
-    form === null ? mobileHeaderActive : isMobile && isMobileApp() && !duo;
+  // Upright, the header's menu button opens the phone's drawer. An open sidebar
+  // needs none: it is already what the edge swipe would bring.
+  const phoneDrawer = form === null && mobileHeaderActive;
   return {
     chrome:
       form === null ? appColumnChrome(chromeInput) : PHONE_SHELL_STRIP_CHROME,

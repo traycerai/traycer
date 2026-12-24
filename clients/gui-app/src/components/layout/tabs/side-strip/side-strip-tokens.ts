@@ -125,8 +125,7 @@ export const SIDE_STRIP_SLIDE_MS = 200;
 export const SIDE_STRIP_SLIDE_EASING = "cubic-bezier(0.23, 1, 0.32, 1)";
 export const SIDE_STRIP_ARRIVAL_GLOW_MS = 600;
 /**
- * The 16px icon box and its 8px gap that a nav row (Notifications, All tasks,
- * Home, New Task) keeps. A task row has no leading slot: its title starts on
+ * The 16px icon box and its 8px gap that a nav row (Home, New Task) keeps. A task row has no leading slot: its title starts on
  * the row's own padding.
  */
 export const SIDE_TAB_LEADING_CLASS = "size-4 me-2";
@@ -174,7 +173,11 @@ export function sideTabNameToneClass(
   return selected ? null : READ_NAME_AT_REST_CLASS;
 }
 export const SIDE_TAB_TRAILING_CLASS = "min-w-5 h-5";
-export const SIDE_TAB_ACTIVE_CLASS = "bg-foreground/8";
+/**
+ * The selected row. Twice the letter chip's own `bg-foreground/8`, so it reads
+ * where no sheet join fills it, which is always the case in the phone app.
+ */
+export const SIDE_TAB_ACTIVE_CLASS = "bg-foreground/16";
 export const SIDE_TAB_HOVER_CLASS = "hover:bg-foreground/5";
 /** A row whose hover card is open keeps its hover fill while the pointer is on the card. */
 export const SIDE_TAB_CARD_OPEN_CLASS = "bg-foreground/5";
@@ -235,7 +238,7 @@ export const SIDE_TAB_DROP_LINE_SEAT_CLASS: Readonly<
  */
 export const SIDE_TAB_TILE_CLASS = "h-11 w-10 rounded-xl flex-col gap-1";
 /** The collapsed tile's active and hover fills: the expanded row's own. */
-export const SIDE_TAB_TILE_ACTIVE_CLASS = "bg-foreground/8 text-foreground";
+export const SIDE_TAB_TILE_ACTIVE_CLASS = "bg-foreground/16 text-foreground";
 export const SIDE_TAB_TILE_HOVER_CLASS = "hover:bg-foreground/5";
 /** A state a meter pip, and a nested agent row's dot, can draw. */
 export type MeterPip = "turn" | "background" | "waiting" | "failed";
@@ -396,9 +399,8 @@ export const SIDE_STRIP_TOP_LABEL_DELAY_MS = 700;
 /** The foot: 8px around and between its controls. */
 export const SIDE_STRIP_FOOT_CLASS = "gap-2 p-2";
 /**
- * A nav control's collapsed form - the expand toggle, Notifications, All tasks, New
- * Task and the avatar: a 32px icon tile, on the rail's axis. The rail's
- * nav tiles stand 4px apart.
+ * A control's collapsed form - the expand toggle, Sign in and the avatar: a
+ * 32px icon tile, on the rail's axis. The rail's nav tiles stand 4px apart.
  */
 export const SIDE_STRIP_NAV_TILE_CLASS = "size-8 rounded-lg";
 /** The rail's nav tiles as a column: centred, 4px apart. */
@@ -409,7 +411,7 @@ export const SIDE_STRIP_RAIL_NAV_CLASS = "flex flex-col items-center gap-1";
  */
 const SIDE_STRIP_RAIL_HAIRLINE_CLASS = "h-px w-6 bg-foreground/15";
 /**
- * The rail's divider between New Task and Home: the hairline, 8px from
+ * The rail's divider between its controls and Home: the hairline, 8px from
  * each, so the rail keeps its 8px rhythm from there down.
  */
 export const SIDE_STRIP_RAIL_DIVIDER_CLASS = cn(
@@ -427,18 +429,6 @@ export const SIDE_STRIP_RAIL_SECTION_SEPARATOR_CLASS = cn(
 );
 export const SIDE_STRIP_RAIL_NEEDS_YOU_DOT_CLASS =
   "absolute top-1/2 left-1/2 size-1 -translate-1/2 rounded-full bg-warning";
-/**
- * The collapsed Notifications tile's marks, both cut out of the strip's ground and
- * seated on the 16px glyph's top-right corner as a task tile's badge sits on
- * its chip's: centred 1px out from that corner, at (25, 7) in the 32px tile.
- * The needs-you count is a 16px pill, the status-unavailable dot 8px.
- */
-export const SIDE_STRIP_NAV_TILE_COUNT_CLASS =
-  "absolute -top-px -right-px h-4 min-w-4 rounded-md px-1 text-overline leading-4 ring-2 ring-canvas md:ring-shell-ground";
-export const SIDE_STRIP_NAV_TILE_QUIET_DOT_CLASS =
-  "absolute top-0.75 right-0.75 ring-2 ring-canvas md:ring-shell-ground";
-export const SIDE_STRIP_NAV_TILE_UNKNOWN_DOT_CLASS =
-  "absolute top-0.75 right-0.75 bg-canvas md:bg-shell-ground ring-2 ring-canvas md:ring-shell-ground";
 /** The "Tasks · N" label above the rows. */
 export const SIDE_STRIP_SECTION_LABEL_CLASS =
   "px-2 pt-2 text-overline font-medium uppercase tracking-wide";

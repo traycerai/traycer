@@ -5,9 +5,9 @@ import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 
 /**
- * The open Duo's hidden sidebar: the strip itself, slid over the content by the
- * edge swipe. It stays mounted while it is off screen, because the right rail's
- * Notifications and New Task are the strip's own.
+ * The phone shell's hidden sidebar: the strip itself, slid over the content by
+ * the edge swipe. It stays mounted while it is off screen, because the header's
+ * bell and the open Duo's New Task are the strip's own.
  */
 export function PhoneSidebarDrawer(): ReactNode {
   useCloseOnSurfaceChange();
@@ -15,7 +15,7 @@ export function PhoneSidebarDrawer(): ReactNode {
   const setOpen = useMobileNavStore((state) => state.setOpen);
   // A turn upright, or the button docking it, unmounts an open drawer.
   useEffect(() => () => setOpen(false), [setOpen]);
-  // Picking what is already on screen changes no surface, and All tasks opens
+  // Picking what is already on screen changes no surface, and History can open
   // over the one there is, so the tap itself closes the drawer. A row's own
   // controls stop their clicks, and a menu's reach here through React alone.
   const closeOnPick = (event: MouseEvent<HTMLDivElement>): void => {

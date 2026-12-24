@@ -9,7 +9,9 @@ import { releasedMethodNames } from "@traycer/protocol/host/__tests__/__fixtures
 import {
   chatSearchV10,
   chatSearchV11,
+  chatSearchUpgradeV12ToV13,
   chatSearchV12,
+  chatSearchV13,
 } from "@traycer/protocol/host/chat-search/contracts";
 import {
   CHAT_SEARCH_MAX_PAGE_SIZE,
@@ -37,13 +39,13 @@ const baseRequest = {
 };
 
 describe("chat.search is optional, not floor", () => {
-  it("is registered at 1.2, keeps the 1.0 and 1.1 contracts, and has an unsupported degrade", () => {
+  it("is registered at 1.3, keeps the 1.0, 1.1 and 1.2 contracts, and has an unsupported degrade", () => {
     expect(chatSearchV10.method).toBe(METHOD);
     expect(chatSearchV10.schemaVersion).toEqual({ major: 1, minor: 0 });
     expect(Object.hasOwn(hostRpcRegistry, METHOD)).toBe(true);
     expect(hostRpcRegistry[METHOD].degrade).toEqual({ kind: "unsupported" });
     expect(chatSearchV11.schemaVersion).toEqual({ major: 1, minor: 1 });
-    expect(hostRpcRegistry[METHOD][1].latestMinor).toBe(2);
+    expect(hostRpcRegistry[METHOD][1].latestMinor).toBe(3);
     expect(hostRpcRegistry[METHOD][1].versions[0]?.contract).toBe(
       chatSearchV10,
     );
@@ -53,6 +55,10 @@ describe("chat.search is optional, not floor", () => {
     expect(chatSearchV12.schemaVersion).toEqual({ major: 1, minor: 2 });
     expect(hostRpcRegistry[METHOD][1].versions[2]?.contract).toBe(
       chatSearchV12,
+    );
+    expect(chatSearchV13.schemaVersion).toEqual({ major: 1, minor: 3 });
+    expect(hostRpcRegistry[METHOD][1].versions[3]?.contract).toBe(
+      chatSearchV13,
     );
   });
 
@@ -69,7 +75,7 @@ describe("chat.search is optional, not floor", () => {
     );
     expect(split.optionalManifest[METHOD]).toEqual({
       major: 1,
-      minor: 2,
+      minor: 3,
     });
     expect(split.manifest[METHOD]).toBeUndefined();
   });
@@ -190,6 +196,7 @@ describe("chatSearchResponseSchema", () => {
     updatedAt: 1700000000000,
     titleHighlights: [{ start: 0, end: 4 }],
     messageMatchCount: 2,
+    mark: null,
   };
 
   const messageHit = {
@@ -211,6 +218,7 @@ describe("chatSearchResponseSchema", () => {
     matchCount: 1,
     best: messageHit,
     messages: [messageHit],
+    mark: null,
   };
 
   it("accepts an empty page", () => {
@@ -235,6 +243,48 @@ describe("chatSearchResponseSchema", () => {
         indexState: "partial",
       }).success,
     ).toBe(true);
+  });
+
+  const threadMark = {
+    chatKind: "thread" as const,
+    bot: { chatId: "bot-1", title: "Release bot", appearance: null },
+  };
+
+  const { mark: _chatMark, ...chatMatchV12 } = chatMatch;
+  const { mark: _messageMark, ...messageMatchV12 } = messageMatch;
+  const answerV12 = {
+    chatMatches: [chatMatchV12],
+    chatNextCursor: null,
+    messageMatches: [messageMatchV12],
+    messageNextCursor: null,
+    indexState: "complete" as const,
+  };
+
+  it("parses a thread's mark on a 1.3 answer", () => {
+    const answer = {
+      ...answerV12,
+      chatMatches: [{ ...chatMatch, mark: threadMark }],
+      messageMatches: [{ ...messageMatch, mark: threadMark }],
+    };
+    expect(chatSearchV13.responseSchema.parse(answer)).toEqual(answer);
+  });
+
+  it("gives a 1.2 answer upgraded to 1.3 a null mark on both lists", () => {
+    const upgraded = chatSearchUpgradeV12ToV13.upgradeResponse(answerV12);
+    expect(upgraded.chatMatches).toEqual([{ ...chatMatchV12, mark: null }]);
+    expect(upgraded.messageMatches).toEqual([
+      { ...messageMatchV12, mark: null },
+    ]);
+  });
+
+  it("drops the mark from a 1.3 answer read as 1.2", () => {
+    expect(
+      chatSearchV12.responseSchema.parse({
+        ...answerV12,
+        chatMatches: [{ ...chatMatch, mark: threadMark }],
+        messageMatches: [{ ...messageMatch, mark: threadMark }],
+      }),
+    ).toStrictEqual(answerV12);
   });
 
   it("rejects lifecycleState 'deleted'", () => {
@@ -306,7 +356,7 @@ describe("chat.search 1.0 and 1.1 enums", () => {
     expect(chatSearchResponseSchemaV10.safeParse(replyResponse).success).toBe(
       false,
     );
-    expect(chatSearchResponseSchema.safeParse(replyResponse).success).toBe(
+    expect(chatSearchV11.responseSchema.safeParse(replyResponse).success).toBe(
       true,
     );
   });

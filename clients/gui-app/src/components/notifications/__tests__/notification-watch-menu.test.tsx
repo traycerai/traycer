@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { notificationMenuEntry } from "../notification-menu-entry";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, onTestFinished } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -15,14 +16,19 @@ import {
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type { NotificationWatchMode } from "@traycer/protocol/host/notifications/contracts";
-import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { SidebarDropdownMenuItems } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
-import { NotificationWatchDialog } from "../notification-watch-dialog";
+import { NotificationWatch } from "../notification-watch-menu";
 
 it("saves task and thread overrides on their respective hosts", async () => {
   const taskHost = mockLocalHostEntry;
@@ -32,12 +38,14 @@ it("saves task and thread overrides on their respective hosts", async () => {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const modes = new Map<string | null, NotificationWatchMode>();
+  const mute = Promise.withResolvers<void>();
   let requestId = 0;
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => String(++requestId),
     handlers: {
-      [method]: (request) => {
+      [method]: async (request) => {
+        if (request.mode === "mute") await mute.promise;
         if (request.mode !== undefined) modes.set(request.chatId, request.mode);
         return { mode: modes.get(request.chatId) ?? "automatic" };
       },
@@ -64,43 +72,60 @@ it("saves task and thread overrides on their respective hosts", async () => {
     hostId: taskHost.hostId,
   }) as HostRuntimeBinding<HostRpcRegistry>;
   const epic = newEmptyEpicSession("task-id", taskHost.hostId).handle;
-  epic.store.setState({
-    chats: {
-      allIds: ["thread"],
-      byId: {
-        thread: chatProjection("thread", {
-          title: "Release",
-          chatKind: "thread",
-          hostId: threadHost.hostId,
-        }),
-      },
-    },
-  });
+  const thread = {
+    epicId: "task-id",
+    chatId: "thread",
+    hostId: threadHost.hostId,
+  };
   const user = userEvent.setup();
   render(
     <HostRuntimeContext.Provider value={binding}>
       <QueryClientProvider client={queryClient}>
         <EpicSessionContext value={epic}>
-          <NotificationWatchDialog epicId="task-id" />
+          <NotificationWatch surface="indicator" {...thread} />
+          <DropdownMenu>
+            <DropdownMenuTrigger>Task</DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <NotificationWatch
+                surface="dropdown"
+                epicId="task-id"
+                chatId={null}
+                hostId={null}
+              />
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <DropdownMenu>
+            <DropdownMenuTrigger>Thread</DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <SidebarDropdownMenuItems
+                entries={[notificationMenuEntry(thread)]}
+              />
+            </DropdownMenuContent>
+          </DropdownMenu>
         </EpicSessionContext>
       </QueryClientProvider>
     </HostRuntimeContext.Provider>,
   );
-  await user.click(
-    screen.getByRole("button", { name: "Notification settings" }),
+  async function choose(target: string, level: string) {
+    await user.click(screen.getByRole("button", { name: target }));
+    const trigger = await screen.findByRole("menuitem", {
+      name: "Notifications",
+    });
+    trigger.focus();
+    await user.keyboard("{ArrowRight}");
+    await user.click(await screen.findByRole("menuitemradio", { name: level }));
+  }
+  await choose("Task", "Watch");
+  await choose("Thread", "Mute");
+  await screen.findByRole("status", { name: "Saving notification settings" });
+  mute.resolve();
+  await screen.findByRole("img", { name: "Notifications muted" });
+  await choose("Thread", "Automatic");
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("img", { name: "Notifications muted" }),
+    ).toBeNull(),
   );
-  await user.click(
-    await screen.findByRole("combobox", { name: "Notification level" }),
-  );
-  await user.click(screen.getByRole("option", { name: "Watch" }));
-  await screen.findByText("Watch", { selector: '[data-slot="select-value"]' });
-  await user.click(screen.getByRole("combobox", { name: "Notifications for" }));
-  await user.click(screen.getByRole("option", { name: /Release/ }));
-  await user.click(
-    await screen.findByRole("combobox", { name: "Notification level" }),
-  );
-  await user.click(screen.getByRole("option", { name: "Mute" }));
-  await screen.findByText("Mute", { selector: '[data-slot="select-value"]' });
   expect(
     messenger.calls.filter(
       (call) =>
@@ -119,5 +144,6 @@ it("saves task and thread overrides on their respective hosts", async () => {
       authority: { endpoint: { hostId: threadHost.hostId } },
       params: { epicId: "task-id", chatId: "thread", mode: "mute" },
     },
+    { params: { epicId: "task-id", chatId: "thread", mode: "automatic" } },
   ]);
 });

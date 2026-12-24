@@ -135,7 +135,7 @@ describe("Add skill dialog", () => {
     ).toBeTruthy();
   });
 
-  it("starts Applies to from a bot pick and sends create with that bot", async () => {
+  it("starts Applies to on all of the environment with a bot picked too, and sends create for it", async () => {
     const shell = new SkillStoreShell();
     shell.places = [
       environmentRow(ACME_PLACE),
@@ -165,7 +165,7 @@ describe("Add skill dialog", () => {
 
     expect(
       await within(dialog).findByRole("button", {
-        name: "Applies to Only Release bot",
+        name: "Applies to All of Acme",
       }),
     ).toBeTruthy();
 
@@ -175,9 +175,7 @@ describe("Add skill dialog", () => {
     expect(shell.writes()).toEqual([
       {
         kind: "create",
-        places: [
-          { kind: "bot", taskId: "task-release", chatId: "chat-release" },
-        ],
+        places: [{ kind: "environment", environmentId: ENVIRONMENT_ID }],
         files: [{ path: "SKILL.md", content: btoa(md) }],
         reason: "Added",
         mode: "self_evolving",

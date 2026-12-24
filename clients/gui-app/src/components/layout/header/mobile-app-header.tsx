@@ -1,10 +1,11 @@
 import { type ReactNode } from "react";
-import { ChevronRight, Menu } from "lucide-react";
+import { ChevronRight, PanelLeft } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { useShallow } from "zustand/react/shallow";
 import { Button } from "@/components/ui/button";
 import { APP_HEADER_HEIGHT_CLASS } from "@/components/layout/header/app-header-height";
 import { SETTINGS_SECTIONS } from "@/lib/settings-sections";
+import { HistoryButton } from "@/components/layout/header/history-button";
 import { MobileSidebarButton } from "@/components/layout/header/mobile-sidebar-button";
 import { MobileHeaderControls } from "@/components/layout/header/mobile-header-controls";
 import { RateLimitIconButton } from "@/components/layout/header/rate-limit-icon";
@@ -29,19 +30,19 @@ import { useTaskCreatePending } from "@/stores/home/pending-task";
 
 /**
  * The phone app header. Replaces the desktop tab strip + control cluster with a
- * hamburger (opens the navigation drawer), the current surface title, and a
- * right slot the focused surface fills with its own actions. Rendered only
- * below md (see `AppHeader`), so desktop is untouched. While the form draws the
- * strip, the strip carries the menu and Notifications, so the header gives up
- * the hamburger and the bell. On a task showing one tile, the title is the tab
- * in front and the task's panel button follows the bell, both drawn by that task's
+ * leading trio (the button that brings the sidebar or the menu, the bell and
+ * History), the current surface title, and a right slot the focused surface
+ * fills with its own actions. Rendered only below md (see `AppHeader`), so
+ * desktop is untouched. The sidebar's and the menu's own top rows draw the same
+ * trio in the same places, so while the sidebar is open beside the content the
+ * header draws none. On a task showing one tile, the title is the tab
+ * in front and the task's panel button is at the end, both drawn by that task's
  * view. While the focus layout serves a composer or a terminal, the row gives
  * its height up; it stays mounted, so its chords stay registered.
  */
 export function MobileAppHeader(): ReactNode {
   const setNavOpen = useMobileNavStore((state) => state.setOpen);
   const stripForm = useMobileStripForm();
-  const stripMounted = stripForm !== null;
   // Resolved, not read from a cell: the presented surface's registered actions,
   // derived from the same tab layout the title comes from. See
   // `useMobileHeaderRightActions` for why display is a resolution rather than
@@ -66,15 +67,18 @@ export function MobileAppHeader(): ReactNode {
   const taskInert = useTaskCreatePending(epicId);
   const title = useMobileHeaderTitle(surface, epicId, epicTabId);
   // An epic tab whose one-tile view names its front tab here: the view draws
-  // that name, and the panel button after the bell, into the two slots.
+  // that name, and the panel button at the end, into the two slots.
   const frontTab = useMobileHeaderStore(
     (state) => epicTabId !== null && state.frontTabTabIds.has(epicTabId),
   );
-  // A task's row is its tab's name, the bell and the task's own controls, and
-  // nothing else: the two readings stay on the footer when it is on.
+  // A task's row is the leading trio, its tab's name and the task's own
+  // controls, and nothing else: the two readings stay on the footer when it is on.
   const showGlobalResourceMonitor =
     !frontTab && !footerShown && resourceMonitorShown;
   const showUsageLimits = !frontTab && !footerShown && usageLimitsShown;
+  const setNotificationSlot = useMobileHeaderStore(
+    (state) => state.setNotificationSlot,
+  );
   const setTaskActionsSlot = useMobileHeaderStore(
     (state) => state.setTaskActionsSlot,
   );
@@ -102,19 +106,31 @@ export function MobileAppHeader(): ReactNode {
         "relative z-20 flex shrink-0 items-center gap-2 bg-background px-2 text-foreground after:absolute after:inset-x-0 after:bottom-0 after:z-1 after:h-px after:bg-border/90 after:content-[''] pointer-coarse:touch-chrome",
       )}
     >
-      {stripForm === "hidden" ? <MobileSidebarButton epicId={epicId} /> : null}
-      {stripMounted ? null : (
-        <Button
-          type="button"
-          variant="muted"
-          size="icon-touch"
-          aria-label="Open menu"
-          data-testid="mobile-nav-trigger"
-          onClick={() => setNavOpen(true)}
-          className="shrink-0"
-        >
-          <Menu className="size-4" />
-        </Button>
+      {stripForm === "expanded" ? null : (
+        <div className="flex shrink-0 items-center">
+          {stripForm === "hidden" ? (
+            <>
+              <MobileSidebarButton />
+              {/* The hidden sidebar's own bell draws here. */}
+              <div ref={setNotificationSlot} className="contents" />
+            </>
+          ) : (
+            <>
+              <Button
+                type="button"
+                variant="muted"
+                size="icon-touch"
+                aria-label="Open menu"
+                data-testid="mobile-nav-trigger"
+                onClick={() => setNavOpen(true)}
+              >
+                <PanelLeft className="size-4" />
+              </Button>
+              <MobileNotificationsButton />
+            </>
+          )}
+          <HistoryButton />
+        </div>
       )}
       <MobileHeaderTitleSlot
         title={title}
@@ -123,7 +139,7 @@ export function MobileAppHeader(): ReactNode {
         frontTab={frontTab}
         inert={taskInert}
       />
-      {/* Right cluster: global status controls sit parallel to the hamburger,
+      {/* Right cluster: global status controls sit parallel to the leading trio,
           mirroring the desktop header's rate-limit + resource-monitor gating
           (navDisabled never applies here - MobileAppHeader only renders for the
           "app" variant), and giving both up to the footer when it is on. They come before the surface-provided actions so a
@@ -141,7 +157,6 @@ export function MobileAppHeader(): ReactNode {
               claimsOpenAction
             />
           ) : null}
-          {stripMounted ? null : <MobileNotificationsButton />}
         </MobileHeaderControls>
         <span className="contents" inert={taskInert}>
           {epicId === null ? null : (

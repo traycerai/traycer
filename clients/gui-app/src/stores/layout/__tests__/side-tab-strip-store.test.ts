@@ -28,8 +28,8 @@ beforeEach(() => {
     widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
     collapsed: false,
     dragCollapsed: null,
-    groupBy: "kind",
-    sectionOrderByGroup: { kind: [], ownership: [], environment: [] },
+    groupBy: "none",
+    sectionOrderByGroup: { none: [], kind: [], ownership: [], environment: [] },
     foldedSectionKeys: [],
   });
 });
@@ -40,8 +40,8 @@ afterEach(() => {
     widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
     collapsed: false,
     dragCollapsed: null,
-    groupBy: "kind",
-    sectionOrderByGroup: { kind: [], ownership: [], environment: [] },
+    groupBy: "none",
+    sectionOrderByGroup: { none: [], kind: [], ownership: [], environment: [] },
     foldedSectionKeys: [],
   });
 });
@@ -83,8 +83,8 @@ describe("writes", () => {
 });
 
 describe("groupBy", () => {
-  it("starts grouped by Task / Factory", () => {
-    expect(useSideTabStripStore.getInitialState().groupBy).toBe("kind");
+  it("starts as one flat list", () => {
+    expect(useSideTabStripStore.getInitialState().groupBy).toBe("none");
   });
 
   it("saves the chosen grouping with the device's other preferences", () => {
@@ -106,17 +106,11 @@ describe("groupBy", () => {
     { name: "a grouping this build has no name for", groupBy: "team" },
     { name: "a value that is not a name", groupBy: 3 },
     { name: "no grouping at all", groupBy: undefined },
-  ])("reads $name as kind", async ({ groupBy }) => {
+  ])("reads $name as none", async ({ groupBy }) => {
     useSideTabStripStore.setState({ groupBy: "environment" });
     writeRecord({ widthPx: 280, collapsed: false, groupBy });
     await useSideTabStripStore.persist.rehydrate();
-    expect(useSideTabStripStore.getState().groupBy).toBe("kind");
-  });
-
-  it("migrates the former flat grouping to kind", async () => {
-    writeRecord({ widthPx: 280, collapsed: false, groupBy: "none" });
-    await useSideTabStripStore.persist.rehydrate();
-    expect(useSideTabStripStore.getState().groupBy).toBe("kind");
+    expect(useSideTabStripStore.getState().groupBy).toBe("none");
   });
 });
 
@@ -127,6 +121,7 @@ describe("sectionOrderByGroup", () => {
       .setSectionOrder("kind", ["tasks", "factories"]);
     useSideTabStripStore.getState().setSectionOrder("ownership", ["others"]);
     expect(useSideTabStripStore.getState().sectionOrderByGroup).toEqual({
+      none: [],
       kind: ["tasks", "factories"],
       ownership: ["others"],
       environment: [],

@@ -21,7 +21,6 @@ import {
   mountSkillsPageForPick,
   mountSkillsPageWithHandlers,
   openMoreMenu,
-  pageTab,
   tooltipOf,
   traycerSkill,
   unmountSkillsPage,
@@ -101,7 +100,6 @@ describe("Traycer's skills on the Skills page", () => {
       const list = screen.getByRole("tabpanel", { name: /^Skills/ });
       expect(within(list).getByText("From Traycer · built-in")).toBeTruthy();
       expect(within(list).queryByText(/computer|online/i)).toBeNull();
-      pageTab("Skills", 2);
     },
   );
 
@@ -162,13 +160,13 @@ describe("Traycer's skills on the Skills page", () => {
         .getByRole("tab", { name: /^Deleted/ })
         .getAttribute("aria-selected"),
     ).toBe("true");
-    pageTab("Deleted", 1);
     const removed = rowUnderDeleted("traycer-review");
     expect(within(removed).getByText("Built-in")).toBeTruthy();
     expect(await tooltipOf(within(removed).getByText("Me"))).toMatch(
       /^Removed by Me/,
     );
-    expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
+    // Nothing waits: the tab has no number.
+    expect(screen.getByRole("tab", { name: "Needs approval" })).toBeTruthy();
 
     await user.click(within(removed).getByRole("button", { name: "Restore" }));
 
@@ -226,7 +224,8 @@ describe("Traycer's skills on the Skills page", () => {
     await findNotice("Couldn't remove traycer-review.");
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(await findListRow("traycer-review")).toBeTruthy();
-    pageTab("Deleted", 0);
+    await user.click(screen.getByRole("tab", { name: "Deleted" }));
+    expect(await screen.findByText("Nothing removed.")).toBeTruthy();
   });
 
   it("say what failed when restoring is refused, and keep the skill under Deleted", async () => {
@@ -246,7 +245,6 @@ describe("Traycer's skills on the Skills page", () => {
 
     await findNotice("Couldn't restore traycer-review.");
     expect(rowUnderDeleted("traycer-review")).toBeTruthy();
-    pageTab("Deleted", 1);
   });
 
   it("close when someone else removes the one that is open, and say it changed", async () => {

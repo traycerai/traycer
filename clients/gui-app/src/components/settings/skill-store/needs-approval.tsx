@@ -186,21 +186,24 @@ function declineTargetsFor(rows: readonly WaitingRow[]): SkillBulkSettleInput {
 }
 
 /**
- * The Needs approval panel at the top of the Skills tab: one row per skill
+ * What the Needs approval tab holds: one row per skill
  * with waiting changes, fixed-height Variation A action header, single-dialog
  * bulk confirmation for risky/competing cases, and folderless "Review with an
  * agent" launch.
  */
 export function NeedsApproval(props: {
-  readonly pickKey: string;
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
   readonly newSkillsMode: NewSkillsMode;
-  readonly newSkillsDisabled: boolean;
   readonly onChangeNewSkills: () => void;
   readonly onOpenReview: (row: WaitingRow) => void;
 }): ReactNode {
-  if (props.rows.length === 0) return null;
+  if (props.rows.length === 0)
+    return (
+      <p className="rounded-lg border border-border/60 px-3 py-4 text-ui-sm text-muted-foreground">
+        Nothing waits.
+      </p>
+    );
   const selectableRows = props.rows.filter((row) => row.skill.reviewer);
   const explainsNewSkills =
     props.newSkillsMode === "supervised" &&
@@ -217,13 +220,11 @@ export function NeedsApproval(props: {
   }
   return (
     <AdminNeedsApproval
-      pickKey={props.pickKey}
       environment={props.environment}
       rows={props.rows}
       selectableRows={selectableRows}
       newSkillsMode={props.newSkillsMode}
       explainsNewSkills={explainsNewSkills}
-      newSkillsDisabled={props.newSkillsDisabled}
       onChangeNewSkills={props.onChangeNewSkills}
       onOpenReview={props.onOpenReview}
     />
@@ -232,15 +233,14 @@ export function NeedsApproval(props: {
 
 function NeedsApprovalNewSkillsLine(props: {
   readonly environmentName: string;
-  readonly reviewer: boolean;
-  readonly disabled: boolean;
-  readonly onChange: () => void;
+  /** Opens where how new skills start is set; null for a member, who cannot set it. */
+  readonly onChange: (() => void) | null;
 }): ReactNode {
   return (
     <p className="px-3 pb-1.5 text-ui-xs text-muted-foreground wrap-anywhere">
       New skills in {props.environmentName} start{" "}
       {skillModeLabel("supervised", null)}, so new ones wait here.
-      {props.reviewer ? (
+      {props.onChange === null ? null : (
         <>
           {" "}
           <span className="text-foreground">
@@ -249,14 +249,13 @@ function NeedsApprovalNewSkillsLine(props: {
               variant="plain-link"
               size="inline-xs"
               className="underline underline-offset-2"
-              disabled={props.disabled}
               onClick={props.onChange}
             >
               Change
             </Button>
           </span>
         </>
-      ) : null}
+      )}
     </p>
   );
 }
@@ -290,9 +289,7 @@ function MemberNeedsApproval(props: {
       {props.explainsNewSkills ? (
         <NeedsApprovalNewSkillsLine
           environmentName={props.environmentName}
-          reviewer={false}
-          disabled={false}
-          onChange={() => undefined}
+          onChange={null}
         />
       ) : null}
       {props.rows.map((row) => (
@@ -311,13 +308,11 @@ function MemberNeedsApproval(props: {
 }
 
 function AdminNeedsApproval(props: {
-  readonly pickKey: string;
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
   readonly selectableRows: readonly WaitingRow[];
   readonly newSkillsMode: NewSkillsMode;
   readonly explainsNewSkills: boolean;
-  readonly newSkillsDisabled: boolean;
   readonly onChangeNewSkills: () => void;
   readonly onOpenReview: (row: WaitingRow) => void;
 }): ReactNode {
@@ -334,15 +329,9 @@ function AdminNeedsApproval(props: {
   const agentReview = useSkillAgentReview();
 
   const selectableKey = confirmRowsSignature(selectableRows);
-  const [trackedPickKey, setTrackedPickKey] = useState(props.pickKey);
   const [trackedSelectableKey, setTrackedSelectableKey] =
     useState(selectableKey);
-  if (trackedPickKey !== props.pickKey) {
-    setTrackedPickKey(props.pickKey);
-    setTrackedSelectableKey(selectableKey);
-    setSelected(new Map());
-    setConfirmState(null);
-  } else if (!bulkBusy && trackedSelectableKey !== selectableKey) {
+  if (!bulkBusy && trackedSelectableKey !== selectableKey) {
     setTrackedSelectableKey(selectableKey);
     const pruned = pruneSelected(selected, selectableRows);
     if (pruned !== selected) setSelected(pruned);
@@ -466,8 +455,6 @@ function AdminNeedsApproval(props: {
       {props.explainsNewSkills ? (
         <NeedsApprovalNewSkillsLine
           environmentName={environment.name}
-          reviewer
-          disabled={props.newSkillsDisabled}
           onChange={props.onChangeNewSkills}
         />
       ) : null}
