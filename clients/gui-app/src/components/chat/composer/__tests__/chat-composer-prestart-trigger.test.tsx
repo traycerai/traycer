@@ -32,7 +32,7 @@ import { ChatComposer } from "../chat-composer";
  */
 
 const captured = vi.hoisted(() => ({
-  /** What a sandbox host's agent gate says about the agent picked. */
+  /** What the resting sandbox's gate refuses the chat's send with. */
   agentNotice: null as {
     readonly kind: "refused";
     readonly message: string;
@@ -76,19 +76,17 @@ const captured = vi.hoisted(() => ({
   } | null,
 }));
 
-// A chat composer on a sandbox host refuses an unrunnable agent at Send;
-// nothing in this suite sits on one, nor on a resting sandbox's chat.
+// A resting sandbox's chat refuses a send at this gate; the hook's own read is
+// covered by `chat-composer-resting-sandbox.test.tsx`.
 vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({
-    blocked: captured.agentNotice !== null,
-    hint: captured.agentNotice === null ? null : captured.agentNotice.message,
-    notice: captured.agentNotice,
-  }),
-  useRestingSandboxAgentGate: () => ({
-    blocked: false,
-    hint: null,
-    notice: null,
-  }),
+  useRestingSandboxAgentGate: (input: { readonly resting: boolean }) => {
+    const notice = input.resting ? captured.agentNotice : null;
+    return {
+      blocked: notice !== null,
+      hint: notice === null ? null : notice.message,
+      notice,
+    };
+  },
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxRow: () => undefined,
@@ -566,34 +564,28 @@ describe("ChatComposer fires chat.prestartRuntime", () => {
   });
 });
 
-describe("ChatComposer on a sandbox host whose Traycer Inference setup failed", () => {
-  const SENTENCE =
-    "Traycer Inference setup failed - not enough disk space. Free some space, then retry.";
+describe("ChatComposer on a resting sandbox's chat whose send is refused", () => {
+  const SENTENCE = "Traycer Inference is off on this sandbox.";
 
   function refusal(message: string, onAction: () => void) {
     return {
       kind: "refused" as const,
       message,
-      action: { label: "Open Personal's Providers", onAction },
+      action: { label: "Choose a model", onAction },
     };
   }
 
-  it("stands the refusal above the composer, with the Providers link", () => {
-    const openProviders = vi.fn();
-    captured.agentNotice = refusal(SENTENCE, openProviders);
-    mountComposer();
-
-    expect(screen.getByTestId("composer-host-notice").textContent).toContain(
-      SENTENCE,
-    );
-    fireEvent.click(screen.getByTestId("composer-host-notice-action"));
-    expect(openProviders).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows nothing when the host holds nothing", () => {
-    mountComposer();
-
-    expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+  beforeEach(() => {
+    captured.resting = {
+      kind: "resting",
+      sandbox: sandboxSummaryFixture({
+        id: "sbx-rest",
+        hostId: "host-rest",
+        state: "suspended",
+        displayName: "e2e-sbx-rest",
+      }),
+      configuration: { kind: "personal" },
+    };
   });
 
   it("leaves the pack gate's wait to speak alone while an install is running", () => {
@@ -616,13 +608,12 @@ describe("ChatComposer on a sandbox host whose Traycer Inference setup failed", 
 
     captured.agentNotice = {
       kind: "refused",
-      message:
-        "Traycer Inference is off on this sandbox, so agents can't run on it.",
+      message: "Traycer Inference is off on api-refactor.",
       action: null,
     };
     view.rerender(composerElement());
     expect(screen.getByTestId("composer-host-notice").textContent).toContain(
-      "Traycer Inference is off on this sandbox",
+      "Traycer Inference is off on api-refactor.",
     );
   });
 });

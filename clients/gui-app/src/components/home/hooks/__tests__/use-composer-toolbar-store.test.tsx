@@ -32,6 +32,8 @@ const providerListData: {
       }
     | undefined;
 } = { value: undefined };
+/** The harness list query's read clock and re-read, beside its data. */
+const harnessesRead = { at: 1, refetch: vi.fn() };
 const modelsData: {
   // `undefined` models the models query still LOADING (no data yet); a `models`
   // object models it RESOLVED. The store now distinguishes the two via the
@@ -126,7 +128,11 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
       enabled: activity.enabled,
       subscribed: activity.subscribed,
     });
-    return { data: client === null ? undefined : harnessesData.value };
+    return {
+      data: client === null ? undefined : harnessesData.value,
+      dataUpdatedAt: harnessesRead.at,
+      refetch: harnessesRead.refetch,
+    };
   },
   useGuiHarnessModelsQueryForClient: (
     client: HostClient<HostRpcRegistry> | null,
@@ -198,11 +204,11 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import type { FocusedComposerKind } from "@/lib/commands/types";
 import {
   installHostDirectoryRows,
-  plainHostEntry,
   resetHostDirectoryRows,
   sandboxHostEntry,
-  sandboxHostEntryWithoutOwner,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import type { ProviderManagedInstallState } from "@traycer/protocol/host/provider-schemas";
 
 /**
  * A real, distinct `HostClient` instance (never a cast) so `hostClient` args
@@ -2204,24 +2210,12 @@ describe("useComposerToolbarStore selection reconciliation", () => {
   });
 });
 
-describe("useComposerToolbarStore on a sandbox host", () => {
+describe("useComposerToolbarStore on an awake sandbox host", () => {
   const SANDBOX_HOST_ID = "sbx-host";
-  const LAPTOP_HOST_ID = "laptop-host";
-
-  function scopeOn(hostId: string): ComposerToolbarCatalogScope {
-    return {
-      hostClient: DEFAULT_TEST_HOST_CLIENT,
-      hostId,
-      chatLineCarriesAutoMode: null,
-      ultracodeCarried: false,
-      stagedSurfaceKey: null,
-      sendsToRestingSandbox: false,
-    };
-  }
 
   beforeEach(() => {
-    // Codex is the person's pick; the host reports it unavailable (its pack is
-    // still installing) and Claude runnable.
+    // Codex is the person's pick; the host reports it unavailable and Claude
+    // runnable.
     seedDefault("codex");
     harnessesData.value = {
       harnesses: [
@@ -2230,10 +2224,9 @@ describe("useComposerToolbarStore on a sandbox host", () => {
       ],
     };
     modelsData.value = undefined;
-    installHostDirectoryRows([
-      sandboxHostEntry(SANDBOX_HOST_ID, null),
-      plainHostEntry(LAPTOP_HOST_ID),
-    ]);
+    harnessesRead.at = 1;
+    harnessesRead.refetch.mockClear();
+    installHostDirectoryRows([sandboxHostEntry(SANDBOX_HOST_ID, null)]);
   });
 
   afterEach(() => {
@@ -2241,49 +2234,135 @@ describe("useComposerToolbarStore on a sandbox host", () => {
     cleanup();
   });
 
-  it("keeps the person's pick when the sandbox reports its harness unavailable, never swapping in another", async () => {
-    const { result } = renderHook(() =>
-      useComposerToolbarStore(
-        null,
-        fallbackSeedSource(null, null),
-        null,
-        scopeOn(SANDBOX_HOST_ID),
-      ),
-    );
+  function renderOnSandbox(codexPack: ProviderManagedInstallState) {
+    return renderOn(SANDBOX_HOST_ID, codexPack);
+  }
 
+  function renderOn(hostId: string, codexPack: ProviderManagedInstallState) {
+    providerListData.value = { providers: [providerRow("codex", codexPack)] };
+    return renderHook(() =>
+      useComposerToolbarStore(null, fallbackSeedSource(null, null), null, {
+        hostClient: DEFAULT_TEST_HOST_CLIENT,
+        hostId,
+        chatLineCarriesAutoMode: null,
+        ultracodeCarried: false,
+        stagedSurfaceKey: null,
+        sendsToRestingSandbox: false,
+      }),
+    );
+  }
+
+  it("swaps an unavailable pick whose install failed to the first runnable harness, as on a computer", async () => {
+    const { result } = renderOnSandbox({
+      status: "error",
+      reason: "disk-full",
+      message: "ENOSPC",
+      retryAtMs: null,
+    });
+
+    await waitFor(() =>
+      expect(result.current.getState().selection.harnessId).toBe("claude"),
+    );
+  });
+
+  it.each([
+    { kind: "a sandbox", hostId: SANDBOX_HOST_ID },
+    { kind: "a computer", hostId: "laptop-host" },
+  ])(
+    "keeps a pick whose pack is still downloading with nothing else to run it on $kind",
+    async ({ hostId }) => {
+      const { result } = renderOn(hostId, {
+        status: "downloading",
+        percent: 40,
+      });
+
+      await waitFor(() =>
+        expect(result.current.getState().catalog.harnesses).toBeDefined(),
+      );
+      expect(result.current.getState().selection.harnessId).toBe("codex");
+    },
+  );
+
+  it.each([
+    { codexAvailable: true, shown: "codex" },
+    { codexAvailable: false, shown: "claude" },
+  ])(
+    "holds a finished install's pick until the harness list is read again: available $codexAvailable shows $shown",
+    async ({ codexAvailable, shown }) => {
+      const { result, rerender } = renderOnSandbox({
+        status: "downloading",
+        percent: 40,
+      });
+      await waitFor(() =>
+        expect(result.current.getState().catalog.harnesses).toBeDefined(),
+      );
+      expect(harnessesRead.refetch).not.toHaveBeenCalled();
+
+      providerListData.value = {
+        providers: [providerRow("codex", { status: "installed" })],
+      };
+      rerender();
+
+      expect(harnessesRead.refetch).toHaveBeenCalledTimes(1);
+      expect(result.current.getState().selection.harnessId).toBe("codex");
+
+      harnessesData.value = {
+        harnesses: [
+          { id: "claude", available: true },
+          { id: "codex", available: codexAvailable },
+        ],
+      };
+      harnessesRead.at = 2;
+      rerender();
+
+      await waitFor(() =>
+        expect(result.current.getState().catalog.keepsUnavailablePick).toBe(
+          false,
+        ),
+      );
+      expect(result.current.getState().selection.harnessId).toBe(shown);
+      expect(harnessesRead.refetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("holds a failed install while a retry is scheduled, and swaps once none is and the list is read again", async () => {
+    const failed = (retryAtMs: number | null) => ({
+      providers: [
+        providerRow("codex", {
+          status: "error",
+          reason: "disk-full",
+          message: "ENOSPC",
+          retryAtMs,
+        }),
+      ],
+    });
+    const { result, rerender } = renderOnSandbox({
+      status: "downloading",
+      percent: 40,
+    });
     await waitFor(() =>
       expect(result.current.getState().catalog.harnesses).toBeDefined(),
     );
+
+    providerListData.value = failed(5_000);
+    rerender();
+
     expect(result.current.getState().selection.harnessId).toBe("codex");
-    expect(result.current.getState().values.selection.harnessId).toBe("codex");
-  });
+    expect(harnessesRead.refetch).not.toHaveBeenCalled();
 
-  it("keeps the person's pick on a sandbox whose directory row names no owner: whose it is does not change that it is a sandbox", async () => {
-    installHostDirectoryRows([sandboxHostEntryWithoutOwner(SANDBOX_HOST_ID)]);
-    const { result } = renderHook(() =>
-      useComposerToolbarStore(
-        null,
-        fallbackSeedSource(null, null),
-        null,
-        scopeOn(SANDBOX_HOST_ID),
-      ),
-    );
-
-    await waitFor(() =>
-      expect(result.current.getState().catalog.harnesses).toBeDefined(),
-    );
+    providerListData.value = failed(null);
+    rerender();
+    expect(harnessesRead.refetch).toHaveBeenCalledTimes(1);
     expect(result.current.getState().selection.harnessId).toBe("codex");
-  });
 
-  it("still reroutes the same pick to the first runnable harness on a host that is not a sandbox", async () => {
-    const { result } = renderHook(() =>
-      useComposerToolbarStore(
-        null,
-        fallbackSeedSource(null, null),
-        null,
-        scopeOn(LAPTOP_HOST_ID),
-      ),
-    );
+    harnessesData.value = {
+      harnesses: [
+        { id: "claude", available: true },
+        { id: "codex", available: false },
+      ],
+    };
+    harnessesRead.at = 2;
+    rerender();
 
     await waitFor(() =>
       expect(result.current.getState().selection.harnessId).toBe("claude"),

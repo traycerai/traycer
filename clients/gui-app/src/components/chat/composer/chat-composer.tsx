@@ -130,10 +130,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import {
-  useRestingSandboxAgentGate,
-  useSandboxAgentGate,
-} from "@/hooks/sandboxes/use-sandbox-agent-gate";
+import { useRestingSandboxAgentGate } from "@/hooks/sandboxes/use-sandbox-agent-gate";
 import { useBoundSandboxRemedies } from "@/hooks/sandboxes/use-bound-sandbox-remedies";
 import type { SandboxAgentRemedies } from "@/lib/sandboxes/sandbox-agent-refusal";
 import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
@@ -440,18 +437,12 @@ function ProfileDisabledRecovery(props: {
  * shape as the reauth gate: block send and say why, so a doomed turn can't
  * start. The host resolver still refuses independently; this is the UX half.
  *
- * A sandbox keeps the agent picked even when it cannot run there; the send
- * is refused instead, never moved to another agent. Ranked with the pack
- * gate: both say the agent cannot run here yet. `refusal` is the sandbox's
- * notice, while no pack hint outranks it.
- *
  * A resting sandbox's chat reads no host: `hostClient` is `null` for it (see
  * `runHostClient`), and what the client last read of that sandbox's own
- * switch and the catalogue decide.
+ * switch decides. `refusal` is that notice, while no pack hint outranks it.
  */
 function useAgentRunGate(input: {
   readonly hostClient: HostClient<HostRpcRegistry> | null;
-  readonly hostId: string | null;
   readonly harnessId: GuiHarnessId | null;
   readonly focused: boolean;
   readonly restingSandbox: RestingChatSandbox | null;
@@ -461,28 +452,19 @@ function useAgentRunGate(input: {
   readonly blocked: boolean;
   readonly refusal: ComposerHostNoticeState | null;
 } {
-  const { hostClient, hostId, harnessId, focused, remedies } = input;
+  const { hostClient, harnessId, focused, remedies } = input;
   const restingHostId = input.restingSandbox?.sandbox.hostId ?? null;
-  const resting = restingHostId !== null;
   const packGate = useProviderPackGateForClient(hostClient, harnessId, focused);
-  const liveAgentGate = useSandboxAgentGate({
-    ...remedies,
-    hostId: resting ? null : hostId,
-    client: hostClient,
-    harnessId,
-    active: focused,
-  });
   const restingAgentGate = useRestingSandboxAgentGate({
     ...remedies,
-    resting,
+    resting: restingHostId !== null,
     hostId: restingHostId,
     harnessId,
   });
-  const sandboxAgentGate = resting ? restingAgentGate : liveAgentGate;
   return {
-    hint: packGate.hint ?? sandboxAgentGate.hint,
-    blocked: packGate.blocked || sandboxAgentGate.blocked,
-    refusal: packGate.hint === null ? sandboxAgentGate.notice : null,
+    hint: packGate.hint ?? restingAgentGate.hint,
+    blocked: packGate.blocked || restingAgentGate.blocked,
+    refusal: packGate.hint === null ? restingAgentGate.notice : null,
   };
 }
 
@@ -519,7 +501,6 @@ function useChatComposerProviderGates(input: {
   );
   const agentRunGate = useAgentRunGate({
     hostClient: client,
-    hostId,
     harnessId: settingsPending ? null : harnessId,
     focused: active,
     restingSandbox,

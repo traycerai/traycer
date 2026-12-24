@@ -83,7 +83,6 @@ const dialogMocks = vi.hoisted(() => ({
   principal: { kind: "personal" } as
     | { readonly kind: "personal" }
     | { readonly kind: "team"; readonly teamName: string },
-  openProviders: vi.fn<() => void>(),
 }));
 
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
@@ -104,9 +103,6 @@ vi.mock("@/hooks/environment/use-environment-reads", () => ({
     data: { principal: dialogMocks.principal },
     isError: false,
   }),
-}));
-vi.mock("@/hooks/sandboxes/use-open-configuration-providers", () => ({
-  useConfigurationProvidersOpener: () => () => dialogMocks.openProviders,
 }));
 
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
@@ -360,7 +356,6 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
 
 import {
   installHostDirectoryRows,
-  plainHostEntry,
   resetHostDirectoryRows,
   sandboxHostEntry,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
@@ -575,7 +570,6 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
     dialogMocks.publication = { kind: "unknown" };
     dialogMocks.publicationReads.length = 0;
     dialogMocks.principal = { kind: "personal" };
-    dialogMocks.openProviders.mockReset();
     dialogMocks.blocked.current = false;
     dialogMocks.clientsByHostId.clear();
     dialogMocks.clientsByHostId.set(TAB_HOST_ID, TAB_HOST_CLIENT);
@@ -1044,80 +1038,6 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
         [],
       );
       expect(dialogMocks.onOpenChange).not.toHaveBeenCalled();
-    });
-  });
-
-  describe("on a sandbox host with nothing staged", () => {
-    const SENTENCE = "Claude Code can't run on Sandbox.";
-
-    beforeEach(() => {
-      installHostDirectoryRows([
-        sandboxHostEntry(TAB_HOST_ID, null),
-        plainHostEntry("laptop-host"),
-      ]);
-      dialogMocks.directoryHosts = [
-        directoryEntry(TAB_HOST_ID, "Tab host"),
-        directoryEntry("laptop-host", "Laptop"),
-      ];
-      dialogMocks.clientsByHostId.set(
-        "laptop-host",
-        buildHostClient("laptop-host"),
-      );
-    });
-
-    it("refuses Fork for an agent the sandbox cannot run, choosing a model and with no Providers link, creating, attaching and handing nothing, and keeping the dialog, title and chip", () => {
-      dialogMocks.harnessAvailable = false;
-      renderDialog();
-      fillTitle();
-
-      fireEvent.click(forkButton());
-
-      expect(screen.getByRole("alert").textContent).toContain(SENTENCE);
-      expect(dialogMocks.createMutate).not.toHaveBeenCalled();
-      expect(dialogMocks.attachCalls).toEqual([]);
-      expect(Object.keys(usePendingSandboxSendStore.getState().sends)).toEqual(
-        [],
-      );
-      expect(dialogMocks.onOpenChange).not.toHaveBeenCalled();
-      expect(
-        screen.getByRole<HTMLInputElement>("textbox", {
-          name: "Fork agent title",
-        }).value,
-      ).toBe("Sibling fork");
-      expect(
-        screen.getByRole("button", { name: "Harness picker" }),
-      ).toBeTruthy();
-
-      expect(
-        screen.getByTestId("composer-host-notice-action").textContent,
-      ).toBe("Choose a model");
-      expect(screen.getByRole("alert").textContent).not.toContain("Providers");
-    });
-
-    it("retires the notice when another host is picked", () => {
-      dialogMocks.harnessAvailable = false;
-      renderDialog();
-      fillTitle();
-      fireEvent.click(forkButton());
-      expect(screen.getByRole("alert")).toBeTruthy();
-
-      act(() => {
-        dialogMocks.selectHost?.("laptop-host");
-      });
-
-      expect(screen.queryByRole("alert")).toBeNull();
-    });
-
-    it("forks as always when the agent can run on the sandbox", async () => {
-      renderDialog();
-      fillTitle();
-
-      fireEvent.click(forkButton());
-
-      await waitFor(() => {
-        expect(dialogMocks.createMutate).toHaveBeenCalledTimes(1);
-      });
-      expect(screen.queryByRole("alert")).toBeNull();
     });
   });
 });

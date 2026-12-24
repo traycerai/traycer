@@ -150,7 +150,6 @@ import {
 import { createEmptyNewConversationContent } from "@/stores/epics/new-conversation-modal-store";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { ComposerHostNotice } from "@/components/home/composer/composer-host-notice";
-import { useSandboxAgentGate } from "@/hooks/sandboxes/use-sandbox-agent-gate";
 import { useStagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
 import { carryComposerDraft } from "@/lib/drafts/carry-composer-draft";
 import { PrimaryActionShortcutHint } from "@/components/ui/primary-action-shortcut-hint";
@@ -450,9 +449,9 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
         : { ...sandboxStagingSurface, stageAction: "fork" },
     [teamOnly, sandboxStagingSurface],
   );
-  // A fork refused at Fork, said in the dialog as `forkRefusal` reads now, so
-  // it follows the pick; any other host pick or stage, or the dialog closing,
-  // retires it.
+  // A staged fork refused at Fork, said in the dialog as the stage's check
+  // reads now, so it follows the pick; any other host pick or stage, or the
+  // dialog closing, retires it.
   const [forkRefused, setForkRefused] = useState(false);
   const [refusalFor, setRefusalFor] = useState(forkStage);
   const [refusalHostId, setRefusalHostId] = useState(selectedHostId);
@@ -754,19 +753,6 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     forkStage === null ? null : stagedSignInCheck.check(forkStage);
   const stagedCatalogueNotice =
     stagedCheck?.pending === true ? stagedCheck : null;
-  // On a sandbox host an agent that cannot run there is refused at Fork, with
-  // the configuration's Providers, never swapped; a staged fork is checked
-  // above instead.
-  const sandboxAgentGate = useSandboxAgentGate({
-    hostId: selectedHostId,
-    client: selectedHostClient,
-    harnessId: forkHarnessId,
-    active: activeWorkspaceTarget !== null && forkStage === null,
-    onChooseModel: () => forkModelPickerRef.current?.("traycer"),
-  });
-  // What Fork would be refused for now, by the stage's check or this host's.
-  const forkRefusal =
-    forkStage === null ? sandboxAgentGate.notice : stagedCheck;
   // A stage's destination does not exist yet. Its driver validates the picked
   // model there, or reads that sandbox's default when no slug was picked.
   const modelResolved =
@@ -1105,10 +1091,6 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
       void submitStagedFork(staged, target);
       return;
     }
-    if (sandboxAgentGate.notice !== null) {
-      setForkRefused(true);
-      return;
-    }
     // Read back from the CLIENT, not from the picker's state: the request's
     // `hostId` and the machine it travels to have to be the same fact, which is
     // the invariant `useEpicCreateChatForHostClient`'s preflight enforces.
@@ -1285,7 +1267,6 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     navigateNestedFocus,
     submitStagedFork,
     takeOperation,
-    sandboxAgentGate.notice,
     onOpenChange,
     seedIntent,
     selectedHostClient,
@@ -1498,7 +1479,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
             hostScope={workspaceHostScope}
           />
           <ComposerHostNotice
-            notice={stagedCatalogueNotice ?? (forkRefused ? forkRefusal : null)}
+            notice={stagedCatalogueNotice ?? (forkRefused ? stagedCheck : null)}
             onDismiss={() => setForkRefused(false)}
           />
           <ChatForkTargetNotices

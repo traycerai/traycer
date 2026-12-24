@@ -119,13 +119,12 @@ export interface ComposerToolbarCatalog {
   /** Discovery settled without any catalog for this account. */
   readonly modelsFailed: boolean;
   /**
-   * The host is a sandbox: the person's pick is presented and sent as it is,
-   * never swapped for the first runnable harness. A sandbox reports a harness
-   * whose install is still running as unavailable, so a swap there replaces
-   * the model the person chose with one they did not; the surface holds the
-   * send until the install is done (the pack gate) and refuses a harness that
-   * cannot run there (`useSandboxAgentGate`). A stage arriving keeps the pick shown at
-   * that moment, a reroute or a healed model included (`shownPickValues`).
+   * The person's pick is presented and sent as it is, never swapped for the
+   * first runnable harness: either the send goes to a sandbox that is staged
+   * or resting, so this catalog is not its destination's, or the picked
+   * agent is still being installed on this host and the pack gate holds Send
+   * until it is done. A stage arriving keeps the pick shown at that moment, a
+   * reroute or a healed model included (`shownPickValues`).
    */
   readonly keepsUnavailablePick: boolean;
   readonly defaultsSignedOutAccount?: boolean;

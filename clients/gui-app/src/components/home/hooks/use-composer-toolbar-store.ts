@@ -45,6 +45,11 @@ import { accountOnList } from "@/lib/composer/resolve-seeded-profile-id";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
 import { removedProfilesForProvider } from "@/components/providers/provider-profile-model";
 import {
+  providerPackBlocksExecution,
+  providerPackPreparingByHarnessId,
+} from "@/components/providers/provider-pack-readiness";
+import { useChatOpencodeLine } from "@/hooks/harnesses/chat-opencode-line-context";
+import {
   chatRunSettingsSeedKey,
   permissionFromChatRunSettings,
   reasoningFromChatRunSettings,
@@ -52,7 +57,6 @@ import {
   serviceTierFromChatRunSettings,
 } from "@/lib/composer/chat-run-settings";
 import { returnedSandboxRestoredOn } from "@/lib/sandboxes/returned-sandbox";
-import { useSandboxHostConfiguration } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useSandboxTraycerModels } from "@/hooks/sandboxes/use-sandbox-traycer-models-query";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
@@ -367,8 +371,18 @@ export function useComposerToolbarStore(
     activityEnabled,
     seedIsAuthoritative,
   });
-  const keepsUnavailablePick =
-    useSandboxHostConfiguration(hostId) !== null || sandboxRunTarget !== null;
+  const { refetch: refetchHarnesses } = harnessesQuery;
+  const rereadHarnesses = useCallback(() => {
+    void refetchHarnesses();
+  }, [refetchHarnesses]);
+  const pickInstalling = usePickedAgentInstalling({
+    store,
+    list,
+    harnessesReadAt: harnessesQuery.dataUpdatedAt,
+    rereadHarnesses,
+    active: activityEnabled,
+  });
+  const keepsUnavailablePick = sandboxRunTarget !== null || pickInstalling;
   // Before the catalog push below: a stage's push reads these to keep the pick
   // on screen. Read here, not in render: a restore marks its stage after
   // writing it, and the mark lives outside React. Only a composer on screen
@@ -474,6 +488,55 @@ export function useComposerToolbarStore(
  * list says about it. The store checks an account held off the seed's
  * against a new computer with it (`followSeedProfile`).
  */
+/**
+ * Whether the agent the person picked is still being installed on this host
+ * with nothing else to run it, or was until a moment ago. The host lists such
+ * an agent as unavailable until the install is done, and the pack gate holds
+ * Send meanwhile, so the pick is kept rather than swapped for whichever agent
+ * is ready first. A failed attempt with a retry scheduled is still an install
+ * in flight.
+ *
+ * The install ends on the providers list, while the swap reads the harness
+ * list, which is re-read on its own slower clock. So when the install ends,
+ * the harness list is re-read here and the pick stays held until it answers.
+ */
+function usePickedAgentInstalling(input: {
+  readonly store: ComposerToolbarStore;
+  readonly list: ProvidersListResponse | undefined;
+  /** When the harness list last answered; a failed read leaves the pick held. */
+  readonly harnessesReadAt: number;
+  readonly rereadHarnesses: () => void;
+  readonly active: boolean;
+}): boolean {
+  const { store, list, harnessesReadAt, rereadHarnesses, active } = input;
+  const pickedHarnessId = useStore(store, (s) => s.values.selection.harnessId);
+  const opencodeLine = useChatOpencodeLine();
+  const installing = useMemo(() => {
+    if (list === undefined) return false;
+    const preparing = providerPackPreparingByHarnessId(
+      list.providers,
+      opencodeLine,
+    ).get(pickedHarnessId);
+    return (
+      preparing !== undefined &&
+      (preparing.kind === "downloading" || preparing.retryAtMs !== null) &&
+      providerPackBlocksExecution(preparing)
+    );
+  }, [list, opencodeLine, pickedHarnessId]);
+  // The harness list's read time when the install ended.
+  const [endedAt, setEndedAt] = useState<number | null>(null);
+  const [wasInstalling, setWasInstalling] = useState(installing);
+  if (wasInstalling !== installing) {
+    setWasInstalling(installing);
+    setEndedAt(installing ? null : harnessesReadAt);
+  }
+  const settling = endedAt === harnessesReadAt;
+  useEffect(() => {
+    if (settling && active) rereadHarnesses();
+  }, [settling, active, rereadHarnesses]);
+  return installing || settling;
+}
+
 function useSelectionOnList(
   store: ComposerToolbarStore,
   list: ProvidersListResponse | undefined,
