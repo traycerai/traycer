@@ -23,6 +23,18 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // desktop list with the name focused, "…" showing); card-390.png,
 // menu-390.png and menu-360.png.
 
+/**
+ * The page's local time in every test, so a resting bot always says 1:11 PM: at
+ * 390 the phone menu holds that beside a one-letter name.
+ */
+const TIME_THAT_FITS = new Date("2026-12-22T13:12:00");
+/** A resting bot then says 12:47 AM, a few pixels more than that menu holds. */
+const TIME_TOO_WIDE = new Date("2026-12-22T00:48:00");
+
+test.beforeEach(async ({ context }) => {
+  await context.clock.install({ time: TIME_THAT_FITS });
+});
+
 const IDS = {
   working: "bot-state-working",
   waiting: "bot-state-waiting",
@@ -184,9 +196,8 @@ function readMarks(row: Locator): Promise<MarksReading> {
       Array.from(marks.querySelectorAll<HTMLElement>(selector)).filter(
         (part) => part.closest("[inert]") === null,
       );
-    // The fold compares whole pixels, so a line can pass its room by under one.
     const within = (inner: DOMRect, outer: DOMRect): boolean =>
-      inner.left >= outer.left - 1 && inner.right <= outer.right + 1;
+      inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5;
     const markBox = marks.getBoundingClientRect();
     const word = drawn('[data-testid="bot-activity-word"]').at(0);
     const time = drawn('[data-testid="bot-activity-time"]').at(0);
@@ -724,16 +735,6 @@ function readLine(item: Locator): Promise<LineGeometry> {
   });
 }
 
-/**
- * What a resting bot's marks may read on the phone menu beside a one-letter
- * name: its time goes first where the line runs short, and at this page's 16px
- * root it is a few pixels short.
- */
-const PHONE_MENU_RESTING_FITS: ReadonlyArray<string | null> = [
-  "full",
-  "no-time",
-];
-
 for (const form of SURFACE_FORMS) {
   for (const activity of ["working", "rest"] as const) {
     test.describe(`a bot titled "A" with an approval and a failure, ${activity}, at ${form.name}`, () => {
@@ -742,10 +743,7 @@ for (const form of SURFACE_FORMS) {
         colorScheme: "dark",
       });
 
-      async function expectShortNameLine(
-        item: Locator,
-        surface: Surface["name"],
-      ): Promise<void> {
+      async function expectShortNameLine(item: Locator): Promise<void> {
         await expect(item.getByTestId("bot-state-marks")).toBeVisible();
         await nextFrames(item.page(), 6);
         const line = await readLine(item);
@@ -758,14 +756,10 @@ for (const form of SURFACE_FORMS) {
         );
         // Where the whole line fits the room the name leaves, nothing folds.
         if (form.name === "390") {
-          if (surface === "phone menu" && activity === "rest") {
-            expect(PHONE_MENU_RESTING_FITS).toContain(line.fit);
-          } else {
-            expect(
-              line.available,
-              "the whole marks fit beside a one-letter name at 390",
-            ).toBeGreaterThanOrEqual(line.full);
-          }
+          expect(
+            line.available,
+            "the whole marks fit beside a one-letter name at 390",
+          ).toBeGreaterThanOrEqual(line.full);
         }
         if (line.available >= line.full + 1) {
           expect(line.fit, "the marks keep every word").toBe("full");
@@ -779,10 +773,7 @@ for (const form of SURFACE_FORMS) {
           `${fixture("task-panel-bot-row")}?surface=card&theme=dark&drawer=1&title=A&col=${String(drawerWidth(form.width))}&activity=${activity}`,
         );
         await page.waitForFunction("window.__botRowProbe?.ready === true");
-        await expectShortNameLine(
-          page.getByTestId("task-hover-card-bot"),
-          "hover card",
-        );
+        await expectShortNameLine(page.getByTestId("task-hover-card-bot"));
         await page.screenshot({
           path: testInfo.outputPath(
             `card-short-name-${activity}-${form.name}.png`,
@@ -800,10 +791,7 @@ for (const form of SURFACE_FORMS) {
         await page.getByRole("button", { name: "Open tabs" }).click();
         const menu = page.getByTestId("mobile-open-tabs");
         await expect(menu).toBeVisible();
-        await expectShortNameLine(
-          menu.getByRole("menuitemradio").first(),
-          "phone menu",
-        );
+        await expectShortNameLine(menu.getByRole("menuitemradio").first());
         await page.screenshot({
           path: testInfo.outputPath(
             `menu-short-name-${activity}-${form.name}.png`,
@@ -1013,11 +1001,7 @@ test.describe("a bot renamed while its card or menu is drawn, at 390", () => {
       expect(after.painted).toBeLessThanOrEqual(after.natural + 2);
       expect(after.painted).toBeLessThan(after.floor / 2);
       expectOwnFloor(after);
-      if (surface.name === "phone menu") {
-        expect(PHONE_MENU_RESTING_FITS).toContain(after.fit);
-      } else {
-        expect(after.fit, "the marks keep every word").toBe("full");
-      }
+      expect(after.fit, "the marks keep every word").toBe("full");
       await expectMarksInBounds(item, `${surface.name}, "A"`);
       if (holdsFreshFloor(surface)) {
         const fresh = await freshNameBox(page, surface, "A");
@@ -1081,6 +1065,25 @@ test.describe("a bot renamed while its card or menu is drawn, at 390", () => {
       });
     }
   }
+
+  test("on the phone menu, a time too wide for the line folds first, on a fresh row and on a renamed one", async ({
+    page,
+  }) => {
+    const menu = SURFACES.find((surface) => surface.name === "phone menu");
+    if (menu === undefined) throw new Error("no phone menu surface");
+    await page.context().clock.setSystemTime(TIME_TOO_WIDE);
+    const item = await mount(page, menu, "A");
+    const line = await readLine(item);
+    expect(line.available).toBeLessThan(line.full);
+    expect(line.fit).toBe("no-time");
+    await expectMarksInBounds(item, "12:47 AM");
+
+    const renamed = await mount(page, menu, LONG_TITLE);
+    await rename(page, "A");
+    await expect.poll(async () => (await readNameBox(renamed)).text).toBe("A");
+    await nextFrames(page, 6);
+    expect((await readNameBox(renamed)).fit).toBe("no-time");
+  });
 
   test("on the phone menu, once it has opened, the floor is read at full scale", async ({
     page,

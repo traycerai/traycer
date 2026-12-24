@@ -28,13 +28,14 @@ const surfaceCss = readFileSync(
 
 /**
  * The mixes `index.css` derives from a theme's own tokens, light then dark:
- * read from the source, so a change to a percentage is measured here.
+ * read from the source, so a change to a percentage is measured here. A lifted
+ * menu's own mix (`--raised-…`) is a third, and painted in `raised-dialog-menu.spec.ts`.
  */
 function mixes(token: string): Readonly<Record<ResolvedThemeMode, number>> {
   const found = [
     ...css.matchAll(
       new RegExp(
-        `--${token}: color-mix\\(\\s*in srgb,\\s*var\\(--[a-z-]+\\) (\\d+)%`,
+        `--${token}: color-mix\\(\\s*in srgb,\\s*var\\(--(?!raised-)[a-z-]+\\) (\\d+)%`,
         "g",
       ),
     ),
@@ -43,8 +44,39 @@ function mixes(token: string): Readonly<Record<ResolvedThemeMode, number>> {
   return { light: found[0], dark: found[1] };
 }
 
+/** What `index.css` gives a highlighted row: its fill, and the share a theme's
+ * own text keeps on it. */
+function rowShares(mode: ResolvedThemeMode): {
+  readonly fill: number;
+  readonly ink: number;
+  readonly mutedInk: number;
+} {
+  const fills = [
+    ...css.matchAll(
+      /--row-highlight: color-mix\(in srgb, (?:black|white) (\d+)%, transparent\)/g,
+    ),
+  ].map((match) => Number(match[1]) / 100);
+  if (fills.length !== 2)
+    throw new Error("--row-highlight: expected two mixes");
+  return {
+    fill: fills[mode === "light" ? 0 : 1],
+    ink: mixes("row-ink")[mode],
+    mutedInk: mixes("row-ink-muted")[mode],
+  };
+}
+
 const SURFACES = ["--background", "--canvas", "--card", "--popover"] as const;
 const MODES = ["light", "dark"] as const;
+
+/** How much of its popover a dark raised surface keeps. */
+function raisedShare(): number {
+  const found =
+    /--raised-surface:\s*color-mix\(in srgb,\s*var\(--popover\)\s*(\d+)%/.exec(
+      css,
+    );
+  if (found === null) throw new Error("--raised-surface: expected a dark mix");
+  return Number(found[1]) / 100;
+}
 
 /** The surfaces a dark list is on, with a menu's and a popover's lifted one. */
 function darkGrounds(
@@ -56,11 +88,22 @@ function darkGrounds(
       "raised",
       compositeOverBackground(
         themeToken(tokens, "--foreground"),
-        0.1,
+        1 - raisedShare(),
         themeToken(tokens, "--popover"),
       ),
     ],
   ];
+}
+
+function destructiveShareForPreset(
+  preset: string,
+  shares: readonly number[],
+): number {
+  if (preset === "nord") return shares[4];
+  if (preset === "everforest") return shares[3];
+  if (preset === "dracula") return shares[2];
+  if (preset === "catppuccin" || preset === "gruvbox") return shares[1];
+  return shares[0];
 }
 
 /** `--input` over `under`; the default dark theme's is itself see-through. */
@@ -80,27 +123,92 @@ function inputFill(
 }
 
 describe("colours index.css mixes from every built-in theme", () => {
+  it.each(MODES)(
+    "fills a highlighted row visibly and keeps its text readable, mode=%s",
+    (mode) => {
+      const pole = mode === "light" ? "#000000" : "#ffffff";
+      const { fill, ink, mutedInk } = rowShares(mode);
+      for (const preset of themePresets()) {
+        const tokens = resolveThemeTokens(preset, mode);
+        const grounds =
+          mode === "dark"
+            ? darkGrounds(tokens)
+            : SURFACES.map((name) => [name, themeToken(tokens, name)] as const);
+        for (const [name, surface] of grounds) {
+          const row = compositeOverBackground(pole, fill, surface);
+          expect(
+            contrastRatio(row, surface),
+            `${preset} ${name} fill`,
+          ).toBeGreaterThanOrEqual(1.35);
+          expect(
+            contrastRatio(row, surface),
+            `${preset} ${name} fill`,
+          ).toBeLessThanOrEqual(1.6);
+          for (const [token, share] of [
+            ["--foreground", ink],
+            ["--muted-foreground", mutedInk],
+          ] as const) {
+            expect(
+              contrastRatio(
+                compositeOverBackground(themeToken(tokens, token), share, pole),
+                row,
+              ),
+              `${preset} ${name} ${token}`,
+            ).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
+    },
+  );
+
+  it("keeps unavailable choices readable in light menus", () => {
+    const share =
+      /color-mix\(in srgb, var\(--popover-foreground\) (\d+)%, black\)/.exec(
+        surfaceCss,
+      );
+    if (share === null) throw new Error("Missing unavailable choice ink");
+    for (const preset of themePresets()) {
+      const tokens = resolveThemeTokens(preset, "light");
+      expect(
+        contrastRatio(
+          compositeOverBackground(
+            themeToken(tokens, "--popover-foreground"),
+            Number(share[1]) / 100,
+            "#000000",
+          ),
+          themeToken(tokens, "--popover"),
+        ),
+        preset,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   it("keeps desktop dark menu text readable on raised and highlighted surfaces", () => {
     const surface =
       /--raised-surface:\s*color-mix\(in srgb,\s*var\(--popover\)\s*(\d+)%/.exec(
-        css,
-      );
-    const row =
-      /--raised-row-highlight:\s*color-mix\(in srgb,\s*var\(--foreground\)\s*(\d+)%/.exec(
         css,
       );
     const muted =
       /--raised-muted-foreground:\s*color-mix\(\s*in srgb,\s*var\(--muted-foreground\)\s*(\d+)%/.exec(
         css,
       );
-    if (surface === null || row === null || muted === null)
-      throw new Error("Missing raised surface tokens");
-    const destructiveMix =
-      /color:\s*color-mix\(in srgb,\s*var\(--destructive\)\s*(\d+)%,\s*white\)/.exec(
+    const draculaMuted =
+      /--raised-muted-foreground:\s*color-mix\(\s*in srgb,\s*var\(--muted-foreground\)\s*(\d+)%/.exec(
         surfaceCss,
       );
-    if (destructiveMix === null)
-      throw new Error("Missing raised destructive ink");
+    if (surface === null || muted === null || draculaMuted === null)
+      throw new Error("Missing raised surface tokens");
+    const destructiveShares = [
+      ...surfaceCss.matchAll(/--raised-danger-share:\s*(\d+)%/g),
+    ].map((match) => Number(match[1]) / 100);
+    if (destructiveShares.length !== 5)
+      throw new Error("Missing raised destructive shares");
+    const shift = /\[data-highlighted\] \{\s*--lit-danger-shift: (\d+)%/.exec(
+      surfaceCss,
+    );
+    if (shift === null)
+      throw new Error("Missing highlighted destructive shift");
+    const litShift = Number(shift[1]) / 100;
     for (const preset of themePresets()) {
       const tokens = resolveThemeTokens(preset, "dark");
       const dialog = themeToken(tokens, "--popover");
@@ -111,55 +219,50 @@ describe("colours index.css mixes from every built-in theme", () => {
         dialog,
       );
       const highlighted = compositeOverBackground(
-        foreground,
-        Number(row[1]) / 100,
+        "#ffffff",
+        rowShares("dark").fill,
         raised,
       );
       const raisedMuted = compositeOverBackground(
         "#ffffff",
-        1 - Number(muted[1]) / 100,
+        1 - Number(preset === "dracula" ? draculaMuted[1] : muted[1]) / 100,
         themeToken(tokens, "--muted-foreground"),
       );
       expect(contrastRatio(raised, dialog), preset).toBeGreaterThanOrEqual(
         1.18,
       );
-      for (const background of [raised, highlighted]) {
-        expect(
-          contrastRatio(themeToken(tokens, "--popover-foreground"), background),
-          preset,
-        ).toBeGreaterThanOrEqual(4.5);
-        expect(
-          contrastRatio(raisedMuted, background),
-          preset,
-        ).toBeGreaterThanOrEqual(4.5);
-      }
       expect(
-        contrastRatio(themeToken(tokens, "--accent-foreground"), highlighted),
+        contrastRatio(themeToken(tokens, "--popover-foreground"), raised),
         preset,
       ).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(raisedMuted, raised), preset).toBeGreaterThanOrEqual(
+        4.5,
+      );
       const destructive = themeToken(tokens, "--destructive");
+      const destructiveShare = destructiveShareForPreset(
+        preset,
+        destructiveShares,
+      );
       const destructiveInk = compositeOverBackground(
         destructive,
-        Number(destructiveMix[1]) / 100,
+        destructiveShare,
         "#ffffff",
-      );
-      const destructiveFocus = compositeOverBackground(
-        destructive,
-        0.2,
-        raised,
       );
       expect(
         contrastRatio(destructiveInk, raised),
         `${preset} destructive`,
       ).toBeGreaterThanOrEqual(4.5);
       expect(
-        contrastRatio(destructiveInk, destructiveFocus),
-        `${preset} destructive focused`,
+        contrastRatio(
+          compositeOverBackground(
+            destructive,
+            destructiveShare - litShift,
+            "#ffffff",
+          ),
+          highlighted,
+        ),
+        `${preset} destructive highlighted`,
       ).toBeGreaterThanOrEqual(4.5);
-      expect(
-        contrastRatio(themeToken(tokens, "--popover-foreground"), raised),
-        `${preset} focus outline`,
-      ).toBeGreaterThanOrEqual(3);
     }
   });
 
@@ -194,28 +297,6 @@ describe("colours index.css mixes from every built-in theme", () => {
     }
   });
 
-  it("a dark list's active row is edged at 3:1", () => {
-    const cue =
-      /--row-cue: color-mix\(in srgb, var\(--foreground\) (\d+)%, transparent\)/.exec(
-        css,
-      );
-    if (cue === null) throw new Error("--row-cue: expected a dark mix");
-    for (const preset of themePresets()) {
-      const tokens = resolveThemeTokens(preset, "dark");
-      for (const [name, surface] of darkGrounds(tokens)) {
-        const edge = compositeOverBackground(
-          themeToken(tokens, "--foreground"),
-          Number(cue[1]) / 100,
-          surface,
-        );
-        expect(
-          contrastRatio(edge, surface),
-          `${preset} ${name}`,
-        ).toBeGreaterThanOrEqual(3);
-      }
-    }
-  });
-
   it.each(MODES)("a search match's text clears 4.5:1, mode=%s", (mode) => {
     const dark = mode === "dark";
     const lightInkShare =
@@ -242,15 +323,9 @@ describe("colours index.css mixes from every built-in theme", () => {
       for (const [surface, plain] of grounds) {
         const rows = {
           plain,
-          // The row a palette's keys are on (`ROW_CLASSNAME`), and a menu's.
-          palette: compositeOverBackground(
-            themeToken(tokens, "--primary"),
-            0.14,
-            themeToken(tokens, "--popover"),
-          ),
           highlighted: compositeOverBackground(
-            themeToken(tokens, "--foreground"),
-            mixes("row-highlight")[mode],
+            dark ? "#ffffff" : "#000000",
+            rowShares(mode).fill,
             plain,
           ),
         };
@@ -266,7 +341,7 @@ describe("colours index.css mixes from every built-in theme", () => {
           ).toBeGreaterThanOrEqual(4.5);
           if (dark) {
             expect(
-              contrastRatio(mark, plain),
+              contrastRatio(mark, under),
               `${preset} ${surface} ${row} fill`,
             ).toBeGreaterThanOrEqual(3);
           }

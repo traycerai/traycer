@@ -24,6 +24,7 @@ import { NotificationConsumptionContext } from "@/components/notifications/notif
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
+import { makeGitBundleDiffTile } from "@/lib/git/git-diff-tile";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
@@ -126,15 +127,25 @@ const stripActions: {
   consumed: number;
   consumedChatId: string | null;
   closed: string | null;
+  split: { axis: "horizontal" | "vertical"; leading: boolean } | null;
 } = {
   selected: null,
   opened: 0,
   consumed: 0,
   consumedChatId: null,
   closed: null,
+  split: null,
 };
 Object.assign(window, {
   __tileStripActions: stripActions,
+  __tileStripMenuProbe: {
+    survivors: () =>
+      Object.keys(
+        useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
+          ?.tilesByInstanceId ?? {},
+      ),
+    split: () => stripActions.split,
+  },
   __removeTile: (id: string) =>
     useEpicCanvasStore.getState().closeCanvasTab(VIEW_TAB_ID, GROUP_ID, id),
 });
@@ -246,11 +257,35 @@ export function CanvasTabStripOverflowFixture(props: {
       }}
       canRenameTabs
       menuHandlers={{
-        onClose: () => undefined,
-        onCloseOthers: () => undefined,
-        onCloseRight: () => undefined,
-        onCloseAll: () => undefined,
-        onSplit: () => undefined,
+        onClose: (groupId, id) =>
+          useEpicCanvasStore
+            .getState()
+            .closeCanvasTab(VIEW_TAB_ID, groupId, id),
+        onCloseOthers: (groupId, id) =>
+          useEpicCanvasStore
+            .getState()
+            .closeOtherCanvasTabs(VIEW_TAB_ID, groupId, id),
+        onCloseRight: (groupId, id) =>
+          useEpicCanvasStore
+            .getState()
+            .closeRightCanvasTabs(VIEW_TAB_ID, groupId, id),
+        onCloseAll: (groupId) =>
+          useEpicCanvasStore
+            .getState()
+            .closeAllCanvasTabs(VIEW_TAB_ID, groupId),
+        onSplit: (groupId, id, axis, leading) => {
+          stripActions.split = { axis, leading };
+          const horizontalPosition = leading ? "left" : "right";
+          const verticalPosition = leading ? "top" : "bottom";
+          const position =
+            axis === "horizontal" ? horizontalPosition : verticalPosition;
+          useEpicCanvasStore.getState().splitPaneWithTab(VIEW_TAB_ID, {
+            sourcePaneId: groupId,
+            targetPaneId: groupId,
+            tabId: id,
+            position,
+          });
+        },
         onRevealInSidebar: () => undefined,
         onRename: (tab, title) => {
           committedRenames.push({ tabId: tab.instanceId, title });
@@ -272,17 +307,26 @@ const tabCount =
 // kind whose context menu carries the item. The host is the fixture's own
 // local host, so the tab's host client resolves without any RPC.
 const kindParam = new URLSearchParams(window.location.search).get("kind");
-const tiles: EpicCanvasTileRef[] = Array.from({ length: tabCount }, (_, i) =>
-  kindParam === "chat"
-    ? {
-        id: `fixture-chat-${String(i)}`,
-        instanceId: `fixture-chat-inst-${String(i)}`,
-        type: "chat",
-        name: `Chat ${String(i)}`,
-        hostId: FIXTURE_HOST_ID,
-      }
-    : makeBlankTileRef(),
-);
+const tiles: EpicCanvasTileRef[] = Array.from({ length: tabCount }, (_, i) => {
+  if (kindParam === "chat") {
+    return {
+      id: `fixture-chat-${String(i)}`,
+      instanceId: `fixture-chat-inst-${String(i)}`,
+      type: "chat",
+      name: `Chat ${String(i)}`,
+      hostId: FIXTURE_HOST_ID,
+    };
+  }
+  if (kindParam === "diff") {
+    return makeGitBundleDiffTile({
+      hostId: FIXTURE_HOST_ID,
+      runningDir: `/repo-${String(i)}`,
+      bundleGroup: "changes",
+      repositoryContext: null,
+    });
+  }
+  return makeBlankTileRef();
+});
 // Renames the strip commits, read by the rename spec.
 const committedRenames: { tabId: string; title: string }[] = [];
 Object.assign(window, { __committedRenames: committedRenames });

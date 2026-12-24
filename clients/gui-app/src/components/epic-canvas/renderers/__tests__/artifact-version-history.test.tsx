@@ -903,7 +903,6 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     const firstVersionName = [
       "Agent edit",
       firstMinute,
-      "Saved in a different format",
       "Body only — images missing",
       firstTimestamp,
     ].join(", ");
@@ -995,9 +994,8 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     const historyText = screen.getByTestId(
       "artifact-version-history-list",
     ).textContent;
-    expect(historyText).toContain("User edit · Studio Mac");
-    expect(historyText).toContain("User edit · the host");
     expect(historyText).toContain("User edit");
+    expect(historyText).not.toContain("Studio Mac");
     expect(historyText).not.toContain("private-user-value");
     expect(historyText).not.toContain("named-host");
     expect(historyText).not.toContain("unnamed-host");
@@ -1606,6 +1604,22 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
   describe("phone layout", () => {
     afterEach(() => {
       viewportMock.phone = false;
+    });
+
+    it("retains the phone's user edit detail", () => {
+      viewportMock.phone = true;
+      state.hostLabels.set("named-host", "Studio Mac");
+      state.historyEntries = [
+        userSessionObservation(
+          "named-user-edit",
+          "private-user-value",
+          "named-host",
+        ),
+      ];
+      openHistory();
+      expect(
+        screen.getByTestId("artifact-version-history-list").textContent,
+      ).toContain("User edit · Studio Mac");
     });
 
     it("covers the tile with only the list showing on a phone viewport", () => {

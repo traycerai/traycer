@@ -5,7 +5,10 @@ import { Popover as PopoverPrimitive } from "radix-ui";
 
 import { usePaneAwareContentGuard } from "@/components/epic-tabs/pane-visibility-context";
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
-import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
+import {
+  callerCollisionPadding,
+  useSafeAreaCollisionPadding,
+} from "@/components/ui/safe-area-collision-padding";
 import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
 import {
   DialogOverlayBoundaryContext,
@@ -56,8 +59,8 @@ const POPOVER_CONTENT_LAYOUTS = {
   bare: "gap-0 rounded-lg p-0",
   panel: "gap-0 overflow-hidden rounded-xl p-0",
   strip:
-    "w-fit max-w-(--radix-popover-content-available-width) flex-row gap-0.5 rounded-2xl p-1",
-  pill: "w-fit max-w-(--radix-popover-content-available-width) flex-row items-center gap-0.5 rounded-full px-1 py-0.5 shadow-lg pointer-coarse:touch-chrome",
+    "w-fit max-w-[min(var(--radix-popover-content-available-width),var(--safe-area-width))] flex-row gap-0.5 rounded-2xl p-1",
+  pill: "w-fit max-w-[min(var(--radix-popover-content-available-width),var(--safe-area-width))] flex-row items-center gap-0.5 rounded-full px-1 py-0.5 shadow-lg pointer-coarse:touch-chrome",
 } as const;
 
 type PopoverContentProps = React.ComponentProps<
@@ -124,7 +127,11 @@ function PopoverContent({
         data-layout={layout}
         align={align}
         sideOffset={sideOffset}
-        collisionPadding={collisionPadding ?? safeAreaInsets}
+        collisionPadding={callerCollisionPadding(
+          safeAreaInsets,
+          collisionPadding,
+          props.collisionBoundary,
+        )}
         className={cn(
           // The cap is Radix's available height at every width, including phone
           // landscape. `overflow-y-auto` is the fallback scroll. A caller that

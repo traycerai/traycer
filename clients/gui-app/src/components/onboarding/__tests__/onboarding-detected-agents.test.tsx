@@ -742,6 +742,27 @@ describe("OnboardingDetectedAgents", () => {
     ]);
   });
 
+  it("puts a provider with no program last, turned on or not", () => {
+    fixtures.providers = [
+      {
+        ...fixtures.signInProvider,
+        providerId: "codex",
+        enabled: true,
+        candidates: [],
+      },
+      {
+        ...fixtures.signInProvider,
+        providerId: "claude-code",
+        enabled: true,
+      },
+    ];
+    render(<OnboardingDetectedAgents />);
+
+    const names = screen.getAllByRole("listitem").map((row) => row.textContent);
+    expect(names.at(-1)).toContain("Codex");
+    expect(names[0]).toContain("Claude Code");
+  });
+
   it("shows a disabled Traycer card without sign-in or 'Not signed in' copy", () => {
     // Traycer seeds disabled on purpose (its inference bills credits), and its
     // account IS the host session - there is nothing to sign into. Without the

@@ -920,6 +920,7 @@ function ResultMessages(props: {
   useVirtualRowPin(props.rowKey, expanded);
   const expandable =
     match.matchCount > 1 && expansionBase !== null && onOpenMessage !== null;
+  const chatKind = chatTitleKindForTask(props.epicId, match.chatId);
   return (
     <div className="ms-7 me-1 mb-1 flex min-w-0 flex-col rounded-md bg-foreground/4 p-0.5">
       {expanded && expansionBase !== null && onOpenMessage !== null ? (
@@ -928,6 +929,7 @@ function ResultMessages(props: {
           base={expansionBase}
           epicId={props.epicId}
           chatId={match.chatId}
+          chatKind={chatKind}
           best={match.best}
           matchCount={match.matchCount}
           expanded
@@ -936,7 +938,7 @@ function ResultMessages(props: {
       ) : (
         <BestMessageLine
           hit={match.best}
-          chatKind={chatTitleKindForTask(props.epicId, match.chatId)}
+          chatKind={chatKind}
           onOpen={
             onOpenMessage === null
               ? null

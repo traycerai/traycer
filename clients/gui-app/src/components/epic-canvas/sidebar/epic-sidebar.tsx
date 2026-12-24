@@ -2344,6 +2344,7 @@ export function TreePanelActions(props: TreePanelActionsProps) {
 
   return (
     <AddNodeDropdown
+      panelHeader
       open={artifactMenuOpen}
       onOpenChange={handleArtifactMenuOpenChange}
       menuTestId={props.menuTestId}

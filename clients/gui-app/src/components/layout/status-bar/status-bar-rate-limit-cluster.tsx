@@ -390,7 +390,7 @@ export function StatusBarUsageTrigger(props: {
             // fill and focus ring end where the last reading does.
             // On a phone it may shrink as far as the readings' own floor (see
             // the scroller), which is where the account names truncate.
-            className="inline-flex h-6 shrink-0 items-center text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:shrink"
+            className="inline-flex h-6 shrink-0 items-center text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-md:shrink"
           >
             <span
               data-testid="status-bar-rate-limit-content"
@@ -426,7 +426,7 @@ export function StatusBarUsageTrigger(props: {
       </PopoverTrigger>
       {!mobile && summary.secondaryFailure !== undefined ? (
         <TooltipWrapper
-          label="Review usage failures"
+          label={summary.secondaryFailureLabel}
           side="top"
           sideOffset={6}
           align={undefined}
@@ -439,14 +439,14 @@ export function StatusBarUsageTrigger(props: {
             onBlur={() => {
               failureFocused.current = false;
             }}
-            aria-label="Review usage failures"
+            aria-label={`Review usage failures · ${usageIssueCount(summary.secondaryFailures.length)}`}
             aria-description={
               summary.secondaryFailures.length > 1
                 ? `${summary.secondaryFailures.length} failed profiles. Press again for the next.`
                 : undefined
             }
             data-usage-failure-trigger=""
-            className="inline-flex h-6 items-center px-1 text-warning-foreground hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex h-6 items-center px-1 text-warning-foreground hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             {...{ [STATUS_BAR_MENU_EXEMPT_ATTRIBUTE]: "" }}
             onClick={() => {
               const failed = summary.secondaryFailures.at(
@@ -468,11 +468,18 @@ export function StatusBarUsageTrigger(props: {
             }}
           >
             <TriangleAlert aria-hidden className="size-3" />
+            <span className="ml-1 text-ui-xs">
+              {usageIssueCount(summary.secondaryFailures.length)}
+            </span>
           </button>
         </TooltipWrapper>
       ) : null}
     </span>
   );
+}
+
+function usageIssueCount(count: number): string {
+  return `${count} ${count === 1 ? "issue" : "issues"}`;
 }
 
 /** Resolve one status-bar summary without attributing another host's failure to the active composer. */

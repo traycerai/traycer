@@ -706,6 +706,11 @@ describe("PrPanelBody card list", () => {
       renderPanel({ epicId, tabId: "tab-s1" });
       await emitSnapshot(epicId, searchRows());
       await screen.findByTestId("mock-pr-card-feat/export");
+      expect(
+        screen
+          .getByRole("textbox", { name: "Search PRs" })
+          .getAttribute("placeholder"),
+      ).toBe("Search PRs…");
 
       typeQuery("LOGIN");
 

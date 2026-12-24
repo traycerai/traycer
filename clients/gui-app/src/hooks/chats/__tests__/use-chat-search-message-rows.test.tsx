@@ -188,6 +188,7 @@ describe("ChatSearchExpandedRows: an empty page that still has a cursor", () => 
         base={BASE}
         epicId={EPIC_ID}
         chatId={CHAT_ID}
+        chatKind="agent"
         best={null}
         matchCount={2}
         expanded
@@ -221,6 +222,7 @@ describe("ChatSearchExpandedRows: an open row under another query", () => {
         base={{ ...BASE, query }}
         epicId={EPIC_ID}
         chatId={CHAT_ID}
+        chatKind="agent"
         best={null}
         matchCount={2}
         expanded

@@ -175,6 +175,7 @@ export function TaskListRow(props: {
         data-task-list-row={props.row.id}
         data-pinned={props.pin !== null ? true : undefined}
         data-selected={props.selected ? true : undefined}
+        data-card-open={card.open}
         className={cn(
           "group/side-tab relative flex items-center rounded-lg select-none",
           TASK_ROW_CONTAINER_CLASS,

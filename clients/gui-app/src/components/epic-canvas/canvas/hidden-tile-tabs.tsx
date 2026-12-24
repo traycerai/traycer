@@ -138,6 +138,7 @@ export function HiddenTileTabs(props: {
           </TooltipWrapper>
         </PopoverTrigger>
         <PopoverContent
+          data-hidden-tabs-picker=""
           align="end"
           aria-label="Hidden tabs"
           layout="panel"
@@ -221,7 +222,7 @@ export function HiddenTileTabs(props: {
                     }}
                   >
                     <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate group-data-[selected=true]/command-item:line-clamp-2 group-data-[selected=true]/command-item:whitespace-normal group-data-[selected=true]/command-item:break-all">
+                      <span className="truncate group-data-[selected=true]/command-item:line-clamp-2 group-data-[selected=true]/command-item:whitespace-normal group-data-[selected=true]/command-item:break-words">
                         {title}
                       </span>
                       {detail === null && !preview ? null : (

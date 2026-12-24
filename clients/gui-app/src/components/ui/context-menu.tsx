@@ -5,7 +5,10 @@ import { cn } from "@/lib/utils";
 import { usePaneAwareContentGuard } from "@/components/epic-tabs/pane-visibility-context";
 import { DialogOverlayBoundaryContext } from "@/providers/dialog-overlay-boundary-context";
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
-import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
+import {
+  callerCollisionPadding,
+  useSafeAreaCollisionPadding,
+} from "@/components/ui/safe-area-collision-padding";
 import {
   DisabledReasonText,
   disabledReasonProps,
@@ -60,7 +63,11 @@ function ContextMenuContent({
       <ContextMenuPrimitive.Content
         ref={contentRef}
         data-slot="context-menu-content"
-        collisionPadding={collisionPadding ?? safeAreaInsets}
+        collisionPadding={callerCollisionPadding(
+          safeAreaInsets,
+          collisionPadding,
+          props.collisionBoundary,
+        )}
         className={cn(
           "z-50 max-h-(--radix-context-menu-content-available-height) max-w-safe-dvw min-h-0 min-w-40 overflow-x-hidden overflow-y-auto rounded-lg bg-raised-surface p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 dark:ring-foreground/20 data-[state=closed]:overflow-hidden data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:pointer-events-none data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           className,
@@ -134,7 +141,7 @@ function ContextMenuItem({
         preventClosedMenuItemLeaveRefocus(event);
       }}
       className={cn(
-        "group/context-menu-item relative flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-ui-sm outline-hidden select-none focus:bg-row-highlight focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive data-disabled:pointer-events-none data-disabled:opacity-50 aria-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[variant=destructive]:*:[svg]:text-destructive",
+        "group/context-menu-item relative flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-ui-sm outline-hidden select-none focus:bg-row-highlight not-data-[variant=destructive]:focus:row-ink not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:text-destructive data-disabled:pointer-events-none data-disabled:opacity-50 aria-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[variant=destructive]:*:[svg]:text-destructive",
         className,
       )}
       {...props}
@@ -210,7 +217,7 @@ function ContextMenuCheckboxItem({
         preventClosedMenuItemLeaveRefocus(event);
       }}
       className={cn(
-        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5 text-ui-sm outline-hidden select-none focus:bg-row-highlight focus:text-accent-foreground focus:**:text-accent-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5 text-ui-sm outline-hidden select-none focus:bg-row-highlight focus:row-ink focus:**:text-accent-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       checked={checked}
@@ -258,7 +265,7 @@ function ContextMenuRadioItem({
         preventClosedMenuItemLeaveRefocus(event);
       }}
       className={cn(
-        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5 text-ui-sm outline-hidden select-none focus:bg-row-highlight focus:text-accent-foreground focus:**:text-accent-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 aria-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5 text-ui-sm outline-hidden select-none focus:bg-row-highlight focus:row-ink focus:**:text-accent-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 aria-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       {...props}
@@ -312,7 +319,7 @@ function ContextMenuSubTrigger({
       data-slot="context-menu-sub-trigger"
       data-inset={inset}
       className={cn(
-        "flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-ui-sm outline-hidden select-none focus:bg-row-highlight focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-open:bg-row-highlight data-open:text-accent-foreground pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-ui-sm outline-hidden select-none focus:bg-row-highlight not-data-[variant=destructive]:focus:row-ink not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-open:bg-row-highlight data-open:row-ink pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       {...props}
@@ -346,7 +353,11 @@ function ContextMenuSubContent({
         ref={ref}
         data-slot="context-menu-sub-content"
         data-layout={layout}
-        collisionPadding={collisionPadding ?? safeAreaInsets}
+        collisionPadding={callerCollisionPadding(
+          safeAreaInsets,
+          collisionPadding,
+          props.collisionBoundary,
+        )}
         className={cn(
           "z-50 max-h-(--radix-context-menu-content-available-height) max-w-safe-dvw min-h-0 min-w-24 overflow-x-hidden overflow-y-auto rounded-lg bg-raised-surface text-popover-foreground shadow-lg ring-1 ring-foreground/10 dark:ring-foreground/20 data-[state=closed]:overflow-hidden data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:pointer-events-none data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           layout === "panel" ? "p-3 text-ui-sm" : "p-1",

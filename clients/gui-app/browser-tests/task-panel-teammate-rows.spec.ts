@@ -102,6 +102,30 @@ test("their thread shows under their bot in Bots once All threads is chosen in t
   }
 });
 
+test("showing hidden threads keeps keyboard focus at the filter", async () => {
+  const page = getPage();
+  const filter = page.getByTestId("task-panel-bots-filter");
+  for (const key of ["Enter", "Space"]) {
+    const show = page.getByRole("button", { name: "Show all threads" });
+    await show.focus();
+    await page.keyboard.press(key);
+    await expect(show).toHaveCount(0);
+    await expect(filter).toBeFocused();
+    await expect(
+      page.getByTestId("task-panel-teammate-thread-row"),
+    ).toBeVisible();
+    await page.keyboard.press("Tab");
+    await expect
+      .poll(() =>
+        page.evaluate(() => document.activeElement?.getAttribute("aria-label")),
+      )
+      .toBe("Add a bot");
+    await filter.click();
+    await page.getByRole("menuitemradio", { name: "My threads" }).click();
+    await page.keyboard.press("Escape");
+  }
+});
+
 test("the archived-thread summary gutter scales with root font size", async () => {
   const page = getPage();
   const summary = page.getByTestId("task-panel-archived-threads-row");

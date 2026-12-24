@@ -164,7 +164,7 @@ test.describe("the vertical strip", () => {
     await nextFrames(page, 4);
     const delta = await centreOf(page.getByTestId("tab-epic-fixture-delta"));
     const alpha = await centreOf(page.getByTestId("tab-epic-fixture-alpha"));
-    const bottom = alpha.y + 120;
+    const bottom = alpha.y + 130;
     // The overlay stays inside the lane it is dragged in, the task list's
     // category: its centre stops half a row above the lane's last row's
     // bottom, which this sweep passes.

@@ -80,7 +80,7 @@ test.describe("desktop", () => {
     const name = await box(page.locator(CHIP).locator("b"));
     // Measured before the name could shrink: its natural width, in a chip
     // as wide as its content.
-    expect(Math.abs(name.width - 79.5)).toBeLessThanOrEqual(2);
-    expect(Math.abs(chip.width - 366.6)).toBeLessThanOrEqual(2);
+    expect(Math.abs(name.width - 84.7)).toBeLessThanOrEqual(2);
+    expect(Math.abs(chip.width - 386.9)).toBeLessThanOrEqual(2);
   });
 });

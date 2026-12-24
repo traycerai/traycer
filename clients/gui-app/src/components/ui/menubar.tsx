@@ -1,7 +1,10 @@
 import type { ComponentProps } from "react";
 import { Menubar as Primitive } from "radix-ui";
 import { cn } from "@/lib/utils";
-import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
+import {
+  callerCollisionPadding,
+  useSafeAreaCollisionPadding,
+} from "@/components/ui/safe-area-collision-padding";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
 
 export function Menubar(props: ComponentProps<typeof Primitive.Root>) {
@@ -29,7 +32,7 @@ export function MenubarTrigger(
 const CONTENT_CLASS =
   "z-50 max-h-(--radix-menubar-content-available-height) max-w-safe-dvw min-w-48 overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 [-webkit-app-region:no-drag]";
 const ITEM_CLASS =
-  "relative flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-ui-sm outline-none select-none data-highlighted:bg-foreground/8 data-disabled:pointer-events-none data-disabled:opacity-40 pointer-coarse:min-h-11";
+  "relative flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-ui-sm outline-none select-none data-highlighted:bg-row-highlight data-highlighted:row-ink data-disabled:pointer-events-none data-disabled:opacity-40 pointer-coarse:min-h-11";
 
 export function MenubarContent(
   props: ComponentProps<typeof Primitive.Content>,
@@ -43,7 +46,11 @@ export function MenubarContent(
         ref={contentRef}
         align="start"
         sideOffset={0}
-        collisionPadding={collisionPadding ?? insets}
+        collisionPadding={callerCollisionPadding(
+          insets,
+          collisionPadding,
+          rest.collisionBoundary,
+        )}
         className={cn(CONTENT_CLASS, className)}
         {...rest}
       />
@@ -84,7 +91,11 @@ export function MenubarSubContent(
   return (
     <Primitive.Portal>
       <Primitive.SubContent
-        collisionPadding={collisionPadding ?? insets}
+        collisionPadding={callerCollisionPadding(
+          insets,
+          collisionPadding,
+          rest.collisionBoundary,
+        )}
         className={cn(CONTENT_CLASS, className)}
         {...rest}
       />

@@ -536,8 +536,10 @@ export function TabStrip(props: TabStripProps) {
             className="hidden md:inline-flex"
             aria-label="New tab"
             data-testid="tab-strip-new-tab"
-            // While the task opens a press does nothing, but the button looks
-            // as it will once it is open.
+            // While the task opens a press does nothing and assistive tech is
+            // told so, but the button looks as it will once it is open.
+            aria-disabled={readOnly || undefined}
+            retainEnabledAppearance={presentation?.kind !== "failed"}
             disabledReason={
               presentation?.kind === "failed" ? "Task is not ready" : null
             }
@@ -711,7 +713,7 @@ function stateSlotTitleClass(stateSlot: boolean, taskPane: boolean): string {
   }
   return taskPane
     ? "min-w-[7ch] max-w-60 pr-5"
-    : "min-w-[7ch] max-w-[calc(10rem+1.25rem)] pr-5";
+    : "min-w-[7ch] max-w-[11.25rem] pr-5";
 }
 
 /**
@@ -1357,6 +1359,7 @@ function TabItemBody(
             displayTitle,
           ),
         };
+  const [menuOpen, setMenuOpen] = useState(false);
   const tooltipContent = tabTooltipContent(
     tab,
     displayTitle,
@@ -1369,7 +1372,7 @@ function TabItemBody(
     // inside the trigger (outside that scope), the scope pulls focus back, the
     // input blurs, and `useInlineRename` blur-commits and unmounts it before a
     // keystroke lands. Un-trapped, the input keeps the focus it takes on mount.
-    <ContextMenu modal={false}>
+    <ContextMenu modal={false} onOpenChange={setMenuOpen}>
       <TabItemMotionFrame
         isDragging={isDragging}
         tileItemId={tab.instanceId}
@@ -1432,6 +1435,7 @@ function TabItemBody(
               displayTitle={displayTitle}
               isArchived={isArchived}
               tooltipContent={tooltipContent}
+              menuOpen={menuOpen}
               inputProps={rename.inputProps}
               isActive={isActive}
               isEditing={rename.isEditing}
@@ -1505,19 +1509,18 @@ interface TabItemLabelSlotProps {
    * for a tab that holds none.
    */
   readonly stateDot: ReactNode | null;
+  readonly menuOpen: boolean;
 }
 
 /**
  * The title's box with a state slot, its padding the slot: 6px of gap, the
  * 8px dot, then the close button's 12px. Its limits are the plain title's
- * own (`min-w-[7ch]`, then `max-w-60` with `pr-5` in a task pane, else
- * `max-w-40` with no padding) plus the width the padding adds, so a tab with
- * a slot is one fixed width wider than without, whatever its title's length:
- * 6px in a task pane, 26px in any other.
+ * own plus the 6px its padding adds to theirs, so a tab with a slot is 6px
+ * wider than without, whatever its title's length.
  */
 const STATE_SLOT_TITLE_CLASS = {
   taskPane: "pr-[26px] min-w-[calc(7ch+6px)] max-w-[calc(15rem+6px)]",
-  other: "pr-[26px] min-w-[calc(7ch+26px)] max-w-[calc(10rem+26px)]",
+  other: "pr-[26px] min-w-[calc(7ch+6px)] max-w-[calc(11.25rem+6px)]",
 } as const;
 
 function TabItemLabelSlot(props: TabItemLabelSlotProps) {
@@ -1536,8 +1539,12 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
     tabInstanceId,
     tabIndex,
     stateDot,
+    menuOpen,
   } = props;
   const stateSlot = stateDot !== null;
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  // The tab's menu opens where its tooltip is.
+  if (menuOpen && tooltipOpen) setTooltipOpen(false);
 
   if (isEditing) {
     return (
@@ -1568,7 +1575,10 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
       <span
         className={cn("relative", stateSlotTitleClass(stateSlot, taskPane))}
       >
-        <Tooltip>
+        <Tooltip
+          open={tooltipOpen}
+          onOpenChange={(next) => setTooltipOpen(next && !menuOpen)}
+        >
           <TooltipTrigger asChild>
             <span
               data-testid={`tab-title-${tabInstanceId}`}

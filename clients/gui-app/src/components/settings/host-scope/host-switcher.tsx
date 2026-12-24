@@ -23,6 +23,7 @@ import {
 } from "./host-switcher-choices";
 import { HostSwitcherNewSandbox } from "./host-switcher-new-sandbox";
 import { ConnectComputerAction } from "@/components/host/connect-computer-action";
+import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
 import {
   HOST_PICKER_ACTION_ICON,
   HOST_PICKER_ACTION_ROW,
@@ -410,6 +411,9 @@ export function HostSwitcher(props: HostSwitcherProps): ReactNode {
             // type filters need to share one line.
             className={cn(
               "w-[min(90vw,25rem)] min-w-[var(--radix-popover-trigger-width)] max-w-[var(--radix-popover-content-available-width)]",
+              // The whole list needs more than a few rows of room: too little
+              // under the trigger puts it above.
+              "has-data-host-browse:min-h-[min(27rem,45dvh)]",
               surface.list,
             )}
             data-testid="settings-host-switcher-list"
@@ -642,6 +646,25 @@ function unavailableSelection(
     : null;
 }
 
+function AddHostRow(props: { readonly onDismiss: () => void }): ReactNode {
+  const openConnectComputer = useOpenConnectComputer();
+  const { label, icon: Icon, testId } = HOST_SWITCHER_ACTIONS["add-host"];
+  return (
+    <button
+      type="button"
+      className={HOST_PICKER_ACTION_ROW}
+      data-testid={testId}
+      onClick={() => {
+        props.onDismiss();
+        openConnectComputer();
+      }}
+    >
+      <Icon aria-hidden className={HOST_PICKER_ACTION_ICON} />
+      {label}
+    </button>
+  );
+}
+
 function hostSwitcherMenuFooter(
   props: HostSwitcherProps & { readonly onDismiss: () => void },
   unavailable: string | null,
@@ -682,6 +705,10 @@ function hostSwitcherMenuFooter(
               />
             </div>
           ) : null}
+          {composer.showConnectComputer ||
+          composer.pickMode === "transfer" ? null : (
+            <AddHostRow onDismiss={onDismiss} />
+          )}
         </>
       )}
       {action === null ? null : (

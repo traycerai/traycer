@@ -62,6 +62,7 @@ export interface ChatSearchOpenTarget {
 export interface ChatSearchExpansionTarget {
   readonly epicId: string;
   readonly chatId: string;
+  readonly chatKind: ChatTitleKind;
   readonly best: ChatSearchMessageHit | null;
   readonly matchCount: number;
   readonly expanded: boolean;
@@ -259,7 +260,7 @@ function ChatMatchRow(props: RowProps<ChatSearchChatMatch>) {
   const navProps = useChatSearchNavProps();
   const { expanded, match, onOpen, onToggleExpanded, renderExpansion, task } =
     props;
-  const title = displayChatTitle(match.title, match.epicId, match.chatId);
+  const title = displayChatTitle(match);
   const expansionId = useId();
   const onKeyDown = useDisclosureKeys(
     expanded,
@@ -311,6 +312,7 @@ function ChatMatchRow(props: RowProps<ChatSearchChatMatch>) {
           target={{
             epicId: match.epicId,
             chatId: match.chatId,
+            chatKind: matchChatKind(match),
             best: null,
             matchCount: match.messageMatchCount,
             expanded,
@@ -361,7 +363,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
     onToggleExpanded,
     match.matchCount > 1,
   );
-  const opens = `Open agent ${displayChatTitle(match.title, match.epicId, match.chatId)} at its best match`;
+  const opens = `Open agent ${displayChatTitle(match)} at its best match`;
   const lineage = chatSearchLineageLabel(match.mark);
   return (
     <li
@@ -395,7 +397,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
                 variant === "full" ? "font-semibold" : "font-medium",
               )}
             >
-              {displayChatTitle(match.title, match.epicId, match.chatId)}
+              {displayChatTitle(match)}
             </span>
           </span>
           {variant === "full" ? (
@@ -421,6 +423,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
           target={{
             epicId: match.epicId,
             chatId: match.chatId,
+            chatKind: matchChatKind(match),
             best: match.best,
             matchCount: match.matchCount,
             expanded,
@@ -429,7 +432,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
         >
           <ChatSearchMessageRow
             hit={match.best}
-            chatKind={chatTitleKindForTask(match.epicId, match.chatId)}
+            chatKind={matchChatKind(match)}
             count={1}
             onOpenMessage={({ messageId }) =>
               onOpen({ epicId: match.epicId, chatId: match.chatId, messageId })
@@ -473,7 +476,7 @@ function useDisclosureKeys(
 }
 
 const ROW_BUTTON_CLASS =
-  "group-not-focus-within/results:data-enter-target:bg-foreground/8 group-not-focus-within/results:data-enter-target:inset-ring group-not-focus-within/results:data-enter-target:inset-ring-row-cue hover:inset-ring hover:inset-ring-row-cue relative flex w-full min-w-0 flex-col items-start gap-1 rounded-md px-2.5 py-1.5 text-left text-ui-sm outline-none transition-colors duration-120 hover:bg-foreground/5 active:press-scrim focus-visible:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+  "group-not-focus-within/results:data-enter-target:bg-row-highlight group-not-focus-within/results:data-enter-target:row-ink hover:row-ink relative flex w-full min-w-0 flex-col items-start gap-1 rounded-md px-2.5 py-1.5 text-left text-ui-sm outline-none transition-colors duration-120 hover:bg-row-highlight active:press-scrim focus-visible:bg-row-highlight focus-visible:row-ink focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 
 /**
  * One real message, shared by the collapsed best hit and fetched snippets. It
@@ -505,7 +508,7 @@ export function ChatSearchMessageRow(props: {
       disabled={disabled}
       aria-label={`${role.full}, ${date}${repeated}: ${hit.snippet.text}`}
       onClick={() => onOpenMessage(hit)}
-      className="group-not-focus-within/results:data-enter-target:bg-foreground/8 group-not-focus-within/results:data-enter-target:inset-ring group-not-focus-within/results:data-enter-target:inset-ring-row-cue hover:inset-ring hover:inset-ring-row-cue relative flex w-full min-w-0 items-baseline gap-2 rounded-sm px-2 py-1.5 text-left text-ui-xs outline-none transition-colors duration-120 hover:bg-foreground/6 active:press-scrim focus-visible:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      className="group-not-focus-within/results:data-enter-target:bg-row-highlight group-not-focus-within/results:data-enter-target:row-ink hover:row-ink relative flex w-full min-w-0 items-baseline gap-2 rounded-sm px-2 py-1.5 text-left text-ui-xs outline-none transition-colors duration-120 hover:bg-row-highlight active:press-scrim focus-visible:bg-row-highlight focus-visible:row-ink focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
       <span className="shrink-0 text-muted-foreground">{role.short}</span>
       <ChatSearchCenteredSnippet hit={hit} />
@@ -762,16 +765,21 @@ export function ChatSearchHighlightedText(props: {
   );
 }
 
-/**
- * A match's title, or its kind's untitled name: as its task's panel names it
- * when that task is open here, else "Untitled agent".
- */
-function displayChatTitle(
-  title: string,
-  epicId: string,
-  chatId: string,
-): string {
-  return title.trim().length === 0
-    ? displayTitle("", chatTitleKindForTask(epicId, chatId))
-    : title;
+type MarkedMatch = Pick<
+  ChatSearchChatMatch,
+  "epicId" | "chatId" | "title" | "mark"
+>;
+
+/** What the match's chat is: as its host marks it, else as its open task has it. */
+function matchChatKind(match: MarkedMatch): ChatTitleKind {
+  return (
+    match.mark?.chatKind ?? chatTitleKindForTask(match.epicId, match.chatId)
+  );
+}
+
+/** A match's title, or its kind's untitled name. */
+function displayChatTitle(match: MarkedMatch): string {
+  return match.title.trim().length === 0
+    ? displayTitle("", matchChatKind(match))
+    : match.title;
 }

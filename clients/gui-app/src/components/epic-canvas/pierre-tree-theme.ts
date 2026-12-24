@@ -110,8 +110,8 @@ const GIT_PANEL_DESKTOP_CSS = `
     line-height: 1;
   }
   [data-item-type="file"] > [data-item-section="icon"] { order: 2; }
-  [data-item-type="file"] > [data-item-section="content"] { order: 3; }
-  [data-item-type="file"] > [data-item-section="decoration"] { order: 4; }
+  [data-item-type="file"] > [data-item-section="content"] { order: 3; min-width: 0; flex: 1 1 0%; }
+  [data-item-type="file"] > [data-item-section="decoration"] { order: 4; flex: 0 0 auto; min-width: 3.5rem; }
   [data-item-type="file"] > [data-item-section="action"] { order: 5; }
   [data-item-git-status="modified"] > [data-item-section="git"] {
     color: var(--warning-foreground);

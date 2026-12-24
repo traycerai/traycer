@@ -68,6 +68,9 @@ function TooltipTrigger({
   );
 }
 
+/** What a label keeps between itself and the window's left and right edges. */
+const SIDE_GAP_PX = 4;
+
 function TooltipContent({
   ref,
   className,
@@ -108,10 +111,20 @@ function TooltipContent({
         // by the insets makes that space stop existing, which is the same
         // thing `#root`'s padding does for everything not portalled.
         //
+        // The sides keep a small gap besides: Radix places a label on a whole
+        // pixel and its width is not one, so a label flush with the window's
+        // edge is drawn a fraction past it.
+        //
         // A caller may still pass its own, and one does: a tooltip inside a
         // dialog pads against the dialog's edge, where the device inset is not
         // the boundary that matters.
-        collisionPadding={collisionPadding ?? safeAreaInsets}
+        collisionPadding={
+          collisionPadding ?? {
+            ...safeAreaInsets,
+            left: safeAreaInsets.left + SIDE_GAP_PX,
+            right: safeAreaInsets.right + SIDE_GAP_PX,
+          }
+        }
         className={cn(
           // Tooltip content is label-only (see hover-card.tsx for the
           // interactive-content surface); `pointer-events-none` stops the

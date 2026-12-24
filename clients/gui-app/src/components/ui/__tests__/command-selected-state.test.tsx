@@ -14,16 +14,14 @@ import {
 } from "@/components/ui/command";
 
 /**
- * The selected-state utilities every cmdk row in the app relies on. All four
- * of a row's channels - fill, border, shadow and icon tint - are driven by
+ * The selected-state utilities every cmdk row in the app relies on. All of a
+ * row's channels - fill, text and icon tint - are driven by
  * this one variant, which is why getting it wrong looked like a theme rather
  * than a bug.
  */
 const SELECTED_UTILITIES = [
-  "data-[selected=true]:bg-[color-mix(in_srgb,var(--primary)_14%,var(--popover))]",
-  "data-[selected=true]:border-primary/35",
-  "data-[selected=true]:shadow-sm",
-  "data-[selected=true]:text-foreground",
+  "data-[selected=true]:bg-row-highlight",
+  "data-[selected=true]:row-ink",
   "data-[selected=true]:*:[svg]:text-primary",
   "group-data-[selected=true]/command-item:text-foreground",
 ] as const;
@@ -48,7 +46,8 @@ async function emittedSelectors(
   // palette edit.
   const source = [
     '@import "tailwindcss";',
-    "@theme { --color-primary: #7c3aed; --color-foreground: #111111; }",
+    "@theme { --color-primary: #7c3aed; --color-foreground: #111111; --color-row-highlight: #888888; }",
+    "@utility row-ink { color: #111111; }",
   ].join("\n");
   const compiler = await compile(source, {
     base: process.cwd(),

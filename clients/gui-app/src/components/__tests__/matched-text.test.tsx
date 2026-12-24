@@ -24,6 +24,13 @@ describe("<MatchedText />", () => {
     expect(marked(container)).toBe(expected);
   });
 
+  it("underlines a mark, which its tint alone may not show", () => {
+    const { container } = render(
+      <MatchedText text="Remote host" query="host" part={null} />,
+    );
+    expect(container.querySelector("mark")?.classList).toContain("underline");
+  });
+
   it("marks both sides of the seam where a match runs across it", () => {
     const path = "app/src/index.ts";
     const seam = path.lastIndexOf("/") + 1;

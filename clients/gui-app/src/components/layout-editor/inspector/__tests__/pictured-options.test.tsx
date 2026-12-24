@@ -21,7 +21,6 @@ function renderOptions(onChange: (id: string) => void): void {
     <PicturedOptions
       label="Reading style"
       value="tabs"
-      disabled={false}
       labelPlacement="above"
       onChange={onChange}
       options={[

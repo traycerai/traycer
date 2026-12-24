@@ -6795,6 +6795,16 @@ describe("<SideTabStrip />", () => {
       ).toMatchObject([{ kind: "task" }]);
     });
 
+    it("starts a task from the collapsed desktop rail", async () => {
+      useSideTabStripStore.setState({ collapsed: true });
+      const router = buildRouter("/elsewhere", LEFT_STRIP, undefined);
+      render(<RouterProvider router={router} />);
+      const plus = await screen.findByRole("button", { name: "New task" });
+      fireEvent.click(plus);
+      await flushNav();
+      expect(router.state.location.pathname).toMatch(/^\/draft\//);
+    });
+
     it("draws no history-nav arrows in the collapsed rail, even with a real history stack", async () => {
       useSideTabStripStore.setState({ collapsed: true });
       const router = buildRouter(

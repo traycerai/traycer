@@ -10,6 +10,8 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { domAnimation, LazyMotion } from "motion/react";
+import type { ReactNode } from "react";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { NotificationsBell } from "@/components/notifications/notifications-bell";
@@ -146,6 +148,18 @@ class MockWsStreamClient extends WsStreamClient<HostStreamRpcRegistry> {
   }
 }
 
+function bellTree(runnerHost: MockRunnerHost): ReactNode {
+  return (
+    <QueryClientProvider client={createTestQueryClient()}>
+      <RunnerHostProvider runnerHost={runnerHost}>
+        <TooltipProvider>
+          <NotificationsBell />
+        </TooltipProvider>
+      </RunnerHostProvider>
+    </QueryClientProvider>
+  );
+}
+
 function mountBell(
   runnerHost: MockRunnerHost,
   options:
@@ -155,15 +169,7 @@ function mountBell(
       }
     | undefined,
 ): void {
-  const bell = (
-    <QueryClientProvider client={createTestQueryClient()}>
-      <RunnerHostProvider runnerHost={runnerHost}>
-        <TooltipProvider>
-          <NotificationsBell />
-        </TooltipProvider>
-      </RunnerHostProvider>
-    </QueryClientProvider>
-  );
+  const bell = bellTree(runnerHost);
 
   if (options === undefined) {
     render(bell);
@@ -425,6 +431,33 @@ describe("NotificationsBell", () => {
     expect(
       screen.getByRole("button", { name: "Notifications, 2 need you" }),
     ).toBeTruthy();
+  });
+
+  it("keeps the leaving red count apart from the amber one that takes its place", async () => {
+    render(
+      <LazyMotion features={domAnimation}>
+        {bellTree(createRunnerHost())}
+      </LazyMotion>,
+    );
+    act(() => {
+      useHostNotificationsStore.getState().applySnapshot({
+        attention: { entries: [], nextCursor: null },
+        recent: { entries: [], nextCursor: null },
+        summary: { unreadCount: 0, attentionCount: 3 },
+      });
+    });
+    act(() => {
+      useNeedsYouTaskCountStore.setState({ count: 2 });
+    });
+
+    // Drawn together for the length of the exit: in one row, each would push
+    // the other aside.
+    const leaving = screen.getByTestId("notifications-attention-badge");
+    const arriving = screen.getByTestId("notifications-needs-you-badge");
+    expect(leaving.parentElement).not.toBe(arriving.parentElement);
+    await waitFor(() => {
+      expect(screen.queryByTestId("notifications-attention-badge")).toBeNull();
+    });
   });
 
   it("hides the amber Needs you mark when Needs action is switched off", () => {

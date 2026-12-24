@@ -259,9 +259,7 @@ export function formatSource(source: HostInstalledRecord["source"]): string {
   if (source.kind === "registry") {
     return source.value.length > 0 ? `Registry · ${source.value}` : "Registry";
   }
-  return source.value.length > 0
-    ? `Local file · ${source.value}`
-    : "Local file";
+  return "Local file";
 }
 
 // `formatProgressKind` / `formatTransfer` / `formatBytes` lived here and are

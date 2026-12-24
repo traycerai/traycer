@@ -401,7 +401,7 @@ describe("a heading's count", () => {
     { grouping: "environment", heading: "Personal" },
     { grouping: "ownership", heading: "Mine" },
   ] as const)(
-    "keeps draft out of group counts while counting it in the Tasks line, when grouped by $grouping",
+    "leaves the draft out, as the Tasks line does, when grouped by $grouping",
     async ({ grouping, heading }) => {
       groupBy(grouping);
       openTabs(
@@ -414,7 +414,7 @@ describe("a heading's count", () => {
       expect(
         screen.getByRole("button", { name: `${heading}, 1` }),
       ).toBeTruthy();
-      expect(screen.getByTestId("task-list-count").textContent).toBe("3");
+      expect(screen.getByTestId("task-list-count").textContent).toBe("2");
     },
   );
 });

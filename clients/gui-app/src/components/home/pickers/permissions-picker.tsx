@@ -227,6 +227,23 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
           if (focused) event.preventDefault();
         }}
       >
+        {/* First, so a menu opened by keyboard starts on Got it: a mode is
+            applied the moment it is chosen. */}
+        {dismissRemovedModesNotice === null ? null : (
+          <>
+            <p
+              id={removedModesNoticeId}
+              className="max-w-80 px-2 py-1.5 text-ui-sm text-muted-foreground"
+              data-testid="removed-permission-modes-notice"
+            >
+              {REMOVED_PERMISSION_MODES_NOTICE}
+            </p>
+            <DropdownMenuItem onSelect={dismissRemovedModesNotice}>
+              Got it
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
         <DropdownMenuRadioGroup
           value={displayValue}
           onValueChange={(next) => {
@@ -308,21 +325,6 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
             );
           })}
         </DropdownMenuRadioGroup>
-        {dismissRemovedModesNotice === null ? null : (
-          <>
-            <DropdownMenuSeparator />
-            <p
-              id={removedModesNoticeId}
-              className="max-w-80 px-2 py-1.5 text-ui-sm text-muted-foreground"
-              data-testid="removed-permission-modes-notice"
-            >
-              {REMOVED_PERMISSION_MODES_NOTICE}
-            </p>
-            <DropdownMenuItem onSelect={dismissRemovedModesNotice}>
-              Got it
-            </DropdownMenuItem>
-          </>
-        )}
         {onOpenPermissionSettings !== null ? (
           <>
             <DropdownMenuSeparator />

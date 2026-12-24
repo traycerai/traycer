@@ -169,7 +169,7 @@ import {
 } from "@/components/chat/chat-activity-groups";
 import { resolveScrollToEndPillState } from "@/components/chat/chat-scroll-to-end-pill-state";
 import { ScrollToEndPill } from "@/components/chat/scroll-to-end-pill";
-import { endsOnUnsentReply } from "@/components/courier/courier-unsent-reply";
+import { unsentReplyPlace } from "@/components/courier/courier-unsent-reply";
 import {
   CourierUnsentReplyContext,
   type CourierUnsentReply,
@@ -3434,17 +3434,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       : shown;
   }, [courierSkin, messages, requestAnswers, transcriptWindow, viewMessages]);
   const unsentReply = useMemo(() => {
-    if (!courierSkin) return false;
+    if (!courierSkin) return null;
     const newest = messages.at(-1);
-    if (newest === undefined) return false;
+    if (newest === undefined) return null;
     // Only the chat's own end says so: a window short of it ends mid-chat.
     if (transcriptWindow !== null) {
       const ordinal = skeletonOrdinalByRowId(transcriptWindow.skeleton).get(
         newest.id,
       );
-      if (ordinal !== transcriptWindow.rowCount - 1) return false;
+      if (ordinal !== transcriptWindow.rowCount - 1) return null;
     }
-    return endsOnUnsentReply(messages, renderedMessages);
+    return unsentReplyPlace(messages, renderedMessages);
   }, [courierSkin, messages, renderedMessages, transcriptWindow]);
   const [savedForView, setSavedForView] = useState(
     () => pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity),
@@ -5184,7 +5184,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   const unsentReplyNote = useMemo<CourierUnsentReply | null>(
     () =>
-      unsentReply
+      unsentReply !== null
         ? {
             chatId: taskId,
             showItNext: () => {
@@ -5196,17 +5196,25 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                 hostId,
               };
               forgetPendingHydrationRestore(detailed);
+              // Tool calls and plans can follow the reply, and a long one is
+              // read from its top, so neither end of the chat shows it.
               saveChatTabState({
                 identity: detailed,
-                mode: "following-end",
-                anchorMessageId: null,
+                mode: "free-scrolling",
+                anchorMessageId: chatTimelineRowKeyForBlock(
+                  messages,
+                  unsentReply.messageId,
+                  unsentReply.blockId,
+                  splitLongTurns,
+                ),
+                anchorRowKey: unsentReply.messageId,
                 anchorIndex: null,
-                offset: 0,
+                offset: CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
               });
             },
           }
         : null,
-    [epicId, hostId, instanceId, taskId, unsentReply],
+    [epicId, hostId, instanceId, messages, splitLongTurns, taskId, unsentReply],
   );
 
   // Render/persistence mirror of the latch's ONE live follow authority.

@@ -499,7 +499,7 @@ describe("reasoning slider max treatment", () => {
     expect(
       screen
         .getByRole("slider", { name: "Effort" })
-        .className.includes("focus-visible:ring-2"),
+        .className.includes("focus-visible:outline-2"),
     ).toBe(true);
   });
 

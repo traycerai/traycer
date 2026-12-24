@@ -666,24 +666,22 @@ test("Bots: lists a bot with no worker under it, and its filter holds only Show 
   await expect(page.getByText("Release reviewer")).toHaveCount(0);
 });
 
-test("the Artifacts header's More menu opens beside the column, and its other menus under their buttons", async ({
+test("the Artifacts header's menus open beside the column, clear of its list", async ({
   page,
 }) => {
   await openColumn(page);
 
-  for (const [name, opens] of [
-    ["More artifact actions", "beside"],
-    ["Filter artifacts", "under"],
-    ["Add artifact", "under"],
-  ] as const) {
+  for (const name of [
+    "More artifact actions",
+    "Filter artifacts",
+    "Add artifact",
+  ]) {
     const button = page.getByRole("button", { name, exact: true });
     const trigger = await button.boundingBox();
     await button.click();
     const menu = await page.getByRole("menu").boundingBox();
     if (trigger === null || menu === null) throw new Error(`${name}: no box`);
-    if (opens === "beside")
-      expect(menu.x).toBeGreaterThanOrEqual(trigger.x + trigger.width - 1);
-    else expect(menu.y).toBeGreaterThanOrEqual(trigger.y + trigger.height - 1);
+    expect(menu.x).toBeGreaterThanOrEqual(trigger.x + trigger.width - 1);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toHaveCount(0);
   }

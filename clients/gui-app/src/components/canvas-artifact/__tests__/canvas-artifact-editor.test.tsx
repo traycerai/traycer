@@ -759,14 +759,26 @@ describe("CanvasArtifactEditor drag end", () => {
     expect(store.getSnapshot().layout.boards).toEqual(before.boards);
   });
 
-  it("makes a drag undoable from the toolbar", async () => {
+  it("makes a drag undoable from the zoom menu", async () => {
     const user = userEvent.setup();
     const { store } = mountEditor();
+    await openZoomMenu(user);
     expect(
-      screen.getByRole("button", { name: "Undo" }).hasAttribute("disabled"),
-    ).toBe(true);
+      screen
+        .getByRole("menuitem", { name: /^Undo/ })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    await user.keyboard("{Escape}");
+
     finishDrag(nodeNamed(`board:${HOME}`), 300, 40);
-    await user.click(screen.getByRole("button", { name: "Undo" }));
+    await openZoomMenu(user);
+    expect(
+      screen
+        .getByRole("menuitem", { name: /^Undo/ })
+        .hasAttribute("aria-disabled"),
+    ).toBe(false);
+
+    await user.click(screen.getByRole("menuitem", { name: /^Undo/ }));
     expect(store.getSnapshot().layout.boards[HOME]).toMatchObject({
       x: 0,
       y: 0,
@@ -1036,7 +1048,7 @@ describe("CanvasArtifactEditor resize", () => {
   it("makes a finished resize one undo step", async () => {
     const { store } = mountEditor();
     finishResize(boardId, { x: 80, y: 50, width: 1000, height: 700 });
-    await userEvent.setup().click(screen.getByRole("button", { name: "Undo" }));
+    await chooseFromZoomMenu(userEvent.setup(), /^Undo/);
     expect(store.getSnapshot().layout.boards[HOME]).toMatchObject({
       x: 0,
       y: 0,

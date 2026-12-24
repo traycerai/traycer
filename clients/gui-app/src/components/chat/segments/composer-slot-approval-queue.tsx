@@ -224,20 +224,6 @@ export function ComposerSlotApprovalQueue(
             type="button"
             size="sm"
             variant="outline"
-            disabled={!canAct || bulkApprovable.length === 0}
-            onClick={() => {
-              for (const approval of bulkApprovable) {
-                onDecision(approval.approvalId, true);
-              }
-            }}
-          >
-            <Check className="size-3.5" aria-hidden />
-            {bulkAnswerLabel("Allow", bulkApprovable.length, actionable.length)}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
             disabled={!canAct}
             onClick={() => {
               for (const approval of actionable) {
@@ -247,6 +233,20 @@ export function ComposerSlotApprovalQueue(
           >
             <X className="size-3.5" aria-hidden />
             {bulkAnswerLabel("Deny", actionable.length, actionable.length)}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!canAct || bulkApprovable.length === 0}
+            onClick={() => {
+              for (const approval of bulkApprovable) {
+                onDecision(approval.approvalId, true);
+              }
+            }}
+          >
+            <Check className="size-3.5" aria-hidden />
+            {bulkAnswerLabel("Allow", bulkApprovable.length, actionable.length)}
           </Button>
         </div>
       ) : null}
@@ -364,18 +364,6 @@ function ApprovalRow(props: ApprovalRowProps) {
           <Button
             type="button"
             size="sm"
-            variant="default"
-            disabled={!canAct}
-            onClick={() => {
-              onDecision(approval.approvalId, true);
-            }}
-          >
-            <Check className="size-3.5" aria-hidden />
-            Allow
-          </Button>
-          <Button
-            type="button"
-            size="sm"
             variant="outline"
             disabled={!canAct}
             onClick={() => {
@@ -384,6 +372,18 @@ function ApprovalRow(props: ApprovalRowProps) {
           >
             <X className="size-3.5" aria-hidden />
             Deny
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="default"
+            disabled={!canAct}
+            onClick={() => {
+              onDecision(approval.approvalId, true);
+            }}
+          >
+            <Check className="size-3.5" aria-hidden />
+            Allow
           </Button>
         </div>
       ) : null}
@@ -401,7 +401,7 @@ function ApprovalCommand(props: {
   const { command, purpose } = props;
   const [whole, setWhole] = useState(false);
   const lines = command.split("\n");
-  const hidden = whole ? 0 : lines.length - COMMAND_LINES_AT_REST;
+  const extra = lines.length - COMMAND_LINES_AT_REST;
   return (
     <>
       {purpose === null || purpose === command ? null : (
@@ -411,20 +411,23 @@ function ApprovalCommand(props: {
       )}
       <RequestCommand
         command={
-          hidden > 0
+          extra > 0 && !whole
             ? lines.slice(0, COMMAND_LINES_AT_REST).join("\n")
             : command
         }
       />
-      {hidden > 0 ? (
+      {extra > 0 ? (
         <Button
           type="button"
           variant="muted"
           size="xs"
           className="self-start"
-          onClick={() => setWhole(true)}
+          aria-expanded={whole}
+          onClick={() => setWhole(!whole)}
         >
-          Show {hidden} more {hidden === 1 ? "line" : "lines"}
+          {whole
+            ? "Show less"
+            : `Show ${extra} more ${extra === 1 ? "line" : "lines"}`}
         </Button>
       ) : null}
     </>

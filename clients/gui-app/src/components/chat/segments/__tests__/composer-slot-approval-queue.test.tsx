@@ -5,6 +5,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatApprovalStateSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatApprovalState } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -193,12 +194,32 @@ describe("<ComposerSlotApprovalQueue />", () => {
 
     expect(screen.getByText("2 pending")).toBeTruthy();
 
-    screen.getByRole("button", { name: /^Allow (all|both)/ }).click();
+    screen.getByRole("button", { name: "Allow both" }).click();
 
     expect(onDecision).toHaveBeenCalledTimes(2);
     expect(onDecision).toHaveBeenCalledWith("actionable-a", true);
     expect(onDecision).toHaveBeenCalledWith("actionable-b", true);
     expect(onDecision).not.toHaveBeenCalledWith("reviewing-1", true);
+  });
+
+  it("counts a batch larger than a pair on its bulk buttons", () => {
+    render(
+      <ComposerSlotApprovalQueue
+        approvals={[
+          approval({ approvalId: "answerable-a" }),
+          approval({ approvalId: "answerable-b" }),
+          approval({ approvalId: "answerable-c" }),
+        ]}
+        canAct
+        onDecision={vi.fn()}
+        highlightedApprovalId={null}
+        ruleDraftWorkspace={UNKNOWN_WORKSPACE}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Allow all (3)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Deny all (3)" })).toBeTruthy();
   });
 
   it("heads the quiet card with the muted shield and the first judged row's stage, while every row is still with the judge", () => {
@@ -267,18 +288,49 @@ describe("<ComposerSlotApprovalQueue />", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /^Allow (all|both)/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Allow all (2)" }));
     expect(onDecision.mock.calls).toEqual([
       ["answerable-a", true],
       ["answerable-b", true],
     ]);
 
     onDecision.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: /^Deny (all|both)/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Deny all (3)" }));
     expect(onDecision.mock.calls).toEqual([
       ["answerable-a", false],
       ["answerable-b", false],
       ["cautious", false],
+    ]);
+  });
+
+  it("tabs to Deny before Allow on each row, and to Deny both before Allow both", async () => {
+    render(
+      <ComposerSlotApprovalQueue
+        approvals={[
+          approval({ approvalId: "answerable-a" }),
+          approval({ approvalId: "answerable-b" }),
+        ]}
+        canAct
+        onDecision={vi.fn()}
+        highlightedApprovalId={null}
+        ruleDraftWorkspace={UNKNOWN_WORKSPACE}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    const user = userEvent.setup();
+    const stops: string[] = [];
+    for (let stop = 0; stop < 6; stop += 1) {
+      await user.tab();
+      stops.push(document.activeElement?.textContent ?? "");
+    }
+    expect(stops).toEqual([
+      "Deny",
+      "Allow",
+      "Deny",
+      "Allow",
+      "Deny both",
+      "Allow both",
     ]);
   });
 
@@ -489,6 +541,31 @@ describe("<ComposerSlotApprovalQueue /> approval text", () => {
       within(row).getByRole("button", { name: "Show 2 more lines" }),
     );
     expect(row.textContent).toContain(command);
+  });
+
+  it("keeps the line toggle, with the focus, to collapse a long command again", async () => {
+    const user = userEvent.setup();
+    const command = ["one", "two", "three", "four", "five", "six"].join("\n");
+    const row = renderOne({
+      toolName: "Bash",
+      input: { command },
+      description: "List the worktree",
+    });
+    const toggle = within(row).getByRole("button", {
+      name: "Show 2 more lines",
+    });
+    toggle.focus();
+
+    await user.keyboard("{Enter}");
+
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.textContent).toBe("Show less");
+
+    await user.keyboard("{Enter}");
+
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(row.textContent).not.toContain("five");
   });
 
   it("offers no input toggle when the card already shows the whole command", () => {

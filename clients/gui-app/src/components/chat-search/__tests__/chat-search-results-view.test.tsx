@@ -273,6 +273,7 @@ describe("ChatSearchResultsView: expansion", () => {
     expect(renderExpansion).toHaveBeenCalledWith({
       epicId: "epic-1",
       chatId: "c1",
+      chatKind: "chat",
       best: null,
       matchCount: 6,
       expanded: true,
@@ -394,6 +395,7 @@ describe("ChatSearchResultsView: a message-hit row", () => {
     expect(renderExpansion).toHaveBeenCalledWith({
       epicId: "epic-1",
       chatId: "c1",
+      chatKind: "chat",
       best,
       matchCount: 25,
       expanded: true,
@@ -930,6 +932,31 @@ describe("an untitled match is named by its chat's kind in a task open here", ()
       expect(row.textContent).toMatch(new RegExp(`^${visible}`));
     },
   );
+
+  it("takes the host's word for who wrote a message over this app's own", () => {
+    openTask("epic-1", [heldChat({ id: "root" })]);
+    render(
+      <ul>
+        <MessageMatchRow
+          match={{
+            ...messageMatch({ chatId: "c1", title: "" }),
+            epicId: "epic-elsewhere",
+            mark: { chatKind: "bot", bot: null },
+          }}
+          expanded={false}
+          onOpen={vi.fn<(target: ChatSearchOpenTarget) => void>()}
+          onToggleExpanded={vi.fn<() => void>()}
+          renderExpansion={() => null}
+          task={null}
+          variant="full"
+        />
+      </ul>,
+    );
+    expect(
+      screen.getByRole("button", { name: /^From the bot, / }),
+    ).toBeTruthy();
+    expect(screen.getByText("New bot")).toBeTruthy();
+  });
 
   it("keeps a match's own title", () => {
     openTask("epic-1", [heldChat({})]);

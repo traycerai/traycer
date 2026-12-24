@@ -19,6 +19,12 @@ import type {
 } from "@/components/settings/host-scope/host-scope-model";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
+const openConnectComputer = vi.hoisted(() => vi.fn());
+
+vi.mock("@/hooks/host/use-open-connect-computer", () => ({
+  useOpenConnectComputer: () => openConnectComputer,
+}));
+
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => null,
@@ -382,6 +388,23 @@ describe("<HostSwitcher /> composer destination", () => {
     ).toHaveLength(1);
     fireEvent.click(row(AWAKE.hostId));
     expect(calls).toEqual(["pick:sbx-awake", "select:sbx-awake"]);
+  });
+});
+
+describe("<HostSwitcher /> Add host row", () => {
+  it("closes the picker and opens the connect dialog, and is not offered for a transfer", () => {
+    open({ hosts: [LAPTOP], composer: composerMode({}) });
+    fireEvent.click(screen.getByTestId("settings-host-switcher-add"));
+
+    expect(openConnectComputer).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("settings-host-switcher-add")).toBeNull();
+    cleanup();
+
+    open({
+      hosts: [LAPTOP],
+      composer: composerMode({ pickMode: "transfer" }),
+    });
+    expect(screen.queryByTestId("settings-host-switcher-add")).toBeNull();
   });
 });
 

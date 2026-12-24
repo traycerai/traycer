@@ -186,6 +186,8 @@ describe("reply read-aloud button", () => {
     // The label names the action; a pressed state on top would be announced
     // as "Stop reading, pressed".
     expect(button.hasAttribute("aria-pressed")).toBe(false);
+    fireEvent.focus(button);
+    expect(screen.getByRole("tooltip").textContent).toBe("Stop reading");
 
     const cancelsBeforeStop = synth.cancelCount();
     fireEvent.click(button);

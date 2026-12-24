@@ -226,6 +226,9 @@ export function NotificationFilterMenu(
         sideOffset={mobile ? 4 : placement.offset}
         align={mobile || placement.side === "bottom" ? "end" : "start"}
         data-testid="notifications-filter-menu"
+        collisionPadding={
+          mobile ? undefined : { top: 56, right: 8, bottom: 8, left: 8 }
+        }
         className="w-52"
         style={
           mobile || placement.maxHeight === null

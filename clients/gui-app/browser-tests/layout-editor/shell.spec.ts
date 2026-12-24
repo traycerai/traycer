@@ -114,8 +114,8 @@ import { nextFrames } from "../support/fixtures.ts";
 //   status.  A working task's mark shows whole at the list's scrolled edge;
 //            on the rail a tile going into waiting pulses, and the ring
 //            reaches 8px past the tile and is painted past the last one.
-//   top.     The rail is one centred column - expand, the bell, History, the
-//            tiles, the avatar - with an even rhythm, a hairline that reads and
+//   top.     The rail is one centred column - expand, the bell, History,
+//            New task, the tiles, the avatar - with an even rhythm, a hairline that reads and
 //            no badge spilling past its tile; the expanded list's controls sit
 //            on one line ending with the rows, past the traffic lights under a
 //            title band.
@@ -1061,6 +1061,7 @@ interface StripTopRead {
   readonly bell: Box | null;
   readonly bellMark: Box | null;
   readonly history: Box | null;
+  readonly newTask: Box | null;
   /** The rail's divider and Home's tile, drawn while Home is; `null` otherwise. */
   readonly divider: Box | null;
   readonly home: Box | null;
@@ -1143,6 +1144,7 @@ const STRIP_TOP_PROBE = `(() => {
     bell: box(q('[data-testid="notifications-bell"]')),
     bellMark: box(q('[data-testid="notifications-needs-you-badge"]') ?? q('[data-testid="notifications-attention-badge"]') ?? q('[data-testid="notifications-unknown-indicator"]')),
     history: box(q('[data-testid="history-button"]')),
+    newTask: box(q('[data-testid="side-strip-new-task"]')),
     divider: box(q('[data-testid="side-strip-rail-divider"]')),
     home: box(q('[data-testid="tab-home"]')),
     controls,
@@ -1179,7 +1181,7 @@ function gapBetween(above: Box | null, below: Box | null): number | null {
 
 type Named = readonly [string, Box | null];
 
-/** Every part of the rail is centred on its axis: the toggle, the bell, History, the avatar and each tile's chip and meter. */
+/** Every part of the rail is centred on its axis. */
 function axisProblems(read: StripTopRead): string[] {
   const problems: string[] = [];
   const axis = read.strip.x + read.strip.width / 2;
@@ -1187,6 +1189,7 @@ function axisProblems(read: StripTopRead): string[] {
     ["expand", read.toggle],
     ["bell", read.bell],
     ["history", read.history],
+    ["new task", read.newTask],
     ["avatar", read.avatar],
     ...read.tiles.flatMap((tile): readonly Named[] => [
       [`${tile.text} chip`, tile.chip],
@@ -1206,13 +1209,14 @@ function axisProblems(read: StripTopRead): string[] {
 }
 
 /**
- * The toggle and the avatar are the rail's 32px tiles; the bell and History,
+ * The toggle, New task and avatar are the rail's 32px tiles; the bell and History,
  * the list's own icon buttons, are one square size between them.
  */
 function navTileProblems(read: StripTopRead): string[] {
   const problems: string[] = [];
   for (const [name, rect] of [
     ["expand", read.toggle],
+    ["new task", read.newTask],
     ["avatar", read.avatar],
   ] as const) {
     if (
@@ -1282,14 +1286,15 @@ function apartProblems(name: string, gaps: readonly number[]): string[] {
 
 /**
  * The rail's controls are evenly apart. While Home is drawn, the divider is
- * midway between History and Home's tile, and Home and the list's items keep
- * one rhythm; otherwise there is no divider, and History and the items do.
+ * midway between New task and Home's tile, and Home and the list's items keep
+ * one rhythm; otherwise there is no divider, and New task and the items do.
  */
 function rhythmProblems(read: StripTopRead): string[] {
   const problems: string[] = [];
   const navGaps = [
     gapBetween(read.toggle, read.bell),
     gapBetween(read.bell, read.history),
+    gapBetween(read.history, read.newTask),
   ].filter((value): value is number => value !== null);
   problems.push(...apartProblems("the rail's controls", navGaps));
   if (read.items.length === 0) problems.push("the rail draws no items");
@@ -1297,18 +1302,18 @@ function rhythmProblems(read: StripTopRead): string[] {
     if (read.divider !== null)
       problems.push("the rail draws a divider without Home");
   } else {
-    const aboveDivider = gapBetween(read.history, read.divider);
+    const aboveDivider = gapBetween(read.newTask, read.divider);
     const belowDivider = gapBetween(read.divider, read.home);
     if (aboveDivider === null || belowDivider === null) {
       problems.push("the rail draws Home with no divider above it");
     } else if (Math.abs(aboveDivider - belowDivider) > 0.5) {
       problems.push(
-        `the divider is ${aboveDivider.toFixed(1)}px below History and ${belowDivider.toFixed(1)}px above Home, not midway`,
+        `the divider is ${aboveDivider.toFixed(1)}px below New task and ${belowDivider.toFixed(1)}px above Home, not midway`,
       );
     }
   }
   const rhythm = [
-    read.home === null ? read.history : read.home,
+    read.home === null ? read.newTask : read.home,
     ...read.items,
   ].filter((rect): rect is Box => rect !== null);
   const itemGaps = rhythm
@@ -1317,7 +1322,7 @@ function rhythmProblems(read: StripTopRead): string[] {
   problems.push(
     ...apartProblems(
       read.home === null
-        ? "History and the list's items"
+        ? "New task and the list's items"
         : "Home and the list's items",
       itemGaps,
     ),
@@ -1398,9 +1403,9 @@ function titleBandProblems(read: StripTopRead, collapsed: boolean): string[] {
 }
 
 /**
- * The rail is one column - every part centred on the rail's axis, the toggle
- * and avatar 32px, the bell and History one size and evenly apart, History
- * spaced from the first item as the items are from each other, the bell's
+ * The rail is one column, with every part centred on its axis. The toggle,
+ * New task and avatar are 32px; the bell and History share a size. New task
+ * is spaced from the first item as the items are from each other, the bell's
  * mark clear of History and each tile's count pings at its upper-right edge.
  * (Their order top to bottom is `side-tab-strip.test.tsx`'s.)
  */
@@ -2692,6 +2697,15 @@ test.describe("the shell with the panel loaded on the left", () => {
     await probe(page, "activateStripItem('fixture-split')");
     await settleShell(page);
     const pair = await requireRect(page, SPLIT_ROW);
+    const centreTab = await page.evaluate(
+      ({ x, y }) =>
+        document
+          .elementFromPoint(x, y)
+          ?.closest('[role="tab"]')
+          ?.getAttribute("data-testid") ?? null,
+      { x: pair.cx, y: pair.cy },
+    );
+    expect(centreTab).toBe("tab-epic-fixture-beta");
     await pressAt(page, pair.cx, pair.cy);
     // Half a row up, toward the row above it: a move, never a pair.
     await moveInSteps(page, { x: pair.cx, y: pair.cy - pair.height / 2 });

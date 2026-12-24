@@ -276,9 +276,10 @@ describe("<StatusBarVisibilityMenu /> shape", () => {
 
     expect(shape).toEqual([
       "Usage limits",
-      "Codex",
-      "Claude Code",
+      "Providers",
+      "|",
       "Resource monitor",
+      "|",
       "Move to tab strip",
       "|",
       "Customize layout",
@@ -291,6 +292,21 @@ describe("<StatusBarVisibilityMenu /> shape", () => {
     expectNoStrayRule(shape);
   });
 
+  it("keeps desktop provider switches reachable in the Providers submenu", async () => {
+    renderMenu(PROVIDERS, BOTH_READINGS);
+    openMenu();
+    const providers = screen.getByRole("menuitem", { name: "Providers" });
+    providers.focus();
+    fireEvent.keyDown(providers, { key: "ArrowRight" });
+    const codex = await screen.findByRole("menuitemcheckbox", {
+      name: "Codex",
+    });
+    fireEvent.click(codex);
+    expect(useLayoutStore.getState().arrangement.hiddenProviders).toEqual([
+      "codex",
+    ]);
+  });
+
   it("does not show provider rows when this bar draws only resources", () => {
     renderMenu(PROVIDERS, ["resourceMonitor"]);
     openMenu();
@@ -299,6 +315,7 @@ describe("<StatusBarVisibilityMenu /> shape", () => {
 
     expect(shape).toEqual([
       "Resource monitor",
+      "|",
       "Move to tab strip",
       "|",
       "Customize layout",
@@ -314,7 +331,9 @@ describe("<StatusBarVisibilityMenu /> shape", () => {
       regions: BOTH_READINGS,
       expected: [
         "Usage limits",
+        "|",
         "Resource monitor",
+        "|",
         "Move to tab strip",
         "|",
         "Customize layout",

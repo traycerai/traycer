@@ -1,38 +1,52 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
-import { useOneRowFit } from "@/components/settings/panels/use-provider-section-layout";
+import { afterEach, expect, it, vi } from "vitest";
+import { ProviderSections } from "@/components/settings/panels/providers-layout";
+
+const viewport = vi.hoisted(() => ({ phone: true }));
+
+vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
+  useIsMobileViewport: () => viewport.phone,
+}));
 
 afterEach(cleanup);
 
-/** A one-section view: a menu while the pane is narrow, and nothing with room. */
-function OneSection(props: { readonly narrow: boolean }) {
-  const { pickerProps } = useOneRowFit();
+/** The Skills and Connectors pages: a menu on a phone, and nothing in a window. */
+function OneSection() {
   return (
-    <>
-      <div data-testid="picker" {...pickerProps}>
-        {props.narrow ? (
-          <button type="button" data-slot="select-trigger">
-            Section
-          </button>
-        ) : null}
-      </div>
-      <button type="button">Add a skill</button>
-    </>
+    <ProviderSections
+      providerId="cursor"
+      badge={null}
+      action={null}
+      footer={null}
+      tabs={["mcp"]}
+      activeTab="mcp"
+      onActiveTabChange={() => undefined}
+      inertTabs={[]}
+      offHintNamesKey={false}
+      canEnable
+      environmentName={null}
+      renderSection={() => <button type="button">Add a connector</button>}
+    />
   );
 }
 
-it("keeps the keyboard's place where neither the tabs nor the menu is left", () => {
-  const { rerender } = render(<OneSection narrow />);
-  screen.getByRole("button", { name: "Section" }).focus();
+it("keeps the keyboard's place on a one-section page as its menu goes and comes back", () => {
+  viewport.phone = true;
+  const { rerender } = render(<OneSection />);
+  const menu = screen.getByRole("combobox");
+  menu.focus();
 
-  rerender(<OneSection narrow={false} />);
+  viewport.phone = false;
+  rerender(<OneSection />);
 
-  const picker = screen.getByTestId("picker");
-  expect(document.activeElement).toBe(picker);
+  expect(screen.queryByRole("combobox")).toBeNull();
+  const held = document.activeElement;
+  expect(held).not.toBe(document.body);
+  expect(held?.contains(screen.getByRole("tabpanel"))).toBe(false);
+  // A box with `display: contents` takes no focus in a browser.
+  expect(held?.classList).not.toContain("contents");
 
-  rerender(<OneSection narrow />);
-  expect(document.activeElement).toBe(
-    screen.getByRole("button", { name: "Section" }),
-  );
-  expect(picker.hasAttribute("tabindex")).toBe(false);
+  viewport.phone = true;
+  rerender(<OneSection />);
+  expect(document.activeElement).toBe(screen.getByRole("combobox"));
 });

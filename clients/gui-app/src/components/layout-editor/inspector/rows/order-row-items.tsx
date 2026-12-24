@@ -201,7 +201,7 @@ export function stackOrderItem(
     onRemove: () => {
       writeArrangement(unstackRail(arrangement, entryId));
     },
-    removeLabel: "Remove stack",
+    removeLabel: "Unstack",
     stackMembers: (railStackMembers(entryId) ?? []).map((member) => ({
       id: member,
       label: regionFacts(member).name,

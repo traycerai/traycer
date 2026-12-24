@@ -342,6 +342,26 @@ test.describe("a short window", () => {
       );
     }).toPass();
   });
+
+  test("no row shows under the held Environment switcher, at any window height", async ({
+    page,
+  }) => {
+    await open(page, "kind=settings&section=general");
+    const pane = page.locator("[data-settings-sidebar]");
+    const switcher = page.locator("[data-settings-environment-switcher]");
+    await expect(switcher).toBeVisible();
+    for (const height of [330, 560, 832, 900]) {
+      await page.setViewportSize({ width: 1280, height });
+      await expect(async () => {
+        const paneBox = await boxOf(pane);
+        const switcherBox = await boxOf(switcher);
+        expect(switcherBox.y + switcherBox.height).toBeCloseTo(
+          paneBox.y + paneBox.height,
+          0,
+        );
+      }).toPass({ timeout: 10_000 });
+    }
+  });
 });
 
 test.describe("a short window on a page of its own", () => {

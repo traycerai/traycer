@@ -4520,6 +4520,7 @@ describe("<RateLimitPopover /> Refresh all", () => {
       name: "Refresh all providers",
     });
     expect(refreshAll.getAttribute("disabled")).not.toBeNull();
+    expect(refreshAll.querySelector(".lucide-loader-circle")).not.toBeNull();
   });
 
   it("keeps the Traycer card refreshing while account usage refetches", () => {
@@ -5819,6 +5820,20 @@ describe("<RateLimitPopover /> limited profiles", () => {
     ]);
 
     expect(screen.queryByTestId("rate-limit-rail-limited-dot")).toBeNull();
+  });
+
+  it("marks a provider whose displayed usage read failed", () => {
+    const failed = limitedSegment({
+      providerId: "codex",
+      profileId: "p1",
+      label: "pro20x",
+      severity: "healthy",
+      kind: "weekly",
+    });
+    showLimited([{ ...failed, state: "transient", windows: [] }]);
+    const tab = screen.getByRole("tab", { name: "Codex, usage couldn’t load" });
+    expect(within(tab).getByTestId("rate-limit-rail-failed-dot")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Claude Code" })).toBeTruthy();
   });
 
   it("marks only the provider with a limited profile on the rail, leaving the order alone", () => {

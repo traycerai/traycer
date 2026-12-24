@@ -55,6 +55,12 @@ for (const theme of ["light", "dark"] as const) {
     expect(position("Split down")).toBeLessThan(position("Split left"));
     expect(position("Split left")).toBeLessThan(position("Split up"));
     expect(position("Split up")).toBeLessThan(position("Close"));
+    await expect(
+      page.getByRole("menuitem", { name: "Split left" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("menuitem", { name: "Split up" }),
+    ).toBeVisible();
     const item = page.getByRole("menuitem", { name: /Close to the right/ });
     await expect(item).toBeVisible();
     const geometry = await item.evaluate((element) => {

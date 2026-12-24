@@ -125,7 +125,8 @@ function LocalMovePage(props: {
             <Button
               type="button"
               size="sm"
-              variant="outline"
+              // The page's one way on, unless it names the move as an extra.
+              variant={copy.offer === null ? "default" : "outline"}
               data-testid="local-move-page-move"
               onClick={() =>
                 openMoveDialog({

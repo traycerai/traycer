@@ -1377,7 +1377,7 @@ describe("WorktreesList delete flow", () => {
     );
   });
 
-  it("reads a fresh list as updated just now beside an icon-only Refresh", () => {
+  it("reads a fresh list as updated just now beside a Refresh button that says so", () => {
     renderListWithToolbar({
       ...testToolbarProps(),
       lastUpdatedAt: Date.now(),
@@ -1389,7 +1389,7 @@ describe("WorktreesList delete flow", () => {
     );
     expect(
       screen.getByRole("button", { name: "Refresh worktrees" }).textContent,
-    ).toBe("");
+    ).toBe("Refresh");
   });
 
   it("keeps Updated ago, a full-width search, and separate filter and sort at every width", () => {

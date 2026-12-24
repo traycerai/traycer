@@ -88,7 +88,7 @@ export function HistoryScopedResults(props: {
         >
           <p role="status" className="sr-only">
             {scope !== "messages"
-              ? countStatus(props.taskCount, "tasks")
+              ? countStatus(props.taskCount, "tasks", "tasks")
               : null}
             {scope === "all" &&
             props.taskCount !== null &&
@@ -96,7 +96,11 @@ export function HistoryScopedResults(props: {
               ? " · "
               : null}
             {scope !== "tasks"
-              ? countStatus(messageCount, `found in messages on ${hostLabel}`)
+              ? countStatus(
+                  messageCount,
+                  `messages on ${hostLabel}`,
+                  `found in messages on ${hostLabel}`,
+                )
               : null}
           </p>
           {scope === "messages" ? null : (
@@ -140,9 +144,13 @@ function CountBadge(props: { readonly count: HistoryCount }): ReactNode {
   );
 }
 
-function countStatus(count: HistoryCount, unit: string): string | null {
+function countStatus(
+  count: HistoryCount,
+  searched: string,
+  unit: string,
+): string | null {
   if (count === null) return null;
-  if (count === "pending") return `Searching ${unit}…`;
+  if (count === "pending") return `Searching ${searched}…`;
   const label =
     count === "1" ? unit.replace(/^(task|match)(s|es)\b/, "$1") : unit;
   return `${count} ${label}`;

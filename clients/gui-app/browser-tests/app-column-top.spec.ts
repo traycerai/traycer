@@ -22,6 +22,7 @@ declare global {
       readonly setStripWidth: (widthPx: number) => void;
       readonly setNeedsYouCount: (count: number) => void;
       readonly openNewTaskDraft: () => void;
+      readonly setTheme: (mode: "light" | "dark") => void;
     };
   }
 }
@@ -145,6 +146,96 @@ for (const width of [1400, 1100, 900, 800, 768]) {
   });
 }
 
+test("fits more task tabs before placing them in overflow", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "placement=top&account=1&history=1");
+  await page.evaluate(() => window.__appColumnTopProbe?.openTabs(14));
+  const list = page.getByTestId("header-tab-strip-scroll");
+  await expect(list.locator("[data-header-tab-key]")).toHaveCount(14);
+  const visibleCount = await list.evaluate((element) => {
+    const viewport = element.getBoundingClientRect();
+    return [...element.querySelectorAll("[data-header-tab-key]")].filter(
+      (tab) => {
+        const box = tab.getBoundingClientRect();
+        return box.left >= viewport.left - 1 && box.right <= viewport.right + 1;
+      },
+    ).length;
+  });
+  expect(visibleCount).toBeGreaterThanOrEqual(4);
+  await expect(page.getByTestId("tab-new")).toBeVisible();
+  await page.getByRole("button", { name: "Tabs hidden to the right" }).click();
+  await expect
+    .poll(async () => {
+      const clipped = await list.evaluate((element) => {
+        const viewport = element.getBoundingClientRect();
+        return [
+          ...element.querySelectorAll<HTMLElement>("[data-header-tab-key]"),
+        ]
+          .filter((tab) => {
+            const frame = tab.closest<HTMLElement>("[data-strip-item-id]");
+            const transform =
+              frame === null ? "none" : getComputedStyle(frame).transform;
+            const translate =
+              transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m41;
+            return (
+              tab.getBoundingClientRect().right - translate > viewport.right + 1
+            );
+          })
+          .map((tab) => tab.dataset.headerTabKey?.toLowerCase())
+          .sort();
+      });
+      const listed = await page
+        .locator("[data-hidden-tabs-picker] [cmdk-item]")
+        .evaluateAll((items) =>
+          items.map((item) => item.getAttribute("data-value")).sort(),
+        );
+      return JSON.stringify(listed) === JSON.stringify(clipped);
+    })
+    .toBe(true);
+});
+
+for (const mode of ["light", "dark"] as const) {
+  test(`hidden tabs use the same row cue for pointer and keyboard, ${mode}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 900, height: 800 });
+    await open(page, "placement=top&account=1");
+    await page.evaluate((scheme) => {
+      window.__appColumnTopProbe?.setTheme(scheme);
+      window.__appColumnTopProbe?.openTabs(12);
+    }, mode);
+    await expect(page.locator("html")).toHaveClass(new RegExp(`\\b${mode}\\b`));
+    await page
+      .getByRole("button", { name: "Tabs hidden to the right" })
+      .click();
+    const picker = page.locator("[data-hidden-tabs-picker]");
+    const first = picker.locator('[data-slot="command-item"]').first();
+    await first.hover();
+    await expect(first).toHaveAttribute("data-selected", "true");
+    const pointer = await first.evaluate(
+      (element) => getComputedStyle(element).backgroundColor,
+    );
+    expect(pointer).toMatch(/0\.14\)$/);
+    await expect(first).toHaveCSS("box-shadow", "none");
+    await picker.getByRole("combobox", { name: "Search hidden tabs" }).focus();
+    await page.keyboard.press("ArrowDown");
+    const selected = picker.locator(
+      '[data-slot="command-item"][data-selected="true"]',
+    );
+    await expect(selected).toHaveCount(1);
+    await expect(selected).toHaveCSS("background-color", pointer);
+    await expect(selected).toHaveCSS("outline-style", "none");
+    await picker.screenshot({
+      path: test.info().outputPath(`${mode}-hidden-tabs.png`),
+      animations: "disabled",
+    });
+    await page.emulateMedia({ forcedColors: "active" });
+    await expect(selected).toHaveCSS("outline-style", "solid");
+  });
+}
+
 test("describes the hidden tab count while its tooltip is open", async ({
   page,
 }) => {
@@ -161,12 +252,17 @@ test("describes the hidden tab count while its tooltip is open", async ({
   await expect(
     page.getByRole("combobox", { name: "Search hidden tabs" }),
   ).toBeVisible();
+  const selected = page.locator(
+    '[data-hidden-tabs-picker] [data-slot="command-item"][data-selected="true"]',
+  );
+  await expect(selected).toHaveCSS("outline-style", "none");
+  await expect(selected).toHaveCSS("background-color", /0\.14\)$/);
   const list = page.locator("[cmdk-list]");
-  const eighth = list.locator("[cmdk-item]").nth(7);
-  await expect(eighth).toBeAttached();
+  const lastRow = list.locator("[cmdk-item]").last();
+  await expect(lastRow).toBeAttached();
   const [listBox, rowBox] = await Promise.all([
     list.boundingBox(),
-    eighth.boundingBox(),
+    lastRow.boundingBox(),
   ]);
   if (listBox === null || rowBox === null)
     throw new Error("Missing hidden-tab list geometry");

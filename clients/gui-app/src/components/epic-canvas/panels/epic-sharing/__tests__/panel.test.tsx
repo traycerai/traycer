@@ -1375,6 +1375,9 @@ describe("<SharingPanel /> task move entry points", () => {
   it("offers Move task here on an unshared team row to the owner when the server offers moves, and opens the overview for that team", () => {
     offerMoveToPlatform();
     renderSharingPanel();
+    expect(screen.getByTestId("team-move-button").textContent).toContain(
+      "Move task here…",
+    );
     fireEvent.click(screen.getByTestId("team-move-button"));
     expect(useTaskMoveDialogStore.getState().target).toEqual({
       taskId: "epic-1",

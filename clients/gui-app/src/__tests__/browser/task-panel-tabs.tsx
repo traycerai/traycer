@@ -565,6 +565,7 @@ if (OPENING_VIEW !== null) {
     );
 }
 const PAGE_PARAMS = new URLSearchParams(window.location.search);
+const PANEL_EDGE = PAGE_PARAMS.get("edge") === "right" ? "right" : "left";
 const OPENING_PANEL = PAGE_PARAMS.get("panel");
 if (OPENING_PANEL !== null && isRailPanelId(OPENING_PANEL)) {
   useLeftPanelStore.getState().setActivePanelId(VIEW_TAB_ID, OPENING_PANEL);
@@ -692,7 +693,7 @@ export function Panel(): ReactNode {
     };
   }, []);
   const panel = (
-    <ColumnEdgeContext.Provider value={DRAWER ? null : "left"}>
+    <ColumnEdgeContext.Provider value={DRAWER ? null : PANEL_EDGE}>
       <SidebarProvider defaultOpen className="h-full min-h-0 w-full flex-col">
         <SnapshotLoadingProvider
           value={{ snapshotLoaded: true, snapshotFetchError: null }}
@@ -706,7 +707,12 @@ export function Panel(): ReactNode {
     return (
       <div
         data-testid="task-panel-column"
-        className="flex h-full w-[260px] flex-col overflow-hidden border-e bg-background"
+        data-epic-sidebar-panel=""
+        className={
+          PANEL_EDGE === "right"
+            ? "ml-auto flex h-full w-[260px] flex-col overflow-hidden border-e bg-background"
+            : "flex h-full w-[260px] flex-col overflow-hidden border-e bg-background"
+        }
       >
         {panel}
       </div>

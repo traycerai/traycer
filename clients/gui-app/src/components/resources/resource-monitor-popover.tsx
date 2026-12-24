@@ -1,3 +1,4 @@
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
@@ -247,9 +248,9 @@ const STICKY_SECTION_HEADER =
  */
 const ROW_ACTION_SLOT =
   "flex w-10 shrink-0 items-center justify-center md:w-14";
-/** Keep the action discoverable, then emphasize it on hover or focus. */
+/** Reveal actions on hover or keyboard focus. */
 const ROW_HOVER_REVEAL =
-  "opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 md:opacity-40";
+  "opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100";
 
 /**
  * How this popover is opened, as a discriminated union rather than an
@@ -2087,6 +2088,7 @@ function HostRamShareBar(props: {
   readonly app: AppResourceUsage | null;
   readonly summary: HeadlineResourceSummary | null;
 }) {
+  const mobile = useIsMobileViewport();
   const percent = hostMemorySharePercent(
     props.summary?.memoryBytes ?? null,
     props.app,
@@ -2107,7 +2109,7 @@ function HostRamShareBar(props: {
       <div
         className={cn(
           "h-full rounded-full transition-[width] duration-300",
-          memoryShareBarClass(clamped),
+          mobile ? memoryShareBarClass(clamped) : "bg-foreground/40",
         )}
         style={{ width: `${clamped}%` }}
       />

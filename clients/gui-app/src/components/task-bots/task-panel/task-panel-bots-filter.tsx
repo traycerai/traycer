@@ -1,5 +1,9 @@
 import { AttentionContext, tones } from "./task-attention";
-import { use, type ReactNode } from "react";
+import { use, useRef, useState, type ReactNode } from "react";
+import {
+  useColumnOverlayGeometry,
+  useColumnOverlayPlacement,
+} from "@/components/layout/column-edge-context";
 import { ListFilter } from "lucide-react";
 import { CornerCountBadge } from "@/components/corner-count-badge";
 import { viewTriggerLabel } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-shared";
@@ -50,6 +54,18 @@ function BotsFilterMenu(props: {
   readonly align: "start" | "end";
 }): ReactNode {
   const { epicId, tabId } = props;
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLSpanElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const mobile = useIsMobileViewport();
+  const placement = useColumnOverlayPlacement("top");
+  const geometry = useColumnOverlayGeometry({
+    trigger: triggerRef,
+    content: contentRef,
+    preferred: mobile ? undefined : placement?.side,
+    open,
+    minimumWidthRem: 8,
+  });
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   const threadFilter = useTaskThreadFilter(tabId);
@@ -59,9 +75,21 @@ function BotsFilterMenu(props: {
     (tone) => counts[tone] > 0 || filter.includes(tone),
   );
   return (
-    <DropdownMenu>
-      {props.trigger}
-      <DropdownMenuContent align={props.align} className="w-max max-w-64">
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <span ref={triggerRef} className="inline-flex">
+        {props.trigger}
+      </span>
+      <DropdownMenuContent
+        ref={contentRef}
+        side={mobile ? "bottom" : geometry.side}
+        sideOffset={mobile ? 4 : geometry.offset}
+        align={
+          mobile || geometry.side === "bottom"
+            ? props.align
+            : (placement?.align ?? "start")
+        }
+        className="w-max max-w-64"
+      >
         {listed.map((tone) => {
           const ticked = filter.includes(tone);
           return (

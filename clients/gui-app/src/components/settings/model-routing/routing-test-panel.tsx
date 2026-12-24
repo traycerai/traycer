@@ -347,7 +347,7 @@ export function RoutingTestPanel(props: {
   /** The model picked to test, or `null` for the one it starts on. */
   readonly picked: TierCandidate | null;
   readonly onPick: (candidate: TierCandidate) => void;
-  /** Opens a tier in the editor under the test. */
+  /** Opens a tier in the editor. */
   readonly onShowTier: (key: string) => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -392,7 +392,7 @@ export function RoutingTestPanel(props: {
     <section
       id={id}
       aria-label="Test a model"
-      className="flex shrink-0 flex-col gap-3 border-b border-border/60 bg-foreground/3 px-5 py-4 md:max-h-3/4 md:[@container(height<28rem)]:max-h-full"
+      className="flex shrink-0 flex-col gap-3 border-b border-border/60 bg-foreground/3 px-5 py-4 md:max-h-1/2 md:[@container(height<40rem)]:max-h-full md:[@container(height<40rem)]:flex-1"
     >
       <div className="flex items-start gap-2 text-ui-sm">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
@@ -457,7 +457,7 @@ export function RoutingTestPanel(props: {
                   size="inline"
                   onClick={() => props.onShowTier(tier.key)}
                 >
-                  Show {tierDisplayName(tier.name)} below
+                  Edit {tierDisplayName(tier.name)}
                 </Button>
               </>
             )}

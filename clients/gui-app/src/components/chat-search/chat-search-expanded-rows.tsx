@@ -11,7 +11,6 @@ import {
   type ChatSearchBaseRequest,
 } from "@/hooks/chats/use-chat-search-query";
 import { collapseIdenticalSnippets } from "@/lib/chat-search/chat-search-results";
-import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { ChatSearchMessageHit } from "@traycer/protocol/host/chat-search/schemas";
 
@@ -43,6 +42,7 @@ export function ChatSearchExpandedRows(
     base,
     best,
     chatId,
+    chatKind,
     client,
     epicId,
     expanded,
@@ -51,7 +51,6 @@ export function ChatSearchExpandedRows(
   } = props;
   const navProps = useChatSearchNavProps();
   const childTabIndex = navProps.onKeyDown === undefined ? 0 : -1;
-  const chatKind = chatTitleKindForTask(epicId, chatId);
   const { showMore, status } = usePagedRows({ client, base, epicId, chatId });
   const messages = status.kind === "ready" ? status.messages : [];
   const snippets = collapseIdenticalSnippets(

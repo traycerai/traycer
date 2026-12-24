@@ -8,6 +8,7 @@ import {
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
+  Plus,
 } from "lucide-react";
 import { HistoryButton } from "@/components/layout/header/history-button";
 import { HistoryNavButtons } from "@/components/layout/header/history-nav-buttons";
@@ -35,6 +36,7 @@ import {
   SIDE_STRIP_INSET_CLASS,
   SIDE_STRIP_RAIL_DIVIDER_CLASS,
   SIDE_STRIP_RAIL_NAV_CLASS,
+  SIDE_TAB_LEADING_CLASS,
 } from "./side-strip-tokens";
 
 export interface SideStripTopBlockProps {
@@ -74,9 +76,9 @@ export interface SideStripTopBlockProps {
  * lights, whose empty start is where the window is dragged. While Home is on,
  * its fixed row is under that row, above the list.
  *
- * Collapsed, one centred column: the expand toggle, the bell and History,
- * then, while Home is on, a divider and Home's tile. Task titles are not drawn
- * here. The arrows are not drawn either; their shortcuts still work. Settings
+ * Collapsed, one centred column: the expand toggle, the bell, History and New
+ * task, then, while Home is on, a divider and Home's tile. Task titles are
+ * not drawn here. The arrows are not drawn either; their shortcuts still work. Settings
  * stays in the account menu.
  *
  * Over the phone shell's open tabs it draws {@link OpenTabsControls} instead.
@@ -125,9 +127,44 @@ function TaskListTopBlock(props: SideStripTopBlockProps): ReactNode {
         collapsed={collapsed}
         ownsTitleBar={props.ownsTitleBar}
         toggle={toggle}
+        onNewTab={props.onNewTab}
       />
       <TaskListHome {...props} />
     </div>
+  );
+}
+
+/** New task on the collapsed rail, under History. */
+function RailNewTask(props: { readonly onNewTab: () => void }): ReactNode {
+  const placement = useColumnOverlayPlacement("top");
+  const chord = useShownChord("epic.new");
+  return (
+    <TooltipWrapper
+      label={
+        chord === null
+          ? "New task"
+          : `New task (${formatChordForDisplay(chord)})`
+      }
+      side={placement?.side ?? "right"}
+      sideOffset={6}
+      align={placement?.align}
+    >
+      <Button
+        type="button"
+        size="nav-tile"
+        // Non-editable chrome, dimmed while a layout session is live (4.2).
+        data-layout-passive
+        data-testid="side-strip-new-task"
+        aria-label="New task"
+        onClick={props.onNewTab}
+        className="self-center [-webkit-app-region:no-drag]"
+      >
+        <Plus
+          aria-hidden
+          className={cn(SIDE_TAB_LEADING_CLASS, "me-0 shrink-0")}
+        />
+      </Button>
+    </TooltipWrapper>
   );
 }
 
@@ -135,6 +172,7 @@ function TaskListControls(props: {
   readonly collapsed: boolean;
   readonly ownsTitleBar: boolean;
   readonly toggle: ReactNode;
+  readonly onNewTab: () => void;
 }): ReactNode {
   if (props.collapsed) {
     return (
@@ -148,6 +186,7 @@ function TaskListControls(props: {
         {props.toggle}
         <StripNotifications />
         <HistoryButton />
+        <RailNewTask onNewTab={props.onNewTab} />
       </div>
     );
   }

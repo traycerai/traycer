@@ -17,7 +17,6 @@ import {
   Check,
   CheckCircle2,
   FolderX,
-  MailOpen,
   MessageCircle,
   MessageSquarePlus,
   MessageSquareX,
@@ -470,6 +469,19 @@ function notificationRowInlineControls(
   );
 }
 
+function notificationNeedsReview(
+  row: MergedNotificationRow,
+  queue: ReviewQueueDetail | null,
+): boolean {
+  return (
+    queue !== null ||
+    (row.resolvedAt === null &&
+      ((row.requestKind ?? null) !== null ||
+        (row.hostKind !== null &&
+          HOST_NOTIFICATION_PENDING_PROMPT_KINDS.includes(row.hostKind))))
+  );
+}
+
 function NotificationRowMain(props: {
   readonly row: MergedNotificationRow;
   readonly isRead: boolean;
@@ -478,30 +490,27 @@ function NotificationRowMain(props: {
   readonly originUnavailability: HostUnavailability | null;
   readonly onActivate: (row: MergedNotificationRow) => void;
 }): ReactNode {
+  const mobile = useIsMobileViewport();
   const description = useAgentActivityStore((state) =>
     notificationBody(props.row, state.byHost),
   );
   const reviewQueue = props.row.reviewQueue ?? null;
-  const needsReview =
-    reviewQueue !== null ||
-    (props.row.resolvedAt === null &&
-      ((props.row.requestKind ?? null) !== null ||
-        (props.row.hostKind !== null &&
-          HOST_NOTIFICATION_PENDING_PROMPT_KINDS.includes(
-            props.row.hostKind,
-          ))));
+  const needsReview = notificationNeedsReview(props.row, reviewQueue);
+  const compactReview = needsReview && !mobile;
   const body =
     reviewQueue === null ? (
       <NotificationRowBody
         title={props.row.title}
         body={description}
         isRead={props.isRead}
+        compact={compactReview}
       />
     ) : (
       <ReviewQueueRowBody
         queue={reviewQueue}
         body={description}
         isRead={props.isRead}
+        compact={!mobile}
       />
     );
 
@@ -514,10 +523,24 @@ function NotificationRowMain(props: {
         onClick={props.leaving ? undefined : () => props.onActivate(props.row)}
         className="min-w-0 flex-1 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        {body}
-        {needsReview ? (
-          <span className="text-ui-xs text-muted-foreground">Review</span>
-        ) : null}
+        {mobile ? (
+          <>
+            {body}
+            {needsReview ? (
+              <span className="text-ui-xs text-muted-foreground">Review</span>
+            ) : null}
+          </>
+        ) : (
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 flex-1">{body}</span>
+            {needsReview ? (
+              <span className="shrink-0 text-ui-xs text-foreground">
+                <span>Review</span>
+                <span aria-hidden> ›</span>
+              </span>
+            ) : null}
+          </span>
+        )}
       </button>
     );
   }
@@ -584,8 +607,7 @@ interface NotificationRowControlButtonProps {
 export function NotificationRowControlButton(
   props: NotificationRowControlButtonProps,
 ): ReactNode {
-  const mobile = useIsMobileViewport();
-  const MarkReadIcon = mobile ? Check : MailOpen;
+  const MarkReadIcon = Check;
   const isDisabled = props.isPending || props.disabled === true;
   return (
     <TooltipWrapper
@@ -622,6 +644,7 @@ interface NotificationRowBodyProps {
   readonly title: string;
   readonly body: string;
   readonly isRead: boolean;
+  readonly compact: boolean;
 }
 
 /**
@@ -633,6 +656,7 @@ function ReviewQueueRowBody(props: {
   readonly queue: ReviewQueueDetail;
   readonly body: string;
   readonly isRead: boolean;
+  readonly compact: boolean;
 }): ReactNode {
   const environments = useEnvironmentListQuery(true);
   const team = environments.data?.environments.find(
@@ -648,6 +672,7 @@ function ReviewQueueRowBody(props: {
       )}
       body={props.body}
       isRead={props.isRead}
+      compact={props.compact}
     />
   );
 }
@@ -684,7 +709,7 @@ function useTruncatedTitleTooltip(
 }
 
 function NotificationRowBody(props: NotificationRowBodyProps): ReactNode {
-  const { title, body, isRead } = props;
+  const { title, body, isRead, compact } = props;
   const titleRef = useRef<HTMLSpanElement>(null);
   const tooltip = useTruncatedTitleTooltip(title, titleRef);
   return (
@@ -714,7 +739,10 @@ function NotificationRowBody(props: NotificationRowBodyProps): ReactNode {
           after an agent name long enough to push it off a single line. */}
       <span
         data-testid="notification-body"
-        className="line-clamp-2 text-ui-xs wrap-anywhere text-muted-foreground"
+        className={cn(
+          "text-ui-xs wrap-anywhere text-muted-foreground",
+          compact ? "line-clamp-1" : "line-clamp-2",
+        )}
       >
         {body}
       </span>

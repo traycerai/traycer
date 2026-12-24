@@ -60,10 +60,10 @@ function Trailing(props: { readonly agent: StripAgent }): ReactNode {
         since={agent.since}
         className={cn(
           STRIP_AGENT_TRAILING_CLASS,
-          "text-warning-foreground/70",
-          !phone && "md:hidden",
+          phone ? "text-warning-foreground/70" : "text-warning-foreground",
         )}
         testId={undefined}
+        short={!phone}
       />
       {label}
     </>

@@ -268,9 +268,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/ui/select.tsx": 1,
   "gui-app/src/components/worktree/worktree-pr-state-icons.tsx": 2,
   "gui-app/src/editor-core/links/artifact-link-popover.tsx": 3,
+  "gui-app/src/hooks/ui/use-escape-clears-search.ts": 1,
   // Track the named Control modifier to distinguish held Ctrl+wheel from a
   // trackpad pinch; this does not resolve a registered shortcut.
-  "gui-app/src/hooks/ui/use-escape-clears-search.ts": 1,
   "gui-app/src/hooks/ui/use-wheel-zoom.ts": 1,
   "gui-app/src/hooks/use-primary-action-shortcut.ts": 1,
   // A key typed at a page that takes none is reported to main with its

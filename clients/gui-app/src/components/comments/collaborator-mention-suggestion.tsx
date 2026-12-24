@@ -211,6 +211,7 @@ function MentionSuggestionListContent({
               type="button"
               role="option"
               aria-selected={isSelected}
+              data-active={isSelected}
               data-selected={isSelected ? "true" : undefined}
               className={cn(
                 // `border-transparent` in the base so the selected border
@@ -223,7 +224,7 @@ function MentionSuggestionListContent({
                 // selection this list drives with ArrowUp/Down has to be
                 // unmistakable next to the plain hover tint below - which a
                 // foreground alpha one step up from it would not be.
-                "data-[selected=true]:border-primary/35 data-[selected=true]:bg-[color-mix(in_srgb,var(--primary)_14%,var(--popover))] data-[selected=true]:text-foreground data-[selected=true]:shadow-sm",
+                "data-[selected=true]:bg-row-highlight data-[selected=true]:row-ink",
                 "hover:bg-foreground/6",
               )}
               onMouseEnter={() => setSelectedIndex(index)}

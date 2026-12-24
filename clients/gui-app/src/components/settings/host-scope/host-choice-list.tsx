@@ -574,7 +574,8 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
       variant="embedded"
       selection="flat"
       shouldFilter={false}
-      className="relative h-auto min-h-0 max-h-(--radix-popover-content-available-height,75dvh) overflow-y-auto overscroll-contain [overflow-anchor:none]"
+      data-host-browse={expanded || undefined}
+      className="relative h-auto min-h-0 data-host-browse:grow max-h-(--radix-popover-content-available-height,75dvh) overflow-y-auto overscroll-contain [overflow-anchor:none]"
     >
       <div
         ref={root}
@@ -648,7 +649,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
                 className={cn(
                   "group/host-choice flex min-w-0 items-center rounded-md pe-0.5 hover:bg-foreground/5 focus-within:bg-foreground/5 has-[[aria-expanded=true]]:bg-foreground/5",
                   selected && "bg-primary/10",
-                  highlighted && "bg-foreground/8",
+                  highlighted && "bg-row-highlight row-ink",
                 )}
               >
                 <button

@@ -37,7 +37,11 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  EpicSessionPresentationContext,
+  type EpicSessionPresentation,
+} from "@/lib/registries/epic-session-registry";
 import { LandingTerminalTabStrip } from "@/components/home/terminal-panel/landing-terminal-tab-strip";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
 import type { MemberResolver } from "@/lib/identity/member-directory";
@@ -380,6 +384,7 @@ function renderTabStripForTab(
   renderTabStripWithSession(tab, input, {
     browserSessions,
     session: null,
+    presentation: "ready",
     additionalTabs: [],
   });
 }
@@ -399,10 +404,11 @@ function renderTabStripWithSession(
   context: {
     readonly browserSessions: readonly BrowserSessionInfo[];
     readonly session: OpenEpicStoreHandle | null;
+    readonly presentation: EpicSessionPresentation["kind"];
     readonly additionalTabs: readonly EpicCanvasTileRef[];
   },
 ) {
-  const { browserSessions, session, additionalTabs } = context;
+  const { browserSessions, session, presentation, additionalTabs } = context;
   for (const session of browserSessions) {
     const current = testState.browserSessionsByHost.get(session.hostId) ?? [];
     testState.browserSessionsByHost.set(session.hostId, [...current, session]);
@@ -469,7 +475,17 @@ function renderTabStripWithSession(
           <TooltipProvider delayDuration={0}>
             <PersonMembersContext.Provider value={terminalDirectoryResolver}>
               <EpicSessionContext.Provider value={session}>
-                {strip}
+                <EpicSessionPresentationContext.Provider
+                  value={{
+                    kind: presentation,
+                    targetHostId: null,
+                    originalHostId: null,
+                    retry: () => undefined,
+                    openOnOriginalHost: () => undefined,
+                  }}
+                >
+                  {strip}
+                </EpicSessionPresentationContext.Provider>
               </EpicSessionContext.Provider>
             </PersonMembersContext.Provider>
           </TooltipProvider>
@@ -776,7 +792,12 @@ describe("<TabStrip />", () => {
                 onOpenBlankTab: () => undefined,
                 onSplit: undefined,
               },
-              { browserSessions: [], session, additionalTabs: [sibling] },
+              {
+                browserSessions: [],
+                session,
+                presentation: "ready",
+                additionalTabs: [sibling],
+              },
             );
             const shown = () =>
               screen.getByTestId(`tab-title-${node.instanceId}`).textContent;
@@ -1084,6 +1105,28 @@ describe("<TabStrip />", () => {
     });
   });
 
+  it("closes a tab's tooltip when the tab's menu opens, and leaves it closed after", () => {
+    renderTabStrip({
+      onClose: () => undefined,
+      onPromotePreview: () => undefined,
+      onOpenBlankTab: () => undefined,
+      onSplit: undefined,
+    });
+    const title = screen.getByTestId(`tab-title-${TAB.instanceId}`);
+    fireEvent.focus(title);
+    expect(screen.queryByRole("tooltip")).not.toBeNull();
+
+    fireEvent.contextMenu(screen.getByTestId(`tab-item-${TAB.instanceId}`));
+
+    expect(screen.queryByRole("menu")).not.toBeNull();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it("copies the absolute file path from a workspace-file tab context menu", () => {
     const writeText = vi.fn(() => Promise.resolve());
     vi.stubGlobal("navigator", {
@@ -1104,14 +1147,12 @@ describe("<TabStrip />", () => {
     const position = (name: string): number =>
       items.findIndex((text) => text.startsWith(name));
     expect(position("Reveal in task panel")).toBeGreaterThanOrEqual(0);
-    expect(position("Reveal in task panel")).toBeLessThan(
-      position("Copy path"),
-    );
     expect(position("Copy path")).toBeLessThan(position("Split right"));
     expect(position("Split right")).toBeLessThan(position("Split down"));
     expect(position("Split down")).toBeLessThan(position("Split left"));
     expect(position("Split left")).toBeLessThan(position("Split up"));
-    expect(position("Split up")).toBeLessThan(position("Close"));
+    expect(position("Split up")).toBeLessThan(position("Reveal in task panel"));
+    expect(position("Reveal in task panel")).toBeLessThan(position("Close"));
     fireEvent.click(screen.getByRole("menuitem", { name: "Copy path" }));
 
     expect(writeText).toHaveBeenCalledWith("/repo/a.md");
@@ -1283,6 +1324,7 @@ describe("<TabStrip />", () => {
       {
         browserSessions: [],
         session,
+        presentation: "ready",
         additionalTabs: [siblingTab],
       },
     );
@@ -1479,6 +1521,39 @@ describe("<TabStrip />", () => {
     fireEvent.click(screen.getByRole("button", { name: "New tab" }));
     expect(onOpenBlankTab).toHaveBeenCalledExactlyOnceWith("group-1");
   });
+
+  it.each([
+    { presentation: "ready", disabled: null, dimmed: false, opens: 1 },
+    { presentation: "establishing", disabled: "true", dimmed: false, opens: 0 },
+    { presentation: "failed", disabled: "true", dimmed: true, opens: 0 },
+  ] as const)(
+    "says whether New tab can be pressed while the task is $presentation",
+    ({ presentation, disabled, dimmed, opens }) => {
+      const onOpenBlankTab = vi.fn();
+      renderTabStripWithSession(
+        TAB,
+        {
+          onClose: () => undefined,
+          onPromotePreview: () => undefined,
+          onOpenBlankTab,
+          onSplit: undefined,
+        },
+        {
+          browserSessions: [],
+          session: null,
+          presentation,
+          additionalTabs: [],
+        },
+      );
+      const newTab = screen.getByRole("button", { name: "New tab" });
+      expect(newTab.getAttribute("aria-disabled")).toBe(disabled);
+      expect(newTab.hasAttribute("data-retain-enabled-appearance")).toBe(
+        !dimmed,
+      );
+      fireEvent.click(newTab);
+      expect(onOpenBlankTab).toHaveBeenCalledTimes(opens);
+    },
+  );
 
   it("maps vertical wheel movement to horizontal scroll when task tabs overflow", () => {
     renderTabStrip({

@@ -270,7 +270,7 @@ function ReadyRoutingPage(
               ref={tabBody}
               className={cn(
                 "flex flex-col md:min-h-0 md:flex-1",
-                testShown && "md:[@container(height<28rem)]:hidden",
+                testShown && "md:[@container(height<40rem)]:hidden",
               )}
             >
               <TabsContent value="tiers" className="md:min-h-0">

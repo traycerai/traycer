@@ -1,7 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, Copy, ExternalLink, Info } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -216,15 +215,12 @@ function buildDetailRows(
 function DetailsGrid(props: DetailsGridProps): ReactNode {
   return (
     <dl className="grid gap-2">
-      {buildDetailRows(props.snapshot)
-        // Contact support, below, is the same address as a button.
-        .filter(([label]) => label !== "Support")
-        .map(([label, value]) => (
-          <div key={label} className="grid grid-cols-[7rem_1fr] gap-3">
-            <dt className="text-ui-sm text-muted-foreground">{label}</dt>
-            <dd className="min-w-0 truncate text-ui-sm">{value}</dd>
-          </div>
-        ))}
+      {buildDetailRows(props.snapshot).map(([label, value]) => (
+        <div key={label} className="grid grid-cols-[7rem_1fr] gap-3">
+          <dt className="text-ui-sm text-muted-foreground">{label}</dt>
+          <dd className="min-w-0 truncate text-ui-sm">{value}</dd>
+        </div>
+      ))}
     </dl>
   );
 }
@@ -238,28 +234,18 @@ function SupportLinks(props: SupportLinksProps): ReactNode {
   return (
     <div className="flex flex-wrap gap-2 pt-1">
       {props.snapshot.links.map((entry) => (
-        // The address itself, for a computer with no mail app to open it in.
-        <TooltipWrapper
+        <Button
           key={entry.id}
-          label={
-            entry.url.startsWith("mailto:") ? props.snapshot.supportEmail : null
-          }
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            void openLink(entry.url, "docs", null);
+          }}
         >
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              void openLink(entry.url, "docs", null);
-            }}
-          >
-            <ExternalLink />
-            {entry.label}
-          </Button>
-        </TooltipWrapper>
+          <ExternalLink />
+          {entry.label}
+        </Button>
       ))}
     </div>
   );

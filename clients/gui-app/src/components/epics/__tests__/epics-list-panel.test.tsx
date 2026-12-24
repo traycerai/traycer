@@ -6196,6 +6196,35 @@ describe("<EpicsListPanel />", () => {
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
   });
 
+  it.each([
+    ["a query", { query: "no-such-task" }, "Clear search"],
+    ["a filter", { labelNames: ["Review"] }, "Clear filters"],
+  ] as const)(
+    "also offers Clear where %s matches nothing under a sort the person chose",
+    async (_what, narrowed, name) => {
+      testState.items = [];
+      useHistorySearchStore.setState({
+        search: {
+          ...DEFAULT_HISTORY_SEARCH,
+          ...narrowed,
+          labelNames: "labelNames" in narrowed ? [...narrowed.labelNames] : [],
+          sort: "recent",
+          sortExplicit: true,
+        },
+      });
+
+      renderPanel("page", "/");
+      await screen.findByRole("button", { name });
+      fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+
+      await waitFor(() => {
+        expect(useHistorySearchStore.getState().search).toEqual(
+          DEFAULT_HISTORY_SEARCH,
+        );
+      });
+    },
+  );
+
   it("does not mark message hits as filtered for the query alone", async () => {
     seedMessageHits([messageMatch("chat-hit")]);
     renderPanel("page", "/");

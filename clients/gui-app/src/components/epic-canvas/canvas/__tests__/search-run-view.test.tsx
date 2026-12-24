@@ -325,6 +325,35 @@ describe("SearchRunView - code target", () => {
     }
   });
 
+  it("keeps one order for two spellings of a path, whichever arrives first", () => {
+    const composed = "caf\u00e9.ts";
+    const decomposed = "cafe\u0301.ts";
+    const orders = [
+      [composed, decomposed],
+      [decomposed, composed],
+    ].map((paths) => {
+      state.codeResult = codeReady(
+        paths.map((relPath) => ({
+          relPath,
+          lineNumber: 1,
+          column: 1,
+          preview: { text: "const retry = 1;", ranges: [] },
+        })),
+        false,
+      );
+      renderView(CODE_TARGET, "retry");
+      const headings = Array.from(
+        document.querySelectorAll("[cmdk-group-heading]"),
+        (heading) => heading.textContent,
+      );
+      cleanup();
+      return headings;
+    });
+
+    expect(orders[0]).toHaveLength(2);
+    expect(orders[1]).toEqual(orders[0]);
+  });
+
   it("shows a distinct message for an invalid regex", () => {
     state.codeResult = {
       data: {

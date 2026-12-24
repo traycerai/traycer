@@ -53,119 +53,6 @@
   background-color: var(--popover);
 }
 @media (min-width: 48rem) {
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="input-group"][data-variant="search"]:not(:hover):not(
-      :focus-within
-    ),
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="input-group"][data-variant="filter"]:not(:hover):not(
-      :focus-within
-    ) {
-    border-color: transparent;
-    border-bottom-color: var(--control-border);
-  }
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="popover-content"]
-    [data-slot="input-group"][data-variant="search"],
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="popover-content"]
-    [data-slot="input-group"][data-variant="filter"],
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-content"]
-    [data-slot="input-group"][data-variant="search"],
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-content"]
-    [data-slot="input-group"][data-variant="filter"],
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-sub-content"]
-    [data-slot="input-group"][data-variant="search"],
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-sub-content"]
-    [data-slot="input-group"][data-variant="filter"],
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="context-menu-content"]
-    [data-slot="input-group"][data-variant="search"],
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="context-menu-content"]
-    [data-slot="input-group"][data-variant="filter"],
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="context-menu-sub-content"]
-    [data-slot="input-group"][data-variant="search"],
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="context-menu-sub-content"]
-    [data-slot="input-group"][data-variant="filter"],
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="select-content"]
-    [data-slot="input-group"][data-variant="search"],
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="select-content"]
-    [data-slot="input-group"][data-variant="filter"],
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="popover-content"]
-    [data-slot="input-group"][data-variant="search"]:not(:hover):not(
-      :focus-within
-    ),
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="popover-content"]
-    [data-slot="input-group"][data-variant="filter"]:not(:hover):not(
-      :focus-within
-    ),
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-content"]
-    [data-slot="input-group"][data-variant="search"]:not(:hover):not(
-      :focus-within
-    ),
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-content"]
-    [data-slot="input-group"][data-variant="filter"]:not(:hover):not(
-      :focus-within
-    ),
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-sub-content"]
-    [data-slot="input-group"][data-variant="search"]:not(:hover):not(
-      :focus-within
-    ),
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-sub-content"]
-    [data-slot="input-group"][data-variant="filter"]:not(:hover):not(
-      :focus-within
-    ),
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="context-menu-content"]
-    [data-slot="input-group"][data-variant="search"]:not(:hover):not(
-      :focus-within
-    ),
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="context-menu-content"]
-    [data-slot="input-group"][data-variant="filter"]:not(:hover):not(
-      :focus-within
-    ),
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="context-menu-sub-content"]
-    [data-slot="input-group"][data-variant="search"]:not(:hover):not(
-      :focus-within
-    ),
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="context-menu-sub-content"]
-    [data-slot="input-group"][data-variant="filter"]:not(:hover):not(
-      :focus-within
-    ),
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="select-content"]
-    [data-slot="input-group"][data-variant="search"]:not(:hover):not(
-      :focus-within
-    ),
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="select-content"]
-    [data-slot="input-group"][data-variant="filter"]:not(:hover):not(
-      :focus-within
-    ) {
-    border-bottom-color: color-mix(
-      in srgb,
-      var(--control-border) 60%,
-      var(--popover-foreground)
-    );
-  }
   /* Keep the lift after the shared bridge so its selectors cannot erase it. */
   :root:not(.traycer-phone-layout-only)
     [data-slot="popover-content"]:not(
@@ -176,175 +63,453 @@
   :root:not(.traycer-phone-layout-only) [data-slot="dropdown-menu-sub-content"],
   :root:not(.traycer-phone-layout-only) [data-slot="context-menu-content"],
   :root:not(.traycer-phone-layout-only) [data-slot="context-menu-sub-content"],
-  :root:not(.traycer-phone-layout-only) [data-slot="select-content"] {
+  :root:not(.traycer-phone-layout-only) [data-slot="select-content"],
+  :root:not(.traycer-phone-layout-only) [data-slot="artifact-link-popover"],
+  :root:not(.traycer-phone-layout-only) [data-slot="floating-draft-popover"],
+  :root:not(.traycer-phone-layout-only) [data-slot="thread-hover-popover"],
+  :root:not(.traycer-phone-layout-only) [data-slot="tile-find-bar"],
+  :root:not(.traycer-phone-layout-only)
+    [data-testid="artifact-heading-minimap"]
+    [data-minimap-list-card] {
     background-color: var(--raised-surface);
   }
 
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-content"]
-    [role="menuitem"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-content"]
-    [role="menuitemcheckbox"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-content"]
-    [role="menuitemradio"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-content"]
-    [role="option"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-sub-content"]
-    [role="menuitem"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-sub-content"]
-    [role="menuitemcheckbox"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-sub-content"]
-    [role="menuitemradio"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-sub-content"]
-    [role="option"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="context-menu-content"]
-    [role="menuitem"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="context-menu-content"]
-    [role="menuitemcheckbox"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="context-menu-content"]
-    [role="menuitemradio"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="context-menu-content"]
-    [role="option"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="context-menu-sub-content"]
-    [role="menuitem"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="context-menu-sub-content"]
-    [role="menuitemcheckbox"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="context-menu-sub-content"]
-    [role="menuitemradio"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="context-menu-sub-content"]
-    [role="option"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="select-content"]
-    [role="menuitem"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="select-content"]
-    [role="menuitemcheckbox"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="select-content"]
-    [role="menuitemradio"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-slot="select-content"]
-    [role="option"]:focus-visible,
-  :root:not(.traycer-phone-layout-only)
-    [data-selection="flat"]
-    [data-slot="command-item"][data-selected="true"] {
-    outline: 2px solid var(--popover-foreground);
-    outline-offset: -2px;
+  :root.dark:not(.traycer-phone-layout-only)[data-theme="dracula"] {
+    --raised-muted-foreground: color-mix(
+      in srgb,
+      var(--muted-foreground) 55%,
+      white
+    );
   }
-
+  /* A dark sidebar is near black, where the row's own hover tint is lost. */
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-task-list-row]:not([data-selected]):hover,
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-task-list-row]:not([data-selected])[data-card-open="true"] {
+    background-color: var(--row-highlight);
+  }
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-hidden-tabs-picker]
+    [data-slot="command-input"]::placeholder {
+    color: var(--popover-foreground);
+    opacity: 1;
+  }
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="dropdown-menu-content"]:not([data-appearance="touch-menu"])
+    [data-disabled],
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="dropdown-menu-content"]:not([data-appearance="touch-menu"])
+    [aria-disabled="true"],
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="dropdown-menu-sub-content"]
+    [data-disabled],
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="dropdown-menu-sub-content"]
+    [aria-disabled="true"],
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="context-menu-content"]
+    [data-disabled],
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="context-menu-content"]
+    [aria-disabled="true"],
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="context-menu-sub-content"]
+    [data-disabled],
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="context-menu-sub-content"]
+    [aria-disabled="true"],
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="select-content"]
+    [data-disabled],
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="select-content"]
+    [aria-disabled="true"] {
+    opacity: 1;
+    color: var(--raised-muted-foreground);
+  }
+  /* Keep unavailable choices legible and distinguish them without opacity. */
   :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-content"]
-    [role="menuitem"]:not([data-variant="destructive"])[data-highlighted],
-  :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-content"]
-    [role="menuitemcheckbox"]:not(
-      [data-variant="destructive"]
-    )[data-highlighted],
-  :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-content"]
-    [role="menuitemradio"]:not([data-variant="destructive"])[data-highlighted],
-  :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-content"]
-    [role="option"]:not([data-variant="destructive"])[data-highlighted],
+    [data-slot="dropdown-menu-content"]:not([data-appearance="touch-menu"])
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    ),
   :root:not(.dark):not(.traycer-phone-layout-only)
     [data-slot="dropdown-menu-sub-content"]
-    [role="menuitem"]:not([data-variant="destructive"])[data-highlighted],
-  :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-sub-content"]
-    [role="menuitemcheckbox"]:not(
-      [data-variant="destructive"]
-    )[data-highlighted],
-  :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-sub-content"]
-    [role="menuitemradio"]:not([data-variant="destructive"])[data-highlighted],
-  :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-sub-content"]
-    [role="option"]:not([data-variant="destructive"])[data-highlighted],
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    ),
   :root:not(.dark):not(.traycer-phone-layout-only)
     [data-slot="context-menu-content"]
-    [role="menuitem"]:not([data-variant="destructive"])[data-highlighted],
-  :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="context-menu-content"]
-    [role="menuitemcheckbox"]:not(
-      [data-variant="destructive"]
-    )[data-highlighted],
-  :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="context-menu-content"]
-    [role="menuitemradio"]:not([data-variant="destructive"])[data-highlighted],
-  :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="context-menu-content"]
-    [role="option"]:not([data-variant="destructive"])[data-highlighted],
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    ),
   :root:not(.dark):not(.traycer-phone-layout-only)
     [data-slot="context-menu-sub-content"]
-    [role="menuitem"]:not([data-variant="destructive"])[data-highlighted],
-  :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="context-menu-sub-content"]
-    [role="menuitemcheckbox"]:not(
-      [data-variant="destructive"]
-    )[data-highlighted],
-  :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="context-menu-sub-content"]
-    [role="menuitemradio"]:not([data-variant="destructive"])[data-highlighted],
-  :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="context-menu-sub-content"]
-    [role="option"]:not([data-variant="destructive"])[data-highlighted],
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    ),
   :root:not(.dark):not(.traycer-phone-layout-only)
     [data-slot="select-content"]
-    [role="menuitem"]:not([data-variant="destructive"])[data-highlighted],
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    ),
   :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="select-content"]
-    [role="menuitemcheckbox"]:not(
-      [data-variant="destructive"]
-    )[data-highlighted],
+    [data-hidden-tabs-picker]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    ),
   :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="select-content"]
-    [role="menuitemradio"]:not([data-variant="destructive"])[data-highlighted],
+    [data-testid="new-terminal-picker-scroller"]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    ),
   :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="select-content"]
-    [role="option"]:not([data-variant="destructive"])[data-highlighted] {
+    [data-testid="file-tree-workspace-picker-popover"]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    ) {
+    opacity: 1;
     color: color-mix(in srgb, var(--popover-foreground) 85%, black);
+    font-style: italic;
   }
-
   :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-content"]
-    [data-highlighted]:not([data-variant="destructive"])
+    [data-slot="dropdown-menu-content"]:not([data-appearance="touch-menu"])
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    )
     *,
   :root:not(.dark):not(.traycer-phone-layout-only)
     [data-slot="dropdown-menu-sub-content"]
-    [data-highlighted]:not([data-variant="destructive"])
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    )
     *,
   :root:not(.dark):not(.traycer-phone-layout-only)
     [data-slot="context-menu-content"]
-    [data-highlighted]:not([data-variant="destructive"])
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    )
     *,
   :root:not(.dark):not(.traycer-phone-layout-only)
     [data-slot="context-menu-sub-content"]
-    [data-highlighted]:not([data-variant="destructive"])
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    )
     *,
   :root:not(.dark):not(.traycer-phone-layout-only)
     [data-slot="select-content"]
-    [data-highlighted]:not([data-variant="destructive"])
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    )
+    *,
+  :root:not(.dark):not(.traycer-phone-layout-only)
+    [data-hidden-tabs-picker]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    )
+    *,
+  :root:not(.dark):not(.traycer-phone-layout-only)
+    [data-testid="new-terminal-picker-scroller"]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    )
+    *,
+  :root:not(.dark):not(.traycer-phone-layout-only)
+    [data-testid="file-tree-workspace-picker-popover"]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    )
     * {
     color: inherit;
   }
-
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="dropdown-menu-content"]:not([data-appearance="touch-menu"])
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    ),
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="dropdown-menu-sub-content"]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    ),
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="context-menu-content"]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    ),
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="context-menu-sub-content"]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    ),
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="select-content"]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    ),
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-hidden-tabs-picker]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    ),
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-testid="new-terminal-picker-scroller"]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    ),
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-testid="file-tree-workspace-picker-popover"]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    ) {
+    opacity: 1;
+    color: var(--raised-muted-foreground);
+    font-style: italic;
+  }
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="dropdown-menu-content"]:not([data-appearance="touch-menu"])
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    )
+    *,
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="dropdown-menu-sub-content"]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    )
+    *,
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="context-menu-content"]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    )
+    *,
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="context-menu-sub-content"]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    )
+    *,
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="select-content"]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    )
+    *,
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-hidden-tabs-picker]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    )
+    *,
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-testid="new-terminal-picker-scroller"]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    )
+    *,
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-testid="file-tree-workspace-picker-popover"]
+    :where(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):where(
+      [data-disabled]:not([data-disabled="false"]),
+      [aria-disabled="true"]
+    )
+    * {
+    color: inherit;
+  }
   :root:not(.dark):not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-content"]
+    [data-slot="dropdown-menu-content"]:not([data-appearance="touch-menu"])
     [data-variant="destructive"],
   :root:not(.dark):not(.traycer-phone-layout-only)
     [data-slot="dropdown-menu-sub-content"]
@@ -357,8 +522,30 @@
     [data-variant="destructive"] {
     color: color-mix(in srgb, var(--destructive) 65%, black);
   }
+  :root.dark:not(.traycer-phone-layout-only) {
+    --raised-danger-share: 65%;
+    --lit-danger-shift: 0%;
+  }
+  /* The highlighted row's fill is lighter, so its red is too. */
   :root.dark:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-content"]
+    [data-variant="destructive"][data-highlighted] {
+    --lit-danger-shift: 22%;
+  }
+  :root.dark:not(.traycer-phone-layout-only)[data-theme="catppuccin"],
+  :root.dark:not(.traycer-phone-layout-only)[data-theme="gruvbox"] {
+    --raised-danger-share: 55%;
+  }
+  :root.dark:not(.traycer-phone-layout-only)[data-theme="dracula"] {
+    --raised-danger-share: 40%;
+  }
+  :root.dark:not(.traycer-phone-layout-only)[data-theme="everforest"] {
+    --raised-danger-share: 45%;
+  }
+  :root.dark:not(.traycer-phone-layout-only)[data-theme="nord"] {
+    --raised-danger-share: 30%;
+  }
+  :root.dark:not(.traycer-phone-layout-only)
+    [data-slot="dropdown-menu-content"]:not([data-appearance="touch-menu"])
     [data-variant="destructive"],
   :root.dark:not(.traycer-phone-layout-only)
     [data-slot="dropdown-menu-sub-content"]
@@ -369,10 +556,15 @@
   :root.dark:not(.traycer-phone-layout-only)
     [data-slot="context-menu-sub-content"]
     [data-variant="destructive"] {
-    color: color-mix(in srgb, var(--destructive) 28%, white);
+    color: color-mix(
+      in srgb,
+      var(--destructive)
+        calc(var(--raised-danger-share) - var(--lit-danger-shift)),
+      white
+    );
   }
   :root:not(.traycer-phone-layout-only)
-    [data-slot="dropdown-menu-content"]
+    [data-slot="dropdown-menu-content"]:not([data-appearance="touch-menu"])
     [data-variant="destructive"]
     > svg,
   :root:not(.traycer-phone-layout-only)
@@ -533,70 +725,86 @@ code,
 @media (forced-colors: active) {
   @media (min-width: 48rem) {
     :root:not(.traycer-phone-layout-only)
-      [data-slot="dropdown-menu-content"]
-      [role="menuitem"]:focus-visible,
-    :root:not(.traycer-phone-layout-only)
-      [data-slot="dropdown-menu-content"]
-      [role="menuitemcheckbox"]:focus-visible,
-    :root:not(.traycer-phone-layout-only)
-      [data-slot="dropdown-menu-content"]
-      [role="menuitemradio"]:focus-visible,
-    :root:not(.traycer-phone-layout-only)
-      [data-slot="dropdown-menu-content"]
-      [role="option"]:focus-visible,
+      [data-slot="dropdown-menu-content"]:not([data-appearance="touch-menu"])
+      [data-highlighted]:not([data-disabled]):where(
+        [role="menuitem"],
+        [role="menuitemcheckbox"],
+        [role="menuitemradio"],
+        [role="option"]
+      ),
     :root:not(.traycer-phone-layout-only)
       [data-slot="dropdown-menu-sub-content"]
-      [role="menuitem"]:focus-visible,
+      [data-highlighted]:not([data-disabled]):where(
+        [role="menuitem"],
+        [role="menuitemcheckbox"],
+        [role="menuitemradio"],
+        [role="option"]
+      ),
+    :root:not(.traycer-phone-layout-only)
+      [data-slot="context-menu-content"]
+      [data-highlighted]:not([data-disabled]):where(
+        [role="menuitem"],
+        [role="menuitemcheckbox"],
+        [role="menuitemradio"],
+        [role="option"]
+      ),
+    :root:not(.traycer-phone-layout-only)
+      [data-slot="context-menu-sub-content"]
+      [data-highlighted]:not([data-disabled]):where(
+        [role="menuitem"],
+        [role="menuitemcheckbox"],
+        [role="menuitemradio"],
+        [role="option"]
+      ),
+    :root:not(.traycer-phone-layout-only)
+      [data-slot="select-content"]
+      [data-highlighted]:not([data-disabled]):where(
+        [role="menuitem"],
+        [role="menuitemcheckbox"],
+        [role="menuitemradio"],
+        [role="option"]
+      ),
+    :root:not(.traycer-phone-layout-only)
+      [data-slot="dropdown-menu-content"]:not([data-appearance="touch-menu"])
+      [data-slot="dropdown-menu-sub-trigger"][data-state="open"]:not(
+        [data-disabled]
+      ),
     :root:not(.traycer-phone-layout-only)
       [data-slot="dropdown-menu-sub-content"]
-      [role="menuitemcheckbox"]:focus-visible,
-    :root:not(.traycer-phone-layout-only)
-      [data-slot="dropdown-menu-sub-content"]
-      [role="menuitemradio"]:focus-visible,
-    :root:not(.traycer-phone-layout-only)
-      [data-slot="dropdown-menu-sub-content"]
-      [role="option"]:focus-visible,
+      [data-slot="dropdown-menu-sub-trigger"][data-state="open"]:not(
+        [data-disabled]
+      ),
     :root:not(.traycer-phone-layout-only)
       [data-slot="context-menu-content"]
-      [role="menuitem"]:focus-visible,
-    :root:not(.traycer-phone-layout-only)
-      [data-slot="context-menu-content"]
-      [role="menuitemcheckbox"]:focus-visible,
-    :root:not(.traycer-phone-layout-only)
-      [data-slot="context-menu-content"]
-      [role="menuitemradio"]:focus-visible,
-    :root:not(.traycer-phone-layout-only)
-      [data-slot="context-menu-content"]
-      [role="option"]:focus-visible,
+      [data-slot="context-menu-sub-trigger"][data-state="open"]:not(
+        [data-disabled]
+      ),
     :root:not(.traycer-phone-layout-only)
       [data-slot="context-menu-sub-content"]
-      [role="menuitem"]:focus-visible,
+      [data-slot="context-menu-sub-trigger"][data-state="open"]:not(
+        [data-disabled]
+      ),
     :root:not(.traycer-phone-layout-only)
-      [data-slot="context-menu-sub-content"]
-      [role="menuitemcheckbox"]:focus-visible,
-    :root:not(.traycer-phone-layout-only)
-      [data-slot="context-menu-sub-content"]
-      [role="menuitemradio"]:focus-visible,
-    :root:not(.traycer-phone-layout-only)
-      [data-slot="context-menu-sub-content"]
-      [role="option"]:focus-visible,
-    :root:not(.traycer-phone-layout-only)
-      [data-slot="select-content"]
-      [role="menuitem"]:focus-visible,
-    :root:not(.traycer-phone-layout-only)
-      [data-slot="select-content"]
-      [role="menuitemcheckbox"]:focus-visible,
-    :root:not(.traycer-phone-layout-only)
-      [data-slot="select-content"]
-      [role="menuitemradio"]:focus-visible,
-    :root:not(.traycer-phone-layout-only)
-      [data-slot="select-content"]
-      [role="option"]:focus-visible,
-    :root:not(.traycer-phone-layout-only)
+      [data-hidden-tabs-picker]
       [data-selection="flat"]
-      [data-slot="command-item"][data-selected="true"] {
+      [data-slot="command-item"][data-selected="true"],
+    :root:not(.traycer-phone-layout-only)
+      [data-testid="new-terminal-picker-scroller"]
+      [data-selection="flat"]
+      [data-slot="command-item"][data-selected="true"],
+    :root:not(.traycer-phone-layout-only)
+      [data-testid="file-tree-workspace-picker-popover"]
+      [data-selection="flat"]
+      [data-slot="command-item"][data-selected="true"],
+    :root:not(.traycer-phone-layout-only)
+      [data-labels-panel-row]:not(input)[data-active],
+    :root:not(.traycer-phone-layout-only)
+      [data-labels-panel-row]:not(input):hover,
+    :root:not(.traycer-phone-layout-only)
+      [data-labels-panel-row]:not(input):focus-visible {
       outline: 2px solid Highlight;
       outline-offset: -2px;
+      box-shadow: none;
     }
   }
   [data-slot="input-group"][data-variant="search"],
