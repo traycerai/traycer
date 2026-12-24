@@ -17,6 +17,7 @@ import {
   markStartPageSending,
   openStartPageChat,
 } from "@/lib/sandboxes/start-page-opening";
+import { readWindowUnsyncedEdits } from "@/lib/windows/window-unsynced-edits";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import {
   readComposerDraftSnapshot,
@@ -371,6 +372,28 @@ describe("a start the stage lets go of", () => {
       doc("fix the login bug", "and then the tests too"),
     );
     expect(phase()).toEqual(ended(NOT_SENT));
+  });
+});
+
+describe("a window that exits", () => {
+  it("counts the typed text as work it would lose, until the box is emptied", () => {
+    waiting();
+
+    expect(readWindowUnsyncedEdits()).toEqual([
+      {
+        epicId: DRAFT_ID,
+        title: "fix the login bug",
+        queueSize: 0,
+        isDirty: true,
+        unsyncable: true,
+      },
+    ]);
+
+    holdStartPageText(DRAFT_ID, {
+      typed: { type: "doc", content: [{ type: "paragraph" }] },
+    });
+
+    expect(readWindowUnsyncedEdits()).toEqual([]);
   });
 });
 
