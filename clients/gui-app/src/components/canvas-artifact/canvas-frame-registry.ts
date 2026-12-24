@@ -40,16 +40,24 @@ const EMPTY_FRAME: CanvasSelectionFrame = {
 };
 
 /**
- * The board's adopted text while its revision matches the served `sha256`
- * and its source is read under the same authority, else null. Checking
- * retires stale text without clearing it.
+ * A frame's adopted text when it is of `sha256` and the frame's source is read
+ * under the authority the text was derived under, else null. Checking retires
+ * stale text without clearing it.
  */
-export function adoptedFrameText(frame: CanvasSelectionFrame): string | null {
-  return frame.adoptedText !== null &&
-    frame.adoptedText.sha256 === frame.sha256 &&
-    frame.adoptedText.authority === canvasSourceAuthority(frame.source)
-    ? frame.adoptedText.text
+export function adoptedTextAt(
+  { adoptedText, source }: Pick<CanvasSelectionFrame, "adoptedText" | "source">,
+  sha256: string | null,
+): string | null {
+  return adoptedText !== null &&
+    adoptedText.sha256 === sha256 &&
+    adoptedText.authority === canvasSourceAuthority(source)
+    ? adoptedText.text
     : null;
+}
+
+/** The board's adopted text while its revision matches the served `sha256`. */
+export function adoptedFrameText(frame: CanvasSelectionFrame): string | null {
+  return adoptedTextAt(frame, frame.sha256);
 }
 
 export interface CanvasCommentView {
@@ -81,6 +89,7 @@ export class CanvasFrameRegistry {
   private readonly frames = new Map<string, CanvasSelectionFrame>();
   private adoptedTexts: ReadonlyMap<string, string> = new Map();
   private readonly listeners = new Set<() => void>();
+  private readonly reloads = new Map<string, Set<() => void>>();
   private version = 0;
   view: CanvasCommentView | null = null;
   setView(view: CanvasCommentView | null): void {
@@ -94,6 +103,16 @@ export class CanvasFrameRegistry {
   readonly getSnapshot = (): number => this.version;
   readonly getAdoptedTexts = (): ReadonlyMap<string, string> =>
     this.adoptedTexts;
+  /** A board can be mounted twice, on the canvas and in full screen. */
+  addReload(path: string, reload: () => void): () => void {
+    const reloads = this.reloads.get(path) ?? new Set();
+    this.reloads.set(path, reloads.add(reload));
+    return () => reloads.delete(reload);
+  }
+  /** Loads the board's page again from its file. */
+  reload(path: string): void {
+    this.reloads.get(path)?.forEach((reload) => reload());
+  }
   get(path: string): CanvasSelectionFrame {
     return this.frames.get(path) ?? EMPTY_FRAME;
   }

@@ -667,6 +667,13 @@ export class SandboxBridgeHost {
     );
   }
 
+  /** Takes back a stamped tid that its source never got. */
+  unstampTid(params: { readonly tid: string }): Promise<boolean> {
+    return this.canvasRequest("unstamp-tid", params).then(
+      (result) => result?.unstamped === true,
+    );
+  }
+
   /** Moves live source markers past an adopted splice by its length delta. */
   shiftMarkers(params: {
     readonly at: number;

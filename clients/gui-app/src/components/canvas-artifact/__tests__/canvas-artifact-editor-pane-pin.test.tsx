@@ -264,6 +264,7 @@ describe("an unanswered Canvas pin after the tile remounts", () => {
         }),
         "epic.createCommentThread": keyed("epic.createCommentThread", () => ({
           threadId: `thread-${++threads}`,
+          commentId: "comment-1",
         })),
       }));
       onTestFinished(() => host.dispose());

@@ -645,6 +645,11 @@ const methodCensus: readonly (readonly [
     },
   ],
   [
+    "src/lib/comments/pending-comment-sender.ts",
+    "Task session comment sends that outlive their surface",
+    { "epic.createCommentThread": 1 },
+  ],
+  [
     "src/components/layout/tabs/use-strip-tab-item.ts",
     "Tab-requester exception and press failure label",
     { "epic.updateTitle": 2 },

@@ -191,7 +191,7 @@ beforeEach(() => {
         if (writeNotStartedMethod === "epic.createCommentThread") {
           throw writeNotStartedWireAnswer("epic.createCommentThread");
         }
-        return { threadId: "unexpected-thread" };
+        return { threadId: "unexpected-thread", commentId: COMMENT_ID };
       },
       "epic.listCommentThreads": () => {
         threadListReads += 1;

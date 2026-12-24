@@ -420,6 +420,15 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     element.setAttribute("data-tid", params.tid);
     return { stamped: true };
   };
+  // The page's script can have copied the element since, with its id.
+  const unstampTid = (params: Record<string, unknown>) => {
+    if (typeof params.tid !== "string") return { unstamped: false };
+    for (const element of document.querySelectorAll(
+      `[data-tid="${CSS.escape(params.tid)}"]`,
+    ))
+      element.removeAttribute("data-tid");
+    return { unstamped: true };
+  };
   const navigate = (
     params: Record<string, unknown>,
   ): Record<string, unknown> | null => {
@@ -468,6 +477,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     },
     "traycer/canvas/reveal-element": revealElement,
     "traycer/canvas/stamp-tid": stampTid,
+    "traycer/canvas/unstamp-tid": unstampTid,
     "traycer/canvas/shift-markers": shiftMarkers,
     "traycer/canvas/navigate": navigate,
     "traycer/canvas/set-mode": (params) => {

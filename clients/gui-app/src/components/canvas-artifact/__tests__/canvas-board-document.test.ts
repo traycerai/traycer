@@ -1,6 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { parseHtmlSource } from "@traycer/html-source";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
+import {
+  clearCommentIds,
+  noteStampedTid,
+} from "@/lib/comments/board-file-order";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import {
   canvasSourceElement,
@@ -65,6 +69,17 @@ describe("canvasSourceElement", () => {
     const found = canvasSourceElement(board, pageElement({ tid: "lead" }));
     expect(found?.tagName).toBe("p");
     expect(found?.effectiveTid).toBe("lead");
+  });
+
+  it("finds an element by its place while its tid is only on the live page", () => {
+    noteStampedTid("live-only");
+    onTestFinished(clearCommentIds);
+
+    const found = canvasSourceElement(board, {
+      ...byMarker(PAGE, "<p>Plain", "p"),
+      tid: "live-only",
+    });
+    expect(found?.startTag?.start).toBe(PAGE.indexOf("<p>Plain"));
   });
 
   it("finds an element without a tid by its source offset and tag", () => {
