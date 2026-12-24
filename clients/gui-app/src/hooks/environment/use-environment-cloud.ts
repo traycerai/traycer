@@ -25,6 +25,7 @@ import {
   readConfigurationHistory,
   readConfigurationHostSummaries,
   type EnvironmentHostSummaries,
+  type IdleSandboxes,
 } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   writeConfigurationItemForHost,
@@ -341,6 +342,7 @@ export function beginEnvironmentItemWriteForHost(
 export interface EnvironmentCloudAnswers {
   readonly hostList: (
     environmentId: string,
+    idleSandboxes: IdleSandboxes,
   ) => Promise<EnvironmentHostSummaries>;
   readonly history: (
     request: EnvironmentHistoryRequest,
@@ -354,12 +356,13 @@ export function beginEnvironmentCloudAnswers(
   return {
     // Every reader of a host list sends it here, so each read is ordered
     // against version-policy answers whichever query observer sent it.
-    hostList: async (environmentId) => {
+    hostList: async (environmentId, idleSandboxes) => {
       const readOrder = noteHostListReadStarted();
       const answer = await readOnOperation(
         cloud,
         "environment.host.list",
-        (bound) => readConfigurationHostSummaries(bound, environmentId),
+        (bound) =>
+          readConfigurationHostSummaries(bound, environmentId, idleSandboxes),
       );
       return withAnsweredVersionPolicies(answer, readOrder);
     },
