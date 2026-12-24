@@ -1486,27 +1486,30 @@ describe("Activity's rows for what admins decided", () => {
       askedBy: { person: null, bot: null },
       asked: "someone",
     },
-  ])("names the admin even when their agent carried the decision, and says on hover whose change it was: $from", async ({ askedBy, asked }) => {
-    const table = await openSeenActivity(new SkillStoreShell(), {
-      skills: [],
-      decisions: [
-        skillDecision({
-          at: today(11, 0),
-          kind: "change",
-          outcome: "accepted",
-          skillId: "notes",
-          by: { ...byAgent({ name: "Reviewer" }), person: "Ada" },
-          askedBy,
-        }),
-      ],
-    });
-    const [row] = rowsOf(table);
+  ])(
+    "names the admin even when their agent carried the decision, and says on hover whose change it was: $from",
+    async ({ askedBy, asked }) => {
+      const table = await openSeenActivity(new SkillStoreShell(), {
+        skills: [],
+        decisions: [
+          skillDecision({
+            at: today(11, 0),
+            kind: "change",
+            outcome: "accepted",
+            skillId: "notes",
+            by: { ...byAgent({ name: "Reviewer" }), person: "Ada" },
+            askedBy,
+          }),
+        ],
+      });
+      const [row] = rowsOf(table);
 
-    expect(readRow(row).who).toBe("Ada");
-    expect(tooltipTextNear(within(row).getByText("Ada"))).toBe(
-      `Change from ${asked} · Accepted by Ada`,
-    );
-  });
+      expect(readRow(row).who).toBe("Ada");
+      expect(tooltipTextNear(within(row).getByText("Ada"))).toBe(
+        `Change from ${asked} · Accepted by Ada`,
+      );
+    },
+  );
 
   it("shows an accepted change before and after, a declined one before beside declined, an accepted removal as the skill was, and nothing for a declined one", async () => {
     const shell = new SkillStoreShell();
