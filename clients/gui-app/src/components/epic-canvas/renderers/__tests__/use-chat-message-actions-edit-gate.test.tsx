@@ -1,6 +1,7 @@
 import { useReducer, type ReactNode } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
@@ -109,6 +110,7 @@ function inputWith(
     activeInlineEdit: null,
     canModifyMessages: true,
     agentInstalling: false,
+    agentInstallRefusal: () => null,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,
@@ -398,6 +400,8 @@ describe("an open edit while the chat's agent is being installed", () => {
         return useChatMessageActions({
           ...input,
           agentInstalling: props.agentInstalling,
+          agentInstallRefusal: () =>
+            props.agentInstalling ? "Preparing Codex… 40%" : null,
           dispatchUi,
           activeInlineEdit: ui.inlineEdit,
           revertOnEditOpen: ui.revertOnEditOpen,
@@ -428,16 +432,24 @@ describe("an open edit while the chat's agent is being installed", () => {
     ["Revert", (question: RevertAnswers) => question.onRevert(true)],
     ["Don't revert", (question: RevertAnswers) => question.onDontRevert()],
   ] as const)(
-    "sends nothing when %s answers a question asked before the install began",
+    "says why and keeps the edit when %s answers a question asked before the install began",
     (_name, answer) => {
       const { editUserMessage, result, rerender } = askRevertQuestion();
       rerender({ agentInstalling: true });
+      const toastsBefore = toast.getToasts().length;
 
       act(() => {
         answer(result.current.revertOnEdit);
       });
 
       expect(editUserMessage).not.toHaveBeenCalled();
+      expect(toast.getToasts().slice(toastsBefore)).toEqual([
+        expect.objectContaining({ title: "Preparing Codex… 40%" }),
+      ]);
+      expect(result.current.revertOnEdit.open).toBe(false);
+      const actions = result.current.messageActionsFor(rowFor("m-1"));
+      if (actions?.type !== "user") throw new Error("Expected user actions");
+      expect(actions.editing).not.toBeNull();
     },
   );
 

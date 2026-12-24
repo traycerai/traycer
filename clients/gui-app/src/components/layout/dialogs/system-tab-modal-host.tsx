@@ -31,6 +31,10 @@ import {
 } from "@/stores/tabs/system-overlay-registry";
 import { LEADER_SCOPE_SETTINGS } from "@/lib/keybindings/leader-scope";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
+import {
+  historyRightActionsKey,
+  useMobileHeaderStore,
+} from "@/stores/layout/mobile-header-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useRulesEditLifetime } from "@/components/settings/panels/permissions/rules-edit-store";
 
@@ -180,7 +184,9 @@ export function SystemTabModalSurface(
       headerActions={
         active.kind === "settings" ? (
           <SoundtrackPlaybackControls placement="settings-modal" />
-        ) : null
+        ) : (
+          <HistoryModalHeaderActions />
+        )
       }
       promote={
         promotion === null || onPromote === null
@@ -209,6 +215,13 @@ export function SystemTabModalSurface(
     >
       <SystemTabModalBody active={active} onClose={onClose} />
     </PromotableModalFrame>
+  );
+}
+
+/** What History puts in this header in a window as narrow as a phone. */
+function HistoryModalHeaderActions(): ReactNode {
+  return useMobileHeaderStore((state) =>
+    state.rightActionEntries.get(historyRightActionsKey("modal")),
   );
 }
 

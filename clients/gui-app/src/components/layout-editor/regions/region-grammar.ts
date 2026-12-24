@@ -22,7 +22,7 @@ import type {
  *
  * A section is not written per region anywhere: a region declares its rows in
  * the fixed grammar order and one renderer draws them, which is what keeps the
- * docked inspector and the full-width `Settings > Layout` host the same form
+ * docked inspector and the full-width Layout tab in Settings the same form
  * (L-03). Every row is generic over the region id, so a row naming a key the
  * region does not have is a compile error rather than a runtime test.
  *
@@ -44,10 +44,17 @@ export const SURFACE_GROUPS: ReadonlyArray<{
 }> = [
   { id: "topBar", label: "Task tabs" },
   { id: "sidebar", label: "Sidebar" },
-  { id: "chat", label: "Agent" },
+  { id: "chat", label: "Conversation" },
   { id: "composer", label: "Composer" },
   { id: "statusBar", label: "Usage and resources" },
 ];
+
+/** A surface's name, wherever it is written: the form, Settings, search. */
+export function surfaceGroupLabel(id: SurfaceGroupId): string {
+  const surface = SURFACE_GROUPS.find((group) => group.id === id);
+  if (surface === undefined) throw new Error(`no layout surface "${id}"`);
+  return surface.label;
+}
 
 /**
  * What a right-click on a customizable element offers (L-19).

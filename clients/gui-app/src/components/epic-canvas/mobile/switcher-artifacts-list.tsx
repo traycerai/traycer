@@ -53,10 +53,16 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { displayTitle } from "@/lib/display-title";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
-import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import {
+  projectionDisplaysArtifactRecords,
+  projectionHasArtifactRecords,
+} from "@/lib/registries/artifact-index-seam";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type {
   ArtifactIndexSession,
   IndexLevelWindow,
@@ -136,9 +142,12 @@ interface SwitcherArtifactListProps extends SwitcherListProps {
 /** The header is shared by the projected and indexed artifact lists. */
 export function SwitcherArtifactsList(props: SwitcherListProps) {
   const { epicId, tabId, onClose } = props;
-  const session = useArtifactIndexSession();
-  const projected = useEpicStore(projectionHasArtifactRecords);
+  const session = useArtifactIndexDisplaySession();
+  const active = useArtifactIndexSession();
+  const projected = useEpicStore(projectionDisplaysArtifactRecords);
   const hasSource = session !== null || projected;
+  const hasCurrentSource =
+    useEpicStore(projectionHasArtifactRecords) || active !== null;
   const canMutate = isEditableRole(useEpicPermissionRole());
   // Read once here: a subscription per row adds up in a long list.
   const pressOpensMenu = useCoarsePointer();
@@ -195,7 +204,7 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
           ) : null
         }
         action={
-          hasSource && canMutate ? (
+          hasCurrentSource && canMutate ? (
             <SwitcherNewArtifactMenu
               epicId={epicId}
               tabId={tabId}

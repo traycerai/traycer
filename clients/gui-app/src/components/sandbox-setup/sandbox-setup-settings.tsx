@@ -126,8 +126,11 @@ function SettingsReviewRequest(props: {
       ),
   );
   useEffect(() => {
-    if (gone) useSettingsSearchStore.getState().clearReveal();
-  }, [gone]);
+    if (!gone) return;
+    const { pendingReveal, clearReveal } = useSettingsSearchStore.getState();
+    // Only this one: the person can have asked for something else since.
+    if (pendingReveal?.requestedAt === requestedAt) clearReveal(pendingReveal);
+  }, [gone, requestedAt]);
   return null;
 }
 

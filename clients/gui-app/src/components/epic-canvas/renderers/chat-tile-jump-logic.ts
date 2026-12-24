@@ -658,7 +658,10 @@ export interface ReplyQuoteIndex {
   /** Every row of the chat is held: a miss means the message is gone. */
   readonly complete: boolean;
   readonly blockIds: ReadonlySet<string>;
-  /** Row ids, the durable ids assistant rows keep, and the skeleton's rows. */
+  /**
+   * Row ids, the durable ids assistant rows keep, and, once `complete`, the
+   * skeleton's rows: until then no miss is read from this set.
+   */
   readonly messageIds: ReadonlySet<string>;
   readonly sends: ReadonlyArray<{
     readonly blockId: string;
@@ -702,6 +705,14 @@ function personAuthorOf(message: ChatMessageModel): string | null {
   if (userId === undefined) return null;
   const label = message.senderLabel?.trim() ?? "";
   return label === userId ? "" : label;
+}
+
+function skeletonRowIds(
+  transcriptWindow: TranscriptWindow | null,
+): ReadonlyArray<string> {
+  return (transcriptWindow?.skeleton ?? []).flatMap((entry) =>
+    entry === undefined ? [] : [entry.rowId],
+  );
 }
 
 export function buildReplyQuoteIndex(
@@ -757,11 +768,12 @@ export function buildReplyQuoteIndex(
       }
     }
   }
-  for (const entry of transcriptWindow?.skeleton ?? []) {
-    if (entry !== undefined) messageIds.add(entry.rowId);
+  const complete = replyQuoteRowsComplete(transcriptWindow);
+  if (complete) {
+    for (const rowId of skeletonRowIds(transcriptWindow)) messageIds.add(rowId);
   }
   return {
-    complete: replyQuoteRowsComplete(transcriptWindow),
+    complete,
     blockIds,
     messageIds,
     sends,

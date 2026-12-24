@@ -10,7 +10,7 @@ import {
 } from "@/lib/chats/chat-clone-registry";
 import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import type { SandboxAgentRemedies } from "@/lib/sandboxes/sandbox-agent-refusal";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 
 /**
  * What a chat bound to a sandbox offers beside "Choose a model" when its
@@ -68,7 +68,7 @@ export function useBoundSandboxRemedies(input: {
           }
         : undefined,
       onCancelMessage,
-      onDetails: () => openSandboxDetails(sandbox.id),
+      onDetails: () => requestSandboxPage(sandbox.id, null),
     };
   }, [
     chatId,

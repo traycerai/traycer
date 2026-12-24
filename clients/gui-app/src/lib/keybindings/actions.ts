@@ -651,8 +651,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     secondaryTerminalPolicy: undefined,
     // The footer is never drawn in the installed mobile app - its header keeps
     // the usage gauge and the resource monitor - so the placement this flips
-    // has only one reachable value there. See the Layout page's own mobile
-    // collapse (`layout-settings-panel.tsx`), which states the same fact.
+    // has only one reachable value there.
     desktopOnly: true,
   },
   "app.tabs.vertical.toggle": {

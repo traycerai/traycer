@@ -16,7 +16,7 @@ import {
  * list does not name them. The list's last fallback is the bare user id,
  * which names nobody a reader knows, so it reads `null` too.
  */
-function collaboratorDisplayName(
+export function collaboratorDisplayName(
   rows: ReadonlyArray<EpicCollaboratorView>,
   userId: string | null,
 ): string | null {

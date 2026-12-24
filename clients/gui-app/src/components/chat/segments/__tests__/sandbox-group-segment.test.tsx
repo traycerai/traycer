@@ -78,7 +78,12 @@ import { teamSubscription } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import { serveEnvironmentList } from "@/hooks/sandboxes/__tests__/sandbox-environment-list-fixture";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { closeSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -277,7 +282,8 @@ beforeEach(() => {
     }),
   });
   useSandboxUsageNavigation.setState({ request: null });
-  closeSandboxDetails();
+  clearSandboxPageRequest();
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   resetSandboxesPage();
   useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
   useStagedSandboxStore.setState({ bySurface: {} });
@@ -299,6 +305,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearSandboxPageRequest();
+  setSystemTabModalApi(null);
   useToolOpenStore.getState().reset(TILE);
   useGuestResourceReadings.setState({
     byHost: new Map(),
@@ -1245,9 +1253,14 @@ describe("the sandbox card", () => {
       expect(
         within(failure).getByRole("button", { name: "Retry" }),
       ).toBeDefined();
-      expect(
+      await userEvent.click(
         within(failure).getByRole("button", { name: "Details" }),
-      ).toBeDefined();
+      );
+      expect(useSandboxPageRequestStore.getState().request).toEqual({
+        sandboxId,
+        created: null,
+        returnTo: null,
+      });
       expect(buttonsOf("viewer")).toEqual([`View usage for ${sandboxId}`]);
       expect(region("viewer").queryByRole("alert")).toBeNull();
     },
@@ -1298,7 +1311,7 @@ describe("the sandbox card", () => {
     await region(sandboxId).findByRole("button", {
       name: `View usage for ${sandboxId}`,
     });
-    // The idle-only destroy Settings sends for a sandbox it saw resting.
+    // The guarded destroy Settings sends for a sandbox it saw resting.
     const { result } = renderHook(() => useSandboxDestroy(sandbox), {
       wrapper: ({ children }) => (
         <QueryClientProvider client={queryClient}>
@@ -1307,7 +1320,7 @@ describe("the sandbox card", () => {
       ),
     });
 
-    act(() => result.current.mutate({ idleOnly: true, startedBy: "u1" }));
+    act(() => result.current.mutate({ startedBy: "u1", guard: "idle" }));
 
     expect((await region(sandboxId).findByRole("status")).textContent).toBe(
       `Skipped ${sandboxId} · no longer idle, left as it is`,

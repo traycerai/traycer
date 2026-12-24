@@ -1578,6 +1578,18 @@ html[data-chips-as-twins]
     "SFMono-Regular", "SF Mono", "Cascadia Code", "Roboto Mono", ui-monospace,
     monospace;
 
+  --shell-gap: 6px;
+
+  --radius: 0.375rem;
+}
+
+/*
+ * Worked out from a theme's tokens, so declared again wherever one theme is
+ * painted on a subtree (`ThemeScope`): an inherited value is already the
+ * window's colour.
+ */
+:root,
+[data-theme-scope] {
   --app-background: var(--background);
   --app-canvas: var(--canvas);
   /* Reflect at black so AMOLED also has a distinct ground. */
@@ -1585,9 +1597,27 @@ html[data-chips-as-twins]
     oklch(from var(--canvas) max(calc(l - 0.08), calc(0.08 - l)) c h),
     oklch(from var(--canvas) max(calc(l - 0.18), calc(0.18 - l)) c h)
   );
-  --shell-gap: 6px;
+}
 
-  --radius: 0.375rem;
+/*
+ * The scheme of a `ThemeScope`, here and not as its inline style. For iOS 17.4
+ * the phone build turns `light-dark()` into variables that only a stylesheet's
+ * `color-scheme` sets, so an inline one would leave the subtree in the window's
+ * colours there.
+ */
+[data-theme-scope="light"] {
+  color-scheme: light;
+}
+[data-theme-scope="dark"] {
+  color-scheme: dark;
+}
+/*
+ * What the window has under everything: the theme's background, on the page
+ * colour of its scheme. A theme's colours can be see-through, and without this
+ * the surface the scope stands on would show in it.
+ */
+[data-theme-scope] {
+  background: linear-gradient(var(--background), var(--background)) Canvas;
 }
 
 :root.dark {
@@ -1679,6 +1709,15 @@ html[data-chips-as-twins]
 /* Bottom sheets that follow the keyboard use the same curve as the shell. */
 .traycer-native-keyboard [data-slot="sheet-content"][data-side="bottom"] {
   transition: bottom 250ms cubic-bezier(0.38, 0.7, 0.125, 1);
+}
+
+/* The same for a drawer, beside the transition `vaul` closes and drags with. */
+.traycer-native-keyboard
+  [data-slot="drawer-content"][data-vaul-drawer-direction="bottom"] {
+  transition:
+    transform 0.5s cubic-bezier(0.32, 0.72, 0, 1),
+    bottom 250ms cubic-bezier(0.38, 0.7, 0.125, 1),
+    height 250ms cubic-bezier(0.38, 0.7, 0.125, 1);
 }
 
 @theme inline {
@@ -1890,6 +1929,11 @@ html[data-chips-as-twins]
   --color-card: var(--card);
   --color-foreground: var(--foreground);
   --color-shell-ground: var(--shell-ground);
+  /* The empty part of a usage bar. */
+  --color-usage-track: light-dark(
+    color-mix(in oklab, var(--muted-foreground) 35%, transparent),
+    color-mix(in oklab, var(--muted-foreground) 40%, transparent)
+  );
   --color-canvas: var(--canvas);
   --color-canvas-foreground: var(--canvas-foreground);
   --color-canvas-border: var(--canvas-border);

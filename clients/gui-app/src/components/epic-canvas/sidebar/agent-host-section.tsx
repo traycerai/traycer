@@ -67,7 +67,7 @@ import { sandboxIdleClockRuns } from "@/lib/sandboxes/sandbox-status-row";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicLeftPanelStore } from "@/stores/epics/left-panel-store";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import {
   tabSurfaceKey,
   useSurfaceHostSelectionStore,
@@ -367,7 +367,7 @@ function HostActions(props: {
         type="button"
         size="xs"
         variant="ghost"
-        onClick={() => openSandboxDetails(sandbox.id)}
+        onClick={() => requestSandboxPage(sandbox.id, null)}
       >
         {DETAILS}
       </Button>

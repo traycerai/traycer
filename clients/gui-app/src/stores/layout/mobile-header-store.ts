@@ -73,6 +73,17 @@ export function epicTabRightActionsKey(tabId: string): string {
   return `epic-tab:${tabId}`;
 }
 
+/** The page's header on a phone, or the modal's in a narrowed window. */
+export type HistoryHeaderPlace = "page" | "modal";
+
+/**
+ * Key for History's header actions. The page can stay mounted under the
+ * modal, so each registers for its own header.
+ */
+export function historyRightActionsKey(place: HistoryHeaderPlace): string {
+  return `history:${place}`;
+}
+
 export const useMobileHeaderStore = create<MobileHeaderState>((set) => ({
   rightActionEntries: new Map<string, ReactNode>(),
   registerRightActions: (key, node) => {

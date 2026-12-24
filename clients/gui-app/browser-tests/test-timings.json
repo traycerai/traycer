@@ -156,7 +156,7 @@
   "browser-tests/file-version-toolbar.spec.ts": 5.4,
   "browser-tests/focused-view-no-queue.spec.ts": 10.1,
   "browser-tests/global-css-rules.spec.ts": 1.9,
-  "browser-tests/history-factory-phone.spec.ts": 3.6,
+  "browser-tests/history-phone.spec.ts": 3.6,
   "browser-tests/host-auto-update-row.spec.ts": 23.6,
   "browser-tests/host-identity-card-layout.spec.ts": 4.1,
   "browser-tests/host-overview-tabs-wrap.spec.ts": 2.9,
