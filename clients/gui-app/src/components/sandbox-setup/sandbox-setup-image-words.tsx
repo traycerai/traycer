@@ -15,6 +15,7 @@ const tones: Record<SandboxSetupImageStatus["kind"], string> = {
   ready: "text-success-foreground",
   failed: "text-destructive",
   replaced: "text-muted-foreground",
+  cancelled: "text-muted-foreground",
 };
 
 /** How an image is doing, in words behind the mark that says it at a glance. */
@@ -46,6 +47,7 @@ function ImageMark(props: { readonly kind: SandboxSetupImageStatus["kind"] }) {
     case "failed":
       return <X aria-hidden className="me-1.5 inline size-3.5" />;
     case "replaced":
+    case "cancelled":
       return null;
   }
 }

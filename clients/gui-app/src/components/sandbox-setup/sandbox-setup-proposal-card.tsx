@@ -4,6 +4,7 @@ import {
   type SandboxSetupRefusal,
   type SandboxSetupVersionIntent,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
+import type { AskSandboxSetupBot } from "@/hooks/sandbox-setup/use-ask-bot-to-fix-setup";
 import { useSandboxSetupEnvironment } from "@/hooks/sandbox-setup/use-sandbox-setup-environment";
 import {
   isSandboxSetupOn,
@@ -44,12 +45,6 @@ import {
   SandboxSetupVersionCard,
 } from "./sandbox-setup-version-card";
 import { useSandboxSetupSaveFacts } from "./use-sandbox-setup-save-facts";
-
-/**
- * Asks the bot for `prompt`, and says whether its chat took it: a prompt that
- * opens a new chat instead is not taken here.
- */
-export type AskSandboxSetupBot = (prompt: string) => boolean;
 
 interface SandboxSetupProposalCardProps {
   readonly environmentId: string;
@@ -192,6 +187,7 @@ function ReadProposalCard(
         evidence={evidence}
         repositories={repositories}
         settings={settings}
+        ask={askOf(source, { environmentId, os: version.os })}
         readFailed={props.readFailed}
       />
     );
@@ -402,6 +398,13 @@ function useStaleReason(
   };
 }
 
+function askOf(
+  source: SandboxSetupProposalCardProps["source"],
+  target: SandboxSetupTarget,
+): AskSandboxSetupBot | undefined {
+  return source.kind === "transcript" ? source.askFor?.(target) : undefined;
+}
+
 /** Asks the bot once: a second press while it works would only repeat it. */
 function useAskSetupBot(
   source: SandboxSetupProposalCardProps["source"],
@@ -411,10 +414,12 @@ function useAskSetupBot(
   readonly asked: boolean;
 } {
   const [asked, setAsked] = useState(false);
-  const ask =
-    source.kind === "transcript" ? source.askFor?.(target) : undefined;
+  const ask = askOf(source, target);
   return {
-    ask: ask === undefined ? undefined : (prompt) => setAsked(ask(prompt)),
+    ask:
+      ask === undefined
+        ? undefined
+        : (prompt) => setAsked(ask.send(prompt, null) === "taken"),
     asked,
   };
 }

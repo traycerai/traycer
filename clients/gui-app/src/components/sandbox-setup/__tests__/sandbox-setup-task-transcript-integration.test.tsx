@@ -71,8 +71,10 @@ import type {
 } from "@traycer/protocol/host/sandbox-setup";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type {
+  SandboxSetupApproval,
   SandboxSetupBuild,
   SandboxSetupBuildLogPage,
+  SandboxSetupServerResult,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { sha256Hex } from "@/lib/composer/landing-image-store";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
@@ -103,6 +105,7 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import type { NextStepSend } from "@/components/chat/segments/next-steps-action-group";
 import { SandboxSetupTranscriptContext } from "../sandbox-setup-transcript-context";
 import { SandboxSetupTaskTranscript } from "../sandbox-setup-task-transcript";
 import { SandboxSetupSettingsSection } from "../sandbox-setup-settings";
@@ -170,8 +173,10 @@ const state = vi.hoisted(() => ({
   /** Answers for one version each, ahead of `versionRead`. */
   versionReads: new Map<unknown, SandboxSetupProposalRead>(),
   chatSession: null as ChatSessionStoreHandle | null,
+  canEdit: true,
   originClient: {},
-  hostClient: {} as object | null,
+  /** The default host's client; the chat runs on another host. */
+  hostClient: null as object | null,
   hostBinding: null as {
     readonly auth: {
       readonly environmentCloud: () => EnvironmentCloud;
@@ -181,6 +186,9 @@ const state = vi.hoisted(() => ({
       }>;
     };
     readonly directory: { findById: (hostId: string) => object | null };
+    readonly hostClient: {
+      createRequesterForHostId: (hostId: string) => object;
+    };
   } | null,
   catalogue: null as SandboxCatalogue | null,
 }));
@@ -439,6 +447,7 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => state.hostBinding,
+  useHostClient: () => state.hostClient,
 }));
 
 vi.mock("@/lib/host/runtime", () => ({
@@ -446,7 +455,8 @@ vi.mock("@/lib/host/runtime", () => ({
   useOptionalHostClient: () => state.hostClient,
 }));
 
-vi.mock("@/hooks/host/use-host-query", () => ({
+vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/host/use-host-query")>()),
   useHostMutation: () => ({
     mutate: (variables: unknown) => state.recordMutations.push(variables),
   }),
@@ -462,7 +472,7 @@ vi.mock("@/components/diff/diff-content-primitive", () => ({
 function setupSettingsReply() {
   return {
     setup: { enabled: true, turnOnCount: 4 },
-    canEdit: true,
+    canEdit: state.canEdit,
     waiting: [],
     waitingRepositories: [],
     approved: state.approved,
@@ -472,6 +482,46 @@ function setupSettingsReply() {
 }
 
 const listSandboxes = vi.fn<() => Promise<SandboxListFetchResult>>();
+const cancelSandboxSetupBuild =
+  vi.fn<
+    (
+      environmentId: string,
+      approval: SandboxSetupApproval,
+    ) => Promise<SandboxSetupServerResult<{ buildIds: string[] }>>
+  >();
+const rebuildSandboxSetup =
+  vi.fn<
+    (
+      environmentId: string,
+      approval: SandboxSetupApproval,
+    ) => Promise<SandboxSetupServerResult<{ buildId: string }>>
+  >();
+const selectSandboxSetupBuild =
+  vi.fn<
+    (
+      environmentId: string,
+      buildId: string,
+      turnOnCount: number,
+    ) => Promise<
+      SandboxSetupServerResult<SandboxSetupApproval & { versionId: string }>
+    >
+  >();
+/** Every host's requests, which storing a build's log goes through. */
+const hostRequest =
+  vi.fn<
+    (
+      hostId: string,
+      method: string,
+      params: unknown,
+    ) => Promise<{ ok: boolean }>
+  >();
+
+function hostRequester(hostId: string) {
+  return {
+    requestWithOptions: (method: string, params: unknown) =>
+      hostRequest(hostId, method, params),
+  };
+}
 
 function makeSetupAuth() {
   listSandboxes.mockReset().mockImplementation(() =>
@@ -480,6 +530,22 @@ function makeSetupAuth() {
       response: { sandboxes: state.listedSandboxes ?? [] },
     }),
   );
+  cancelSandboxSetupBuild
+    .mockReset()
+    .mockResolvedValue({ kind: "ok", value: { buildIds: [] } });
+  rebuildSandboxSetup
+    .mockReset()
+    .mockResolvedValue({ kind: "ok", value: { buildId: "rebuilt" } });
+  selectSandboxSetupBuild.mockReset().mockResolvedValue({
+    kind: "ok",
+    value: {
+      os: "linux",
+      turnOnCount: 4,
+      approvalNumber: 4,
+      versionId: sandboxSetupProposalStamp.versionId,
+    },
+  });
+  hostRequest.mockReset().mockResolvedValue({ ok: true });
   const cloud: EnvironmentCloud = {
     authnBaseUrl: "https://auth.example.test",
     bearer: { kind: "cloud", getBearerToken: () => "setup-test-token" },
@@ -540,6 +606,9 @@ function makeSetupAuth() {
   return {
     environmentCloud: () => cloud,
     listSandboxes,
+    cancelSandboxSetupBuild,
+    rebuildSandboxSetup,
+    selectSandboxSetupBuild,
     listSandboxSetupBuilds: (_environmentId: string) => {
       state.buildListReads.push(_environmentId);
       return Promise.resolve({
@@ -689,12 +758,14 @@ beforeEach(() => {
   state.chatSession?.dispose();
   state.chatSession = null;
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  state.canEdit = true;
   state.originClient = {};
-  state.hostClient = {};
+  state.hostClient = hostRequester("default-host");
   state.catalogue = budgetCatalogue(480_000);
   state.hostBinding = {
     auth: makeSetupAuth(),
     directory: { findById: () => ({ hostId: "task-host" }) },
+    hostClient: { createRequesterForHostId: hostRequester },
   };
   localStorage.removeItem(LANDING_DRAFT_PERSIST_KEY);
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
@@ -1546,8 +1617,9 @@ describe("sandbox setup task transcript projection", () => {
     }
   });
 
-  it("opens Fix without a current host and restores its bounded log reference from the local draft", async () => {
+  it("asks a new chat to fix once its sandbox is gone, and restores its bounded log reference from the local draft", async () => {
     state.hostClient = null;
+    state.sandboxState = "released";
     const { versionId, repositories } = sandboxSetupProposalStamp;
     const buildId = "failed-build";
     const prior = outOfDateProposalRead();
@@ -1581,11 +1653,19 @@ describe("sandbox setup task transcript projection", () => {
     render(
       <TestRouterProvider>
         <QueryClientProvider client={client}>
-          <StampedSandboxSetupProposal
-            stamp={sandboxSetupProposalStamp}
-            nextStepActions={null}
-            findUnitId="failed-proposal"
-          />
+          <ChatTranscriptProvider
+            value={{
+              chatId: "creator-chat",
+              hostId: "task-host",
+              payerHostId: null,
+            }}
+          >
+            <StampedSandboxSetupProposal
+              stamp={sandboxSetupProposalStamp}
+              nextStepActions={null}
+              findUnitId="failed-proposal"
+            />
+          </ChatTranscriptProvider>
         </QueryClientProvider>
       </TestRouterProvider>,
     );
@@ -1593,7 +1673,7 @@ describe("sandbox setup task transcript projection", () => {
     // A failed current setup opens its line by itself.
     await screen.findByRole("button", { name: /Image did not build/ });
     const fixButton = await screen.findByRole("button", {
-      name: "Fix with an agent",
+      name: "Ask the bot to fix",
     });
     const draftOpened = nextActiveDraft();
     fireEvent.click(fixButton);
@@ -1626,7 +1706,7 @@ describe("sandbox setup task transcript projection", () => {
         content: [
           {
             type: "text",
-            text: "The build of this environment's setup failed. Fix it.",
+            text: "This setup's image did not build. Its log is attached. Fix the setup and propose it again.",
           },
         ],
       },
@@ -1866,7 +1946,18 @@ describe("a saved setup's line in the chat", () => {
     displayName: "Editor",
   };
   const otherVersionId = "55555555-5555-4555-8555-555555555555";
-  const onSend = vi.fn(() => true);
+  const onSend = vi.fn(
+    (_step: NextStepSend): boolean | Promise<boolean> => true,
+  );
+  /** Whether the chat takes a message, read when it renders. */
+  let canSend = true;
+  /** Renders the chat again, for a changed `canSend`. */
+  let renderAgain: () => void = () => undefined;
+
+  beforeEach(() => {
+    onSend.mockClear();
+    canSend = true;
+  });
 
   /** The stamped proposal, saved by `approver`, with `builds` for it. */
   function save(
@@ -1903,9 +1994,15 @@ describe("a saved setup's line in the chat", () => {
     state.builds = builds;
   }
 
-  function running(): SandboxSetupSettings["running"] {
+  /** Numbers the saved proposal, or leaves it from before versions had one. */
+  function numberVersion(versionNumber: number | undefined): void {
+    if (state.versionRead !== null)
+      state.versionRead.version.versionNumber = versionNumber;
+  }
+
+  function running(versionId: string): SandboxSetupSettings["running"] {
     return {
-      versionId: sandboxSetupProposalStamp.versionId,
+      versionId,
       approvalNumber: 3,
       buildNumber: 1,
       heldLock: null,
@@ -1943,7 +2040,7 @@ describe("a saved setup's line in the chat", () => {
       client.clear();
       vi.useRealTimers();
     });
-    render(
+    const tree = () =>
       transcriptTreeOf(
         true,
         "creator-chat",
@@ -1957,12 +2054,13 @@ describe("a saved setup's line in the chat", () => {
         >
           <StampedSandboxSetupProposal
             stamp={sandboxSetupProposalStamp}
-            nextStepActions={{ canSend: true, onSend }}
+            nextStepActions={{ canSend, onSend }}
             findUnitId="saved-proposal"
           />
         </ChatTranscriptProvider>,
-      ),
-    );
+      );
+    const { rerender } = render(tree());
+    renderAgain = () => rerender(tree());
     for (let step = 0; step < 20; step += 1) await advance(10);
     return screen.getByRole("button", { name: /^Setup (v4 · )?saved/ });
   }
@@ -2128,7 +2226,7 @@ describe("a saved setup's line in the chat", () => {
     "claims the tools only when it can: $when",
     async ({ frame, saved, status, says }) => {
       save(editor, [ready]);
-      state.running = running();
+      state.running = running(sandboxSetupProposalStamp.versionId);
       if (saved !== null && state.approved !== null)
         state.approved = { ...state.approved, versionId: saved };
       const line = await renderSaved();
@@ -2270,8 +2368,7 @@ describe("a saved setup's line in the chat", () => {
     // An approver's id is a uuid, so the viewer takes one to be them.
     setViewer(own);
     save(approver, [ready]);
-    if (state.versionRead !== null)
-      state.versionRead.version.versionNumber = versionNumber;
+    numberVersion(versionNumber);
     const line = await renderSaved();
 
     expect(line.textContent).toBe(`${verdict} Image ready`);
@@ -2294,6 +2391,646 @@ describe("a saved setup's line in the chat", () => {
 
     expect(line.textContent).toBe("Setup saved by Editor");
     expect(line.contains(screen.getByText("Image ready"))).toBe(false);
+  });
+
+  describe("its buttons", () => {
+    /** The image of the setup saved before this one: 6 min, 12 credits. */
+    const previous = savedBuild({
+      versionId: otherVersionId,
+      buildId: "previous",
+      state: "built",
+      approvalNumber: 2,
+      startedAt: NOW - 100 * MINUTE,
+      endedAt: NOW - 94 * MINUTE,
+      imageCreatedAt: NOW - 94 * MINUTE,
+      costMillicredits: 12_000,
+    });
+    const building = savedBuild({ state: "running", startedAt: NOW });
+    const failed = failedBuild({});
+    const cancelled = failedBuild({
+      failureKind: "cancelled",
+      stage: null,
+      failureMessage: "Cancelled",
+    });
+    const approval = { os: "linux", turnOnCount: 4, approvalNumber: 3 };
+
+    /** Renders the saved line, with its card open. */
+    async function openCard() {
+      const line = await renderSaved();
+      if (line.getAttribute("aria-expanded") === "false") fireEvent.click(line);
+      const shown = within(screen.getByRole("region", { name: /^Setup for / }));
+      return { line, shown };
+    }
+
+    async function press(button: HTMLElement): Promise<void> {
+      fireEvent.click(button);
+      await advance(10);
+    }
+
+    const button = (name: string) => screen.queryByRole("button", { name });
+
+    it.each([
+      {
+        when: "building, with one to go back to",
+        versionNumber: 4,
+        builds: [building, previous],
+        inUse: false,
+        effect:
+          "Cancel build keeps v4 saved but not in use. Going back to the previous setup also cancels it.",
+        log: true,
+        goBack: true,
+      },
+      {
+        when: "still queued, with none",
+        versionNumber: undefined,
+        builds: [savedBuild({})],
+        inUse: false,
+        effect: "Cancel build keeps this setup saved but not in use.",
+        log: false,
+        goBack: false,
+      },
+      {
+        when: "an image of it is in use",
+        versionNumber: 4,
+        builds: [building],
+        inUse: true,
+        effect: "Cancel build keeps the last image of v4 in use.",
+        log: true,
+        goBack: false,
+      },
+    ])(
+      "offers to cancel, saying what that leaves, while $when",
+      async ({ versionNumber, builds, inUse, effect, log, goBack }) => {
+        save(editor, builds);
+        numberVersion(versionNumber);
+        if (inUse) state.running = running(sandboxSetupProposalStamp.versionId);
+        const { shown } = await openCard();
+
+        expect(shown.getByText(/^Cancel build keeps/).textContent).toBe(effect);
+        expect(button("Cancel build")).not.toBeNull();
+        expect(button("Open log") !== null).toBe(log);
+        expect(button("Go back to the previous setup") !== null).toBe(goBack);
+      },
+    );
+
+    it("cancels the build once, and then offers to build the image", async () => {
+      save(editor, [building, previous]);
+      cancelSandboxSetupBuild.mockImplementationOnce(() => {
+        state.builds = [cancelled, previous];
+        return Promise.resolve({ kind: "ok", value: { buildIds: [] } });
+      });
+      const { line, shown } = await openCard();
+
+      await press(screen.getByRole("button", { name: "Cancel build" }));
+
+      expect(cancelSandboxSetupBuild.mock.calls).toEqual([
+        [sandboxSetupProposalStamp.environmentId, approval],
+      ]);
+      expect(line.textContent).toBe(
+        "Setup saved by Editor Image: not built · nothing uses this setup yet",
+      );
+      expect(shown.getByText("Saved, not in use")).toBeTruthy();
+      expect(shown.getByText("Not built")).toBeTruthy();
+      expect(button("Build image")).not.toBeNull();
+      expect(shown.getByText("about 6 min, 12 credits")).toBeTruthy();
+      expect(button("Cancel build")).toBeNull();
+    });
+
+    it.each([
+      {
+        what: "a build nobody was making",
+        running: null,
+        status: "Image: not built · nothing uses this setup yet",
+        pill: "Saved, not in use",
+        effect: "Sandboxes stay as they are until an image is built.",
+      },
+      {
+        what: "a rebuild of the setup in use",
+        running: sandboxSetupProposalStamp.versionId,
+        status: "Image: not built · the last one is still in use",
+        pill: "Saved",
+        effect: "The last image of this setup is still in use.",
+      },
+    ])(
+      "keeps the line shut, and not marked failed, for $what that was cancelled",
+      async ({ running: inUse, status, pill, effect }) => {
+        save(editor, [cancelled]);
+        if (inUse !== null) state.running = running(inUse);
+        const line = await renderSaved();
+
+        expect(line.getAttribute("aria-expanded")).toBe("false");
+        expect(line.textContent).toBe(`Setup saved by Editor ${status}`);
+        expect(line.querySelector(".lucide-check")).not.toBeNull();
+        expect(line.querySelector(".lucide-triangle-alert")).toBeNull();
+        fireEvent.click(line);
+        const shown = within(
+          screen.getByRole("region", { name: /^Setup for / }),
+        );
+        expect(shown.getByText(pill, { exact: true })).toBeTruthy();
+        expect(
+          shown.getByText(`The build was cancelled. ${effect}`),
+        ).toBeTruthy();
+      },
+    );
+
+    it.each([
+      {
+        answer: "a conflict",
+        reply: { kind: "refused" as const, status: 409 },
+        alert: null,
+        reads: 1,
+      },
+      {
+        answer: "no such route",
+        reply: { kind: "route-missing" as const },
+        alert: "Could not cancel the build.",
+        reads: 0,
+      },
+    ])(
+      "handles a cancel answered with $answer",
+      async ({ reply, alert, reads }) => {
+        save(editor, [building]);
+        cancelSandboxSetupBuild.mockResolvedValueOnce(reply);
+        const { line } = await openCard();
+        const before = state.buildListReads.length;
+
+        await press(screen.getByRole("button", { name: "Cancel build" }));
+
+        expect(state.buildListReads.length - before).toBe(reads);
+        expect(
+          screen.queryAllByRole("alert").map((shown) => shown.textContent),
+        ).toEqual(alert === null ? [] : [alert]);
+        expect(line.textContent).toContain("Image: building");
+      },
+    );
+
+    it.each([
+      { label: "Build image", build: cancelled },
+      { label: "Rebuild", build: failed },
+    ])(
+      "sends one rebuild for two presses of $label",
+      async ({ label, build }) => {
+        save(editor, [build]);
+        await openCard();
+        const start = screen.getByRole("button", { name: label });
+
+        act(() => {
+          fireEvent.click(start);
+          fireEvent.click(start);
+        });
+        await advance(10);
+
+        expect(rebuildSandboxSetup.mock.calls).toEqual([
+          [sandboxSetupProposalStamp.environmentId, approval],
+        ]);
+      },
+    );
+
+    it("asks before going back, and goes to the newest earlier setup that built", async () => {
+      const built = (buildId: string, overrides: Partial<WorkingBuild>) => ({
+        ...previous,
+        buildId,
+        ...overrides,
+      });
+      save(editor, [
+        failed,
+        built("same-version", {
+          versionId: sandboxSetupProposalStamp.versionId,
+        }),
+        built("not-earlier", { approvalNumber: 3 }),
+        built("never-numbered", { buildNumber: null }),
+        built("windows", { os: "windows" }),
+        failedBuild({
+          buildId: "failed-earlier",
+          versionId: otherVersionId,
+          approvalNumber: 2,
+        }),
+        previous,
+        built("older", { approvalNumber: 1 }),
+      ]);
+      numberVersion(4);
+      await openCard();
+
+      await press(
+        screen.getByRole("button", { name: "Go back to the previous setup" }),
+      );
+      expect(button("Go back to the previous setup")).toBeNull();
+      expect(button("Ask the bot to fix")).toBeNull();
+      expect(document.activeElement).not.toBe(document.body);
+
+      await press(screen.getByRole("button", { name: "Keep v4" }));
+      expect(button("Go back")).toBeNull();
+      expect(button("Ask the bot to fix")).not.toBeNull();
+      expect(selectSandboxSetupBuild).not.toHaveBeenCalled();
+
+      await press(
+        screen.getByRole("button", { name: "Go back to the previous setup" }),
+      );
+      await press(screen.getByRole("button", { name: "Go back" }));
+      expect(selectSandboxSetupBuild.mock.calls).toEqual([
+        [sandboxSetupProposalStamp.environmentId, "previous", 4],
+      ]);
+    });
+
+    const FREE =
+      "Its image already exists, so nothing is built and it costs nothing.";
+    const REBUILT = "Its image is built again: about 6 min, 12 credits.";
+    const LATER = "Running sandboxes switch back when it is ready.";
+
+    it.each([
+      {
+        when: "the earlier image can be reused",
+        reusable: true,
+        inUse: sandboxSetupProposalStamp.versionId,
+        here: false,
+        node: "26.14.0",
+        words: `${FREE} Running sandboxes switch back straight away.`,
+      },
+      {
+        when: "it cannot",
+        reusable: false,
+        inUse: sandboxSetupProposalStamp.versionId,
+        here: false,
+        node: "26.14.0",
+        words: `${REBUILT} ${LATER}`,
+      },
+      {
+        when: "the server does not say",
+        reusable: undefined,
+        inUse: sandboxSetupProposalStamp.versionId,
+        here: false,
+        node: "26.14.0",
+        words: `${REBUILT} ${LATER}`,
+      },
+      {
+        when: "the earlier setup, edited in Settings, is still in use",
+        reusable: true,
+        inUse: otherVersionId,
+        here: false,
+        node: null,
+        words: `${FREE} Running sandboxes keep the tools they have.`,
+      },
+      {
+        when: "this chat's sandbox is running",
+        reusable: true,
+        inUse: sandboxSetupProposalStamp.versionId,
+        here: true,
+        node: "26.14.0",
+        words: `${FREE} Running sandboxes switch back straight away, this one to node 26.14.0.`,
+      },
+      {
+        when: "it installs what is in use",
+        reusable: true,
+        inUse: sandboxSetupProposalStamp.versionId,
+        here: false,
+        node: "22",
+        words: `${FREE} Running sandboxes keep the tools they have.`,
+      },
+      {
+        when: "what it installs is not known",
+        reusable: true,
+        inUse: sandboxSetupProposalStamp.versionId,
+        here: true,
+        node: null,
+        words: `${FREE} Running sandboxes then use that setup's tools.`,
+      },
+    ])(
+      "says what going back does and costs when $when",
+      async ({ reusable, inUse, here, node, words }) => {
+        save(editor, [failed, { ...previous, imageReusable: reusable }]);
+        state.running = running(inUse);
+        const { version } = outOfDateProposalRead();
+        if (!("content" in version)) throw new Error("Expected content");
+        state.versionReads.set(otherVersionId, {
+          setup: { enabled: true, turnOnCount: 4 },
+          version: {
+            ...version,
+            versionId: otherVersionId,
+            content: {
+              ...version.content,
+              card: {
+                ...version.content.card,
+                installed:
+                  node === null
+                    ? []
+                    : [{ tool: "node", version: node, unpinned: false }],
+              },
+            },
+          },
+        });
+        if (here)
+          state.listedSandboxes = [
+            sandboxSummaryFixture({
+              hostId: "task-host",
+              environmentId: sandboxSetupEnvironmentId,
+              os: "linux",
+            }),
+          ];
+        const { shown } = await openCard();
+
+        await press(
+          screen.getByRole("button", { name: "Go back to the previous setup" }),
+        );
+
+        expect(
+          shown.getByText("Go back to the previous setup?").parentElement
+            ?.textContent,
+        ).toBe(`Go back to the previous setup? ${words}`);
+      },
+    );
+
+    it("keeps the confirm, and says so, when going back fails", async () => {
+      save(editor, [failed, previous]);
+      selectSandboxSetupBuild.mockResolvedValueOnce({
+        kind: "refused",
+        status: 409,
+      });
+      await openCard();
+      await press(
+        screen.getByRole("button", { name: "Go back to the previous setup" }),
+      );
+
+      await press(screen.getByRole("button", { name: "Go back" }));
+
+      expect(screen.getByRole("alert").textContent).toBe(
+        "Could not go back to the previous setup.",
+      );
+      await press(screen.getByRole("button", { name: "Keep this setup" }));
+      await press(
+        screen.getByRole("button", { name: "Go back to the previous setup" }),
+      );
+      expect(button("Go back")).not.toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    const refused = { kind: "refused" as const, status: 500 };
+
+    it.each([
+      {
+        what: "cancel",
+        builds: [building],
+        refuse: () => cancelSandboxSetupBuild.mockResolvedValueOnce(refused),
+        presses: ["Cancel build"],
+        says: "Could not cancel the build.",
+        next: [{ ...building, buildId: "next" }],
+      },
+      {
+        what: "rebuild",
+        builds: [failed],
+        refuse: () => rebuildSandboxSetup.mockResolvedValueOnce(refused),
+        presses: ["Rebuild"],
+        says: "Could not build the image.",
+        next: [{ ...failed, buildId: "next" }],
+      },
+      {
+        what: "go-back",
+        builds: [failed, previous],
+        refuse: () => selectSandboxSetupBuild.mockResolvedValueOnce(refused),
+        presses: ["Go back to the previous setup", "Go back"],
+        says: "Could not go back to the previous setup.",
+        next: [failed, { ...previous, buildId: "next" }],
+      },
+    ])(
+      "does not say of another build that a $what failed",
+      async ({ builds, refuse, presses, says, next }) => {
+        save(editor, builds);
+        refuse();
+        await openCard();
+        for (const name of presses)
+          await press(screen.getByRole("button", { name }));
+        expect(screen.getByRole("alert").textContent).toBe(says);
+
+        await poll(next);
+
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(button(presses[presses.length - 1])).not.toBeNull();
+      },
+    );
+
+    it("does not open an Image row with nothing under it", async () => {
+      save(editor, [failedBuild({ failureKind: "replaced", startedAt: null })]);
+      const { shown } = await openCard();
+
+      expect(
+        shown.getByText("Not built: a newer build took its place"),
+      ).toBeTruthy();
+      expect(shown.queryByRole("button", { name: /^Image/ })).toBeNull();
+    });
+
+    it.each([
+      { who: "a viewer who cannot edit setup", canEdit: false, saved: null },
+      {
+        who: "a setup with a newer one saved",
+        canEdit: true,
+        saved: otherVersionId,
+      },
+    ])("offers $who only the log", async ({ canEdit, saved }) => {
+      state.canEdit = canEdit;
+      save(editor, [failed, previous]);
+      if (saved !== null && state.approved !== null)
+        state.approved = { ...state.approved, versionId: saved };
+      await openCard();
+
+      expect(button("Open log")).not.toBeNull();
+      expect(button("Rebuild")).toBeNull();
+      expect(button("Ask the bot to fix")).toBeNull();
+      expect(button("Go back to the previous setup")).toBeNull();
+    });
+
+    it.each([
+      {
+        when: "the platform failed, not the script",
+        build: failedBuild({ failureKind: "platform" }),
+        sends: true,
+      },
+      { when: "there is no chat to ask", build: failed, sends: false },
+    ])("does not offer to ask the bot when $when", async ({ build, sends }) => {
+      canSend = sends;
+      save(editor, [build]);
+      await openCard();
+
+      expect(button("Rebuild")).not.toBeNull();
+      expect(button("Ask the bot to fix")).toBeNull();
+    });
+
+    /** The attached log: a header naming the build, then what it printed. */
+    function attachedLog(): Uint8Array<ArrayBuffer> {
+      const { versionId } = sandboxSetupProposalStamp;
+      const header = JSON.stringify({
+        versionId,
+        buildId: failed.buildId,
+        log: "end",
+      });
+      return new TextEncoder().encode(`${header}\n\nnpm ci\n`);
+    }
+
+    /** Presses the button, for a log that `stored` answers for. */
+    async function pressAsk(stored: Promise<{ ok: boolean }>) {
+      hostRequest.mockReturnValueOnce(stored);
+      state.logPages.set(null, {
+        text: "npm ci\n",
+        before: null,
+        detail: null,
+      });
+      save(editor, [failed, previous]);
+      await openCard();
+      const ask = screen.getByRole("button", { name: "Ask the bot to fix" });
+      fireEvent.click(ask);
+      return ask;
+    }
+
+    /** Waits for the log to reach a host. */
+    function logSent() {
+      // Reading, hashing and encoding the log take real and faked turns alike.
+      return act(() =>
+        vi.waitFor(() => expect(hostRequest).toHaveBeenCalled()),
+      );
+    }
+
+    async function askToFix(stored: Promise<{ ok: boolean }>) {
+      const ask = await pressAsk(stored);
+      await logSent();
+      return ask;
+    }
+
+    it("stores the log on the chat's host before asking the bot, and asks once", async () => {
+      let endRead: () => void = () => undefined;
+      const read = new Promise<void>((resolve) => {
+        endRead = resolve;
+      });
+      state.logReadGate = () => read;
+      let store: (reply: { ok: boolean }) => void = () => undefined;
+      const ask = await pressAsk(
+        new Promise((resolve) => {
+          store = resolve;
+        }),
+      );
+      await advance(10);
+      expect(ask.hasAttribute("disabled")).toBe(true);
+
+      endRead();
+      await logSent();
+      const bytes = attachedLog();
+      const hash = await sha256Hex(bytes);
+      expect(hostRequest.mock.calls[0]).toEqual([
+        "task-host",
+        "drafts.putBlob",
+        expect.objectContaining({ kind: "file", sha256: hash }),
+      ]);
+      await advance(10);
+      expect(onSend).not.toHaveBeenCalled();
+      const goBack = screen.getByRole("button", {
+        name: "Go back to the previous setup",
+      });
+      expect(goBack.hasAttribute("disabled")).toBe(true);
+
+      store({ ok: true });
+      await act(() => vi.waitFor(() => expect(onSend).toHaveBeenCalled()));
+      await advance(10);
+
+      expect(onSend).toHaveBeenCalledTimes(1);
+      const [[step]] = onSend.mock.calls;
+      expect(step.id).toBe(sandboxSetupProposalStamp.versionId);
+      expect(step.prompt).toBe(
+        "This setup's image did not build. Its log is attached. Fix the setup and propose it again.",
+      );
+      expect(step.file).toMatchObject({
+        hash,
+        fileName: "build-log.txt",
+        size: bytes.length,
+      });
+      expect(ask.hasAttribute("disabled")).toBe(true);
+      expect(goBack.hasAttribute("disabled")).toBe(false);
+    });
+
+    it.each([
+      {
+        when: "its chat refuses the message",
+        answer: false,
+        alerts: ["Could not ask the bot."],
+      },
+      {
+        when: "the person turns down the chat's own question",
+        answer: Promise.resolve(false),
+        alerts: [],
+      },
+    ])("can ask the bot again when $when", async ({ answer, alerts }) => {
+      onSend.mockReturnValueOnce(answer);
+      const ask = await askToFix(Promise.resolve({ ok: true }));
+      await act(() => vi.waitFor(() => expect(onSend).toHaveBeenCalled()));
+      await advance(10);
+
+      expect(
+        screen.queryAllByRole("alert").map((shown) => shown.textContent),
+      ).toEqual(alerts);
+      expect(ask.hasAttribute("disabled")).toBe(false);
+    });
+
+    it.each([
+      { when: "for the build it was about", next: null, disabled: true },
+      {
+        when: "not for a build that took its place",
+        next: failedBuild({ buildId: "rebuilt" }),
+        disabled: false,
+      },
+    ])(
+      "counts as asked once the person confirms in the chat, $when",
+      async ({ next, disabled }) => {
+        let confirm: (sent: boolean) => void = () => undefined;
+        onSend.mockReturnValueOnce(
+          new Promise((resolve) => {
+            confirm = resolve;
+          }),
+        );
+        const ask = await askToFix(Promise.resolve({ ok: true }));
+        await act(() => vi.waitFor(() => expect(onSend).toHaveBeenCalled()));
+        await advance(10);
+        expect(ask.hasAttribute("disabled")).toBe(false);
+
+        if (next !== null) await poll([next, previous]);
+        confirm(true);
+        await advance(10);
+
+        expect(ask.isConnected).toBe(true);
+        expect(ask.hasAttribute("disabled")).toBe(disabled);
+      },
+    );
+
+    it("says it could not ask when the chat stops taking messages meanwhile", async () => {
+      let store: (reply: { ok: boolean }) => void = () => undefined;
+      await askToFix(
+        new Promise((resolve) => {
+          store = resolve;
+        }),
+      );
+      canSend = false;
+      renderAgain();
+      expect(button("Ask the bot to fix")).toBeNull();
+
+      store({ ok: true });
+      await act(() =>
+        vi.waitFor(() =>
+          expect(screen.getByRole("alert").textContent).toBe(
+            "Could not ask the bot.",
+          ),
+        ),
+      );
+
+      expect(onSend).not.toHaveBeenCalled();
+    });
+
+    it("says it could not ask, and sends nothing, when the log is not stored", async () => {
+      await askToFix(Promise.resolve({ ok: false }));
+      await act(() =>
+        vi.waitFor(() =>
+          expect(screen.getByRole("alert").textContent).toBe(
+            "Could not ask the bot.",
+          ),
+        ),
+      );
+
+      expect(onSend).not.toHaveBeenCalled();
+    });
   });
 });
 
