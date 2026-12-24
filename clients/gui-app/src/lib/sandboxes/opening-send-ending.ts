@@ -92,7 +92,8 @@ type TypedPlace = "new-bot" | "start-page" | "refused";
  * - to a Start-page draft, for a task that was never confirmed or is deleted,
  *   and for a message with a setup log to fix: the tile goes at once, before
  *   its caller drops a task's unused tab, which must look as it was opened;
- * - nowhere, when another draft or send has its text: the tile and the record go.
+ * - nowhere, when another draft or send has its text: the tile goes, and what
+ *   was typed gets a Start-page draft of its own.
  *
  * A clear or another account drops the record too, and a tile with no record
  * leaves its pane: its texts have no draft left to go to.
@@ -107,12 +108,9 @@ export function endOpeningSend(
     readOpeningSend(chatId) !== null &&
     opening.drafts?.owner === last?.userId &&
     draftOwnerLifetimeCurrent(opening.drafts);
-  if (last === null || opening.leavesTask === "text-elsewhere") {
+  if (last === null || opening.leavesTask === "text-elsewhere")
     leaveTask(opening);
-    dropOpeningSend(chatId);
-    return;
-  }
-  if (!current()) {
+  if (last === null || !current()) {
     dropOpeningSend(chatId);
     return;
   }
@@ -254,7 +252,10 @@ async function placeInTask(send: PendingSandboxSend): Promise<MessagePlace> {
   return desktopLandingSends() || isMessage() ? "new-bot" : "neither";
 }
 
-/** What was typed joins the message in the draft the Start page gives it back in. */
+/**
+ * What was typed joins the message in the draft the Start page gives it back
+ * in. No such draft is on its way when the message's text is elsewhere.
+ */
 async function typedToStartPage(
   chatId: string,
   sendId: string,
@@ -263,9 +264,10 @@ async function typedToStartPage(
   const opening = readOpeningSend(chatId);
   const typed = opening === null ? [] : typedBlocks(opening);
   if (opening !== null && typed.length > 0) {
-    await onceReturned(chatId, sendId, current, () =>
-      returnedStartPageDraft(sendId),
-    );
+    if (opening.leavesTask !== "text-elsewhere")
+      await onceReturned(chatId, sendId, current, () =>
+        returnedStartPageDraft(sendId),
+      );
     while (current() && !addToStartPageDraft(opening, typed))
       await draftAdmissionMoves(chatId);
   }
