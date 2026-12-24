@@ -582,17 +582,27 @@ function ReadingSection(props: {
     >
       <div className={cn("flex items-center gap-2", gutter.row)}>
         <facts.icon aria-hidden className="size-3.5 text-muted-foreground" />
-        <h3 className="font-medium text-foreground">{facts.name}</h3>
-        {changed ? (
-          <span className="-my-1 flex shrink-0">
-            <RevertButton
-              label={`Revert ${facts.name}`}
-              onRevert={() => {
-                revertRegion(regionId);
-              }}
-            />
-          </span>
-        ) : null}
+        {/* The arrow follows the last word, as in a form row's name. */}
+        <div>
+          <h3
+            className={cn(
+              "inline font-medium text-foreground",
+              changed && "pr-8",
+            )}
+          >
+            {facts.name}
+          </h3>
+          {changed ? (
+            <span className="-ml-6 inline-flex h-lh items-center align-top">
+              <RevertButton
+                label={`Revert ${facts.name}`}
+                onRevert={() => {
+                  revertRegion(regionId);
+                }}
+              />
+            </span>
+          ) : null}
+        </div>
         <div className="ml-auto flex items-center gap-2 text-muted-foreground">
           <label htmlFor={showId}>Show</label>
           <Switch

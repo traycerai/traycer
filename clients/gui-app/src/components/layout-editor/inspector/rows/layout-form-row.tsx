@@ -137,21 +137,25 @@ function RowLabelColumn(props: {
   const { onRevert, description, availability, page } = props;
   return (
     <div className="min-w-0 flex-1">
-      <div className="flex items-center gap-1">
+      <div>
         <span
           id={props.labelId}
+          tabIndex={-1}
+          data-revert-name
           className={cn(
-            "min-w-0 in-[fieldset:disabled]:text-muted-foreground",
+            "in-[fieldset:disabled]:text-muted-foreground",
             availability.kind === "disabled" && "text-muted-foreground",
+            onRevert !== null && "pr-7",
           )}
         >
           {props.label}
         </span>
-        {/* The revert follows the name it puts back; its negative margin
-          keeps a 24px button from making this line taller than the text
-          and nudging the description down when a value changes. */}
+        {/* The name keeps the arrow's room on its last line, and the arrow
+          takes no width of its own: so it follows the last word, and no line
+          starts with it. As tall as a line, so a value changing makes none
+          taller and nudges no description down. */}
         {onRevert === null ? null : (
-          <span className="-my-1 flex shrink-0">
+          <span className="-ml-6 inline-flex h-lh items-center align-top">
             <RevertButton onRevert={onRevert} label={props.revertLabel} />
           </span>
         )}

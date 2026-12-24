@@ -1276,3 +1276,99 @@ test.describe("landing, focus and fit", () => {
     }
   });
 });
+
+test.describe("the Layout tab's names and the page's tabs", () => {
+  test("the arrow follows the last word of a Layout name that wraps", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("settings-modal-only")}?phone=1&path=/settings/appearance`,
+    );
+    await page.waitForFunction(
+      () => window.__settingsModalOnly?.ready === true,
+    );
+    await setWindow(page, 320, 700, 15);
+    await page.evaluate(`(async () => {
+      const { useLayoutStore } = await import("/src/stores/layout/layout-store.ts");
+      const { arrangement, setArrangement, setRegionValues } = useLayoutStore.getState();
+      setArrangement({ ...arrangement, sidebarSide: "right", sidebarStartCollapsed: true });
+      setRegionValues("resourceMonitor", { shown: "hidden" });
+    })()`);
+
+    for (const { section, name, button, lines } of [
+      {
+        section: "sidebar",
+        name: "Side",
+        button: "Reset sidebar side to default",
+        lines: 1,
+      },
+      {
+        section: "sidebar",
+        name: "Collapsed in new tasks",
+        button: "Reset sidebar collapsed in new tasks to default: Off",
+        lines: 2,
+      },
+      {
+        section: "statusBar",
+        name: "Resource monitor",
+        button: "Revert Resource monitor",
+        lines: 2,
+      },
+    ]) {
+      await openSection(page, section);
+      const arrow = await boxOf(page.getByRole("button", { name: button }));
+      const words = await page
+        .getByText(name, { exact: true })
+        .evaluate((node) => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const rects = Array.from(range.getClientRects());
+          const last = rects[rects.length - 1];
+          return {
+            lines: rects.length,
+            end: last.right,
+            middle: (last.top + last.bottom) / 2,
+          };
+        });
+      expect(words.lines, name).toBe(lines);
+      expect(arrow.x - words.end, name).toBeGreaterThan(0);
+      expect(arrow.x - words.end, name).toBeLessThanOrEqual(0.5 * 15);
+      expect(
+        Math.abs(arrow.y + arrow.height / 2 - words.middle),
+        name,
+      ).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test("a finger has 44px of each of the page's tabs", async ({ browser }) => {
+    const phone = await browser.newPage({
+      baseURL: test.info().project.use.baseURL,
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    await phone.goto(
+      `${fixture("settings-modal-only")}?phone=1&path=/settings/appearance`,
+    );
+    await phone.waitForFunction(
+      () => window.__settingsModalOnly?.ready === true,
+    );
+    const tabs = phone
+      .getByRole("tablist", { name: "Customization" })
+      .getByRole("tab");
+    await expect(tabs).toHaveCount(3);
+    const heights = await tabs.evaluateAll((nodes) =>
+      nodes.map((tab) => {
+        const box = tab.getBoundingClientRect();
+        const x = (box.left + box.right) / 2;
+        const from = Math.floor(box.top) - 50;
+        return Array.from({ length: 150 }, (_, step) => from + step).filter(
+          (y) =>
+            document.elementFromPoint(x, y)?.closest('[role="tab"]') === tab,
+        ).length;
+      }),
+    );
+    await phone.close();
+    for (const height of heights) expect(height).toBeGreaterThanOrEqual(44);
+  });
+});

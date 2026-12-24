@@ -62,7 +62,7 @@ export interface LayoutFindResult {
 /**
  * Every area whose name the query matches, then every setting it matches:
  * name matches first, then options, state words and keywords, each in the
- * registry's reading order.
+ * registry's reading order. An area's own keywords rank with the settings'.
  */
 export function layoutFindResults(
   query: string,
@@ -87,14 +87,18 @@ export function layoutFindResults(
   };
 
   for (const area of SURFACE_GROUPS) {
-    add(wordStartMatch(area.label, query) === null ? null : -1, {
+    const named = wordStartMatch(area.label, query) !== null;
+    const areaKeyword = named
+      ? null
+      : firstMatch(APPEARANCE.definitions[area.id].keywords, query);
+    add(named ? -1 : rowRank(false, areaKeyword), {
       key: `area:${area.id}`,
       kind: "area",
       area: area.id,
       region: null,
       anchor: null,
       label: area.label,
-      detail: null,
+      detail: areaKeyword,
     });
     const rows = Object.values(APPEARANCE.definitions).filter(
       (definition) => definition.kind === "row" && definition.group === area.id,

@@ -383,7 +383,7 @@ describe("selected state: aria-current and the check mark on exactly the applied
 
 describe("keyboard applies a preset exactly like a click, as one undo step (R2-B)", () => {
   it.each(["{Enter}", " "] as const)(
-    "key %j applies the preset, replaces density, and offers Undo/View changes",
+    "key %j applies the preset, replaces density, and offers Undo alone when nothing is left to view",
     async (key) => {
       act(() => {
         useLayoutEditorStore.getState().beginSession({
@@ -408,14 +408,14 @@ describe("keyboard applies a preset exactly like a click, as one undo step (R2-B
         string,
         {
           readonly action: { readonly label: string };
-          readonly cancel: { readonly label: string };
+          readonly cancel: undefined;
         },
       ];
       expect(message).toBe(
         "Compact applied. Placement, order and panels kept.",
       );
       expect(options.action.label).toBe("Undo");
-      expect(options.cancel.label).toBe("View changes");
+      expect(options.cancel).toBeUndefined();
     },
   );
 

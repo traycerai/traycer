@@ -81,7 +81,12 @@ export function FontPicker(props: FontPickerProps) {
               size="icon-sm"
               variant="ghost"
               aria-label={resetTooltip}
-              onClick={() => onChange(null)}
+              onClick={() => {
+                // The reset leaves with the font it takes off, so focus goes
+                // to the picker first.
+                triggerRef.current?.focus();
+                onChange(null);
+              }}
             >
               <RotateCcw className="size-3.5" />
             </Button>

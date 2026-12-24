@@ -304,7 +304,7 @@ export function FontRows(): ReactNode {
               max={24}
               unit="px"
               ariaLabel="Prompt font size"
-              defaultValue={14}
+              defaultValue={EMPTY_THEME_LIBRARY.promptFontSize}
               resetTooltip="Reset prompt size"
             />
           </div>
@@ -442,7 +442,7 @@ export function PanelAnimationRows(): ReactNode {
               max={500}
               unit="ms"
               ariaLabel="Animation duration"
-              defaultValue={100}
+              defaultValue={EMPTY_THEME_LIBRARY.panelAnimationDuration}
               resetTooltip="Reset animation duration"
             />
           </fieldset>

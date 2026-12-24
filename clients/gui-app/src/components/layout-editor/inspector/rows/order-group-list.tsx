@@ -137,11 +137,23 @@ export function OrderGroupHeader(props: {
   // At the row edge, the same x the area's own heading starts at; the rows'
   // grip column hangs under it.
   return (
-    <div className={gutter.row}>
-      <div className="flex items-center gap-1">
-        <h3 className="font-medium text-foreground">{facts.label}</h3>
+    <div data-order-header className={gutter.row}>
+      {/* The arrow follows the last word, as in a form row's name. */}
+      <div>
+        <h3
+          tabIndex={-1}
+          data-revert-name
+          className={cn(
+            "inline font-medium text-foreground",
+            revert !== null && "pr-7",
+          )}
+        >
+          {facts.label}
+        </h3>
         {revert === null ? null : (
-          <span className="-my-1 flex shrink-0">{revert}</span>
+          <span className="-ml-6 inline-flex h-lh items-center align-top">
+            {revert}
+          </span>
         )}
       </div>
       <p

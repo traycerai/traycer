@@ -257,3 +257,29 @@ describe("View changes' revert keeps focus in the list, or moves it to the appli
     expect(changeLineKeys()).toEqual(["tabStripPlacement"]);
   });
 });
+
+describe("the apply toast's View changes", () => {
+  it("opens the changes the preset kept", () => {
+    act(() => {
+      useLayoutStore.getState().setArrangement({
+        ...DEFAULT_ARRANGEMENT,
+        tabStripPlacement: "right",
+      });
+    });
+    const reveal = vi.fn();
+    render(<PresetsBlock reveal={reveal} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply Compact" }));
+    const [, options] = toast.mock.calls[0] as [
+      string,
+      { readonly cancel: { readonly label: string; onClick: () => void } },
+    ];
+    expect(options.cancel.label).toBe("View changes");
+    act(options.cancel.onClick);
+
+    expect(reveal).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("layout-change-list").textContent).toContain(
+      "Tab placement",
+    );
+  });
+});

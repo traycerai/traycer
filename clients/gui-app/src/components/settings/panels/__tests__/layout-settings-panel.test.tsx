@@ -1868,6 +1868,9 @@ describe("Settings - Layout", () => {
     });
 
     it("is not cancelled by View changes on a preset toast the hidden page raised", async () => {
+      useLayoutStore
+        .getState()
+        .setArrangement({ ...DEFAULT_ARRANGEMENT, tabStripPlacement: "right" });
       publishSettingsSurface(() => undefined);
       const settings = (visible: boolean): ReactNode => (
         <>

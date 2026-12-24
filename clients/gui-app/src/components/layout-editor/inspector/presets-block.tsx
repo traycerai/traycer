@@ -92,8 +92,7 @@ export function PresetsBlock(props: {
   // change a preset puts back. Arrangement changes still show under View
   // changes, with a note that presets keep them.
   const modified = layoutModified(snapshot);
-  const changes = layoutChanges(snapshot);
-  const kept = changes.arrangement.length + changes.panels.length;
+  const kept = keptChanges(snapshot);
   const changed = modified || kept > 0;
   const page = useLayoutFormHost() === "page";
   const open = useViewChangesOpen((state) => state.open) && changed;
@@ -191,6 +190,12 @@ export function PresetsBlock(props: {
       )}
     </div>
   );
+}
+
+/** How many changes a preset leaves as they are: arrangement and panels. */
+function keptChanges(snapshot: LayoutSnapshot): number {
+  const { arrangement, panels } = layoutChanges(snapshot);
+  return arrangement.length + panels.length;
 }
 
 function PresetCard(props: {
@@ -412,7 +417,8 @@ function revertChanges(changes: ReadonlyArray<LayoutChange>): void {
 }
 
 /**
- * Applies a preset as one step, then offers Undo and View changes.
+ * Applies a preset as one step, then offers Undo, and View changes when the
+ * preset kept any: its own values are never one.
  *
  * Undo puts back the values alone: an apply never touches the arrangement, so
  * an arrangement change made after it survives the Undo. The toast is only
@@ -462,13 +468,16 @@ function applyPreset(presetId: LayoutPresetId, reveal: () => void): void {
           });
         },
       },
-      cancel: {
-        label: "View changes",
-        onClick: () => {
-          reveal();
-          setViewChangesOpen(true);
-        },
-      },
+      cancel:
+        keptChanges(applied) > 0
+          ? {
+              label: "View changes",
+              onClick: () => {
+                reveal();
+                setViewChangesOpen(true);
+              },
+            }
+          : undefined,
     },
   );
 }
