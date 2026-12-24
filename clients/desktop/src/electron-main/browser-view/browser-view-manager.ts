@@ -637,6 +637,7 @@ export class BrowserViewManager {
     });
     this.entryFactory = new BrowserViewEntryFactory({
       entries: this.entries,
+      throttling: this.guestThrottling,
       annotations: this.annotations,
       find: this.find,
       observeGuestMouse: (entry, mouse, sender) =>

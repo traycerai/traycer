@@ -8,6 +8,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HtmlSource } from "@traycer/html-source";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { CanvasCommentPins } from "@/components/canvas-artifact/canvas-comments";
@@ -54,8 +55,8 @@ vi.mock("@/components/comments/use-ordered-frame-threads", () => ({
 // Where each pin lands needs real layout; what text the pins are drawn from
 // is what is under test, so the pins record the `source` they are given.
 vi.mock("@/components/comments/frame-comment-pins", () => ({
-  FrameCommentPins: (props: { readonly source: string | null }) => {
-    mocks.pinSources.push(props.source);
+  FrameCommentPins: (props: { readonly source: HtmlSource | null }) => {
+    mocks.pinSources.push(props.source?.text ?? null);
     return null;
   },
 }));

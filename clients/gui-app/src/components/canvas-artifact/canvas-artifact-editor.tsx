@@ -19,7 +19,9 @@ import {
   getViewportForBounds,
   ReactFlow,
   useStore,
+  type Edge,
   type NodeChange,
+  type NodeMouseHandler,
   type ReactFlowInstance,
   type Viewport,
 } from "@xyflow/react";
@@ -44,7 +46,9 @@ import {
   canvasToolForKey,
   createCursorThrottle,
   isCanvasTextInput,
+  isInkNote,
   noteDimensions,
+  shownNoteColor,
   type CanvasPoint,
   type CanvasTool,
 } from "./canvas-model";
@@ -140,6 +144,7 @@ const SELECT_AFTER_CREATE: ReadonlySet<string> = new Set([
 ]);
 const TYPE_AFTER_CREATE: ReadonlySet<string> = new Set(["sticky", "title"]);
 const PRO_OPTIONS = { hideAttribution: true };
+const NO_EDGES: Edge[] = [];
 interface NodeInteraction {
   readonly position?: CanvasPoint;
   readonly dimensions?: { width: number; height: number };
@@ -718,6 +723,9 @@ function buildNoteFlowNode(input: {
     zIndex: input.zIndex,
     style: {
       visibility: input.activeFullscreen === null ? "visible" : "hidden",
+      // React Flow gives a node's whole box the pointer. A mark's box covers
+      // what it was drawn around, so only its ink takes it back.
+      ...(isInkNote(input.note) ? { pointerEvents: "none" as const } : {}),
     },
     data: {
       path: input.path,
@@ -799,6 +807,9 @@ function CanvasEditorSurface({
       ),
   );
   const [tool, setTool] = useState<CanvasTool>("select");
+  // The colour last picked for a drawing. The next one starts in it, so
+  // marking up a dark board does not mean recolouring every arrow.
+  const [inkColor, setInkColor] = useState<string | null>(null);
   // One board plays in place at a time. The state is ephemeral by design:
   // never persisted or synced, and a page switch or reload stops it.
   const [playingBoard, setPlayingBoard] = useState<string | null>(null);
@@ -819,6 +830,9 @@ function CanvasEditorSurface({
     null,
   );
   const [viewport, setViewportState] = useState(pageViews.opening);
+  // For callbacks that need the camera when they are called. One that depends
+  // on `viewport` is new on every camera step, and through the node context or
+  // the canvas view that draws every board and note again.
   const viewportRef = useRef(pageViews.opening);
   const setViewport = useCallback((next: Viewport): void => {
     viewportRef.current = next;
@@ -1069,6 +1083,14 @@ function CanvasEditorSurface({
     },
     [playingBoard],
   );
+  // The one handler React Flow gives every node: a new one draws them all.
+  const clickNode = useCallback<NodeMouseHandler<CanvasFlowNode>>(
+    (_event, node) => {
+      if (!readOnly && node.data.board !== null)
+        frameEvents?.onBoardSelect?.(node.data.path);
+    },
+    [readOnly, frameEvents],
+  );
   const toCanvas = useCallback(
     (point: CanvasPoint): CanvasPoint =>
       flow?.screenToFlowPosition(point) ?? point,
@@ -1105,7 +1127,8 @@ function CanvasEditorSurface({
     onSeen: seenViewport.show,
   });
   // Every camera move that takes over the view calls this, so it also ends a
-  // reveal still waiting to refit to a pane that is changing size.
+  // reveal still waiting to refit to a pane that is changing size. It hands a
+  // zoom still on the layer to `viewportRef`, so read the camera after it.
   const cancelWheelSettlement = useCallback((): void => {
     stopReveal();
     cancelWheel();
@@ -1144,18 +1167,19 @@ function CanvasEditorSurface({
       const board = snapshot.boards[path];
       if (!Object.hasOwn(snapshot.boards, path)) return;
       const boardPage = board.page ?? snapshot.pages.at(0)?.id ?? "";
-      pageViews.moveTo(boardPage, viewport);
+      cancelWheelSettlement();
+      const current = viewportRef.current;
+      pageViews.moveTo(boardPage, current);
       setChosenPage(boardPage);
       const frame = boardFrame(board);
       // A move on the current page glides so the eye can follow it; a page
       // switch remounts the boards, so there is nothing to animate through.
-      cancelWheelSettlement();
       void flow?.setCenter(frame.x + frame.w / 2, frame.y + frame.h / 2, {
-        zoom: Math.min(1, viewport.zoom),
+        zoom: Math.min(1, current.zoom),
         duration: boardPage === page ? 300 : 0,
       });
     },
-    [snapshot, flow, viewport, page, pageViews, cancelWheelSettlement],
+    [snapshot, flow, page, pageViews, cancelWheelSettlement],
   );
   const stopPlay = useCallback((): void => {
     if (playingBoard === null) return;
@@ -1175,14 +1199,15 @@ function CanvasEditorSurface({
       // relocation to another page.
       if (flow === null || !snapshot.pages.some((item) => item.id === pageId))
         return false;
-      pageViews.moveTo(pageId, viewport);
+      cancelWheelSettlement();
+      const current = viewportRef.current;
+      pageViews.moveTo(pageId, current);
       // A page switch stops play, here as everywhere.
       if (pageId !== page) stopPlay();
       // Point pins live outside every board, so a fullscreen board cannot
       // show one: leave fullscreen before revealing the spot.
       setChosenPage(pageId);
-      cancelWheelSettlement();
-      const zoom = Math.min(1, viewport.zoom);
+      const zoom = Math.min(1, current.zoom);
       if (activeFullscreen !== null) {
         closeFullscreen();
         // While fullscreen, onMove ignores the flow's viewport events, so
@@ -1209,7 +1234,6 @@ function CanvasEditorSurface({
       stopPlay,
       cancelWheelSettlement,
       startReveal,
-      viewport,
       size,
       activeFullscreen,
       closeFullscreen,
@@ -1226,12 +1250,12 @@ function CanvasEditorSurface({
         return true;
       }
       const boardPage = board.page ?? snapshot.pages.at(0)?.id ?? "";
-      pageViews.moveTo(boardPage, viewport);
+      cancelWheelSettlement();
+      pageViews.moveTo(boardPage, viewportRef.current);
       // A page switch stops play, here as everywhere.
       if (boardPage !== page) stopPlay();
       setChosenPage(boardPage);
       const frame = boardFrame(board);
-      cancelWheelSettlement();
       startReveal({
         kind: "board",
         bounds: { x: frame.x, y: frame.y, width: frame.w, height: frame.h },
@@ -1243,7 +1267,6 @@ function CanvasEditorSurface({
       snapshot.pages,
       page,
       pageViews,
-      viewport,
       stopPlay,
       cancelWheelSettlement,
       startReveal,
@@ -1528,9 +1551,22 @@ function CanvasEditorSurface({
         if (viewOnly || activeStore.current !== store) return;
         if (Object.hasOwn(snapshot.notes, id)) store.setNoteText(id, text);
       },
+      removeNote: (id) => {
+        if (viewOnly || activeStore.current !== store) return;
+        if (Object.hasOwn(snapshot.notes, id)) store.removeNotes([id]);
+      },
       updateNote: (id, patch) => {
-        if (Object.hasOwn(snapshot.notes, id))
-          store.updateNote(id, patch, false);
+        // The item as the store has it now: the bar pressed may be of a
+        // render that is behind it.
+        const { notes } = store.getLatestLayout();
+        if (!Object.hasOwn(notes, id)) return;
+        const note = notes[id];
+        // The bar sends a colour by itself. One the item already shows
+        // changes nothing to see, so it must not leave a step for Undo either.
+        if (patch.color === shownNoteColor(note)) return;
+        store.updateNote(id, patch, false);
+        if (patch.color !== undefined && isInkNote(note))
+          setInkColor(patch.color);
       },
       growNoteHeight: (id, height) => {
         if (Object.hasOwn(snapshot.notes, id))
@@ -1639,7 +1675,8 @@ function CanvasEditorSurface({
   };
   const createNote = (note: CanvasNote): void => {
     const id = crypto.randomUUID();
-    store.addNote(id, { ...note, page });
+    const ink = inkColor !== null && isInkNote(note) ? { color: inkColor } : {};
+    store.addNote(id, { ...note, ...ink, page });
     if (!SELECT_AFTER_CREATE.has(note.type ?? "sticky")) return;
     // The new item replaces whatever was selected, so the note bar
     // describes it rather than the board picked before.
@@ -1830,13 +1867,10 @@ function CanvasEditorSurface({
                     // on: the pin asks an open draft's question itself.
                     {...(commentMode ? COMMENT_OPENER : {})}
                     nodes={nodes}
-                    edges={[]}
+                    edges={NO_EDGES}
                     nodeTypes={NODE_TYPES}
                     onNodesChange={changeNodes}
-                    onNodeClick={(_event, node) => {
-                      if (!readOnly && node.data.board !== null)
-                        frameEvents?.onBoardSelect?.(node.data.path);
-                    }}
+                    onNodeClick={clickNode}
                     onPaneClick={(event) => {
                       if (readOnly) return;
                       if (
@@ -1866,6 +1900,9 @@ function CanvasEditorSurface({
                     noPanClassName="canvas-nopan"
                     noWheelClassName="canvas-nowheel"
                     nodesConnectable={false}
+                    // React Flow lifts a selected item above every other, and
+                    // a board picked through a drawing would cover it.
+                    elevateNodesOnSelect={false}
                     nodesDraggable={selectEnabled}
                     elementsSelectable={selectEnabled}
                     selectionOnDrag={selectEnabled}
@@ -1984,6 +2021,7 @@ function CanvasEditorSurface({
                       <CanvasDrawingLayer
                         key={activeTool}
                         tool={activeTool}
+                        inkColor={inkColor ?? "var(--foreground)"}
                         viewport={viewport}
                         toCanvas={toCanvas}
                         onCreate={createNote}

@@ -179,7 +179,7 @@ import {
   useSandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useOpenLink } from "@/lib/links/open-link";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import {
   isNewConversationDraftOccupied,
   useNewConversationModalStore,
@@ -4790,7 +4790,7 @@ function PendingDispatchRemedy(props: {
           return;
         if (addCredits && configuration !== null)
           void openLink(billingUrlOf(configuration), "account", null);
-        else openSandboxDetails(props.id);
+        else requestSandboxPage(props.id, null);
       }}
     >
       {addCredits ? "Add credits" : "Details"}
@@ -5661,6 +5661,7 @@ function PendingStopLine(props: {
               configuration={props.configuration}
               operation={failure}
               busy={props.pending}
+              onDetails={() => requestSandboxPage(props.sandboxId, null)}
               onRetry={props.canWithdraw ? props.stop : null}
             />
           ) : (
@@ -5716,7 +5717,7 @@ function PendingStopFallback(props: {
           type="button"
           variant="link"
           size="inline-xs"
-          onClick={() => openSandboxDetails(props.sandboxId)}
+          onClick={() => requestSandboxPage(props.sandboxId, null)}
         >
           {DETAILS}
         </Button>

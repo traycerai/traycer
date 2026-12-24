@@ -265,7 +265,7 @@ describe("useTeammateTaskBots", () => {
     expect(result.current).toBe(first);
   });
 
-  it("gives the same list again when a chat of the task is renamed, and another once a listed one is recorded", () => {
+  it("gives the same list again when a chat's title or parent kind changes, and another once a listed one is recorded", () => {
     const data = {
       chats: [
         chat("bot-a", { chatKind: "bot" as const }),
@@ -295,6 +295,8 @@ describe("useTeammateTaskBots", () => {
     expect(listed()).toEqual(["bot-a", "bot-b"]);
 
     record("local-chat", { title: "Renamed" });
+    expect(result.current).toBe(first);
+    record("local-chat", { parentKind: "artifact" });
     expect(result.current).toBe(first);
 
     // A chat of the same id on another computer is not the listed one.

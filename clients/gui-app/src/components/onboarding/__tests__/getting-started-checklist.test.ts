@@ -10,7 +10,7 @@ function facts(overrides: Partial<GettingStartedFacts>): GettingStartedFacts {
     providerSetUp: false,
     hasTask: false,
     hasSecret: false,
-    hasSecondPersonalComputer: false,
+    hasSecondHost: false,
     sandboxStaged: false,
     creditsAboveZero: false,
     thisComputersMove: "unknown",
@@ -22,7 +22,7 @@ const ALL_BUT_CREDITS: GettingStartedFacts = facts({
   providerSetUp: true,
   hasTask: true,
   hasSecret: true,
-  hasSecondPersonalComputer: true,
+  hasSecondHost: true,
 });
 
 describe("gettingStartedGuideIsComplete", () => {

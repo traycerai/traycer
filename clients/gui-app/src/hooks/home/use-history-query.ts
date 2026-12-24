@@ -89,6 +89,8 @@ const LOCAL_FUSE_OPTIONS: IFuseOptions<HistoryItem> = {
 export interface UseHistoryQueryParams {
   search: HistorySearchState;
   nowMs: number | null;
+  /** Whether to list the repos and workspaces to filter by, which only the History panel draws. */
+  readonly filterOptions: boolean;
 }
 
 export interface UseHistoryQueryResult {
@@ -124,7 +126,7 @@ export interface UseHistoryQueryResult {
    * Refresh only the task page when reconciling a chat activity edge. Keeps
    * the pages loaded with "Show more"; see `refetchKeepingPages`.
    */
-  refetchTasks: () => Promise<unknown>;
+  refetchTasks: (notBefore: number) => Promise<unknown>;
   fetchNextPage: () => void;
   fetchAllItems: (
     signal: AbortSignal,
@@ -239,6 +241,7 @@ export function useHistoryQuery(
   );
   const [fallbackNowMs] = useState(() => Date.now());
   const nowMs = params.nowMs ?? fallbackNowMs;
+  const { filterOptions } = params;
   // Branch/worktree strings and PR numbers live only in local worktree
   // metadata, never in the cloud task index. The cloud query stays a plain
   // text search; local matches are resolved to epic ids here and fetched by
@@ -545,16 +548,20 @@ export function useHistoryQuery(
     // option was missing for exactly the search that surfaced it.
     const unionLocalOptions =
       completeness?.facets === "partial" || contextExtrasCount > 0;
-    const availableWorkspaces = availableFilterWorkspaces(
-      facets.workspaces.map((workspace) => workspace.workspace),
-      allItems,
-      unionLocalOptions,
-    );
-    const availableRepos = availableFilterRepos(
-      facets.repos.map((repo) => repo.label),
-      allItems,
-      unionLocalOptions,
-    );
+    const availableWorkspaces = filterOptions
+      ? availableFilterWorkspaces(
+          facets.workspaces.map((workspace) => workspace.workspace),
+          allItems,
+          unionLocalOptions,
+        )
+      : EMPTY_WORKSPACE_REFS;
+    const availableRepos = filterOptions
+      ? availableFilterRepos(
+          facets.repos.map((repo) => repo.label),
+          allItems,
+          unionLocalOptions,
+        )
+      : EMPTY_REPOS;
     // Fail closed when a first page came back without the `chatHosts` group
     // at all, which is how an old cloud tier - it has no version negotiation,
     // it simply drops request keys it does not know - reveals that it never
@@ -609,6 +616,7 @@ export function useHistoryQuery(
     debouncedQuery,
     directoryLoaded,
     environments,
+    filterOptions,
     filterUnsupported,
     initialLegRefused,
     isQueryDebouncing,

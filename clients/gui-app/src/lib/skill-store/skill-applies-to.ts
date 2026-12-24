@@ -2,6 +2,7 @@ import type { SkillInUse, SkillPlace } from "./skill-store-answers";
 import {
   reachWords,
   taskOrBotName,
+  type BotPlace,
   type TaskOrBotPlace,
 } from "./skill-store-words";
 import type { BotPick, SkillsPick } from "./skills-pick";
@@ -152,9 +153,7 @@ export function taskOrBotOf(pick: SkillsPick): TaskOrBotPlace | null {
   }
 }
 
-export function botPlaceOf(
-  pick: BotPick,
-): Extract<TaskOrBotPlace, { kind: "bot" }> {
+export function botPlaceOf(pick: BotPick): BotPlace {
   return {
     kind: "bot",
     chatId: pick.chatId,
@@ -165,6 +164,25 @@ export function botPlaceOf(
     name: pick.name,
     appearance: pick.appearance,
   };
+}
+
+/** Where a skill not added yet starts: on the bot whose table Add skill was opened from, else in the whole environment. */
+export function newSkillAppliesTo(bot: BotPlace | null): AppliesTo {
+  return bot === null
+    ? { kind: "environment" }
+    : { kind: "only", places: [bot] };
+}
+
+/** A skill that applies so reaches the bot: through its environment, its task or by itself. */
+export function reachesBot(appliesTo: AppliesTo, bot: BotPlace): boolean {
+  return (
+    appliesTo.kind !== "only" ||
+    appliesTo.places.some((place) =>
+      place.kind === "bot"
+        ? samePlace(place, bot)
+        : place.taskId === bot.taskId,
+    )
+  );
 }
 
 /** A task or bot this person cannot open keeps the skill, unless it goes wider. */

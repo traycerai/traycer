@@ -130,6 +130,14 @@ export interface TransportEvidenceReporter {
 }
 
 /**
+ * What the relay hands on to: everything a transport reports, and what a
+ * host's door answered, which the app's one door observer reports.
+ */
+export interface SelectionEvidenceTarget extends TransportEvidenceReporter {
+  reportNobodySignedIn(hostId: string): void;
+}
+
+/**
  * For shells that have no selection authority to feed - the CLI, and every
  * test that builds a transport to exercise something else. Named rather than
  * defaulted: the transports take their reporter as a required option, so a new
@@ -177,7 +185,7 @@ export const NO_TRANSPORT_EVIDENCE: TransportEvidenceReporter = {
 export type RemoteDialAttemptOutcome = "failed" | "succeeded";
 
 export class TransportEvidenceRelay implements TransportEvidenceReporter {
-  private target: TransportEvidenceReporter | null = null;
+  private target: SelectionEvidenceTarget | null = null;
   /**
    * The live sessions this relay has been told about, and the reason it holds
    * state at all (redesign P1.3, review finding F2 half B).
@@ -295,7 +303,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
    * socket dies), so a host that legitimately holds both reproduces the same
    * verdict it would have reached live.
    */
-  bind(target: TransportEvidenceReporter): () => void {
+  bind(target: SelectionEvidenceTarget): () => void {
     this.target = target;
     for (const [sessionId, session] of this.liveSessions) {
       target.sessionEstablished(
@@ -539,5 +547,10 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
       return;
     }
     this.target.reportFinalStop(hostId, hostInstanceId);
+  }
+
+  /** Not kept while unbound: the computer's session asks again on its ladder. */
+  reportNobodySignedIn(hostId: string): void {
+    this.target?.reportNobodySignedIn(hostId);
   }
 }

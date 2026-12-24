@@ -17,6 +17,11 @@ import {
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { EPIC_INDEX_DELETE_RECEIPT_RETENTION_MS } from "@traycer/protocol/host/epic/index-delete";
 import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   useEpicIndexCheckedDelete,
   type EpicIndexCheckedDeleteResult,
@@ -68,8 +73,24 @@ const NO_DESCENDANTS = {
 
 let rig: IndexLaneRig;
 
+/** What a computer that serves the checked delete negotiated. */
+const CHECKED_COMPUTER = ["epic.index.deleteSubtree", "epic.deleteArtifact"];
+/** What a computer that serves only the unchecked delete negotiated. */
+const LEGACY_COMPUTER = ["epic.deleteArtifact"];
+
+/** Whether the person's selection still stands, as the dialog reads it. */
+const selection = { current: true };
+
+function negotiate(methods: readonly string[]): void {
+  act(() => recordNegotiatedHostMethods(mockLocalHostEntry.hostId, methods));
+}
+
 function deleteRequests() {
   return rig.questions.requests("deleteSubtree");
+}
+
+function legacyRequests() {
+  return rig.questions.requests("deleteArtifact");
 }
 
 interface CheckedAction {
@@ -83,7 +104,10 @@ interface Mounted {
   readonly deleteSubtrees: (
     authority: EpicIndexSummaryAuthority,
     targets: readonly { artifactId: string; subtreeToken: string }[],
+    selectionIsCurrent: () => boolean,
   ) => CheckedAction | null;
+  /** Whether the computer's delete is known, so the dialogs may offer it. */
+  readonly canDelete: () => boolean;
   /** The surrounding task session is now served by the fake's other computer. */
   readonly switchToSecondComputer: () => void;
 }
@@ -126,8 +150,13 @@ async function mount(): Promise<Mounted> {
   });
   return {
     session,
-    deleteSubtrees: (authority, targets) =>
-      view.result.current.deleteSubtrees(authority, targets),
+    deleteSubtrees: (authority, targets, selectionIsCurrent) =>
+      view.result.current.deleteSubtrees(
+        authority,
+        targets,
+        selectionIsCurrent,
+      ),
+    canDelete: () => view.result.current.canDelete,
     switchToSecondComputer: () => {
       act(() => clientSwitch.setClient?.(rig.questions.secondHostClient));
     },
@@ -152,7 +181,11 @@ function send(
   authority: EpicIndexSummaryAuthority,
   ids: readonly string[],
 ) {
-  return mounted.deleteSubtrees(authority, ids.map(target));
+  return mounted.deleteSubtrees(
+    authority,
+    ids.map(target),
+    () => selection.current,
+  );
 }
 
 /**
@@ -222,8 +255,11 @@ describe("useEpicIndexCheckedDelete", () => {
       lane: true,
     });
     vi.spyOn(DEFAULT_TRANSPORT_RETRY_POLICY, "sleep").mockResolvedValue();
+    selection.current = true;
+    recordNegotiatedHostMethods(mockLocalHostEntry.hostId, CHECKED_COMPUTER);
   });
   afterEach(() => {
+    resetNegotiatedManifests();
     cleanup();
     disposeIndexLaneRig();
     vi.restoreAllMocks();
@@ -251,6 +287,7 @@ describe("useEpicIndexCheckedDelete", () => {
       [EPIC_ID, "a-1", "token-a-1"],
       [EPIC_ID, "a-2", "token-a-2"],
     ]);
+    expect(legacyRequests()).toHaveLength(0);
   });
 
   it("gives each root its own action", async () => {
@@ -305,6 +342,15 @@ describe("useEpicIndexCheckedDelete", () => {
     const mounted = await mount();
     const authority = authorityOf(mounted.session);
     moveConfirmation();
+
+    expect(send(mounted, authority, ["a-1"])).toBeNull();
+    expect(deleteRequests()).toHaveLength(0);
+  });
+
+  it("refuses a confirmed indexed Delete as soon as the index subscription drops", async () => {
+    const mounted = await mount();
+    const authority = authorityOf(mounted.session);
+    act(() => rig.lane.sessions[0].drop());
 
     expect(send(mounted, authority, ["a-1"])).toBeNull();
     expect(deleteRequests()).toHaveLength(0);
@@ -402,6 +448,7 @@ describe("useEpicIndexCheckedDelete", () => {
     expect(results).toMatchObject([
       { outcome: "refused", error: { code: "FORBIDDEN" } },
     ]);
+    expect(legacyRequests()).toHaveLength(0);
   });
 
   it("does not call a failure that may have reached the computer a refusal", async () => {
@@ -413,6 +460,7 @@ describe("useEpicIndexCheckedDelete", () => {
     ]);
 
     expect(results).toEqual([{ outcome: "pending" }]);
+    expect(legacyRequests()).toHaveLength(0);
   });
 
   it("asks for the receipt with the same action when the first reply was lost, and reports its terminal answer", async () => {
@@ -626,5 +674,236 @@ describe("useEpicIndexCheckedDelete", () => {
 
     expect(deleteRequests()).toHaveLength(1);
     expect(results).toEqual([{ outcome: "pending" }]);
+  });
+
+  describe("on a computer that does not serve the checked delete", () => {
+    beforeEach(() => {
+      negotiate(LEGACY_COMPUTER);
+    });
+
+    it("deletes each summarized root with the unchecked delete, once, and never asks the checked one", async () => {
+      rig.questions.answer("deleteArtifact", { deleted: true });
+      const mounted = await mount();
+
+      const results = await settled(mounted, authorityOf(mounted.session), [
+        "a-1",
+        "a-2",
+      ]);
+
+      expect(results).toEqual([{ outcome: "deleted" }, { outcome: "deleted" }]);
+      expect(legacyRequests()).toEqual([
+        { epicId: EPIC_ID, artifactId: "a-1" },
+        { epicId: EPIC_ID, artifactId: "a-2" },
+      ]);
+      expect(deleteRequests()).toHaveLength(0);
+    });
+
+    it("reports a root the computer says it did not delete as no longer live", async () => {
+      rig.questions.answer("deleteArtifact", { deleted: false });
+      const mounted = await mount();
+
+      const results = await settled(mounted, authorityOf(mounted.session), [
+        "a-1",
+      ]);
+
+      expect(results).toEqual([{ outcome: "notLive" }]);
+    });
+
+    it("sends no root that was still waiting for a slot once the computer's delete changed to the checked one", async () => {
+      const holds = ["a-1", "a-2", "a-3"].map(() =>
+        rig.questions.holdNext("deleteArtifact"),
+      );
+      rig.questions.answer("deleteArtifact", { deleted: true });
+      const mounted = await mount();
+
+      const run = start(mounted, authorityOf(mounted.session), [
+        "a-1",
+        "a-2",
+        "a-3",
+        "a-4",
+      ]);
+      await waitFor(() => expect(legacyRequests()).toHaveLength(3));
+      negotiate(CHECKED_COMPUTER);
+      for (const hold of holds) hold.release({ deleted: true });
+      const results = await run.results;
+
+      expect(legacyRequests().map((r) => r.artifactId)).toEqual([
+        "a-1",
+        "a-2",
+        "a-3",
+      ]);
+      expect(deleteRequests()).toHaveLength(0);
+      expect(results.map((result) => result.outcome)).toEqual([
+        "pending",
+        "pending",
+        "pending",
+        "pending",
+      ]);
+    });
+
+    it("sends no root that was still waiting for a slot once the task is served by another computer", async () => {
+      const holds = ["a-1", "a-2", "a-3"].map(() =>
+        rig.questions.holdNext("deleteArtifact"),
+      );
+      rig.questions.answer("deleteArtifact", { deleted: true });
+      const mounted = await mount();
+
+      const run = start(mounted, authorityOf(mounted.session), [
+        "a-1",
+        "a-2",
+        "a-3",
+        "a-4",
+      ]);
+      await waitFor(() => expect(legacyRequests()).toHaveLength(3));
+      mounted.switchToSecondComputer();
+      for (const hold of holds) hold.release({ deleted: true });
+      const results = await run.results;
+
+      expect(legacyRequests().map((r) => r.artifactId)).toEqual([
+        "a-1",
+        "a-2",
+        "a-3",
+      ]);
+      expect(deleteRequests()).toHaveLength(0);
+      expect(results.map((result) => result.outcome)).toEqual([
+        "pending",
+        "pending",
+        "pending",
+        "pending",
+      ]);
+    });
+
+    it("sends no root that was still waiting for a slot once the selection was retired", async () => {
+      const holds = ["a-1", "a-2", "a-3"].map(() =>
+        rig.questions.holdNext("deleteArtifact"),
+      );
+      rig.questions.answer("deleteArtifact", { deleted: true });
+      const mounted = await mount();
+
+      const run = start(mounted, authorityOf(mounted.session), [
+        "a-1",
+        "a-2",
+        "a-3",
+        "a-4",
+      ]);
+      await waitFor(() => expect(legacyRequests()).toHaveLength(3));
+      selection.current = false;
+      for (const hold of holds) hold.release({ deleted: true });
+      const results = await run.results;
+
+      expect(legacyRequests().map((r) => r.artifactId)).toEqual([
+        "a-1",
+        "a-2",
+        "a-3",
+      ]);
+      expect(results.map((result) => result.outcome)).toEqual([
+        "pending",
+        "pending",
+        "pending",
+        "pending",
+      ]);
+    });
+
+    it("does not turn to the checked delete when the unchecked one fails", async () => {
+      rig.questions.fail("deleteArtifact", "connection dropped");
+      const mounted = await mount();
+
+      const results = await settled(mounted, authorityOf(mounted.session), [
+        "a-1",
+      ]);
+
+      expect(results).toEqual([{ outcome: "pending" }]);
+      expect(deleteRequests()).toHaveLength(0);
+    });
+  });
+
+  it("sends no root that was still waiting for a slot once the computer's delete changed to the unchecked one", async () => {
+    const holds = ["a-1", "a-2", "a-3"].map(() =>
+      rig.questions.holdNext("deleteSubtree"),
+    );
+    const mounted = await mount();
+
+    const run = start(mounted, authorityOf(mounted.session), [
+      "a-1",
+      "a-2",
+      "a-3",
+      "a-4",
+    ]);
+    await waitFor(() => expect(deleteRequests()).toHaveLength(3));
+    negotiate(LEGACY_COMPUTER);
+    for (const hold of holds) {
+      hold.release({ outcome: "deleted", descendantsByKind: NO_DESCENDANTS });
+    }
+    const results = await run.results;
+
+    expect(deleteRequests().map((r) => r.artifactId)).toEqual([
+      "a-1",
+      "a-2",
+      "a-3",
+    ]);
+    expect(legacyRequests()).toHaveLength(0);
+    expect(results.map((result) => result.outcome)).toEqual([
+      "pending",
+      "pending",
+      "pending",
+      "pending",
+    ]);
+  });
+
+  it("sends all four checked roots from the confirmed snapshot after the selection changes", async () => {
+    const holds = ["a-1", "a-2", "a-3"].map(() =>
+      rig.questions.holdNext("deleteSubtree"),
+    );
+    const deleted = {
+      outcome: "deleted" as const,
+      descendantsByKind: NO_DESCENDANTS,
+    };
+    rig.questions.answer("deleteSubtree", deleted);
+    const mounted = await mount();
+
+    const run = start(mounted, authorityOf(mounted.session), [
+      "a-1",
+      "a-2",
+      "a-3",
+      "a-4",
+    ]);
+    await waitFor(() => expect(deleteRequests()).toHaveLength(3));
+    selection.current = false;
+    for (const hold of holds) {
+      hold.release(deleted);
+    }
+    const results = await run.results;
+
+    expect(deleteRequests().map((r) => r.artifactId)).toEqual([
+      "a-1",
+      "a-2",
+      "a-3",
+      "a-4",
+    ]);
+    expect(legacyRequests()).toHaveLength(0);
+    expect(results).toEqual([deleted, deleted, deleted, deleted]);
+  });
+
+  it("sends nothing on a legacy computer for a selection that was retired before the press", async () => {
+    negotiate(LEGACY_COMPUTER);
+    const mounted = await mount();
+    selection.current = false;
+
+    expect(send(mounted, authorityOf(mounted.session), ["a-1"])).toBeNull();
+    expect(deleteRequests()).toHaveLength(0);
+    expect(legacyRequests()).toHaveLength(0);
+  });
+
+  it("sends nothing, and offers no delete, while the computer has not said what it serves", async () => {
+    resetNegotiatedManifests();
+    const mounted = await mount();
+
+    expect(mounted.canDelete()).toBe(false);
+    expect(send(mounted, authorityOf(mounted.session), ["a-1"])).toBeNull();
+    expect(deleteRequests()).toHaveLength(0);
+    expect(legacyRequests()).toHaveLength(0);
+
+    negotiate(LEGACY_COMPUTER);
+    await waitFor(() => expect(mounted.canDelete()).toBe(true));
   });
 });

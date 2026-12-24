@@ -16,13 +16,17 @@ function admitBoards(
 ): Mounts {
   const boards = new Map([...previous].filter(([path]) => selection.has(path)));
   let loading = [...boards.values()].filter(Boolean).length;
+  let changed = boards.size < previous.size;
   for (const path of selection) {
     if (loading >= CONCURRENT_MOUNTS) break;
     if (boards.has(path)) continue;
     boards.set(path, true);
+    changed = true;
     loading++;
   }
-  return { selection, boards };
+  // Every settled camera move picks the boards again. A new map draws every
+  // node again, so the same boards keep theirs.
+  return { selection, boards: changed ? boards : previous };
 }
 
 export function useCanvasBoardMounts(

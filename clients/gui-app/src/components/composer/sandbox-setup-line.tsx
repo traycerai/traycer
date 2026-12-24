@@ -8,8 +8,8 @@ import {
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import {
+  CapacityWaitLine,
   SandboxCapacityWait,
-  SandboxHeldCapacityWait,
   SandboxStartCapacityWait,
 } from "@/components/hosts/sandbox-capacity-wait";
 import { useSandboxWaitCanceller } from "@/hooks/sandboxes/use-sandbox-wait-canceller";
@@ -81,7 +81,7 @@ import {
   type StagedSandboxFailure,
   type StagedSandboxStep,
 } from "@/stores/composer/staged-sandbox-store";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import { sandboxSettingsStepsLine } from "@traycer/protocol/host/sandbox-settings";
 
 /** The same ruled setup treatment and counter for a shell waiting on Automations. */
@@ -376,7 +376,7 @@ function SandboxCapacityWaitLine(props: {
   let wait: ReactNode;
   if (props.waitCancelWithdraws && props.withdrawalAllowed === false)
     // A press would end the wait and leave the message pending.
-    wait = <SandboxHeldCapacityWait cancel={null} />;
+    wait = <CapacityWaitLine actionOnly={false}>{null}</CapacityWaitLine>;
   else if (waitCancels && (props.terminalOnly || props.waitCancelWithdraws))
     wait = (
       <SandboxStartCapacityWait
@@ -734,7 +734,7 @@ function SandboxFailureExitActions(props: {
         <LineButton
           label={DETAILS}
           testId={`${props.prefix}-details`}
-          onClick={() => openSandboxDetails(sandboxId)}
+          onClick={() => requestSandboxPage(sandboxId, null)}
         />
       )}
     </>
@@ -1168,7 +1168,7 @@ function SettingsFailureButtons(props: {
         <LineButton
           label={DETAILS}
           testId="sandbox-setup-details"
-          onClick={() => openSandboxDetails(sandboxId)}
+          onClick={() => requestSandboxPage(sandboxId, null)}
         />
       )}
     </>

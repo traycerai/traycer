@@ -518,6 +518,38 @@ const REPRESENTATIVE_ENTRIES: Readonly<
       readerLostAccess: false,
     },
   },
+  "setup.image.failed": {
+    ...ENTRY_BASE,
+    kind: "setup.image.failed",
+    severity: "failure",
+    outcome: "errored",
+    payload: {
+      kind: "setup_image_failed",
+      environmentId: "environment-1",
+      os: "linux",
+      versionNumber: 4,
+      origin: {
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-1",
+        surface: "chat",
+      },
+    },
+  },
+  "setup.proposal.sent": {
+    ...ENTRY_BASE,
+    kind: "setup.proposal.sent",
+    chatId: null,
+    severity: "needs_action",
+    outcome: "completed",
+    payload: {
+      kind: "setup_proposal_sent",
+      environmentId: "environment-1",
+      versionId: "version-1",
+      actorName: "Ada",
+      repositories: ["web"],
+    },
+  },
 };
 
 // ---- per-method wire embedding ------------------------------------------ //

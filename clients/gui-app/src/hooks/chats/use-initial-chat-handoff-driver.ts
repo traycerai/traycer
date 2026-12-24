@@ -52,6 +52,7 @@ import {
   selectInitialChatHandoff,
   selectSettledFollowUpIds,
   selectUnsettledFollowUps,
+  trackChatView,
   useInitialChatHandoffStore,
   type InitialChatHandoff,
   type InitialChatHandoffScope,
@@ -227,6 +228,8 @@ export function useInitialChatHandoffDriver(
   );
   const retryRevision = useDraftRestoreRetryRevision();
   const failedPersistRef = useRef<FailedOpeningPersist | null>(null);
+
+  useEffect(() => trackChatView(scope, nodeId), [nodeId, scope]);
 
   useEffect(() => {
     const state = handle.store.getState();

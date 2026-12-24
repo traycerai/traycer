@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
+import { RowOffContext } from "@/components/layout-editor/inspector/layout-form-host";
 import {
   READING_SPOT_LABELS,
   READING_SPOTS,
@@ -38,6 +39,7 @@ export function ReadingLocationPicker(props: {
       <RadioGroupPrimitive.Root
         aria-label={`${regionFacts(regionId).name} location`}
         value={spot}
+        disabled={use(RowOffContext)}
         onValueChange={(next) => {
           const picked = spotOf(next);
           if (picked === null) return;

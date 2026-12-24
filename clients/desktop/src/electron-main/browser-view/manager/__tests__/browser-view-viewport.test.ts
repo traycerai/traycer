@@ -40,6 +40,7 @@ import { BrowserViewAnnotationHost } from "../browser-view-annotation-host";
 import { BrowserViewChords } from "../browser-view-chords";
 import { BrowserViewEntryFactory } from "../browser-view-entry-factory";
 import { BrowserViewFind } from "../browser-view-find";
+import { BrowserViewGuestThrottling } from "../browser-view-guest-throttling";
 import {
   BrowserViewMouseAim,
   type AimedMouse,
@@ -936,6 +937,7 @@ describe("BrowserViewViewport", () => {
     };
     let throttling = true;
     const hostWindow: BackgroundRenderingTarget = {
+      isDestroyed: () => false,
       getBackgroundThrottling: () => throttling,
       setBackgroundThrottling: (allowed) => {
         throttling = allowed;
@@ -981,6 +983,7 @@ describe("BrowserViewViewport", () => {
     };
     let throttling = true;
     const hostWindow: BackgroundRenderingTarget = {
+      isDestroyed: () => false,
       getBackgroundThrottling: () => throttling,
       setBackgroundThrottling: (allowed) => {
         throttling = allowed;
@@ -5114,6 +5117,7 @@ describe("BrowserViewViewport phone density", () => {
       });
       new BrowserViewEntryFactory({
         entries,
+        throttling: new BrowserViewGuestThrottling(),
         annotations: new BrowserViewAnnotationHost({
           entries,
           send,

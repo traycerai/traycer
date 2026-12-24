@@ -410,6 +410,8 @@ function messageActionsInput(
     dispatchUi: () => undefined,
     activeInlineEdit: null,
     canModifyMessages: true,
+    agentInstalling: false,
+    agentInstallRefusal: () => null,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,

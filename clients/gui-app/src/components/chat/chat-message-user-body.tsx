@@ -95,6 +95,9 @@ import {
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
 import type { ChatNameJump } from "@/components/epic-canvas/dnd/dnd";
 import { cn } from "@/lib/utils";
+import { toast } from "sonner";
+import { ChatSendButton } from "@/components/chat/chat-send-button";
+import { useChatSendOffReason } from "@/components/chat/chat-send-off-reason-context";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { useCourierOtherPerson } from "@/components/courier/courier-other-person";
 import {
@@ -1941,12 +1944,15 @@ function InlineUserMessageEditor(props: {
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
   });
 
+  const sendOffReason = useChatSendOffReason();
   const submit = useCallback(() => {
-    if (!editing.canSubmit || editing.pending || attachmentPending) {
+    if (editing.pending || attachmentPending) return;
+    if (sendOffReason !== null) {
+      toast(sendOffReason);
       return;
     }
-    editing.onSubmit();
-  }, [attachmentPending, editing]);
+    if (editing.canSubmit) editing.onSubmit();
+  }, [attachmentPending, editing, sendOffReason]);
 
   const cancel = useCallback(() => {
     if (editing.pending) return;
@@ -2151,13 +2157,17 @@ function InlineUserMessageEditor(props: {
         >
           Cancel
         </MessageActionButton>
-        <MessageActionButton
+        <ChatSendButton
+          type="button"
           label="Send edit"
-          variant="default"
-          size="default"
-          tooltip
+          aria-label="Send edit"
           disabled={!editing.canSubmit || editing.pending || attachmentPending}
-          className={undefined}
+          offReason={
+            editing.pending || attachmentPending ? null : sendOffReason
+          }
+          onMouseDown={(event) => {
+            event.preventDefault();
+          }}
           onClick={submit}
         >
           {attachmentPending ? (
@@ -2168,7 +2178,7 @@ function InlineUserMessageEditor(props: {
             />
           ) : null}
           Send
-        </MessageActionButton>
+        </ChatSendButton>
       </div>
     ),
     [
@@ -2178,6 +2188,7 @@ function InlineUserMessageEditor(props: {
       handleImageChange,
       openImagePicker,
       attachmentPending,
+      sendOffReason,
       submit,
     ],
   );

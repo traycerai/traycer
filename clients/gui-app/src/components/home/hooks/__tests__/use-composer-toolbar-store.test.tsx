@@ -198,11 +198,11 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import type { FocusedComposerKind } from "@/lib/commands/types";
 import {
   installHostDirectoryRows,
-  plainHostEntry,
   resetHostDirectoryRows,
   sandboxHostEntry,
-  sandboxHostEntryWithoutOwner,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import type { ProviderManagedInstallState } from "@traycer/protocol/host/provider-schemas";
 
 /**
  * A real, distinct `HostClient` instance (never a cast) so `hostClient` args
@@ -2204,24 +2204,12 @@ describe("useComposerToolbarStore selection reconciliation", () => {
   });
 });
 
-describe("useComposerToolbarStore on a sandbox host", () => {
+describe("useComposerToolbarStore on an awake sandbox host", () => {
   const SANDBOX_HOST_ID = "sbx-host";
-  const LAPTOP_HOST_ID = "laptop-host";
-
-  function scopeOn(hostId: string): ComposerToolbarCatalogScope {
-    return {
-      hostClient: DEFAULT_TEST_HOST_CLIENT,
-      hostId,
-      chatLineCarriesAutoMode: null,
-      ultracodeCarried: false,
-      stagedSurfaceKey: null,
-      sendsToRestingSandbox: false,
-    };
-  }
 
   beforeEach(() => {
-    // Codex is the person's pick; the host reports it unavailable (its pack is
-    // still installing) and Claude runnable.
+    // Codex is the person's pick; the host reports it unavailable and Claude
+    // runnable.
     seedDefault("codex");
     harnessesData.value = {
       harnesses: [
@@ -2230,10 +2218,7 @@ describe("useComposerToolbarStore on a sandbox host", () => {
       ],
     };
     modelsData.value = undefined;
-    installHostDirectoryRows([
-      sandboxHostEntry(SANDBOX_HOST_ID, null),
-      plainHostEntry(LAPTOP_HOST_ID),
-    ]);
+    installHostDirectoryRows([sandboxHostEntry(SANDBOX_HOST_ID, null)]);
   });
 
   afterEach(() => {
@@ -2241,52 +2226,173 @@ describe("useComposerToolbarStore on a sandbox host", () => {
     cleanup();
   });
 
-  it("keeps the person's pick when the sandbox reports its harness unavailable, never swapping in another", async () => {
-    const { result } = renderHook(() =>
-      useComposerToolbarStore(
-        null,
-        fallbackSeedSource(null, null),
-        null,
-        scopeOn(SANDBOX_HOST_ID),
-      ),
-    );
+  function renderOnSandbox(codexPack: ProviderManagedInstallState) {
+    return renderOn(SANDBOX_HOST_ID, codexPack);
+  }
 
-    await waitFor(() =>
-      expect(result.current.getState().catalog.harnesses).toBeDefined(),
+  function renderOn(hostId: string, codexPack: ProviderManagedInstallState) {
+    providerListData.value = { providers: [providerRow("codex", codexPack)] };
+    return renderHook(() =>
+      useComposerToolbarStore(null, fallbackSeedSource(null, null), null, {
+        hostClient: DEFAULT_TEST_HOST_CLIENT,
+        hostId,
+        chatLineCarriesAutoMode: null,
+        ultracodeCarried: false,
+        stagedSurfaceKey: null,
+        sendsToRestingSandbox: false,
+      }),
     );
-    expect(result.current.getState().selection.harnessId).toBe("codex");
-    expect(result.current.getState().values.selection.harnessId).toBe("codex");
-  });
+  }
 
-  it("keeps the person's pick on a sandbox whose directory row names no owner: whose it is does not change that it is a sandbox", async () => {
-    installHostDirectoryRows([sandboxHostEntryWithoutOwner(SANDBOX_HOST_ID)]);
-    const { result } = renderHook(() =>
-      useComposerToolbarStore(
-        null,
-        fallbackSeedSource(null, null),
-        null,
-        scopeOn(SANDBOX_HOST_ID),
-      ),
-    );
-
-    await waitFor(() =>
-      expect(result.current.getState().catalog.harnesses).toBeDefined(),
-    );
-    expect(result.current.getState().selection.harnessId).toBe("codex");
-  });
-
-  it("still reroutes the same pick to the first runnable harness on a host that is not a sandbox", async () => {
-    const { result } = renderHook(() =>
-      useComposerToolbarStore(
-        null,
-        fallbackSeedSource(null, null),
-        null,
-        scopeOn(LAPTOP_HOST_ID),
-      ),
-    );
+  it("swaps an unavailable pick whose install failed to the first runnable harness, as on a computer", async () => {
+    const { result } = renderOnSandbox({
+      status: "error",
+      reason: "disk-full",
+      message: "ENOSPC",
+      retryAtMs: null,
+    });
 
     await waitFor(() =>
       expect(result.current.getState().selection.harnessId).toBe("claude"),
     );
+  });
+
+  it.each([
+    { kind: "a sandbox", hostId: SANDBOX_HOST_ID },
+    { kind: "a computer", hostId: "laptop-host" },
+  ])(
+    "keeps a pick whose pack is still downloading with nothing else to run it on $kind",
+    async ({ hostId }) => {
+      const { result } = renderOn(hostId, {
+        status: "downloading",
+        percent: 40,
+      });
+
+      await waitFor(() =>
+        expect(result.current.getState().catalog.harnesses).toBeDefined(),
+      );
+      expect(result.current.getState().selection.harnessId).toBe("codex");
+    },
+  );
+
+  const FAILED_WITH_RETRY: ProviderManagedInstallState = {
+    status: "error",
+    reason: "disk-full",
+    message: "ENOSPC",
+    retryAtMs: 5_000,
+  };
+
+  function setCodexPack(codexPack: ProviderManagedInstallState): void {
+    providerListData.value = { providers: [providerRow("codex", codexPack)] };
+  }
+
+  it("shows the agent that can run as soon as an install fails, though a retry is scheduled", async () => {
+    const { result, rerender } = renderOnSandbox({
+      status: "downloading",
+      percent: 40,
+    });
+    await waitFor(() =>
+      expect(result.current.getState().catalog.harnesses).toBeDefined(),
+    );
+    expect(result.current.getState().selection.harnessId).toBe("codex");
+
+    setCodexPack(FAILED_WITH_RETRY);
+    rerender();
+
+    expect(result.current.getState().selection.harnessId).toBe("claude");
+  });
+
+  it("holds the pick again when a failed install starts downloading again", async () => {
+    const { result, rerender } = renderOnSandbox(FAILED_WITH_RETRY);
+    await waitFor(() =>
+      expect(result.current.getState().selection.harnessId).toBe("claude"),
+    );
+
+    setCodexPack({ status: "downloading", percent: 10 });
+    rerender();
+
+    expect(result.current.getState().selection.harnessId).toBe("codex");
+  });
+
+  it("never writes the swap, and emits the pick's own settings once it can run again", async () => {
+    const efforts = ["low", "high"].map((id) => ({
+      id,
+      label: id,
+      description: null,
+    }));
+    // Both agents have the model and the efforts, so a written swap would have
+    // something to emit.
+    modelsData.value = {
+      models: ["claude", "codex"].map((harnessId) => ({
+        ...modelOption(harnessId, "saved-model"),
+        supportedReasoningEfforts: efforts,
+      })),
+    };
+    const listCodex = (available: boolean) => {
+      harnessesData.value = {
+        harnesses: [
+          { id: "claude", available: true },
+          { id: "codex", available },
+        ],
+      };
+    };
+    const onSettingsChange = vi.fn();
+    setCodexPack(FAILED_WITH_RETRY);
+    const { result, rerender } = renderHook(() =>
+      useComposerToolbarStore(
+        null,
+        fallbackSeedSource(null, null),
+        onSettingsChange,
+        { ...catalogScope(), hostId: SANDBOX_HOST_ID },
+      ),
+    );
+    await waitFor(() =>
+      expect(result.current.getState().selection.harnessId).toBe("claude"),
+    );
+
+    act(() => {
+      result.current.getState().setReasoning("high");
+    });
+    expect(onSettingsChange).not.toHaveBeenCalled();
+
+    listCodex(false);
+    rerender();
+    expect(result.current.getState().selection.harnessId).toBe("claude");
+    expect(onSettingsChange).not.toHaveBeenCalled();
+
+    listCodex(true);
+    rerender();
+
+    await waitFor(() =>
+      expect(result.current.getState().selection.harnessId).toBe("codex"),
+    );
+    expect(onSettingsChange.mock.calls).toEqual([
+      [
+        expect.objectContaining({
+          harnessId: "codex",
+          model: "saved-model",
+          reasoningEffort: "high",
+        }),
+        false,
+        null,
+      ],
+    ]);
+  });
+
+  it("says the pick is downloading only while it downloads with nothing else to run it", () => {
+    const { result, rerender } = renderOnSandbox({
+      status: "downloading",
+      percent: 40,
+    });
+    const after = (codexPack: ProviderManagedInstallState) => {
+      setCodexPack(codexPack);
+      rerender();
+      return result.current.getState().pickDownloading;
+    };
+
+    expect(result.current.getState().pickDownloading).toBe(true);
+    expect(after({ status: "installed" })).toBe(false);
+    expect(after({ status: "downloading", percent: 10 })).toBe(true);
+    expect(after(FAILED_WITH_RETRY)).toBe(false);
   });
 });

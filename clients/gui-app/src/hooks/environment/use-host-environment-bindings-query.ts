@@ -122,6 +122,16 @@ export interface HostEnvironmentBindings {
    */
   readonly failedHostIds: ReadonlyArray<string>;
   /**
+   * What the account answers for each host whatever the host's own status
+   * says or fails to say: `null` while that first answer is awaited, absent
+   * when it is not asked (a build without a pool) or could not be read. It
+   * can never say that a host runs its own settings: it names such a host
+   * Personal, as it does any host bound to no team. So it places a host only
+   * together with that configuration's own host list, and only Settings'
+   * named entry (`useHostEntryResolution`) reads it.
+   */
+  readonly accountByHostId: ReadonlyMap<string, EnvironmentHostBinding | null>;
+  /**
    * Asks the failed hosts again: the status of a host whose status failed
    * (its binding follows from the answer), the binding of one whose binding
    * failed. A person's Retry: the computer each failed read went to (the
@@ -245,6 +255,7 @@ export function useHostEnvironmentBindings(
       results: Array<UseQueryResult<EnvironmentHostBinding>>,
     ): HostEnvironmentBindings => {
       const byHostId = new Map<string, EnvironmentHostBinding>();
+      const accountByHostId = new Map<string, EnvironmentHostBinding | null>();
       const ownSettingsHostIds: string[] = [];
       const failedHostIds: string[] = [];
       // The computer each failed read went to, which its Retry asks again: a
@@ -257,6 +268,11 @@ export function useHostEnvironmentBindings(
         if (index >= hostIdList.length) return;
         const hostId = hostIdList[index];
         const status = statusAnswers[index];
+        if (fromPool && result.data !== undefined) {
+          accountByHostId.set(hostId, result.data);
+        } else if (fromPool && result.isLoading) {
+          accountByHostId.set(hostId, null);
+        }
         if (status === "own_settings") {
           ownSettingsHostIds.push(hostId);
         } else if (status === "unsettled") {
@@ -281,6 +297,7 @@ export function useHostEnvironmentBindings(
         byHostId,
         ownSettingsHostIds,
         failedHostIds,
+        accountByHostId,
         retryFailed: () => {
           for (const hostId of redialHostIds) redialHostForRetry(hostId);
           for (const retry of failedRetries) void retry();

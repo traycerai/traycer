@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import {
   findLiteralText,
+  HtmlSource,
   insertTid,
   locateElement,
   parseHtmlSource,
@@ -542,6 +543,43 @@ describe("parseHtmlSource", () => {
     ]);
     expect(sliceOf(text, section.tagNameRange)).toBe("SECTION");
     expect(sliceOf(text, onlyElement(text, "p").endTag)).toBe("</P>");
+  });
+});
+
+describe("HtmlSource.elementsWithTid", () => {
+  const starts = (elements: HtmlElement[]): Array<number | null> =>
+    elements.map((element) => element.startTag?.start ?? null);
+
+  it("gives every element of a duplicated id in source order", () => {
+    // The nested one comes first in the source and deeper in the tree.
+    const text = `<div><p data-tid="dup">a</p></div><p data-tid="dup">b</p>`;
+    const found = new HtmlSource(text).elementsWithTid("dup");
+    expect(starts(found)).toEqual([text.indexOf("<p"), text.lastIndexOf("<p")]);
+  });
+
+  it("gives an element the parser copies with its copy, in source order", () => {
+    const source = new HtmlSource(`<b data-tid="t">x<p>y</b>z</p>`);
+    const found = source.elementsWithTid("t");
+    // The copy has no start tag of its own, so it sorts last.
+    expect(starts(found)).toEqual([0, null]);
+    expect(found).toEqual(
+      source.document.elements.filter((element) => element.tagName === "b"),
+    );
+  });
+
+  it("gives none for an id no element has", () => {
+    const source = new HtmlSource(`<p data-tid="a">x</p><p>y</p>`);
+    expect(source.elementsWithTid("missing")).toEqual([]);
+  });
+
+  it("follows the new parse after release", () => {
+    const source = new HtmlSource(`<p data-tid="a">x</p>`);
+    const [before] = source.elementsWithTid("a");
+    source.release();
+    const after = source.elementsWithTid("a");
+    expect(after).toHaveLength(1);
+    expect(after[0]).not.toBe(before);
+    expect(source.document.elements).toContain(after[0]);
   });
 });
 

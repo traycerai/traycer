@@ -12,7 +12,7 @@ import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { holdsItselfReadOnly } from "@/components/epic-canvas/canvas/tile-read-only";
 import { tabRemoval, useArtifactTabAnswer } from "./use-artifact-tab-answer";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
   isPoolHostDirectoryEntry,
@@ -2895,6 +2895,19 @@ function SubstitutedPublishedChatBanner(props: {
   );
 }
 
+function PendingArtifactTabBody() {
+  const presentation = use(EpicSessionPresentationContext);
+  const failed = presentation?.kind === "failed";
+  return (
+    <>
+      <MobileDrawerVisibleTilePaintReporter ready={failed} />
+      <div role="status" className="p-4 text-muted-foreground">
+        {failed ? "Artifact unavailable." : "Loading…"}
+      </div>
+    </>
+  );
+}
+
 /**
  * Renders one tile body with the desktop remote-deleted guard and `isActive`
  * computation. Exported so the mobile single-tile view
@@ -2914,7 +2927,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   const liveArtifact = useEpicArtifact(activeTab.id);
   // Where the task is read through the index lane, the projection holds no
   // artifact rows, so a body hold is looked up whatever it says.
-  const pinsDecide = useArtifactIndexSession() !== null;
+  const pinsDecide = useArtifactIndexDisplaySession() !== null;
   const heldRecordIds = useHeldArtifactRecordIds(
     isMarkdownArtifactKind(activeTab.type) &&
       (pinsDecide || liveArtifact === null),
@@ -2995,6 +3008,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     isSelfDeleted,
     isPendingCreate,
     bodyHeld: heldRecordIds.has(activeTab.id),
+    projectedPresent: liveArtifact !== null,
   });
   const removal = tabRemoval(artifactTabAnswer, projectedRemoteDeleted);
   const isRemoteDeleted = removal === "deleted";
@@ -3096,6 +3110,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     ref: publishedFallbackRef,
   });
 
+  if (artifactTabAnswer === "pending") return <PendingArtifactTabBody />;
   if (removal !== null) {
     return (
       <>

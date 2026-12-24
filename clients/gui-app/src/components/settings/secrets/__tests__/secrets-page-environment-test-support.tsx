@@ -10,6 +10,8 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 // Whether a computer serves the app: a write's hand-over reaches its host.
 const servingComputer = vi.hoisted(() => ({ serves: false }));
+/** Who is signed in, as the page's reads name the viewer. */
+const viewer = vi.hoisted(() => ({ id: "user-me" }));
 vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
   const { mockLocalHostEntry } =
     await import("@traycer-clients/shared/host-client/mock/mock-host-directory");
@@ -27,7 +29,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
   >()),
-  useCloudChatViewerId: () => "user-me",
+  useCloudChatViewerId: () => viewer.id,
 }));
 
 vi.mock(
@@ -46,12 +48,13 @@ import { notifyManager, onlineManager } from "@tanstack/react-query";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import type {
   EnvironmentSecretV12,
@@ -59,13 +62,18 @@ import type {
   EnvironmentSecretsListResponseV12,
   SecretVersion,
 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
+import type {
+  SecretRemoveResult,
+  SecretRemoveTarget,
+  SecretsCapabilitiesAnswer,
+} from "@traycer-clients/shared/environment/configuration-secrets-broker";
 import {
   sandboxSecretAccessPutRequestSchema,
   sandboxSecretValueCreateRequestSchema,
   type SandboxSecretAccessPutRequest,
   type SandboxSecretDelivery,
   type SandboxSecretValueCreateRequest,
-  type SandboxSecretsCapabilitiesResponse,
 } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import type {
   ConfigurationRole,
@@ -92,6 +100,7 @@ import {
 } from "./secrets-page-environment-test-page";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSecretsRemoveRunsStore } from "@/stores/settings/secrets-remove-runs-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import {
@@ -112,11 +121,14 @@ export const VERSION_2_ID = "40000000-0000-4000-8000-000000000002";
 export const VERSION_NEW_ID = "40000000-0000-4000-8000-000000000099";
 export const VERSION_REPLACED_ID = "40000000-0000-4000-8000-0000000000aa";
 export const ADDED_AT = Date.UTC(2026, 9, 24, 9, 30);
+/** When a server that dates values says each current value was saved. */
+export const VALUE_SAVED_AT = Date.UTC(2026, 10, 3, 9, 30);
 export const TYPED_SECRET = "sk_live_ENVIRONMENT_VALUE_8831=pad==";
 export const BASE_PATH = `/api/v3/environments/${ENV}/secrets`;
 export const LIST_KEY = `GET ${BASE_PATH}`;
 export const CAPABILITIES_KEY = `GET ${BASE_PATH}/capabilities`;
 export const CREATE_KEY = `POST ${BASE_PATH}/values`;
+export const REMOVE_KEY = `POST ${BASE_PATH}/remove`;
 export const accessPutKey = (secretId: string): string =>
   `PUT ${BASE_PATH}/${secretId}/access`;
 export const ACCESS_LIST_KEY_HEAD = "settings-secrets-access-list";
@@ -155,7 +167,15 @@ interface StaleAnswer {
 }
 
 export interface HarnessState {
-  capabilities: SandboxSecretsCapabilitiesResponse;
+  /** The server trims the list as asked; off, it is an older server. */
+  trimsList: boolean;
+  capabilities: SecretsCapabilitiesAnswer;
+  /** The connectors the configuration declares. */
+  connectors: EnvironmentMcpServerDeclaration[];
+  /** Each bulk Remove's secrets, as its body carried them. */
+  removeBodies: SecretRemoveTarget[][];
+  /** A key's own outcome of a bulk Remove, in place of what its version earns. */
+  removeOutcomes: Map<string, RemoveOutcome>;
   secrets: FixtureSecret[];
   removed: EnvironmentSecretsListResponseV12["removed"];
   versions: SecretVersion[];
@@ -203,6 +223,16 @@ export interface HarnessState {
   /** Reads of a change the host has received. */
   readNowReceived: number;
 }
+
+type RemoveOutcome =
+  | { readonly outcome: "stale" | "not_found" }
+  | { readonly outcome: "refused"; readonly code: string };
+
+const removeBodySchema = z.strictObject({
+  secrets: z.array(
+    z.strictObject({ secretId: z.string(), versionId: z.string() }),
+  ),
+});
 
 export interface MountedPage {
   readonly state: HarnessState;
@@ -284,6 +314,51 @@ export function toListRow(secret: FixtureSecret, includeAccess: boolean) {
   };
 }
 
+type ListedRemoved = EnvironmentSecretsListResponseV12["removed"][number];
+
+/**
+ * A removed key as a server that trims the list sends it: its hosts counted,
+ * and only those that failed or the one still waited on among the targets.
+ */
+function trimmedRemoved(entry: ListedRemoved) {
+  const hosts = entry.removal.targets.filter(
+    (target) => target.target === "host",
+  );
+  const requested = hosts.filter((target) => target.state === "requested");
+  return {
+    ...entry,
+    removal: {
+      ...entry.removal,
+      targetCounts: {
+        requested: requested.length,
+        confirmed: hosts.filter((target) => target.state === "confirmed")
+          .length,
+      },
+      targets: requested.filter(
+        (target) => target.failedAt !== null || requested.length === 1,
+      ),
+    },
+  };
+}
+
+/** The page's list, holding only what `url` asked for from a server that trims. */
+function pageList(state: HarnessState, url: URL) {
+  const asked = (param: string, name: string): boolean =>
+    state.trimsList &&
+    (url.searchParams.get(param)?.split(",").includes(name) ?? false);
+  return {
+    secrets: state.secrets.map((secret) => ({
+      ...toListRow(secret, false),
+      ...(asked("include", "version_dates")
+        ? { currentVersionCreatedAt: VALUE_SAVED_AT }
+        : {}),
+    })),
+    removed: asked("omit", "removal_targets")
+      ? state.removed.map(trimmedRemoved)
+      : state.removed,
+  };
+}
+
 /** A team's source, which can hold a role below owner; Personal never does. */
 export function teamSource(role: "editor" | "viewer"): ConfigurationSource {
   const team = poolSource(role);
@@ -292,7 +367,7 @@ export function teamSource(role: "editor" | "viewer"): ConfigurationSource {
 }
 
 export function createRoleStore(): RoleStore {
-  return { override: undefined, listeners: new Set() };
+  return { override: undefined, source: null, listeners: new Set() };
 }
 
 export function setRole(
@@ -305,13 +380,24 @@ export function setRole(
   });
 }
 
+/** Puts the page on another configuration; `null` returns the mounted one. */
+export function setSource(
+  store: RoleStore,
+  source: ConfigurationSource | null,
+): void {
+  act(() => {
+    store.source = source;
+    for (const listener of store.listeners) listener();
+  });
+}
+
 export function setRoleUnknown(store: RoleStore, unknown: boolean): void {
   setRole(store, unknown ? null : undefined);
 }
 
 export function mountSecretsPage(options: {
   readonly source: ConfigurationSource;
-  readonly capabilities?: Partial<SandboxSecretsCapabilitiesResponse>;
+  readonly capabilities?: Partial<SecretsCapabilitiesAnswer>;
   readonly secrets: FixtureSecret[];
   readonly removed?: EnvironmentSecretsListResponseV12["removed"];
   readonly renderMode?: "panel" | "page" | "framed";
@@ -324,6 +410,10 @@ export function mountSecretsPage(options: {
   readonly roleStore?: RoleStore;
 }): MountedPage {
   const state: HarnessState = {
+    trimsList: false,
+    connectors: [],
+    removeBodies: [],
+    removeOutcomes: new Map(),
     capabilities: {
       environmentSecretsWrite: true,
       networkPolicy: { mode: "enforce", allow: [...EXAMPLE_NETWORK_ALLOW] },
@@ -401,6 +491,9 @@ export function mountSecretsPage(options: {
         },
       ],
     }),
+    "environment.configuration.mcpServers.list": () => ({
+      servers: state.connectors,
+    }),
     "environment.secrets.list": () => {
       return {
         secrets: state.secrets.map(toHostSecret),
@@ -461,17 +554,14 @@ export function mountSecretsPage(options: {
   });
 
   harness.cloudResponses.set(LIST_KEY, async (request) => {
-    const includeAccess =
-      new URL(request.url).searchParams.get("include") === "access";
+    const url = new URL(request.url);
+    const includeAccess = url.searchParams.get("include") === "access";
     if (!includeAccess) {
       if (state.plainListGate !== null) await state.plainListGate;
       if (state.plainListFailing) {
         return authnAnswer(500, { code: "unavailable", error: "Unavailable" });
       }
-      return authnAnswer(200, {
-        secrets: state.secrets.map((secret) => toListRow(secret, false)),
-        removed: state.removed,
-      });
+      return authnAnswer(200, pageList(state, url));
     }
     const empty = state.emptyNextAccessRead;
     state.emptyNextAccessRead = false;
@@ -520,6 +610,27 @@ export function mountSecretsPage(options: {
       secretId: created.secretId,
       delivery: state.delivery,
     });
+  });
+
+  harness.cloudResponses.set(REMOVE_KEY, (request) => {
+    const { secrets } = removeBodySchema.parse(request.body);
+    state.removeBodies.push(secrets);
+    const results = secrets.map(
+      ({ secretId, versionId }): SecretRemoveResult => {
+        const own = state.removeOutcomes.get(secretId);
+        if (own !== undefined) return { secretId, ...own };
+        const found = state.secrets.find(
+          (entry) => entry.secretId === secretId,
+        );
+        if (found === undefined) return { secretId, outcome: "not_found" };
+        if (found.versionId !== versionId) {
+          return { secretId, outcome: "stale" };
+        }
+        state.secrets = state.secrets.filter((entry) => entry !== found);
+        return { secretId, outcome: "revoked" };
+      },
+    );
+    return authnAnswer(200, { results });
   });
 
   for (const id of [SECRET_1_ID, SECRET_2_ID, SECRET_NEW_ID]) {
@@ -849,8 +960,12 @@ beforeEach(() => {
 
 afterEach(() => {
   servingComputer.serves = false;
+  viewer.id = "user-me";
   vi.useRealTimers();
   cleanup();
+  useSecretsRemoveRunsStore.setState(
+    useSecretsRemoveRunsStore.getInitialState(),
+  );
   onlineManager.setOnline(true);
   resetTeamPageHarness();
   navigateToSettingsSectionMock.mockReset();
@@ -896,4 +1011,203 @@ export const DESTROYED_REMOVAL: EnvironmentSecretRemovalV12 = {
   targets: [],
 };
 
-export { servingComputer };
+export const DESTROY = `POST /${SECRET_1_ID}/versions/${VERSION_1_ID}/destroy`;
+export const REQUEST_LIMIT_MS = 15_000;
+
+/** Every request the page sent for secrets, as method, path under them, query. */
+export function secretRequests(harness: TeamPageHarness): string[] {
+  return harness.cloudRequests.flatMap((request) => {
+    const url = new URL(request.url);
+    return url.pathname.startsWith(BASE_PATH)
+      ? [
+          `${request.method} ${url.pathname.slice(BASE_PATH.length)}${url.search}`,
+        ]
+      : [];
+  });
+}
+
+export function host(
+  name: string,
+  state: "requested" | "confirmed",
+  failed: boolean,
+): EnvironmentSecretRemovalV12["targets"][number] {
+  return {
+    target: "host",
+    hostId: `id-${name}`,
+    hostName: name,
+    state,
+    at: ADDED_AT,
+    failedAt: failed ? ADDED_AT : null,
+  };
+}
+
+export function removedKey(
+  id: string,
+  name: string,
+  targets: EnvironmentSecretRemovalV12["targets"],
+): EnvironmentSecretsListResponseV12["removed"][number] {
+  return {
+    id,
+    name,
+    removal: {
+      outcome: "cleanup_requested",
+      revokedAt: ADDED_AT,
+      destroyedAt: null,
+      targets,
+    },
+  };
+}
+
+export function removedRow(name: string): HTMLElement {
+  const row = screen
+    .getAllByTestId("removed-secret-row")
+    .find((entry) => entry.getAttribute("data-secret-name") === name);
+  if (row === undefined) throw new Error(`No removed row for ${name}`);
+  return row;
+}
+
+export async function openRemovedGroup(user: UserEvent): Promise<void> {
+  await user.click(await screen.findByTestId("secrets-removed-toggle"));
+}
+
+export async function toggleRemovedRow(
+  user: UserEvent,
+  name: string,
+): Promise<HTMLElement> {
+  const row = removedRow(name);
+  await user.click(within(row).getByTestId("removed-secret-row-name"));
+  return row;
+}
+
+export async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+/** From here on, the app's timers move only as the test advances them. */
+export function holdClock(): void {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+  });
+}
+
+/** authn applies `change` and its answer never arrives. */
+export function loseAnswer(
+  harness: TeamPageHarness,
+  key: string,
+  change: () => void,
+): void {
+  harness.cloudResponses.set(key, () => {
+    change();
+    return new Promise<never>(() => undefined);
+  });
+}
+
+/**
+ * Returns once the page is idle with every answer drawn, the reads an answer
+ * started included. It waits on the page's own events, never on real time.
+ */
+async function idleAndDrawn(harness: TeamPageHarness): Promise<void> {
+  const { queryClient } = harness;
+  do {
+    await settled(harness);
+    await drawn();
+  } while (queryClient.isFetching() > 0 || queryClient.isMutating() > 0);
+}
+
+/**
+ * Draws the page with STRIPE_KEY and confirms its Remove on a held clock;
+ * authn applies `change`, its answer is lost and the list is asked once.
+ */
+export async function loseRemove(
+  change: (state: HarnessState) => void,
+): Promise<MountedPage> {
+  const user = userEvent.setup();
+  const mounted = mountSecretsPage({
+    source: personalPoolSource(),
+    secrets: [makeSecret({ name: "STRIPE_KEY" })],
+  });
+  const { harness, state } = mounted;
+  await idleAndDrawn(harness);
+  const row = rowOf("STRIPE_KEY");
+  expect(row.getAttribute("data-secret-mode")).toBe("environment");
+  await user.click(within(row).getByTestId("secret-row-menu"));
+  await user.click(screen.getByTestId("secret-row-remove"));
+  await idleAndDrawn(harness);
+  const confirm = screen.getByTestId("secret-remove-confirm");
+  // A disabled button drops the press.
+  expect(confirm.hasAttribute("disabled"), "Remove is disabled").toBe(false);
+  loseAnswer(harness, DESTROY.replace("POST ", `POST ${BASE_PATH}`), () => {
+    change(state);
+  });
+
+  holdClock();
+  fireEvent.click(confirm);
+  await advance(REQUEST_LIMIT_MS);
+  await advance(0);
+  return mounted;
+}
+
+/**
+ * Draws the page with `listedBefore` and saves FRESH_KEY on a held clock;
+ * authn applies `change`, its answer is lost and the list is asked once.
+ */
+export async function loseAdd(
+  listedBefore: HarnessState["secrets"],
+  change: (state: HarnessState) => void,
+): Promise<MountedPage> {
+  const user = userEvent.setup();
+  const mounted = mountSecretsPage({
+    source: personalPoolSource(),
+    secrets: listedBefore,
+  });
+  const { harness, state } = mounted;
+  await idleAndDrawn(harness);
+  if (listedBefore.length > 0) {
+    await user.click(screen.getByTestId("secrets-add"));
+  }
+  const editor = screen.getByTestId("secrets-inline-add");
+  await typeNameAndValue(user, editor, "FRESH_KEY");
+  await idleAndDrawn(harness);
+  const submit = within(editor).getByTestId("secret-editor-submit");
+  // A disabled button drops the press.
+  expect(submit.hasAttribute("disabled"), "Save is disabled").toBe(false);
+  loseAnswer(harness, CREATE_KEY, () => {
+    change(state);
+  });
+
+  holdClock();
+  fireEvent.click(submit);
+  await advance(REQUEST_LIMIT_MS);
+  await advance(0);
+  return mounted;
+}
+
+/**
+ * From here on, each page list read answers with what the server held when the
+ * read arrived, once the test releases it. The access read is left alone.
+ */
+export function holdLists(harness: TeamPageHarness): Array<() => void> {
+  const answer = harness.cloudResponses.get(LIST_KEY);
+  if (answer === undefined) throw new Error(`No handler for ${LIST_KEY}`);
+  const held: Array<() => void> = [];
+  harness.cloudResponses.set(LIST_KEY, async (request) => {
+    if (asksForAccess(request)) return answer(request);
+    const asArrived = answer(request);
+    const gate = openGate();
+    held.push(gate.resolve);
+    await gate.promise;
+    return asArrived;
+  });
+  return held;
+}
+
+/** The keys that have a row, in the list's order. */
+export function liveNames(): Array<string | null> {
+  return screen
+    .queryAllByTestId("secret-environment-row")
+    .map((row) => row.getAttribute("data-secret-name"));
+}
+
+export { navigateToSettingsSectionMock, servingComputer, viewer };

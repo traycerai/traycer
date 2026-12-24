@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -16,7 +8,6 @@ import {
   SandboxSessionPillBadge,
 } from "@/components/hosts/sandbox-reported-sessions";
 import { SandboxPeriodInput } from "@/components/hosts/sandbox-period-input";
-import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -35,11 +26,9 @@ import {
   useSandboxConfigurations,
   useSandboxWakeString,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
-import {
-  useSandboxDestroyBatch,
-  type SandboxBatchResult,
-  type SandboxBatchTarget,
-} from "@/hooks/sandboxes/use-sandbox-destroy-batch-mutation";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
+import { useSandboxBatchConfirmation } from "@/hooks/sandboxes/use-sandbox-batch-confirmation";
+import type { SandboxBatchResult } from "@/hooks/sandboxes/use-sandbox-destroy-batch-mutation";
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import { useSandboxKeep } from "@/hooks/sandboxes/use-sandbox-keep-mutation";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
@@ -48,6 +37,7 @@ import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   suspendAnywayTarget,
+  suspendTarget,
   useSandboxOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useWriteSlot } from "@/hooks/use-write-slot";
@@ -59,6 +49,7 @@ import {
   sandboxTypedNameReason,
   toastSandboxVerbOutcome,
 } from "@/components/hosts/sandbox-confirm-model";
+import { withMemberAdded, withMemberRemoved } from "@/lib/immutable-set";
 import { useSampledNow } from "@/lib/relative-time";
 import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
@@ -77,8 +68,10 @@ import {
   type SandboxSessionReport,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
+import { suspendAskedSessions } from "@/lib/sandboxes/suspend-asked-sessions";
 import {
   KEEP_THIS_SANDBOX,
+  WAKE_STRING_MEMORY,
   alreadyDestroyedLine,
   configurationLabel,
   keepPreviewLine,
@@ -87,7 +80,6 @@ import {
   startedByLine,
   teamPossessive,
 } from "@/lib/sandboxes/sandbox-strings";
-import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
  * The confirmations Settings › Sandboxes asks before an action that
@@ -103,6 +95,7 @@ interface SandboxDialogProps {
   readonly sandbox: SandboxSummary;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  readonly onCloseAutoFocus?: ((event: Event) => void) | undefined;
 }
 
 interface SandboxNamedDialogProps extends SandboxDialogProps {
@@ -117,10 +110,6 @@ function useDialogConfiguration(
   sandbox: SandboxSummary,
 ): SandboxPageConfiguration | null {
   return sandboxConfigurationOf(sandbox, useSandboxConfigurations());
-}
-
-function useViewerUserId(): string | null {
-  return useAuthStore((s) => s.contextMetadata?.userId ?? null);
 }
 
 /**
@@ -207,6 +196,8 @@ const VERB_SESSIONS_CAPTION =
 function VerbConfirmDialog(
   props: SandboxNamedDialogProps & {
     readonly verb: "suspend" | "stop" | "force-suspend";
+    /** The open sessions a Suspend asks about, when it names them all. */
+    readonly askedSessions?: readonly string[];
     readonly title: string;
     readonly outcome: string;
     readonly caption: string;
@@ -228,6 +219,7 @@ function VerbConfirmDialog(
         className="w-full min-w-0"
         style={{ maxWidth: "min(92vw, 30rem)" }}
         showCloseButton={false}
+        onCloseAutoFocus={props.onCloseAutoFocus}
         data-testid={`sandbox-confirm-${props.verb}`}
       >
         <DialogHeader>
@@ -262,10 +254,14 @@ function VerbConfirmDialog(
               const action = props.verb;
               if (action !== "force-suspend") {
                 props.onOpenChange(false);
-                verb.mutate(action, {
-                  onSuccess: (outcome) =>
-                    toastSandboxVerbOutcome(action, outcome, props.name),
-                });
+                const { askedSessions } = props;
+                verb.mutate(
+                  askedSessions === undefined ? action : { askedSessions },
+                  {
+                    onSuccess: (outcome) =>
+                      toastSandboxVerbOutcome(action, outcome, props.name),
+                  },
+                );
                 return;
               }
               const release = slot.take("submit");
@@ -325,7 +321,14 @@ function ConfirmBusySuspend({
   const [open, setOpen] = useState(false);
   return (
     <>
-      <SuspendAnywayButton onClick={() => setOpen(true)} />
+      <Button
+        type="button"
+        variant="link"
+        size="inline-xs"
+        onClick={() => setOpen(true)}
+      >
+        Suspend anyway
+      </Button>
       <SandboxSuspendAnywayDialog
         sandbox={sandbox}
         open={open}
@@ -335,47 +338,70 @@ function ConfirmBusySuspend({
   );
 }
 
-export function SuspendAnywayButton(props: {
-  readonly onClick: () => void;
-}): ReactNode {
-  return (
-    <Button
-      type="button"
-      variant="link"
-      size="inline-xs"
-      onClick={props.onClick}
-    >
-      Suspend anyway
-    </Button>
-  );
+function suspendAnywayCopy(
+  sandbox: SandboxSummary,
+  storage: string | null,
+  wake: string | null,
+) {
+  return {
+    title: `Suspend ${sandbox.displayName} anyway?`,
+    // Sessions carry on only where a Suspend keeps their memory.
+    outcome:
+      wake === WAKE_STRING_MEMORY
+        ? "Agents and terminals pause and carry on after Resume. If their memory can't be restored, they stop and unsaved work is lost."
+        : "This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost.",
+    caption:
+      storage === null
+        ? "Storage charges continue while suspended."
+        : `Storage uses ${storage} while suspended.`,
+    actionLabel: "Suspend anyway",
+  };
 }
 
 export function SandboxSuspendAnywayDialog(
   props: SandboxDialogProps,
 ): ReactNode {
   const { sandbox } = props;
+  const wake = useSandboxWakeString(sandbox);
   const storage = storageCredits(useDialogConfiguration(sandbox));
   return (
     <VerbConfirmDialog
       {...props}
       name={sandbox.displayName}
       verb="force-suspend"
-      title={`Suspend ${sandbox.displayName} anyway?`}
-      outcome="This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost."
-      caption={
-        storage === null
-          ? "Storage charges continue while suspended."
-          : `Storage uses ${storage} while suspended.`
-      }
-      actionLabel="Suspend anyway"
+      {...suspendAnywayCopy(sandbox, storage, wake)}
     />
   );
+}
+
+/** The sessions this Suspend can ask about by name; `null` when it can't. */
+function useAskedSessions(
+  sandbox: SandboxSummary,
+  open: boolean,
+): readonly string[] | null {
+  const report = useDialogSessions(sandbox, open);
+  if (report.kind !== "live" || suspendTarget(sandbox, true) === null)
+    return null;
+  const asked = suspendAskedSessions(report.sessions, report.shells);
+  return asked === null || asked.length === 0 ? null : asked;
 }
 
 export function SandboxSuspendDialog(props: SandboxDialogProps): ReactNode {
   const configuration = useDialogConfiguration(props.sandbox);
   const wake = useSandboxWakeString(props.sandbox);
   const storage = storageCredits(configuration);
+  const askedSessions = useAskedSessions(props.sandbox, props.open);
+  if (askedSessions !== null) {
+    return (
+      <VerbConfirmDialog
+        {...props}
+        name={props.sandbox.displayName}
+        verb="suspend"
+        askedSessions={askedSessions}
+        {...suspendAnywayCopy(props.sandbox, storage, wake)}
+      />
+    );
+  }
   const outcome = [
     wake === null ? null : `${wake}.`,
     "Finish or stop running agent turns and shells before suspending.",
@@ -540,6 +566,7 @@ export function SandboxDestroyDialog(
       blockedReason={reason}
       open={props.open}
       onOpenChange={props.onOpenChange}
+      onCloseAutoFocus={props.onCloseAutoFocus}
       title={`Destroy ${name}?`}
       description={`${destroyWarning(props.sandbox, report, runsNothing)} The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.`}
       cascadeSummary={null}
@@ -618,6 +645,7 @@ export function SandboxKeepDialog(props: SandboxDialogProps): ReactNode {
         className="w-full min-w-0"
         style={{ maxWidth: "min(92vw, 30rem)" }}
         showCloseButton={false}
+        onCloseAutoFocus={props.onCloseAutoFocus}
         data-testid="sandbox-confirm-keep"
         aria-describedby={withdrawn ? undefined : previewId}
       >
@@ -730,6 +758,7 @@ function PatchDialogFrame(
         className="w-full min-w-0"
         style={{ maxWidth: "min(92vw, 28rem)" }}
         showCloseButton={false}
+        onCloseAutoFocus={props.onCloseAutoFocus}
         aria-describedby={undefined}
         data-testid={props.testId}
       >
@@ -977,7 +1006,7 @@ function IdleSettingsForm(props: {
   );
 }
 
-// ── Destroy all idle ────────────────────────────────────────────────────────
+// ── Remove offline sandboxes ────────────────────────────────────────────────
 
 function SandboxDestroyNameField(props: {
   readonly name: string;
@@ -1013,22 +1042,6 @@ function batchOutcomeLine(result: SandboxBatchResult): string {
   }
 }
 
-/** Each open owns a snapshot. Closing resets only the confirmation's form. */
-export function SandboxDestroyAllIdleDialog(props: {
-  readonly targets: readonly SandboxSummary[];
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-}): ReactNode {
-  return props.open ? (
-    <SandboxDestroyAllIdleConfirmation
-      mode="idle"
-      targets={props.targets}
-      shortIds={null}
-      onOpenChange={props.onOpenChange}
-    />
-  ) : null;
-}
-
 /** An offline sandbox offered for removal, with the short id its Hosts row shows. */
 export interface RemovableOfflineSandbox {
   readonly sandbox: SandboxSummary;
@@ -1036,178 +1049,90 @@ export interface RemovableOfflineSandbox {
 }
 
 /**
- * Hosts ▸ Sandboxes ▸ `Remove N offline sandboxes…`: reuses every safety rail
- * of {@link SandboxDestroyAllIdleDialog} (cached session check with zero
- * sandbox wakes, typed-name confirmation whenever any target has sessions,
- * account-change fence, and per-target outcomes + Retry), scoped strictly to
- * offline non-automation sandboxes (`guard: "offline"`).
+ * Hosts ▸ Sandboxes ▸ `Remove N offline sandboxes…`: a read of each target's
+ * cached sessions that wakes none, its typed name where it has sessions, and
+ * its own outcome, with Retry for the ones that failed. Only an offline
+ * sandbox that is no Automations host is removed (`guard: "offline"`). Each
+ * open owns its targets; closing resets the form.
  */
 export function SandboxRemoveOfflineDialog(props: {
   readonly targets: readonly RemovableOfflineSandbox[];
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
-  return props.open ? (
-    <SandboxDestroyAllIdleConfirmation
-      mode="offline"
-      targets={props.targets.map((target) => target.sandbox)}
-      shortIds={
-        new Map(
-          props.targets.map((target) => [target.sandbox.id, target.shortId]),
-        )
-      }
-      onOpenChange={props.onOpenChange}
-    />
-  ) : null;
-}
-
-function batchPrimaryLabel(
-  mode: "idle" | "offline",
-  count: number,
-  hasResults: boolean,
-): string {
-  if (hasResults) return "Retry";
-  return mode === "offline" ? `Remove ${count}` : `Destroy ${count}`;
+  return props.open ? <SandboxRemoveOfflineConfirmation {...props} /> : null;
 }
 
 /** The enumerated set and its per-target outcomes stay fixed across retries. */
-function SandboxDestroyAllIdleConfirmation(props: {
-  readonly mode: "idle" | "offline";
-  readonly targets: readonly SandboxSummary[];
-  /** Each target's short id by sandbox id, so two of one name can be told apart; `null` lists names only. */
-  readonly shortIds: ReadonlyMap<string, string> | null;
+function SandboxRemoveOfflineConfirmation(props: {
+  readonly targets: readonly RemovableOfflineSandbox[];
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
   const [targets] = useState(() =>
-    props.targets.filter((target) => target.kind !== "automation"),
-  );
-  const [shortIds] = useState(() => props.shortIds);
-  const [results, setResults] = useState<readonly SandboxBatchResult[] | null>(
-    null,
+    props.targets.filter(({ sandbox }) => sandbox.kind !== "automation"),
   );
   const [ready, setReady] = useState<ReadonlySet<string>>(() => new Set());
-  const batch = useSandboxDestroyBatch();
-  const write = useWriteSlot<"destroy-batch">();
-  const destroyLife = useRef(0);
-  useLayoutEffect(() => {
-    return () => {
-      destroyLife.current += 1;
-    };
-  }, []);
-  const [startedBy] = useState(signedInUserId);
-  const viewerUserId = useViewerUserId();
-  const count = targets.length;
-  const pendingTargets: readonly SandboxBatchTarget[] = targets
-    .filter(
-      (target) =>
-        results === null ||
-        results.some(
-          (result) =>
-            result.sandboxId === target.id && result.outcome.kind === "failed",
-        ),
-    )
-    .map((target) => ({
-      sandboxId: target.id,
-      hostId: target.hostId,
-      name: target.displayName,
-    }));
+  const batch = useSandboxBatchConfirmation(
+    targets.map(({ sandbox }) => ({
+      sandboxId: sandbox.id,
+      hostId: sandbox.hostId,
+      name: sandbox.displayName,
+      guard: "offline",
+    })),
+    useCanEditConfiguration(),
+    props.onOpenChange,
+  );
   const onReady = useCallback((id: string, valid: boolean): void => {
-    setReady((previous) => {
-      if (previous.has(id) === valid) return previous;
-      const next = new Set(previous);
-      if (valid) next.add(id);
-      else next.delete(id);
-      return next;
-    });
+    setReady((previous) =>
+      valid ? withMemberAdded(previous, id) : withMemberRemoved(previous, id),
+    );
   }, []);
-  const canEdit = useCanEditConfiguration();
-  const { onOpenChange } = props;
-  useLayoutEffect(() => {
-    if (!canEdit && write.holder === null && results === null) {
-      onOpenChange(false);
-    }
-  }, [canEdit, onOpenChange, results, write.holder]);
+  const { results } = batch;
+  const count = targets.length;
   const blocked =
-    !canEdit ||
-    viewerUserId !== startedBy ||
-    pendingTargets.length === 0 ||
-    pendingTargets.some((target) => !ready.has(target.sandboxId));
-  const noun = count === 1 ? "sandbox" : "sandboxes";
-  const title =
-    props.mode === "offline"
-      ? `Remove ${count} offline ${noun}`
-      : `Destroy ${count} idle ${noun}?`;
-  const primaryLabel = batchPrimaryLabel(props.mode, count, results !== null);
+    batch.refused ||
+    batch.pending.some((target) => !ready.has(target.sandboxId));
   return (
     <ConfirmDestructiveDialog
       blockedReason={blocked ? "" : null}
       open
       onOpenChange={props.onOpenChange}
-      title={title}
+      title={`Remove ${count} offline ${count === 1 ? "sandbox" : "sandboxes"}`}
       description={
         <>
           <span
-            data-testid="sandbox-destroy-all-idle-targets"
+            data-testid="sandbox-remove-offline-targets"
             className="flex max-h-60 flex-col overflow-y-auto"
           >
-            {targets.map((target) => {
-              const shortId = shortIds?.get(target.id) ?? null;
-              return (
-                <span
-                  key={target.id}
-                  className="flex min-w-0 items-center gap-2"
-                >
-                  <span className="min-w-0 flex-1 truncate">
-                    {target.displayName}
-                  </span>
-                  {shortId === null ? null : (
-                    <span className="shrink-0 font-mono text-muted-foreground">
-                      {shortId}
-                    </span>
-                  )}
+            {targets.map(({ sandbox, shortId }) => (
+              <span
+                key={sandbox.id}
+                className="flex min-w-0 items-center gap-2"
+              >
+                <span className="min-w-0 flex-1 truncate">
+                  {sandbox.displayName}
                 </span>
-              );
-            })}
+                <span className="shrink-0 font-mono text-muted-foreground">
+                  {shortId}
+                </span>
+              </span>
+            ))}
           </span>
           Files on these sandboxes cannot be recovered; published conversations
           stay readable.
         </>
       }
       cascadeSummary={null}
-      actionLabel={primaryLabel}
-      isPending={write.holder !== null}
+      actionLabel={results === null ? `Remove ${count}` : "Retry"}
+      isPending={batch.sending}
       onConfirm={() => {
-        if (blocked) return;
-        const release = write.take("destroy-batch");
-        if (release === null) return;
-        const life = destroyLife.current;
-        void batch
-          .mutateAsync({
-            targets: pendingTargets,
-            startedBy,
-            ...(props.mode === "offline" ? { guard: "offline" as const } : {}),
-          })
-          .then((next) => {
-            if (destroyLife.current !== life) return;
-            setResults((previous) => {
-              const outcomes = new Map(
-                (previous ?? []).map((result) => [result.sandboxId, result]),
-              );
-              for (const result of next) outcomes.set(result.sandboxId, result);
-              return targets.flatMap((target) => {
-                const result = outcomes.get(target.id);
-                return result === undefined ? [] : [result];
-              });
-            });
-          })
-          .catch(() => undefined)
-          .finally(release);
+        if (!blocked) batch.send();
       }}
     >
-      {targets.map((target) => (
+      {targets.map(({ sandbox }) => (
         <SandboxBatchDestroyConfirmationTarget
-          key={target.id}
-          sandbox={target}
+          key={sandbox.id}
+          sandbox={sandbox}
           onReady={onReady}
           onNavigate={() => props.onOpenChange(false)}
         />
@@ -1217,7 +1142,7 @@ function SandboxDestroyAllIdleConfirmation(props: {
           className="mx-5 mb-4 list-none space-y-1 p-0 text-ui-sm"
           aria-label="Destroy outcomes"
         >
-          {results.map((result) => (
+          {[...results.values()].map((result) => (
             <li key={result.sandboxId} className="wrap-anywhere">
               {batchOutcomeLine(result)}
             </li>

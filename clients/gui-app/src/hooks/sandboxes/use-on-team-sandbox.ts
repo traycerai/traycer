@@ -72,26 +72,12 @@ export function useHostOwnerTeamId(hostId: string | null): string | null {
 
 /**
  * The configuration a sandbox host was created in, from the person's host
- * directory, or `null` for a host that is not a sandbox and while the
+ * directory: Personal only when the row names the person as its owner. `null`
+ * for a row with no owner, a host that is not a sandbox, and while the
  * directory cannot say.
  */
-export function useSandboxHostConfiguration(
-  hostId: string | null,
-): StageConfiguration | null {
-  return useDirectorySandboxConfiguration(hostId, false);
-}
-
-/** `null` for a row with no owner, a host that is not a sandbox, and while the directory cannot say. */
 export function useSandboxHostPayer(
   hostId: string | null,
-): StageConfiguration | null {
-  return useDirectorySandboxConfiguration(hostId, true);
-}
-
-/** `personalNeedsOwner`: Personal only when the row names the person as its owner. */
-function useDirectorySandboxConfiguration(
-  hostId: string | null,
-  personalNeedsOwner: boolean,
 ): StageConfiguration | null {
   const subscribe = useCallback(
     (callback: () => void) =>
@@ -110,10 +96,8 @@ function useDirectorySandboxConfiguration(
     if (ownerTeamId !== null) {
       return `${ownerTeamId}${TEAM_SEPARATOR}${ownerTeamName ?? ""}`;
     }
-    return !personalNeedsOwner || entry.owner?.kind === "user"
-      ? PERSONAL_SNAPSHOT
-      : null;
-  }, [hostId, personalNeedsOwner]);
+    return entry.owner?.kind === "user" ? PERSONAL_SNAPSHOT : null;
+  }, [hostId]);
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   return useMemo((): StageConfiguration | null => {
     if (snapshot === null) return null;

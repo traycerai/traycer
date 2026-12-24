@@ -69,7 +69,7 @@ import {
   restingTargetFor,
   restingVerb,
 } from "@/hooks/sandboxes/use-task-sandbox-placement";
-import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
+import { stageFallbackHostLineIn } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useSampledNowForDisplay } from "@/lib/relative-time";
@@ -343,7 +343,10 @@ export function useSandboxStaging(input: {
 }): SandboxStaging | null {
   const transfer = input.transfer === true;
   const { memoryHostId } = input;
-  const chooseAnotherHostLabel = useStageFallbackHostLine(memoryHostId);
+  const chooseAnotherHostLabel = stageFallbackHostLineIn(
+    input.hosts,
+    memoryHostId,
+  );
   const poolUnavailable = usePoolComputerUnavailable(memoryHostId);
   const { surface } = input;
   const surfaceKey = surface === null ? "" : surface.surfaceKey;

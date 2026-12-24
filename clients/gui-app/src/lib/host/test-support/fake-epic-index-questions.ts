@@ -8,7 +8,10 @@
  *
  *   questions.answer("searchTitles", { kind: "answer", hits, nextCursor: null });
  *   questions.requests("searchTitles"); // its requests so far, in order
- *   questions.allRequests(); // every `epic.index.*` request so far
+ *   questions.allRequests(); // every request the fake serves so far
+ *
+ * `deleteArtifact` is the unchecked `epic.deleteArtifact` a computer without
+ * the checked delete is asked instead; it answers `{ deleted }`.
  *
  * - Each request is checked against the method's request schema when it
  *   arrives, and each answer against its response schema before it is
@@ -30,6 +33,12 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
+import {
+  deleteArtifactRequestSchema,
+  deleteArtifactResponseSchema,
+  type DeleteArtifactRequest,
+  type DeleteArtifactResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import {
   epicIndexDeleteSubtreeRequestSchema,
   epicIndexDeleteSubtreeResponseSchema,
@@ -89,6 +98,10 @@ interface QuestionContracts {
     readonly request: EpicIndexDeleteSubtreeRequest;
     readonly response: EpicIndexDeleteSubtreeResponse;
   };
+  readonly deleteArtifact: {
+    readonly request: DeleteArtifactRequest;
+    readonly response: DeleteArtifactResponse;
+  };
 }
 
 export type EpicIndexQuestionName = keyof QuestionContracts;
@@ -130,7 +143,7 @@ export interface FakeEpicIndexQuestions {
   readonly requests: <Name extends EpicIndexQuestionName>(
     name: Name,
   ) => ReadonlyArray<QuestionContracts[Name]["request"]>;
-  /** Every `epic.index.*` request received so far, in order. */
+  /** Every request received so far, in order. */
   readonly allRequests: () => ReadonlyArray<unknown>;
 }
 
@@ -151,6 +164,7 @@ export function createFakeEpicIndexQuestions(
     canExportSelection: [],
     firstOpenable: [],
     deleteSubtree: [],
+    deleteArtifact: [],
   };
   const arrivals: unknown[] = [];
   const answers: { [Name in EpicIndexQuestionName]?: Answer<Name> } = {};
@@ -166,6 +180,7 @@ export function createFakeEpicIndexQuestions(
     canExportSelection: [],
     firstOpenable: [],
     deleteSubtree: [],
+    deleteArtifact: [],
   };
   let requestCount = 0;
 
@@ -241,6 +256,10 @@ export function createFakeEpicIndexQuestions(
         "epic.index.deleteSubtree": serve("deleteSubtree", {
           request: epicIndexDeleteSubtreeRequestSchema,
           response: epicIndexDeleteSubtreeResponseSchema,
+        }),
+        "epic.deleteArtifact": serve("deleteArtifact", {
+          request: deleteArtifactRequestSchema,
+          response: deleteArtifactResponseSchema,
         }),
       },
     }),
