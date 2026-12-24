@@ -851,11 +851,13 @@ import {
   hostUsageSummaryV30,
 } from "@traycer/protocol/host/usage-analytics/contracts";
 import {
+  hostFactoryDashboardCopyLayoutV10,
   hostFactoryDashboardEditV10,
   hostFactoryDashboardGetDowngradeV20ToV10,
   hostFactoryDashboardGetUpgradeV10ToV20,
   hostFactoryDashboardGetV10,
   hostFactoryDashboardGetV20,
+  hostFactoryDashboardLayoutDefaultV10,
   hostFactoryDashboardRequestV10,
   hostFactoryDashboardResetDowngradeV20ToV10,
   hostFactoryDashboardResetUpgradeV10ToV20,
@@ -16075,6 +16077,32 @@ const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
       versions: {
         0: {
           contract: hostFactoryDashboardRequestV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.copyLayout": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardCopyLayoutV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.factory.dashboard.layoutDefault": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFactoryDashboardLayoutDefaultV10,
           upgradeFromPreviousVersion: null,
         },
       },
