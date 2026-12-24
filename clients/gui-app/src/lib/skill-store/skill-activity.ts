@@ -174,18 +174,26 @@ const DECIDED_KINDS = {
   update: "Update",
 } as const;
 
-export function decisionWords({ kind, outcome }: SkillDecision): string {
-  return `${DECIDED_KINDS[kind]} ${outcome}`;
-}
-
-/** What was decided on and whose it was, which the row leaves out for the admin's name. */
-export function decidedFrom({ kind, askedBy }: SkillDecision): string {
-  return `${DECIDED_KINDS[kind]} from ${authorName(askedBy)}`;
+export function decisionWords({
+  kind,
+  outcome,
+  askedBy,
+}: SkillDecision): string {
+  return kind === "update" && outcome === "accepted"
+    ? `Updated from ${authorName(askedBy)}`
+    : `${DECIDED_KINDS[kind]} ${outcome}`;
 }
 
 /** The admin who decided, even when their agent carried the decision. */
 export function decidedBy({ by }: SkillDecision): Author {
   return { ...by, bot: null, agent: null };
+}
+
+/** The whole decision, with whose change it was, which the row leaves out for the admin's name. */
+export function decisionSaid(decision: SkillDecision): string {
+  const asked = `${DECIDED_KINDS[decision.kind]} from ${authorName(decision.askedBy)}`;
+  const decided = decision.outcome === "accepted" ? "Accepted" : "Declined";
+  return `${asked} · ${decided} by ${authorName(decidedBy(decision))}`;
 }
 
 /** What a run of changes did to the skill. A save that edited it and moved it did both. */

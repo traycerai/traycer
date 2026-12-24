@@ -23,7 +23,7 @@ import {
   OPENING_PERIOD,
   SINCE_SEEN,
   decidedBy,
-  decidedFrom,
+  decisionSaid,
   decisionWords,
   endsRemoved,
   noChangesIn,
@@ -339,7 +339,7 @@ function ChangeRow(props: {
       opens={props.opens}
       onOpen={props.onOpen}
       happened={runWords(run)}
-      who={<Who author={by} lead={null} note={null} />}
+      who={<Who author={by} lead={null} hover={null} />}
       at={at}
     >
       {view === null ? null : (
@@ -369,9 +369,7 @@ function DecisionRow(props: {
   readonly onView: (viewed: ViewedChange) => void;
 }): ReactNode {
   const { decision } = props;
-  const accepted = decision.outcome === "accepted";
-  const admin = decidedBy(decision);
-  const from = decidedFrom(decision);
+  const said = decisionSaid(decision);
   const view = viewOfDecision(decision);
   return (
     <ActivityRow
@@ -381,7 +379,7 @@ function DecisionRow(props: {
       opens={props.opens}
       onOpen={props.onOpen}
       happened={decisionWords(decision)}
-      who={<Who author={admin} lead={null} note={`${from}.`} />}
+      who={<Who author={decidedBy(decision)} lead={null} hover={said} />}
       at={decision.at}
     >
       {view === null ? null : (
@@ -389,12 +387,13 @@ function DecisionRow(props: {
           onPress={() =>
             props.onView({
               skill: decision,
-              said: `${from} · ${accepted ? "Accepted" : "Declined"} by ${authorName(admin)}`,
+              said,
               at: decision.at,
               view,
-              headings: accepted
-                ? HISTORY_DIFF_HEADINGS
-                : DECLINED_DIFF_HEADINGS,
+              headings:
+                decision.outcome === "accepted"
+                  ? HISTORY_DIFF_HEADINGS
+                  : DECLINED_DIFF_HEADINGS,
             })
           }
         />
@@ -429,7 +428,7 @@ function PullRequestRow(props: {
       opens={props.opens}
       onOpen={props.onOpen}
       happened={`Pull request #${String(event.number)} ${event.kind}`}
-      who={<Who author={event.by} lead="Proposed by" note={null} />}
+      who={<Who author={event.by} lead="Proposed by" hover={null} />}
       at={event.at}
     >
       <Button
@@ -554,23 +553,23 @@ export function ActivityTabDot(props: {
 }
 
 /**
- * Who did it on one line, whole on hover with `note`, or without one with where
- * they did it. When `lead` and the name do not fit beside each other, the name
- * wraps under it and only the name's line shows; a name too long for that line
- * is cut.
+ * Who did it on one line. On hover it says `hover`, or for null the whole name
+ * and where they did it. When `lead` and the name do not fit beside each other,
+ * the name wraps under it and only the name's line shows; a name too long for
+ * that line is cut.
  */
 function Who(props: {
   readonly author: Author;
   readonly lead: string | null;
-  readonly note: string | null;
+  readonly hover: string | null;
 }): ReactNode {
   const { author, lead } = props;
   const name = authorName(author);
-  const more = props.note ?? authorWhere(author);
+  const where = authorWhere(author);
   const whole = lead === null ? name : `${lead} ${name}`;
   return (
     <TooltipWrapper
-      label={more === null ? whole : `${whole}. ${more}`}
+      label={props.hover ?? (where === null ? whole : `${whole}. ${where}`)}
       side="top"
       sideOffset={undefined}
       align="start"
