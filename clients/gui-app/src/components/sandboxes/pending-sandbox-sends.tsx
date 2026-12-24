@@ -2,6 +2,10 @@ import { useLiveFlag } from "@/components/settings/environment/configuration-sou
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
+  markSandboxDelivery,
+  markSandboxDeliveryReadiness,
+} from "@/lib/sandboxes/sandbox-delivery-timing";
+import {
   claimMarkedPendingDispatch,
   markedDispatchRetryable,
   pendingDispatchInFlight,
@@ -1371,6 +1375,12 @@ function PendingSendDelivery(
     sandbox.environment,
     props.chatLineReady,
   );
+  // A failure on the line waits for the person, so a Retry's clock starts at
+  // the press that clears it.
+  const delivering = stage.phase === "handoff" && stage.failure === null;
+  useEffect(() => {
+    if (delivering) markSandboxDeliveryReadiness(send.id, environment);
+  }, [delivering, send.id, environment]);
   const waitingForEarlierRequest = usePreparingDeliveries((running) => {
     const earlier = running.get(send.id);
     return earlier !== undefined && !sameHandoffTarget(earlier, stage);
@@ -2508,6 +2518,7 @@ function prepareAndDeliverSend(input: {
     sendsAsQueueOwner(input.client, send.userId);
   const browserAnnotations =
     send.request.kind === "chat" ? (send.request.browserAnnotations ?? []) : [];
+  markSandboxDelivery(send.id, "prepare");
   void preparePendingChatContent(hostId, input.client, send.content, {
     browserAnnotations,
     ownerUserId: send.userId,
@@ -2524,6 +2535,7 @@ function prepareAndDeliverSend(input: {
         if (decision.effects.includes("report-not-sent")) notSent(surfaceKey);
         return;
       }
+      markSandboxDelivery(send.id, "content");
       if (send.sandboxSetupFixFile !== undefined) {
         await input.prepareFixFile(
           send.sandboxSetupFixFile,
@@ -2899,7 +2911,9 @@ function claimPendingDispatch(
   const claimed = usePendingSandboxSendStore
     .getState()
     .beginDispatch(send.id, claim);
-  if (!claimed) {
+  if (claimed) {
+    markSandboxDelivery(send.id, "claimed");
+  } else {
     confirmedClaimEpisodes.delete(send.id);
     const decision = transitionPendingSend(
       pendingSendState(send, stageBlocker(stage)),

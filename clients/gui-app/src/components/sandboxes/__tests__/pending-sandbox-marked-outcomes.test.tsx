@@ -6,6 +6,8 @@ import {
   SEEDED,
   answerHost,
   createChatCalls,
+  deliveryLines,
+  expectDeliveredLine,
   holdLocksAsForeignWindow,
   main,
   markedRuns,
@@ -112,6 +114,31 @@ async function expectRecordedUncertainty(row: MarkedRow): Promise<void> {
 }
 
 describe("a marked claimed row's create outcome, recorded by main", () => {
+  it("logs one delivery timing line for a delivered marked send, with each step in order", async () => {
+    const { lines } = deliveryLines();
+    seed({
+      ...SEEDED,
+      send: {
+        landingSource: {
+          draftId: "draft-1",
+          windowId: "window-1",
+          ownershipEpoch: null,
+          clearRevision: 0,
+        },
+      },
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await waitFor(() => {
+      expect(lines()).toHaveLength(1);
+    });
+    await runsSettled();
+    // Main wrote this claim: the marked path, not the window's own store.
+    expect(syncCount("record-driver-receipt")).toBe(1);
+    expectDeliveredLine(lines()[0], "send-1");
+  });
+
   it("refuses a create answered with a refusal, on the same line a legacy row shows", async () => {
     const row = await seedMarkedClaim("sending", false);
     mocks.createChatRefusal = {

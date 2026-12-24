@@ -710,6 +710,7 @@ async function uploadOneDraftBlob(
   // conversation this upload belongs to is still the live one by the time it
   // is answered.
   const epoch = blobEpochOf(hostId);
+  const startedAt = performance.now();
   try {
     // Inside the try, not before it. The local read is IndexedDB and can
     // reject; outside the containment that rejection escaped as the flight's
@@ -721,11 +722,13 @@ async function uploadOneDraftBlob(
     const bytes = await untilAborted(getImageBytes(sha256), lifetime);
     if (bytes === undefined || !draftMirrorWriteIsCurrent(lifetime))
       return false;
+    const readAt = performance.now();
     // Encoded off the main thread: this is a prepared image of up to 3.75 MiB,
     // and the synchronous helper spends ~70 ms of renderer time per image on
     // it - jank the composer shows as a stutter for every image in a burst.
     const bytesBase64 = await untilAborted(bytesToBase64Async(bytes), lifetime);
     if (!draftMirrorWriteIsCurrent(lifetime)) return false;
+    const encodedAt = performance.now();
     const response = await client.requestWithOptions(
       "drafts.putBlob",
       { sha256, bytesBase64 },
@@ -775,6 +778,13 @@ async function uploadOneDraftBlob(
       return false;
     }
     recordConfirmedBlob(hostId, sha256, ownerUserId);
+    appLogger.info("[draft-blobs] putBlob stored", {
+      sha256,
+      bytes: bytes.byteLength,
+      readMs: Math.round(readAt - startedAt),
+      encodeMs: Math.round(encodedAt - readAt),
+      putMs: Math.round(performance.now() - encodedAt),
+    });
     return true;
   } catch (error: unknown) {
     if (!draftMirrorWriteIsCurrent(lifetime)) return false;

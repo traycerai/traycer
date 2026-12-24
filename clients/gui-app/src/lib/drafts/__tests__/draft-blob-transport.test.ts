@@ -6,7 +6,15 @@ import {
 } from "@/lib/drafts/draft-mirror-write-lifetime";
 import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { openDesktopPreferences } from "../../../../preferences";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   HostRequestDispatchOptions,
@@ -28,6 +36,8 @@ import {
 import { reconcile } from "@/lib/composer/landing-image-gc";
 import { bytesToBase64 } from "@/lib/composer/image-base64";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { appLogger } from "@/lib/logger";
+import { z } from "zod";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS } from "@/lib/drafts/draft-blob-transport-budget";
 import {
@@ -389,8 +399,14 @@ describe("draft blob transport", () => {
         reason: "digest-mismatch" as const,
       })) as HostRequester<HostRpcRegistry>["request"];
     const client: DraftBlobClient = { request, requestWithOptions: request };
+    const info = vi.spyOn(appLogger, "info");
+    onTestFinished(() => info.mockRestore());
     const confirmed = await putDraftBlobs(HOST, client, [hash], OWNER);
     expect(confirmed).toEqual([]);
+    expect(info).not.toHaveBeenCalledWith(
+      "[draft-blobs] putBlob stored",
+      expect.anything(),
+    );
   });
 
   it("skips a hash the landing store does not hold", async () => {
@@ -1618,10 +1634,26 @@ describe("draft blob transport: dispatch shape and positive controls", () => {
     const { client, calls } = recordingClient(() =>
       Promise.resolve({ ok: true as const }),
     );
+    const info = vi.spyOn(appLogger, "info");
+    onTestFinished(() => info.mockRestore());
 
     const confirmed = await putDraftBlobs(HOST, client, [hash], OWNER);
 
     expect(confirmed).toEqual([hash]);
+    const stored = info.mock.calls.find(
+      ([message]) => message === "[draft-blobs] putBlob stored",
+    );
+    expect(
+      z
+        .strictObject({
+          sha256: z.literal(hash),
+          bytes: z.literal(pngBytes().byteLength),
+          readMs: z.number(),
+          encodeMs: z.number(),
+          putMs: z.number(),
+        })
+        .safeParse(stored?.[1]).error,
+    ).toBeUndefined();
     expect(calls).toEqual([
       {
         member: "requestWithOptions",

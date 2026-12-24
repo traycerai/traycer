@@ -57,6 +57,8 @@ import {
   sendOf,
   reloadPendingSandboxStores,
   userSignedIn,
+  deliveryLines,
+  expectDeliveredLine,
 } from "./pending-sandbox-send-fixture";
 // After the fixture, whose `sonner` mock this reads.
 import { toast, type ExternalToast } from "sonner";
@@ -126,6 +128,7 @@ import {
   vi,
 } from "vitest";
 
+import { z } from "zod";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import { useBoundSandboxSend } from "@/hooks/sandboxes/use-bound-sandbox-send";
@@ -2131,6 +2134,50 @@ describe("a send opened in two windows", () => {
         Object.defineProperty(navigator, "locks", originalLocks);
       }
     }
+  });
+});
+
+describe("the delivery timing line of a held message", () => {
+  it("logs one delivered line with each step in order and no account, host or message text", async () => {
+    const { lines } = deliveryLines();
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await waitFor(() => {
+      expect(lines()).toHaveLength(1);
+    });
+    expectDeliveredLine(lines()[0], SEND_ID);
+  });
+
+  it("logs a refused create once, and the Retry that delivers on its own line", async () => {
+    const { lines, spend } = deliveryLines();
+    mocks.createChatRefusal = {
+      kind: "local-store-unavailable",
+      message: "The local store is busy.",
+      remedy: "Try again after the other window closes.",
+    };
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await screen.findByTestId("sandbox-refusal-line");
+    expect(lines()).toEqual([
+      expect.objectContaining({ pendingId: SEND_ID, outcome: "refused" }),
+    ]);
+
+    // The person leaves the refusal up for an hour before pressing.
+    const readingMs = 3_600_000;
+    spend(readingMs);
+    mocks.createChatRefusal = null;
+    fireEvent.click(screen.getByTestId("sandbox-refusal-send-again"));
+
+    await waitFor(() => {
+      expect(lines()).toHaveLength(2);
+    });
+    const retried = z.object({ totalMs: z.number() }).parse(lines()[1]);
+    expect(lines()[1]).toMatchObject({ outcome: "delivered" });
+    expect(retried.totalMs).toBeLessThan(readingMs);
   });
 });
 

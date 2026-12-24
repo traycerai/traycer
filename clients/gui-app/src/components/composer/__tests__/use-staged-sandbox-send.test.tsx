@@ -21,6 +21,7 @@ import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import type { SandboxLifecycleVerb } from "@traycer/protocol/host/sandbox-control";
 import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
+import { appLogger } from "@/lib/logger";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   afterEach,
@@ -3696,6 +3697,117 @@ describe("useStagedSandboxSend's resubmit while its images are read", () => {
     });
     expect(screen.getByTestId("sandbox-refusal-send-again")).toBeDefined();
     expect(submit).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** A draft whose resubmit waits for the account to admit it, as the landing's does. */
+function AdmittedDraftComposer(props: {
+  readonly draftId: string;
+  readonly submit: () => StagedResubmit;
+}) {
+  useStagedSandboxHandoff({
+    surfaceKey: SURFACE,
+    resolvedHostId: NEW_HOST,
+    canSubmit: true,
+    submit: props.submit,
+    prepareHandoff: () => true,
+    ownerId: props.draftId,
+    watchOwner: ownerGoneOnUnmount,
+    admissionStatus: "signed-in",
+  });
+  return null;
+}
+
+describe("useStagedSandboxSend's resubmit timing line", () => {
+  const HANDED_OFF_AT = 1_791_100_000_000;
+
+  /** The hand-off is at `HANDED_OFF_AT`, on a clock only the test moves. */
+  function timingRig() {
+    let now = HANDED_OFF_AT;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const info = vi.spyOn(appLogger, "info");
+    onTestFinished(() => {
+      clock.mockRestore();
+      info.mockRestore();
+    });
+    handoffWaitingOn("draft-a");
+    // The send that took the stage started it, under its own request id.
+    const store = useStagedSandboxStore.getState();
+    store.begin(SURFACE, false, now, false);
+    store.report(SURFACE, {
+      phase: "handoff",
+      createdHostId: NEW_HOST,
+      ownerId: "draft-a",
+      sendTaken: true,
+      stepAt: now,
+    });
+    const clientRequestId = readStagedSandbox(SURFACE)?.clientRequestId;
+    if (typeof clientRequestId !== "string")
+      throw new Error("expected a started hand-off");
+    return {
+      clientRequestId,
+      spend: (ms: number) => {
+        now += ms;
+      },
+      lines: () =>
+        info.mock.calls
+          .filter(([message]) => message === "[sandbox-delivery] resubmit")
+          .map(([, fields]) => fields),
+    };
+  }
+
+  it("times a sent resubmit from the hand-off", async () => {
+    const { clientRequestId, spend, lines } = timingRig();
+    const answer = Promise.withResolvers<boolean>();
+    const submit = vi.fn(() => answer.promise);
+    spend(500);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <DraftComposer
+          draftId="draft-a"
+          submit={submit}
+          onSend={() => undefined}
+        />
+      </QueryClientProvider>,
+    );
+    expect(submit).toHaveBeenCalledTimes(1);
+
+    spend(700);
+    await act(async () => {
+      answer.resolve(true);
+      await answer.promise;
+    });
+
+    expect(lines()).toEqual([
+      {
+        clientRequestId,
+        retry: false,
+        sent: true,
+        totalMs: 1_200,
+        submitMs: 500,
+      },
+    ]);
+  });
+
+  it("logs a resubmit that rejects under landing admission as not sent", async () => {
+    const { lines } = timingRig();
+    const answer = Promise.withResolvers<boolean>();
+    const submit = vi.fn(() => answer.promise);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <AdmittedDraftComposer draftId="draft-a" submit={submit} />
+      </QueryClientProvider>,
+    );
+    expect(submit).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      answer.reject(new Error("synthetic submit rejection"));
+      await answer.promise.catch(() => undefined);
+    });
+
+    expect(lines()).toEqual([expect.objectContaining({ sent: false })]);
+    // Admission keeps the hand-off unpainted: only the line records it.
+    expect(readStagedSandbox(SURFACE)).toMatchObject({ failure: null });
   });
 });
 

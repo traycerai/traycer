@@ -16,6 +16,10 @@ import {
   ownsPendingSandboxSend,
 } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
+  finishSandboxDelivery,
+  markSandboxDelivery,
+} from "@/lib/sandboxes/sandbox-delivery-timing";
+import {
   pendingSendState,
   transitionPendingSend,
   UNKNOWN_PENDING_SEND_FACTS,
@@ -86,6 +90,7 @@ export async function runPendingDispatch(
       .holdObservation(send.id, plan);
     if (boundary === null) return;
     let response: CreateChatResponseV17;
+    markSandboxDelivery(send.id, "issue");
     try {
       response = await execution.create(() => {
         const live = readPendingSandboxSend(send.id);
@@ -110,10 +115,13 @@ export async function runPendingDispatch(
         );
       });
     } catch (error: unknown) {
+      finishSandboxDelivery(send.id, "failed");
       execution.fail(error, boundary);
       return;
     }
+    markSandboxDelivery(send.id, "answer");
     if (response.refusal !== undefined) {
+      finishSandboxDelivery(send.id, "refused");
       execution.refuse();
       return;
     }
@@ -128,7 +136,12 @@ export async function runPendingDispatch(
       const recorded = usePendingSandboxSendStore
         .getState()
         .markDelivered(send.id, dispatch.delivery);
-      if (!recorded) return;
+      if (!recorded) {
+        finishSandboxDelivery(send.id, "unrecorded");
+        return;
+      }
+      markSandboxDelivery(send.id, "receipt");
+      finishSandboxDelivery(send.id, "delivered");
       const receipt = transitionPendingSend(
         { ...plan.state, phase: "accepted" },
         "receipt-saved",
@@ -454,6 +467,7 @@ export async function claimMarkedPendingDispatch(
   }
   if (result !== "held" && result !== "unproved")
     await usePendingSandboxSendStore.persist.rehydrate();
+  if (result === "claimed") markSandboxDelivery(send.id, "claimed");
   return result;
 }
 
@@ -584,11 +598,11 @@ async function issueMarkedCreate(
     )
       return null;
     latch.mayHaveLeft = true;
+    markSandboxDelivery(observed.send.id, "issue");
     try {
-      return {
-        answered: true,
-        response: await execution.create(issue.current),
-      };
+      const response = await execution.create(issue.current);
+      markSandboxDelivery(observed.send.id, "answer");
+      return { answered: true, response };
     } catch (error: unknown) {
       if (!mayHaveReachedHost(error)) latch.mayHaveLeft = false;
       appLogger.errorWithFields("[pending-send] marked create did not answer", {
@@ -613,6 +627,7 @@ async function recordMarkedCreateFailure(
   const { send, dispatch, execution, latch } = run;
   const error = answer.answered ? null : answer.error;
   const refused = answer.answered || execution.refusal(error);
+  finishSandboxDelivery(send.id, refused ? "refused" : "failed");
   if (answer.answered)
     appLogger.errorWithFields("[pending-send] marked create was refused", {
       pendingId: send.id,
@@ -660,11 +675,14 @@ async function recordMarkedCreateReceipt(
       execution.recordCurrent,
     );
     if (recorded !== "recorded") {
+      finishSandboxDelivery(send.id, "unrecorded");
       await recordUnsavedMarkedReceipt(run, response, recorded);
       return;
     }
     latch.mayHaveLeft = false;
     await usePendingSandboxSendStore.persist.rehydrate();
+    markSandboxDelivery(send.id, "receipt");
+    finishSandboxDelivery(send.id, "delivered");
     const receipt = transitionPendingSend(
       { ...plan.state, phase: "accepted" },
       "receipt-saved",
