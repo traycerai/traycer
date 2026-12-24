@@ -764,6 +764,7 @@ describe("<EpicUsageDialog />", () => {
         total: { count, denominator },
         freshness: { ingestedThroughAt: null, lagging: false },
         captureFromAt: null,
+        turnsWithoutCost: null,
       };
     }
 
@@ -774,6 +775,9 @@ describe("<EpicUsageDialog />", () => {
         window: usageSummaryResponse().summary.window,
         asOfAt: Date.parse("2026-08-10T00:00:00Z"),
         results: request.queries.map((query): FactoryMetricResult => {
+          // Cost per delivery, the one pair the inherited dashboard sends.
+          if (query.per !== null)
+            return okMetric(query.queryId, 328_760_000, 11, []);
           switch (query.metric) {
             case "messages.received":
               return okMetric(query.queryId, 7, null, [
@@ -807,6 +811,10 @@ describe("<EpicUsageDialog />", () => {
               };
             case "work.openDefects":
               return okMetric(query.queryId, 2, null, []);
+            case "usage.cost":
+            case "usage.tokens":
+            case "usage.turns":
+              throw new Error("No inherited widget counts usage alone");
           }
         }),
       };
@@ -843,6 +851,47 @@ describe("<EpicUsageDialog />", () => {
       await screen.findByTestId("factory-widget-messages");
       expect(screen.queryByTestId("factory-widget-inputs")).toBeNull();
       expect(screen.queryByTestId("factory-widget-iterations")).toBeNull();
+    });
+
+    it("shows the four headline figures first and hides cost per delivery under a label filter", async () => {
+      const { metrics } = serveFactory(() => DEFAULT_CONFIG);
+      renderSurface("dashboard", usageSummaryResponse, undefined);
+
+      const cost = await screen.findByTestId("factory-widget-costPerDelivery");
+      await waitFor(() => {
+        expect(within(cost).getByTestId("factory-stat-value").textContent).toBe(
+          "$29.89",
+        );
+      });
+      expect(
+        screen
+          .getAllByTestId(/^factory-widget-[A-Za-z]+$/)
+          .slice(0, 4)
+          .map((widget) => widget.getAttribute("data-testid")),
+      ).toEqual([
+        "factory-widget-headlineDeliveries",
+        "factory-widget-costPerDelivery",
+        "factory-widget-headlineDefectRate",
+        "factory-widget-revisedItems",
+      ]);
+
+      startInteractionClock();
+      submitWebFilter();
+      await flushInteraction();
+
+      expect(
+        within(screen.getByTestId("factory-widget-costPerDelivery")).getByText(
+          "Not shown with a label filter.",
+        ),
+      ).toBeDefined();
+      expect(metrics).toHaveBeenCalledTimes(2);
+      expect(
+        firstArgAt(metrics.mock.calls, 1).queries.filter((query) =>
+          [query.metric, query.per].some((metric) =>
+            metric?.startsWith("usage."),
+          ),
+        ),
+      ).toEqual([]);
     });
 
     it("states the defect rate as a fraction and names the cohort it counts", async () => {

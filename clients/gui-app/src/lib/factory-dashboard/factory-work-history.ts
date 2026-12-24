@@ -1,5 +1,5 @@
 import type { WorkItemHistoryEntry } from "@traycer/protocol/host/factory-dashboard";
-import { formatCount } from "@/lib/factory-dashboard/factory-dashboard-model";
+import { formatCount } from "@/lib/factory-dashboard/factory-metric-value";
 
 const TRANSITION_LABELS: Readonly<
   Record<WorkItemHistoryEntry["transition"], string>
