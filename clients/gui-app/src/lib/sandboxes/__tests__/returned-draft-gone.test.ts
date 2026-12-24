@@ -410,6 +410,53 @@ describe("a returned message the person takes elsewhere first", () => {
   });
 });
 
+describe("a returned message that came back in another window", () => {
+  afterEach(async () => {
+    vi.useRealTimers();
+    await cleanUp();
+  });
+
+  /**
+   * The task has no tab left in this window, and main gave the message to
+   * the Start page of another one.
+   */
+  async function sentBackElsewhere(overrides: Partial<PendingSandboxSend>) {
+    const o = await opened(overrides, composerDoc(TYPED));
+    const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
+    await openWindow(o.m, "w2");
+    await expect(
+      during(o.m, giveBack(o.m, "w2", composerDoc(FIRST))),
+    ).resolves.toBe(true);
+    expect(
+      useEpicCanvasStore.getState().discardTabState("tab-1"),
+    ).not.toBeNull();
+    o.endSend();
+    return o;
+  }
+
+  it("puts the typed text in the task's New bot draft within one round of looking", async () => {
+    const o = await sentBackElsewhere({});
+
+    await within(o.m, ROUND_MS, () => o.record() === null);
+
+    expect(o.w.newBot()?.content).toEqual(composerDoc(TYPED));
+    expect(o.w.startPageIds()).toEqual([]);
+  });
+
+  it("puts the typed text in a Start-page draft of its own within one round of looking when its task was never confirmed", async () => {
+    const o = await sentBackElsewhere({ epicConfirmed: false });
+
+    await within(o.m, ROUND_MS, () => o.record() === null);
+
+    expect(o.w.startPageIds()).toEqual([TYPED_DRAFT]);
+    expect(o.startPageDraft(TYPED_DRAFT)).toMatchObject({
+      content: composerDoc(TYPED),
+      closed: true,
+    });
+    expect(o.w.newBot()).toBeUndefined();
+  });
+});
+
 describe("a wait for a returned message that its account ends", () => {
   afterEach(async () => {
     vi.useRealTimers();

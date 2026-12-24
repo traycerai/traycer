@@ -123,7 +123,20 @@ import type { ReactNode } from "react";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import {
+  __resetTabNavigationControllerForTesting,
+  __resetTabNavigationHydrationForTesting,
+} from "@/lib/tab-navigation";
+import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import {
+  clearOpeningSends,
+  holdOpeningText,
+  readOpeningSend,
+  useOpeningSendStore,
+} from "@/stores/sandboxes/opening-send-store";
+import { followOpeningSends } from "@/lib/sandboxes/opening-send-delivery";
+import { composerDoc } from "@/lib/persist/__tests__/mirrored-draft-delivery-test-support";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { resetCloudDraftImageRecoveryForTests } from "@/lib/drafts/cloud-draft-image-recovery";
 
@@ -611,6 +624,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     });
     landingMocks.binding.auth = attachmentFixture.auth;
     usePendingSandboxSendStore.setState({ sends: {} });
+    clearOpeningSends();
     useStagedSandboxStore.setState({ bySurface: {} });
     __resetTabNavigationControllerForTesting();
     draftRuntimeRegistry.resetForTesting();
@@ -872,6 +886,147 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       queryClient.clear();
     },
   );
+
+  /** The tab Send opened for the held send's task, with every tile its panes hold. */
+  function taskCanvas(epicId: string) {
+    const state = useEpicCanvasStore.getState();
+    const tabId = Object.keys(state.tabsById).find(
+      (id) => state.tabsById[id]?.epicId === epicId,
+    );
+    if (tabId === undefined) return null;
+    const canvas = state.canvasByTabId[tabId];
+    if (canvas === undefined) return null;
+    return {
+      panes: collectPanes(canvas.root),
+      tiles: Object.values(canvas.tilesByInstanceId),
+    };
+  }
+
+  /** Presses Send on the staged sandbox; `epic.create` waits for `created`. */
+  async function sendWhileCreating() {
+    useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+    const created = deferred<unknown>();
+    landingMocks.request.mockImplementation((method: string) =>
+      method === "epic.create" ? created.promise : Promise.resolve({}),
+    );
+    const queryClient = newQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    act(() => {
+      void result.current.startTaskOnStagedSandbox({
+        draftId: null,
+        owner: null,
+        sandboxTeamId: null,
+        text: SUBMITTED_PROMPT,
+        hand,
+      });
+    });
+    await waitFor(() => {
+      expect(hasEpicCreateRequest()).toBe(true);
+    });
+    return { created, queryClient };
+  }
+
+  it("fills the new task's tab with its first message's chat before its create answers", async () => {
+    const { created, queryClient } = await sendWhileCreating();
+    const send = onlyPendingSend();
+    const chatId = pendingSandboxSendChatId(send.id);
+
+    const canvas = taskCanvas(send.epicId);
+    if (canvas === null) throw new Error("expected the task's tab to open");
+    expect(canvas.tiles).toEqual([
+      expect.objectContaining({
+        type: "chat-opening",
+        id: chatId,
+        name: "New bot",
+      }),
+    ]);
+    expect(canvas.panes.map(({ role }) => role)).toEqual(["bots"]);
+    const [tile] = canvas.tiles;
+    expect(canvas.panes.map(({ tabInstanceIds }) => tabInstanceIds)).toEqual([
+      [tile?.instanceId],
+    ]);
+    expect(readOpeningSend(chatId)).toMatchObject({
+      sendId: send.id,
+      epicId: send.epicId,
+      instanceId: tile?.instanceId,
+      content: send.content,
+    });
+    created.resolve({ roomInfo: null });
+    queryClient.clear();
+  });
+
+  it.each([
+    [
+      "its tabs are not hydrated yet and the activation waits",
+      () => {
+        __resetTabNavigationHydrationForTesting();
+        return () => undefined;
+      },
+    ],
+    [
+      "the activation is refused",
+      () => {
+        const refused = vi
+          .spyOn(tabCommandCoordinator, "activateTab")
+          .mockReturnValue(null);
+        return () => refused.mockRestore();
+      },
+    ],
+  ] as const)(
+    "records no chat and draws no tile where the task's tab does not open: %s",
+    async (_label, prevent) => {
+      const restore = prevent();
+      try {
+        const { created, queryClient } = await sendWhileCreating();
+        const send = onlyPendingSend();
+
+        expect(taskCanvas(send.epicId)).toBeNull();
+        expect(useOpeningSendStore.getState().byChatId).toEqual({});
+        expect(usePendingSandboxSendStore.getState().sends[send.id]).toBe(send);
+        created.resolve({ roomInfo: null });
+        queryClient.clear();
+      } finally {
+        restore();
+      }
+    },
+  );
+
+  it("takes the chat's tile and record away when the create is refused, and keeps text typed meanwhile below the message", async () => {
+    const stopFollowing = followOpeningSends();
+    try {
+      const { created, queryClient } = await sendWhileCreating();
+      const send = onlyPendingSend();
+      const chatId = pendingSandboxSendChatId(send.id);
+      const typed = composerDoc("and then the tests");
+      holdOpeningText(chatId, typed);
+      expect(taskCanvas(send.epicId)?.tiles).toHaveLength(1);
+
+      await act(async () => {
+        created.reject(new Error("epic.create failed"));
+        await created.promise.catch(() => undefined);
+      });
+      await waitFor(() => {
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+      });
+
+      await waitFor(() => {
+        expect(readOpeningSend(chatId)).toBeNull();
+      });
+      expect(taskCanvas(send.epicId)?.tiles ?? []).toEqual([]);
+      const drafts = useLandingDraftStore.getState().drafts;
+      expect(drafts).toHaveLength(1);
+      expect(drafts[0].content).toEqual({
+        type: "doc",
+        content: [...(MESSAGE_CONTENT.content ?? []), ...typed.content],
+      });
+      queryClient.clear();
+    } finally {
+      stopFollowing();
+    }
+  });
 
   it("follows the default changed after the staged sandbox send", async () => {
     setDefaultDetailedView(true);
