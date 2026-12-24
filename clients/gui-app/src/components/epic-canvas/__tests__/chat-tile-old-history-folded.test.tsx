@@ -120,26 +120,25 @@ describe("find in an old chat drawn as a conversation", () => {
     return registered;
   }
 
-  it("works while nothing has been sent since: the old rows are drawn classic and searchable", async () => {
-    const registered = await openWithFind({ version: 1, state: "unfolded" });
-
-    expect(registered.adapters).toBeGreaterThan(0);
-  });
-
-  it("is off once the old conversation has folded: the conversation draws little of the transcript", async () => {
-    const registered = await openWithFind(FOLDED_AT_NEW_MESSAGE);
-
-    expect(registered.adapters).toBe(0);
-  });
-
-  it("is off in a bot chat with no old conversation", async () => {
-    const registered = await openWithFind({ version: 1, state: "new" });
-
-    expect(registered.adapters).toBe(0);
-  });
-
-  it("stays searchable while history is still pending", async () => {
-    const registered = await openWithFind(undefined);
+  it.each<{
+    readonly when: string;
+    readonly oldHistory: ChatOldHistory | undefined;
+  }>([
+    {
+      when: "nothing has been sent since, so the old rows are drawn whole",
+      oldHistory: { version: 1, state: "unfolded" },
+    },
+    {
+      when: "the old conversation has folded",
+      oldHistory: FOLDED_AT_NEW_MESSAGE,
+    },
+    {
+      when: "the bot chat has no old conversation",
+      oldHistory: { version: 1, state: "new" },
+    },
+    { when: "history is still pending", oldHistory: undefined },
+  ])("works when $when", async ({ oldHistory }) => {
+    const registered = await openWithFind(oldHistory);
 
     expect(registered.adapters).toBeGreaterThan(0);
   });
