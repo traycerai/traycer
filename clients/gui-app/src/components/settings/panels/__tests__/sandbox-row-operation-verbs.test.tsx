@@ -1443,6 +1443,83 @@ describe("sandbox row operations", () => {
       expect(within(row).queryByRole("alert")).toBeNull();
     });
 
+    it("reads as suspending, with no failure, from the refused plain Suspend until the confirmed one succeeds", async () => {
+      const read = Promise.withResolvers<NamedHostStatus>();
+      const hostStatus = vi.fn(() => read.promise);
+      const sandboxes = await suspendAnyway(hostStatus);
+      const { answer, binding, row } = sandboxes;
+      const confirmed =
+        Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+      binding.auth.runSandboxVerb.mockReturnValue(confirmed.promise);
+
+      await answerWith(answer, BUSY);
+      await waitFor(() => expect(hostStatus).toHaveBeenCalledTimes(1));
+      expect(statusLines(row)[0]).toBe(SUSPEND_CASE.pending);
+      expect(within(row).queryByRole("alert")).toBeNull();
+
+      await act(async () => {
+        read.resolve(statusOf([ASKED], 1, 0));
+        await read.promise;
+      });
+      await waitFor(() =>
+        expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2),
+      );
+      expect(statusLines(row)[0]).toBe(SUSPEND_CASE.pending);
+      expect(within(row).queryByRole("alert")).toBeNull();
+
+      await answerWith(confirmed, {
+        kind: "ok",
+        settled: true,
+        state: "suspended",
+      });
+      const listing = listingFor(sandboxes);
+      await listing("suspended");
+      await waitForState(row, "Suspended");
+      await waitForBusy(row, false);
+      expect(within(row).queryByRole("alert")).toBeNull();
+      expect(await rowMenu(row)).toEqual(SUSPENDED_MENU);
+
+      // Resumed elsewhere.
+      await listing("awake");
+      await waitForState(row, "Awake");
+      expect(within(row).queryByRole("alert")).toBeNull();
+      expect(await rowMenu(row)).toEqual(["Suspend", ...AWAKE_AFTER_SUSPEND]);
+    });
+
+    it("shows one failure when the confirmed Suspend is refused, and Retry sends the plain one", async () => {
+      const hostStatus = vi.fn(() => Promise.resolve(statusOf([ASKED], 1, 0)));
+      const { answer, binding, main, row } = await suspendAnyway(hostStatus);
+      const confirmed =
+        Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+      binding.auth.runSandboxVerb.mockReturnValue(confirmed.promise);
+      await answerWith(answer, BUSY);
+      await waitFor(() =>
+        expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(2),
+      );
+      await answerWith(confirmed, refusal(500, "sandbox_internal_error"));
+
+      await waitForState(row, "Couldn't suspend");
+      expect(statusLines(row)).toEqual(["Couldn't suspend", "SBX-0601"]);
+      expect(within(row).getAllByRole("alert")).toHaveLength(1);
+      expect(await rowMenu(row)).toEqual([
+        "Retry suspend",
+        "—",
+        ...AWAKE_AFTER_SUSPEND,
+      ]);
+
+      await chooseInRow(row, "Retry suspend");
+      await waitFor(() =>
+        expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(3),
+      );
+      expect(binding.auth.runSandboxVerb).toHaveBeenLastCalledWith(
+        main.id,
+        "suspend",
+        { gesture: null, answerOnceRecorded: true },
+        expect.any(Number),
+      );
+      expect(hostStatus).toHaveBeenCalledTimes(1);
+    });
+
     it.each([
       {
         label: "lists a second terminal the question did not name",
