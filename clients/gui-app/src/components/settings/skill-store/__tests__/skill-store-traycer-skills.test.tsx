@@ -195,7 +195,7 @@ describe("Traycer's skills on the Skills page", () => {
 
     const erased = rowUnderDeleted("traycer-erased");
     expect(await tooltipOf(within(erased).getByText("Someone"))).toBe(
-      "Removed by Someone, 1h ago. A deleted account.",
+      "Removed by someone, 1h ago. A deleted account.",
     );
     // Nobody removed the one that arrived off, so it names nobody.
     const arrived = rowUnderDeleted("traycer-arrived");

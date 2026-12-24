@@ -62,6 +62,8 @@ export type SavedByAgent = {
 /** The answers of `contract.md`, as the server sends them. */
 export type Author = {
   readonly person: string | null;
+  /** The person's picture; absent from a server from before it was sent. */
+  readonly avatarUrl?: string | null;
   /**
    * The bot that made it, by its chat and its saved look (null for none); the
    * name, the look and, from a server before they were sent, the chat are
@@ -455,6 +457,42 @@ export function activityChange(fields: {
   };
 }
 
+/**
+ * One decision on a proposed change, as `activity` sends it: unless a case says
+ * otherwise, Ada's on Scout's. A skill's name is its id.
+ */
+export function skillDecision(fields: {
+  readonly at: number;
+  readonly kind: "new" | "change" | "removal" | "restore" | "update";
+  readonly outcome: "accepted" | "declined";
+  readonly skillId: string;
+  readonly request?: string;
+  readonly before?: string | null;
+  readonly version?: string | null;
+  readonly by?: Author;
+  readonly askedBy?: Author;
+  readonly mine?: boolean;
+}) {
+  const held = fields.kind === "new" ? null : "before";
+  // A removal has no text of its own, accepted or declined.
+  const made = fields.kind === "removal" ? null : "after";
+  return {
+    request:
+      fields.request ?? `${fields.skillId}:${fields.kind}:${fields.outcome}`,
+    at: fields.at,
+    outcome: fields.outcome,
+    kind: fields.kind,
+    skillId: fields.skillId,
+    name: fields.skillId,
+    owner: { kind: "team", name: "Acme" },
+    before: fields.before === undefined ? held : fields.before,
+    version: fields.version === undefined ? made : fields.version,
+    by: fields.by ?? byPerson("Ada"),
+    askedBy: fields.askedBy ?? byBot("Scout"),
+    mine: fields.mine ?? false,
+  };
+}
+
 /** One thing that happened to pull request `number` of `acme/skills`, as `activity` sends it. */
 export function pullRequestEvent(fields: {
   readonly at: number;
@@ -739,6 +777,8 @@ export class SkillStoreShell {
     readonly skills: readonly unknown[];
     /** What happened to pull requests; a case that leaves it out has none. */
     readonly pullRequests?: readonly unknown[];
+    /** What admins decided; a case that leaves it out has none. */
+    readonly decisions?: readonly unknown[];
   } = () => ({
     readAt: Date.now(),
     seenUpTo: null,

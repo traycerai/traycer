@@ -63,6 +63,8 @@ interface FactoryWorkWidgetProps {
   /** A request behind this dashboard failed; the dashboard offers Retry. */
   readonly failed: boolean;
   readonly tooManyLabels: boolean;
+  /** A usage figure under a label filter: turns belong to no work item. */
+  readonly hiddenByLabels: boolean;
   readonly labelFilterActive: boolean;
 }
 
@@ -150,6 +152,9 @@ function WorkWidgetState(
   },
 ): ReactNode {
   const { result } = props;
+  if (props.hiddenByLabels) {
+    return <p className={MUTED_TEXT}>Not shown with a label filter.</p>;
+  }
   if (props.tooManyLabels) {
     return (
       <p className={MUTED_TEXT}>

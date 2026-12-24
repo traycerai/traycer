@@ -33,6 +33,15 @@ export const REVIEW_DIFF_HEADINGS: DiffHeadings = {
 };
 
 /**
+ * A change an admin declined, beside the version it was decided against, which
+ * another change accepted at once may have replaced.
+ */
+export const DECLINED_DIFF_HEADINGS: DiffHeadings = {
+  before: "Before",
+  after: "Declined",
+};
+
+/**
  * "Derived from" and the skill it was copied from, in the header and on
  * History's first entry; null when the source has no name to give, which
  * leaves both out.
