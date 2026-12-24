@@ -413,7 +413,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
     queryClient.clear();
   });
 
-  it("keeps another task's selection when Overview and close act on an open dialog", async () => {
+  it("keeps another task's selection when the open dialog closes", async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -433,7 +433,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
     );
     act(() => openSandboxUsage(EPIC_ID, "owned-sandbox", "Owned sandbox"));
     await screen.findByRole("dialog");
-    await user.click(screen.getByRole("button", { name: /^Overview$/ }));
+    await user.click(screen.getByRole("button", { name: "All usage" }));
     expect(useSandboxUsageNavigation.getState().request).toBeNull();
     act(() => openSandboxUsage("other-epic", "other-sandbox", "Other sandbox"));
     const foreignRequest = useSandboxUsageNavigation.getState().request;
@@ -441,8 +441,6 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
       epicId: "other-epic",
       sandboxId: "other-sandbox",
     });
-    await user.click(screen.getByRole("button", { name: /^Overview$/ }));
-    expect(useSandboxUsageNavigation.getState().request).toBe(foreignRequest);
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(useSandboxUsageNavigation.getState().request).toBe(foreignRequest);

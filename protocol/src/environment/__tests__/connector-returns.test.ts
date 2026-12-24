@@ -730,6 +730,16 @@ describe("connector return authorization destinations", () => {
     ).toBe(true);
     expect(
       matchesConnectorReturnAuthorization("teams", {
+        url: "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize?prompt=select_account",
+      }),
+    ).toBe(true);
+    expect(
+      matchesConnectorReturnAuthorization("teams", {
+        url: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+      }),
+    ).toBe(false);
+    expect(
+      matchesConnectorReturnAuthorization("teams", {
         url: "https://login.microsoftonline.com.attacker.test/organizations/v2.0/adminconsent",
       }),
     ).toBe(false);

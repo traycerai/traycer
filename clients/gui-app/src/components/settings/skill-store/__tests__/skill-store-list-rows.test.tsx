@@ -393,7 +393,7 @@ describe("a row's last change", () => {
     }
   });
 
-  it("draws a known bot's sprite on Needs approval rows (falling back to the bot mark for A bot), and keeps the bot mark on the Deleted byline", async () => {
+  it("draws a known bot's sprite on Needs approval rows and in Deleted, and the plain bot mark for A bot", async () => {
     const knownBot = byBotChat("chat-release", "Release bot", OWN_LOOK);
     const closedBot = byBotChat("chat-closed", null, null);
     const shell = new SkillStoreShell();
@@ -417,6 +417,11 @@ describe("a row's last change", () => {
         deleted: { version: "old-gone", by: knownBot, at: minutesAgo(60) },
         restore: "old-v1",
       }),
+      deletedSkill({
+        skillId: "closed-notes",
+        deleted: { version: "closed-gone", by: closedBot, at: minutesAgo(90) },
+        restore: "closed-v1",
+      }),
     ];
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -437,8 +442,11 @@ describe("a row's last change", () => {
     await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
     const deleted = await screen.findByLabelText("Deleted skills");
     expect(within(deleted).getByText("Release bot")).toBeTruthy();
-    expect(deleted.querySelector(".lucide-bot")).not.toBeNull();
-    expect(markCounts(deleted)).toEqual(NO_MARK);
+    expect(spriteIn(deleted, "chat-release")).toBe(
+      mascotMarkup("chat-release", OWN_LOOK, 12),
+    );
+    expect(within(deleted).getByText("A bot")).toBeTruthy();
+    expect(deleted.querySelectorAll(".lucide-bot")).toHaveLength(1);
   });
 });
 

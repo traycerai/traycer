@@ -133,6 +133,7 @@ describe("the write answer", () => {
       mode: "frozen",
       held: [{ environmentName: "Acme" }],
       released: [],
+      resetFromCustomized: false,
     });
     expect(
       skillWrittenSchema.safeParse({

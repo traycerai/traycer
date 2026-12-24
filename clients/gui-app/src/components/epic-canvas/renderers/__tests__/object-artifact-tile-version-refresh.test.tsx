@@ -449,6 +449,17 @@ describe("an html tile's pinned version number", () => {
     return screen.getByRole("button", { name: /HTML version history/ });
   }
 
+  it("keeps a numbered pin's own number when the list names only another version with its files", async () => {
+    // Same files as version 3, under an instant no listed version has.
+    mountHtmlPin({ ...bundle(9, "c"), versionNumber: 2 }, () =>
+      Promise.resolve(OLDER_PAGE),
+    );
+
+    await screen.findByRole("button", {
+      name: "HTML version history: v2 of 4",
+    });
+  });
+
   it("numbers the pin as listed on every page, and keeps that number on the tab", async () => {
     const tile = mountHtmlPin({ ...PINNED, versionNumber: 5 }, () =>
       Promise.resolve(OLDER_PAGE),
