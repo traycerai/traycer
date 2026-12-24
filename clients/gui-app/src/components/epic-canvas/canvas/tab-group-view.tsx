@@ -3175,7 +3175,6 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
           cloneTargetLabel={null}
           environmentOwned={false}
           showsPublishedCopy={false}
-          continueTargetLabel={null}
           chatKind={revokedChatKind}
           onAction={noopBannerAction}
           actionPending={false}

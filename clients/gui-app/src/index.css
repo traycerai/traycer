@@ -1711,6 +1711,15 @@ html[data-chips-as-twins]
   transition: bottom 250ms cubic-bezier(0.38, 0.7, 0.125, 1);
 }
 
+/* The same for a drawer, beside the transition `vaul` closes and drags with. */
+.traycer-native-keyboard
+  [data-slot="drawer-content"][data-vaul-drawer-direction="bottom"] {
+  transition:
+    transform 0.5s cubic-bezier(0.32, 0.72, 0, 1),
+    bottom 250ms cubic-bezier(0.38, 0.7, 0.125, 1),
+    height 250ms cubic-bezier(0.38, 0.7, 0.125, 1);
+}
+
 @theme inline {
   /*
    * Safe-area spacing scale: `pt-safe-top`, `pb-safe-bottom`, `top-safe-top`,

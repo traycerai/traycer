@@ -50,6 +50,7 @@ import { subscribeTaskHostRefusalReset } from "@/hooks/epic/use-task-hosts-query
 import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { recordingRefusedHost } from "@/lib/host/refused-host";
+import { createAwakeChatSandboxes } from "@/lib/host/awake-chat-sandboxes";
 import { mountReturnWatch } from "@/lib/host/return-watch";
 import { acquireRendererSelectionKernel } from "@/lib/host/renderer-selection-kernel";
 import {
@@ -578,6 +579,11 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           ? mountReturnWatch({
               kernel: selectionKernel,
               directory,
+              awakeChatSandboxes: createAwakeChatSandboxes({
+                queryClient,
+                auth,
+                directory,
+              }),
               requestContextProvider,
               registry,
               auth: createStreamAuthRevalidator(auth),

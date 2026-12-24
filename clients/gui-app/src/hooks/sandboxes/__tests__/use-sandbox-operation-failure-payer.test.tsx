@@ -49,7 +49,6 @@ function renderCreditFailureOn(
             }),
             code: SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
             reference: "SBX-0901",
-            destroyRequest: undefined,
             record: 1,
           }}
           busy={false}

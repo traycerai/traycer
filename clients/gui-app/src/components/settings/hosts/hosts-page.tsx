@@ -1641,7 +1641,6 @@ function HostsPageBody(props: {
       query={query}
       differs={differs}
       listSegment={listSegment}
-      canEdit={inventory.canEdit}
       reveal={reveal}
       onQueryChange={(next) => {
         bumpNavigationGeneration();
