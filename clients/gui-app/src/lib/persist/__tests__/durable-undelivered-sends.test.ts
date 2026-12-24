@@ -423,7 +423,10 @@ describe("undelivered sends on the desktop", () => {
     await main.close();
 
     // The ledger cannot be read, so main refuses the clear.
-    await writeFile(join(main.directory, "import.json"), "{ not json");
+    const ledger = join(main.directory, "import.json");
+    const copy = join(main.directory, "import-copy.json");
+    await writeFile(ledger, "{ not json");
+    await writeFile(copy, "{ not json");
     const refusing = await start(main.directory, nodeUndeliveredSendsFs);
     const blocked = await openWindow(refusing, "w1");
     await blocked.preferences.openDesktopPreferences(connect(refusing));
@@ -431,7 +434,8 @@ describe("undelivered sends on the desktop", () => {
       blocked.wipe.clearAllPersistedStores({ hostClear: null }),
     ).rejects.toThrow();
     await refusing.close();
-    await rm(join(main.directory, "import.json"));
+    await rm(ledger);
+    await rm(copy);
 
     const kept = await start(main.directory, nodeUndeliveredSendsFs);
     expect(stored(kept, SENDS, id)).not.toBeNull();

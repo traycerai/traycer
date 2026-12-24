@@ -38,6 +38,7 @@ import {
   FakeClock,
   RecordingLogger,
   writeLegacyStage,
+  isIndexFile,
 } from "./desktop-state-test-support";
 import type { LegacyImportAnswer } from "@traycer-clients/shared/legacy-import";
 import { sendsLegacyApplier } from "../legacy-appliers";
@@ -241,7 +242,7 @@ function unreadableLedger(): { recover(): void } {
   serviceFs = {
     ...nodeDesktopStateFs,
     readFile: async (path) => {
-      if (unreadable && basename(path) === "import.json") throw ioError("EIO");
+      if (unreadable && isIndexFile(path)) throw ioError("EIO");
       return nodeDesktopStateFs.readFile(path);
     },
   };

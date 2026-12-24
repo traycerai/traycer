@@ -5,6 +5,7 @@ import {
   DesktopStateTestMain,
 } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { isIndexFile } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/desktop-state-test-support";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
 import {
   DEFAULT_ARRANGEMENT,
@@ -459,7 +460,7 @@ it("waits for the index before initializing an inherited layout", async () => {
       {
         ...nodeDesktopStateFs,
         async readFile(path) {
-          if (blocked && path.endsWith("/import.json"))
+          if (blocked && isIndexFile(path))
             throw Object.assign(new Error("index unreadable"), { code: "EIO" });
           return nodeDesktopStateFs.readFile(path);
         },

@@ -4,13 +4,14 @@
  */
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { act, render, waitFor } from "@testing-library/react";
 import { expect } from "vitest";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { createFakeRunnerHost } from "../../../__tests__/create-fake-runner-host";
 import type { VerifiedDesktopAuthSessionSnapshot } from "../../../../desktop/src/electron-main/auth/desktop-auth-session";
 import { nodeDesktopStateFs } from "../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { isIndexFile } from "../../../../desktop/src/electron-main/desktop-state/__tests__/desktop-state-test-support";
 import { DesktopStateStore } from "../../../../desktop/src/electron-main/windows/desktop-state-store";
 import { EpicWindowOwnership } from "../../../../desktop/src/electron-main/windows/epic-window-ownership";
 import {
@@ -123,7 +124,7 @@ export async function createRestoredWindow(
   const main = await DesktopStateTestMain.createWithSessionAndFs(session, {
     ...nodeDesktopStateFs,
     readFile: async (path) => {
-      if (!indexReadable && basename(path) === "import.json")
+      if (!indexReadable && isIndexFile(path))
         throw Object.assign(new Error("EIO"), { code: "EIO" });
       return nodeDesktopStateFs.readFile(path);
     },

@@ -708,6 +708,7 @@ describe("the legacy import's destinations and cutoffs", () => {
     // Power is lost: the folder is as it was before the Clear, with no ledger.
     faults.syncAfter = null;
     await rm(join(directory, "import.json"));
+    await rm(join(directory, "import-copy.json"), { force: true });
     const next = await launch();
     expect(await next.importLegacy(drafts("1.5.x"))).toEqual({ kind: "done" });
     expect(composerDrafts(next)).toEqual({ drafts: { "epic:chat": "1.5.x" } });
@@ -949,7 +950,7 @@ describe("the legacy import's destinations and cutoffs", () => {
       landingRow("stash-sent", { type: "doc" }),
     ]);
     await writeDelivered("stash-sent", null);
-    faults.read = /^import\.json$/u;
+    faults.read = /^import(-copy)?\.json$/u;
     const { service, perWindow, changes } = await launchWithHeldDeliveries();
     expect(shownIds(perWindow)).toEqual([]);
 
@@ -1216,7 +1217,7 @@ describe("the legacy import's destinations and cutoffs", () => {
       seedAdmissions.dispose();
       stopMain();
 
-      faults.read = /^import\.json$/u;
+      faults.read = /^import(-copy)?\.json$/u;
       const windows = new DesktopStateStore({
         filePath: windowFile,
         logger: new RecordingLogger(),
@@ -1641,7 +1642,7 @@ describe("the legacy import's destinations and cutoffs", () => {
       seedAdmissions.dispose();
     }
 
-    faults.read = /^import\.json$/u;
+    faults.read = /^import(-copy)?\.json$/u;
     const windows = new DesktopStateStore({
       filePath: windowFile,
       logger: new RecordingLogger(),
@@ -1906,7 +1907,7 @@ describe("the legacy import's destinations and cutoffs", () => {
       throw new Error("expected the accepted Clear fence before held launch");
     stopMain();
 
-    faults.read = /^import\.json$/u;
+    faults.read = /^import(-copy)?\.json$/u;
     let windows: DesktopStateStore | null = null;
     let perWindow: PerWindowState | null = null;
     let service: DesktopStateService | null = null;
@@ -2263,7 +2264,7 @@ describe("the legacy import's destinations and cutoffs", () => {
       seedAdmissions.dispose();
       stopMain();
 
-      faults.read = /^import\.json$/u;
+      faults.read = /^import(-copy)?\.json$/u;
       windows = new DesktopStateStore({
         filePath: windowFile,
         logger: new RecordingLogger(),
@@ -2621,7 +2622,7 @@ describe("the legacy import's destinations and cutoffs", () => {
     });
     await seed.flush();
 
-    faults.read = /^import\.json$/u;
+    faults.read = /^import(-copy)?\.json$/u;
     const service = new DesktopStateService({
       directory,
       routes: DESKTOP_STATE_ROUTES,

@@ -6,6 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { isIndexFile } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/desktop-state-test-support";
 import {
   DesktopStateTestAuthSession,
   DesktopStateTestMain,
@@ -120,7 +121,7 @@ describe("a write sent later than it was made", () => {
       {
         ...nodeDesktopStateFs,
         readFile: (path) =>
-          !ledgerReadable && path.endsWith("/import.json")
+          !ledgerReadable && isIndexFile(path)
             ? Promise.reject(
                 Object.assign(new Error("ledger unreadable"), { code: "EIO" }),
               )

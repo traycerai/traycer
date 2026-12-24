@@ -2,7 +2,7 @@ import type { LegacyFamilyApplier } from "../desktop-state-service";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DraftImageStore,
@@ -20,6 +20,7 @@ import {
   FakeClock,
   FsControl,
   RecordingLogger,
+  isIndexFile,
 } from "./desktop-state-test-support";
 
 const START_MS = 1_700_000_000_000;
@@ -151,7 +152,7 @@ describe("draft images the draft records name", () => {
     // The next launch cannot read the import ledger, so it holds every record.
     const control = new FsControl();
     control.readFileError = (path) => {
-      if (basename(path) !== "import.json") return null;
+      if (!isIndexFile(path)) return null;
       const error: NodeJS.ErrnoException = new Error("EIO");
       error.code = "EIO";
       return error;

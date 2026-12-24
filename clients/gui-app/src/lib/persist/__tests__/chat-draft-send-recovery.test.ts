@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { isIndexFile } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/desktop-state-test-support";
 import {
   DesktopStateTestAuthSession,
   DesktopStateTestMain,
@@ -49,7 +50,7 @@ it.each(["index read", "ledger read", "ledger write", "all writes"] as const)(
         {
           ...nodeDesktopStateFs,
           readFile: (path) =>
-            !indexReadable && path.endsWith("/import.json")
+            !indexReadable && isIndexFile(path)
               ? Promise.reject(
                   Object.assign(new Error("unreadable"), { code: "EACCES" }),
                 )

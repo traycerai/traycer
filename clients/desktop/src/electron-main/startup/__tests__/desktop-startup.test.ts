@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { dialog } from "electron";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
 import {
   hostSignInKey,
@@ -32,7 +33,10 @@ import {
 } from "@traycer-clients/shared/host-transport/__testing__/stub-stream-socket";
 import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
-import { systemDesktopStateClock } from "../../desktop-state/desktop-state-service";
+import {
+  DesktopStateService,
+  systemDesktopStateClock,
+} from "../../desktop-state/desktop-state-service";
 import { ConnectorReturnInbox } from "../../ipc/connector-return-ipc";
 import type { DraftImageLedger } from "../../draft-images/draft-image-store";
 import { appIconBadgeWindows } from "../../windows/app-icon-badge-windows";
@@ -1083,6 +1087,33 @@ describe("the sign-in main's host token source mints with", () => {
 
   const ask = { signal: null, owner: null } as const;
 
+  it.each([
+    { reason: "unreadable", says: "can't read your saved drafts and settings" },
+    { reason: "newer", says: "A newer version of Traycer saved your drafts" },
+  ] as const)(
+    "tells the person that saved drafts stay hidden when the index is $reason",
+    async ({ reason, says }) => {
+      const onIndexFault = vi.spyOn(
+        DesktopStateService.prototype,
+        "onIndexFault",
+      );
+      const showMessageBox = vi.spyOn(dialog, "showMessageBox");
+      try {
+        await startMain();
+        const listener = onIndexFault.mock.calls[0]?.[0];
+        if (listener === undefined)
+          throw new Error("startup does not hear of an unusable index");
+        listener(reason);
+        expect(showMessageBox).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ message: expect.stringContaining(says) }),
+        );
+      } finally {
+        onIndexFault.mockRestore();
+        showMessageBox.mockRestore();
+      }
+    },
+  );
+
   it("wires startup's real per-window state to verified account admissions", async () => {
     const followAccounts = vi.spyOn(PerWindowState.prototype, "followAccounts");
     try {
@@ -1179,6 +1210,7 @@ describe("the sign-in main's host token source mints with", () => {
           imagesFrom: 0,
         }),
         legacyImageCollection: () => ({ held: false, pinLegacy: false }),
+        indexSaved: () => true,
         onChange: () => () => undefined,
       };
       collector = new actual.DraftImageStore({
@@ -1321,6 +1353,7 @@ describe("the sign-in main's host token source mints with", () => {
         imagesFrom: 0,
       }),
       legacyImageCollection: () => ({ held: false, pinLegacy: false }),
+      indexSaved: () => true,
       onChange: () => () => undefined,
     };
     const collector = new actual.DraftImageStore({

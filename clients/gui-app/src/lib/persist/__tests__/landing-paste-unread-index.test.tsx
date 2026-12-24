@@ -14,6 +14,7 @@ import {
 } from "@/hooks/composer/__tests__/use-landing-composer-paste-test-helpers";
 import { realDraftImagesMain } from "@/lib/composer/__tests__/real-draft-images-main";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { isIndexFile } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/desktop-state-test-support";
 import {
   DesktopStateTestAuthSession,
   DesktopStateTestMain,
@@ -180,7 +181,7 @@ it.each(["paste", "drop", "picker"] as const)(
     const fs = {
       ...nodeDesktopStateFs,
       readFile: (path: string) =>
-        !readable && path === join(directory, "import.json")
+        !readable && isIndexFile(path)
           ? Promise.reject(
               Object.assign(new Error("unreadable index"), { code: "EACCES" }),
             )

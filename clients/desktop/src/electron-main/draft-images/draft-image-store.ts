@@ -77,6 +77,8 @@ export interface DraftImageClearFence {
 export interface DraftImageLedger extends PendingIndexWriteLedger {
   /** `null` until the ledger is read, and while it is blocked. */
   clearFence(): DraftImageClearFence | null;
+  /** Until then the ledger's cutoff may be lost, and what it deleted with it. */
+  indexSaved(): boolean;
   /**
    * `held`: a legacy source this launch could not be read whole, so any
    * image may still be named. `pinLegacy`: the families that name legacy
@@ -792,6 +794,8 @@ export class DraftImageStore {
       await this.saveCutoff(fence.cutoff);
       return;
     }
+    if (!this.ledger.indexSaved())
+      throw new Error("the clear's cutoff is not saved yet");
     this.clears += 1;
     let failure: { readonly error: unknown } | null = null;
     for (const name of await readdir(this.directory)) {

@@ -19,7 +19,7 @@ import {
   nodeUndeliveredSendsFs,
   type UndeliveredSendsFs,
 } from "../undelivered-sends-store";
-import { FakeClock } from "./desktop-state-test-support";
+import { FakeClock, isIndexFile } from "./desktop-state-test-support";
 
 interface LogLine {
   readonly level: "info" | "warn" | "error";
@@ -1292,7 +1292,7 @@ it("allocates during an unreadable index and retires only at the recovered clear
     fs: {
       ...nodeDesktopStateFs,
       readFile: (path) =>
-        unread && path === join(directory, "import.json")
+        unread && isIndexFile(path)
           ? Promise.reject(
               Object.assign(new Error("index cannot be read"), {
                 code: "EACCES",

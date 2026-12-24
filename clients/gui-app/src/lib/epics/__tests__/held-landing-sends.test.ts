@@ -965,13 +965,20 @@ describe("desktop landing receipts and imported handoffs", () => {
   async function holdImportIndex(
     directory: string,
   ): Promise<() => Promise<void>> {
-    const index = join(directory, "import.json");
-    const savedIndex = (await readdir(directory)).includes("import.json");
-    if (savedIndex) await rename(index, `${index}.saved`);
-    await mkdir(index);
+    const saved = await readdir(directory);
+    const files = ["import.json", "import-copy.json"].map((name) => ({
+      path: join(directory, name),
+      saved: saved.includes(name),
+    }));
+    for (const file of files) {
+      if (file.saved) await rename(file.path, `${file.path}.saved`);
+      await mkdir(file.path);
+    }
     return async () => {
-      await rmdir(index);
-      if (savedIndex) await rename(`${index}.saved`, index);
+      for (const file of files) {
+        await rmdir(file.path);
+        if (file.saved) await rename(`${file.path}.saved`, file.path);
+      }
     };
   }
 
