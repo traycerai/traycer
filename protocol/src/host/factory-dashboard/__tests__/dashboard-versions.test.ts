@@ -475,6 +475,8 @@ describe("registry lines", () => {
     "host.factory.dashboard.edit",
     "host.factory.dashboard.undo",
     "host.factory.dashboard.request",
+    "host.factory.dashboard.copyLayout",
+    "host.factory.dashboard.layoutDefault",
     "host.work.agents",
     "host.work.items.list",
     "host.work.items.read",
