@@ -40,6 +40,8 @@ interface DashboardMenuProps {
   readonly onFilter: (() => void) | null;
   /** `null` for a viewer, and on a computer that cannot save it. */
   readonly tab: DashboardTabMenuActions | null;
+  /** `null` on a computer that cannot copy it. */
+  readonly onCopyLayout: (() => void) | null;
   readonly onCopyImage: (() => void) | null;
   readonly onShareImage: (() => void) | null;
   readonly onDownloadImage: (() => void) | null;
@@ -65,6 +67,7 @@ export function DashboardMenu(props: DashboardMenuProps): ReactNode {
     onAccountUsage,
     onChange,
     onCopyImage,
+    onCopyLayout,
     onDownloadImage,
     onFilter,
     onNewTab,
@@ -118,6 +121,10 @@ export function DashboardMenu(props: DashboardMenuProps): ReactNode {
               item("Reset this tab to default", tab.onReset),
               item("Reset all tabs to default", tab.onResetAll),
             ],
+    },
+    {
+      name: "layout",
+      entries: [item("Copy layout to other tasks", onCopyLayout)],
     },
     {
       name: "image",

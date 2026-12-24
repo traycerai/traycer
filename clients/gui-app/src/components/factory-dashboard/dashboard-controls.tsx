@@ -1,10 +1,13 @@
 import { useRef, useState, type ReactNode, type RefObject } from "react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { FactoryDashboardTab } from "@traycer/protocol/host/factory-dashboard";
+import { DashboardCopyDialog } from "@/components/factory-dashboard/dashboard-copy-dialog";
 import { DashboardMenu } from "@/components/factory-dashboard/dashboard-menu";
 import { DashboardPeriodMenu } from "@/components/factory-dashboard/dashboard-period-menu";
 import { DashboardResetDialog } from "@/components/factory-dashboard/dashboard-reset-dialog";
 import { Button } from "@/components/ui/button";
 import type { DashboardEdits } from "@/hooks/factory-dashboard/use-dashboard-edits";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
   useUsageImageExport,
   type UseUsageImageExportResult,
@@ -15,12 +18,15 @@ import type {
   DashboardPeriodRange,
 } from "@/lib/factory-dashboard/dashboard-period";
 import { dashboardTabTakesLabels } from "@/lib/factory-dashboard/dashboard-tabs";
+import type { HostRpcRegistry } from "@/lib/host";
 import { formatDateRangeLabel } from "@/lib/usage-analytics/format-metric-value";
 import { USAGE_EXPORT_REGION_SELECTOR } from "@/lib/usage-analytics/usage-export-image";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 interface DashboardControlsProps {
   readonly epicId: string;
+  readonly hostId: string;
+  readonly client: HostClient<HostRpcRegistry> | null;
   readonly dashboard: { readonly tabs: readonly FactoryDashboardTab[] };
   readonly tab: FactoryDashboardTab;
   readonly edits: DashboardEdits | null;
@@ -52,8 +58,13 @@ export function DashboardControls(props: DashboardControlsProps): ReactNode {
   const wideTrigger = useRef<HTMLButtonElement>(null);
   // Where the row has no "Change dashboard", the menu began the selection.
   const trigger = compact ? tool : wideTrigger;
-  const [resetFrom, setResetFrom] = useState<HTMLElement | null>(null);
+  const [dialogFrom, setDialogFrom] = useState<HTMLElement | null>(null);
   const [resetting, setResetting] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const canCopy = useHostSupportsMethod(
+    props.hostId,
+    "host.factory.dashboard.copyLayout",
+  );
   const image = useDashboardImage(props);
   const at = tabs.findIndex((entry) => entry.tabId === tab.tabId);
   return (
@@ -93,10 +104,18 @@ export function DashboardControls(props: DashboardControlsProps): ReactNode {
                 onRemove: tabs.length === 1 ? null : () => edits.remove(tab),
                 onReset: tab.builtIn ? () => edits.resetTab(tab) : null,
                 onResetAll: () => {
-                  setResetFrom(trigger.current);
+                  setDialogFrom(trigger.current);
                   setResetting(true);
                 },
               }
+        }
+        onCopyLayout={
+          canCopy
+            ? () => {
+                setDialogFrom(trigger.current);
+                setCopying(true);
+              }
+            : null
         }
         onCopyImage={image.copyImage}
         onShareImage={image.shareImage}
@@ -125,11 +144,19 @@ export function DashboardControls(props: DashboardControlsProps): ReactNode {
           open={resetting}
           tabs={tabs}
           pending={edits.pending}
-          returnFocusTo={resetFrom}
+          returnFocusTo={dialogFrom}
           onOpenChange={setResetting}
           onConfirm={() => edits.resetAll(() => setResetting(false))}
         />
       )}
+      <DashboardCopyDialog
+        epicId={props.epicId}
+        client={props.client}
+        tabs={tabs}
+        open={copying}
+        returnFocusTo={dialogFrom}
+        onOpenChange={setCopying}
+      />
     </div>
   );
 }
