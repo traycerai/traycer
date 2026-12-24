@@ -848,8 +848,12 @@ export function useSkillAdd(
           mode,
         },
         notice: (answer) => {
-          if (answer.outcome === "raised")
-            return `Pull request #${String(answer.number)} opened.`;
+          if (answer.outcome === "raised") {
+            const opened = `Pull request #${String(answer.number)} opened`;
+            return answer.isPublic
+              ? `${opened} in ${answer.repository}, which is public.`
+              : `${opened}.`;
+          }
           if (answer.outcome === "not_raised")
             throw new Error(whyNotRaised(answer, skill.name));
           return liveOrSentNotice("Added")(answer);

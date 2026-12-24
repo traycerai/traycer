@@ -238,8 +238,8 @@ function NeedsApprovalNewSkillsLine(props: {
 }): ReactNode {
   return (
     <p className="px-3 pb-1.5 text-ui-xs text-muted-foreground wrap-anywhere">
-      New skills in {props.environmentName} start{" "}
-      {skillModeLabel("supervised")}, so new ones wait here.
+      New skills in {props.environmentName} start {skillModeLabel("supervised")}
+      , so new ones wait here.
       {props.onChange === null ? null : (
         <>
           {" "}
