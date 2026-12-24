@@ -171,12 +171,14 @@ function MadeHereSelect(props: {
   readonly options: readonly MadeHereOption[];
 }): ReactNode {
   const change = useNewSkillsChange(props.environmentId);
+  const saving = change.isPending ? change.variables : null;
+  const pressed = props.options.find(({ label }) => label === saving?.value);
   return (
     <span className="inline-flex max-w-full items-center gap-2 max-md:flex">
       {change.isPending ? <MutedAgentSpinner /> : null}
       <AdminOnly reviewer={props.reviewer}>
         <Select
-          value={props.value}
+          value={pressed?.value ?? props.value}
           disabled={!props.reviewer}
           onValueChange={(value) => {
             const picked = props.options.find(
@@ -212,11 +214,13 @@ function FromFollowedSelect(props: {
   readonly propose: boolean;
 }): ReactNode {
   const change = useNewSkillsChange(props.environmentId);
+  const saving = change.isPending ? change.variables.change : null;
+  const propose = saving?.followedSkillsPropose ?? props.propose;
   return (
     <span className="inline-flex max-w-full items-center gap-2 max-md:flex">
       {change.isPending ? <MutedAgentSpinner /> : null}
       <SkillModeSelect
-        value={props.propose ? "auto_update_proposing" : "auto_update"}
+        value={propose ? "auto_update_proposing" : "auto_update"}
         options={NEW_FOLLOWED_SKILL_OPTIONS}
         disabled={false}
         memberReadOnly={!props.reviewer}
