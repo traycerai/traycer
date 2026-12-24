@@ -2,7 +2,10 @@ import "fake-indexeddb/auto";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
-import { ViewReplicaService } from "@traycer-clients/shared/view-replica/service";
+import {
+  ViewReplicaService,
+  type ViewReplicaServiceSpec,
+} from "@traycer-clients/shared/view-replica/service";
 import type { ViewReplicaAddress } from "@traycer-clients/shared/view-replica/identity";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
 import {
@@ -32,22 +35,29 @@ function addressFor(accountId: string): ViewReplicaAddress {
   return address;
 }
 
-/** The History service with its own registrations, joining pages with `join`. */
-function service(
-  join: (shell: unknown, rows: readonly unknown[]) => ListTasksResponse | null,
-): ViewReplicaService<ListTasksResponse> {
+/** The History service with its own registrations and the given read-back. */
+function service({
+  join,
+  asJoined,
+}: Pick<
+  ViewReplicaServiceSpec<ListTasksResponse>,
+  "join" | "asJoined"
+>): ViewReplicaService<ListTasksResponse> {
   return new ViewReplicaService<ListTasksResponse>({
     service: historyReplicaService.service,
     canonicalVersion: historyReplicaService.canonicalVersion,
     split: (page) => historyReplicaService.split(page),
     join,
-    asJoined: (page) => page,
+    asJoined,
     asCached: (page) => page,
   });
 }
 
 function historyService(): ViewReplicaService<ListTasksResponse> {
-  return service((shell, rows) => historyReplicaService.join(shell, rows));
+  return service({
+    join: (shell, rows) => historyReplicaService.join(shell, rows),
+    asJoined: (page) => page,
+  });
 }
 
 function write(
@@ -129,13 +139,17 @@ describe("useViewReplicaPaintWithGeneration", () => {
 
   it("returns a newer source generation even where the stored page reads back as the same object", () => {
     const stored = historyPage([taskLight("interned", null)]);
-    const interning = service(() => stored);
+    const interning = service({ join: () => stored, asJoined: () => stored });
     write(interning, ACCOUNT, "interned", 6);
     const { paint } = paintOf(interning);
+    const readBack = () =>
+      viewReplicaStore.read(interning, addressFor(ACCOUNT))?.page;
     expect(paint()?.sourceGeneration).toBe(6);
+    expect(readBack()).toBe(stored);
 
     write(interning, ACCOUNT, "interned", 7);
 
     expect(paint()?.sourceGeneration).toBe(7);
+    expect(readBack()).toBe(stored);
   });
 });
