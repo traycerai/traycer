@@ -667,6 +667,55 @@ describe("New skills become pull requests here", () => {
     expect(within(next).queryByRole("button", { name: "Add" })).toBeNull();
   });
 
+  it.each<{
+    readonly said: string;
+    readonly scan: { readonly isPublic?: boolean | null };
+    readonly described: string | null;
+  }>([
+    {
+      said: "is public",
+      scan: { isPublic: true },
+      described: "This repository is public.",
+    },
+    {
+      said: "is not known to be either",
+      scan: { isPublic: null },
+      described: null,
+    },
+    {
+      said: "comes from a server that does not say",
+      scan: {},
+      described: null,
+    },
+  ])(
+    "describes the tick by what it means for a repository that $said",
+    async ({ scan, described }) => {
+      const shell = new SkillStoreShell();
+      shell.onRepositoryScan = () =>
+        answered({
+          outcome: "ok",
+          source: BRANCH_SCAN_SOURCE,
+          truncated: false,
+          mayPropose: true,
+          ...scan,
+          skills: [scanned("deploy", {})],
+        });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const dialog = await findAcmeSkills(user);
+
+      const tick = within(dialog).getByRole("checkbox", { name: TICK });
+      const description = document.getElementById(
+        tick.getAttribute("aria-describedby") ?? "",
+      );
+      expect(description?.textContent ?? null).toBe(described);
+      expect(
+        within(dialog).queryByText("This repository is public.") !== null,
+      ).toBe(described !== null);
+    },
+  );
+
   it("closes as after following and says to set it in Settings when setting it fails", async () => {
     const shell = shellFinding([scanned("deploy", {})], true);
     shell.failing.set("new-skills", {

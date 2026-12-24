@@ -818,6 +818,28 @@ describe("Add skill while new skills become pull requests", () => {
     },
   );
 
+  it("says on opening it that the pull request is in a public repository", async () => {
+    const shell = shellRaisingNewSkills();
+    shell.onWrite = () =>
+      answered({
+        outcome: "raised",
+        repository: "acme/skills",
+        number: 7,
+        isPublic: true,
+      });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await giveDeployNotes(user);
+
+    await user.click(await openPullRequestButton(dialog));
+
+    expect(
+      await findNotice(
+        "Pull request #7 opened in acme/skills, which is public.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("says the pull request could not be opened when the store fails", async () => {
     const shell = shellRaisingNewSkills();
     shell.onWrite = () => ({
