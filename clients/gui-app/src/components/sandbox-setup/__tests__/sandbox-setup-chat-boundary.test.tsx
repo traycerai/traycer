@@ -42,6 +42,8 @@ import {
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason-context";
 import { AssistantSegment } from "@/components/chat/chat-message-assistant-body";
 import {
   sandboxSetupProposalStamp,
@@ -191,23 +193,37 @@ function renderTwoStampedProposals(
   );
 }
 
+function taskStampedProposal(
+  client: QueryClient,
+  nextStepActions: NextStepActionHandler,
+  offReason: string | null,
+) {
+  return (
+    <QueryClientProvider client={client}>
+      <ChatSendOffReasonContext value={offReason}>
+        <ChatTranscriptProvider
+          value={{
+            chatId: "task-chat",
+            hostId: "task-host",
+            payerHostId: null,
+          }}
+        >
+          <StampedSandboxSetupProposal
+            stamp={sandboxSetupProposalStamp}
+            nextStepActions={nextStepActions}
+            findUnitId="proposal-unit"
+          />
+        </ChatTranscriptProvider>
+      </ChatSendOffReasonContext>
+    </QueryClientProvider>
+  );
+}
+
 function renderTaskStampedProposal(
   client: QueryClient,
   nextStepActions: NextStepActionHandler,
 ) {
-  return render(
-    <QueryClientProvider client={client}>
-      <ChatTranscriptProvider
-        value={{ chatId: "task-chat", hostId: "task-host", payerHostId: null }}
-      >
-        <StampedSandboxSetupProposal
-          stamp={sandboxSetupProposalStamp}
-          nextStepActions={nextStepActions}
-          findUnitId="proposal-unit"
-        />
-      </ChatTranscriptProvider>
-    </QueryClientProvider>,
-  );
+  return render(taskStampedProposal(client, nextStepActions, null));
 }
 
 function outOfDateProposal() {
@@ -2021,6 +2037,70 @@ describe("the compact proposal card's decision", () => {
     turnOnCount: 4,
     approvalNumber: 4,
   };
+
+  const asks = [
+    {
+      name: "Ask the bot to update",
+      shows: "Setup changed",
+      read: outOfDateProposal,
+    },
+    {
+      name: "Ask the bot to fix",
+      shows: "1 check failing",
+      read: () =>
+        readyProposal(true, [
+          { name: "unit", outcome: "failed", detail: null },
+        ]),
+    },
+  ];
+
+  it.each(asks)(
+    "holds $name, saying why, until the chat's agent is installed",
+    async ({ name, read }) => {
+      state.accountResponses.set("version", { status: 200, body: read() });
+      const onSend = vi.fn(() => true);
+      const client = queryClient();
+      const reason = "Preparing Claude Code… 40%";
+      const { rerender } = render(
+        taskStampedProposal(client, { canSend: false, onSend }, reason),
+      );
+      const ask = await screen.findByRole<HTMLButtonElement>("button", {
+        name,
+      });
+      const toastsBefore = toast.getToasts().length;
+
+      expect(ask.disabled).toBe(false);
+      expect(ask.getAttribute("aria-disabled")).toBe("true");
+      act(() => ask.focus());
+      fireEvent.click(ask);
+      expect(onSend).not.toHaveBeenCalled();
+      expect(toast.getToasts().slice(toastsBefore)).toEqual([
+        expect.objectContaining({ title: reason }),
+      ]);
+
+      rerender(taskStampedProposal(client, { canSend: true, onSend }, null));
+
+      expect(document.activeElement).toBe(ask);
+      expect(screen.getByRole("button", { name })).toBe(ask);
+      expect(ask.getAttribute("aria-disabled")).toBeNull();
+      fireEvent.click(ask);
+      expect(onSend).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(asks)(
+    "offers no $name to a person who may only read",
+    async ({ name, shows, read }) => {
+      state.accountResponses.set("version", { status: 200, body: read() });
+      renderTaskStampedProposal(queryClient(), {
+        canSend: false,
+        onSend: () => true,
+      });
+
+      expect(await screen.findByText(shows)).toBeTruthy();
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    },
+  );
 
   it("asks the bot to fix a failing check once, and still saves anyway", async () => {
     state.accountResponses.set("version", {
