@@ -137,10 +137,6 @@ function DashboardSurface({
 
   const [selecting, setSelecting] = useState(false);
   const tool = useRef<HTMLButtonElement>(null);
-  const startSelection = useCallback(() => {
-    setSelecting(true);
-    tool.current?.focus();
-  }, []);
   const cancelSelection = useCallback(() => {
     setSelecting(false);
     tool.current?.focus();
@@ -167,19 +163,10 @@ function DashboardSurface({
       windowDays,
       selecting,
       tool,
-      startSelection,
       cancelSelection,
       onLeave: onOpenChange === null ? null : () => onOpenChange(false),
     }),
-    [
-      epicId,
-      viewTabId,
-      windowDays,
-      onOpenChange,
-      selecting,
-      startSelection,
-      cancelSelection,
-    ],
+    [epicId, viewTabId, windowDays, onOpenChange, selecting, cancelSelection],
   );
   const controls = (
     <div className="flex max-w-full flex-wrap items-center gap-1">
