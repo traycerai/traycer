@@ -37,6 +37,8 @@ import {
   type SkillRepositoryFollowInput,
   type SkillRepositoryImportInput,
 } from "@/hooks/skill-store/use-skill-store-writes";
+import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
+import { readErrorMessage } from "@/lib/read-error-message";
 import type { AppliesTo } from "@/lib/skill-store/skill-applies-to";
 import {
   isLeftOut,
@@ -115,15 +117,16 @@ export function AddSkillDialog(props: {
   // a later action is dropped when it ends.
   const latestReadRef = useRef(0);
   const list = useSkillListQuery(environmentId).data ?? null;
-  const repositories = useSkillRepositoriesQuery(environmentId).data ?? [];
+  const repositoriesRead = useSkillRepositoriesQuery(environmentId);
+  const repositories = repositoriesRead.data ?? [];
   const settings = settingsOf(list, environment);
   const { reviewer, newSkillsMode } = settings;
-  const { busy, following, addSkill, importSkills, followRepository } =
-    useAddWrites({
-      environmentId,
-      onAdded: props.onAdded,
-      onClose: props.onClose,
-    });
+  const writes = useAddWrites({
+    environmentId,
+    onAdded: props.onAdded,
+    onClose: props.onClose,
+  });
+  const { busy } = writes;
   const search = useRepositorySearch({
     environmentId,
     startsAt: props.repository,
@@ -177,18 +180,21 @@ export function AddSkillDialog(props: {
             environment={environment}
             list={list}
             repositories={repositories}
+            repositoriesUnread={repositoriesRead.isError}
             appliesTo={appliesTo}
             reviewer={reviewer}
             newSkillsMode={newSkillsMode}
             pending={busy}
+            refusal={writes.refusal}
             onAppliesTo={setAppliesTo}
             onReplace={() => {
               latestReadRef.current += 1;
               setDrop(null);
+              writes.forgetRefusal();
             }}
             onCancel={props.onClose}
             onAdd={(mode, becomesPullRequest) =>
-              addSkill({
+              writes.addSkill({
                 skill,
                 appliesTo,
                 mode: reviewer ? mode : null,
@@ -205,21 +211,25 @@ export function AddSkillDialog(props: {
             starts={settings}
             // Once followed, the repository is itself in the list.
             followedAlready={
-              !following && isFollowed(found.source, repositories)
+              !writes.following && isFollowed(found.source, repositories)
             }
             importsMore={search.link === props.repository}
             pending={busy}
-            onChangeSource={search.clear}
+            refusal={writes.refusal}
+            onChangeSource={() => {
+              search.clear();
+              writes.forgetRefusal();
+            }}
             onCancel={props.onClose}
             onFollow={({ newSkillsHere, ...choice }) =>
-              followRepository({
+              writes.followRepository({
                 source: found.source,
                 ...choice,
                 newSkillsHere: newSkillsHere ? { mode: newSkillsMode } : null,
               })
             }
             onImport={(choice) =>
-              importSkills({ source: found.source, ...choice })
+              writes.importSkills({ source: found.source, ...choice })
             }
           />
         )}
@@ -253,7 +263,7 @@ export function AddSkillDialog(props: {
 /**
  * The three ways a skill is added. Each ends once the list is read again, so
  * that a new row's tint starts as the row shows, and then closes the dialog. A
- * write that failed leaves it open.
+ * write that failed leaves it open, with the reason until the next one.
  */
 function useAddWrites(props: {
   readonly environmentId: string;
@@ -262,6 +272,8 @@ function useAddWrites(props: {
 }): {
   readonly busy: boolean;
   readonly following: boolean;
+  readonly refusal: string | null;
+  readonly forgetRefusal: () => void;
   readonly addSkill: (upload: SkillAdd) => void;
   readonly importSkills: (input: SkillRepositoryImportInput) => void;
   readonly followRepository: (input: SkillRepositoryFollowInput) => void;
@@ -269,9 +281,13 @@ function useAddWrites(props: {
   const { environmentId } = props;
   const mark = useJustAddedSkillStore((state) => state.mark);
   const skillsOfRepository = useSkillsOfRepository(environmentId);
-  const add = useSkillAdd(environmentId);
-  const repoImport = useSkillRepositoryImport(environmentId);
-  const follow = useSkillRepositoryFollow(environmentId);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const showFailure = (error: Error, said: string): void =>
+    setRefusal(refusalWords(error, said));
+  const add = useSkillAdd(environmentId, showFailure);
+  const repoImport = useSkillRepositoryImport(environmentId, showFailure);
+  const follow = useSkillRepositoryFollow(environmentId, showFailure);
+  const forgetRefusal = (): void => setRefusal(null);
   const showAdded = (skillIds: readonly string[]): void => {
     mark(skillIds);
     props.onAdded("skills");
@@ -279,7 +295,10 @@ function useAddWrites(props: {
   return {
     busy: add.isPending || repoImport.isPending || follow.isPending,
     following: follow.isPending,
-    addSkill: (upload) =>
+    refusal,
+    forgetRefusal,
+    addSkill: (upload) => {
+      forgetRefusal();
       add.mutate(upload, {
         onSettled: (result) => {
           if (result?.kind !== "written") return;
@@ -289,8 +308,10 @@ function useAddWrites(props: {
           else if (answer.outcome === "raised") props.onAdded("activity");
           props.onClose();
         },
-      }),
-    importSkills: (input) =>
+      });
+    },
+    importSkills: (input) => {
+      forgetRefusal();
       repoImport.mutate(input, {
         onSettled: (result) => {
           if (result === undefined) return;
@@ -298,8 +319,10 @@ function useAddWrites(props: {
           if (inUse.length > 0) showAdded(inUse.map(({ skillId }) => skillId));
           props.onClose();
         },
-      }),
-    followRepository: (input) =>
+      });
+    },
+    followRepository: (input) => {
+      forgetRefusal();
       follow.mutate(input, {
         onSettled: (result) => {
           if (result === undefined) return;
@@ -307,8 +330,17 @@ function useAddWrites(props: {
           showAdded(sourceId === null ? [] : skillsOfRepository(sourceId));
           props.onClose();
         },
-      }),
+      });
+    },
   };
+}
+
+/** What failed and why, as the dialog shows it; null where nobody is left to tell. */
+function refusalWords(error: Error, said: string): string | null {
+  const reported = reportedSaveFailure(error, said);
+  if (reported === null) return null;
+  const cause = readErrorMessage(reported);
+  return cause === null || cause === said ? said : `${said} ${cause}`;
 }
 
 /** The repository a link names, looked up when asked, and at once for the one the dialog `startsAt`. */
@@ -658,10 +690,13 @@ function ReadSkillForm(props: {
    */
   readonly list: SkillList | null;
   readonly repositories: readonly SkillRepository[];
+  readonly repositoriesUnread: boolean;
   readonly appliesTo: AppliesTo;
   readonly reviewer: boolean;
   readonly newSkillsMode: NewSkillsMode;
   readonly pending: boolean;
+  /** Why the last press added nothing; null until one fails. */
+  readonly refusal: string | null;
   readonly onAppliesTo: (appliesTo: AppliesTo) => void;
   readonly onReplace: () => void;
   readonly onCancel: () => void;
@@ -731,14 +766,15 @@ function ReadSkillForm(props: {
             )}
           </dd>
         </dl>
-        {repository === null ? null : (
-          <p className="text-muted-foreground wrap-anywhere">
-            Becomes a pull request in {repositoryName(repository)}
-            {repository.isPublic === true ? ", which is public" : ""}.
-          </p>
-        )}
+        {proposes ? (
+          <PullRequestLine
+            repository={repository}
+            unread={props.repositoriesUnread}
+          />
+        ) : null}
       </div>
       <AddSkillFooter
+        refusal={props.refusal}
         label={proposes ? "Open pull request" : "Add"}
         ready={
           list !== null &&
@@ -751,6 +787,26 @@ function ReadSkillForm(props: {
       />
     </>
   );
+}
+
+/** Where the pull request goes, or why that is not known, which keeps "Open pull request" off. */
+function PullRequestLine(props: {
+  readonly repository: SkillRepository | null;
+  readonly unread: boolean;
+}): ReactNode {
+  const { repository } = props;
+  if (repository !== null)
+    return (
+      <p className="text-muted-foreground wrap-anywhere">
+        Becomes a pull request in {repositoryName(repository)}
+        {repository.isPublic === true ? ", which is public" : ""}.
+      </p>
+    );
+  return props.unread ? (
+    <p role="alert" className="text-ui-xs text-destructive">
+      Couldn't read which repository it goes to. Close this and try again.
+    </p>
+  ) : null;
 }
 
 /** One thing given, by its name, with its files still being read. */
