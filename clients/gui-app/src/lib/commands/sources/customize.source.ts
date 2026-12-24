@@ -2,6 +2,8 @@ import { useMemo } from "react";
 import { LAYOUT_EDITOR_HELD_ELSEWHERE_REASON } from "@/lib/layout/editor-lease";
 import { openLayoutEditor } from "@/lib/layout/editor-session";
 import { useLayoutEditorDoor } from "@/lib/layout/use-layout-editor-door";
+import { navigateToLayoutArea } from "@/lib/settings-navigation";
+import { CUSTOMIZATION_LABEL } from "@/lib/settings-sections";
 import type { CommandItem, ReactCommandSource } from "@/lib/commands/types";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 
@@ -26,14 +28,16 @@ export const customizeSource: ReactCommandSource = {
       const settingsItem: CommandItem = {
         id: "customize:layout-settings",
         label: "Layout settings",
-        description: "Open Settings, Layout.",
+        description: `Open Settings, ${CUSTOMIZATION_LABEL}.`,
         keywords: ["layout", "settings", "appearance", "chrome"],
         group: "actions",
         scope: "actions",
         shortcut: null,
         actionId: null,
         subpage: null,
-        run: (ctx) => ctx.router.navigateSettingsSection("layout"),
+        run: () => {
+          navigateToLayoutArea(null);
+        },
       };
       // Where the editor can never open (the installed app), its door would
       // only redirect to the settings row beside it.

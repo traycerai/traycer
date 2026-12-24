@@ -153,6 +153,9 @@ export interface SettingsSection {
 // this computer's host with its process stopped — is a per-panel FALLBACK that
 // keeps those pages working, not a restriction on reaching them.)
 
+/** The `appearance` page's name, wherever the app says it. */
+export const CUSTOMIZATION_LABEL = "Customization";
+
 /**
  * Order is meaningful twice over: it drives the leader-digit shortcuts
  * (`dispatch.ts` indexes positionally, through `visibleSettingsSections()`
@@ -160,14 +163,14 @@ export interface SettingsSection {
  * stay contiguous per group or the sidebar renders a group heading twice.
  *
  * Only the first ten entries can carry a digit
- * (`SINGLE_DIGIT_LEADER_INDEX_LIMIT`), and there are now twenty-eight on
- * desktop (twenty-nine with a team's Members). Getting started and the
- * Application entries take 1 to 9 and 0. A build that offers Sounds has nine
- * of them, so Sessions, the first Account entry, goes without; a build that
- * does not has eight, so Sessions takes 0. Everything after goes without -
- * the rest of Account, all of Environment and the host group. The groups
- * follow the design's order, so shortcut order stays sidebar reading order
- * and command-palette row order.
+ * (`SINGLE_DIGIT_LEADER_INDEX_LIMIT`), and there are twenty-seven on desktop
+ * (twenty-eight with a team's Members). Getting started and the Application
+ * entries come first. In a build that offers Sounds they take 1 to 9, and
+ * Sessions, the first Account entry, takes 0; without Sounds they take 1 to 8,
+ * Sessions takes 9 and Link mobile app 0. Everything after goes without - the
+ * rest of Account and all of Environment. The groups follow the design's
+ * order, so shortcut order stays sidebar reading order and command-palette row
+ * order.
  *
  * Section `id`s are a compatibility surface — routes (`/settings/<id>`), the
  * settings-modal panel table, the command palette and remembered tab paths key
@@ -199,7 +202,7 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
   },
   {
     id: "appearance",
-    label: "Appearance",
+    label: CUSTOMIZATION_LABEL,
     icon: Palette,
     group: "app",
   },
@@ -244,11 +247,9 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: Keyboard,
     group: "app",
   },
-  // Where the app's own chrome SITS and how much of it shows - the status bar
-  // first, the composer and the sidebar's own layout beside it later. It is a
-  // page rather than a group inside Appearance because the controls answer
-  // "where does this live", not "what does it look like", and because a
-  // per-window rate-limit list needs room Appearance does not have.
+  // Not offered in navigation (`RETIRED_SETTINGS_SECTION_IDS`): where the
+  // app's own chrome sits is the Layout tab of Customization, and its
+  // route opens that tab.
   {
     id: "layout",
     label: "Layout",
@@ -571,7 +572,8 @@ export const DEV_ONLY_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> =
  * and Browser agent access became the Browser tab of Permissions.
  * Notifications went with notification
  * hooks, the last thing it held; which kinds interrupt is set on Alerts.
- * A host's Diagnostics is a tab of each host on Hosts.
+ * A host's Diagnostics is a tab of each host on Hosts, and Layout is a tab of
+ * Customization.
  */
 const RETIRED_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> = new Set([
   "machine-setup",
@@ -579,6 +581,7 @@ const RETIRED_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> = new Set([
   "browser-agent-access",
   "notifications",
   "diagnostics",
+  "layout",
 ]);
 
 /**
@@ -597,6 +600,7 @@ export const RETIRED_SECTION_REPLACEMENTS: Readonly<
   "app-notifications": "alerts",
   notifications: "alerts",
   diagnostics: "host",
+  layout: "appearance",
 };
 
 type RetiredHostTab = "diagnostics";
@@ -616,6 +620,13 @@ export function retiredHostTabState(
   retiredHostTab: RetiredHostTab,
 ): HistoryState & { readonly retiredHostTab: RetiredHostTab } {
   return { retiredHostTab };
+}
+
+/** The same, for a link to the retired Layout page: it opens on that tab. */
+export function retiredLayoutState(): HistoryState & {
+  readonly retiredLayout: true;
+} {
+  return { retiredLayout: true };
 }
 
 /** The same for the retired Machine setup page, now the Setup tab of Sandboxes. */
