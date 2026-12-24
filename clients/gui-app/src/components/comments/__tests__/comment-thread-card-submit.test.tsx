@@ -44,7 +44,10 @@ import {
 import { CommentThreadCard } from "@/components/comments/comment-thread-card";
 import { useThreadsWithPending } from "@/hooks/comments/use-threads-with-pending";
 import { SAVE_COMMENT_FAILED } from "@/lib/comments/pending-comment-text";
-import { usePendingThreadChangeStore } from "@/stores/comments/pending-thread-change-store";
+import {
+  readPendingThreadChanges,
+  usePendingThreadChangeStore,
+} from "@/stores/comments/pending-thread-change-store";
 import { toast } from "sonner";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -288,7 +291,7 @@ afterEach(async () => {
   });
   for (const call of [...replies, ...edits]) call.answer.resolve({ ok: true });
   for (const answer of resolves) answer.resolve({ ok: true });
-  await settle();
+  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
   cleanup();
   epicHandle.dispose();
   queryClient.clear();
@@ -510,7 +513,10 @@ describe("<CommentThreadCard /> reply submit", () => {
     typeIntoEditor(editor, "second reply");
     fireEvent.click(replyButton());
     expect(screen.getByText("second reply")).toBeDefined();
-    await settle();
+    // A resolve is sent at once, so a second reply sent beside the first would
+    // be at the host before it.
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    await waitFor(() => expect(resolves).toHaveLength(1));
     expect(replies).toHaveLength(1);
 
     replyAt(0).answer.resolve({ ok: true });
@@ -863,7 +869,11 @@ describe("<CommentThreadCard /> resolving closes the card", () => {
     );
     expect(expandedChanges).toHaveBeenCalledExactlyOnceWith(false);
     resolves[0].resolve({ ok: true });
-    await settle();
+    await waitFor(() =>
+      expect(
+        readPendingThreadChanges(EPIC_ID).map(({ status }) => status),
+      ).toEqual(["saved"]),
+    );
 
     cleanup();
     expandedChanges.mockClear();

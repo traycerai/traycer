@@ -21,41 +21,36 @@ export type SaveThreadChange = (
   change: PendingThreadChange,
 ) => Promise<unknown>;
 
-/**
- * The listed comment that took each sent reply's place, by the reply's id.
- * A thread's replies are sent one after another, so its new comments by their
- * author are those replies, in the order they were sent.
- */
-function listedReplies(
-  thread: CommentThreadWire,
-  changes: readonly PendingThreadChange[],
-): ReadonlyMap<string, string> {
-  const sent = changes.filter(
-    (change): change is PendingReply =>
-      change.kind === "reply" && change.status !== "failed",
-  );
-  const first = sent.at(0);
-  if (first === undefined) return new Map();
-  const before = new Set(first.listedIds);
-  const listed = thread.comments.filter(
+/** The listed comments by the reply's author that it was sent without. */
+function newComments(
+  comments: readonly ThreadComment[],
+  reply: PendingReply,
+): readonly ThreadComment[] {
+  const before = new Set(reply.listedIds);
+  return comments.filter(
     ({ commentId, author }) =>
-      author.userId === first.comment.author.userId && !before.has(commentId),
+      author.userId === reply.comment.author.userId && !before.has(commentId),
   );
-  return new Map(
-    listed
-      .slice(0, sent.length)
-      .map(({ commentId }, index): [string, string] => [
-        sent[index].id,
-        commentId,
-      ]),
-  );
+}
+
+/**
+ * The listed comment that took a sent reply's place, if the list has it. A
+ * thread's replies are sent one after another, so the comments by their author
+ * that are new to a reply are those of the replies ahead of it, then its own.
+ */
+function listedReply(
+  comments: readonly ThreadComment[],
+  reply: PendingReply,
+): string | undefined {
+  return reply.status === "failed"
+    ? undefined
+    : newComments(comments, reply).at(reply.ahead.length)?.commentId;
 }
 
 function withChanges(
   thread: CommentThreadWire,
   changes: readonly PendingThreadChange[],
 ): CommentThreadWire {
-  const listed = listedReplies(thread, changes);
   let { resolved } = thread;
   const edits = new Map<
     string,
@@ -66,7 +61,8 @@ function withChanges(
     if (change.kind === "resolve") resolved = change.variables.resolved;
     else if (change.kind === "edit")
       edits.set(change.variables.commentId, change);
-    else if (!listed.has(change.id)) replies.push(change.comment);
+    else if (listedReply(thread.comments, change) === undefined)
+      replies.push(change.comment);
   }
   const comments = thread.comments.map((comment) => {
     const edit = edits.get(comment.commentId);
@@ -115,11 +111,10 @@ export function withPendingThreadChanges(
 function isListed(
   thread: CommentThreadWire,
   change: PendingThreadChange,
-  listed: ReadonlyMap<string, string>,
 ): boolean {
   switch (change.kind) {
     case "reply":
-      return listed.has(change.id);
+      return listedReply(thread.comments, change) !== undefined;
     case "edit": {
       const comment = thread.comments.find(
         ({ commentId }) => commentId === change.variables.commentId,
@@ -148,34 +143,15 @@ export function settleListedThreadChanges(
     all.filter(({ variables }) => variables.artifactId === artifactId),
   );
   const settled = new Set<string>();
-  /** The listed comments that took a settled reply's place, by thread. */
-  const taken = new Map<string, readonly string[]>();
-  for (const [threadId, changes] of grouped) {
-    // A surface can show a part of the list, so a thread it lacks says nothing.
-    const thread = threads.find((listed) => listed.threadId === threadId);
-    if (thread === undefined) continue;
-    const listed = listedReplies(thread, changes);
-    for (const change of changes)
-      if (change.status === "saved" && isListed(thread, change, listed))
+  // A surface can show a part of the list, so a thread it lacks says nothing.
+  for (const thread of threads)
+    for (const change of grouped.get(thread.threadId) ?? [])
+      if (change.status === "saved" && isListed(thread, change))
         settled.add(change.id);
-    taken.set(
-      threadId,
-      [...listed].flatMap(([id, commentId]) =>
-        settled.has(id) ? [commentId] : [],
-      ),
-    );
-  }
   if (settled.size === 0) return;
   usePendingThreadChangeStore.getState().replace(
     epicId,
-    all.flatMap((change) => {
-      if (settled.has(change.id)) return [];
-      const listed = taken.get(change.variables.threadId) ?? [];
-      // The replies still waiting must not count those comments as theirs.
-      return change.kind === "reply" && listed.length > 0
-        ? [{ ...change, listedIds: [...change.listedIds, ...listed] }]
-        : [change];
-    }),
+    all.filter(({ id }) => !settled.has(id)),
   );
 }
 
@@ -206,9 +182,13 @@ function setStatus(
   const { epicId } = variables;
   usePendingThreadChangeStore.getState().replace(
     epicId,
-    readPendingThreadChanges(epicId).map((change) =>
-      change.id === id ? { ...change, status } : change,
-    ),
+    readPendingThreadChanges(epicId).map((change) => {
+      if (change.id === id) return { ...change, status };
+      // A failed reply has no comment for the replies behind it to wait for.
+      return status === "failed" && change.kind === "reply"
+        ? { ...change, ahead: change.ahead.filter((ahead) => ahead !== id) }
+        : change;
+    }),
   );
 }
 
@@ -274,10 +254,38 @@ const saving = (): { readonly id: string; readonly status: "saving" } => ({
   status: "saving",
 });
 
-/** `listedIds` are the thread's comments as its list has them now. */
+/**
+ * A reply's place among the thread's comments, as `listed` has them now. The
+ * replies it waits behind are the unlisted ones before it and those they wait
+ * behind in turn, which covers one that has left the screen unlisted.
+ */
+function replyPlace(
+  { epicId, threadId }: ReplyCommentVariables,
+  listed: readonly ThreadComment[],
+): Pick<PendingReply, "listedIds" | "ahead"> {
+  const ahead = new Set<string>();
+  for (const change of readPendingThreadChanges(epicId)) {
+    if (
+      change.kind !== "reply" ||
+      change.variables.threadId !== threadId ||
+      change.status === "failed"
+    )
+      continue;
+    const arrived = newComments(listed, change).length;
+    if (arrived > change.ahead.length) continue;
+    for (const id of change.ahead.slice(arrived)) ahead.add(id);
+    ahead.add(change.id);
+  }
+  return {
+    listedIds: listed.map(({ commentId }) => commentId),
+    ahead: [...ahead],
+  };
+}
+
+/** `listed` are the thread's comments as its list has them now. */
 export function sendPendingReply(
   variables: ReplyCommentVariables,
-  listedIds: readonly string[],
+  listed: readonly ThreadComment[],
   save: SaveThreadChange,
 ): void {
   const viewer = useAuthStore.getState().contextMetadata;
@@ -297,7 +305,7 @@ export function sendPendingReply(
           fallbackHandle: viewer?.username ?? null,
         },
       },
-      listedIds,
+      ...replyPlace(variables, listed),
     },
     save,
   );
@@ -330,18 +338,23 @@ export function sendPendingResolve(
 
 /**
  * Sends a failed reply or edit again, with the request it had. A reply goes
- * behind the thread's other replies, and `listedIds` are the thread's comments
+ * behind the thread's other replies, and `listed` are the thread's comments
  * now.
  */
 export function retryPendingThreadChange(
   change: PendingThreadChange,
-  listedIds: readonly string[],
+  listed: readonly ThreadComment[],
   save: SaveThreadChange,
 ): void {
-  const again: PendingThreadChange =
-    change.kind === "reply"
-      ? { ...change, status: "saving", listedIds }
-      : { ...change, status: "saving" };
   discardPendingThreadChange(change);
-  savePendingThreadChange(again, save);
+  savePendingThreadChange(
+    change.kind === "reply"
+      ? {
+          ...change,
+          status: "saving",
+          ...replyPlace(change.variables, listed),
+        }
+      : { ...change, status: "saving" },
+    save,
+  );
 }

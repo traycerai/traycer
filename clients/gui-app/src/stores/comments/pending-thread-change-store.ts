@@ -35,6 +35,12 @@ export type PendingThreadChange =
       readonly comment: ThreadComment;
       /** The thread's comments when the reply was sent: none of them is it. */
       readonly listedIds: readonly string[];
+      /**
+       * The thread's replies sent before this one that its list did not show
+       * then: their comments come before its own. One that leaves the screen
+       * stays here, as its comment can still arrive.
+       */
+      readonly ahead: readonly string[];
     })
   | (ChangeBase & {
       readonly kind: "edit";

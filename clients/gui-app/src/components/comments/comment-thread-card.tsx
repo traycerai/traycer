@@ -194,11 +194,10 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
     }
   };
   /** The thread's comments without the replies that are still on their way. */
-  const listedIds = (): string[] =>
-    thread.comments.flatMap(({ commentId }) =>
-      changes.some(({ kind, id }) => kind === "reply" && id === commentId)
-        ? []
-        : [commentId],
+  const listedComments = (): CommentThreadWire["comments"] =>
+    thread.comments.filter(
+      ({ commentId }) =>
+        !changes.some(({ kind, id }) => kind === "reply" && id === commentId),
     );
 
   const isAuthor =
@@ -208,7 +207,7 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
   const handleReplySubmit = (content: JsonContent): Promise<void> => {
     sendPendingReply(
       { epicId, artifactType, artifactId, threadId: thread.threadId, content },
-      listedIds(),
+      listedComments(),
       saveChange,
     );
     sharedStore?.getState().update(thread.threadId, { ...shared, reply: null });
@@ -397,7 +396,11 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
                     });
                   }}
                   onRetryChange={(failed) =>
-                    retryPendingThreadChange(failed, listedIds(), saveChange)
+                    retryPendingThreadChange(
+                      failed,
+                      listedComments(),
+                      saveChange,
+                    )
                   }
                 />
               );

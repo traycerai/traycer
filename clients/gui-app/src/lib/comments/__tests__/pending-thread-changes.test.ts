@@ -85,11 +85,7 @@ async function refuse(index: number): Promise<void> {
 }
 
 function reply(text: string): void {
-  sendPendingReply(
-    { ...TARGET, content: paragraph(text) },
-    [first.commentId],
-    save,
-  );
+  sendPendingReply({ ...TARGET, content: paragraph(text) }, [first], save);
 }
 
 function edit(text: string): void {
@@ -250,7 +246,7 @@ describe("settleListedThreadChanges", () => {
     expect(changes()).toHaveLength(1);
   });
 
-  it("does not count a settled reply's listed comment as a later reply's", async () => {
+  it("keeps a later reply until its own comment is listed, after the earlier one settled", async () => {
     reply("one");
     reply("two");
     await flush();
@@ -268,6 +264,108 @@ describe("settleListedThreadChanges", () => {
       JSON.stringify(paragraph("listed-one")),
       JSON.stringify(paragraph("two")),
     ]);
+
+    await answer(1);
+    settle([withOne]);
+    expect(changes()).toHaveLength(1);
+
+    settle([
+      {
+        ...withOne,
+        comments: [...withOne.comments, comment("listed-two", "viewer")],
+      },
+    ]);
+    expect(changes()).toEqual([]);
+  });
+
+  it("keeps a later reply when the earlier one is dropped before its comment is listed", async () => {
+    reply("one");
+    reply("two");
+    await flush();
+    await answer(0);
+    await vi.advanceTimersByTimeAsync(LAST_LIST_REFRESH_AT_MS);
+    const withOne: CommentThreadWire = {
+      ...listed,
+      comments: [first, comment("listed-one", "viewer")],
+    };
+
+    expect(texts(withOne)).toEqual([
+      JSON.stringify(first.content),
+      JSON.stringify(paragraph("listed-one")),
+      JSON.stringify(paragraph("two")),
+    ]);
+
+    await answer(1);
+    settle([withOne]);
+    expect(changes()).toHaveLength(1);
+
+    const withBoth: CommentThreadWire = {
+      ...withOne,
+      comments: [...withOne.comments, comment("listed-two", "viewer")],
+    };
+    expect(texts(withBoth)).toEqual([
+      JSON.stringify(first.content),
+      JSON.stringify(paragraph("listed-one")),
+      JSON.stringify(paragraph("listed-two")),
+    ]);
+    settle([withBoth]);
+    expect(changes()).toEqual([]);
+  });
+
+  it("keeps a reply sent after an unlisted one was dropped behind that one's comment too", async () => {
+    reply("one");
+    reply("two");
+    await flush();
+    await answer(0);
+    await vi.advanceTimersByTimeAsync(LAST_LIST_REFRESH_AT_MS);
+    reply("three");
+    const withTwo: CommentThreadWire = {
+      ...listed,
+      comments: [
+        first,
+        comment("listed-one", "viewer"),
+        comment("listed-two", "viewer"),
+      ],
+    };
+
+    expect(texts(withTwo)).toEqual([
+      JSON.stringify(first.content),
+      JSON.stringify(paragraph("listed-one")),
+      JSON.stringify(paragraph("listed-two")),
+      JSON.stringify(paragraph("three")),
+    ]);
+    expect(
+      texts({
+        ...withTwo,
+        comments: [...withTwo.comments, comment("listed-three", "viewer")],
+      }),
+    ).toEqual([
+      JSON.stringify(first.content),
+      JSON.stringify(paragraph("listed-one")),
+      JSON.stringify(paragraph("listed-two")),
+      JSON.stringify(paragraph("listed-three")),
+    ]);
+  });
+
+  it("gives a new listed comment to the reply behind one that failed", async () => {
+    reply("one");
+    reply("two");
+    await flush();
+    await refuse(0);
+    const withTwo: CommentThreadWire = {
+      ...listed,
+      comments: [first, comment("listed-two", "viewer")],
+    };
+
+    expect(texts(withTwo)).toEqual([
+      JSON.stringify(first.content),
+      JSON.stringify(paragraph("listed-two")),
+      JSON.stringify(paragraph("one")),
+    ]);
+
+    await answer(1);
+    settle([withTwo]);
+    expect(changes().map(({ status }) => status)).toEqual(["failed"]);
   });
 });
 
@@ -336,11 +434,20 @@ describe("saving a change", () => {
     await flush();
     const [failed, second] = changes();
 
-    retryPendingThreadChange(failed, ["comment-1", "comment-2"], save);
+    retryPendingThreadChange(
+      failed,
+      [first, comment("comment-2", "other")],
+      save,
+    );
 
     expect(changes()).toEqual([
       second,
-      { ...failed, status: "saving", listedIds: ["comment-1", "comment-2"] },
+      {
+        ...failed,
+        status: "saving",
+        listedIds: ["comment-1", "comment-2"],
+        ahead: [second.id],
+      },
     ]);
     await answer(1);
     expect(sends[2].change.variables).toBe(failed.variables);
