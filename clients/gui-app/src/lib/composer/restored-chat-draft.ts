@@ -47,6 +47,11 @@ export interface RestoredChatDraft {
    * are those of the account the box opened under.
    */
   readonly mayKeep?: () => boolean;
+  /**
+   * Whether the chat is still to come and in front, so that its own box may
+   * yet take what is typed once this one is gone.
+   */
+  readonly awaitsChat?: () => boolean;
   readonly onConfirmation?: (confirm: () => void) => () => void;
   /**
    * A draft whose chat is not there to take it yet, with what the box needs
