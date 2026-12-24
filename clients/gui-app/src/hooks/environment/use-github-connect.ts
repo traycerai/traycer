@@ -111,13 +111,15 @@ export interface GithubConnection {
   readonly message: string | null;
   readonly install: ReturnView | null;
   readonly person: ReturnView | null;
-  readonly connect: () => void;
+  /** Connects that account or says why not. Null connects any account. */
+  readonly connect: (account: GithubConnectorAccount | null) => void;
   readonly link: () => void;
   readonly disconnect: (account: GithubConnectorAccount) => void;
 }
 
 type Action =
-  | { kind: "install" | "person-link" }
+  | { kind: "install"; account: GithubConnectorAccount | null }
+  | { kind: "person-link"; account: null }
   | { kind: "disconnect"; account: GithubConnectorAccount };
 
 function maySend(action: Action, canEdit: boolean): boolean {
@@ -275,9 +277,15 @@ export function useGithubConnect(
       name: "GitHub",
       current,
       lifetime: live,
-      target: { kind: "github", row, purpose: action.kind, connected },
+      target: {
+        kind: "github",
+        row,
+        purpose: action.kind,
+        account: action.account,
+        connected,
+      },
       refused: (code, _serverId, failed) => {
-        if (!failed && live()) setNotice(githubRefusalLine(code, null));
+        if (!failed && live()) setNotice(githubRefusalLine(code, {}, null));
       },
     }).finally(() => {
       if (held.current === action) held.current = null;
@@ -293,8 +301,8 @@ export function useGithubConnect(
     opener,
     install,
     person,
-    connect: () => send({ kind: "install" }),
-    link: () => send({ kind: "person-link" }),
+    connect: (account) => send({ kind: "install", account }),
+    link: () => send({ kind: "person-link", account: null }),
     disconnect: (account) => send({ kind: "disconnect", account }),
   };
 }

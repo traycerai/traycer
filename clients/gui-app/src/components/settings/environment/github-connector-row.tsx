@@ -408,7 +408,7 @@ export function GithubConnectorRow({
                   disabled={connection.busy}
                   onClick={() => {
                     setPressed("add");
-                    connection.connect();
+                    connection.connect(null);
                   }}
                 >
                   {pending === "add" ? <MutedAgentSpinner /> : null}
@@ -436,7 +436,7 @@ export function GithubConnectorRow({
                 }
                 onConnect={() => {
                   setPressed({ kind: "connect", linkId: account.linkId });
-                  connection.connect();
+                  connection.connect(null);
                 }}
                 onDisconnect={pressDisconnect}
                 canEdit={canEdit ? !focused : false}
