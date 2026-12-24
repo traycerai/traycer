@@ -44,6 +44,18 @@ import {
 } from "@/lib/drafts/interview-draft-legacy";
 import { interviewDraftBindingKey, mintDraftId } from "@/lib/drafts/draft-ids";
 import {
+  continuesDraftNumbering,
+  givesWayToDraft,
+  heldCloudRevision,
+  parseDraftNumbering,
+  parseSupersedesRevision,
+  renumberedDraftFields,
+  sameDraftNumbering,
+  unsavedDraftFields,
+  type DraftNumbering,
+  type DraftRenumbering,
+} from "@/lib/drafts/draft-numbering";
+import {
   chatDraftAddressFromKey,
   chatDraftKey,
   writableChatDraftKey,
@@ -81,6 +93,12 @@ export interface InterviewDraftPayload {
 export interface StoredInterviewDraft extends InterviewDraftPayload {
   readonly draftId: string;
   readonly hostRevision: number;
+  /** Who counts `hostRevision` ({@link DraftNumbering}). */
+  readonly numberedBy?: "cloud" | undefined;
+  /** The draft this one is a copy of, until its first save is acknowledged. */
+  readonly supersedes?: string | undefined;
+  /** The cloud's revision of `supersedes` that was copied, if known. */
+  readonly supersedesRevision?: number | undefined;
   readonly lastTouchedAt: number;
   readonly generation: number;
   readonly syncedGeneration: number;
@@ -176,6 +194,11 @@ function parseStoredDraft(value: unknown): ParsedStoredDraft | null {
       ),
       draftId: storedId ?? mintDraftId(),
       hostRevision: nonNegative(value.hostRevision),
+      ...parseDraftNumbering(value.numberedBy),
+      ...(typeof value.supersedes === "string" && value.supersedes.length > 0
+        ? { supersedes: value.supersedes }
+        : {}),
+      ...parseSupersedesRevision(value.supersedesRevision),
       lastTouchedAt: nonNegative(value.lastTouchedAt),
       // The mirror bookkeeping is PERSISTED (`writeStoredDraft` serializes
       // the whole row), so read it back. Resetting to 1/0 here made every
@@ -499,6 +522,9 @@ export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
         answers: draft.answers,
         draftId,
         hostRevision: current?.hostRevision ?? 0,
+        numberedBy: current?.numberedBy,
+        supersedes: current?.supersedes,
+        supersedesRevision: current?.supersedesRevision,
         lastTouchedAt: Date.now(),
         generation: (current?.generation ?? 0) + 1,
         syncedGeneration: current?.syncedGeneration ?? 0,
@@ -679,6 +705,56 @@ export function interviewDraftRememberSynced(
   draftId: string,
   hostRevision: number,
   collectedGeneration: number,
+  numberedBy: DraftNumbering["numberedBy"],
+): void {
+  updateInterviewDraft(draftId, (current) => ({
+    ...current,
+    // Never backward within one numbering: a document older than this is refused.
+    hostRevision: continuesDraftNumbering(current, { numberedBy })
+      ? Math.max(current.hostRevision, hostRevision)
+      : hostRevision,
+    numberedBy,
+    supersedes: hostRevision > 0 ? undefined : current.supersedes,
+    syncedGeneration:
+      collectedGeneration >= current.generation
+        ? current.generation
+        : current.syncedGeneration,
+  }));
+}
+
+/** Puts the draft into a place's numbering, with this device's answers kept. */
+export function renumberInterviewDraft(
+  draftId: string,
+  renumbering: DraftRenumbering,
+): void {
+  updateInterviewDraft(draftId, (current) => ({
+    ...current,
+    ...renumberedDraftFields(renumbering),
+    ...unsavedDraftFields(current, renumbering),
+  }));
+}
+
+/**
+ * Gives the answers a new id, for one that can take no more saves. The first
+ * save names the old draft, which it replaces. `null` when none is held.
+ */
+export function copyInterviewDraft(draftId: string): string | null {
+  if (findInterviewByDraftId(draftId) === null) return null;
+  const nextId = mintDraftId();
+  updateInterviewDraft(draftId, (current) => ({
+    ...current,
+    draftId: nextId,
+    supersedes: draftId,
+    supersedesRevision: heldCloudRevision(current),
+    hostRevision: 0,
+    generation: current.generation + 1,
+  }));
+  return nextId;
+}
+
+function updateInterviewDraft(
+  draftId: string,
+  update: (current: StoredInterviewDraft) => StoredInterviewDraft,
 ): void {
   const found = findInterviewByDraftId(draftId);
   if (found === null) return;
@@ -689,14 +765,7 @@ export function interviewDraftRememberSynced(
       found.blockId,
     );
     if (current === null) return state;
-    const next: StoredInterviewDraft = {
-      ...current,
-      hostRevision,
-      syncedGeneration:
-        collectedGeneration >= current.generation
-          ? current.generation
-          : current.syncedGeneration,
-    };
+    const next = update(current);
     writeStoredDraft(found.address, found.blockId, next);
     return {
       draftsByAddress: withStoredDraft(
@@ -721,7 +790,7 @@ export function applyInterviewHostDocumentForOwner(
 }
 
 function applyInterviewHostDocumentChecked(
-  document: DraftDocument,
+  document: DraftDocument & DraftNumbering,
   sessionOwner: string | null | undefined,
 ): boolean {
   if (document.kind !== "interview") return false;
@@ -737,6 +806,12 @@ function applyInterviewHostDocumentChecked(
   if (epicId === null || chatId === null || blockId === null) return false;
   const address = { epicId, chatId };
   if (writableChatDraftKey(address) === null) return false;
+  const held = selectInterviewDraft(
+    useInterviewDraftStore.getState().draftsByAddress,
+    address,
+    blockId,
+  );
+  if (held !== null && !interviewTakesDocument(held, document)) return false;
   useInterviewDraftStore.setState((state) => {
     const current = selectInterviewDraft(
       state.draftsByAddress,
@@ -748,6 +823,7 @@ function applyInterviewHostDocumentChecked(
         ...current,
         draftId: document.draftId,
         hostRevision: document.revision,
+        numberedBy: document.numberedBy,
       };
       writeStoredDraft(address, blockId, keep);
       return {
@@ -776,6 +852,7 @@ function applyInterviewHostDocumentChecked(
       })),
       draftId: document.draftId,
       hostRevision: document.revision,
+      numberedBy: document.numberedBy,
       lastTouchedAt: document.lastTouchedAt,
       generation: current?.generation ?? 0,
       syncedGeneration: current?.generation ?? 0,
@@ -793,6 +870,23 @@ function applyInterviewHostDocumentChecked(
   return true;
 }
 
+/**
+ * Two devices can each start a draft for one question, and each keeps its own
+ * answers. Of one draft, no revision below the held one is installed.
+ */
+function interviewTakesDocument(
+  held: StoredInterviewDraft,
+  document: DraftDocument & DraftNumbering,
+): boolean {
+  if (!givesWayToDraft(held, document)) return false;
+  return !(
+    held.draftId === document.draftId &&
+    sameDraftNumbering(held, document) &&
+    document.revision > 0 &&
+    held.hostRevision > document.revision
+  );
+}
+
 export function applyInterviewHostDelete(draftId: string): void {
   const found = findInterviewByDraftId(draftId);
   if (found === null) return;
@@ -805,7 +899,7 @@ interface FoundInterviewDraft {
   readonly draft: StoredInterviewDraft;
 }
 
-function storedInterviewDrafts(): ReadonlyArray<FoundInterviewDraft> {
+export function heldInterviewDrafts(): ReadonlyArray<FoundInterviewDraft> {
   const out: FoundInterviewDraft[] = [];
   const draftsByAddress = useInterviewDraftStore.getState().draftsByAddress;
   for (const [addressKey, chatDrafts] of Object.entries(draftsByAddress)) {
@@ -821,7 +915,7 @@ function storedInterviewDrafts(): ReadonlyArray<FoundInterviewDraft> {
 }
 
 export function collectInterviewDirtyWrites(): ReadonlyArray<FoundInterviewDraft> {
-  return storedInterviewDrafts().filter(
+  return heldInterviewDrafts().filter(
     (found) => found.draft.generation > found.draft.syncedGeneration,
   );
 }
@@ -831,7 +925,7 @@ export function dropInterviewAbsentFromList(
   listedIds: ReadonlySet<string>,
   boundHostByKey: ReadonlyMap<string, string>,
 ): void {
-  for (const { address, blockId, draft } of storedInterviewDrafts()) {
+  for (const { address, blockId, draft } of heldInterviewDrafts()) {
     const boundHostId = boundHostByKey.get(
       interviewDraftBindingKey(address, blockId),
     );

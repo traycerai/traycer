@@ -80,7 +80,12 @@ it.each(["preferences", "host list with saved run settings"] as const)(
     if (source !== "preferences") {
       await sender.act(async () => {
         senderStore.getState().setNewChatOwnerHostId("epic-1", "host-a");
-        senderDrafts.newChatDraftRememberSynced(draftId, 1, patch.generation);
+        senderDrafts.newChatDraftRememberSynced(
+          draftId,
+          1,
+          patch.generation,
+          undefined,
+        );
         await main.flush();
       });
     }

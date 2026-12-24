@@ -386,6 +386,7 @@ import {
   parseBrowserAnnotationRecords,
 } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
+import { notifyDraftTargetsGone } from "@/lib/drafts/draft-local-edits";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import { addWithFifoEviction } from "@/lib/bounded-set";
 import type { RuntimeApprovalDecision } from "@traycer/protocol/host/agent/gui/agent-runtime";
@@ -4637,6 +4638,38 @@ export function createChatSessionStoreWithNotificationDependencies(
   const namedOwner =
     servingHostId === options.hostId && servingHostId !== POOL_HOST_ID;
   const refusalAddress = { hostId: servingHostId, epicId: options.epicId };
+  const noteClosedQuestions = (closed: (blockId: string) => boolean): void => {
+    notifyDraftTargetsGone({
+      hostId: options.hostId,
+      includes: ({ epicId, chatId, blockId }) =>
+        epicId === options.epicId &&
+        chatId === options.chatId &&
+        blockId !== null &&
+        closed(blockId),
+    });
+  };
+  // A snapshot is authoritative for which interviews are still pending, so any
+  // stored draft whose block has left the set is an orphan (its interview
+  // resolved, possibly while this window was offline). Prune those keys;
+  // currently-pending drafts survive. Runs on every snapshot, so cold start and
+  // reconnect both reap orphans. One that the pool serves lists no question,
+  // whether or not one is open.
+  const pruneClosedQuestionDrafts = (frame: ChatSnapshotFrame): void => {
+    if (servingHostId === POOL_HOST_ID) return;
+    const open = new Set(
+      frame.snapshot.pendingInterviews.map((interview) => interview.blockId),
+    );
+    noteClosedQuestions((blockId) => !open.has(blockId));
+    useInterviewDraftStore
+      .getState()
+      .pruneChatDrafts(
+        { epicId: options.epicId, chatId: options.chatId },
+        open,
+        options.userId === null
+          ? null
+          : { hostId: options.hostId, accountId: options.userId },
+      );
+  };
   const readServingHostVersion =
     options.readServingHostVersion ??
     (() => readHostDirectoryEntry(servingHostId)?.version ?? null);
@@ -7993,24 +8026,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // what says the session can act again, and whether the view still
       // wants one.
       flushUnacknowledgedDeliveryRestore(set, get);
-      // This snapshot is authoritative for which interviews are still
-      // pending, so any stored draft whose block has left the set is an
-      // orphan (its interview resolved, possibly while this window was
-      // offline). Prune those keys; currently-pending drafts survive. Runs on
-      // every snapshot, so cold start and reconnect both reap orphans.
-      useInterviewDraftStore
-        .getState()
-        .pruneChatDrafts(
-          { epicId: options.epicId, chatId: options.chatId },
-          new Set(
-            frame.snapshot.pendingInterviews.map(
-              (interview) => interview.blockId,
-            ),
-          ),
-          options.userId === null
-            ? null
-            : { hostId: options.hostId, accountId: options.userId },
-        );
+      pruneClosedQuestionDrafts(frame);
     };
 
     let provenOwnerUserId: string | null = null;
@@ -16037,6 +16053,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           ],
         }));
         if (resolvedPendingOwner) {
+          noteClosedQuestions((blockId) => blockId === frame.blockId);
           settleInterviewDraft(
             { epicId: options.epicId, chatId: options.chatId },
             frame.blockId,
@@ -16104,6 +16121,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           ],
         }));
         if (resolvedPendingOwner) {
+          noteClosedQuestions((blockId) => blockId === frame.blockId);
           settleInterviewDraft(
             { epicId: options.epicId, chatId: options.chatId },
             frame.blockId,

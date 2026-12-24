@@ -166,6 +166,10 @@ import {
   deletedCloudEpicTasksPageEpicIdsForScope,
   useCloudEpicTasksPagesStore,
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
+import {
+  setDraftTargetsGoneListener,
+  type DraftTargetsGone,
+} from "@/lib/drafts/draft-local-edits";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
@@ -673,5 +677,48 @@ describe("routeEpicBatchDelete", () => {
         localHostId: () => null,
       }),
     ).toEqual({ kind: "direct", hostId: null, sentIds: ["a"], refusedIds: [] });
+  });
+});
+
+describe("the drafts of deleted tasks", () => {
+  const gone: DraftTargetsGone[] = [];
+  beforeEach(() => {
+    gone.length = 0;
+    setDraftTargetsGoneListener((targets) => {
+      gone.push(targets);
+    });
+  });
+  afterEach(() => {
+    setDraftTargetsGoneListener(null);
+  });
+
+  /** Which of the tasks `cloud-a` and `cloud-other` were named as gone. */
+  function named(): ReadonlyArray<ReadonlyArray<boolean>> {
+    return gone.map((targets) =>
+      ["cloud-a", "cloud-other"].map((epicId) =>
+        targets.includes({ epicId, chatId: null, blockId: null }),
+      ),
+    );
+  }
+
+  async function deleteTask(): Promise<void> {
+    publishLeases(lease("active", "ready"), lease("this-machine", "ready"));
+    await dispatch({
+      ids: ["cloud-a"],
+      isLocalHomedNow: localHomed(),
+      boundUserId: "user-1",
+      worktreeCleanup: null,
+    });
+  }
+
+  it("names the deleted task's as gone", async () => {
+    await deleteTask();
+    expect(named()).toEqual([[true, false]]);
+  });
+
+  it("names none when the delete is refused", async () => {
+    hosts.state.failWith = new Error("refused");
+    await deleteTask();
+    expect(named().flat()).not.toContain(true);
   });
 });

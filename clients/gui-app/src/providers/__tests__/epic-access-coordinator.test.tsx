@@ -76,6 +76,10 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import {
+  setDraftTargetsGoneListener,
+  type DraftTargetsGone,
+} from "@/lib/drafts/draft-local-edits";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   taskLossFor,
@@ -584,7 +588,13 @@ function taskContextDeletionPatchIsSettled(
 }
 
 describe("EpicAccessCoordinator", () => {
+  /** The tasks whose drafts were named as gone. */
+  const goneDrafts: DraftTargetsGone[] = [];
   beforeEach(() => {
+    goneDrafts.length = 0;
+    setDraftTargetsGoneListener((targets) => {
+      goneDrafts.push(targets);
+    });
     window.localStorage.clear();
     useCloudEpicTasksPagesStore.setState(
       useCloudEpicTasksPagesStore.getInitialState(),
@@ -601,6 +611,7 @@ describe("EpicAccessCoordinator", () => {
   });
 
   afterEach(() => {
+    setDraftTargetsGoneListener(null);
     cleanup();
     useCloudEpicTasksPagesStore.setState(
       useCloudEpicTasksPagesStore.getInitialState(),
@@ -648,6 +659,13 @@ describe("EpicAccessCoordinator", () => {
       'Task "Epic One" was deleted by Alice',
       { id: "epic-access:epic-1", cancel: null },
     );
+    expect(
+      ["epic-1", "epic-2"].map((epicId) =>
+        goneDrafts.some((targets) =>
+          targets.includes({ epicId, chatId: null, blockId: null }),
+        ),
+      ),
+    ).toEqual([true, false]);
   });
 
   it.each([
@@ -1961,6 +1979,8 @@ describe("EpicAccessCoordinator", () => {
         id: "epic-access:epic-1",
         cancel: null,
       });
+      // The text is this person's, whatever they can open now.
+      expect(goneDrafts).toEqual([]);
     },
   );
 

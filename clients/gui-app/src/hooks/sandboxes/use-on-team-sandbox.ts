@@ -3,9 +3,14 @@ import {
   readHostDirectoryEntry,
   subscribeHostRowChanged,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
+import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { useHostOwnership } from "@/hooks/auth/use-host-ownership";
+import { getHostBindingSnapshot } from "@/lib/host/runtime";
+import { queryClient } from "@/lib/query-client";
+import { authQueryKeys } from "@/lib/query-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const LOCAL_OWNER_SOURCE = Symbol("local-host-owner");
 
@@ -28,20 +33,10 @@ export function useHostOwner(hostId: string | null): HostOwnerRead | null {
         : subscribeHostRowChanged(hostId, callback),
     [hostId],
   );
-  // A string, so the snapshot compares equal while the owner is the same.
-  const getSnapshot = useCallback(():
-    | `${HostOwnerRead["kind"]}:${string}`
-    | typeof LOCAL_OWNER_SOURCE
-    | null => {
-    if (hostId === null) return null;
-    const entry = readHostDirectoryEntry(hostId);
-    if (entry === null) return null;
-    if (entry.kind === "local") return LOCAL_OWNER_SOURCE;
-    if (!isRemoteHostDirectoryEntry(entry)) return null;
-    if (entry.owner !== null) return `${entry.owner.kind}:${entry.owner.id}`;
-    const teamId = entry.sandbox?.ownerTeamId ?? null;
-    return teamId === null ? null : `team:${teamId}`;
-  }, [hostId]);
+  const getSnapshot = useCallback(
+    () => (hostId === null ? null : readOwnerSource(hostId)),
+    [hostId],
+  );
   const source = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const local = source === LOCAL_OWNER_SOURCE;
   const remote = source === LOCAL_OWNER_SOURCE ? null : source;
@@ -53,6 +48,37 @@ export function useHostOwner(hostId: string | null): HostOwnerRead | null {
     () => (kind === null || id === null ? null : { kind, id }),
     [kind, id],
   );
+}
+
+/** {@link useHostOwner} at a call's time, for code outside React. */
+export function readHostOwner(hostId: string): HostOwnerRead | null {
+  const source = readOwnerSource(hostId);
+  if (source !== LOCAL_OWNER_SOURCE) {
+    const kind = sourceKind(source);
+    const id = sourceId(source);
+    return kind === null || id === null ? null : { kind, id };
+  }
+  const owner = queryClient.getQueryData<HostOwnership>(
+    authQueryKeys.hostOwnership(
+      getHostBindingSnapshot()?.auth ?? null,
+      useAuthStore.getState().contextMetadata?.userId ?? null,
+      hostId,
+    ),
+  )?.owner;
+  return owner ? { kind: owner.kind, id: owner.id } : null;
+}
+
+// A string, so the snapshot compares equal while the owner is the same.
+function readOwnerSource(
+  hostId: string,
+): `${HostOwnerRead["kind"]}:${string}` | typeof LOCAL_OWNER_SOURCE | null {
+  const entry = readHostDirectoryEntry(hostId);
+  if (entry === null) return null;
+  if (entry.kind === "local") return LOCAL_OWNER_SOURCE;
+  if (!isRemoteHostDirectoryEntry(entry)) return null;
+  if (entry.owner !== null) return `${entry.owner.kind}:${entry.owner.id}`;
+  const teamId = entry.sandbox?.ownerTeamId ?? null;
+  return teamId === null ? null : `team:${teamId}`;
 }
 
 function sourceKind(source: string | null): HostOwnerRead["kind"] | null {

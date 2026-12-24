@@ -38,6 +38,10 @@ import { storedPhoneComposerDraftId } from "@/lib/persist/phone-draft-journal";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  forgetDraftComputers,
+  registerPersonalDraftComputers,
+} from "@/lib/drafts/__tests__/draft-computers";
+import {
   EMPTY_COMPOSER_DRAFT,
   pendingSubmittedDraftDeletesForHost,
   useComposerDraftStore,
@@ -129,6 +133,15 @@ beforeEach(() => {
     status: "signed-in",
     contextMetadata: { userId: "user-1", username: "user-1" },
   });
+  // The computers whose drafts are deleted or swept here are the person's own.
+  registerPersonalDraftComputers("user-1", [
+    HOST_ID,
+    "host-a",
+    "host-b",
+    "host-owner",
+    "host-tab",
+    "host-tab-fork",
+  ]);
 });
 
 afterEach(() => {
@@ -142,6 +155,7 @@ afterEach(() => {
   // Reset while still signed in: a reset reaches only the current account's receipts.
   resetLandingDraftRetirementsForTests();
   useAuthStore.getState().setSignedOut();
+  forgetDraftComputers();
 });
 
 describe("interview host binding", () => {
@@ -740,7 +754,8 @@ describe("submitComposerDraft: an unacknowledged fork (fixup round 3)", () => {
       deletes: [],
       retractFailures: 1,
     };
-    mountTabHostSession(TAB_HOST, log);
+    // The session's own first listing also retries what is owed: let it end.
+    await mountTabHostSession(TAB_HOST, log).refresh();
     bindComposerDraftHost(ADDRESS, TAB_HOST);
 
     await applyForeignComposerDocument({
@@ -1216,7 +1231,9 @@ describe("session/write plane: fork carries supersedes", () => {
       useLandingDraftStore
         .getState()
         .drafts.find((draft) => draft.id === nextId)?.generation ?? 0;
-    landingDraftRememberSynced(nextId, 1, generationAfterFork, HOST_ID);
+    landingDraftRememberSynced(nextId, 1, generationAfterFork, {
+      ownerHostId: HOST_ID,
+    });
     expect(
       useLandingDraftStore
         .getState()

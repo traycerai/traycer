@@ -29,8 +29,11 @@ const ALLOWED_REQUESTS = {
   // The place itself.
   "lib/drafts/draft-place.ts": [
     "drafts.delete",
+    "drafts.deleteForHost",
     "drafts.list",
+    "drafts.listForHost",
     "drafts.retract",
+    "drafts.saveForHost",
     "drafts.upsert",
   ],
   "lib/drafts/checked-draft-delete.ts": ["drafts.deleteChecked"], // The place's checked delete.

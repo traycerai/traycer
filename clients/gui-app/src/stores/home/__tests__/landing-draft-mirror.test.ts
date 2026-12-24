@@ -116,6 +116,10 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { TabRef } from "@/stores/tabs/types";
 import { useHeaderTabForRef } from "@/stores/tabs/use-header-tabs";
+import {
+  forgetDraftComputers,
+  registerPersonalDraftComputers,
+} from "@/lib/drafts/__tests__/draft-computers";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   __resetTabSyncCoordinatorForTesting,
@@ -402,6 +406,7 @@ describe("landing draft host-mirror bookkeeping", () => {
   });
 
   afterEach(() => {
+    forgetDraftComputers();
     useAuthStore.setState({
       status: "signed-out",
       profile: null,
@@ -700,12 +705,9 @@ describe("landing draft host-mirror bookkeeping", () => {
     ).toBe(true);
     const notified = vi.fn();
     const unsubscribe = useLandingDraftStore.subscribe(notified);
-    landingDraftRememberSynced(
-      draftId,
-      3,
-      Number.POSITIVE_INFINITY,
-      "host-landing-ultracode",
-    );
+    landingDraftRememberSynced(draftId, 3, Number.POSITIVE_INFINITY, {
+      ownerHostId: "host-landing-ultracode",
+    });
     unsubscribe();
 
     expect(notified).not.toHaveBeenCalled();
@@ -2116,6 +2118,8 @@ describe("landing draft host-mirror bookkeeping", () => {
         throw new Error("stale account must not upsert");
       },
     );
+    // The computer is the first account's own, so it is sent drafts at once.
+    registerPersonalDraftComputers(MIRROR_ACCOUNT, ["host-a"]);
     bindLandingAdoptionHost("host-a");
     const session = acquireDraftMirrorSession({
       hostId: "host-a",
@@ -2334,7 +2338,9 @@ describe("landing draft host-mirror bookkeeping", () => {
       { from: 1, to: 6 },
     );
     adoptLandingDraft(id, "host-a");
-    landingDraftRememberSynced(id, 1, Number.POSITIVE_INFINITY, "host-a");
+    landingDraftRememberSynced(id, 1, Number.POSITIVE_INFINITY, {
+      ownerHostId: "host-a",
+    });
     expect(useLandingDraftStore.getState().activeDraftId).toBe(id);
 
     const incoming: Extract<DraftDocument, { readonly kind: "landing" }> = {
@@ -2977,7 +2983,9 @@ describe("landing draft host-mirror bookkeeping", () => {
     if (draftId === null) throw new Error("expected a minted draft id");
     // The ACK for the flush that published it. Nothing else touches the row,
     // so this is the only thing that has ever named a host.
-    composerDraftRememberSynced(draftId, 3, Number.POSITIVE_INFINITY, hostId);
+    composerDraftRememberSynced(draftId, 3, Number.POSITIVE_INFINITY, {
+      ownerHostId: hostId,
+    });
     expect(readComposerDraftSnapshot(address).hostRevision).toBe(3);
 
     await applyIncomingDraftDocument({
@@ -3064,7 +3072,9 @@ describe("landing draft host-mirror bookkeeping", () => {
     await applyIncomingDraftDocument(composerDoc(draftId, chatId, 3, "newest"));
     expect(readComposerDraftSnapshot(address).hostRevision).toBe(3);
     // The in-flight write's ACK finally lands, naming its own older commit.
-    composerDraftRememberSynced(draftId, 1, Number.POSITIVE_INFINITY, hostId);
+    composerDraftRememberSynced(draftId, 1, Number.POSITIVE_INFINITY, {
+      ownerHostId: hostId,
+    });
     await applyIncomingDraftDocument(
       composerDoc(draftId, chatId, 2, "remote older"),
     );
@@ -3105,7 +3115,12 @@ describe("landing draft host-mirror bookkeeping", () => {
       },
     });
     await applyIncomingDraftDocument(newChatDoc(3, "newest"));
-    newChatDraftRememberSynced(modalDraftId, 1, Number.POSITIVE_INFINITY);
+    newChatDraftRememberSynced(
+      modalDraftId,
+      1,
+      Number.POSITIVE_INFINITY,
+      undefined,
+    );
     await applyIncomingDraftDocument(newChatDoc(2, "remote older"));
     const patch =
       useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
@@ -3166,7 +3181,9 @@ describe("landing draft host-mirror bookkeeping", () => {
 
     // Re-adopted, then published to B, whose numbering starts over.
     adoptLandingDraft(id, hostB);
-    landingDraftRememberSynced(id, 1, Number.POSITIVE_INFINITY, hostB);
+    landingDraftRememberSynced(id, 1, Number.POSITIVE_INFINITY, {
+      ownerHostId: hostB,
+    });
     const afterAck = useLandingDraftStore
       .getState()
       .drafts.find((entry) => entry.id === id);
@@ -3185,7 +3202,9 @@ describe("landing draft host-mirror bookkeeping", () => {
     // An acknowledgement that carries no document - a tombstone - knows no
     // owner. It must not overwrite the one already recorded, and with the
     // line unknown it clamps rather than assuming a fresh numbering.
-    landingDraftRememberSynced(id, 1, Number.POSITIVE_INFINITY, null);
+    landingDraftRememberSynced(id, 1, Number.POSITIVE_INFINITY, {
+      ownerHostId: null,
+    });
     const afterUnknown = useLandingDraftStore
       .getState()
       .drafts.find((entry) => entry.id === id);

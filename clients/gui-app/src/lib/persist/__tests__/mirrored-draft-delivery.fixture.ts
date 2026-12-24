@@ -1654,7 +1654,7 @@ function registerSuccessorDeliveries(
           successor.draftId,
           1,
           successor.generation,
-          owner,
+          { ownerHostId: owner },
         );
       await main.flush();
       const secondSend = before.session.handle.store.getState().sendMessage({

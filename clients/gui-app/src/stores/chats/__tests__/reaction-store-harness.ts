@@ -63,11 +63,17 @@ export interface Harness {
 }
 
 export function createHarness(): Harness {
+  return createServedHarness(HOST_ID);
+}
+
+/** The store of that chat, its stream served by `servingHostId`. */
+export function createServedHarness(servingHostId: string): Harness {
   const sent: ChatSubscribeClientFrame[] = [];
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId: HOST_ID,
+    servingHostId,
     epicId: EPIC_ID,
     chatId: CHAT_ID,
     userId: OWNER_ID,

@@ -31,6 +31,7 @@ import {
 } from "@/lib/epics/deleted-epic-scope";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { activeHostIdOrNull, getHostBindingSnapshot } from "@/lib/host/runtime";
+import { notifyDraftTargetsGone } from "@/lib/drafts/draft-local-edits";
 import { isUnavailableEpicCode } from "@/lib/epics/unavailable-epic";
 import {
   CREATED_EPIC_UNAVAILABLE_RETRY_DELAYS_MS,
@@ -289,6 +290,10 @@ export function EpicAccessCoordinator() {
           );
         }
         useComposerRunSettingsStore.getState().clearEpicRunSettings([epicId]);
+        notifyDraftTargetsGone({
+          hostId: null,
+          includes: (target) => target.epicId === epicId,
+        });
       }
       tabCommandCoordinator.handleEpicAccessLoss([epicId], ownerUserId);
       if (wasActive) {

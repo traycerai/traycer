@@ -125,6 +125,18 @@ export const settingsEnvironmentPickKey = (
     encodeURIComponent(windowId),
   );
 
+// Whether this device last saved one account's drafts for one computer to the
+// cloud. Read while the computer's owner is not known.
+export const draftPlaceKey = (
+  identity: string | null,
+  hostId: string,
+): string =>
+  scopedPersistKey(
+    "draft-place",
+    scopeBucket(identity),
+    encodeURIComponent(hostId),
+  );
+
 // The hostId this machine's OWN local host last published. Unscoped and
 // identity-free like the picker memory: it is a fact about this machine, not
 // about who is signed in. The directory uses it to keep the machine's own

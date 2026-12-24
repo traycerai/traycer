@@ -1,0 +1,156 @@
+/**
+ * Which half-answered questions a chat's stream closes, on this device and,
+ * for a computer that keeps no drafts, in the cloud.
+ *
+ * Real: the chat store, the interview draft store and the coordinator's
+ * delete. Faked: the chat stream and the pool's draft methods.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  forgetDraftComputers,
+  registerDraftComputers,
+} from "@/lib/drafts/__tests__/draft-computers";
+import { FakeDraftCloud } from "@/lib/drafts/__tests__/fake-draft-cloud";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  selectInterviewDraft,
+  useInterviewDraftStore,
+} from "@/stores/composer/interview-draft-store";
+import {
+  CHAT_ID,
+  createServedHarness,
+  emitSnapshot,
+  EPIC_ID,
+  HOST_ID,
+  OWNER_ID,
+  type Harness,
+} from "./reaction-store-harness";
+
+const binding = vi.hoisted(() => ({ current: null as object | null }));
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  getHostBindingSnapshot: () => binding.current,
+}));
+
+const ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ID };
+let cloud: FakeDraftCloud;
+let harness: Harness;
+
+/** Half answers `blockId` and answers with the draft's id. */
+function halfAnswer(blockId: string): string {
+  useInterviewDraftStore.getState().saveDraft(ADDRESS, blockId, {
+    pageIndex: 0,
+    answers: [{ selected: ["Alpha"], otherText: "", otherSelected: false }],
+  });
+  const draftId = draftIdOf(blockId);
+  if (draftId === null) throw new Error("the question minted no draft");
+  return draftId;
+}
+
+function draftIdOf(blockId: string): string | null {
+  return (
+    selectInterviewDraft(
+      useInterviewDraftStore.getState().draftsByAddress,
+      ADDRESS,
+      blockId,
+    )?.draftId ?? null
+  );
+}
+
+function open(servingHostId: string, pending: readonly string[]): void {
+  harness = createServedHarness(servingHostId);
+  harness.callbacks().onConnectionStatus("open", null, null, null);
+  emitSnapshot(harness, {
+    pendingInterviews: pending.map((blockId) => ({ blockId, requestedAt: 2 })),
+  });
+}
+
+function deletedIds(): readonly string[] {
+  return cloud.deletes.map(({ draftId }) => draftId);
+}
+
+beforeEach(() => {
+  installFreshIndexedDb();
+  window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
+  });
+  cloud = new FakeDraftCloud(OWNER_ID);
+  binding.current = { hostClient: cloud.hostClient };
+  registerDraftComputers(
+    new Map([[HOST_ID, { kind: "team", id: "team-1", name: "Team" }]]),
+  );
+});
+
+afterEach(() => {
+  harness.handle.dispose();
+  resetDraftMirrorCoordinatorForTests();
+  useInterviewDraftStore.setState({ draftsByAddress: {} });
+  forgetDraftComputers();
+  useAuthStore.getState().setSignedOut();
+  binding.current = null;
+});
+
+describe("the questions a chat's stream closes", () => {
+  it("drops none for a snapshot the pool serves, which lists no question", () => {
+    const held = halfAnswer("block-1");
+
+    open(POOL_HOST_ID, []);
+
+    expect(draftIdOf("block-1")).toBe(held);
+    expect(deletedIds()).toEqual([]);
+  });
+
+  it("drops the ones the computer's own snapshot does not list as open", async () => {
+    const closed = halfAnswer("block-closed");
+    const stillOpen = halfAnswer("block-open");
+
+    open(HOST_ID, ["block-open"]);
+
+    expect(draftIdOf("block-closed")).toBeNull();
+    expect(draftIdOf("block-open")).toBe(stillOpen);
+    await vi.waitFor(() => expect(deletedIds()).toEqual([closed]));
+  });
+
+  it.each(["interviewAnswered", "interviewErrored"] as const)(
+    "deletes the cloud draft of a question on %s",
+    async (kind) => {
+      open(HOST_ID, ["block-1", "block-2"]);
+      const closed = halfAnswer("block-1");
+      const other = halfAnswer("block-2");
+
+      const frame = {
+        hasBinaryPayload: false as const,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        blockId: "block-1",
+        settlementId: null,
+        settlementSource: null,
+        delivery: null,
+      };
+      if (kind === "interviewAnswered")
+        harness.callbacks().onInterviewAnswered({
+          ...frame,
+          kind,
+          answers: [],
+          resolvedAt: 4,
+        });
+      else
+        harness.callbacks().onInterviewErrored({
+          ...frame,
+          kind,
+          reason: "cancelled",
+          resolvedAt: 4,
+          outcome: "failed",
+          draftAnswers: [],
+        });
+
+      await vi.waitFor(() => expect(deletedIds()).toEqual([closed]));
+      expect(draftIdOf("block-2")).toBe(other);
+    },
+  );
+});
