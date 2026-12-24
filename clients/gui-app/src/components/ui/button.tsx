@@ -223,6 +223,8 @@ const buttonVariants = cva(
         // at the tile's edge instead of running past it.
         "inline-xs-wrap":
           "h-auto min-w-0 max-w-full shrink gap-1 p-0 text-left text-ui-xs font-normal whitespace-normal [&_svg:not([class*='size-'])]:size-3",
+        // `inline` for a card's headline number, which opens what it counts.
+        "inline-figure": "h-auto p-0 text-title-lg font-semibold tabular-nums",
         icon: "size-8",
         "icon-xs":
           "size-6 rounded-sm in-data-[slot=button-group]:rounded-md [&_svg:not([class*='size-'])]:size-3",

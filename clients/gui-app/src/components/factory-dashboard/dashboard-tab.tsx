@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode, type RefObject } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   FACTORY_WORK_LABEL_FILTER_MAX,
@@ -11,10 +11,11 @@ import {
   DashboardPickContext,
   DashboardTabScopeContext,
   type DashboardTabScope,
-  type DashboardWorkListOpener,
 } from "@/components/factory-dashboard/dashboard-tab-scope";
 import { DashboardWidget } from "@/components/factory-dashboard/dashboard-widget";
+import { DashboardAllWork } from "@/components/factory-dashboard/dashboard-all-work";
 import { FactoryLabelFilter } from "@/components/factory-dashboard/factory-label-filter";
+import type { DashboardWorkList } from "@/components/factory-dashboard/use-dashboard-work-list";
 import { useDashboardTabMetrics } from "@/hooks/factory-dashboard/use-dashboard-tab-metrics";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { DashboardPeriodRange } from "@/lib/factory-dashboard/dashboard-period";
@@ -42,14 +43,20 @@ export function DashboardTab(props: {
   readonly onLabelFilterChange: (labels: readonly FactoryWorkLabel[]) => void;
   readonly onLabelFilterClose: () => void;
   readonly openerFor: (tabId: FactoryBuiltInTabId) => (() => void) | null;
-  readonly openWorkList: DashboardWorkListOpener | null;
+  readonly workList: DashboardWorkList;
+  /** What scrolls the tab. */
+  readonly scroller: RefObject<HTMLDivElement | null>;
   readonly onLeave: (() => void) | null;
   /** Asks an agent for charts; `null` for a viewer who may not. */
   readonly onAskForCharts: (() => void) | null;
+  /** The same, with the request already written. */
+  readonly onAskAgent: ((note: string) => void) | null;
 }): ReactNode {
   const { client, epicId, hostId, open, range, tab } = props;
-  const { onLabelFilterChange, onLeave, openerFor, openWorkList, viewTabId } =
+  const { onAskAgent, onLabelFilterChange, onLeave, openerFor, viewTabId } =
     props;
+  const { workList } = props;
+  const { openWorkList, openWorkRequest } = workList;
   const widgets = useMemo(() => visibleDashboardWidgets(tab), [tab]);
   const labelFilter = props.labelFilter ?? NO_LABELS;
   const metrics = useDashboardTabMetrics({
@@ -63,6 +70,7 @@ export function DashboardTab(props: {
   });
   const scope = useMemo(
     (): DashboardTabScope => ({
+      tabId: tab.tabId,
       epicId,
       viewTabId,
       hostId,
@@ -81,6 +89,9 @@ export function DashboardTab(props: {
       metrics,
       openerFor,
       openWorkList,
+      openWorkRequest,
+      onFilterByLabel: () => onLabelFilterChange(labelFilter),
+      onAskAgent,
       onLeave,
     }),
     [
@@ -89,12 +100,15 @@ export function DashboardTab(props: {
       hostId,
       labelFilter,
       metrics,
+      onAskAgent,
       onLabelFilterChange,
       onLeave,
       open,
       openerFor,
       openWorkList,
+      openWorkRequest,
       range,
+      tab.tabId,
       viewTabId,
     ],
   );
@@ -114,25 +128,42 @@ export function DashboardTab(props: {
               onClose={props.onLabelFilterClose}
             />
           )}
-          {note === null ? null : (
-            <p
-              className="text-ui-xs text-muted-foreground"
-              data-testid="factory-dashboard-lagging"
-            >
-              {note}
-            </p>
+          {workList.shown === null ? null : (
+            <DashboardAllWork
+              request={workList.shown}
+              scroller={props.scroller}
+              backTo={tab.title}
+              onBack={workList.close}
+            />
           )}
-          {widgets.length === 0 ? (
-            <NoCharts onAsk={props.onAskForCharts} />
-          ) : (
-            <div className="flex flex-wrap gap-3">
-              {widgets.map((widget) => (
-                // Keyed by the whole configuration, so an agent's change
-                // resets the person's switches to what the agent chose.
-                <DashboardWidget key={JSON.stringify(widget)} widget={widget} />
-              ))}
-            </div>
-          )}
+          {/* Kept under the list of work, so the charts stay as they were. */}
+          <div
+            hidden={workList.shown !== null}
+            className="flex flex-1 flex-col gap-3"
+          >
+            {note === null ? null : (
+              <p
+                className="text-ui-xs text-muted-foreground"
+                data-testid="factory-dashboard-lagging"
+              >
+                {note}
+              </p>
+            )}
+            {widgets.length === 0 ? (
+              <NoCharts onAsk={props.onAskForCharts} />
+            ) : (
+              <div className="flex flex-wrap gap-3">
+                {widgets.map((widget) => (
+                  // Keyed by the whole configuration, so an agent's change
+                  // resets the person's switches to what the agent chose.
+                  <DashboardWidget
+                    key={JSON.stringify(widget)}
+                    widget={widget}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </DashboardPickProvider>
     </DashboardTabScopeContext>
