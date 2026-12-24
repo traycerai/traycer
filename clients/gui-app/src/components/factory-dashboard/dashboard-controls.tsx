@@ -38,6 +38,7 @@ interface DashboardControlsProps {
   readonly onChange: (() => void) | null;
   readonly onNewTab: (() => void) | null;
   readonly onRename: () => void;
+  readonly onReset: (() => void) | null;
   readonly onFilter: () => void;
   readonly onOpenAsTile: ((tabId: string) => void) | null;
   readonly onLeave: (() => void) | null;
@@ -82,6 +83,7 @@ export function DashboardControls(props: DashboardControlsProps): ReactNode {
         onChange={compact ? onChange : null}
         onNewTab={compact ? props.onNewTab : null}
         onFilter={dashboardTabTakesLabels(tab) ? props.onFilter : null}
+        onReset={props.onReset}
         tab={
           edits === null
             ? null
@@ -91,7 +93,6 @@ export function DashboardControls(props: DashboardControlsProps): ReactNode {
                 onMoveRight:
                   at === tabs.length - 1 ? null : () => edits.move(tab, at + 1),
                 onRemove: tabs.length === 1 ? null : () => edits.remove(tab),
-                onReset: tab.builtIn ? () => edits.resetTab(tab) : null,
                 onResetAll: () => {
                   setResetFrom(trigger.current);
                   setResetting(true);

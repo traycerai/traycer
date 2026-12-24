@@ -23,6 +23,8 @@ export interface DashboardSandboxes {
   readonly view: TaskSandboxView | null;
   /** Why there is no view to draw. */
   readonly without: "loading" | "unavailable" | "no charges";
+  /** The task runs on no sandbox, and never did. */
+  readonly hasNone: boolean;
   /** The rows are by charge, though time awake was asked for. */
   readonly byChargeInstead: boolean;
   readonly paging: SandboxUsagePaging;
@@ -49,18 +51,24 @@ export function useDashboardSandboxes(
     enabled: open && version !== null,
     reporting: taskSandboxReporting(taskData),
   });
+  const { hosts } = taskData;
   const known = taskData.membershipResolved && taskData.listAvailable;
   const view = useTaskSandboxView({
     summary: list.summary,
     loading: list.loading,
     hasMore: list.paging.hasMore,
     taskRows: known ? taskData.taskRows : null,
-    taskHosts: taskData.hosts,
+    taskHosts: hosts,
     sandboxes: taskData.rows,
   });
   return {
     view,
     without: withoutView(taskData, readable, list.loading),
+    hasNone:
+      known &&
+      taskData.taskRows.length === 0 &&
+      hosts.kind === "hosts" &&
+      hosts.hosts.every((host) => host.sandboxEnd === null),
     byChargeInstead: sortBy === "awake" && list.summary?.sortedBy === "charge",
     paging: list.paging,
   };

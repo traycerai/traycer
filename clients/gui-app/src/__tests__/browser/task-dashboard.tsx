@@ -29,6 +29,7 @@ import {
   DASHBOARD_HOST_ID,
   DASHBOARD_METHODS,
   negotiateDashboardHost,
+  negotiateReleasedHost,
   ownTab,
 } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
 import {
@@ -47,6 +48,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeDashboardTileRef } from "@/stores/epics/canvas/tile-schema/dashboard-tile";
 import { emptyWorkspaceContext } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
@@ -87,7 +89,9 @@ declare global {
 }
 
 const PARAMS = new URLSearchParams(window.location.search);
-const VIEW_TAB_ID = "dashboard-view-tab";
+const VIEW_TAB_ID = useEpicCanvasStore
+  .getState()
+  .openEpicTab(DASHBOARD_EPIC_ID, DASHBOARD_TASK_TITLE);
 const VIEWER_ID = "dashboard-viewer";
 
 useAuthStore.setState({
@@ -269,15 +273,8 @@ function answers(): MockHandlerMap<HostRpcRegistry> {
 }
 
 const TASK = createDashboardHost({ tabs: tabsShown(), overrides: answers() });
-negotiateDashboardHost(
-  PARAMS.get("computer") === "old"
-    ? DASHBOARD_METHODS.filter(
-        (method) =>
-          method !== "host.work.agents" &&
-          method !== "host.factory.dashboard.edit",
-      )
-    : DASHBOARD_METHODS,
-);
+if (PARAMS.get("computer") === "old") negotiateReleasedHost();
+else negotiateDashboardHost(DASHBOARD_METHODS);
 
 const CONTEXT = emptyWorkspaceContext({
   epicId: DASHBOARD_EPIC_ID,
@@ -445,11 +442,20 @@ const TILE = makeDashboardTileRef({
   dashboardTabId: PARAMS.get("open"),
 });
 
+if (PARAMS.get("surface") === "tile")
+  useEpicCanvasStore.getState().openTileInTab(VIEW_TAB_ID, TILE);
+
 function InTile(): ReactNode {
+  const tile = useEpicCanvasStore((state) =>
+    Object.values(
+      state.canvasByTabId[VIEW_TAB_ID]?.tilesByInstanceId ?? {},
+    ).find((ref) => ref?.type === "dashboard"),
+  );
+  if (tile?.type !== "dashboard") return null;
   return (
     <div className="h-dvh bg-canvas">
       <TaskDashboardTile
-        node={TILE}
+        node={tile}
         epicId={DASHBOARD_EPIC_ID}
         viewTabId={VIEW_TAB_ID}
       />

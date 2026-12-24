@@ -276,6 +276,24 @@ export function createDashboardHost(input: {
   };
 }
 
+/**
+ * Says the computer is one from before tabs: it keeps Work's charts and can
+ * reset them, and has no figures by agent.
+ */
+export function negotiateReleasedHost(): void {
+  const first = { major: 1, minor: 0 };
+  recordNegotiatedHostManifest(DASHBOARD_HOST_ID, {
+    "host.factory.dashboard.get": first,
+    "host.factory.dashboard.reset": first,
+    "host.factory.metrics": first,
+    "host.work.items.list": first,
+    "host.work.items.read": first,
+    "host.usage.summary": first,
+    "host.usage.sandboxSummary": first,
+    "epic.getChatTitle": first,
+  });
+}
+
 /** Says the computer has `methods`, each at the newest version. */
 export function negotiateDashboardHost(
   methods: readonly (keyof HostRpcRegistry & string)[],
