@@ -11,6 +11,7 @@ import {
   SANDBOX_REFUSAL_CODE_ENVIRONMENT_NOT_FOUND,
   type SandboxCreateAccepted,
   type SandboxCreateRequest,
+  type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
@@ -27,8 +28,14 @@ import {
   settledForStartingAccount,
   signedInUserId,
 } from "@/lib/sandboxes/sandbox-account-fence";
+import { watchCreatedRow } from "@/lib/sandboxes/created-sandbox-row";
 import { sandboxFailedChatLine } from "@/lib/sandboxes/sandbox-row-lines";
 import { STARTING_SANDBOX } from "@/lib/sandboxes/sandbox-strings";
+import {
+  followPressedWake,
+  readListedRow,
+  wakeBudgetMs,
+} from "@/lib/sandboxes/sandbox-wake";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
@@ -77,6 +84,22 @@ interface SandboxCreateContext {
  * draws the error's message beside the control that sent it.
  */
 export type SandboxCreateRefusals = "toast" | "inline";
+
+/** A repeated request can answer with a sandbox in any state. */
+function sayCreateAnswer(sandbox: SandboxSummary): void {
+  switch (sandbox.state) {
+    case "failed":
+      toast.error(sandboxFailedChatLine(sandbox));
+      return;
+    case "creating":
+    case "starting":
+    case "resuming":
+      toast.success(`${STARTING_SANDBOX} · ${sandbox.displayName}`);
+      return;
+    default:
+      toast.success(`Created ${sandbox.displayName}`);
+  }
+}
 
 /**
  * `POST /api/sandboxes` for a failed row's Retry. The server can answer `202`
@@ -143,12 +166,33 @@ export function useSandboxCreate(
           );
         },
       ),
-    onSuccess: ({ sandbox }, _variables, context) => {
+    onSuccess: ({ hostId, sandbox }, _variables, context) => {
       if (!settledForStartingAccount(context)) return;
-      // A repeated request can return a sandbox that failed since.
-      if (sandbox.state === "failed")
-        toast.error(sandboxFailedChatLine(sandbox));
-      else toast.success(`${STARTING_SANDBOX} · ${sandbox.displayName}`);
+      sayCreateAnswer(sandbox);
+      const { directory, userId: startedBy } = context;
+      if (sandbox.state !== "creating" || binding === null || !directory)
+        return;
+      const { auth } = binding;
+      const current = (): boolean => settledForStartingAccount(context);
+      const created = watchCreatedRow(sandbox, () =>
+        readListedRow(auth, hostId, {
+          client: queryClient,
+          userId: startedBy,
+          current,
+        }),
+      );
+      // The server ends a create that outlasts its own budget; twice that is
+      // for a row no list ever holds.
+      window.setTimeout(created.stop, 2 * wakeBudgetMs(sandbox));
+      void created.answer.then((row) => {
+        if (row?.state === "failed") sayCreateAnswer(row);
+        else if (row?.state === "awake")
+          followPressedWake({
+            client: queryClient,
+            binding: { auth, directory },
+            row,
+          });
+      });
     },
     // Settled, not only success: a `502 provider_failed` leaves a `failed`
     // row behind, which the lists must show so it can be destroyed.

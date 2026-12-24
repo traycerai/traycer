@@ -163,6 +163,16 @@ vi.mock("@/lib/host", () => {
     },
     createSandbox: harness.createSandbox,
     listSandboxes: harness.listSandboxes,
+    chosenSignIn: () => ({
+      identityGeneration: harness.originGeneration,
+      accountGeneration: 0,
+      sessionFamily: null,
+      userId: "viewer",
+    }),
+    signInCurrent: (chosen: { readonly identityGeneration: number }) =>
+      harness.originCurrent &&
+      chosen.identityGeneration === harness.originGeneration,
+    supportsCapacityWait: () => false,
     listEnvironments: harness.listEnvironments,
     getTeamEnvironment: harness.getTeamEnvironment,
     attachTaskEnvironment: (request: TaskEnvironmentAttachmentRequest) =>
@@ -1168,6 +1178,22 @@ describe("PoolComposerActions", () => {
     expect(button.hasAttribute("disabled")).toBe(false);
     expect(harness.place).not.toHaveBeenCalled();
     expect(harness.openTransport).not.toHaveBeenCalled();
+  });
+
+  it("reads the directory again as soon as the created sandbox's row turns awake", async () => {
+    vi.useFakeTimers();
+    acceptCreate(undefined);
+    harness.listSandboxes.mockResolvedValue(sandboxList("awake", undefined));
+    renderActions(null);
+    await pressStart();
+    await advanceClock(0);
+    // The create's own answer.
+    expect(harness.refreshCreateDirectory).toHaveBeenCalledTimes(1);
+
+    await advanceClock(2_000);
+
+    expect(harness.listSandboxes).toHaveBeenCalledOnce();
+    expect(harness.refreshCreateDirectory).toHaveBeenCalledTimes(2);
   });
 
   it.each(["new", "repeated"])(

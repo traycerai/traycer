@@ -304,6 +304,15 @@ function renderFailedRows({
         vi.spyOn(runtimeBinding.auth, "createSandbox").mockImplementation(
           (request) => fakeBinding.auth.createSandbox(request),
         );
+        vi.spyOn(runtimeBinding.auth, "listSandboxes").mockImplementation(() =>
+          fakeBinding.auth.listSandboxes(),
+        );
+        const { directory } = runtimeBinding;
+        const refresh = directory.refresh.bind(directory);
+        vi.spyOn(directory, "refresh").mockImplementation(() => {
+          fakeBinding.directory.refresh();
+          return refresh();
+        });
       }}
       onEnvironmentListRead={() => {
         environmentListRequests.push(1);
@@ -339,6 +348,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   mocks.binding = null;
   environmentListRequests.length = 0;
   mocks.toastError.mockReset();
@@ -350,6 +360,18 @@ afterEach(() => {
   });
   clearSandboxFailedRowRetryStorage();
 });
+
+function createdSandbox(
+  state: "creating" | "failed" | "awake",
+): SandboxSummary {
+  return sandboxSummaryFixture({
+    id: "created-sandbox",
+    hostId: "created-host",
+    state,
+    failureCode: state === "failed" ? "boot-timeout" : null,
+    lastTransitionAt: new Date(2026, 9, 25, 11, 1).getTime(),
+  });
+}
 
 const RETRY_REFUSAL_CASES: readonly RetryRefusalCase[] = [
   {
@@ -412,6 +434,11 @@ describe("SandboxFailedRowActions Retry", () => {
         "Couldn't start build-box at 11:01 · The sandbox took too long to start. · SBX-0414",
       ],
     },
+    {
+      state: "awake" as const,
+      said: ["Created build-box"],
+      refused: [],
+    },
   ])(
     "says how a Retry answered with a $state sandbox stands",
     async ({ state, said, refused }) => {
@@ -421,13 +448,7 @@ describe("SandboxFailedRowActions Retry", () => {
         accepted: {
           sandboxId: "created-sandbox",
           hostId: "created-host",
-          sandbox: sandboxSummaryFixture({
-            id: "created-sandbox",
-            hostId: "created-host",
-            state,
-            failureCode: state === "failed" ? "boot-timeout" : null,
-            lastTransitionAt: new Date(2026, 9, 25, 11, 1).getTime(),
-          }),
+          sandbox: createdSandbox(state),
         },
       });
       signInAs("viewer");
@@ -454,6 +475,91 @@ describe("SandboxFailedRowActions Retry", () => {
       );
     },
   );
+
+  it.each([
+    {
+      state: "failed" as const,
+      refused: [
+        "Couldn't start build-box at 11:01 · The sandbox took too long to start. · SBX-0414",
+      ],
+      directoryReads: 0,
+    },
+    { state: "awake" as const, refused: [], directoryReads: 1 },
+  ])(
+    "follows a Retry answered creating until its row is $state",
+    async ({ state, refused, directoryReads }) => {
+      const binding = createFakeSandboxBinding();
+      binding.auth.createSandbox.mockResolvedValue({
+        kind: "ok",
+        accepted: {
+          sandboxId: "created-sandbox",
+          hostId: "created-host",
+          sandbox: createdSandbox("creating"),
+        },
+      });
+      binding.auth.listSandboxes.mockResolvedValue({
+        kind: "ok",
+        response: { sandboxes: [createdSandbox(state)] },
+      });
+      signInAs("viewer");
+      renderFailedRow(
+        binding,
+        PERSONAL_CONFIGURATION,
+        "editor",
+        createQueryClient(),
+      );
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      vi.useFakeTimers();
+
+      fireEvent.click(retry);
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(mocks.toastSuccess.mock.calls).toEqual([
+        ["Starting sandbox · build-box"],
+      ]);
+      expect(mocks.toastError).not.toHaveBeenCalled();
+      binding.directory.refresh.mockClear();
+
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+
+      expect(mocks.toastError.mock.calls).toEqual(
+        refused.map((line) => [line]),
+      );
+      expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+      expect(binding.directory.refresh).toHaveBeenCalledTimes(directoryReads);
+    },
+  );
+
+  it("stops following a Retry whose row no list holds after twice its wake budget", async () => {
+    const binding = createFakeSandboxBinding();
+    binding.auth.createSandbox.mockResolvedValue({
+      kind: "ok",
+      accepted: {
+        sandboxId: "created-sandbox",
+        hostId: "created-host",
+        sandbox: { ...createdSandbox("creating"), wakeBudgetMs: 130_000 },
+      },
+    });
+    signInAs("viewer");
+    renderFailedRow(
+      binding,
+      PERSONAL_CONFIGURATION,
+      "editor",
+      createQueryClient(),
+    );
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    vi.useFakeTimers();
+
+    fireEvent.click(retry);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    await act(() => vi.advanceTimersByTimeAsync(320_000));
+
+    // Every 2 s for 260 s; the stop runs ahead of the read due at the bound.
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(129);
+    expect(mocks.toastSuccess.mock.calls).toEqual([
+      ["Starting sandbox · build-box"],
+    ]);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
 
   it.each([
     ["401", { kind: "unauthorized", status: 401 }, true],

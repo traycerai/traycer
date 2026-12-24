@@ -51,7 +51,7 @@ function restingEntry(state: "stopped" | "resuming"): RemoteHostDirectoryEntry {
 interface SetupInput {
   readonly wake: Promise<SandboxWakeOutcome | null> | null;
   readonly sandbox: SandboxSummary;
-  readonly readRow: () => Promise<SandboxSummary | undefined>;
+  readonly readRow: () => Promise<SandboxSummary | null | undefined>;
 }
 
 function setup(input: SetupInput) {
@@ -72,6 +72,7 @@ function setup(input: SetupInput) {
   };
   const onReady = vi.fn();
   const openTransport = vi.fn();
+  const onCreated = vi.fn();
   let signedIn = true;
   const finished = finishPoolSandboxStart({
     accepted: {
@@ -80,6 +81,7 @@ function setup(input: SetupInput) {
       sandbox: input.sandbox,
     },
     readRow: input.readRow,
+    onCreated,
     directory,
     current: () => signedIn,
     openTransport,
@@ -98,6 +100,7 @@ function setup(input: SetupInput) {
       useAuthStore.setState({ contextMetadata: null });
     },
     onReady,
+    onCreated,
     openTransport,
     /** The directory lists the sandbox as resuming, with no address yet. */
     listResuming(): void {
@@ -125,7 +128,7 @@ function setupResting(wake: Promise<SandboxWakeOutcome | null>) {
   });
 }
 
-function createdRow(state: "creating" | "awake"): SandboxSummary {
+function createdRow(state: SandboxSummary["state"]): SandboxSummary {
   return sandboxSummaryFixture({ state });
 }
 
@@ -136,7 +139,9 @@ const FAILED_ROW = sandboxSummaryFixture({
 });
 
 /** A create answered before the sandbox exists: nothing can wake it yet. */
-function setupCreating(readRow: () => Promise<SandboxSummary | undefined>) {
+function setupCreating(
+  readRow: () => Promise<SandboxSummary | null | undefined>,
+) {
   return setup({ wake: null, sandbox: createdRow("creating"), readRow });
 }
 
@@ -224,11 +229,14 @@ describe("finishPoolSandboxStart on a create answered before the sandbox exists"
     expect(readRow).toHaveBeenCalledTimes(reads);
   });
 
-  it("keeps waiting through a read without the row, and stops reading once the sandbox opens", async () => {
+  it("keeps waiting through reads without the row, and stops reading once the sandbox opens", async () => {
     const readRow = vi.fn(() =>
-      Promise.resolve<SandboxSummary | undefined>(createdRow("creating")),
+      Promise.resolve<SandboxSummary | null | undefined>(
+        createdRow("creating"),
+      ),
     );
-    readRow.mockResolvedValueOnce(undefined);
+    // Not listed yet, then a failed read.
+    readRow.mockResolvedValueOnce(null).mockResolvedValueOnce(undefined);
     const start = setupCreating(readRow);
     await vi.advanceTimersByTimeAsync(6_000);
     expect(readRow).toHaveBeenCalledTimes(3);
@@ -251,6 +259,9 @@ describe("finishPoolSandboxStart on a create answered before the sandbox exists"
     await vi.advanceTimersByTimeAsync(30_000);
 
     expect(readRow).toHaveBeenCalledTimes(1);
+    expect(start.onCreated).toHaveBeenCalledExactlyOnceWith(
+      createdRow("awake"),
+    );
     expect(start.ended()).toBe(false);
 
     start.becomeReady();
@@ -259,11 +270,32 @@ describe("finishPoolSandboxStart on a create answered before the sandbox exists"
   });
 
   it.each([
-    { answer: "failed", row: FAILED_ROW },
-    { answer: "creating", row: createdRow("creating") },
+    { end: "destroying", later: createdRow("destroying"), reads: 1 },
+    { end: "destroyed", later: createdRow("destroyed"), reads: 1 },
+    { end: "gone from the list", later: null, reads: 2 },
   ])(
-    "says and reads nothing more when a read out across a sign-in change answers $answer",
-    async ({ row }) => {
+    "ends the wait without a word once the sandbox is $end",
+    async ({ later, reads }) => {
+      const readRow = vi.fn(() =>
+        Promise.resolve<SandboxSummary | null | undefined>(later),
+      );
+      // A row has to have been listed before its absence says anything.
+      if (later === null) readRow.mockResolvedValueOnce(createdRow("creating"));
+      const start = setupCreating(readRow);
+      await vi.advanceTimersByTimeAsync(4_000);
+
+      expect(start.ended()).toBe(true);
+      expect(mocks.toastError).not.toHaveBeenCalled();
+      expect(mocks.toastWakeFailed).not.toHaveBeenCalled();
+      expect(start.onReady).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(WAKE_TIMEOUT_MS);
+      expect(readRow).toHaveBeenCalledTimes(reads);
+    },
+  );
+
+  it.each(["creating", "awake"] as const)(
+    "reads and reports nothing more when a read out across a sign-in change answers %s",
+    async (state) => {
       const read = Promise.withResolvers<SandboxSummary | undefined>();
       const readRow = vi.fn(() => read.promise);
       const start = setupCreating(readRow);
@@ -272,10 +304,11 @@ describe("finishPoolSandboxStart on a create answered before the sandbox exists"
 
       start.endSignIn();
       await start.finished;
-      read.resolve(row);
+      read.resolve(createdRow(state));
       await vi.advanceTimersByTimeAsync(10_000);
 
       expect(readRow).toHaveBeenCalledTimes(1);
+      expect(start.onCreated).not.toHaveBeenCalled();
       expect(mocks.toastError).not.toHaveBeenCalled();
       expect(mocks.toastWakeFailed).not.toHaveBeenCalled();
       expect(start.onReady).not.toHaveBeenCalled();
