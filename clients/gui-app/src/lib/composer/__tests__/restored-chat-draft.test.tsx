@@ -104,13 +104,20 @@ function openOtherTask(epicId: string): string {
   return tabId;
 }
 
+/** Moves the page alone; the focused tab stays. */
+function showPage(router: AppRouter, pathname: string): void {
+  act(() => {
+    router.history.push(pathname);
+    router.updateLatestLocation();
+    router.stores.location.set(router.latestLocation);
+  });
+}
+
 /** Shows a task the way a press on its tab does: the strip, then the page. */
 function showTask(router: AppRouter, epicId: string, tabId: string): void {
   act(() => {
     useTabsStore.getState().focusRef({ kind: "epic", id: tabId });
-    router.history.push(epicPathname({ epicId, tabId }));
-    router.updateLatestLocation();
-    router.stores.location.set(router.latestLocation);
+    showPage(router, epicPathname({ epicId, tabId }));
   });
 }
 
@@ -280,9 +287,17 @@ describe("useShownRestoredChatDraft", () => {
       .mockReturnValue({ ...unclaimed, desktopOwnershipClaimed: true });
     onTestFinished(() => claims.mockRestore());
     const other = openOtherTask("epic-other");
+    // Opening it took the focus. The restored tab gets it back, so that in the
+    // first steps only the page is another one.
+    useTabsStore.getState().focusRef({ kind: "epic", id: viewTabId });
     const router = createAppRouter("/", null);
-    showTask(router, EPIC_ID, viewTabId);
     const view = renderShownDraft(router);
+    expect(view.shown()).toBeNull();
+    showPage(router, epicPathname({ epicId: EPIC_ID, tabId: viewTabId }));
+    expect(view.shown()?.mayEdit()).toBe(true);
+    showPage(router, "/");
+    expect(view.shown()).toBeNull();
+    showTask(router, EPIC_ID, viewTabId);
     expect(view.shown()?.mayEdit()).toBe(true);
 
     showTask(router, "epic-other", other);

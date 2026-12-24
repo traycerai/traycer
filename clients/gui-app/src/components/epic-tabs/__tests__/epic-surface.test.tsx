@@ -219,6 +219,12 @@ vi.mock("@/components/epic-canvas/pip/agent-browser-pip", async () => {
   };
 });
 
+vi.mock("@/components/task-bots/bot-settings-dialog", () => ({
+  BotSettingsDialogMount: (props: { readonly usageActive?: boolean }) => (
+    <output data-testid="usage-active">{String(props.usageActive)}</output>
+  ),
+}));
+
 // The bridge reads the open task's store, which this suite's fake handle lacks.
 vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree", () => ({
   ArtifactFolderActivationBridge: () => null,
@@ -365,6 +371,33 @@ describe("<EpicSurface />", () => {
     expect(renderBody).toHaveBeenLastCalledWith(
       expect.objectContaining({ active: false, focusedAt: 2 }),
     );
+  });
+
+  it("lets Usage open on the task's own page while it has the focus, and not before", () => {
+    const pane = (focused: boolean) => (
+      <TabSurfaceActivityProvider activity={{ visible: true, focused }}>
+        <EpicSurface epicId="epic-a" tabId="tab-a" />
+      </TabSurfaceActivityProvider>
+    );
+    const usageActive = () => screen.getByTestId("usage-active").textContent;
+    // From its Send until the page moves, the task has the focus and the page
+    // is still the draft's.
+    const { rerender } = render(pane(true));
+    expect(usageActive()).toBe("false");
+
+    route = {
+      params: { epicId: "epic-a", tabId: "tab-a" },
+      search: {
+        focusedAt: 1,
+        focusArtifactId: "artifact-a",
+        focusTileInstanceId: "tile-a",
+      },
+    };
+    rerender(pane(true));
+    expect(usageActive()).toBe("true");
+
+    rerender(pane(false));
+    expect(usageActive()).toBe("false");
   });
 
   it("draws no side bar when its task is shown or left", () => {

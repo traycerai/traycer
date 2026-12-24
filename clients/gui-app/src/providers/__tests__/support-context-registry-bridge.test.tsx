@@ -1,8 +1,12 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { Profiler } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryHistory, createRouter } from "@tanstack/react-router";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  queryOptions,
+} from "@tanstack/react-query";
 import { routeTree } from "@/routeTree.gen";
 import type { AppRouter } from "@/router";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -19,6 +23,8 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { rateLimitProviderState } from "@/hooks/rate-limits/__tests__/profile-usage-fixtures";
+import { providersListQueryKey } from "@/lib/query-keys";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { PRESTART_SETTINGS } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 
@@ -31,6 +37,7 @@ import { PRESTART_SETTINGS } from "@/lib/epics/__tests__/new-chat-prestart-fixtu
 
 const mocks = vi.hoisted(() => ({
   addressableHostId: "host-app-default" as string | null,
+  hostClient: null as { readonly getActiveHostId: () => string } | null,
 }));
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
@@ -39,7 +46,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostClient: () => null,
+  useHostClient: () => mocks.hostClient,
 }));
 
 // A real router, never loaded: the bridge only reads `state`/`subscribe`, and
@@ -109,11 +116,13 @@ function openActiveTile(ref: EpicCanvasTileRef): void {
   store.openTileInTab(viewTabId, ref);
 }
 
+let queryClient = new QueryClient();
+
 /** Every commit the bridge drew, by the profiler's phase. */
 function renderBridge(): string[] {
   const commits: string[] = [];
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <Profiler
         id="bridge"
         onRender={(_id, phase) => {
@@ -158,8 +167,14 @@ function changeModel(epicId: string, model: string): void {
   });
 }
 
+beforeEach(() => {
+  queryClient = new QueryClient();
+});
+
 afterEach(() => {
   cleanup();
+  queryClient.clear();
+  mocks.hostClient = null;
   coolAllEpics();
   __resetSupportContextRegistryForTests();
   mocks.addressableHostId = "host-app-default";
@@ -321,6 +336,63 @@ describe("SupportContextRegistryBridge in a task switch", () => {
     expect(getSupportContextSnapshot().model).toEqual({
       status: "known",
       value: "model-late",
+    });
+  });
+});
+
+describe("SupportContextRegistryBridge provider facts", () => {
+  const HOST_ID = "host-app-default";
+
+  function answerWithVersion(version: string): void {
+    queryClient.setQueryData(providersListQueryKey(HOST_ID), {
+      providers: [
+        rateLimitProviderState("openrouter", "authenticated"),
+        {
+          ...rateLimitProviderState("claude-code", "authenticated"),
+          candidates: [
+            {
+              kind: "bundled",
+              path: "/usr/bin/claude",
+              version,
+              available: true,
+              versionPending: false,
+            },
+          ],
+        },
+      ],
+      native: null,
+    });
+  }
+
+  it("names the shown chat's provider as last read, and says when that read is old", async () => {
+    mocks.hostClient = { getActiveHostId: () => HOST_ID };
+    answerWithVersion("1.0.0");
+    openTaskWithChat("epic-a", "model-a");
+    renderBridge();
+    expect(getSupportContextSnapshot()).toMatchObject({
+      providerSelectionClass: { status: "known", value: "bundled" },
+      providerVersion: { status: "known", value: "1.0.0" },
+    });
+
+    answerWithVersion("2.0.0");
+    changeModel("epic-a", "model-a2");
+    expect(getSupportContextSnapshot().providerVersion).toEqual({
+      status: "known",
+      value: "2.0.0",
+    });
+
+    await expect(
+      queryClient.fetchQuery(
+        queryOptions({
+          queryKey: providersListQueryKey(HOST_ID),
+          queryFn: () => Promise.reject(new Error("no answer")),
+        }),
+      ),
+    ).rejects.toThrow("no answer");
+    changeModel("epic-a", "model-a3");
+    expect(getSupportContextSnapshot()).toMatchObject({
+      providerSelectionClass: { status: "stale", value: "bundled" },
+      providerVersion: { status: "stale", value: "2.0.0" },
     });
   });
 });

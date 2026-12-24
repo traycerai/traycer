@@ -86,11 +86,18 @@ const authService = {
   revalidateCurrentContext: vi.fn(() => Promise.resolve({ kind: "valid" })),
 };
 
+interface OpeningDirectory {
+  readonly findById: (hostId: string) => object;
+  readonly onChange: () => { readonly dispose: () => void };
+}
+/** Set only by a test whose task opens on a computer the directory names. */
+let hostDirectory: OpeningDirectory | null = null;
+
 vi.mock("@/lib/host", () => ({
   useHostClient: () => hostClient,
   // The SPINE, a separate export.
   useHostRuntimeClient: () => hostClient,
-  useHostBinding: () => ({ hostClient }),
+  useHostBinding: () => ({ hostClient, directory: hostDirectory }),
   useAuthService: () => authService,
 }));
 
@@ -356,6 +363,7 @@ describe("<EpicShell />", () => {
 
   afterEach(() => {
     cleanup();
+    hostDirectory = null;
     __getOpenEpicRegistryForTests().disposeAll();
     // RESTORED, not nulled - see `previousWorkerFactory`.
     __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
@@ -399,6 +407,37 @@ describe("<EpicShell />", () => {
     // The content sheet owns the border; a second one here doubles it.
     expect(canvas.className).not.toMatch(/\bborder\b/);
     expect(screen.queryByTestId("epic-session-loading")).toBeNull();
+    expect(screen.queryByTestId("chat-stream-prewarm")).toBeNull();
+  });
+
+  it("prewarms an opening task on this computer only while it is the active one", () => {
+    hostDirectory = {
+      findById: (hostId) => ({ hostId, kind: "local" }),
+      onChange: () => ({ dispose: () => undefined }),
+    };
+    const opening: EpicSessionPresentation = {
+      ...buildPresentation({
+        kind: "establishing",
+        targetHostId: "host-test",
+        originalHostId: null,
+      }),
+      desktopOwnershipClaimed: true,
+    };
+    const shell = <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />;
+    const surface = (active: boolean) => (
+      <EpicSessionPresentationContext.Provider value={opening}>
+        <EpicSurfaceActiveContext value={active}>
+          {shell}
+        </EpicSurfaceActiveContext>
+      </EpicSessionPresentationContext.Provider>
+    );
+    const { rerender } = render(surface(false));
+    expect(screen.queryByTestId("chat-stream-prewarm")).toBeNull();
+
+    rerender(surface(true));
+    expect(screen.queryByTestId("chat-stream-prewarm")).not.toBeNull();
+
+    rerender(surface(false));
     expect(screen.queryByTestId("chat-stream-prewarm")).toBeNull();
   });
 

@@ -6,9 +6,9 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { Profiler, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { createStore, useStore } from "zustand";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   EpicSurfaceRoute,
   OnActiveEpicSurface,
@@ -51,10 +51,14 @@ const shownWindow = createStore<Window>(() => ({
   focusedTabId: "",
 }));
 
-/** Every draw of what a task's surface holds, by tab id. */
-let draws: string[] = [];
+/**
+ * Every draw of what a task's surface holds, by tab id. Counted in the reader:
+ * a `Profiler` around it reports no draw that only a changed context caused.
+ */
+const addressDraws = vi.fn<(tabId: string) => void>();
 
 function AddressReading(props: { readonly tabId: string }): ReactNode {
+  addressDraws(props.tabId);
   const address = useEpicSurfaceAddress();
   return (
     <output data-testid={`address-${props.tabId}`}>
@@ -72,12 +76,10 @@ function Surface(props: { readonly task: Task }): ReactNode {
   return (
     <TabSurfaceActivityProvider activity={{ visible: focused, focused }}>
       <EpicSurfaceRoute epicId={epicId} tabId={tabId}>
-        <Profiler id={tabId} onRender={(id) => draws.push(id)}>
-          <AddressReading tabId={tabId} />
-          <OnActiveEpicSurface>
-            <div data-testid={`active-${tabId}`} />
-          </OnActiveEpicSurface>
-        </Profiler>
+        <AddressReading tabId={tabId} />
+        <OnActiveEpicSurface>
+          <div data-testid={`active-${tabId}`} />
+        </OnActiveEpicSurface>
       </EpicSurfaceRoute>
     </TabSurfaceActivityProvider>
   );
@@ -138,7 +140,7 @@ function activeTabs(): string[] {
 }
 
 beforeEach(() => {
-  draws = [];
+  addressDraws.mockClear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
@@ -155,20 +157,24 @@ describe("EpicSurfaceRoute", () => {
       focusedTabId: FIRST.tabId,
     });
     expect(activeTabs()).toEqual([FIRST.tabId]);
-    draws = [];
+    expect(addressOf(KEPT)).toBe("none");
+    addressDraws.mockClear();
 
     await page.go(`${pathOf(SECOND)}?focusedAt=5`, SECOND.tabId);
     expect(activeTabs()).toEqual([SECOND.tabId]);
     expect(addressOf(SECOND)).toBe("at 5");
     expect(addressOf(FIRST)).toBe("none");
+    expect(addressOf(KEPT)).toBe("none");
     await page.go(`${pathOf(SECOND)}?focusedAt=6`, SECOND.tabId);
     expect(addressOf(SECOND)).toBe("at 6");
+    expect(addressOf(KEPT)).toBe("none");
     await page.go("/draft/draft-other", "draft-other");
     expect(activeTabs()).toEqual([]);
+    expect(addressOf(KEPT)).toBe("none");
 
-    expect(draws).toContain(FIRST.tabId);
-    expect(draws).toContain(SECOND.tabId);
-    expect(draws).not.toContain(KEPT.tabId);
+    expect(addressDraws).toHaveBeenCalledWith(FIRST.tabId);
+    expect(addressDraws).toHaveBeenCalledWith(SECOND.tabId);
+    expect(addressDraws).not.toHaveBeenCalledWith(KEPT.tabId);
   });
 
   it("is not active on another view of its own task", async () => {
