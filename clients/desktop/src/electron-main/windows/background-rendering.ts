@@ -43,14 +43,12 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  *
  * Two Electron facts shape the code below.
  *
- * - `setBackgroundThrottling(false)` re-shows a hidden widget (before Electron
- *   45 every call did, whatever the value). So a call that changes nothing is
- *   never made.
+ * - `setBackgroundThrottling(false)` re-shows a hidden widget. So a call that
+ *   changes nothing is never made.
  * - Allowing throttling again hides the page of a window that is hidden or
- *   occluded by then (new in Electron 45). It reaches only the page's current
- *   host: one made while throttling was off, as for a reload still on its way,
- *   draws unseen until the next hold or reload. A viewport change holds only
- *   the window.
+ *   occluded by then. It reaches only the page's current host: one made while
+ *   throttling was off, as for a reload still on its way, draws unseen until
+ *   the next hold or reload.
  *   When the last reader of a guest (a screenshot, pointer move or wheel, its
  *   deadline included, a remote device's capture or PiP) hands its throttling
  *   back, the guest is put back to sleep the way Chromium holds the window:
@@ -61,6 +59,7 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  *   after the hand-back in a window that wants a copy holds the window
  *   drawing until it ends: at most once per hand-back, for at most two
  *   seconds, so after a command's own 15 s the window draws at most two more.
+ *   A viewport change holds only the window, so it has no guest to put back.
  *
  * A document's demand belongs to the document that made it. Each new document
  * re-asserts its own demand when it installs (normally "not required"), and

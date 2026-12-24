@@ -762,10 +762,11 @@ describe("loadMainWindow", () => {
     expect(target.isBackground()).toBe(true);
   });
 
-  it("holds the window again for the built renderer when the dev server does not answer", async () => {
+  it("leaves nothing held when the dev server does not answer and the built renderer loads", async () => {
     configState.isDevBuild = true;
     const target = createLoadTarget((url, window) => {
       if (url.startsWith("http:")) {
+        window.arriveAsErrorPage();
         return Promise.reject(new Error("ERR_CONNECTION_REFUSED (-102)"));
       }
       window.arrive();
@@ -779,8 +780,9 @@ describe("loadMainWindow", () => {
       "http://localhost:5173",
       "app://renderer/",
     ]);
-    expect(target.backgroundDuringLoad).toEqual([false, false]);
+    expect(target.backgroundDuringLoad[0]).toBe(false);
     expect(target.isBackground()).toBe(true);
+    expect(target.webContents.getBackgroundThrottling()).toBe(true);
   });
 
   it("rejects non-loopback dev renderer URLs", async () => {
@@ -798,8 +800,10 @@ interface FakeLoadTarget extends MainWindowLoadTarget {
   /** Whether the page's process is a background one, as each load began. */
   readonly backgroundDuringLoad: boolean[];
   readonly webContents: FakePage;
-  /** The page being loaded arrives: Chromium shows it, hidden window or not. */
+  /** The page being loaded arrives: Chromium shows it, even in a window that was never shown. */
   arrive(): void;
+  /** Chromium's error page arrives in its place, which is no navigation. */
+  arriveAsErrorPage(): void;
   /** A reload gets a page host of its own, which takes over when it arrives. */
   beginReload(): void;
   hide(): void;
@@ -818,7 +822,8 @@ interface FakePageHost {
  * The page of a hidden window as Electron 45 treats it. It has no host until
  * its first load is asked for, so a throttling call made before that shows
  * nothing. A new host starts hidden, takes "never hide" from the throttling
- * setting as it is made, and is shown when its page arrives. Allowing
+ * setting as it is made, and is shown when its page arrives. Every load after
+ * the first gets a host of its own, which takes over only then. Allowing
  * throttling again hides the current host of a hidden window, and no other.
  */
 class FakePage extends EventEmitter {
@@ -828,8 +833,10 @@ class FakePage extends EventEmitter {
   private throttlingAllowed = true;
   private destroyed = false;
 
-  newHost(): FakePageHost {
-    return { neverHide: !this.throttlingAllowed, shown: false };
+  beginLoad(): void {
+    const host = { neverHide: !this.throttlingAllowed, shown: false };
+    if (this.current === null) this.current = host;
+    else this.pending = host;
   }
 
   getBackgroundThrottling(): boolean {
@@ -847,11 +854,15 @@ class FakePage extends EventEmitter {
   }
 
   arrive(): void {
+    this.showArrived();
+    this.emit("did-navigate");
+  }
+
+  showArrived(): void {
     this.current = this.pending ?? this.current;
     this.pending = null;
     if (this.current !== null) this.current.shown = true;
     this.hideCurrent();
-    this.emit("did-navigate");
   }
 
   hideWindow(): void {
@@ -886,15 +897,14 @@ function createLoadTarget(
     backgroundDuringLoad: [],
     webContents: page,
     arrive: () => page.arrive(),
-    beginReload: () => {
-      page.pending = page.newHost();
-    },
+    arriveAsErrorPage: () => page.showArrived(),
+    beginReload: () => page.beginLoad(),
     hide: () => page.hideWindow(),
     destroyPage: () => page.destroy(),
     isBackground: () => page.current?.shown !== true,
     loadURL: async (url) => {
       target.loadedUrls.push(url);
-      page.current = page.newHost();
+      page.beginLoad();
       // The caller has its turn before the page starts to load.
       await Promise.resolve();
       target.backgroundDuringLoad.push(target.isBackground());

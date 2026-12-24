@@ -320,9 +320,11 @@ export async function loadMainWindow(
  * - A closing window's page is destroyed before the window, and then throws on
  *   any call.
  *
- * This rests on Chromium making the page's host inside `loadURL`. If an
- * upgrade delays that, the hold silently does nothing: read the priority of a
- * loading window's process after each Electron upgrade.
+ * This rests on two things Chromium does. It makes the page's host inside
+ * `loadURL`; if an upgrade delays that, the hold silently does nothing. And
+ * when the process dies before the page arrives, it makes the reload's host
+ * the current one at once, so giving the hold back reaches it; if an upgrade
+ * changes that, the window draws unseen.
  */
 async function loadOutOfBackground(
   window: MainWindowLoadTarget,
