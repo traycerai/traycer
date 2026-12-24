@@ -98,10 +98,11 @@ export interface CourierTranscriptInput {
  *   a failed turn ended on, and the error row a failed send's notification
  *   points at;
  * - the host's unchecked-command warning;
- * - the live worktree setup line from a repository's setup failing until it
- *   settles, whole: its reason and Retry, then the retry's progress (a setup
- *   that never failed, finished or was cancelled is not drawn; the line above
- *   the message box names the step a first run is in);
+ * - the live worktree setup line while the latest outcome of a repository's
+ *   setup is a failure, whole: its reason and Retry, then the retry's progress
+ *   (a setup that finished or was cancelled is settled and not drawn, nor is a
+ *   first run or one after that; the line above the message box names its
+ *   step);
  * - a decided approval, as its own segment, for its settled card, except a
  *   repeat that only waits on a request another card carries;
  * - a question the person answered or skipped, as its own segment, for its

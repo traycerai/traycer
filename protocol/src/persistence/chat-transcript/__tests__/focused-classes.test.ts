@@ -457,6 +457,7 @@ describe("focusedRowClasses", () => {
       ["a retry running after a failure", [failed, retried], "drawn"],
       ["a retry that succeeded", [failed, retried, succeeded], "none"],
       ["a failure then cancelled", [failed, cancelled], "none"],
+      ["a run after a cancelled failure", [failed, cancelled, retried], "none"],
       [
         "one workspace's first run beside another's settled retry",
         [otherRunning, failed, retried, succeeded],

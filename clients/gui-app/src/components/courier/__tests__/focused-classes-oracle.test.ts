@@ -1811,6 +1811,11 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     ],
     ["failed then cancelled", [running, failed, cancelled], ["none"]],
     [
+      "failed, cancelled, then run again",
+      [running, failed, cancelled, running],
+      ["none"],
+    ],
+    [
       "one repository retried to success and another on its first run",
       [running, ["setup.running", "repo-b"], failed, running, succeeded],
       ["none"],

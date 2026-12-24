@@ -49,9 +49,9 @@ export interface SetupCardWorkspace {
   readonly label: string;
   readonly state: SetupWorkspaceState;
   /**
-   * The setup failed in this lifecycle and has not settled since: still
-   * `failed`, or a retry is in flight. The bots view draws the card while a
-   * workspace says so.
+   * The setup's latest outcome in this lifecycle is a failure: still
+   * `failed`, or a retry of it is in flight. The bots view draws the card
+   * while a workspace says so.
    */
   readonly failureUnsettled: boolean;
   /** Exit code for a `failed` workspace; `null` otherwise / when unknown. */

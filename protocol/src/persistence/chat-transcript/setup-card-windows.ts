@@ -17,9 +17,10 @@ import { readMetadataString } from "@traycer/protocol/persistence/chat-transcrip
  *
  * The VIEW MODEL stays in the GUI - the card's rolled-up state, retry routing,
  * terminal liveness. What lives here is what decides that a row EXISTS, where
- * it sorts, what it anchors to, and the state each workspace is in, which the
- * focused view's row class reads too (`focused-classes.ts`). Splitting on that
- * line is what lets this be pure protocol code.
+ * it sorts, what it anchors to, and what its events say of each workspace: its
+ * state, and whether a failure is still unsettled, which the focused view's row
+ * class reads too (`focused-classes.ts`). Splitting on that line is what lets
+ * this be pure protocol code.
  *
  * A cold review found the host's enumeration missing these rows entirely: a
  * chat with a historical re-bind renders a setup card in legacy mode and could
@@ -298,18 +299,18 @@ export function setupWorkspaceState(
 
 /**
  * Whether one workspace's setup failed in this window and has not settled
- * since: it is still failed, or a retry is running. A retry that finishes or
- * is cancelled settles it.
+ * since: it is still failed, or a retry is running. The latest outcome
+ * decides: a setup that finishes or is cancelled is settled, and a run after
+ * that is a fresh one.
  */
 export function setupFailureUnsettled(
   workspaceEvents: readonly SetupWindowEvent[],
 ): boolean {
-  const state = setupWorkspaceState(workspaceEvents);
-  return (
-    state !== "ready" &&
-    state !== "cancelled" &&
-    workspaceEvents.some((event) => event.type === "setup.failed")
+  const outcome = workspaceEvents.findLast(
+    (event) =>
+      event.type !== "setup.creating" && event.type !== "setup.running",
   );
+  return outcome?.type === "setup.failed";
 }
 
 function windowHasForPath(
