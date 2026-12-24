@@ -33,8 +33,7 @@ import {
   DiffContentPrimitive,
 } from "@/components/diff/diff-content-primitive";
 import { DiffWorkerPoolProvider } from "@/components/diff-worker-pool-provider";
-import { DEFAULT_THEME_PRESET } from "@/lib/theme-presets";
-import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
+import { ThemeProvider } from "@/providers/theme-provider";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import { useChatTileRevealPaintHold } from "@/components/epic-canvas/renderers/chat-tile-reveal-paint-hold";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
@@ -70,6 +69,7 @@ import {
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import { useSurfaceViewStore } from "@/stores/chats/surface-view-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
 import type { OrdinalRange } from "@/stores/chats/transcript-window";
 import {
@@ -1142,9 +1142,7 @@ function putLateContent(
   }
   return () => {
     root.render(
-      <ResolvedThemeContext.Provider
-        value={{ resolvedTheme: "light", themePreset: DEFAULT_THEME_PRESET }}
-      >
+      <ThemeProvider>
         <DiffWorkerPoolProvider>
           <DiffContentFrame
             sizing="content"
@@ -1166,7 +1164,7 @@ function putLateContent(
             />
           </DiffContentFrame>
         </DiffWorkerPoolProvider>
-      </ResolvedThemeContext.Provider>,
+      </ThemeProvider>,
     );
   };
 }
@@ -1223,6 +1221,8 @@ declare global {
         kind: LateContent,
       ) => void;
       readonly deliverLateContent: () => void;
+      /** The person chooses a theme and a text size in Settings. */
+      readonly chooseLook: (theme: "light" | "dark", textSize: number) => void;
       /** The thread's record as painted: its computed opacity and whether its paint is held. */
       readonly paint: (name: ThreadName) => {
         readonly opacity: number;
@@ -1297,6 +1297,10 @@ window.__switchProbe = {
     if (deliverLateContent === null) throw new Error("nothing is waited for");
     deliverLateContent();
   },
+  chooseLook: (theme, textSize) => {
+    useSettingsStore.getState().setTheme(theme);
+    useSettingsStore.getState().setUiFontSize(textSize);
+  },
   paint: (name) => {
     const record = recordOf(name);
     if (record === null) return null;
@@ -1310,7 +1314,9 @@ window.__switchProbe = {
 const container = document.querySelector("#root");
 if (container === null) throw new Error("kept thread switch root missing");
 createRoot(container).render(
-  <QueryClientProvider client={createPageQueryClient()}>
-    <Fixture />
-  </QueryClientProvider>,
+  <ThemeProvider>
+    <QueryClientProvider client={createPageQueryClient()}>
+      <Fixture />
+    </QueryClientProvider>
+  </ThemeProvider>,
 );
