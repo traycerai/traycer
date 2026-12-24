@@ -527,6 +527,79 @@ describe("what marks a row", () => {
   });
 });
 
+describe("a row under a task's heading", () => {
+  async function groupByWho(): Promise<void> {
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /^Group by/ }));
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "Who gets it" }),
+    );
+  }
+
+  it("says Whole task or Whole factory where the skill is for all of it, and nothing under the environment's or Everywhere's", async () => {
+    mountListOf([
+      skillOn(TEAM_OWNER, "for-the-task", [RELEASE_TASK]),
+      skillOn(TEAM_OWNER, "for-the-factory", [FACTORY]),
+      skillOn(TEAM_OWNER, "for-everyone", [WHOLE_ENVIRONMENT]),
+      skillOn(TEAM_OWNER, "everywhere", [EVERYWHERE]),
+      skillOn(TEAM_OWNER, "for-both", [RELEASE_TASK, RELEASE_BOT_IN_TASK]),
+    ]);
+    await findListRow("for-the-task");
+    expect(screen.queryByText(/^Whole /)).toBeNull();
+
+    await groupByWho();
+
+    await waitFor(async () => {
+      expect(
+        within(await findListRow("for-the-task")).getByText("Whole task"),
+      ).toBeTruthy();
+    });
+    expect(
+      within(await findListRow("for-the-factory")).getByText("Whole factory"),
+    ).toBeTruthy();
+    for (const name of ["for-everyone", "everywhere"])
+      expect(within(await findListRow(name)).queryByText(/^Whole /)).toBeNull();
+    // Both of its places are under the one heading, which cannot say them all.
+    const both = await findListRow("for-both");
+    expect(drawnIn(both, "Release 2.1")).toBeTruthy();
+    expect(drawnIn(both, "Release bot")).toBeTruthy();
+    expect(within(both).queryByText(/^Whole /)).toBeNull();
+  });
+});
+
+describe("the lock on a Frozen skill", () => {
+  it("says that updates stop too for one that takes a branch's, and not for a pinned one", async () => {
+    const pinned = {
+      kind: "repo",
+      label: "acme/pinned",
+      refKind: "pinned",
+      ref: "4f2a9c1000000000000000000000000000000000",
+      commitSha: "4f2a9c1000000000000000000000000000000000",
+      subpath: "",
+      settled: "v1",
+    } as const;
+    mountListOf([
+      {
+        ...skillOn(TEAM_OWNER, "from-a-branch", [WHOLE_ENVIRONMENT]),
+        mode: "frozen",
+        source: { kind: "repo", label: "acme/skills", home: "git" },
+      },
+      {
+        ...skillOn(TEAM_OWNER, "from-a-commit", [WHOLE_ENVIRONMENT]),
+        mode: "frozen",
+        source: pinned,
+      },
+    ]);
+    const lock = async (name: string) =>
+      tooltipOf(within(await findListRow(name)).getByLabelText("Frozen"));
+
+    expect(await lock("from-a-branch")).toBe(
+      "Frozen. Agents can't change it, and no update from acme/skills arrives.",
+    );
+    expect(await lock("from-a-commit")).toBe("Frozen. Agents can't change it.");
+  });
+});
+
 describe("pressing a row", () => {
   it.each(["admin", "editor"] as const)(
     "opens its skill for an %s and reads the list again, so it opens on the newest there is",

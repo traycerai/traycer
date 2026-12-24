@@ -7,8 +7,9 @@ import {
   type SetStateAction,
 } from "react";
 
-/** How many rows a block has on average. */
-const ROWS_IN_BLOCK = 25;
+/** How few and how many rows a block has; in between, a row's key ends it. */
+const FEWEST_ROWS = 15;
+const MOST_ROWS = 40;
 
 /** What a row measures, and the list's width it does so at. */
 interface RowHeight {
@@ -34,9 +35,7 @@ export function RowsNearScreen(props: {
 }): ReactElement[] {
   const { rows, always } = props;
   const [listHeight, setListHeight] = useState(NOT_MEASURED);
-  const starts = rows.flatMap((row, index) =>
-    index === 0 || beginsBlock(row) ? [index] : [],
-  );
+  const starts = blockStarts(rows);
   return starts.map((start, position) => {
     const block = rows.slice(start, starts[position + 1]);
     return (
@@ -52,15 +51,27 @@ export function RowsNearScreen(props: {
 }
 
 /**
- * Whether a block begins at this row, told by its own key. Counted off by
+ * Where the blocks begin: at rows picked by their own keys. Counted off by
  * position, a row that comes in would push every later one along, and a row
- * that lands in another block is made anew and loses the keyboard.
+ * that lands in another block is made anew: it loses the keyboard, and the
+ * browser the place to hold for the reader.
  */
-function beginsBlock(row: ReactElement): boolean {
+function blockStarts(rows: readonly ReactElement[]): readonly number[] {
+  const starts: number[] = [];
+  rows.forEach((row, index) => {
+    const size = index - (starts.at(-1) ?? -MOST_ROWS);
+    if (size >= MOST_ROWS || (size >= FEWEST_ROWS && isPicked(row)))
+      starts.push(index);
+  });
+  return starts;
+}
+
+/** One row in sixteen, always the same ones. */
+function isPicked(row: ReactElement): boolean {
   let hash = 0;
   for (const letter of row.key ?? "")
     hash = (hash * 31 + letter.charCodeAt(0)) % 1_000_003;
-  return hash % ROWS_IN_BLOCK === 0;
+  return hash % 16 === 0;
 }
 
 function RowBlock(props: {
