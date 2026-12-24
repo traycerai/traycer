@@ -1,3 +1,5 @@
+import { SandboxWakeOffer } from "@/components/sandboxes/sandbox-wake-offer";
+import { useSandboxWakeGuard } from "@/hooks/sandboxes/use-sandbox-wake-guard";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
@@ -70,6 +72,7 @@ import {
   type SandboxRowAction,
   type SandboxRowActions as SandboxRowActionSet,
   type SandboxRowPod,
+  sandboxRowNamesAwakePrice,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   DETAILS,
@@ -148,6 +151,7 @@ export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
         summary={props.summary}
         configuration={props.configuration}
         credits={props.credits}
+        wakePriceOnScreen
       />
     );
   }
@@ -247,6 +251,12 @@ function SandboxLifecycleRowActions(
   const name = sandboxRowName(summary, props.pod);
   const chooseAnother = useChooseAnotherHost(summary.hostId);
   const verb = useSandboxVerb(summary);
+  const wakePriceOnScreen = sandboxRowNamesAwakePrice(summary, props.credits);
+  const guard = useSandboxWakeGuard({
+    sandbox: summary,
+    configuration: props.credits,
+    priceOnScreen: wakePriceOnScreen,
+  });
   const destroy = useSandboxDestroy(summary);
   const operation = useSandboxOperation(summary.id);
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
@@ -321,11 +331,15 @@ function SandboxLifecycleRowActions(
       setDialog(opens);
       return;
     }
+    if (rowActionWakes(action, summary) && !guard.admits()) return;
     immediate[action]?.();
   };
 
   return (
-    <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
+    <div
+      className="flex max-w-full min-w-0 flex-wrap items-center gap-2"
+      {...guard.presses}
+    >
       <AutomationRetryFailure
         terminal={openAutomationTerminal}
         offered={offered("retry")}
@@ -414,6 +428,7 @@ function SandboxLifecycleRowActions(
         busy={busy}
         run={run}
       />
+      <SandboxWakeOffer offer={guard.offer} />
       <SandboxOperationFailure
         suspendTarget={suspendTarget(summary, offered("suspend"))}
         sandboxId={summary.id}
@@ -423,6 +438,7 @@ function SandboxLifecycleRowActions(
           sandboxCapacityWait(summary) === null ? shownOperation : null
         }
         busy={busy}
+        wakePriceOnScreen={wakePriceOnScreen}
         onRetry={(pressed) => {
           const confirmation = sandboxRetryConfirmation(summary.kind, pressed);
           if (confirmation !== null) setDialog(confirmation);
@@ -470,6 +486,18 @@ function SandboxLifecycleRowActions(
         onOpenChange={(open) => setDialog(open ? "idle" : null)}
       />
     </div>
+  );
+}
+
+/** Whether the action brings up a sandbox that is not running. */
+function rowActionWakes(
+  action: SandboxRowAction,
+  summary: SandboxSummary,
+): boolean {
+  if (action === "resume" || action === "start") return true;
+  return (
+    (action === "open-terminal" || action === "retry") &&
+    summary.state !== "awake"
   );
 }
 

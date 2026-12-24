@@ -13,6 +13,7 @@ import {
   type SandboxSetupLineActions,
   type SandboxSetupLineFacts,
 } from "@/components/composer/sandbox-setup-line";
+import { stagedStartCost } from "@/lib/sandboxes/sandbox-wake-cost";
 import { sandboxSettingsStepsLine } from "@traycer/protocol/host/sandbox-settings";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import {
@@ -74,6 +75,18 @@ const ACTIONS: SandboxSetupLineActions = {
 function facts(smallerShapeAffordable: boolean): SandboxSetupLineFacts {
   return {
     costLine: "",
+    startCost: stagedStartCost(
+      "stage",
+      { kind: "personal" },
+      {
+        awakeMcPerHour: 1_000,
+        suspendedMcPerHour: 4,
+        stoppedMcPerHour: 2,
+        exact: true,
+        offer: null,
+      },
+      "",
+    ),
     regionLabel: "US East",
     shapeLabel: "2 vCPU · 4 GB",
     smallerShapeAffordable,
@@ -413,6 +426,54 @@ describe("SandboxSetupLine's refusal whose answer never came", () => {
   });
 });
 
+describe("SandboxSetupLine's Retry where the start has a price", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function mountRetry(priceBeside: boolean): () => void {
+    const onRetry = vi.fn();
+    renderWithQueryClient(
+      <SandboxSetupLine
+        stage={refused({ kind: "personal" }, { kind: "unverified" })}
+        name="api-refactor"
+        facts={facts(false)}
+        actions={{ ...ACTIONS, onRetry }}
+        priceBeside={priceBeside}
+      />,
+    );
+    return onRetry;
+  }
+
+  const retry = () => screen.getByRole("button", { name: "Retry" });
+
+  it("shows the price on the first press where none stands beside the line, and starts on a later one", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const onRetry = mountRetry(false);
+
+    fireEvent.click(retry());
+
+    expect(onRetry).not.toHaveBeenCalled();
+    expect(screen.getByTestId("sandbox-wake-offer").textContent).toContain(
+      "Nothing has started. Press again to start at this price.",
+    );
+
+    vi.setSystemTime(Date.now() + 501);
+    fireEvent.click(retry());
+
+    expect(onRetry).toHaveBeenCalledOnce();
+  });
+
+  it("starts on one press where the price stands beside the line", () => {
+    const onRetry = mountRetry(true);
+
+    fireEvent.click(retry());
+
+    expect(onRetry).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("sandbox-wake-offer")).toBeNull();
+  });
+});
+
 describe("SandboxSetupLine's agent refusals", () => {
   it("names the selected agent and offers model, terminal, and host remedies", () => {
     const onChooseModel = vi.fn();
@@ -684,6 +745,7 @@ describe("SandboxSetupLine when the sandbox rested on its own", () => {
         facts={RESTING_FACTS}
         actions={{ ...ACTIONS, onRetry }}
         withdrawalAllowed={false}
+        priceBeside
       />,
     );
 

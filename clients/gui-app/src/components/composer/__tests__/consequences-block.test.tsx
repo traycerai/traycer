@@ -21,6 +21,7 @@ import {
   consequencesShownKey,
   useTeamHostDisclosureSeenStore,
 } from "@/stores/hosts/team-host-disclosure-seen-store";
+import { pressSeenOffer } from "@/components/sandboxes/__tests__/press-priced";
 
 const WINDOWS_SANDBOX_LIMITATION =
   "Windows sandboxes have no desktop or Computer Use.";
@@ -394,6 +395,31 @@ describe("<ConsequencesBlock />", () => {
     expect(
       screen.queryByRole("button", { name: "Open terminal instead" }),
     ).toBeNull();
+  });
+
+  it("opens no terminal on the first press where the price isn't known", () => {
+    const open = vi.fn<() => void>();
+    renderWithQueryClient(
+      <ConsequencesBlock
+        input={input({ price: null })}
+        onMoveFirst={null}
+        onOpenTerminalInstead={open}
+        chooseAnotherHostLabel="Use This computer"
+      />,
+    );
+    const terminal = () =>
+      screen.getByRole("button", { name: "Open terminal instead" });
+
+    fireEvent.click(terminal());
+
+    expect(open).not.toHaveBeenCalled();
+    expect(screen.getByTestId("sandbox-wake-offer").textContent).toContain(
+      "Nothing has started. Press again to start it anyway.",
+    );
+
+    pressSeenOffer(terminal);
+
+    expect(open).toHaveBeenCalledOnce();
   });
 
   it("names the team's credits and known hourly rate before a task wakes a team sandbox", () => {

@@ -1,3 +1,6 @@
+import { SandboxWakeOffer } from "@/components/sandboxes/sandbox-wake-offer";
+import { useSandboxWakeGuard } from "@/hooks/sandboxes/use-sandbox-wake-guard";
+import { useSandboxRow } from "@/hooks/sandboxes/use-sandbox-list-query";
 import type { ReactNode } from "react";
 import { SandboxStartingLine } from "@/components/composer/sandbox-setup-line";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -11,6 +14,12 @@ export function AutomationTerminalPane(props: {
   readonly instanceId: string;
 }): ReactNode {
   const open = useAutomationTerminalPaneOpen(props.request, props.instanceId);
+  const guard = useSandboxWakeGuard({
+    sandbox: useSandboxRow("id", open.sandboxId, open.wakes) ?? null,
+    configuration:
+      props.request.teamEnvironmentId === null ? { kind: "personal" } : null,
+    priceOnScreen: false,
+  });
   let content: ReactNode = null;
   if (open.failureCode !== null) {
     content = (
@@ -28,7 +37,10 @@ export function AutomationTerminalPane(props: {
           variant="outline"
           size="sm"
           disabled={open.starting}
-          onClick={open.run}
+          {...guard.presses}
+          onClick={() => {
+            if (!open.wakes || guard.admits()) open.run();
+          }}
         >
           {open.starting ? (
             <AgentSpinningDots
@@ -39,6 +51,7 @@ export function AutomationTerminalPane(props: {
           ) : null}
           Retry
         </Button>
+        {open.wakes ? <SandboxWakeOffer offer={guard.offer} /> : null}
         <details className="basis-full text-ui-xs text-muted-foreground">
           <summary className="cursor-pointer">Details</summary>
           <code>{open.failureCode}</code>

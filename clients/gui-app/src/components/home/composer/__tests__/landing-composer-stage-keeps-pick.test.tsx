@@ -1,5 +1,8 @@
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
-import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
+import {
+  readinessCatalogue,
+  pricedCatalogue,
+} from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import {
   act,
   cleanup,
@@ -82,6 +85,7 @@ interface RecordBinding extends SetupOriginBinding {
 // is shown.
 const host = vi.hoisted(() => ({
   poolOnly: false,
+  unpriced: false,
   harnessesUpdatedAt: 0,
   harnesses: {
     harnesses: [
@@ -535,6 +539,10 @@ vi.mock("@/hooks/auth/use-auth-user-query", () => ({
     refetch: () => Promise.resolve({ data: null, isError: false }),
   }),
 }));
+function listedCatalogue() {
+  if (host.poolOnly) return POOL_CATALOGUE;
+  return host.unpriced ? { providers: [] } : PRICED_CATALOGUE;
+}
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-catalogue-query",
   async (importOriginal) => ({
@@ -542,7 +550,7 @@ vi.mock(
       typeof import("@/hooks/sandboxes/use-sandbox-catalogue-query")
     >()),
     useSandboxCatalogue: () => ({
-      data: host.poolOnly ? POOL_CATALOGUE : { providers: [] },
+      data: listedCatalogue(),
       isFetching: false,
       isError: false,
       refetch: vi.fn(),
@@ -846,6 +854,7 @@ function lastRunSettings() {
   return useComposerRunSettingsStore.getState().getGlobalRunSettings(HOST_ID);
 }
 
+const PRICED_CATALOGUE = pricedCatalogue();
 const POOL_CATALOGUE = readinessCatalogue({
   warm: 0,
   coldCreateMeasuredMs: 60_000,
@@ -853,6 +862,7 @@ const POOL_CATALOGUE = readinessCatalogue({
 
 beforeEach(() => {
   host.poolOnly = false;
+  host.unpriced = false;
   localStorage.clear();
   host.toolbar = null;
   host.editContent = null;
@@ -1357,6 +1367,54 @@ describe("a landing composer with a sandbox staged", () => {
 
       await waitFor(() => expect(host.startTask).toHaveBeenCalledTimes(1));
       expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("starts nothing on the first Send where the price isn't known, and starts on a later one", async () => {
+      host.unpriced = true;
+      await stageAndPressSend(["trc-a", "trc-s"], false);
+
+      await send();
+
+      expect(host.startTask).not.toHaveBeenCalled();
+      expect(screen.getByTestId("sandbox-wake-offer").textContent).toContain(
+        "Nothing has started. Press again to start it anyway.",
+      );
+
+      const later = Date.now() + 501;
+      const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+      await send();
+      clock.mockRestore();
+
+      await waitFor(() => expect(host.startTask).toHaveBeenCalledTimes(1));
+    });
+
+    it("starts nothing on the notice's first Open terminal instead where the price isn't known, and asks on a later one", async () => {
+      const { draftId, before, view } = await stageAndPressSend(
+        ["trc-s"],
+        false,
+      );
+      await send();
+      // The price stops being known with the notice already up.
+      host.unpriced = true;
+      view.rerender(composer(draftId, before));
+      const terminal = within(await screen.findByRole("alert")).getByRole(
+        "button",
+        { name: "Open terminal instead" },
+      );
+
+      await userEvent.click(terminal);
+
+      expect(readStagedSandbox(SURFACE)?.openTerminal).not.toBe(true);
+      expect(screen.getByTestId("sandbox-wake-offer").textContent).toContain(
+        "Its price isn't known here.",
+      );
+
+      const later = Date.now() + 501;
+      const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+      await userEvent.click(terminal);
+      clock.mockRestore();
+
+      expect(readStagedSandbox(SURFACE)?.openTerminal).toBe(true);
     });
 
     it("holds Send behind the checking notice while the sandbox's list loads, and refuses nothing", async () => {

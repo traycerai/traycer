@@ -1,3 +1,7 @@
+import {
+  pressPriced,
+  pressSeenOffer,
+} from "@/components/sandboxes/__tests__/press-priced";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -218,7 +222,7 @@ describe("a failed sandbox's chat actions", () => {
         <FailedChatLine summary={summary} />
       </QueryClientProvider>,
     );
-    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    pressPriced(() => screen.getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(binding.auth.createSandbox).toHaveBeenCalledWith(
         expect.objectContaining({ environmentId: "env-personal" }),
@@ -285,7 +289,7 @@ describe("a failed sandbox's chat actions", () => {
           <FailedChatLine summary={summary} />
         </QueryClientProvider>,
       );
-      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+      pressPriced(() => screen.getByRole("button", { name: "Retry" }));
 
       await waitFor(() =>
         expect(binding.auth.createSandbox).toHaveBeenCalledTimes(1),
@@ -375,6 +379,15 @@ describe("a failed sandbox's chat actions", () => {
     mount(FAILED_POD);
 
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByTestId("sandbox-wake-offer").textContent).toContain(
+      "uses Acme's credits",
+    );
+    // The retry mutation is what disables the button, synchronously.
+    expect(
+      screen.getByRole("button", { name: "Retry" }).hasAttribute("disabled"),
+    ).toBe(false);
+    expect(binding.auth.openSandboxAutomation).not.toHaveBeenCalled();
+    pressSeenOffer(() => screen.getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(binding.auth.openSandboxAutomation).toHaveBeenCalledWith({
         environmentId: "env-acme",
@@ -407,7 +420,7 @@ describe("a failed sandbox's chat actions", () => {
         <FailedChatLine summary={FAILED_POD} />
       </QueryClientProvider>,
     );
-    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    pressPriced(() => screen.getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(binding.auth.openSandboxAutomation).toHaveBeenCalledWith({
         environmentId: "env-acme",
@@ -435,7 +448,7 @@ describe("a failed sandbox's chat actions", () => {
     });
     mount(host);
 
-    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    pressPriced(() => screen.getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(binding.auth.openSandboxAutomation).toHaveBeenCalledWith(null),
     );
@@ -477,9 +490,11 @@ describe("one Retry per failed pod across surfaces", () => {
     first: string,
     second: string,
   ): Promise<void> {
+    fireEvent.click(retryIn(first));
+    fireEvent.click(retryIn(second));
     act(() => {
-      fireEvent.click(retryIn(first));
-      fireEvent.click(retryIn(second));
+      pressSeenOffer(() => retryIn(first));
+      pressSeenOffer(() => retryIn(second));
     });
     await waitFor(() =>
       expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1),
@@ -537,14 +552,14 @@ describe("one Retry per failed pod across surfaces", () => {
       detail: "offline",
     });
     render(slotAndSettingsTree({ chat: true, settings: FAILED_POD }));
-    fireEvent.click(retryIn("Settings row"));
+    pressPriced(() => retryIn("Settings row"));
     await waitFor(() =>
       expect(alertIn("Settings row")?.textContent).toBe(
         "Couldn't start Automations. Try again.",
       ),
     );
 
-    fireEvent.click(retryIn("Chat"));
+    pressPriced(() => retryIn("Chat"));
     await waitFor(() =>
       expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(2),
     );
@@ -571,7 +586,7 @@ describe("one Retry per failed pod across surfaces", () => {
       detail: "offline",
     });
     render(slotAndSettingsTree({ chat: true, settings: FAILED_POD }));
-    fireEvent.click(retryIn("Chat"));
+    pressPriced(() => retryIn("Chat"));
     await waitFor(() =>
       expect(alertIn("Chat")?.textContent).toBe(
         "Couldn't start Automations. Try again.",
@@ -587,9 +602,10 @@ describe("one Retry per failed pod across surfaces", () => {
     const release = holdOpen(binding);
     mount(FAILED_POD);
     const retry = screen.getByTestId("sandbox-row-retry");
+    fireEvent.click(retry);
     act(() => {
-      fireEvent.click(retry);
-      fireEvent.click(retry);
+      pressSeenOffer(() => retry);
+      pressSeenOffer(() => retry);
     });
     await waitFor(() =>
       expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1),
@@ -674,7 +690,7 @@ describe("one Retry per failed pod across surfaces", () => {
     const view = render(
       slotAndSettingsTree({ chat: false, settings: FAILED_POD }),
     );
-    fireEvent.click(retryIn("Settings row"));
+    pressPriced(() => retryIn("Settings row"));
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Couldn't start Automations. Try again.",
     );
@@ -707,7 +723,7 @@ describe("one Retry per failed pod across surfaces", () => {
     const view = render(
       slotAndSettingsTree({ chat: false, settings: FAILED_POD }),
     );
-    fireEvent.click(retryIn("Settings row"));
+    pressPriced(() => retryIn("Settings row"));
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Couldn't look up this host. Try again.",
     );
@@ -730,7 +746,7 @@ describe("one Retry per failed pod across surfaces", () => {
       kind: "network-error",
       detail: "offline",
     });
-    fireEvent.click(retryIn("Settings row"));
+    pressPriced(() => retryIn("Settings row"));
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Couldn't start Automations. Try again.",
     );
@@ -753,13 +769,13 @@ describe("one Retry per failed pod across surfaces", () => {
       slotAndSettingsTree({ chat: true, settings: FAILED_POD }),
     );
 
-    fireEvent.click(retryIn("Settings row"));
+    pressPriced(() => retryIn("Settings row"));
     await settleFakeTimerRetry();
     expect(alertIn("Settings row")?.textContent).toBe(
       "Couldn't start Automations. Try again.",
     );
 
-    fireEvent.click(retryIn("Chat"));
+    pressPriced(() => retryIn("Chat"));
     await settleFakeTimerRetry();
     expect(alertIn("Settings row")).toBeNull();
     expect(cachedRetryCount()).toBe(2);
@@ -790,11 +806,11 @@ describe("one Retry per failed pod across surfaces", () => {
       </QueryClientProvider>,
     );
 
-    fireEvent.click(retryIn("First chat"));
+    pressPriced(() => retryIn("First chat"));
     await settleFakeTimerRetry();
-    fireEvent.click(retryIn("Second chat"));
+    pressPriced(() => retryIn("Second chat"));
     await settleFakeTimerRetry();
-    fireEvent.click(retryIn("First chat"));
+    pressPriced(() => retryIn("First chat"));
     await settleFakeTimerRetry();
     expect(cachedRetryCount()).toBe(3);
     expect({
@@ -829,16 +845,16 @@ describe("one Retry per failed pod across surfaces", () => {
       slotAndSettingsTree({ chat: true, settings: FAILED_POD }),
     );
 
-    fireEvent.click(retryIn("Chat"));
+    pressPriced(() => retryIn("Chat"));
     await settleFakeTimerRetry();
-    fireEvent.click(retryIn("Settings row"));
+    pressPriced(() => retryIn("Settings row"));
     await settleFakeTimerRetry();
     view.rerender(slotAndSettingsTree({ chat: true, settings: null }));
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
-    fireEvent.click(retryIn("Chat"));
+    pressPriced(() => retryIn("Chat"));
     await settleFakeTimerRetry();
     expect(cachedRetryCount()).toBe(3);
     expect(alertIn("Chat")?.textContent).toBe(

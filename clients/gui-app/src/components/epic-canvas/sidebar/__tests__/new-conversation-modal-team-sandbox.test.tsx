@@ -1,3 +1,4 @@
+import { IDLE_WAKE_GUARD } from "@/hooks/sandboxes/__tests__/sandbox-wake-guard-fixture";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { CHECKING_SANDBOX_MODELS } from "@/lib/sandboxes/sandbox-strings";
@@ -239,6 +240,8 @@ const testState = vi.hoisted(() => ({
   /** What the staged send's catalogue check says: `null` lets it through. */
   stagedNotice: null as ComposerHostNoticeState | null,
   beforeStagedSend: vi.fn<() => Promise<ComposerHostNoticeState | null>>(),
+  /** Whether the staged send is the real one, price guard and all. */
+  realStagedSend: false,
   /** Whether a sandbox is staged: the staged send then takes the Start. */
   staged: false,
   /** How many sends or Starts reached the staged send's intercept. */
@@ -653,7 +656,13 @@ vi.mock(
       // Phase 1 stands in for the run: the send is taken and the boot begins.
       useStagedSandboxSend: (input: StagedSendInput) => {
         testState.stagedSendInput = input;
+        // Constant through a case, so the hooks keep their order.
+        if (testState.realStagedSend) {
+          return actual.useStagedSandboxSend(input);
+        }
         return {
+          admitsStart: () => true,
+          startGuard: IDLE_WAKE_GUARD,
           intercept: (chatLaunch: StagedChatLaunch | null): boolean => {
             testState.intercepts += 1;
             if (!testState.staged || input.surfaceKey === null) return false;
@@ -714,6 +723,7 @@ vi.mock("@/providers/use-runner-host", () => ({
         Promise.resolve(paths),
     },
   }),
+  useRunnerHostOrNull: () => null,
 }));
 vi.mock("@/hooks/composer/use-composer-paste", async () => {
   const actual = await vi.importActual<
@@ -1091,6 +1101,7 @@ afterEach(() => {
   testState.bodyCanSubmit = false;
   testState.bodyDisabledHint = null;
   testState.staged = false;
+  testState.realStagedSend = false;
   testState.intercepts = 0;
   testState.workspaceReady = true;
   testState.stagedSendInput = null;
@@ -1243,6 +1254,33 @@ describe("new-conversation modal's send on a staged sandbox", () => {
 
     expect(testState.bodyDisabledHint).toBe(CHECKING_SANDBOX_MODELS);
     expect(testState.bodyCanSubmit).toBe(false);
+  });
+
+  it("keeps the draft when a new sandbox with no known price asks, and sends it on the next Send", async () => {
+    testState.realStagedSend = true;
+    await renderSignedInModal(null);
+    act(() =>
+      useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX),
+    );
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    onTestFinished(() => clock.mockRestore());
+
+    act(() => testState.bodySubmit?.());
+
+    expect(screen.getByTestId("sandbox-wake-offer").textContent).toContain(
+      "Its price isn't known here.",
+    );
+    expect(testState.beforeStagedSend).not.toHaveBeenCalled();
+    expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    expect(draftSurvived()).toBe(true);
+    expect(testState.onSubmitted).not.toHaveBeenCalled();
+
+    now += 501;
+    act(() => testState.bodySubmit?.());
+
+    await waitFor(() => expect(testState.onSubmitted).toHaveBeenCalledTimes(1));
+    expect(onlyPendingSend().request.kind).toBe("chat");
   });
 
   it("keeps a changed selection while the staged Send check is pending", async () => {

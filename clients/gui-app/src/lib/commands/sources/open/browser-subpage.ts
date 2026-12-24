@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { usePricedPress } from "@/components/host/priced-press";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { hostNameFromLabel } from "@/lib/host/host-name";
 import { shortMachineName } from "@/lib/host/short-machine-name";
@@ -83,20 +85,40 @@ function useBrowserHostItems(
     filter: "all",
     ownerKey: null,
   });
+  // A row's description names its price, so one pick answers it. A price not
+  // known here is said by the first pick, for the next to answer.
+  const press = usePricedPress();
+  const [asked, setAsked] = useState<string | null>(null);
   const hosts = rows.map((choice) => {
     const detail = [choice.detail, choice.consequence]
       .filter(Boolean)
       .join(" · ");
+    const unpriced =
+      choice.wakeOffer?.priced === false ? choice.wakeOffer : null;
+    const isAsked = unpriced !== null && asked === unpriced.key;
     return {
       ...openerActionLeaf({
         id: `open:browser:host:${choice.hostId}`,
         label: choice.name,
         keywords: ["browser", "host", choice.name, choice.ownerLabel, detail],
         run: () => {
+          if (
+            unpriced !== null &&
+            !press.answersOffer(isAsked ? unpriced.key : null)
+          ) {
+            if (isAsked) return;
+            press.offerBroughtUp();
+            setAsked(unpriced.key);
+            return;
+          }
           picker.choose(choice);
         },
       }),
-      description: detail || null,
+      description: isAsked
+        ? `${unpriced.cost} ${unpriced.next}`
+        : detail || null,
+      keepOpen: unpriced !== null && !isAsked,
+      asksAgain: isAsked,
       browserHostGestureKey: JSON.stringify([
         surfaceKey,
         epicId,

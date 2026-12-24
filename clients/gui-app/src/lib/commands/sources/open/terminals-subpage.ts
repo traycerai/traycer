@@ -1,3 +1,4 @@
+import { useSandboxWakeGuard } from "@/hooks/sandboxes/use-sandbox-wake-guard";
 import {
   readPoolComputerUnavailable,
   usePoolComputerUnavailable,
@@ -366,6 +367,12 @@ function useHostWorkspaceSubpageItems(
 ): ReadonlyArray<CommandItem> {
   const [acceptedTerms, setAcceptedTerms] = useState<string | null>(null);
   const [waking, startWake] = useTransition();
+  // The row's description names the price, where there is one.
+  const guard = useSandboxWakeGuard({
+    sandbox: host.sandbox?.summary ?? null,
+    configuration: null,
+    priceOnScreen: true,
+  });
   const terms = hostChoiceWakeTermsKey(host);
   if (acceptedTerms !== null && acceptedTerms !== terms) setAcceptedTerms(null);
   const needsWake = waking || (terms !== null && acceptedTerms !== terms);
@@ -402,7 +409,7 @@ function useHostWorkspaceSubpageItems(
         keywords: [host.name, "sandbox", "terminal", "wake"],
         run: () => {
           const current = readOffer();
-          if (current === null) return;
+          if (current === null || !guard.admits()) return;
           startWake(async () => {
             const outcome = await wakeSandboxOnPickWithOutcome(
               current,
@@ -412,7 +419,10 @@ function useHostWorkspaceSubpageItems(
           });
         },
       }),
-      description,
+      description:
+        guard.offer === null
+          ? description
+          : `${guard.offer.cost} ${guard.offer.next}`,
       browserHostGestureKey: JSON.stringify([
         ctx.activeEpicId,
         ctx.activeTabId,
@@ -424,6 +434,7 @@ function useHostWorkspaceSubpageItems(
       disabled: waking,
       readDisabled: () => readOffer() === null,
       keepOpen: true,
+      asksAgain: guard.offer !== null,
     },
   ];
 }

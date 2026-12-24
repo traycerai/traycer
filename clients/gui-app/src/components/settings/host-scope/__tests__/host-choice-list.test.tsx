@@ -17,6 +17,14 @@ import {
 } from "@/components/home/pickers/picker-popover";
 import { Button } from "@/components/ui/button";
 import { HOVER_CARD_OPEN_DELAY_MS } from "@/components/ui/hover-card";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { sandboxWakeCost } from "@/lib/sandboxes/sandbox-wake-cost";
+
+const viewport = vi.hoisted(() => ({ phone: false }));
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => viewport.phone,
+}));
 
 function choice(
   overrides: Partial<HostChoice> & Pick<HostChoice, "hostId" | "name">,
@@ -117,6 +125,145 @@ function displayedHostIds(): string[] {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  viewport.phone = false;
+});
+
+function paidChoice(hostId: string, awakeMc: number | null): HostChoice {
+  return choice({
+    hostId,
+    name: `Box ${hostId}`,
+    kind: "sandbox",
+    ready: false,
+    sleeping: true,
+    immediate: true,
+    wakeTermsKey: `${hostId}:${awakeMc}`,
+    wakeLabel: "Wake · Acme",
+    wakeCue: "Wake",
+    wakeOffer: sandboxWakeCost(
+      sandboxSummaryFixture({
+        id: `box-${hostId}`,
+        hostId,
+        priceMcPerHour:
+          awakeMc === null ? null : { awakeMc, suspendedMc: 4, stoppedMc: 2 },
+      }),
+      { kind: "team", teamId: "t1", teamName: "Acme" },
+    ),
+  });
+}
+
+/** Moves the clock past the half second a price on screen takes to count. */
+function seePrice(): void {
+  vi.setSystemTime(Date.now() + 501);
+}
+
+function pointerPick(id: string): void {
+  fireEvent.pointerDown(row(id), { pointerId: 1 });
+  fireEvent.click(row(id), { detail: 1 });
+}
+
+function enterPick(): void {
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "Search hosts" }), {
+    key: "Enter",
+  });
+}
+
+function offerPanel(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(
+    '[role="status"][data-slot="host-choice-details"]',
+  );
+}
+
+function priceLine(id: string): HTMLElement | null {
+  return row(id).querySelector<HTMLElement>('[data-slot="host-choice-price"]');
+}
+
+const PICKS = [
+  { via: "pointer", pick: () => pointerPick("a") },
+  { via: "Enter", pick: enterPick },
+];
+
+function highlightFirst(): void {
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "Search hosts" }), {
+    key: "ArrowDown",
+  });
+}
+
+describe("HostChoiceList paid wake", () => {
+  it.each(PICKS)(
+    "names the price on the row and wakes on one $via pick",
+    ({ pick }) => {
+      const { onChoose } = renderList([paidChoice("a", 120)], null, null, null);
+      expect(priceLine("a")?.textContent).toBe(
+        "$0.12 an hour while awake · uses Acme's credits",
+      );
+      highlightFirst();
+      pick();
+      expect(onChoose).toHaveBeenCalledExactlyOnceWith("a");
+    },
+  );
+
+  it("starts nothing when the price changes under a held pointer, and names the new one", () => {
+    const { onChoose, rerenderChoices } = renderList(
+      [paidChoice("a", 120)],
+      null,
+      null,
+      null,
+    );
+    fireEvent.pointerDown(row("a"), { pointerId: 1 });
+    rerenderChoices([paidChoice("a", 450)]);
+    fireEvent.click(row("a"), { detail: 1 });
+    expect(onChoose).not.toHaveBeenCalled();
+    expect(priceLine("a")?.textContent).toContain("$0.45 an hour while awake");
+  });
+
+  it.each(PICKS)(
+    "says an unknown price is unknown on the first $via pick and chooses on a later one",
+    ({ pick }) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const { onChoose } = renderList(
+        [paidChoice("a", null)],
+        null,
+        null,
+        null,
+      );
+      expect(priceLine("a")).toBeNull();
+      highlightFirst();
+      pick();
+      expect(onChoose).not.toHaveBeenCalled();
+      expect(offerPanel()?.textContent).toBe(
+        "Box a" +
+          "This starts a paid sandbox that uses Acme's credits. Its price isn't known here." +
+          "Nothing has started. Press again to start it anyway.",
+      );
+      seePrice();
+      pick();
+      expect(onChoose).toHaveBeenCalledExactlyOnceWith("a");
+    },
+  );
+
+  it("chooses nothing on a double click where the price is unknown", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { onChoose } = renderList([paidChoice("a", null)], null, null, null);
+    pointerPick("a");
+    fireEvent.pointerDown(row("a"), { pointerId: 1 });
+    fireEvent.click(row("a"), { detail: 2 });
+    expect(onChoose).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      who: "a free pod",
+      phone: false,
+      picked: { ...paidChoice("a", 120), wakeOffer: null },
+    },
+    { who: "a phone", phone: true, picked: paidChoice("a", 120) },
+  ])("names no price and chooses on one pick for $who", ({ phone, picked }) => {
+    viewport.phone = phone;
+    const { onChoose } = renderList([picked], null, null, null);
+    expect(priceLine("a")).toBeNull();
+    pointerPick("a");
+    expect(onChoose).toHaveBeenCalledExactlyOnceWith("a");
+  });
 });
 
 describe("HostChoiceList", () => {

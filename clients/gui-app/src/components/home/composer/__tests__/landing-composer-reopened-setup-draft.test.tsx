@@ -888,6 +888,14 @@ describe("a restored setup draft sent from the landing composer", () => {
     setComposerPlacementUnavailable(true);
     await prepareComposerContent();
     await clickComposerSend();
+    // A sandbox missing from the list has no price here, so Send asks first.
+    expect(
+      (await screen.findByTestId("sandbox-wake-offer")).textContent,
+    ).toContain("Its price isn't known here.");
+    expect(sandbox.runSandboxVerb).not.toHaveBeenCalled();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 501);
+    await clickComposerSend();
+    clock.mockRestore();
     await waitFor(() =>
       expect(screen.getByTestId("sandbox-setup-line").textContent).toContain(
         "Couldn't resume picked sandbox",

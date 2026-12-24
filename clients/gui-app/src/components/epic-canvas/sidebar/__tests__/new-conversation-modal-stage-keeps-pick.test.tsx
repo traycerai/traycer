@@ -1,3 +1,4 @@
+import { IDLE_WAKE_GUARD } from "@/hooks/sandboxes/__tests__/sandbox-wake-guard-fixture";
 import { useRef, useState, type ReactNode } from "react";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import userEvent from "@testing-library/user-event";
@@ -12,7 +13,15 @@ import {
   within,
   type RenderResult,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { DraftDocument } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -289,8 +298,14 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
   useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
 }));
+const stagedSend = vi.hoisted(() => ({ admits: true }));
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
-  useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+  useStagedSandboxSend: () => ({
+    intercept: () => false,
+    admitsStart: () => stagedSend.admits,
+    startGuard: IDLE_WAKE_GUARD,
+    line: null,
+  }),
   useStagedSandboxHandoff: () => undefined,
 }));
 vi.mock("@/hooks/composer/use-composer-mirror-line", () => ({
@@ -777,6 +792,63 @@ describe("a new-conversation modal with a sandbox staged", () => {
     expect(chipModelName(toolbar().getState())).toBe("Traycer A");
     expect(pickedRunSettings(toolbar().getState()).model).toBe("trc-a");
   });
+
+  it.each([
+    { admits: false, outcome: "hands nothing over and stays", handed: 0 },
+    { admits: true, outcome: "hands the terminal over once", handed: 1 },
+  ])(
+    "$outcome on the notice's Open terminal instead when the start is admitted: $admits",
+    async ({ admits, handed }) => {
+      onTestFinished(() => {
+        stagedSend.admits = true;
+      });
+      host.harnesses = {
+        harnesses: [
+          { id: "claude", available: true },
+          { id: "codex", available: false },
+          { id: "traycer", available: true },
+        ],
+      };
+      host.traycerHostModels = [{ slug: "trc-a", label: "Traycer A" }];
+      host.cloudModels = ["trc-s"];
+      useNewConversationModalStore.getState().setSettings(EPIC_ID, {
+        ...PICK,
+        harnessId: "traycer",
+        model: "trc-a",
+        reasoningEffort: null,
+      });
+      renderModal();
+      await waitFor(() =>
+        expect(chipModelName(toolbar().getState())).toBe("Traycer A"),
+      );
+      act(() => {
+        useStagedSandboxStore.getState().stage(SURFACE, NEW_STAGE);
+      });
+      await waitFor(() =>
+        expect(toolbar().getState().catalog.keepsUnavailablePick).toBe(true),
+      );
+      act(() => {
+        host.installEditor?.();
+      });
+      act(() => {
+        host.bodySubmit?.();
+      });
+      const notice = within(await screen.findByTestId("composer-host-notice"));
+      // Set only now: a refused Send would never raise the notice.
+      stagedSend.admits = admits;
+
+      await userEvent.click(
+        notice.getByRole("button", { name: "Open terminal instead" }),
+      );
+
+      expect(
+        Object.values(usePendingSandboxSendStore.getState().sends),
+      ).toHaveLength(handed);
+      expect(screen.queryByTestId("composer-host-notice") === null).toBe(
+        admits,
+      );
+    },
+  );
 });
 
 const EMPTY_TERMINAL_SEED: ChatRunSettings = {

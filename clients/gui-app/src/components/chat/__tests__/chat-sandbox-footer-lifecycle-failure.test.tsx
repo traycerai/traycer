@@ -1,3 +1,7 @@
+import {
+  pressPriced,
+  pressSeenOffer,
+} from "@/components/sandboxes/__tests__/press-priced";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -418,6 +422,12 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
         name: "Resume",
       });
       await userEvent.click(action);
+      expect(screen.getByTestId("sandbox-wake-offer").textContent).toContain(
+        "uses Acme's credits",
+      );
+      expect(action.hasAttribute("disabled")).toBe(false);
+      expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+      pressSeenOffer(() => action);
 
       const alert = await screen.findByRole("alert");
       expect(alert.textContent).toContain(`Couldn't ${verb} e2e-sbx-team`);
@@ -429,7 +439,13 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
         screen.getByRole("button", { name: "Add credits ↗" }),
       ).toBeTruthy();
 
-      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+      // The frozen footer's Retry is a wake too, so it asks first.
+      const retry = (): HTMLElement =>
+        screen.getByRole("button", { name: "Retry" });
+      await userEvent.click(retry());
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+      expect(retry().hasAttribute("disabled")).toBe(false);
+      pressSeenOffer(retry);
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
       expect(
         binding.auth.runSandboxVerb.mock.calls.map((call) => call[1]),
@@ -448,7 +464,7 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
     binding.auth.runSandboxVerb.mockImplementation(() => resume.promise);
     const { rerenderState } = renderFooter(frozenTeam("awake"));
     const action = await screen.findByRole("button", { name: "Resume" });
-    await userEvent.click(action);
+    pressPriced(() => action);
     await waitFor(() =>
       expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1),
     );
@@ -473,9 +489,8 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
     );
 
     const { queryClient } = renderFooter(frozenTeam("suspended"));
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Resume" }),
-    );
+    const resume = await screen.findByRole("button", { name: "Resume" });
+    pressPriced(() => resume);
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Acme allowance");

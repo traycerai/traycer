@@ -1,3 +1,7 @@
+import {
+  pressPriced,
+  pressSeenOffer,
+} from "@/components/sandboxes/__tests__/press-priced";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import {
@@ -687,9 +691,17 @@ describe("team destroy", () => {
 });
 
 describe("waking a team sandbox", () => {
-  it("runs Resume at once on a team card: no confirm stands between the click and the verb", async () => {
+  it("shows a team card's price first, then resumes with no confirm", async () => {
     renderCard(sandboxOf("suspended", false, {}), true);
-    fireEvent.click(screen.getByTestId("sandbox-card-resume"));
+    const resume = (): HTMLElement => screen.getByTestId("sandbox-card-resume");
+    fireEvent.click(resume());
+    expect(screen.getByTestId("sandbox-wake-offer").textContent).toContain(
+      "an hour while awake",
+    );
+    // The mutation is what disables the button, synchronously.
+    expect(resume().hasAttribute("disabled")).toBe(false);
+    expect(mocks.binding?.auth.runSandboxVerb).not.toHaveBeenCalled();
+    pressSeenOffer(resume);
 
     await waitFor(() => {
       expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
@@ -706,9 +718,9 @@ describe("waking a team sandbox", () => {
     expect(screen.queryByTestId("team-wake-confirm")).toBeNull();
   });
 
-  it("runs Start at once on a stopped team card", async () => {
+  it("starts a stopped team card at its price", async () => {
     renderCard(sandboxOf("stopped", false, {}), true);
-    fireEvent.click(screen.getByTestId("sandbox-card-start"));
+    pressPriced(() => screen.getByTestId("sandbox-card-start"));
 
     await waitFor(() => {
       expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(

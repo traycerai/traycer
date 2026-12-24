@@ -3,7 +3,10 @@ import { toast } from "sonner";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConfigurationRemovalPreview } from "@traycer-clients/shared/environment/configuration-members";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { RoleChangeDialog } from "@/components/settings/members/role-change-dialog";
+import {
+  RoleChangeDialog,
+  type AskedRole,
+} from "@/components/settings/members/role-change-dialog";
 import { InviteDialog } from "@/components/settings/members/invite-dialog";
 import { InviteSeatLine } from "@/components/settings/members/invite-seat-line";
 import { LegacyRoleNotice } from "@/components/settings/members/legacy-notice";
@@ -75,16 +78,17 @@ type PendingRoleChange = {
  * lowest role rather than claiming one it cannot see.
  */
 function askedRoleChange(roleChange: PendingRoleChange | null): {
-  readonly memberName: string;
-  readonly currentRole: TeamRole;
-  readonly nextRole: TeamRole;
+  readonly asked: AskedRole;
   readonly sending: boolean;
   readonly blockedReason: string | null;
 } {
   return {
-    memberName: targetName(roleChange === null ? null : roleChange.member),
-    currentRole: roleChange?.member.effectiveRole ?? "viewer",
-    nextRole: roleChange?.nextRole ?? "viewer",
+    asked: {
+      kind: "change",
+      memberName: targetName(roleChange === null ? null : roleChange.member),
+      currentRole: roleChange?.member.effectiveRole ?? "viewer",
+      nextRole: roleChange?.nextRole ?? "viewer",
+    },
     sending: roleChange?.sending ?? false,
     blockedReason: roleChange?.refusal ?? null,
   };

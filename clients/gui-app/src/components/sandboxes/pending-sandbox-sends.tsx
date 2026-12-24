@@ -1,3 +1,6 @@
+import { isSandboxAsleep } from "@traycer-clients/shared/host-client/sandbox-control";
+import { SandboxWakeOffer } from "@/components/sandboxes/sandbox-wake-offer";
+import { useSandboxWakeGuard } from "@/hooks/sandboxes/use-sandbox-wake-guard";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
@@ -4469,6 +4472,13 @@ function PendingDispatchDrawer(props: {
   readonly settingsFailure: SandboxSettingsSteps | null;
 }): ReactNode {
   const { line, retryable, row, principal, settingsFailure } = props;
+  const guard = useSandboxWakeGuard({
+    sandbox: row,
+    configuration: null,
+    priceOnScreen: false,
+  });
+  // A row not read yet may be asleep, so it asks as an unknown price does.
+  const wakes = row === null || isSandboxAsleep(row.state);
   const hasRemedy = line === "credits" || line === "settings";
   return (
     // muted-fill-ok: the line renders on the chat canvas, not a raised surface
@@ -4496,7 +4506,9 @@ function PendingDispatchDrawer(props: {
               variant="link"
               size="inline-xs"
               data-testid="pending-sandbox-dispatch-retry"
+              {...guard.presses}
               onClick={() => {
+                if (wakes && !guard.admits()) return;
                 if (
                   usePendingSandboxSendStore
                     .getState()
@@ -4508,6 +4520,7 @@ function PendingDispatchDrawer(props: {
               Retry
             </Button>
           ) : null}
+          {wakes ? <SandboxWakeOffer offer={guard.offer} /> : null}
         </div>
       ) : null}
     </div>

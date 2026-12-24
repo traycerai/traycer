@@ -1,3 +1,5 @@
+import { SandboxWakeMenuItem } from "@/components/sandboxes/sandbox-wake-menu-item";
+import { useSandboxWakeGuard } from "@/hooks/sandboxes/use-sandbox-wake-guard";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { useContext, useState, type ReactNode } from "react";
@@ -248,7 +250,7 @@ function sandboxCardResourceLine(
   return `${label} capacity: ${String(summary.cpus)} vCPU · ${formatMemory(summary.memoryMb)}`;
 }
 
-/** The card's verbs that ask first; a wake acts at once, as in Settings. */
+/** The card's verbs that ask in a dialog; a wake says its price in the menu. */
 type CardDialog = "suspend" | "stop" | "destroy";
 
 function cardOffers(offer: SandboxCardOffer, verb: SandboxRowVerb): boolean {
@@ -304,9 +306,14 @@ function SandboxStatusRowButtons(props: {
   const setDialog = props.dialog.set;
   const operation = useSandboxOperation(summary.id);
   const verb = useSandboxVerb(summary);
+  const guard = useSandboxWakeGuard({
+    sandbox: summary,
+    configuration: null,
+    priceOnScreen: false,
+  });
   return (
     <>
-      <DropdownMenu>
+      <DropdownMenu onOpenChange={guard.dismiss}>
         <DropdownMenuTrigger asChild>
           <Button
             type="button"
@@ -334,8 +341,11 @@ function SandboxStatusRowButtons(props: {
             </DropdownMenuItem>
           )}
           {offer.wake === null ? null : (
-            <DropdownMenuItem
-              onSelect={() => {
+            <SandboxWakeMenuItem
+              guard={guard}
+              disabled={false}
+              testId={undefined}
+              onWake={() => {
                 const pressed = offer.wake;
                 if (pressed !== null)
                   verb.mutate(pressed, {
@@ -349,7 +359,7 @@ function SandboxStatusRowButtons(props: {
               }}
             >
               {sandboxRowActionLabel(offer.wake)}
-            </DropdownMenuItem>
+            </SandboxWakeMenuItem>
           )}
           {offer.destroy ? (
             <>

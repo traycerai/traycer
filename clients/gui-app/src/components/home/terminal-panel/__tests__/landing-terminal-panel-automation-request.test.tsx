@@ -166,6 +166,7 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({ data: undefined }),
+  useSandboxRow: () => undefined,
   sandboxListReadSentAt: () => null,
 }));
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({

@@ -1,3 +1,4 @@
+import { IDLE_WAKE_GUARD } from "@/hooks/sandboxes/__tests__/sandbox-wake-guard-fixture";
 import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import {
   hasActiveTestSelectionAuthority,
@@ -113,6 +114,12 @@ const stagedSendInput = vi.hoisted(() => ({
     } | null;
   } | null,
 }));
+const stagedSend = vi.hoisted(() => ({ real: false }));
+// The real staged send reads it for its sandbox verbs.
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHost: () => ({}),
+  useRunnerHostOrNull: () => null,
+}));
 const sandboxWake = vi.hoisted(() => ({ pick: vi.fn() }));
 vi.mock("@/lib/sandboxes/sandbox-wake", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/sandboxes/sandbox-wake")>()),
@@ -200,22 +207,29 @@ vi.mock(
 );
 vi.mock(
   "@/components/composer/use-staged-sandbox-send",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/components/composer/use-staged-sandbox-send")
-    >()),
-    useStagedSandboxSend: (input: {
-      readonly terminal: {
-        readonly open: (
-          target: { readonly hostId: string; readonly cwd: string },
-          provenance: "user" | "automatic",
-        ) => void;
-      } | null;
-    }) => {
-      stagedSendInput.current = input;
-      return { intercept: () => false, line: null };
-    },
-  }),
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/composer/use-staged-sandbox-send")
+      >();
+    return {
+      ...actual,
+      useStagedSandboxSend: (
+        input: Parameters<typeof actual.useStagedSandboxSend>[0],
+      ) => {
+        stagedSendInput.current = input;
+        const real = actual.useStagedSandboxSend;
+        return stagedSend.real
+          ? real(input)
+          : {
+              intercept: () => false,
+              admitsStart: () => true,
+              startGuard: IDLE_WAKE_GUARD,
+              line: null,
+            };
+      },
+    };
+  },
 );
 
 const SANDBOX_BINDINGS = {
@@ -524,6 +538,7 @@ describe("<NewTerminalPicker />", () => {
     sandboxInputs.catalogue = null;
     hostOptionsInputs.hosts = null;
     stagedSendInput.current = null;
+    stagedSend.real = false;
     sandboxWake.pick.mockReset();
     sandboxDirectoryReady = true;
     useStagedSandboxStore.setState({ bySurface: {} });
@@ -698,6 +713,30 @@ describe("<NewTerminalPicker />", () => {
     stubLoadedBindings();
     view.rerender(pane(true));
     expect(launchedCwds(tabId)).toEqual([]);
+  });
+
+  it("starts nothing on the first Open terminal where the staged sandbox's price isn't known", () => {
+    stagedSend.real = true;
+    mountTestSelectionAuthority({ hosts: [] });
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+    const surfaceKey = tabSurfaceKey("new-terminal", tabId);
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    renderWithClient(
+      <TooltipProvider>
+        <NewTerminalPicker epicId="epic-1" tabId={tabId} onLaunched={null} />
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByTestId("epic-terminals-panel-add"));
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open terminal/ }));
+
+    expect(readStagedSandbox(surfaceKey)).toMatchObject({
+      phase: "staged",
+      sendTaken: false,
+    });
+    expect(screen.getByTestId("sandbox-wake-offer").textContent).toContain(
+      "Nothing has started. Press again to start it anyway.",
+    );
   });
 
   it("starts no sandbox from the plus: a staged one opens the picker", () => {

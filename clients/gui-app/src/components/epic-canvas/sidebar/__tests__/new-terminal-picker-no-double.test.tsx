@@ -1,3 +1,4 @@
+import { IDLE_WAKE_GUARD } from "@/hooks/sandboxes/__tests__/sandbox-wake-guard-fixture";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentProps } from "react";
@@ -64,7 +65,12 @@ vi.mock(
   }),
 );
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
-  useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+  useStagedSandboxSend: () => ({
+    intercept: () => false,
+    admitsStart: () => true,
+    startGuard: IDLE_WAKE_GUARD,
+    line: null,
+  }),
 }));
 
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {

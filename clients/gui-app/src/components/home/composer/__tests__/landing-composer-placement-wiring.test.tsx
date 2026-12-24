@@ -1,3 +1,4 @@
+import { IDLE_WAKE_GUARD } from "@/hooks/sandboxes/__tests__/sandbox-wake-guard-fixture";
 import {
   act,
   cleanup,
@@ -558,7 +559,12 @@ vi.mock(
         typeof import("@/components/composer/use-staged-sandbox-send")
       >();
     return {
-      useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+      useStagedSandboxSend: () => ({
+        intercept: () => false,
+        admitsStart: () => true,
+        startGuard: IDLE_WAKE_GUARD,
+        line: null,
+      }),
       useStagedSandboxHandoff: () => undefined,
       useOpenLandingStagedTerminal: () => vi.fn(),
       stagedHandoffRetryBusy: actual.stagedHandoffRetryBusy,

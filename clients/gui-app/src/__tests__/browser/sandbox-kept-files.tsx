@@ -24,6 +24,7 @@ import type {
   SandboxAutomationFetchResult,
   SandboxCatalogueFetchResult,
   SandboxCostsFetchResult,
+  SandboxLifecycleVerbFetchResult,
   SandboxListFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
@@ -68,12 +69,16 @@ import "@/index.css";
  * wide as the viewport, so a spec reads the narrow tile by its viewport.
  * `?theme=dark` draws it dark. `?burn` gives the person an awake burn against
  * their empty balance, so the Costs ledger ends with its runway warning.
+ * `?asleep` suspends both without freezing them, the team's under a long name,
+ * so the overlay offers Resume beside its price; `body` counts the verbs sent.
  */
 const params = new URLSearchParams(window.location.search);
 useSettingsStore
   .getState()
   .setTheme(params.get("theme") === "dark" ? "dark" : "light");
 useSettingsStore.setState({ uiFontSize: 16 });
+const ASLEEP = params.has("asleep");
+const TILE_STATE = ASLEEP ? "Sleeping" : "Frozen";
 const AWAKE_BURN_MC_PER_HOUR = params.has("burn") ? 140 : 0;
 
 const FIXTURE_TOKEN = "sandbox-kept-files-fixture-token";
@@ -90,7 +95,9 @@ const USER = userWith(
   }),
   [TEAM],
 );
-const TEAM_NAME = TEAM.team.slug;
+const TEAM_NAME = ASLEEP
+  ? "Acme International Platform Engineering and Developer Experience"
+  : TEAM.team.slug;
 const PERSONAL_ENVIRONMENT_ID = "env-personal";
 const TEAM_ENVIRONMENT_ID = "env-acme";
 const FROZEN_AT = Date.UTC(2026, 11, 9, 12);
@@ -142,7 +149,7 @@ function frozenSandbox(
   return sandboxSummaryFixture({
     ...input,
     state: "suspended",
-    frozenAt: FROZEN_AT,
+    frozenAt: ASLEEP ? null : FROZEN_AT,
     priceMcPerHour: { awakeMc: 140, suspendedMc: 4, stoppedMc: 2 },
   });
 }
@@ -196,7 +203,7 @@ function hostEntry(
     relayFuseGrace: false,
     sandbox: {
       state: "suspended",
-      frozen: true,
+      frozen: !ASLEEP,
       profile: null,
       ownerTeamName: team === null ? null : team.name,
       ownerTeamId: team === null ? null : team.id,
@@ -263,6 +270,13 @@ class KeptFilesRunnerHost extends MockRunnerHost {
           }
         : { kind: "unauthorized" },
     );
+  }
+
+  override runSandboxVerb(): Promise<SandboxLifecycleVerbFetchResult> {
+    document.body.dataset.verbCalls = String(
+      Number(document.body.dataset.verbCalls ?? "0") + 1,
+    );
+    return new Promise(() => undefined);
   }
 
   override getSandboxCatalogue(
@@ -382,10 +396,13 @@ function FrozenTile(props: { readonly hostId: string }): ReactNode {
 export function Sections(): ReactNode {
   return (
     <main className="flex w-full flex-col gap-6 bg-background p-4 text-foreground">
-      <Shot name="tile-personal" title="Frozen tile · personal sandbox">
+      <Shot
+        name="tile-personal"
+        title={`${TILE_STATE} tile · personal sandbox`}
+      >
         <FrozenTile hostId={PERSONAL_SANDBOX.hostId} />
       </Shot>
-      <Shot name="tile-team" title="Frozen tile · team sandbox">
+      <Shot name="tile-team" title={`${TILE_STATE} tile · team sandbox`}>
         <FrozenTile hostId={TEAM_SANDBOX.hostId} />
       </Shot>
       <Shot name="costs-personal" title="Costs · frozen personal sandbox">

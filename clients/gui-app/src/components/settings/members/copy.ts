@@ -434,6 +434,17 @@ export function roleChangeConfirmLabel(nextRole: TeamRole): string {
   return `Change to ${ROLE_WORDS[nextRole]}`;
 }
 
+export function inviteAdminTitle(email: string, teamName: string): string {
+  return `Invite ${email} to ${teamName} as an admin?`;
+}
+
+/** What the invitation gives once it is accepted, as `adminGrantLine` says it. */
+export function inviteAdminBody(teamName: string): string {
+  return `When they accept, they will be able to invite and remove people and change everyone's role, including yours. They will also be able to change ${teamName}'s settings.`;
+}
+
+export const INVITE_ADMIN_CONFIRM_LABEL = "Invite as admin";
+
 export function removeWorkNowLabel(memberName: string): string {
   return `${memberName}'s work now`;
 }

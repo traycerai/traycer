@@ -1,3 +1,5 @@
+import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
+import { budgetCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import type { StagedRunRequest } from "@/lib/sandboxes/staged-sandbox-run";
 import { useSyncExternalStore, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -249,8 +251,11 @@ vi.mock(
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: null }),
 }));
+const sandboxCatalogue = vi.hoisted<{ data: SandboxCatalogue | undefined }>(
+  () => ({ data: undefined }),
+);
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
-  useSandboxCatalogue: () => ({ data: undefined }),
+  useSandboxCatalogue: () => ({ data: sandboxCatalogue.data }),
 }));
 
 vi.mock("@/components/ui/select", () => ({
@@ -897,6 +902,7 @@ describe("landing workspace summary empty state", () => {
       screen.queryByTestId("consequences-open-terminal-instead"),
     ).toBeNull();
 
+    sandboxCatalogue.data = budgetCatalogue(480_000);
     act(() => {
       useStagedSandboxStore.getState().stage(surfaceKey, {
         kind: "new",
@@ -938,6 +944,7 @@ describe("landing workspace summary empty state", () => {
         </TooltipProvider>
       </QueryClientProvider>,
     );
+    sandboxCatalogue.data = budgetCatalogue(480_000);
     act(() => {
       useStagedSandboxStore.getState().stage(surfaceKey, {
         kind: "new",

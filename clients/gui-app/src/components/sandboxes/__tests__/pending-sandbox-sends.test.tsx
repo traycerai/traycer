@@ -3689,7 +3689,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       }),
     );
 
-    expect(result.current(message)).toBe(true);
+    expect(result.current.send(message)).toBe(true);
     const send = Object.values(usePendingSandboxSendStore.getState().sends)[0];
     expect(send).toMatchObject({
       request: {
@@ -3740,7 +3740,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         target,
       }),
     );
-    expect(result.current(message)).toBe(true);
+    expect(result.current.send(message)).toBe(true);
 
     mountInChat();
     await waitFor(() => expect(mocks.wake).toHaveBeenCalledTimes(1));
@@ -3907,7 +3907,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       }),
     );
     expect(
-      result.current({
+      result.current.send({
         content: submittedContent,
         contentText: "fix the login bug",
         attachments: [],

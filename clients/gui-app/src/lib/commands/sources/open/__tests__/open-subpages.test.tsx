@@ -4073,3 +4073,73 @@ describe("Artifacts opener sub-page", () => {
     expect(opened.navigateNestedFocus).toBe(navigateNestedFocusSpy);
   });
 });
+
+describe("Browser host sub-page on a sleeping paid sandbox", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function hostPageOn(priceMcPerHour: SandboxSummary["priceMcPerHour"]) {
+    extraHostsMock.options = [
+      hostScopeOptionFixture({
+        hostId: "sleeping-host",
+        name: "Sleeping box",
+        isLocalMachine: false,
+        isActive: false,
+        connectable: false,
+        entry: sandboxHostEntryFixture("sleeping-host", "suspended", false),
+        kind: "sandbox",
+        sandbox: {
+          state: "suspended",
+          registryState: "suspended",
+          frozen: false,
+          summary: sandboxSummaryFixture({
+            hostId: "sleeping-host",
+            state: "suspended",
+            priceMcPerHour,
+          }),
+          ownerKind: "unknown",
+          teamOwned: false,
+        },
+      }),
+    ];
+    const subpage = renderBrowserItems([])[1].subpage;
+    if (subpage === null) throw new Error("expected host subpage");
+    const page = renderHook(() => subpage.useItems(CTX));
+    return () => itemOf(page.result.current, "open:browser:host:sleeping-host");
+  }
+
+  it("asks in the description before picking one with an unknown price", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const row = hostPageOn(null);
+
+    act(() => void row().run(CTX));
+
+    expect(spies.setBrowserPinSelection).not.toHaveBeenCalled();
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+    expect(row().description).toContain("Its price isn't known here.");
+    expect(row().description).toContain(
+      "Nothing has started. Press again to start it anyway.",
+    );
+
+    vi.setSystemTime(Date.now() + 501);
+    act(() => void row().run(CTX));
+
+    expect(spies.setBrowserPinSelection).toHaveBeenCalledExactlyOnceWith(
+      "sleeping-host",
+    );
+    expect(wakeSandboxOnPick).toHaveBeenCalledTimes(1);
+  });
+
+  it("picks one whose description names its price at once", () => {
+    const row = hostPageOn({ awakeMc: 120, suspendedMc: 4, stoppedMc: 2 });
+    expect(row().description).toContain("$0.12 an hour while awake");
+
+    act(() => void row().run(CTX));
+
+    expect(spies.setBrowserPinSelection).toHaveBeenCalledExactlyOnceWith(
+      "sleeping-host",
+    );
+    expect(wakeSandboxOnPick).toHaveBeenCalledTimes(1);
+  });
+});

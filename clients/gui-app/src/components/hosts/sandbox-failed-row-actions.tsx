@@ -1,3 +1,5 @@
+import { SandboxWakeOffer } from "@/components/sandboxes/sandbox-wake-offer";
+import { useSandboxWakeGuard } from "@/hooks/sandboxes/use-sandbox-wake-guard";
 import { useState, type ReactNode } from "react";
 import {
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
@@ -107,6 +109,7 @@ export function SandboxFailedChatActions(props: {
       summary={props.summary}
       configuration={resolved}
       credits={resolved}
+      wakePriceOnScreen={false}
     />
   );
 }
@@ -129,8 +132,16 @@ function SandboxFailedPodActions(props: {
   const operation = useSandboxOperation(summary.id);
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
   const busy = pendingVerb !== null || automation.starting;
+  const guard = useSandboxWakeGuard({
+    sandbox: summary,
+    configuration,
+    priceOnScreen: false,
+  });
   return (
-    <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
+    <div
+      className="flex max-w-full min-w-0 flex-wrap items-center gap-2"
+      {...guard.presses}
+    >
       {automation.failure === null ? null : (
         <p role="alert" className="text-ui-xs text-destructive">
           {automation.failure}
@@ -140,9 +151,12 @@ function SandboxFailedPodActions(props: {
         pendingVerb={pendingVerb}
         busy={busy}
         disabled={busy || configuration === null}
-        onRetry={automation.retry}
+        onRetry={() => {
+          if (guard.admits()) automation.retry();
+        }}
       />
       <FailedRowDetailsButton sandboxId={summary.id} />
+      <SandboxWakeOffer offer={guard.offer} />
     </div>
   );
 }
@@ -199,8 +213,15 @@ export function SandboxFailedRowActions(props: {
   /** `null` holds Retry back. */
   readonly configuration: SandboxPageConfiguration | null;
   readonly credits: SandboxPageConfiguration | null;
+  /** The row around this names the price of an hour awake. */
+  readonly wakePriceOnScreen: boolean;
 }): ReactNode {
   const { summary, configuration, credits } = props;
+  const guard = useSandboxWakeGuard({
+    sandbox: summary,
+    configuration: credits,
+    priceOnScreen: props.wakePriceOnScreen,
+  });
   // Not known whose sandbox it is: worded as for someone who cannot buy.
   const buysTeamCredits = useOffersAddCredits(credits);
   const create = useSandboxCreate("toast", buysTeamCredits);
@@ -269,13 +290,18 @@ export function SandboxFailedRowActions(props: {
   };
 
   return (
-    <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
+    <div
+      className="flex max-w-full min-w-0 flex-wrap items-center gap-2"
+      {...guard.presses}
+    >
       {pendingVerb !== null || actions.primary === "retry" ? (
         <FailedRowRetryButton
           pendingVerb={pendingVerb}
           busy={busy}
           disabled={busy || configuration === null}
-          onRetry={() => void retry()}
+          onRetry={() => {
+            if (guard.admits()) void retry();
+          }}
         />
       ) : null}
       <FailedRowDetailsButton sandboxId={summary.id} />
@@ -292,6 +318,7 @@ export function SandboxFailedRowActions(props: {
           Destroy
         </Button>
       ) : null}
+      <SandboxWakeOffer offer={guard.offer} />
       <SandboxOperationFailure
         sandboxId={summary.id}
         name={summary.displayName}

@@ -1,3 +1,5 @@
+import { SandboxWakeOffer } from "@/components/sandboxes/sandbox-wake-offer";
+import { useSandboxWakeGuard } from "@/hooks/sandboxes/use-sandbox-wake-guard";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import type { ReactNode } from "react";
 import {
@@ -330,6 +332,11 @@ function SandboxTileWakeButton(props: {
   readonly label: string;
 }): ReactNode {
   const verb = useSandboxVerb(props.summary);
+  const guard = useSandboxWakeGuard({
+    sandbox: props.summary,
+    configuration: null,
+    priceOnScreen: true,
+  });
   const operation = useSandboxOperation(props.summary.id);
   const pending = operation?.kind === "pending";
   const showPending =
@@ -348,7 +355,10 @@ function SandboxTileWakeButton(props: {
         size="sm"
         disabled={pending}
         data-testid="sandbox-tile-overlay-wake"
-        onClick={() => verb.mutate(props.verb)}
+        {...guard.presses}
+        onClick={() => {
+          if (guard.admits()) verb.mutate(props.verb);
+        }}
       >
         {showPending ? (
           <AgentSpinningDots
@@ -359,6 +369,15 @@ function SandboxTileWakeButton(props: {
         ) : null}
         {props.label}
       </Button>
+      {guard.price === null || guard.offer !== null ? null : (
+        <p
+          className="text-ui-xs wrap-anywhere text-muted-foreground"
+          data-testid="sandbox-tile-overlay-price"
+        >
+          {guard.price}
+        </p>
+      )}
+      <SandboxWakeOffer offer={guard.offer} />
       <SandboxOperationFailure
         sandboxId={props.summary.id}
         hostId={props.summary.hostId}
@@ -367,6 +386,7 @@ function SandboxTileWakeButton(props: {
           shown?.kind === "failed" && shown.verb !== "destroy" ? shown : null
         }
         busy={pending}
+        wakePriceOnScreen={guard.price !== null}
         onRetry={(pressed) => {
           if (pressed !== "destroy") verb.mutate(pressed);
         }}

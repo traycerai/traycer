@@ -7,6 +7,7 @@ import {
   screen,
 } from "@testing-library/react";
 import type { SandboxWakeOutcome } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { OpenerRowsProvider } from "@/components/command-palette/opener-rows";
 import { OpenerRootSearchView } from "@/components/command-palette/palette-cmdk";
 import { usePaletteController } from "@/components/command-palette/palette-cmdk-controller";
@@ -16,7 +17,8 @@ import {
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import { Command, CommandList } from "@/components/ui/command";
+import { Command, CommandInput, CommandList } from "@/components/ui/command";
+import { useBrowserHostCommandGuard } from "@/components/command-palette/use-browser-host-command-guard";
 import {
   sandboxHostEntryFixture,
   sandboxHostListItemFixture,
@@ -39,6 +41,20 @@ function sleeping(
   hostId: string,
   owner: string,
   awakeMc: number,
+  burst: boolean,
+) {
+  return sleepingAt(
+    hostId,
+    owner,
+    { awakeMc, suspendedMc: 4, stoppedMc: 2 },
+    burst,
+  );
+}
+
+function sleepingAt(
+  hostId: string,
+  owner: string,
+  priceMcPerHour: SandboxSummary["priceMcPerHour"],
   burst: boolean,
 ) {
   const state = "suspended";
@@ -64,7 +80,7 @@ function sleeping(
         hostId,
         state,
         burst,
-        priceMcPerHour: { awakeMc, suspendedMc: 4, stoppedMc: 2 },
+        priceMcPerHour,
       }),
     },
   });
@@ -74,6 +90,7 @@ const offered = [
   sleeping("Alpha", "team-a", 120, false),
   sleeping("Beta", "team-a", 120, false),
 ];
+let listed: readonly HostScopeOption[];
 let live: readonly HostScopeOption[];
 const close = vi.fn();
 const workspaceReads = new Set<string>();
@@ -81,16 +98,20 @@ beforeEach(() => {
   vi.mocked(wakeSandboxOnPickWithOutcome).mockReset();
   close.mockClear();
   workspaceReads.clear();
+  listed = offered;
   live = offered;
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 vi.mock("@/lib/sandboxes/sandbox-wake", () => ({
   wakeSandboxOnPickWithOutcome: vi.fn(),
 }));
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () =>
-    hostOptionsFixture({ hosts: offered, readHosts: () => live }),
+    hostOptionsFixture({ hosts: listed, readHosts: () => live }),
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({ data: offered.map((host) => host.entry) }),
@@ -147,8 +168,10 @@ function Search({ query }: { query: string }) {
   const terminals = openSource
     .getItems(ctx)
     .filter((item) => item.id === "open:category:terminals");
+  const guard = useBrowserHostCommandGuard("palette");
   return (
-    <Command shouldFilter={false}>
+    <Command shouldFilter={false} {...guard.handlers}>
+      <CommandInput />
       <CommandList>
         <OpenerRowsProvider value={{ rankQuery: query, rowsChanged: vi.fn() }}>
           <OpenerRootSearchView
@@ -239,3 +262,97 @@ it.each([
     expect(screen.queryByRole("option", { name: /\/work\/Alpha/ })).toBeNull();
   },
 );
+
+it("asks before waking at a price it doesn't know, and wakes on a later run", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const unpriced = sleepingAt("Alpha", "team-a", null, false);
+  listed = [unpriced];
+  live = listed;
+  const wake = Promise.resolve<SandboxWakeOutcome>({ kind: "awake" });
+  vi.mocked(wakeSandboxOnPickWithOutcome).mockReturnValue(wake);
+  render(<Search query="Alpha" />);
+
+  fireEvent.click(screen.getByRole("option", { name: /Wake Alpha/ }));
+
+  expect(wakeSandboxOnPickWithOutcome).not.toHaveBeenCalled();
+  const asked = screen.getByRole("option", { name: /Wake Alpha/ });
+  expect(asked.textContent).toContain("Its price isn't known here.");
+  expect(asked.textContent).toContain(
+    "Nothing has started. Press again to start it anyway.",
+  );
+
+  vi.setSystemTime(Date.now() + 501);
+  await act(async () => {
+    fireEvent.click(asked);
+    await wake;
+  });
+
+  expect(wakeSandboxOnPickWithOutcome).toHaveBeenCalledExactlyOnceWith(
+    unpriced,
+    "open-terminal",
+  );
+});
+
+function selectByArrow(): HTMLElement {
+  const input = screen.getByRole("combobox");
+  // Away and back: an arrow is what arms a row for Enter.
+  for (const key of ["ArrowDown", "ArrowUp"]) {
+    fireEvent.keyDown(input, { key });
+    fireEvent.keyUp(input, { key });
+  }
+  expect(screen.getByRole("option", { selected: true })).toBe(
+    screen.getByRole("option", { name: /Wake Alpha/ }),
+  );
+  return input;
+}
+
+it("wakes at an unknown price on a second Enter with no arrow between, and not on a repeated one", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  listed = [sleepingAt("Alpha", "team-a", null, false)];
+  live = listed;
+  const wake = Promise.resolve<SandboxWakeOutcome>({ kind: "awake" });
+  vi.mocked(wakeSandboxOnPickWithOutcome).mockReturnValue(wake);
+  render(<Search query="Alpha" />);
+  const input = selectByArrow();
+
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(wakeSandboxOnPickWithOutcome).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole("option", { name: /Wake Alpha/ }).textContent,
+  ).toContain("Press again to start it anyway.");
+
+  vi.setSystemTime(Date.now() + 501);
+  fireEvent.keyDown(input, { key: "Enter", repeat: true });
+  expect(wakeSandboxOnPickWithOutcome).not.toHaveBeenCalled();
+
+  await act(async () => {
+    fireEvent.keyDown(input, { key: "Enter" });
+    await wake;
+  });
+  expect(wakeSandboxOnPickWithOutcome).toHaveBeenCalledTimes(1);
+});
+
+it("runs a priced row once, and not again on an Enter with no arrow between", async () => {
+  const wake = Promise.resolve<SandboxWakeOutcome>({
+    kind: "credit-gate",
+    shortfallMc: 120,
+    burnMcPerHour: 120,
+  });
+  vi.mocked(wakeSandboxOnPickWithOutcome).mockReturnValue(wake);
+  render(<Search query="Alpha" />);
+  const input = selectByArrow();
+
+  await act(async () => {
+    fireEvent.keyDown(input, { key: "Enter" });
+    await wake;
+  });
+  // The refused wake leaves the row, enabled and still selected.
+  expect(
+    screen
+      .getByRole("option", { name: /Wake Alpha/ })
+      .getAttribute("aria-disabled"),
+  ).not.toBe("true");
+  fireEvent.keyDown(input, { key: "Enter" });
+
+  expect(wakeSandboxOnPickWithOutcome).toHaveBeenCalledTimes(1);
+});

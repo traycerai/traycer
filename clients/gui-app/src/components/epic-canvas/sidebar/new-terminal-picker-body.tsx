@@ -1,3 +1,4 @@
+import { SandboxSendBox } from "@/components/sandboxes/sandbox-send-box";
 import {
   readPoolComputerUnavailable,
   usePoolComputerUnavailable,
@@ -138,6 +139,7 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
   );
   const handleLaunch = useCallback(() => {
     if (filterBlocksLaunch) return;
+    if (!stagedSend.admitsStart()) return;
     if (stagedSend.intercept(null)) return;
     if (launchTarget !== null) launchOnce(launchTarget);
   }, [launchOnce, launchTarget, stagedSend, filterBlocksLaunch]);
@@ -239,15 +241,17 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
             }}
           />
         </div>
-        <TerminalLaunchButton
-          staged={stage !== null}
-          disabled={
-            stage === null
-              ? launchTarget === null || filterBlocksLaunch
-              : stage.phase !== "staged"
-          }
-          onClick={handleLaunch}
-        />
+        <SandboxSendBox guard={stagedSend.startGuard}>
+          <TerminalLaunchButton
+            staged={stage !== null}
+            disabled={
+              stage === null
+                ? launchTarget === null || filterBlocksLaunch
+                : stage.phase !== "staged"
+            }
+            onClick={handleLaunch}
+          />
+        </SandboxSendBox>
       </div>
     </>
   );

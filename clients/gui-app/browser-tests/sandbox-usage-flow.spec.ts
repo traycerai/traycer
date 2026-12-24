@@ -76,17 +76,29 @@ test("failure remedies receive pointer clicks above the card selection overlay",
   await page.goto(fixture("sandbox-usage-flow"));
   const card = page.getByTestId("card-alpha");
   await card.getByRole("button", { name: "Actions for Alpha" }).click();
-  await page.getByRole("menuitem", { name: "Resume" }).click();
+  const resume = page.getByRole("menuitem", { name: "Resume" });
+  const opened = Date.now();
+  await resume.click();
+  await expect(resume).toContainText("Nothing has started.");
+  // The offer has been on screen long enough for the next press to answer it.
+  await page.clock.setFixedTime(opened + 60_000);
+  await resume.click();
   await expect(page.locator("body")).toHaveAttribute("data-verb-calls", "1");
   const failure = card.getByRole("alert");
   await expect(failure).toBeVisible();
   const retry = failure.getByRole("button", { name: "Retry" });
-  const retryBox = await retry.boundingBox();
-  if (retryBox === null) throw new Error("Retry has no layout box");
-  await page.mouse.click(
-    retryBox.x + retryBox.width / 2,
-    retryBox.y + retryBox.height / 2,
-  );
+  const pressRetry = async (): Promise<void> => {
+    const retryBox = await retry.boundingBox();
+    if (retryBox === null) throw new Error("Retry has no layout box");
+    await page.mouse.click(
+      retryBox.x + retryBox.width / 2,
+      retryBox.y + retryBox.height / 2,
+    );
+  };
+  await pressRetry();
+  await expect(failure).toContainText("Nothing has started.");
+  await page.clock.setFixedTime(opened + 120_000);
+  await pressRetry();
   await expect(page.locator("body")).toHaveAttribute("data-verb-calls", "2");
   const details = failure.getByRole("button", { name: "Details" });
   await expect(details).toBeVisible();

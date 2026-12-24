@@ -78,6 +78,8 @@ import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { pricedCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
 const DIRTY_CONTENT: JsonContent = {
   type: "doc",
@@ -141,8 +143,9 @@ const testState = vi.hoisted(() => ({
     >(),
   editorContent: null as JsonContent | null,
   editContent: null as ComposerBodyProps["onDocumentChange"] | null,
-  catalogue: { providers: [] } as SandboxCatalogue | undefined,
+  catalogue: undefined as SandboxCatalogue | undefined,
   catalogueFetching: false,
+  listsRestingRow: true,
   refetchCatalogue: vi.fn(),
   openModelPicker: vi.fn(),
   clearEditor: vi.fn(),
@@ -983,7 +986,20 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 }));
 // The setup line prices a resting sandbox from the account's list.
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({ data: undefined }),
+  // The resting row of the existing targets, with its price.
+  useSandboxList: () => ({
+    data: !testState.listsRestingRow
+      ? undefined
+      : {
+          sandboxes: [
+            sandboxSummaryFixture({
+              id: "sbx-build",
+              hostId: "host-test",
+              state: "suspended",
+            }),
+          ],
+        },
+  }),
 }));
 
 vi.mock(
@@ -1183,8 +1199,9 @@ afterEach(() => {
   testState.editorContent = null;
   testState.editContent = null;
   testState.refetchAuthUser.mockReset();
-  testState.catalogue = { providers: [] };
+  testState.catalogue = pricedCatalogue();
   testState.catalogueFetching = false;
+  testState.listsRestingRow = true;
   testState.refetchCatalogue.mockClear();
   testState.openModelPicker.mockClear();
   testState.clearEditor.mockClear();
@@ -1582,6 +1599,8 @@ describe("LandingComposer direct submit gate", () => {
   );
 
   it("opens the terminal a resting row's Open terminal staged once its sandbox is awake, not before, and once", () => {
+    // The row is read by the run here, not listed as resting.
+    testState.listsRestingRow = false;
     useLandingPanelStore.getState().resetForTests();
     const store = useStagedSandboxStore.getState();
     store.stage("landing:window-test", {
@@ -1632,6 +1651,8 @@ describe("LandingComposer direct submit gate", () => {
   });
 
   it("keeps a send's handoff while its draft's page is away, and drops the send when the draft closes", async () => {
+    // The row is read by the run here, not listed as resting.
+    testState.listsRestingRow = false;
     landingDrafts.drafts = [{ id: "draft-open", closed: false }];
     onTestFinished(() => {
       landingDrafts.drafts = [];

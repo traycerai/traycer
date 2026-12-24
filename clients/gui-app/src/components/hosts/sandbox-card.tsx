@@ -1,3 +1,8 @@
+import { SandboxWakeOffer } from "@/components/sandboxes/sandbox-wake-offer";
+import {
+  useSandboxWakeGuard,
+  type SandboxWakeGuard,
+} from "@/hooks/sandboxes/use-sandbox-wake-guard";
 import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
@@ -1409,6 +1414,7 @@ function buildSandboxPrimaryControl(input: {
   readonly canEdit: boolean;
   readonly pendingVerb: SandboxRowVerb | null;
   readonly visiblePendingVerb: SandboxRowVerb | null;
+  readonly guard: SandboxWakeGuard;
   readonly onRun: (action: SandboxCardAction) => void;
 }): ReactNode {
   if (input.repair) {
@@ -1422,13 +1428,17 @@ function buildSandboxPrimaryControl(input: {
   const { primary } = input;
   if (primary === null) return null;
   const isPending = input.visiblePendingVerb === primary;
+  const wakes = primary === "resume" || primary === "start";
   return (
     <Button
       type="button"
       size="sm"
       disabled={!input.canEdit || input.pendingVerb !== null}
       data-testid={`sandbox-card-${primary}`}
-      onClick={() => input.onRun(primary)}
+      {...(wakes ? input.guard.presses : {})}
+      onClick={() => {
+        if (!wakes || input.guard.admits()) input.onRun(primary);
+      }}
     >
       {isPending ? (
         <AgentSpinningDots
@@ -1543,6 +1553,12 @@ function SandboxHeaderActionSet(props: {
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
   const visiblePendingVerb = headerPendingVerb(pendingVerb, actions);
   const verb = useSandboxVerb(summary);
+  // The header's rate is what the sandbox costs as it rests, not awake.
+  const guard = useSandboxWakeGuard({
+    sandbox: summary,
+    configuration: null,
+    priceOnScreen: false,
+  });
   const destroy = useSandboxDestroy(summary);
   const [dialog, setDialog] = useHeaderDialog(actions);
   if (dialog !== null && !canEdit) setDialog(null);
@@ -1585,6 +1601,7 @@ function SandboxHeaderActionSet(props: {
     canEdit,
     pendingVerb,
     visiblePendingVerb,
+    guard,
     onRun: run,
   });
   const { menuItems, destructiveItems } = buildSandboxHeaderMenu({
@@ -1629,6 +1646,7 @@ function SandboxHeaderActionSet(props: {
           {sandboxVerbPendingLine(visiblePendingVerb)}
         </span>
       ) : null}
+      <SandboxWakeOffer offer={guard.offer} />
       <SandboxOperationFailure
         suspendTarget={suspendTarget(summary, actions.includes("suspend"))}
         sandboxId={summary.id}

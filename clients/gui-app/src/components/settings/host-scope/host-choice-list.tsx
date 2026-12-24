@@ -1,3 +1,5 @@
+import { usePricedPress } from "@/components/host/priced-press";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   useEffect,
   useId,
@@ -165,6 +167,24 @@ function HostChoiceCue(props: {
         </span>
       ) : null}
     </>
+  );
+}
+
+/** What a pick of a paid row starts paying for, for the eye: the description says it too. */
+function HostChoicePrice(props: {
+  readonly choice: HostChoice;
+  readonly phone: boolean;
+}): ReactNode {
+  const offer = props.choice.wakeOffer ?? null;
+  if (props.phone || offer === null || !offer.priced) return null;
+  return (
+    <span
+      aria-hidden
+      data-slot="host-choice-price"
+      className="ps-5.5 text-ui-xs wrap-anywhere whitespace-normal text-muted-foreground"
+    >
+      {offer.cost}
+    </span>
   );
 }
 
@@ -375,8 +395,33 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
       setReview(null);
   }
 
+  // A paid row names its price, and a pick that began on it wakes. The first
+  // pick of one whose price is not known says so, for the next to answer.
+  const phone = useIsMobileViewport();
+  const press = usePricedPress();
+
+  function offerOnScreen(row: HostChoice): string | null {
+    const offer = row.wakeOffer ?? null;
+    return offer !== null && (offer.priced || review?.hostId === row.hostId)
+      ? offer.key
+      : null;
+  }
+
+  function bringsUpOffer(hostId: string): boolean {
+    const row = rows.find((candidate) => candidate.hostId === hostId);
+    if (phone || !row?.wakeOffer) return false;
+    if (press.answersOffer(offerOnScreen(row))) return false;
+    if (review?.hostId !== hostId) {
+      if (gestures.active?.hostId !== hostId) gestures.clearIntent();
+      press.offerBroughtUp();
+      setReview(row);
+    }
+    return true;
+  }
+
   function choose(hostId: string): void {
     info.dismiss();
+    if (bringsUpOffer(hostId)) return;
     const option = list.current?.ownerDocument.getElementById(optionId(hostId));
     const wake = option?.querySelector<HTMLElement>("[data-host-wake]");
     // Only a disclosure that cannot fit needs a second gesture. Check the
@@ -548,6 +593,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
       return;
     }
     if (event.key === "Enter") {
+      press.reset();
       if (info.inspecting) event.preventDefault();
       else gestures.enter(event);
       return;
@@ -665,6 +711,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
                   data-testid={`settings-host-switcher-option-${choice.hostId}`}
                   className={cn(
                     "flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-sm py-1.5 ps-2 pe-0.5 text-start text-ui-sm whitespace-nowrap pointer-coarse:min-h-11",
+                    "has-data-[slot=host-choice-price]:py-1 has-data-[slot=host-choice-price]:leading-tight",
                     choice.disabled
                       ? "cursor-not-allowed text-muted-foreground [&_svg]:opacity-60"
                       : "cursor-pointer",
@@ -676,27 +723,34 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
                   onMouseDown={(event) => event.preventDefault()}
                   onPointerDown={() => {
                     info.dismiss();
+                    press.begin(offerOnScreen(choice));
                     gestures.pointerDown(choice);
                   }}
-                  onPointerCancel={() => gestures.cancelPointer()}
+                  onPointerCancel={() => {
+                    press.reset();
+                    gestures.cancelPointer();
+                  }}
                   onClick={(event) => gestures.click(choice, event.detail)}
                 >
-                  <span className="flex min-w-0 flex-1 items-center gap-2">
-                    {props.renderRow ? (
-                      props.renderRow(choice)
-                    ) : (
-                      <DefaultHostContent choice={choice} />
-                    )}
-                    {choice.hostId === localId ? (
-                      <Badge
-                        data-slot="host-choice-local"
-                        aria-hidden
-                        variant="muted"
-                        size="sm"
-                      >
-                        Local
-                      </Badge>
-                    ) : null}
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="flex min-w-0 items-center gap-2">
+                      {props.renderRow ? (
+                        props.renderRow(choice)
+                      ) : (
+                        <DefaultHostContent choice={choice} />
+                      )}
+                      {choice.hostId === localId ? (
+                        <Badge
+                          data-slot="host-choice-local"
+                          aria-hidden
+                          variant="muted"
+                          size="sm"
+                        >
+                          Local
+                        </Badge>
+                      ) : null}
+                    </span>
+                    <HostChoicePrice choice={choice} phone={phone} />
                   </span>{" "}
                   <HostChoiceCue
                     choice={choice}

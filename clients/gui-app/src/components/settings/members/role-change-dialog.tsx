@@ -1,6 +1,9 @@
 import { useRef, type ReactNode } from "react";
 import {
   CANCEL_LABEL,
+  INVITE_ADMIN_CONFIRM_LABEL,
+  inviteAdminBody,
+  inviteAdminTitle,
   roleChangeBody,
   roleChangeConfirmLabel,
   roleChangeTitle,
@@ -17,18 +20,48 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
+/** A member whose role changes, or someone asked in as an admin. */
+export type AskedRole =
+  | {
+      readonly kind: "change";
+      readonly memberName: string;
+      readonly currentRole: TeamRole;
+      readonly nextRole: TeamRole;
+    }
+  | { readonly kind: "invite-admin"; readonly email: string };
+
+function askedRoleWords(
+  asked: AskedRole,
+  teamName: string,
+): {
+  readonly title: string;
+  readonly body: string;
+  readonly confirmLabel: string;
+} {
+  if (asked.kind === "invite-admin")
+    return {
+      title: inviteAdminTitle(asked.email, teamName),
+      body: inviteAdminBody(teamName),
+      confirmLabel: INVITE_ADMIN_CONFIRM_LABEL,
+    };
+  const { memberName, currentRole, nextRole } = asked;
+  return {
+    title: roleChangeTitle(memberName, teamName, nextRole),
+    body: roleChangeBody(memberName, teamName, currentRole, nextRole),
+    confirmLabel: roleChangeConfirmLabel(nextRole),
+  };
+}
+
 /**
- * The confirm on a role change that asks first (`roleChangeAsksFirst`): the
- * question and what the change gives or takes. It reads nothing, so it opens
- * at once, with the focus on Cancel: Enter right after the pick changes
- * nothing.
+ * The confirm on a role that asks first (`roleChangeAsksFirst`, or an invite
+ * as an admin): the question and what the role gives or takes. It reads
+ * nothing, so it opens at once, with the focus on Cancel: Enter right after
+ * the pick changes nothing.
  */
 export function RoleChangeDialog(props: {
   readonly open: boolean;
-  readonly memberName: string;
+  readonly asked: AskedRole;
   readonly teamName: string;
-  readonly currentRole: TeamRole;
-  readonly nextRole: TeamRole;
   /**
    * This change is on its way. It cannot be called back, so the dialog stays
    * until it is answered rather than close as if it had been.
@@ -41,6 +74,7 @@ export function RoleChangeDialog(props: {
   readonly onConfirm: () => void;
 }): ReactNode {
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const words = askedRoleWords(props.asked, props.teamName);
   return (
     <Dialog
       open={props.open}
@@ -57,22 +91,13 @@ export function RoleChangeDialog(props: {
         }}
       >
         <DialogHeader>
-          <DialogTitle>
-            {roleChangeTitle(props.memberName, props.teamName, props.nextRole)}
-          </DialogTitle>
+          <DialogTitle>{words.title}</DialogTitle>
           {/* What the change does is the consequence the question asks to
               confirm, so it is the description: Radix announces
               `Dialog.Description` and nothing else beside the title. */}
           <DialogDescription asChild>
             <div className="flex max-w-[72ch] flex-col gap-2">
-              <span data-testid="members-role-change-effect">
-                {roleChangeBody(
-                  props.memberName,
-                  props.teamName,
-                  props.currentRole,
-                  props.nextRole,
-                )}
-              </span>
+              <span data-testid="members-role-change-effect">{words.body}</span>
             </div>
           </DialogDescription>
         </DialogHeader>
@@ -97,7 +122,10 @@ export function RoleChangeDialog(props: {
           </Button>
           <Button
             type="button"
-            onClick={props.onConfirm}
+            onClick={() => {
+              // Still drawn while it fades out, where Cancel already answered.
+              if (props.open) props.onConfirm();
+            }}
             disabled={
               props.sending || props.busy || props.blockedReason !== null
             }
@@ -111,7 +139,7 @@ export function RoleChangeDialog(props: {
                 tone="inherit"
               />
             ) : null}
-            {roleChangeConfirmLabel(props.nextRole)}
+            {words.confirmLabel}
           </Button>
         </DialogFooter>
       </DialogContent>

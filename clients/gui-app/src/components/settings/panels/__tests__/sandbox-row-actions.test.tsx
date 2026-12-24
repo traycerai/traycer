@@ -1,3 +1,7 @@
+import {
+  pressPriced,
+  pressSeenOffer,
+} from "@/components/sandboxes/__tests__/press-priced";
 import { AutomationTerminalPane } from "@/components/home/terminal-panel/automation-terminal-pane";
 import {
   afterEach,
@@ -11,6 +15,7 @@ import {
 import type { ReactElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  fireEvent,
   act,
   cleanup,
   render,
@@ -1120,7 +1125,7 @@ describe("<SandboxRowActions />", () => {
         expect(client.isFetching()).toBe(0);
       });
 
-      await userEvent.click(screen.getByTestId("sandbox-row-open-terminal"));
+      pressPriced(() => screen.getByTestId("sandbox-row-open-terminal"));
 
       await waitFor(() => {
         expect(automation.openSandboxAutomation).toHaveBeenCalledWith({
@@ -1252,7 +1257,7 @@ describe("<SandboxRowActions />", () => {
           );
         });
 
-        await userEvent.click(screen.getByTestId("sandbox-row-retry"));
+        pressPriced(() => screen.getByTestId("sandbox-row-retry"));
         await userEvent.click(screen.getByTestId("sandbox-row-retry"));
         expect(automation.openSandboxAutomation).not.toHaveBeenCalled();
         expect(
@@ -1286,7 +1291,7 @@ describe("<SandboxRowActions />", () => {
           expect(automation.getSandboxAutomation).toHaveBeenCalledTimes(1);
         });
 
-        await userEvent.click(screen.getByTestId("sandbox-row-retry"));
+        pressPriced(() => screen.getByTestId("sandbox-row-retry"));
         answer({ kind: "network-error", detail: "offline" });
         const alert = await screen.findByRole("alert");
         expect(alert.textContent).toContain(
@@ -1297,7 +1302,7 @@ describe("<SandboxRowActions />", () => {
         automation.getSandboxAutomation.mockImplementation(() =>
           Promise.resolve(answerWith([podAt(1), podAt(2)])),
         );
-        await userEvent.click(screen.getByTestId("sandbox-row-retry"));
+        pressPriced(() => screen.getByTestId("sandbox-row-retry"));
 
         await waitFor(() => {
           expect(automation.openSandboxAutomation).toHaveBeenCalledTimes(1);
@@ -1328,7 +1333,7 @@ describe("<SandboxRowActions />", () => {
           expect(automation.getSandboxAutomation).toHaveBeenCalledTimes(1);
         });
 
-        await userEvent.click(screen.getByTestId("sandbox-row-retry"));
+        pressPriced(() => screen.getByTestId("sandbox-row-retry"));
         answer(
           answerWith([{ ...podAt(1), sandbox: { ...row, id: "sbx-other" } }]),
         );
@@ -1352,7 +1357,7 @@ describe("<SandboxRowActions />", () => {
         await waitFor(() => {
           expect(automation.getSandboxAutomation).toHaveBeenCalledTimes(1);
         });
-        await userEvent.click(screen.getByTestId("sandbox-row-retry"));
+        pressPriced(() => screen.getByTestId("sandbox-row-retry"));
 
         act(() => {
           useAuthStore.setState({
@@ -1927,5 +1932,44 @@ describe("<SandboxRowActions /> a team pod's row", () => {
     expect(screen.getByRole("alertdialog").textContent).toBe(
       "Destroy Auto (Pod 2)?",
     );
+  });
+});
+
+describe("<SandboxRowActions /> what a Settings row's Resume asks", () => {
+  function renderResting(summary: SandboxSummary): void {
+    renderRow(
+      <SandboxRowActions
+        pod={null}
+        summary={summary}
+        configuration={{ kind: "personal" }}
+        credits={{ kind: "personal" }}
+        unreachable={false}
+        frozenOffersAddCredits={false}
+        now={Date.now()}
+        settingsFailed={false}
+      />,
+    );
+  }
+
+  it("resumes on one press where the row names the price", () => {
+    renderResting(sandboxSummaryFixture({ state: "suspended" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect(verbMutate).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("sandbox-wake-offer")).toBeNull();
+  });
+
+  it("asks first where the row has no price", () => {
+    renderResting(
+      sandboxSummaryFixture({ state: "suspended", priceMcPerHour: null }),
+    );
+    const resume = (): HTMLElement =>
+      screen.getByRole("button", { name: "Resume" });
+    fireEvent.click(resume());
+    expect(screen.getByTestId("sandbox-wake-offer").textContent).toContain(
+      "Its price isn't known here.",
+    );
+    expect(verbMutate).not.toHaveBeenCalled();
+    pressSeenOffer(resume);
+    expect(verbMutate).toHaveBeenCalledTimes(1);
   });
 });

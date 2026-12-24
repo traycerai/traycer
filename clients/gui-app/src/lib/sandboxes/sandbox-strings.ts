@@ -600,6 +600,19 @@ export const SANDBOX_SIZES_NOT_LOADED = "Sizes and regions couldn't be loaded.";
 export const SANDBOX_NOT_STARTED_YET =
   "Nothing has started. Press again to start at this price.";
 
+/** Under `sandboxPriceUnknownLine`, which a press brought up. */
+export const SANDBOX_NOT_STARTED_UNPRICED =
+  "Nothing has started. Press again to start it anyway.";
+
+/** What waking a sandbox does where its price can't be said. */
+export function sandboxPriceUnknownLine(
+  configuration: SandboxConfigurationCopy | null,
+): string {
+  const payer =
+    configuration === null ? "" : ` that ${usesCreditsClause(configuration)}`;
+  return `This starts a paid sandbox${payer}. Its price isn't known here.`;
+}
+
 /** The sizes answered with no price, so a press started nothing. */
 export const SANDBOX_PRICE_NOT_LOADED =
   "The price couldn't be loaded, so nothing was started.";

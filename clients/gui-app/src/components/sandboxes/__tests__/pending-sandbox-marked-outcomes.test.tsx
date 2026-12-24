@@ -34,6 +34,7 @@ import {
   HostRequestAbortedError,
   HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { pressSeenOffer } from "@/components/sandboxes/__tests__/press-priced";
 
 function chatClosedRefusal(): HostRpcError {
   return new HostRpcError({
@@ -315,6 +316,31 @@ describe("a marked claimed row's create outcome, recorded by main", () => {
     expect(markedRuns()).toHaveLength(0);
     expect(pendingDispatchInFlight(row.id)).toBe(false);
     expect(writesTo(row.pendingKey)).toEqual([]);
+  });
+
+  it("shows what waking costs on the first Retry over a resting sandbox, and retries on a later one", async () => {
+    const row = await seedMarkedClaim("sending", false);
+    mocks.sandboxes = mocks.sandboxes.map((sandbox) => ({
+      ...sandbox,
+      state: "stopped" as const,
+    }));
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+    const retry = () => screen.getByTestId("pending-sandbox-dispatch-retry");
+    await screen.findByTestId("pending-sandbox-dispatch-retry");
+
+    fireEvent.click(retry());
+
+    expect(screen.getByTestId("sandbox-wake-offer").textContent).toContain(
+      "Nothing has started.",
+    );
+    expect(writesTo(row.retryKey)).toEqual([]);
+
+    pressSeenOffer(retry);
+
+    await waitFor(() => {
+      expect(writesTo(row.retryKey)).toEqual(["put-retry"]);
+    });
   });
 
   it("consumes no Retry that is absent or already handled", async () => {

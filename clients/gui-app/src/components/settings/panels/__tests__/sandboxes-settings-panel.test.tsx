@@ -1,3 +1,7 @@
+import {
+  pressPriced,
+  pressSeenOffer,
+} from "@/components/sandboxes/__tests__/press-priced";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 import {
   nextListRead,
@@ -4223,7 +4227,8 @@ describe("<SandboxesSettingsPanel />", () => {
     }
 
     async function clickRetryHeldInLookup(binding: FakeSandboxBinding) {
-      await userEvent.click(await screen.findByTestId("sandbox-row-retry"));
+      const retry = await screen.findByTestId("sandbox-row-retry");
+      pressPriced(() => retry);
       await waitFor(() => {
         expect(binding.auth.getSandboxAutomation).toHaveBeenCalled();
       });
@@ -4282,7 +4287,7 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(remountedRetry.disabled).toBe(false);
       expect(screen.queryByRole("alert")).toBeNull();
 
-      await userEvent.click(remountedRetry);
+      pressPriced(() => remountedRetry);
       answerLookup();
       await waitFor(() => {
         expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1);
@@ -4451,13 +4456,51 @@ describe("<SandboxesSettingsPanel />", () => {
       ).toBeNull();
     });
 
+    it.each(["personal", "team"] as const)(
+      "asks before opening a %s unstarted Automations host, whose price isn't known",
+      (kind) => {
+        if (kind === "team") {
+          mocks.configurations = [
+            { kind: "personal" },
+            {
+              kind: "team",
+              teamId: "team-1",
+              teamName: "Acme",
+              environmentId: TEAM_ENV,
+            },
+          ];
+          host.environments = [
+            descriptor(PERSONAL_ENV, "user", "u1", "owner"),
+            descriptor(TEAM_ENV, "organization", "team-1", "editor"),
+          ];
+          useSettingsEnvironmentPickStore.setState({
+            pick: { kind: "team", environmentId: TEAM_ENV },
+          });
+        }
+        mocks.automation = NOT_CREATED;
+        renderPanel([]);
+        const button = () =>
+          within(unstarted()).getByRole("button", { name: "Open terminal" });
+
+        fireEvent.click(button());
+
+        expect(useLandingPanelStore.getState().placeholder).toBeNull();
+        expect(mocks.close).not.toHaveBeenCalled();
+        expect(screen.getByTestId("sandbox-wake-offer").textContent).toContain(
+          "Its price isn't known here.",
+        );
+        pressSeenOffer(button);
+        expect(useLandingPanelStore.getState().placeholder).not.toBeNull();
+      },
+    );
+
     it("reserves the first terminal pane and closes Settings before Automations enrollment", () => {
       mocks.automation = NOT_CREATED;
       renderPanel([row("sbx-a", {})]);
       const button = within(unstarted()).getByRole("button", {
         name: "Open terminal",
       });
-      fireEvent.click(button);
+      pressPriced(() => button);
       const pending = useLandingPanelStore.getState().placeholder;
       expect(pending?.automation).toMatchObject({
         existing: null,
@@ -4470,7 +4513,7 @@ describe("<SandboxesSettingsPanel />", () => {
       });
       // Network work belongs to the pane, which this Settings test does not mount.
       expect(mocks.openAutomation).not.toHaveBeenCalled();
-      fireEvent.click(button);
+      pressPriced(() => button);
       expect(useLandingPanelStore.getState().placeholder).toBe(pending);
       expect(mocks.close).toHaveBeenCalledTimes(1);
       expect(
@@ -4481,7 +4524,7 @@ describe("<SandboxesSettingsPanel />", () => {
     it("keeps the pane request through row replacement and Settings unmount", () => {
       mocks.automation = NOT_CREATED;
       const panel = renderUi(<SandboxesSettingsPanel />);
-      fireEvent.click(
+      pressPriced(() =>
         within(unstarted()).getByRole("button", { name: "Open terminal" }),
       );
       const pending = useLandingPanelStore.getState().placeholder;

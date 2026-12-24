@@ -1,3 +1,4 @@
+import type { SandboxWakeGuard } from "@/hooks/sandboxes/use-sandbox-wake-guard";
 import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import type { BrowserLinkSelection } from "@/lib/browser-view/tiles/window-focus-restore";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -153,6 +154,7 @@ import { landingPaneAnchorDraftIds } from "./landing-pane-anchor-store";
 import {
   openLandingStagedTerminal,
   useStagedSandboxRunner,
+  useAdmitsStagedStart,
 } from "@/components/composer/use-staged-sandbox-send";
 import { useLandingDraftSandboxSurfaceKey } from "@/hooks/sandboxes/use-landing-draft-sandbox-surface-key";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
@@ -1057,6 +1059,8 @@ export function LandingTerminalPanel(): ReactNode {
   const noPoolComputer = usePoolComputerUnavailable(target.hostId);
   const hasTerminalStage =
     stageTakingTerminal(useStagedSandbox(composerSurfaceKey)) !== null;
+  const { admitsStart, guard: startGuard } =
+    useAdmitsStagedStart(composerSurfaceKey);
   const terminalDisabledOnPool = landingTerminalLaunchBlocked(
     noPoolComputer,
     hasTerminalStage,
@@ -1068,6 +1072,7 @@ export function LandingTerminalPanel(): ReactNode {
     // the terminal opens on the handoff. Never on the host the composer falls
     // back to meanwhile, and no new-tab chooser is left waiting for it. A
     // staged sandbox that is up already opens it there now.
+    if (!admitsStart()) return;
     const ask = openLandingStagedTerminal(
       composerSurfaceKey,
       windowSurfaceKey,
@@ -1131,6 +1136,7 @@ export function LandingTerminalPanel(): ReactNode {
       placeholderInstanceId: claimedRow,
     };
   }, [
+    admitsStart,
     capture,
     claimAskedRow,
     composerSurfaceKey,
@@ -1985,6 +1991,7 @@ export function LandingTerminalPanel(): ReactNode {
           onRevealAndCreate={
             hostStarting || onPool ? null : revealAndCreateTerminal
           }
+          startPresses={startGuard.boxPresses}
           onPickNewTabKind={pickNewTabKind}
           onDismissPlaceholder={dismissPlaceholder}
           browserDisabledReason={browserDisabledReason}
@@ -2038,6 +2045,8 @@ interface LandingTerminalPanelContentsProps {
   /** The "+", the empty-strip double-click and `tab.new`: open the chooser. */
   readonly onOpenNewTab: (() => void) | null;
   readonly onRevealAndCreate: (() => void) | null;
+  /** For the panel, whose buttons may start the composer's staged sandbox. */
+  readonly startPresses: SandboxWakeGuard["boxPresses"];
   readonly onPickNewTabKind: (kind: LandingNewTabKind) => void;
   readonly onDismissPlaceholder: () => void;
   /** Why the chooser's Browser card cannot be picked, or `null`. */
@@ -2209,6 +2218,7 @@ function LandingTerminalPanelContents(
         ref={panelRef}
         data-landing-terminal-panel
         data-testid="landing-terminal-panel"
+        {...props.startPresses}
         data-open={props.panelOpen ? "true" : "false"}
         className={cn(
           "flex h-full min-h-0 shrink-0 flex-col overflow-hidden",

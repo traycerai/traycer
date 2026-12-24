@@ -237,6 +237,9 @@ export function useAutomationTerminalPaneOpen(
   };
   return {
     run,
+    /** `run` wakes or creates the sandbox: no attempt has it awake. */
+    wakes: attempt.hostId === null || readinessFailed,
+    sandboxId: attempt.sandboxId,
     starting,
     failureCode: failureCode ?? retryCode,
     hostId: activeAttempt?.hostId ?? request.existing?.hostId ?? null,

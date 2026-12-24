@@ -1,3 +1,4 @@
+import type { SandboxWakeCost } from "@/lib/sandboxes/sandbox-wake-cost";
 import {
   HOST_FROZEN_WORD,
   HOST_SANDBOX_STATE_WORDS,
@@ -8,6 +9,7 @@ import {
   hostChoiceWakeLabel,
   hostChoiceWakeTermsKey,
   type HostChoiceMode,
+  hostChoiceWakeOffer,
 } from "./host-choice-consequence";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
@@ -42,6 +44,8 @@ export interface HostChoice {
   readonly wakeLabel?: string | null;
   /** What the row shows for a wake. The terms stay in `wakeLabel`, for the card and assistive tech. */
   readonly wakeCue?: string | null;
+  /** What picking this row starts paying for; the row names it where it is priced. */
+  readonly wakeOffer?: SandboxWakeCost | null;
   /** Reuse the scoped row. Only the inspected choice needs its facts formatted. */
   readonly info?: {
     readonly host: HostScopeOption;
@@ -238,6 +242,7 @@ export function hostChoice(
     ),
     wakeLabel,
     wakeCue: wakeLabel === null ? null : WAKE_CUE,
+    wakeOffer: wakeLabel === null ? null : hostChoiceWakeOffer(host),
     detail,
     info: {
       host,

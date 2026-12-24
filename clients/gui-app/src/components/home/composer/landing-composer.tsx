@@ -1,3 +1,4 @@
+import { SandboxSendBox } from "@/components/sandboxes/sandbox-send-box";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
@@ -1471,7 +1472,10 @@ function ComputerLandingComposer(
     modelName: chipModel,
     active: activityEnabled && workspaceGate.stagedAhead,
     chooseAnotherHostLabel,
-    onOpenTerminalInstead: openStagedTerminal,
+    onOpenTerminalInstead: () => {
+      stagedSend.startGuard.takePress();
+      if (stagedSend.admitsStart()) openStagedTerminal();
+    },
     onChooseAnotherHost: () => {
       letGoOfPickedSandbox(composerSurfaceKey, null);
       void useStagedSandboxStore
@@ -1629,6 +1633,7 @@ function ComputerLandingComposer(
     captureRetryAuthority: (ownerId) => retryAuthorityRef.current(ownerId),
     chooseAnotherHostLabel,
   });
+  const { takePress: takeStartPress } = stagedSend.startGuard;
   const {
     noteEdit: noteSandboxEdit,
     line: sandboxChoice,
@@ -1867,6 +1872,7 @@ function ComputerLandingComposer(
       scope: ManualSendAuthority | null,
     ): Promise<boolean> => {
       if (stagedSubmitAttempt.current !== null) return Promise.resolve(false);
+      if (!stagedSend.admitsStart()) return Promise.resolve(false);
       const attempt = Symbol();
       stagedSubmitAttempt.current = attempt;
       const leases: GuardedDraftSnapshotLease[] = [];
@@ -2638,6 +2644,7 @@ function ComputerLandingComposer(
   /** Whether the submit went ahead. */
   const handleSubmit = useCallback((): boolean | Promise<boolean> => {
     if (!canSubmit || stagedHandoffRetryBusy(composerSurfaceKey)) return false;
+    takeStartPress();
     const authority = captureManualAuthority(true);
     const stage = readStagedSandbox(composerSurfaceKey);
     if (stage === null && resolvedHostId !== null) {
@@ -2693,6 +2700,7 @@ function ComputerLandingComposer(
     resolvedHostId,
     runtime,
     toolbarStore,
+    takeStartPress,
   ]);
 
   useLayoutEffect(() => {
@@ -2783,119 +2791,121 @@ function ComputerLandingComposer(
       sandboxPicker={sandboxPicker}
     >
       {prestart.connection}
-      <ComposerBody
-        pickerStore={pickerStore}
-        editorRef={editorRef}
-        toolbarStore={toolbarStore}
-        chatEditorIsActive={activityEnabled}
-        // Long prompts scroll inside the shared editor cap, min(50vh, 15rem).
-        editorClassName={LANDING_COMPOSER_EDITOR_CLASSNAME}
-        initialContent={initialContent}
-        initialSelection={initialSelection}
-        canSubmit={canSubmit}
-        isSubmitting={isSubmitting}
-        editorReadOnly={false}
-        attachmentPending={attachmentPending}
-        workspaceDisabledHint={submitBlockedHint}
-        placeholder={null}
-        header={
-          <NewTaskIdeas
-            boxHoldsAnything={boxHoldsAnything(runtimeState.content)}
-            editorBusy={mutationsDisabled}
-            onPick={pickIdea}
-          />
-        }
-        toolbarLayout={isMobile ? "collapsed" : "full"}
-        expansion={composerExpansion}
-        topBanner={
-          <>
-            {stagedSend.line}
-            <ComposerHostNotice
-              notice={notice.shown}
-              pendingNotice={stagedCatalogueNotice}
-              onDismiss={notice.dismiss}
+      <SandboxSendBox guard={stagedSend.startGuard}>
+        <ComposerBody
+          pickerStore={pickerStore}
+          editorRef={editorRef}
+          toolbarStore={toolbarStore}
+          chatEditorIsActive={activityEnabled}
+          // Long prompts scroll inside the shared editor cap, min(50vh, 15rem).
+          editorClassName={LANDING_COMPOSER_EDITOR_CLASSNAME}
+          initialContent={initialContent}
+          initialSelection={initialSelection}
+          canSubmit={canSubmit}
+          isSubmitting={isSubmitting}
+          editorReadOnly={false}
+          attachmentPending={attachmentPending}
+          workspaceDisabledHint={submitBlockedHint}
+          placeholder={null}
+          header={
+            <NewTaskIdeas
+              boxHoldsAnything={boxHoldsAnything(runtimeState.content)}
+              editorBusy={mutationsDisabled}
+              onPick={pickIdea}
             />
-            <LandingTeamChatLine owner={owner} />
+          }
+          toolbarLayout={isMobile ? "collapsed" : "full"}
+          expansion={composerExpansion}
+          topBanner={
+            <>
+              {stagedSend.line}
+              <ComposerHostNotice
+                notice={notice.shown}
+                pendingNotice={stagedCatalogueNotice}
+                onDismiss={notice.dismiss}
+              />
+              <LandingTeamChatLine owner={owner} />
 
-            {profileEligibility.disabled ? (
-              <ProfileDisabledBanner
-                profileLabel={profileEligibility.profileLabel}
-                enablePending={profileEligibility.enablePending}
-                onEnableProfile={profileEligibility.enableProfile}
-                onChooseProfile={() => {
-                  toggleActiveModelPicker();
-                }}
-              />
-            ) : null}
-            {profileEligibility.disabled ? null : (
-              <LandingReauthBanner
-                gate={reauthGate}
-                hostId={resolvedHostId}
-                onContinueOnAmbient={() =>
-                  commitProfileSelection(toolbarStore, null)
-                }
-              />
-            )}
-            {!profileEligibility.disabled &&
-            !reauthGate.signedOut &&
-            rateLimitPrompt.kind === "visible" ? (
-              <ProfileRateLimitSwitchBanner
-                key={rateLimitPrompt.warningKey}
-                harnessId={harnessId}
-                providerId={rateLimitPrompt.providerId}
-                severity={rateLimitPrompt.severity}
-                limitedFamilies={rateLimitPrompt.limitedFamilies}
-                current={rateLimitPrompt.current}
-                profiles={rateLimitPrompt.profiles}
-                destinations={rateLimitPrompt.destinations}
-                primaryTarget={rateLimitPrompt.primaryTarget}
-                probeTarget={rateLimitPrompt.probeTarget}
-                // The composer's resolved host (pin, else effective), matching
-                // the `hostId` this surface hands `ComposerBody` below - so the
-                // usage sidecar / R-key refresh reads the machine the turn will
-                // actually run on.
-                runTargetHostId={resolvedHostId}
-                onSwitchProfile={onSwitchRateLimitedProfile}
-                affectedChatCount={0}
-                onSwitchProfileForTask={noopSwitchProfileForTask}
-                onDismiss={rateLimitPrompt.dismiss}
-              />
-            ) : null}
-          </>
-        }
-        draftsControl={
-          <ComposerDraftsControl
-            scope={{ surface: "landing", activeDraftId: draftId }}
-            hostId={resolvedHostId}
-            pickerStore={pickerStore}
-            editorRef={editorRef}
-            // The rail is no longer chat-mode-only, so the Cmd+S owner is
-            // the surface being edited, whichever composer mode it is in.
-            active={activityEnabled}
-          />
-        }
-        attachmentsStrip={
-          <LandingComposerAttachmentStrip
-            content={runtimeState.content}
-            onRemoveImage={handleRemoveImage}
-            hostId={resolvedHostId}
-          />
-        }
-        workspaceControls={props.workspaceControls(mutationsDisabled)}
-        dictationControl={dictationControl}
-        dictationPreparing={dictationPreparing}
-        paste={paste}
-        hasPastedImageBytes={hasLandingImageBytes}
-        ingestPastedComposerImages={ingestPastedComposerImages}
-        onEditorReady={handleEditorReady}
-        // A staged sandbox can take the send before its host exists.
-        hostId={resolvedHostId}
-        terminalLoginSurface={terminalLoginSurface}
-        onSubmit={handleSubmit}
-        onDocumentChange={handleDocumentChange}
-        onAuthoredDocumentChange={handleAuthoredDocumentChange}
-        onSelectionChange={handleSelectionChange}
-      />
+              {profileEligibility.disabled ? (
+                <ProfileDisabledBanner
+                  profileLabel={profileEligibility.profileLabel}
+                  enablePending={profileEligibility.enablePending}
+                  onEnableProfile={profileEligibility.enableProfile}
+                  onChooseProfile={() => {
+                    toggleActiveModelPicker();
+                  }}
+                />
+              ) : null}
+              {profileEligibility.disabled ? null : (
+                <LandingReauthBanner
+                  gate={reauthGate}
+                  hostId={resolvedHostId}
+                  onContinueOnAmbient={() =>
+                    commitProfileSelection(toolbarStore, null)
+                  }
+                />
+              )}
+              {!profileEligibility.disabled &&
+              !reauthGate.signedOut &&
+              rateLimitPrompt.kind === "visible" ? (
+                <ProfileRateLimitSwitchBanner
+                  key={rateLimitPrompt.warningKey}
+                  harnessId={harnessId}
+                  providerId={rateLimitPrompt.providerId}
+                  severity={rateLimitPrompt.severity}
+                  limitedFamilies={rateLimitPrompt.limitedFamilies}
+                  current={rateLimitPrompt.current}
+                  profiles={rateLimitPrompt.profiles}
+                  destinations={rateLimitPrompt.destinations}
+                  primaryTarget={rateLimitPrompt.primaryTarget}
+                  probeTarget={rateLimitPrompt.probeTarget}
+                  // The composer's resolved host (pin, else effective), matching
+                  // the `hostId` this surface hands `ComposerBody` below - so the
+                  // usage sidecar / R-key refresh reads the machine the turn will
+                  // actually run on.
+                  runTargetHostId={resolvedHostId}
+                  onSwitchProfile={onSwitchRateLimitedProfile}
+                  affectedChatCount={0}
+                  onSwitchProfileForTask={noopSwitchProfileForTask}
+                  onDismiss={rateLimitPrompt.dismiss}
+                />
+              ) : null}
+            </>
+          }
+          draftsControl={
+            <ComposerDraftsControl
+              scope={{ surface: "landing", activeDraftId: draftId }}
+              hostId={resolvedHostId}
+              pickerStore={pickerStore}
+              editorRef={editorRef}
+              // The rail is no longer chat-mode-only, so the Cmd+S owner is
+              // the surface being edited, whichever composer mode it is in.
+              active={activityEnabled}
+            />
+          }
+          attachmentsStrip={
+            <LandingComposerAttachmentStrip
+              content={runtimeState.content}
+              onRemoveImage={handleRemoveImage}
+              hostId={resolvedHostId}
+            />
+          }
+          workspaceControls={props.workspaceControls(mutationsDisabled)}
+          dictationControl={dictationControl}
+          dictationPreparing={dictationPreparing}
+          paste={paste}
+          hasPastedImageBytes={hasLandingImageBytes}
+          ingestPastedComposerImages={ingestPastedComposerImages}
+          onEditorReady={handleEditorReady}
+          // A staged sandbox can take the send before its host exists.
+          hostId={resolvedHostId}
+          terminalLoginSurface={terminalLoginSurface}
+          onSubmit={handleSubmit}
+          onDocumentChange={handleDocumentChange}
+          onAuthoredDocumentChange={handleAuthoredDocumentChange}
+          onSelectionChange={handleSelectionChange}
+        />
+      </SandboxSendBox>
       {sandboxChoice}
     </ComposerStagedSurfaceKeyProvider>
   );

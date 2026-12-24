@@ -1,3 +1,4 @@
+import { pressPriced } from "@/components/sandboxes/__tests__/press-priced";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import {
@@ -1719,7 +1720,7 @@ describe("verbs", () => {
     });
     renderCard(sandboxOf("stopped", false, {}));
 
-    fireEvent.click(screen.getByTestId("sandbox-card-start"));
+    pressPriced(() => screen.getByTestId("sandbox-card-start"));
 
     expect(
       await screen.findByText(
@@ -1735,7 +1736,7 @@ describe("verbs", () => {
     });
     renderCard(sandboxOf("suspended", false, {}));
 
-    fireEvent.click(screen.getByTestId("sandbox-card-resume"));
+    pressPriced(() => screen.getByTestId("sandbox-card-resume"));
 
     expect(
       await screen.findByText(
@@ -1751,7 +1752,7 @@ describe("verbs", () => {
     });
     renderCard(sandboxOf("stopped", false, {}));
 
-    fireEvent.click(screen.getByTestId("sandbox-card-start"));
+    pressPriced(() => screen.getByTestId("sandbox-card-start"));
 
     expect((await screen.findByRole("alert")).textContent).toContain(
       `Couldn't start ${NAME}. Couldn't complete the sandbox action.`,

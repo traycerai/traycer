@@ -1,3 +1,4 @@
+import { stagedStartCost } from "@/lib/sandboxes/sandbox-wake-cost";
 import {
   afterEach,
   beforeEach,
@@ -104,6 +105,7 @@ const ACTIONS: SandboxSetupLineActions = {
 /** Never stoppable, never resting: the title order's queued branch decides. */
 const FACTS: SandboxSetupLineFacts = {
   costLine: "",
+  startCost: stagedStartCost("stage", { kind: "personal" }, null, ""),
   regionLabel: "US East",
   shapeLabel: "2 vCPU · 4 GB",
   smallerShapeAffordable: false,

@@ -1,5 +1,15 @@
+import {
+  pressPriced,
+  pressSeenOffer,
+} from "@/components/sandboxes/__tests__/press-priced";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
   SandboxAutomationOpenTarget,
@@ -325,7 +335,14 @@ describe("opening a terminal on a specific team pod", () => {
     expect(network.openSandboxAutomation).not.toHaveBeenCalled();
 
     podsAnswer = () => Promise.resolve(answer([podOne, podTwo]));
-    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const retry = () => screen.getByRole("button", { name: "Retry" });
+    fireEvent.click(retry());
+    // A team's sandbox to wake: the first press only says what it costs.
+    expect(screen.getByTestId("sandbox-wake-offer").textContent).toContain(
+      "Its price isn't known here.",
+    );
+    expect(network.openSandboxAutomation).not.toHaveBeenCalled();
+    pressSeenOffer(retry);
     await waitFor(() => {
       expect(useLandingPanelStore.getState().tabs).toHaveLength(1);
     });
@@ -353,7 +370,7 @@ describe("opening a terminal on a specific team pod", () => {
     expect(network.openSandboxAutomation).not.toHaveBeenCalled();
 
     podsAnswer = () => Promise.resolve(answer([podOne, podTwo]));
-    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    pressPriced(() => screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => {
       expect(useLandingPanelStore.getState().tabs).toHaveLength(1);
     });

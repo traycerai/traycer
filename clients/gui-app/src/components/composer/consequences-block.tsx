@@ -1,4 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { SandboxWakeOffer } from "@/components/sandboxes/sandbox-wake-offer";
+import { usePaidStartGuard } from "@/hooks/sandboxes/use-sandbox-wake-guard";
+import { stagedStartCost } from "@/lib/sandboxes/sandbox-wake-cost";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useConfigurationBillingUrl } from "@/hooks/sandboxes/use-configuration-billing-url";
@@ -96,6 +99,18 @@ function ConsequencesBlockBody(props: {
   const clauses = consequenceClauses(props.input);
   // The standing cost keeps its funding context when the block is open.
   const price = priceClause(props.input);
+  const startCost = useMemo(
+    () =>
+      stagedStartCost(
+        props.subject,
+        props.input.configuration,
+        props.input.price,
+        price.text,
+      ),
+    [price.text, props.input.configuration, props.input.price, props.subject],
+  );
+  const guard = usePaidStartGuard(startCost, true);
+  const { onOpenTerminalInstead } = props;
   const rest = clauses.filter((clause) => clause.kind !== "price");
   return (
     <div
@@ -140,12 +155,16 @@ function ConsequencesBlockBody(props: {
             variant="link"
             size="inline-xs"
             data-testid="consequences-open-terminal-instead"
-            onClick={props.onOpenTerminalInstead}
+            {...guard.presses}
+            onClick={() => {
+              if (guard.admits()) onOpenTerminalInstead?.();
+            }}
           >
             {OPEN_TERMINAL_INSTEAD}
           </Button>
         )}
       </p>
+      <SandboxWakeOffer offer={guard.offer} />
       <p className="m-0" data-testid="consequences-setup-charges">
         {SANDBOX_SETUP_CHARGES}
       </p>

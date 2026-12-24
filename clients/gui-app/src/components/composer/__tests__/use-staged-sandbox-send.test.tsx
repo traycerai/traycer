@@ -129,6 +129,7 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { pressPriced } from "@/components/sandboxes/__tests__/press-priced";
 
 const mocks = vi.hoisted(() => ({
   runVerb: vi.fn<(verb: SandboxLifecycleVerb) => Promise<SandboxVerbOutcome>>(),
@@ -836,7 +837,7 @@ describe("useStagedSandboxSend's setup line", () => {
     });
     mount(vi.fn());
 
-    fireEvent.click(screen.getByTestId("sandbox-setup-retry"));
+    pressPriced(() => screen.getByTestId("sandbox-setup-retry"));
 
     expect(screen.queryByTestId("sandbox-setup-retry-creation")).toBeNull();
     expect(mocks.runStagedSandbox).toHaveBeenCalledWith(
@@ -1180,7 +1181,7 @@ describe("useStagedSandboxSend's line after a refusal", () => {
     stageRefused({ kind: "unverified" });
     mount(vi.fn());
 
-    fireEvent.click(screen.getByTestId("sandbox-refusal-retry"));
+    pressPriced(() => screen.getByTestId("sandbox-refusal-retry"));
 
     expect(mocks.runStagedSandbox).toHaveBeenCalledWith(
       SURFACE,
@@ -3414,7 +3415,7 @@ describe("useStagedSandboxSend after the sending tab is gone", () => {
       sendTaken: false,
     });
 
-    fireEvent.click(screen.getByTestId("sandbox-refusal-retry"));
+    pressPriced(() => screen.getByTestId("sandbox-refusal-retry"));
     expect(readStagedSandbox(SURFACE)).toMatchObject({
       ownerId: "tab-b",
       sendTaken: true,
@@ -3566,7 +3567,7 @@ describe("useStagedSandboxSend after the start page draft that sent is closed", 
     await afterCommit();
 
     // B presses Retry and the sandbox comes up.
-    fireEvent.click(screen.getByTestId("sandbox-refusal-retry"));
+    pressPriced(() => screen.getByTestId("sandbox-refusal-retry"));
     await waitFor(() => {
       expect(readStagedSandbox(SURFACE)).toBeNull();
     });

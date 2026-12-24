@@ -1,3 +1,4 @@
+import { stagedStartCost } from "@/lib/sandboxes/sandbox-wake-cost";
 import { usePoolSandboxDefault } from "@/components/composer/use-pool-sandbox-default";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
@@ -1662,6 +1663,7 @@ describe("useSandboxStaging New rows", () => {
     };
     const facts: SandboxSetupLineFacts = {
       costLine: "",
+      startCost: stagedStartCost("stage", { kind: "personal" }, null, ""),
       regionLabel: "US East",
       shapeLabel: "2 vCPU · 4 GB",
       smallerShapeAffordable: false,

@@ -1230,6 +1230,19 @@ function RowStatusBadge({ children }: { readonly children: string }) {
   );
 }
 
+/** What `useBrowserHostCommandGuard` reads off a row. */
+function browserHostRowData(item: CommandItemShape): {
+  readonly "data-browser-host-choice"?: "true";
+  readonly "data-asks-again"?: boolean;
+} {
+  return item.browserHostGestureKey === undefined
+    ? {}
+    : {
+        "data-browser-host-choice": "true",
+        "data-asks-again": item.asksAgain || undefined,
+      };
+}
+
 /** Browser link destinations can wake a paid sandbox. Keep the terms visible at narrow widths. */
 function BrowserHostDetails(props: {
   readonly item: CommandItemShape;
@@ -1259,9 +1272,7 @@ function FlatSubpageRows(props: {
   return props.items.map((item) => (
     <PaletteItemRow
       key={item.browserHostGestureKey ?? item.id}
-      data-browser-host-choice={
-        item.browserHostGestureKey === undefined ? undefined : "true"
-      }
+      {...browserHostRowData(item)}
       value={rowValue(openerRows, item)}
       keywords={[...item.keywords]}
       disabled={item.disabled === true}
@@ -1802,9 +1813,7 @@ function OpenerDeepResultRow(props: {
   return (
     <PaletteItemRow
       key={item.browserHostGestureKey}
-      data-browser-host-choice={
-        item.browserHostGestureKey === undefined ? undefined : "true"
-      }
+      {...browserHostRowData(item)}
       value={row.key}
       aria-label={
         meta !== undefined

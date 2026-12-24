@@ -19,7 +19,17 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { pressSeenOffer } from "@/components/sandboxes/__tests__/press-priced";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { EpicAttachment } from "@/hooks/epic/use-epic-attach-environment-mutation";
@@ -84,19 +94,27 @@ const dialogMocks = vi.hoisted(() => ({
     | { readonly kind: "personal" }
     | { readonly kind: "team"; readonly teamName: string },
   openProviders: vi.fn<() => void>(),
+  /** Whether the catalogue names a price for the staged sandbox. */
+  priced: true,
 }));
 
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: null, refetch: dialogMocks.refetchAuthUser }),
 }));
 
-vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
-  useSandboxCatalogue: () => ({
-    data: { providers: [] },
-    isFetching: false,
-    isError: false,
-  }),
-}));
+vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", async () => {
+  const { budgetCatalogue } =
+    await import("@/lib/sandboxes/__tests__/sandbox-catalogue-fixture");
+  const priced = budgetCatalogue(480_000);
+  const unpriced = { providers: [] };
+  return {
+    useSandboxCatalogue: () => ({
+      data: dialogMocks.priced ? priced : unpriced,
+      isFetching: false,
+      isError: false,
+    }),
+  };
+});
 
 vi.mock("@/hooks/environment/use-environment-reads", () => ({
   useEnvironmentStatusRead: () => ({
@@ -565,6 +583,7 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
     dialogMocks.attachCalls.length = 0;
     dialogMocks.attachRequests.length = 0;
     dialogMocks.attachAnswers = true;
+    dialogMocks.priced = true;
     dialogMocks.stagingSeen.length = 0;
     dialogMocks.selectHost = null;
     dialogMocks.harnessAvailable = true;
@@ -715,6 +734,66 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
     expect(readStagedSandbox(pendingSendSurfaceKey(send.id))?.target).toEqual(
       NEW_SANDBOX,
     );
+  });
+
+  it("asks for a second Fork where the sandbox's price is not known, and starts nothing on the first", async () => {
+    dialogMocks.priced = false;
+    dialogMocks.publication = { kind: "covered" };
+    const asked = vi.spyOn(toast, "info");
+    onTestFinished(() => asked.mockRestore());
+    renderStaged(NEW_SANDBOX);
+    fillTitle();
+
+    fireEvent.click(forkButton());
+
+    expect(asked).toHaveBeenCalledExactlyOnceWith(
+      "This starts a paid sandbox that uses your credits. Its price isn't known here.",
+      expect.objectContaining({
+        description: "Nothing has started. Press again to start it anyway.",
+      }),
+    );
+    expect(forkButton().disabled).toBe(false);
+    expect(Object.values(usePendingSandboxSendStore.getState().sends)).toEqual(
+      [],
+    );
+
+    const title = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Fork agent title",
+    });
+    expect(title.value).toBe("Sibling fork");
+
+    pressSeenOffer(forkButton);
+
+    await waitFor(() => {
+      expect(dialogMocks.onOpenChange).toHaveBeenCalledWith(false);
+    });
+    expect(onlyPendingSend().request).toMatchObject({
+      kind: "fork",
+      title: "Sibling fork",
+    });
+  });
+
+  it("lets no repeat of an Enter held in the title answer the price it asked about", async () => {
+    dialogMocks.priced = false;
+    dialogMocks.publication = { kind: "covered" };
+    renderStaged(NEW_SANDBOX);
+    fillTitle();
+    const title = screen.getByRole("textbox", { name: "Fork agent title" });
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    onTestFinished(() => clock.mockRestore());
+
+    fireEvent.keyDown(title, { key: "Enter" });
+    now += 501;
+    fireEvent.keyDown(title, { key: "Enter", repeat: true });
+    // A repeat that had been admitted would have carried the first title.
+    fireEvent.change(title, { target: { value: "After release" } });
+    fireEvent.keyDown(title, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(dialogMocks.onOpenChange).toHaveBeenCalledWith(false);
+    });
+    expect(onlyPendingSend().request).toMatchObject({ title: "After release" });
   });
 
   it.each(["failed", "empty", "loading"] as const)(

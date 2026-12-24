@@ -17,6 +17,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { pressSeenOffer } from "@/components/sandboxes/__tests__/press-priced";
 import { useState, type ReactNode } from "react";
 import {
   afterEach,
@@ -562,8 +563,16 @@ async function confirmOnCard(
       name: verb === "destroy" ? "Destroy sandbox…" : label,
     }),
   );
-  // A wake acts at once, as Settings' does.
-  if (verb === "resume" || verb === "start") return;
+  // A wake asks in its own item, with its price, instead of in a dialog.
+  if (verb === "resume" || verb === "start") {
+    expect(auth.runSandboxVerb).not.toHaveBeenCalled();
+    pressSeenOffer(() =>
+      screen.getByRole("menuitem", {
+        name: new RegExp(`^${label}.*Nothing has started\\.`),
+      }),
+    );
+    return;
+  }
   const dialog = await screen.findByRole("dialog", {
     name: `${label} ${sandboxId}?`,
   });
@@ -1275,6 +1284,14 @@ describe("the sandbox card", () => {
     await userEvent.click(
       await region(sandboxId).findByRole("button", { name: "Retry" }),
     );
+    if (verb === "resume") {
+      expect(
+        region(sandboxId).getByTestId("sandbox-wake-offer").textContent,
+      ).toContain("Nothing has started.");
+      pressSeenOffer(() =>
+        region(sandboxId).getByRole("button", { name: "Retry" }),
+      );
+    }
 
     await waitFor(() =>
       expect(region(sandboxId).queryByRole("alert")).toBeNull(),

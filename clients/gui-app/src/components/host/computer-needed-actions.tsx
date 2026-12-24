@@ -1,12 +1,5 @@
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import {
-  useId,
-  useState,
-  useSyncExternalStore,
-  type KeyboardEvent,
-  type MouseEvent,
-  type ReactNode,
-} from "react";
+import { useId, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   useMutation,
   useQueryClient,
@@ -25,6 +18,7 @@ import {
 } from "@traycer/protocol/host/sandbox-control";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { isRepeatClick, usePricedPress } from "@/components/host/priced-press";
 import { ConnectComputerAction } from "@/components/host/connect-computer-action";
 import {
   DropdownMenu,
@@ -451,7 +445,7 @@ function StartSandbox(props: {
       toast.error(SANDBOX_PRICE_NOT_LOADED);
       return;
     }
-    press.priceBroughtUp();
+    press.offerBroughtUp();
     // A menu row shows its own price in the menu, not under the button.
     setPriceLoadedByPress(row === personal);
   };
@@ -484,10 +478,10 @@ function StartSandbox(props: {
       disabled={pending || personal.uncreatable}
       aria-busy={readingPrice}
       aria-describedby={offerId}
-      onPointerDown={() => press.begin(personal)}
-      onKeyDown={(event) => press.key(event, personal)}
+      onPointerDown={() => press.begin(shownOffer(personal))}
+      onKeyDown={(event) => press.key(event, shownOffer(personal))}
       onClick={(event) => {
-        const answersOffer = press.answersOffer(personal);
+        const answersOffer = press.answersOffer(shownOffer(personal));
         if (!isRepeatClick(event)) void pressStart(personal, answersOffer);
       }}
     >
@@ -556,18 +550,18 @@ function StartSandbox(props: {
                 <DropdownMenuItem
                   key={presentation.configurationKey}
                   disabled={row.uncreatable}
-                  onPointerDown={() => press.begin(row)}
+                  onPointerDown={() => press.begin(shownOffer(row))}
                   onPointerUp={(event) => {
                     // The menu picks a row that a press on its arrow was
                     // dragged to. That press began before the row was there.
                     if (!press.isBegun()) event.preventDefault();
                   }}
-                  onKeyDown={(event) => press.key(event, row)}
+                  onKeyDown={(event) => press.key(event, shownOffer(row))}
                   onClick={(event) => {
                     if (isRepeatClick(event)) event.preventDefault();
                   }}
                   onSelect={(event) => {
-                    const answersOffer = press.answersOffer(row);
+                    const answersOffer = press.answersOffer(shownOffer(row));
                     // The menu stays open to show the price a press brings up,
                     // or the offer that took the place of the pressed one.
                     if (!answersOffer) event.preventDefault();
@@ -595,75 +589,15 @@ function StartSandbox(props: {
   );
 }
 
-/** Long enough to see a price that a press brought up. */
-const PRICE_SEEN_MS = 500;
-
-interface PricedPress {
-  readonly begin: (row: NewRowFacts) => void;
-  /** A key that is held down begins no press and makes no click. */
-  readonly key: (event: KeyboardEvent, row: NewRowFacts) => void;
-  readonly isBegun: () => boolean;
-  /** Whether the press that ends now began on the offer this row shows. */
-  readonly answersOffer: (row: NewRowFacts) => boolean;
-  readonly priceBroughtUp: () => void;
-  /** Forgets a press that was let go elsewhere. */
-  readonly reset: () => void;
-}
-
-/** What a row offers: whose sandbox, which one, and its price. */
-function offerKey(row: NewRowFacts): string {
+/** What a row offers: whose sandbox, which one, and its price; null unpriced. */
+function shownOffer(row: NewRowFacts): string | null {
+  if (row.price === null) return null;
   return JSON.stringify([
     stageConfigurationKey(row.configuration),
     row.shape,
     row.grows,
     row.price,
   ]);
-}
-
-/**
- * Tells a press that answers an offer from one that was already under way, or
- * already coming, when the offer appeared. Only the first may start anything,
- * and only the row and offer it began on: a refresh can put another one under
- * a held press, and a press can be let go over another row.
- */
-function usePricedPress(): PricedPress {
-  const [press] = useState((): PricedPress => {
-    let began: { readonly offer: string | null } | null = null;
-    let broughtUpAt = Number.NEGATIVE_INFINITY;
-    const seenOffer = (row: NewRowFacts): string | null =>
-      row.price !== null && Date.now() - broughtUpAt >= PRICE_SEEN_MS
-        ? offerKey(row)
-        : null;
-    const begin = (row: NewRowFacts): void => {
-      began = { offer: seenOffer(row) };
-    };
-    return {
-      begin,
-      key: (event, row) => {
-        if (event.repeat) event.preventDefault();
-        else begin(row);
-      },
-      isBegun: () => began !== null,
-      answersOffer: (row) => {
-        // A screen reader's click has no pointer or key before it.
-        const offer = began === null ? seenOffer(row) : began.offer;
-        began = null;
-        return offer !== null && offer === offerKey(row);
-      },
-      priceBroughtUp: () => {
-        broughtUpAt = Date.now();
-      },
-      reset: () => {
-        began = null;
-      },
-    };
-  });
-  return press;
-}
-
-/** The second or later click of one double click. */
-function isRepeatClick(event: MouseEvent): boolean {
-  return event.detail > 1;
 }
 
 function refreshSandboxCreateLists(

@@ -8,6 +8,7 @@
  * anything that loads the modal, so the mocks are in place when it loads.
  * What a case sets and reads is `testState`.
  */
+import { IDLE_WAKE_GUARD } from "@/hooks/sandboxes/__tests__/sandbox-wake-guard-fixture";
 import "@/lib/epics/__tests__/new-chat-prestart-host-mocks";
 import type { ReactNode, RefObject } from "react";
 import { vi } from "vitest";
@@ -19,6 +20,8 @@ import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-sc
 import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
 
 export const testState = {
+  /** Whether the staged send lets a Start go. */
+  admitsStart: vi.fn(() => true),
   /** The host the modal's placement resolves to. */
   placementHostId: "host-a",
   /** This renderer's own host id, which the placement host is compared with. */
@@ -80,7 +83,12 @@ vi.mock(
   }),
 );
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
-  useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+  useStagedSandboxSend: () => ({
+    admitsStart: () => testState.admitsStart(),
+    startGuard: IDLE_WAKE_GUARD,
+    intercept: () => false,
+    line: null,
+  }),
   useStagedSandboxHandoff: () => undefined,
 }));
 vi.mock("@/components/composer/pool-composer-actions", () => ({

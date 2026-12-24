@@ -1,5 +1,9 @@
 // Load the shared boundary mocks before importing the components under test.
 import {
+  pressPriced,
+  pressSeenOffer,
+} from "@/components/sandboxes/__tests__/press-priced";
+import {
   toastSpies,
   SANDBOX_HOST,
   TASK_PIN_HOST,
@@ -526,7 +530,7 @@ describe("choosing Stop on an unclaimed send", () => {
       screen.getByRole("button", { name: "Choose another host" }),
     ).toBeDefined();
 
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    pressPriced(() => screen.getByRole("button", { name: "Start" }));
     await waitFor(() => {
       expect(mocks.stopSandbox).toHaveBeenCalledWith("start");
     });
@@ -840,7 +844,16 @@ describe("choosing Stop on an unclaimed send", () => {
     const receipt = BACK_IN_COMPOSER_RECEIPT;
     expect(document.body.textContent).toContain(receipt);
 
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    const start = (): HTMLElement =>
+      screen.getByRole("button", { name: "Start" });
+    fireEvent.click(start());
+    expect(screen.getByTestId("sandbox-wake-offer").textContent).toContain(
+      "Press again",
+    );
+    // The mutation is what disables the button, synchronously.
+    expect(start().hasAttribute("disabled")).toBe(false);
+    expect(mocks.stopSandbox).not.toHaveBeenCalledWith("start");
+    pressSeenOffer(start);
     await waitFor(() => {
       expect(mocks.stopSandbox).toHaveBeenCalledWith("start");
     });
@@ -877,11 +890,22 @@ describe("choosing Stop on an unclaimed send", () => {
     const startAnswer = deferred<SandboxVerbOutcome>();
     mocks.verbAnswer = startAnswer.promise;
     fireEvent.click(initialStart);
+    const offered = toastSpies.activeReceiptToasts.get(id);
+    if (offered === undefined)
+      throw new Error("Expected the priced receipt toast");
+    const offeredView = render(offered.content);
+    expect(
+      within(offeredView.container).getByTestId("sandbox-wake-offer"),
+    ).toBeDefined();
+    expect(mocks.stopSandbox).not.toHaveBeenCalledWith("start");
+    pressSeenOffer(() =>
+      within(offeredView.container).getByRole("button", { name: "Start" }),
+    );
     await waitFor(() => {
       expect(mocks.stopSandbox).toHaveBeenCalledWith("start");
       const updated = toastSpies.activeReceiptToasts.get(id);
       expect(updated).toBeDefined();
-      expect(updated?.content).not.toBe(initial.content);
+      expect(updated?.content).not.toBe(offered.content);
     });
 
     const updated = toastSpies.activeReceiptToasts.get(id);
@@ -1174,6 +1198,13 @@ describe("choosing Stop on an unclaimed send", () => {
     ).toBeNull();
     fireEvent.click(
       within(toastView.container).getByRole("button", { name: "Start" }),
+    );
+    const priced = toastSpies.show.mock.calls.at(-1);
+    if (priced === undefined) throw new Error("Expected the priced toast");
+    const pricedView = render(priced[0]);
+    expect(mocks.stopSandbox).not.toHaveBeenCalledWith("start");
+    pressSeenOffer(() =>
+      within(pricedView.container).getByRole("button", { name: "Start" }),
     );
     await waitFor(() =>
       expect(mocks.stopSandbox).toHaveBeenCalledWith("start"),

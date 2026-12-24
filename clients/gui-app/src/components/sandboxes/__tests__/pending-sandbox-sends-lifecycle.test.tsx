@@ -116,6 +116,10 @@ import {
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
+  pressPriced,
+  pressSeenOffer,
+} from "@/components/sandboxes/__tests__/press-priced";
+import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
   pendingSend,
@@ -2198,7 +2202,7 @@ describe("a rested send this window cannot give back", () => {
       ).toBeDefined();
       expect(mocks.wake).not.toHaveBeenCalled();
 
-      fireEvent.click(within(held).getByTestId("sandbox-rested-held-retry"));
+      pressPriced(() => within(held).getByTestId("sandbox-rested-held-retry"));
 
       await waitFor(() => {
         expect(mocks.wake).toHaveBeenCalledTimes(1);
@@ -2247,7 +2251,7 @@ describe("a rested send this window cannot give back", () => {
       ).toBeDefined();
       expect(mocks.wake).not.toHaveBeenCalled();
 
-      fireEvent.click(within(held).getByTestId("sandbox-rested-held-retry"));
+      pressPriced(() => within(held).getByTestId("sandbox-rested-held-retry"));
 
       await waitFor(() => {
         expect(mocks.wake).toHaveBeenCalledTimes(1);
@@ -2314,7 +2318,7 @@ describe("a rested send this window cannot give back", () => {
     expect(document.body.textContent).not.toContain("nothing was sent");
     expect(mocks.wake).not.toHaveBeenCalled();
 
-    fireEvent.click(within(held).getByTestId("sandbox-rested-held-retry"));
+    pressPriced(() => within(held).getByTestId("sandbox-rested-held-retry"));
 
     await waitFor(() => {
       expect(mocks.wake).toHaveBeenCalledTimes(1);
@@ -3935,7 +3939,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       expect(mocks.wake).not.toHaveBeenCalled();
       expect(createChatCalls()).toEqual([]);
 
-      fireEvent.click(retry);
+      pressPriced(() => retry);
       await waitFor(() => {
         expect(mocks.wake).toHaveBeenCalledWith(SANDBOX_HOST, "send");
       });
@@ -4791,9 +4795,8 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     act(() => {
       for (const call of projections) project(...call);
     });
-    fireEvent.click(
-      await screen.findByTestId("pending-sandbox-dispatch-retry"),
-    );
+    await screen.findByTestId("pending-sandbox-dispatch-retry");
+    pressPriced(() => screen.getByTestId("pending-sandbox-dispatch-retry"));
 
     await waitFor(() => {
       expect(mocks.wake).toHaveBeenCalledWith(SANDBOX_HOST, "send");
@@ -4811,7 +4814,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
       expect(mocks.wake).not.toHaveBeenCalled();
       expect(createChatCalls()).toEqual([]);
-      fireEvent.click(retry);
+      pressPriced(() => retry);
       await waitFor(() => {
         expect(mocks.wake).toHaveBeenCalledWith(SANDBOX_HOST, "send");
       });
@@ -4839,7 +4842,15 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
         expect(ownsPendingSandboxSend(SEND_ID)).toBe(false);
         const refetches = mocks.modelRefetches.length;
 
+        // A window that does not own the send reads no row, so its Retry asks.
         fireEvent.click(retry);
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryRequest,
+        ).toBeUndefined();
+        expect(screen.getByTestId("sandbox-wake-offer").textContent).toContain(
+          "Its price isn't known here.",
+        );
+        pressSeenOffer(() => retry);
 
         await waitFor(() => {
           expect(
@@ -4865,7 +4876,8 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       mount();
       const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
       expect(ownsPendingSandboxSend(SEND_ID)).toBe(false);
-      fireEvent.click(retry);
+      // A window that does not own the send reads no row, so its Retry asks.
+      pressPriced(() => retry);
       await waitFor(() => {
         expect(
           usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryRequest,
@@ -5036,9 +5048,8 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     const wake = deferred<SandboxWakeOutcome | null>();
     mocks.wake.mockReturnValue(wake.promise);
     mount();
-    fireEvent.click(
-      await screen.findByTestId("pending-sandbox-dispatch-retry"),
-    );
+    await screen.findByTestId("pending-sandbox-dispatch-retry");
+    pressPriced(() => screen.getByTestId("pending-sandbox-dispatch-retry"));
     await waitFor(() => {
       expect(mocks.wake).toHaveBeenCalledTimes(1);
     });
@@ -5122,9 +5133,8 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       // it on its own; the person's Retry does.
       mocks.listReadSentAt = superseding + 1;
       answerSandboxRows([rowIn("suspended")], FRESH + 1);
-      fireEvent.click(
-        await screen.findByTestId("pending-sandbox-dispatch-retry"),
-      );
+      await screen.findByTestId("pending-sandbox-dispatch-retry");
+      pressPriced(() => screen.getByTestId("pending-sandbox-dispatch-retry"));
 
       // The old flag must not hold the newer intent's wake back.
       await waitFor(() => {
@@ -5168,9 +5178,8 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       ...(failureCode === undefined ? {} : { failureCode }),
     });
     mount();
-    fireEvent.click(
-      await screen.findByTestId("pending-sandbox-dispatch-retry"),
-    );
+    await screen.findByTestId("pending-sandbox-dispatch-retry");
+    pressPriced(() => screen.getByTestId("pending-sandbox-dispatch-retry"));
     await waitFor(() => {
       expect(
         usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
@@ -5393,9 +5402,8 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     });
 
     mocks.wake.mockResolvedValue({ kind: "failed", detail: "the wake failed" });
-    fireEvent.click(
-      await screen.findByTestId("pending-sandbox-dispatch-retry"),
-    );
+    await screen.findByTestId("pending-sandbox-dispatch-retry");
+    pressPriced(() => screen.getByTestId("pending-sandbox-dispatch-retry"));
 
     await waitFor(() => {
       expect(mocks.wake).toHaveBeenCalledTimes(2);
@@ -5420,9 +5428,8 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     const cancelled = deferred<SandboxWakeOutcome | null>();
     mocks.wake.mockReturnValueOnce(cancelled.promise);
     mount();
-    fireEvent.click(
-      await screen.findByTestId("pending-sandbox-dispatch-retry"),
-    );
+    await screen.findByTestId("pending-sandbox-dispatch-retry");
+    pressPriced(() => screen.getByTestId("pending-sandbox-dispatch-retry"));
     await waitFor(() => expect(mocks.wake).toHaveBeenCalledTimes(1));
 
     answerSandboxRows([queued], FRESH);
@@ -5478,9 +5485,8 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       },
     });
     mocks.runSandboxVerb.mockReturnValue(new Promise<never>(() => undefined));
-    fireEvent.click(
-      await screen.findByTestId("pending-sandbox-dispatch-retry"),
-    );
+    await screen.findByTestId("pending-sandbox-dispatch-retry");
+    pressPriced(() => screen.getByTestId("pending-sandbox-dispatch-retry"));
     await waitFor(() => expect(mocks.runSandboxVerb).toHaveBeenCalledTimes(1));
     // The explicit Retry opts in to waiting for capacity.
     expect(mocks.runSandboxVerb).toHaveBeenCalledWith(
@@ -5501,9 +5507,8 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
 
     // Retry starts a wake that stays open, so the blocker leaves `wake`.
     mocks.wake.mockReturnValue(deferred<SandboxWakeOutcome | null>().promise);
-    fireEvent.click(
-      await screen.findByTestId("pending-sandbox-dispatch-retry"),
-    );
+    await screen.findByTestId("pending-sandbox-dispatch-retry");
+    pressPriced(() => screen.getByTestId("pending-sandbox-dispatch-retry"));
 
     await waitFor(() => {
       expect(mocks.wake).toHaveBeenCalledTimes(2);
@@ -5835,7 +5840,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
           ).toMatchObject({ status: "uncertain" });
         });
         expect(mocks.wake).not.toHaveBeenCalled();
-        fireEvent.click(retry);
+        pressPriced(() => retry);
         await waitFor(() => {
           expect(mocks.wake).toHaveBeenCalledWith(SANDBOX_HOST, "send");
         });
@@ -6569,6 +6574,7 @@ describe("a retry-family button chosen in a window that does not own the send", 
   const CASES = [
     {
       label: "Retry after a refusal",
+      asks: false,
       action: "retry-stage",
       testId: "sandbox-refusal-retry",
       failure: { kind: "unverified" },
@@ -6576,6 +6582,7 @@ describe("a retry-family button chosen in a window that does not own the send", 
     },
     {
       label: "Retry after a failed wake",
+      asks: false,
       action: "retry-stage",
       testId: "sandbox-setup-retry",
       failure: { kind: "failed", code: "wake", step: "booting" },
@@ -6583,6 +6590,7 @@ describe("a retry-family button chosen in a window that does not own the send", 
     },
     {
       label: "Retry creation",
+      asks: true,
       action: "retry-creation",
       testId: "sandbox-setup-retry-creation",
       failure: { kind: "failed", code: "create", step: "creating" },
@@ -6590,6 +6598,7 @@ describe("a retry-family button chosen in a window that does not own the send", 
     },
     {
       label: "Keep waiting",
+      asks: false,
       action: "keep-waiting",
       testId: "sandbox-setup-keep-waiting",
       failure: null,
@@ -6599,7 +6608,7 @@ describe("a retry-family button chosen in a window that does not own the send", 
 
   it.each(CASES)(
     "$label writes a request and runs nothing here",
-    async ({ action, testId, failure, shape }) => {
+    async ({ asks, action, testId, failure, shape }) => {
       seed({ ...SEEDED, ...shape });
       if (failure !== null)
         useStagedSandboxStore.getState().report(SURFACE, { failure });
@@ -6611,6 +6620,11 @@ describe("a retry-family button chosen in a window that does not own the send", 
         expect(ownsPendingSandboxSend(SEND_ID)).toBe(false);
 
         fireEvent.click(button);
+        // Only the create starts a paid sandbox: the others' is listed awake.
+        expect(readStagedSandbox(SURFACE)?.retryRequest === undefined).toBe(
+          asks,
+        );
+        if (asks) pressSeenOffer(() => button);
 
         await waitFor(() => {
           expect(readStagedSandbox(SURFACE)?.retryRequest).toMatchObject({
@@ -6652,7 +6666,8 @@ describe("a retry-family button chosen in a window that does not own the send", 
     const restoreQueued = queueBehindForeignHolder();
     try {
       mount();
-      fireEvent.click(await screen.findByTestId("sandbox-refusal-retry"));
+      await screen.findByTestId("sandbox-refusal-retry");
+      pressPriced(() => screen.getByTestId("sandbox-refusal-retry"));
 
       await waitFor(() => {
         expect(toastError).toHaveBeenCalledWith("Couldn't retry this message.");
@@ -6876,7 +6891,8 @@ describe("an owner that takes up each kind of retry request", () => {
     });
     mount();
 
-    fireEvent.click(await screen.findByTestId("sandbox-setup-retry-creation"));
+    await screen.findByTestId("sandbox-setup-retry-creation");
+    pressPriced(() => screen.getByTestId("sandbox-setup-retry-creation"));
 
     await waitFor(() => {
       expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
@@ -6924,7 +6940,8 @@ describe("an owner that takes up each kind of retry request", () => {
     });
     mount();
 
-    fireEvent.click(await screen.findByTestId("sandbox-setup-retry"));
+    await screen.findByTestId("sandbox-setup-retry");
+    pressPriced(() => screen.getByTestId("sandbox-setup-retry"));
 
     await waitFor(() => {
       expect(mocks.wake).toHaveBeenCalledTimes(1);

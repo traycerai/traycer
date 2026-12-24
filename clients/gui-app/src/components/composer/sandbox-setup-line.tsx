@@ -1,3 +1,6 @@
+import { SandboxWakeOffer } from "@/components/sandboxes/sandbox-wake-offer";
+import { usePaidStartGuard } from "@/hooks/sandboxes/use-sandbox-wake-guard";
+import type { SandboxWakeCost } from "@/lib/sandboxes/sandbox-wake-cost";
 import { openActiveModelPickerForHarness } from "@/lib/commands/active-model-picker-registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
@@ -192,6 +195,8 @@ export interface SandboxSetupLineFacts {
   readonly setupHeld?: "held" | "recovered" | null;
   /** The cost line of the staged shape, shown when the line is expanded. */
   readonly costLine: string;
+  /** What starting it again costs, for a Retry; `null` while it is awake. */
+  readonly startCost: SandboxWakeCost | null;
   /** The region and shape, for the shape refusal. */
   readonly regionLabel: string;
   readonly shapeLabel: string;
@@ -213,6 +218,20 @@ export interface SandboxSetupLineFacts {
   readonly terminalOnly: boolean;
 }
 
+interface SandboxSetupLineProps {
+  readonly stage: StagedSandbox;
+  /** The sandbox's name: the sheet's, else the one its create sends. */
+  readonly name: string;
+  readonly facts: SandboxSetupLineFacts;
+  readonly actions: SandboxSetupLineActions;
+  /** The surface names the stage's price beside this line. Omitted: it does not. */
+  readonly priceBeside?: boolean;
+  /** Only an undispatched send with exclusive ownership can be withdrawn. */
+  readonly withdrawalAllowed?: boolean;
+  readonly harnessId?: GuiHarnessId;
+  readonly notSentMessage?: string | undefined;
+}
+
 /**
  * The setup line a staged sandbox's first action draws above the draft
  * (the sandboxes plan): the worktree setup line's look (a hairline rule each
@@ -222,17 +241,35 @@ export interface SandboxSetupLineFacts {
  * before anything was created is said in its place, above the draft, with
  * its remedies; the draft is kept on every branch.
  */
-export function SandboxSetupLine(props: {
-  readonly stage: StagedSandbox;
-  /** The sandbox's name: the sheet's, else the one its create sends. */
-  readonly name: string;
-  readonly facts: SandboxSetupLineFacts;
-  readonly actions: SandboxSetupLineActions;
-  /** Only an undispatched send with exclusive ownership can be withdrawn. */
-  readonly withdrawalAllowed?: boolean;
-  readonly harnessId?: GuiHarnessId;
-  readonly notSentMessage?: string | undefined;
-}): ReactNode {
+export function SandboxSetupLine(props: SandboxSetupLineProps): ReactNode {
+  const { stage, facts, actions } = props;
+  const failure = stage.failure;
+  // A refusal and a rested sandbox are one line, with no price in it.
+  const pricedLine =
+    props.priceBeside === true ||
+    ((failure === null || !isRefusal(failure)) &&
+      !stagedSandboxRested(stage, facts.sandboxResting));
+  const guard = usePaidStartGuard(facts.startCost, pricedLine);
+  return (
+    <div className="contents" {...guard.presses}>
+      <SandboxSetupLineBody
+        {...props}
+        actions={{
+          ...actions,
+          onRetry: () => {
+            if (guard.admits()) actions.onRetry();
+          },
+          onRetryCreation: () => {
+            if (guard.admits()) actions.onRetryCreation();
+          },
+        }}
+      />
+      <SandboxWakeOffer offer={guard.offer} />
+    </div>
+  );
+}
+
+function SandboxSetupLineBody(props: SandboxSetupLineProps): ReactNode {
   const { stage } = props;
   const actions =
     props.withdrawalAllowed === false

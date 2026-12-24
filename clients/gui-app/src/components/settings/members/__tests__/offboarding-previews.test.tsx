@@ -148,10 +148,13 @@ describe("RoleChangeDialog", () => {
     render(
       <RoleChangeDialog
         open
-        memberName="Priya"
+        asked={{
+          kind: "change",
+          memberName: "Priya",
+          currentRole: options.currentRole,
+          nextRole: options.nextRole,
+        }}
         teamName="Acme"
-        currentRole={options.currentRole}
-        nextRole={options.nextRole}
         sending={false}
         busy={options.busy}
         blockedReason={options.blockedReason}

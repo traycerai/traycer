@@ -1,3 +1,4 @@
+import { pressPriced } from "@/components/sandboxes/__tests__/press-priced";
 import {
   CASES,
   mocks,
@@ -309,7 +310,7 @@ describe("sandbox row operations", () => {
     );
     installHostDirectoryRows([sandboxHostEntry(main.hostId, null)]);
     const strip = screen.getByTestId("sandbox-stopped-line");
-    await userEvent.click(within(strip).getByRole("button", { name: "Start" }));
+    pressPriced(() => within(strip).getByRole("button", { name: "Start" }));
     await act(async () => {
       answer.resolve({
         ...refusal(402, "insufficient_credit"),
@@ -333,7 +334,7 @@ describe("sandbox row operations", () => {
       settled: true,
       state: "awake",
     });
-    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    pressPriced(() => within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(screen.queryByTestId("sandbox-stopped-line")).toBeNull(),
     );

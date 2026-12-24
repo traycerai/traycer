@@ -1,3 +1,4 @@
+import { IDLE_WAKE_GUARD } from "@/hooks/sandboxes/__tests__/sandbox-wake-guard-fixture";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useRef, useState } from "react";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -90,7 +91,12 @@ vi.mock(
   }),
 );
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
-  useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+  useStagedSandboxSend: () => ({
+    intercept: () => false,
+    admitsStart: () => true,
+    startGuard: IDLE_WAKE_GUARD,
+    line: null,
+  }),
   useStagedSandboxHandoff: () => undefined,
 }));
 

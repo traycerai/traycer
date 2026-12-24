@@ -42,6 +42,22 @@ export function budgetCatalogue(createBudgetMs: number): SandboxCatalogue {
   };
 }
 
+/** Lists both staged sizes the fixtures use, so either one has a price. */
+export function pricedCatalogue(): SandboxCatalogue {
+  const [provider] = budgetCatalogue(480_000).providers;
+  return {
+    providers: [
+      {
+        ...provider,
+        shapes: [
+          { cpus: 2, memoryMb: 4096, diskMb: 20480, default: true },
+          { cpus: 2, memoryMb: 8192, diskMb: 20480, default: false },
+        ],
+      },
+    ],
+  };
+}
+
 /** The staged size every readiness fixture answers: the fixture's default 2 vCPU · 4 GB · 20 GB rung. */
 export const READINESS_SIZE: StageSize = {
   os: "linux",

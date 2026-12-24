@@ -1,3 +1,4 @@
+import { pressSeenOffer } from "@/components/sandboxes/__tests__/press-priced";
 import type {
   SandboxCostsFetchResult,
   SandboxLifecycleVerbFetchResult,
@@ -224,6 +225,19 @@ function setSandboxEntry(
         frozen,
         // A state the registry has not reported leaves the fixture's own.
         ...(state === null ? {} : { state }),
+      }),
+    ],
+  };
+}
+
+function listPrice(priceMcPerHour: SandboxSummary["priceMcPerHour"]): void {
+  mocks.list = {
+    sandboxes: [
+      sandboxSummaryFixture({
+        id: "sbx_1",
+        hostId: HOST_ID,
+        state: "suspended",
+        priceMcPerHour,
       }),
     ],
   };
@@ -895,6 +909,9 @@ describe("<SandboxTileStateFrame />", () => {
   it("wakes the sandbox through the control plane when Resume is pressed", async () => {
     setSandboxEntry("suspended", false);
     renderFrame(false);
+    expect(
+      screen.getByTestId("sandbox-tile-overlay-price").textContent,
+    ).toContain("$0.12 an hour while awake");
     fireEvent.click(screen.getByTestId("sandbox-tile-overlay-wake"));
     await waitFor(() => {
       expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
@@ -904,6 +921,41 @@ describe("<SandboxTileStateFrame />", () => {
         expect.any(Number),
       );
     });
+  });
+
+  it("asks before resuming at a price it doesn't know, and resumes on the next press", async () => {
+    setSandboxEntry("suspended", false);
+    listPrice(null);
+    renderFrame(false);
+    const resume = () => screen.getByTestId("sandbox-tile-overlay-wake");
+    expect(screen.queryByTestId("sandbox-tile-overlay-price")).toBeNull();
+
+    fireEvent.click(resume());
+    expect(screen.getByTestId("sandbox-wake-offer").textContent).toContain(
+      "Nothing has started. Press again to start it anyway.",
+    );
+    // The mutation is what marks the button pending, synchronously.
+    expect(resume().hasAttribute("disabled")).toBe(false);
+
+    pressSeenOffer(resume);
+    await waitFor(() => {
+      expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("resumes nothing when the price changes under a held press", () => {
+    setSandboxEntry("suspended", false);
+    const view = renderFrame(false);
+    const resume = screen.getByTestId("sandbox-tile-overlay-wake");
+    fireEvent.pointerDown(resume);
+    listPrice({ awakeMc: 450, suspendedMc: 4, stoppedMc: 2 });
+    view.rerenderFrame();
+    fireEvent.click(resume, { detail: 1 });
+
+    expect(resume.hasAttribute("disabled")).toBe(false);
+    expect(screen.getByTestId("sandbox-wake-offer").textContent).toContain(
+      "$0.45 an hour while awake",
+    );
   });
 
   it("shows and cancels a confirmed capacity wait after reload despite a stale awake directory row", async () => {

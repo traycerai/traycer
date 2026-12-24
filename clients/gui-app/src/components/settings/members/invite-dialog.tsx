@@ -14,6 +14,7 @@ import {
   ROLE_LABELS,
   seatLimitRefusal,
 } from "@/components/settings/members/copy";
+import { RoleChangeDialog } from "@/components/settings/members/role-change-dialog";
 import type {
   MembersInviteOutcome,
   TeamRole,
@@ -86,7 +87,8 @@ function inviteDialogDescription(
 /**
  * Admin invite: email with the seat sentence under it (`seatLine`, read
  * before Invite), then role (Editor by default) with a line saying what the
- * picked role may do.
+ * picked role may do. Inviting someone as an admin asks first, in the same
+ * confirm as making a member one.
  */
 export function InviteDialog(props: {
   readonly open: boolean;
@@ -107,8 +109,14 @@ export function InviteDialog(props: {
   });
 
   const [sendFailed, setSendFailed] = useState(false);
+  const [adminAsk, setAdminAsk] = useState<"closed" | "open" | "sending">(
+    "closed",
+  );
+  // Its own copy, so the question stays whole while it closes.
+  const [askedEmail, setAskedEmail] = useState("");
 
   const reset = (): void => {
+    setAdminAsk("closed");
     setSendFailed(false);
     setPhase({ kind: "form", email: "", role: "editor" });
   };
@@ -118,13 +126,20 @@ export function InviteDialog(props: {
     props.onOpenChange(open);
   };
 
-  const submit = (): void => {
+  const submit = (confirmedAdmin: boolean): void => {
     if (phase.kind !== "form") return;
     const email = phase.email.trim();
     if (!emailLooksValid(email)) return;
     const role = phase.role;
+    if (role === "admin" && !confirmedAdmin) {
+      setAskedEmail(email);
+      setAdminAsk("open");
+      return;
+    }
     setSendFailed(false);
+    if (confirmedAdmin) setAdminAsk("sending");
     void props.onInvite({ email, role }).then((outcome) => {
+      setAdminAsk("closed");
       if (outcome.outcome === "sent") {
         setPhase({ kind: "sent", email, role });
         return;
@@ -229,7 +244,7 @@ export function InviteDialog(props: {
               </Button>
               <Button
                 type="button"
-                onClick={submit}
+                onClick={() => submit(false)}
                 disabled={props.busy || !emailLooksValid(phase.email)}
                 data-testid="members-invite-submit"
               >
@@ -254,6 +269,18 @@ export function InviteDialog(props: {
             </Button>
           )}
         </DialogFooter>
+        <RoleChangeDialog
+          open={adminAsk !== "closed"}
+          asked={{ kind: "invite-admin", email: askedEmail }}
+          teamName={props.teamName}
+          sending={adminAsk === "sending"}
+          busy={props.busy}
+          blockedReason={null}
+          onOpenChange={(open) => {
+            if (!open) setAdminAsk("closed");
+          }}
+          onConfirm={() => submit(true)}
+        />
       </DialogContent>
     </Dialog>
   );

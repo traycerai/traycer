@@ -1,3 +1,4 @@
+import { pressSeenOffer } from "@/components/sandboxes/__tests__/press-priced";
 import {
   cleanup,
   fireEvent,
@@ -254,7 +255,10 @@ const BASE_HOSTS: readonly HostScopeOption[] = [
   }),
 ];
 
-function sleepingSandbox(hostId: string, awakeMc: number): HostScopeOption {
+function sleepingSandbox(
+  hostId: string,
+  awakeMc: number | null,
+): HostScopeOption {
   return hostScopeOptionFixture({
     hostId,
     name: "Air sandbox",
@@ -271,7 +275,8 @@ function sleepingSandbox(hostId: string, awakeMc: number): HostScopeOption {
       summary: sandboxSummaryFixture({
         hostId,
         state: "suspended",
-        priceMcPerHour: { awakeMc, suspendedMc: 4, stoppedMc: 2 },
+        priceMcPerHour:
+          awakeMc === null ? null : { awakeMc, suspendedMc: 4, stoppedMc: 2 },
       }),
       ownerKind: "user",
       teamOwned: false,
@@ -573,6 +578,40 @@ describe("Sweep host chip", () => {
     expect(screen.getByTestId("sweep-host-chip").textContent).toContain(
       "on Air sandbox",
     );
+  });
+
+  it("wakes a priced sandbox on one pick where no question follows", () => {
+    state.hosts = [...BASE_HOSTS, sleepingSandbox("air", 150)];
+    renderSweep();
+    fireEvent.click(
+      within(browseHostPopover()).getByTestId(
+        "settings-host-switcher-option-air",
+      ),
+    );
+
+    expect(screen.queryByTestId("sweep-host-switch-confirm")).toBeNull();
+    expect(wakeSandboxOnPick).toHaveBeenCalledTimes(1);
+    expect(lastCensusHostId()).toBe("air");
+  });
+
+  it("asks first before waking a sandbox whose price isn't known", () => {
+    state.hosts = [...BASE_HOSTS, sleepingSandbox("air", null)];
+    renderSweep();
+    const popover = browseHostPopover();
+    const air = () =>
+      within(popover).getByTestId("settings-host-switcher-option-air");
+
+    fireEvent.click(air());
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
+    expect(
+      within(popover).getByText(
+        "Nothing has started. Press again to start it anyway.",
+      ),
+    ).toBeDefined();
+
+    pressSeenOffer(air);
+    expect(wakeSandboxOnPick).toHaveBeenCalledTimes(1);
+    expect(lastCensusHostId()).toBe("air");
   });
 
   it("rejects a held choice when readHosts no longer includes its destination", () => {

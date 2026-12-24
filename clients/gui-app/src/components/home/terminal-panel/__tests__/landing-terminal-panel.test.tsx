@@ -1,3 +1,7 @@
+import { toast } from "sonner";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { pressSeenOffer } from "@/components/sandboxes/__tests__/press-priced";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import type { AutomationTerminalPane } from "@/components/home/terminal-panel/automation-terminal-pane";
 import { useMemo, type ReactNode } from "react";
@@ -466,6 +470,25 @@ vi.mock("@/components/home/terminal-panel/landing-browser-tile", () => ({
     </div>
   ),
 }));
+// The listed sandboxes, which price a staged one. `null` leaves the real read.
+const listedSandboxes = vi.hoisted<{ rows: SandboxSummary[] | null }>(() => ({
+  rows: null,
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+    >();
+  return {
+    ...actual,
+    useSandboxList: (enabled: boolean) => {
+      const read = actual.useSandboxList(enabled);
+      return listedSandboxes.rows === null
+        ? read
+        : { ...read, data: { sandboxes: listedSandboxes.rows } };
+    },
+  };
+});
 // The run creates or wakes a staged sandbox: the network boundary.
 const runStagedSandbox = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("@/lib/sandboxes/staged-sandbox-run", async (importOriginal) => ({
@@ -728,6 +751,12 @@ async function drainDeferredListFetches(
  * gesture now says "terminal" first. `revealAndCreateTerminal` runs from the
  * click exactly as it did from the auto-spawn, picker round trip included.
  */
+const PRICED_STAGE_ROW = sandboxSummaryFixture({
+  id: "sbx-1",
+  hostId: "host-sbx",
+  state: "suspended",
+});
+
 async function pickTerminalFromChooser(): Promise<void> {
   const terminalCard = await screen.findByTestId(
     "landing-new-tab-card-terminal",
@@ -868,6 +897,7 @@ describe("<LandingTerminalPanel />", () => {
     resetPrimaryFocusCoordinatorForTests();
     resetTerminalFocusRegistryForTests();
     runStagedSandbox.mockClear();
+    listedSandboxes.rows = null;
     useStagedSandboxStore.setState({ bySurface: {} });
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
     useSurfaceHostSelectionStore.getState().resetForTests();
@@ -2189,6 +2219,7 @@ describe("<LandingTerminalPanel />", () => {
   });
 
   it("starts a sandbox staged on the composer from Terminal in the chooser, and opens nothing on the host it falls back to", async () => {
+    listedSandboxes.rows = [PRICED_STAGE_ROW];
     mocks.activeHostId = "host-a";
     mocks.clientActiveHostId = "host-a";
     mocks.primaryWorkspacePath = null;
@@ -2225,7 +2256,42 @@ describe("<LandingTerminalPanel />", () => {
     expect(screen.queryByTestId("landing-new-tab-chooser")).toBeNull();
   });
 
+  it("asks before starting a staged sandbox whose price isn't known, and starts it on the next press", async () => {
+    const asked = vi.spyOn(toast, "info");
+    onTestFinished(() => asked.mockRestore());
+    mocks.activeHostId = "host-a";
+    mocks.clientActiveHostId = "host-a";
+    mocks.primaryWorkspacePath = null;
+    mocks.probeData = emptyList("/Users/dev");
+    mocks.freshProbeData = emptyList("/Users/dev");
+    useStagedSandboxStore.getState().stage(COMPOSER_SURFACE, {
+      kind: "existing",
+      hostId: "host-sbx",
+      sandboxId: "sbx-1",
+      name: "build-box",
+      configuration: { kind: "personal" },
+      verb: "resume",
+    });
+    useLandingPanelStore.getState().setPanelOpen(TEST_LANDING_PAGE_ID, true);
+    render(panelUi());
+
+    await pickTerminalFromChooser();
+
+    expect(runStagedSandbox).not.toHaveBeenCalled();
+    expect(asked).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("Its price isn't known here."),
+      expect.objectContaining({
+        description: "Nothing has started. Press again to start it anyway.",
+      }),
+    );
+
+    pressSeenOffer(() => screen.getByTestId("landing-new-tab-card-terminal"));
+
+    expect(runStagedSandbox).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the staged terminal launch available on the pool and routes it to the staged sandbox", async () => {
+    listedSandboxes.rows = [PRICED_STAGE_ROW];
     const authority = mountTestSelectionAuthority({
       hosts: [
         {
@@ -2279,6 +2345,7 @@ describe("<LandingTerminalPanel />", () => {
   });
 
   it("routes the Mod+Shift+J terminal action to the staged sandbox while the pool serves the app", () => {
+    listedSandboxes.rows = [PRICED_STAGE_ROW];
     const authority = mountTestSelectionAuthority({
       hosts: [
         {
@@ -2443,6 +2510,11 @@ describe("<LandingTerminalPanel />", () => {
   });
 
   it("asks for the terminal on a staged sandbox that is up with settings that did not apply, starting nothing", async () => {
+    listedSandboxes.rows = [
+      { ...PRICED_STAGE_ROW, state: "awake", priceMcPerHour: null },
+    ];
+    const asked = vi.spyOn(toast, "info");
+    onTestFinished(() => asked.mockRestore());
     mocks.activeHostId = "host-a";
     mocks.clientActiveHostId = "host-a";
     mocks.primaryWorkspacePath = null;
@@ -2469,6 +2541,7 @@ describe("<LandingTerminalPanel />", () => {
     await pickTerminalFromChooser();
 
     expect(runStagedSandbox).not.toHaveBeenCalled();
+    expect(asked).not.toHaveBeenCalled();
     expect(
       useSurfaceHostSelectionStore.getState().selections[COMPOSER_SURFACE],
     ).toBe("host-sbx");

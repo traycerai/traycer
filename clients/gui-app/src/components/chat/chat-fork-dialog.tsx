@@ -1,3 +1,4 @@
+import { useAdmitsStagedStart } from "@/components/composer/use-staged-sandbox-send";
 import { useQueryClient } from "@tanstack/react-query";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
@@ -988,9 +989,12 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     [],
   );
 
+  const { admitsStart, guard: startGuard } =
+    useAdmitsStagedStart(forkSurfaceKey);
   const submitStagedFork = useCallback(
     (staged: StagedSandbox, target: ChatForkDialogTarget): Promise<void> => {
       if (stagedSubmitAttempt.current !== null) return Promise.resolve();
+      if (!admitsStart()) return Promise.resolve();
       const attempt = Symbol();
       const lifetime = captureAccountWriteLifetime();
       stagedSubmitAttempt.current = attempt;
@@ -1078,6 +1082,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
         });
     },
     [
+      admitsStart,
       attachClient,
       attachEnvironment,
       clearForkWorkspaces,
@@ -1414,6 +1419,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
           event.preventDefault();
           contentRef.current.focus();
         }}
+        {...startGuard.boxPresses}
         // Same portal rule as the worktree pickers: the host switcher's list
         // mounts outside this dialog, so a click in it reads as an interaction
         // from outside. Dismissing on that would throw away the form someone is

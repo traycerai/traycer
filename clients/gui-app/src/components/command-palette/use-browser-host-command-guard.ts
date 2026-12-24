@@ -76,9 +76,18 @@ function navigationKey(event: KeyboardEvent): boolean {
  */
 export function useBrowserHostCommandGuard(surface: "palette" | "pane") {
   const armed = useRef<HTMLElement | null>(null);
+  // The row the last Enter ran. One that asks again is answered by the next.
+  const entered = useRef<HTMLElement | null>(null);
   const pressed = useRef<HTMLElement | null>(null);
   function resetKeyboard(): void {
     armed.current = null;
+    entered.current = null;
+  }
+  function isDeliberate(row: HTMLElement): boolean {
+    return (
+      armed.current === row ||
+      (entered.current === row && row.matches("[data-asks-again]"))
+    );
   }
   function armKeyboard(row: HTMLElement | null): void {
     armed.current =
@@ -110,12 +119,13 @@ export function useBrowserHostCommandGuard(surface: "palette" | "pane") {
       if (event.key !== "Enter") return;
       const selected = selectedOption(event.currentTarget);
       if (!selected?.matches(HOST_ROW)) return;
-      if (!plainActivation(event) || armed.current !== selected) {
+      if (!plainActivation(event) || !isDeliberate(selected)) {
         if (isPlainEnter(event)) event.preventDefault();
         event.stopPropagation();
         return;
       }
       resetKeyboard();
+      entered.current = selected;
     },
     onPointerDownCapture: (event: PointerEvent<HTMLDivElement>) => {
       resetKeyboard();

@@ -1,3 +1,4 @@
+import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import * as courierChatModule from "@/components/courier/use-courier-chat";
 import * as chatCloneModule from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
@@ -12112,6 +12113,219 @@ describe("<ChatTile />", () => {
     useStagedSandboxStore.getState().clearAll();
   });
 
+  /**
+   * The live tile of a chat whose sandbox rests at `price`, its Send ready.
+   * Returns what redraws it once the sandbox's row carries another price.
+   */
+  async function mountRestingSend(
+    price: (typeof RESTING_COPY_SANDBOX)["sandbox"]["priceMcPerHour"],
+  ) {
+    const liveTile = renderChatTile();
+    await waitForChatTileLoaded();
+    const handle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      CHAT_ARTIFACT.id,
+      HOST_ID,
+    );
+    if (handle === null) {
+      throw new Error("expected the live chat session handle");
+    }
+    liveTile.unmount();
+    sandboxCatalogueTestState.catalogue = { providers: [] };
+    act(() => {
+      handle.store.setState({
+        worktreeBinding: null,
+        missingWorktreePaths: [],
+      });
+    });
+    usePendingSandboxSendStore.setState({ sends: {} });
+    useStagedSandboxStore.getState().clearAll();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const tree = (priceMcPerHour: typeof price) =>
+      chatTileProviders(
+        client,
+        <ChatTileSessionView
+          handle={handle}
+          node={CHAT_ARTIFACT}
+          viewTabId="tab-unpriced-send-test"
+          tileId="pane-unpriced-send-test"
+          isActive
+          currentEpicId={EPIC_ID}
+          ownerHostId={undefined}
+          restingSandbox={{
+            ...RESTING_COPY_SANDBOX,
+            sandbox: { ...RESTING_COPY_SANDBOX.sandbox, priceMcPerHour },
+          }}
+          readOnlyNotice={null}
+          isLiveSession
+          preContent={null}
+        />,
+        HOST_ID,
+      );
+    const view = render(tree(price));
+    await waitFor(() => {
+      const button = screen.getByRole("button", { name: "Send" });
+      expect(button).toHaveProperty("disabled", false);
+      expect(button.getAttribute("aria-disabled")).toBeNull();
+    });
+    return (next: typeof price): void => view.rerender(tree(next));
+  }
+
+  /** A `Date.now` that moves only when the case moves it. */
+  function holdClock(): (ms: number) => void {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    onTestFinished(() => clock.mockRestore());
+    return (ms) => {
+      now += ms;
+    };
+  }
+
+  it("lets no repeat of a held Enter answer the offer it brought up", async () => {
+    await mountRestingSend(null);
+    const input = screen.getByTestId("composer-editor");
+    const advance = holdClock();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    advance(501);
+    fireEvent.keyDown(input, { key: "Enter", repeat: true });
+
+    expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    expect(chatDraftPlainText()).toContain("pending message");
+
+    fireEvent.keyUp(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(
+      Object.keys(usePendingSandboxSendStore.getState().sends),
+    ).toHaveLength(1);
+    usePendingSandboxSendStore.setState({ sends: {} });
+  });
+
+  it("judges a Send by when it was pressed, not by when its image was ready", async () => {
+    await mountRestingSend(null);
+    const input = screen.getByTestId("composer-editor");
+    act(() => {
+      editorOf(input).commands.setContent(MOBILE_SEND_IMAGE_DRAFT);
+    });
+    await waitFor(() =>
+      expect(
+        input.querySelector('[data-composer-image-id="mobile-send-image"]'),
+      ).not.toBeNull(),
+    );
+    draftImageResolverTestState.hash = MOBILE_SEND_IMAGE_HASH;
+    const asked = vi.spyOn(toast, "info");
+    onTestFinished(() => asked.mockRestore());
+    const advance = holdClock();
+    const pressSend = (): void => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    };
+    /** Presses Send, holds its image read over `ms`, then lets it finish. */
+    const pressAndRead = async (ms: number): Promise<void> => {
+      const read = Promise.withResolvers<ImageBytes | null>();
+      draftImageResolverTestState.pending = read.promise;
+      const reads = draftImageResolverTestState.calls.length;
+      pressSend();
+      expect(draftImageResolverTestState.calls).toHaveLength(reads + 1);
+      advance(ms);
+      await act(async () => {
+        read.resolve(null);
+        await read.promise;
+      });
+    };
+
+    pressSend();
+    await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+    advance(100);
+    await pressAndRead(501);
+
+    expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+
+    // The same read, for a press made with the offer long up, does send.
+    await pressAndRead(0);
+    expect(
+      Object.keys(usePendingSandboxSendStore.getState().sends),
+    ).toHaveLength(1);
+    usePendingSandboxSendStore.setState({ sends: {} });
+  });
+
+  it("starts nothing when the price arrives under a held press on Send", async () => {
+    const reprice = await mountRestingSend(null);
+    const asked = vi.spyOn(toast, "info");
+    onTestFinished(() => asked.mockRestore());
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Send" }));
+    reprice(RESTING_COPY_SANDBOX.sandbox.priceMcPerHour);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(asked).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("an hour while awake"),
+      expect.anything(),
+    );
+    expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+  });
+
+  it.each(["the button", "Enter"])(
+    "keeps the text and image of a Send to an unpriced sleeping sandbox on %s, and sends them once on the next press",
+    async (press) => {
+      await mountRestingSend(null);
+      const input = screen.getByTestId("composer-editor");
+      act(() => {
+        editorOf(input).commands.setContent(MOBILE_SEND_IMAGE_DRAFT);
+      });
+      expect(JSON.stringify(editorOf(input).getJSON())).toContain("mobile.png");
+      await waitFor(() =>
+        expect(
+          input.querySelector('[data-composer-image-id="mobile-send-image"]'),
+        ).not.toBeNull(),
+      );
+      const send = (): void => {
+        if (press === "Enter") fireEvent.keyDown(input, { key: "Enter" });
+        else fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      };
+      const asked = vi.spyOn(toast, "info");
+      onTestFinished(() => asked.mockRestore());
+      const written =
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content;
+
+      send();
+
+      // The offer is the sign the press reached the send and was held there.
+      await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+      expect(chatDraftPlainText()).toContain("mobile first draft");
+      expect(
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
+      ).toEqual(written);
+      expect(input.textContent).toContain("mobile first draft");
+      expect(
+        input.querySelector('[data-composer-image-id="mobile-send-image"]'),
+      ).not.toBeNull();
+
+      const now = Date.now.bind(Date);
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 501);
+      onTestFinished(() => clock.mockRestore());
+      send();
+
+      await waitFor(() =>
+        expect(
+          Object.keys(usePendingSandboxSendStore.getState().sends),
+        ).toHaveLength(1),
+      );
+      const sends = Object.values(usePendingSandboxSendStore.getState().sends);
+      const sent = JSON.stringify(sends[0].content);
+      expect(sent).toContain("mobile first draft");
+      expect(sent).toContain('"fileName":"mobile.png"');
+      expect(sent).toContain(MOBILE_SEND_IMAGE_HASH);
+      usePendingSandboxSendStore.setState({ sends: {} });
+      useStagedSandboxStore.getState().clearAll();
+    },
+  );
+
   it("never says a published copy is reconnecting: its stream is closed for good, not down", async () => {
     renderRestingCopy(
       createPublishedChatSessionHandle({
@@ -13661,6 +13875,10 @@ describe("<ChatTile />", () => {
   });
 
   it("hands a staged cloud-only thread fork off with the bot as parent", async () => {
+    sandboxCatalogueTestState.catalogue = readinessCatalogue({
+      warm: 0,
+      coldCreateMeasuredMs: 60_000,
+    });
     await renderCloudOnlyThreadTile({
       chatParentId: "thread-X",
       cloudThreadRow: true,

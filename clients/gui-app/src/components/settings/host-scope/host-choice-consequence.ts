@@ -1,3 +1,8 @@
+import {
+  sandboxWakeCost,
+  type SandboxWakeCost,
+} from "@/lib/sandboxes/sandbox-wake-cost";
+import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-option-model";
 import type {
@@ -108,6 +113,23 @@ export function hostChoiceWakeLabel(host: HostScopeOption): string | null {
   return payer === null
     ? "Wake · No charge"
     : `Wake · ${compactRate(sandbox)} · ${compactPayer(payer)}`;
+}
+
+/** What an immediate wake offers, for the press that answers it; null when free. */
+export function hostChoiceWakeOffer(
+  host: HostScopeOption,
+): SandboxWakeCost | null {
+  if (host.sandbox === null || !isSleepingSandboxPick(host)) return null;
+  const owner = hostChoiceOwner(host);
+  let payer: StageConfiguration | null = null;
+  if (owner.kind === "user") payer = { kind: "personal" };
+  if (owner.kind === "team")
+    payer = {
+      kind: "team",
+      teamId: owner.id ?? "",
+      teamName: owner.name ?? "your team",
+    };
+  return sandboxWakeCost(host.sandbox.summary, payer);
 }
 
 export function hostChoiceWakeCost(

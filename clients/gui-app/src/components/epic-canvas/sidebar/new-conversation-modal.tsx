@@ -1,3 +1,4 @@
+import { SandboxSendBox } from "@/components/sandboxes/sandbox-send-box";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import {
   blobClientOnPress,
@@ -1940,7 +1941,10 @@ function ComputerNewConversationModalBody(
     defaultAccountReady,
     profileRemoved,
     stagedSurfaceKey: stagingSurfaceKey(sandboxStaging),
-    onOpenTerminalInstead: openTerminalInstead,
+    onOpenTerminalInstead: () => {
+      stagedSend.startGuard.takePress();
+      if (stagedSend.admitsStart()) openTerminalInstead();
+    },
     onChooseAnotherHost: () => {
       void useStagedSandboxStore
         .getState()
@@ -2545,6 +2549,7 @@ function ComputerNewConversationModalBody(
     [],
   );
 
+  const { admitsStart } = stagedSend;
   const submitStagedSandbox = useCallback(
     (
       stagedKey: string,
@@ -2553,6 +2558,7 @@ function ComputerNewConversationModalBody(
       press: WritePress,
     ): Promise<void> => {
       if (stagedSubmitAttempt.current !== null) return Promise.resolve();
+      if (!admitsStart()) return Promise.resolve();
       const attempt = Symbol();
       const lifetime = captureAccountWriteLifetime();
       stagedSubmitAttempt.current = attempt;
@@ -2638,6 +2644,7 @@ function ComputerNewConversationModalBody(
         });
     },
     [
+      admitsStart,
       cleanupAfterSubmit,
       epicId,
       handStagedSandbox,
@@ -3053,8 +3060,9 @@ function ComputerNewConversationModalBody(
   }, [submitReentryTick, handleSubmit]);
   const submitFromComposer = useCallback(() => {
     queuedSubmitReentry.current = null;
+    stagedSend.startGuard.takePress();
     handleSubmit(takeWritePress());
-  }, [handleSubmit, takeWritePress]);
+  }, [handleSubmit, stagedSend, takeWritePress]);
   usePrimaryActionShortcut(true, submitFromComposer);
   const notePrestartEdit = prestart.noteEdit;
   const handleAuthoredDocumentChange = useCallback(() => {
@@ -3090,74 +3098,76 @@ function ComputerNewConversationModalBody(
       sandboxPicker={sandboxPicker}
     >
       {prestart.connection}
-      <ComposerBody
-        pickerStore={pickerStore}
-        editorRef={editorRef}
-        toolbarStore={toolbarStore}
-        chatEditorIsActive
-        editorClassName={COMPOSER_EDITOR_CLASSNAME}
-        initialContent={initialContent}
-        initialSelection={initialSelection}
-        canSubmit={canSubmit}
-        isSubmitting={isSubmitting}
-        editorReadOnly={false}
-        attachmentPending={attachmentPending}
-        workspaceDisabledHint={composerDisabledHint}
-        placeholder={null}
-        header={<NewConversationModalHeader />}
-        topBanner={
-          <>
-            {stagedSend.line}
-            <ComposerHostNotice
-              notice={topNotice.notice}
-              pendingNotice={stagedCatalogueNotice}
-              onDismiss={topNotice.dismiss}
+      <SandboxSendBox guard={stagedSend.startGuard}>
+        <ComposerBody
+          pickerStore={pickerStore}
+          editorRef={editorRef}
+          toolbarStore={toolbarStore}
+          chatEditorIsActive
+          editorClassName={COMPOSER_EDITOR_CLASSNAME}
+          initialContent={initialContent}
+          initialSelection={initialSelection}
+          canSubmit={canSubmit}
+          isSubmitting={isSubmitting}
+          editorReadOnly={false}
+          attachmentPending={attachmentPending}
+          workspaceDisabledHint={composerDisabledHint}
+          placeholder={null}
+          header={<NewConversationModalHeader />}
+          topBanner={
+            <>
+              {stagedSend.line}
+              <ComposerHostNotice
+                notice={topNotice.notice}
+                pendingNotice={stagedCatalogueNotice}
+                onDismiss={topNotice.dismiss}
+              />
+            </>
+          }
+          // Same rule as the landing composer's row (`landing-composer.tsx`): six
+          // pills do not fit a phone-width row, so below `md` the agent-mode pill
+          // moves into the options sheet behind the permission pill. This modal
+          // used to opt out and render the desktop row at any width, which made
+          // one composer look like two depending on where it was opened from.
+          toolbarLayout={isMobile ? "collapsed" : "full"}
+          // Already a sheet of its own; a second one over it would fight the
+          // dialog for the screen.
+          expansion={null}
+          draftsControl={null}
+          attachmentsStrip={
+            <NewConversationModalAttachmentStrip
+              epicId={epicId}
+              hostId={resolvedHostId}
+              seedContent={seed.content}
+              onRemoveImage={handleRemoveImage}
             />
-          </>
-        }
-        // Same rule as the landing composer's row (`landing-composer.tsx`): six
-        // pills do not fit a phone-width row, so below `md` the agent-mode pill
-        // moves into the options sheet behind the permission pill. This modal
-        // used to opt out and render the desktop row at any width, which made
-        // one composer look like two depending on where it was opened from.
-        toolbarLayout={isMobile ? "collapsed" : "full"}
-        // Already a sheet of its own; a second one over it would fight the
-        // dialog for the screen.
-        expansion={null}
-        draftsControl={null}
-        attachmentsStrip={
-          <NewConversationModalAttachmentStrip
-            epicId={epicId}
-            hostId={resolvedHostId}
-            seedContent={seed.content}
-            onRemoveImage={handleRemoveImage}
-          />
-        }
-        workspaceControls={workspaceControls}
-        dictationControl={dictationControl}
-        dictationPreparing={dictationPreparing}
-        paste={paste}
-        hasPastedImageBytes={hasPastedImageBytes}
-        ingestPastedComposerImages={ingestPastedComposerImages}
-        // A draft restored into this modal can already carry a pending b64 node
-        // (the editor is created with `initialContent` and fires no document
-        // change for it), so the sweep runs once the handle exists as well.
-        onEditorReady={handleEditorReady}
-        // No terminal surface: a sign-in terminal tile is bound to the TAB's
-        // host, while this composer creates on a placement-resolved host that
-        // may be another machine, and this modal sits above the canvas the tile
-        // would open on. The picker's setup CTA shows its steps and names the
-        // chat picker instead.
-        terminalLoginSurface={null}
-        // The pinned host, else this composer's surface-pin resolution - the
-        // same id `hostClient` above resolves, so the toolbar's picker
-        // offers this host's harnesses/models/profiles and creates profiles on it.
-        hostId={resolvedHostId}
-        onSubmit={submitFromComposer}
-        onDocumentChange={handleDocumentChange}
-        onAuthoredDocumentChange={handleAuthoredDocumentChange}
-        onSelectionChange={handleSelectionChange}
-      />
+          }
+          workspaceControls={workspaceControls}
+          dictationControl={dictationControl}
+          dictationPreparing={dictationPreparing}
+          paste={paste}
+          hasPastedImageBytes={hasPastedImageBytes}
+          ingestPastedComposerImages={ingestPastedComposerImages}
+          // A draft restored into this modal can already carry a pending b64 node
+          // (the editor is created with `initialContent` and fires no document
+          // change for it), so the sweep runs once the handle exists as well.
+          onEditorReady={handleEditorReady}
+          // No terminal surface: a sign-in terminal tile is bound to the TAB's
+          // host, while this composer creates on a placement-resolved host that
+          // may be another machine, and this modal sits above the canvas the tile
+          // would open on. The picker's setup CTA shows its steps and names the
+          // chat picker instead.
+          terminalLoginSurface={null}
+          // The pinned host, else this composer's surface-pin resolution - the
+          // same id `hostClient` above resolves, so the toolbar's picker
+          // offers this host's harnesses/models/profiles and creates profiles on it.
+          hostId={resolvedHostId}
+          onSubmit={submitFromComposer}
+          onDocumentChange={handleDocumentChange}
+          onAuthoredDocumentChange={handleAuthoredDocumentChange}
+          onSelectionChange={handleSelectionChange}
+        />
+      </SandboxSendBox>
       {sandboxChoice}
     </ComposerStagedSurfaceKeyProvider>
   );

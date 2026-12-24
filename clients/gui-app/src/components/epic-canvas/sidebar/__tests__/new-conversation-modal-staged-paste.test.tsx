@@ -32,6 +32,7 @@ import {
   setNewConversationAnnotations,
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
+import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { createStubBrowserAnnotationPayloadFor } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
 import { emptyLandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
@@ -74,7 +75,7 @@ import { NewConversationTransientContext } from "../new-conversation-transient-c
  * `drafts.putBlob` is the put this file observes.
  */
 
-function Harness() {
+function Harness(props: { readonly onSubmitted: () => void }) {
   const [transient] = useState(() => ({
     pickerStore: createComposerPickerStore(),
   }));
@@ -93,7 +94,7 @@ function Harness() {
                 parentId={null}
                 hostId={null}
                 dismissPickerRef={dismissPickerRef}
-                onSubmitted={() => undefined}
+                onSubmitted={props.onSubmitted}
               />
             </NewConversationTransientContext.Provider>
           </DialogContent>
@@ -103,6 +104,29 @@ function Harness() {
   );
 }
 
+const TEXT_AND_IMAGE: JsonContent = {
+  type: "doc",
+  content: [
+    {
+      type: "paragraph",
+      content: [
+        {
+          type: "imageAttachment",
+          attrs: {
+            id: "shot",
+            fileName: "shot.png",
+            hash: "a".repeat(64),
+            b64content: null,
+            mimeType: "image/png",
+            size: 5,
+            byHashEligible: true,
+          },
+        },
+        { type: "text", text: "look at this" },
+      ],
+    },
+  ],
+};
 const REPORT_PATH = "/Users/me/report.pdf";
 const SESSION_HOST_ID = "host-session";
 const DEFAULT_NEW_CHAT_DRAFT_ID = "mounted-new-chat-draft";
@@ -173,8 +197,8 @@ function editorDocument(): JsonContent {
   return handle.getJSON();
 }
 
-async function mountModal(): Promise<void> {
-  render(<Harness />);
+async function mountModal(onSubmitted: () => void): Promise<void> {
+  render(<Harness onSubmitted={onSubmitted} />);
   await waitFor(() => {
     expect(screen.getByTestId("composer-editor")).toBeTruthy();
     expect(testState.editorRef?.current?.isReady()).toBe(true);
@@ -228,6 +252,9 @@ beforeEach(() => {
   testState.resolveDroppedFilePaths.mockResolvedValue([REPORT_PATH]);
   testState.editorRef = null;
   testState.handleEditorReady = null;
+  testState.admitsStart.mockReset();
+  testState.admitsStart.mockReturnValue(true);
+  usePendingSandboxSendStore.setState({ sends: {} });
 });
 
 afterEach(() => {
@@ -245,7 +272,7 @@ afterEach(() => {
 
 describe("new-conversation modal: a file dropped while a sandbox is staged", () => {
   it("is typed as a path, and not uploaded, when nothing is staged", async () => {
-    await mountModal();
+    await mountModal(() => undefined);
 
     dropReport();
     await waitForDropToLand();
@@ -264,7 +291,7 @@ describe("new-conversation modal: a file dropped while a sandbox is staged", () 
   ])(
     "is uploaded as an attachment, with no path typed, when $staged is staged",
     async ({ target }) => {
-      await mountModal();
+      await mountModal(() => undefined);
       stageOnModalSurface(target);
 
       dropReport();
@@ -282,6 +309,37 @@ describe("new-conversation modal: a file dropped while a sandbox is staged", () 
   );
 });
 
+describe("new-conversation modal: a Send that asks first", () => {
+  it("keeps the text, the image and the modal on the first Send, and sends them once on the second", async () => {
+    testState.admitsStart.mockReturnValueOnce(false);
+    const onSubmitted = vi.fn();
+    await mountModal(onSubmitted);
+    stageOnModalSurface(STAGED_NEW_TARGET);
+    const input = screen.getByTestId("composer-editor");
+    act(() => {
+      editorOf(input).commands.setContent(TEXT_AND_IMAGE);
+    });
+    const written = editorDocument();
+
+    act(() => testState.bodySubmit?.());
+
+    await waitFor(() => expect(testState.admitsStart).toHaveBeenCalledTimes(1));
+    expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    expect(editorDocument()).toEqual(written);
+    expect(input.textContent).toContain("look at this");
+    expect(onSubmitted).not.toHaveBeenCalled();
+
+    act(() => testState.bodySubmit?.());
+
+    await waitFor(() => expect(onSubmitted).toHaveBeenCalledTimes(1));
+    const sends = Object.values(usePendingSandboxSendStore.getState().sends);
+    expect(sends).toHaveLength(1);
+    expect(JSON.stringify(sends[0].content)).toContain("look at this");
+    expect(JSON.stringify(sends[0].content)).toContain('"fileName":"shot.png"');
+    expect(JSON.stringify(sends[0].content)).toContain("a".repeat(64));
+  });
+});
+
 describe("new-conversation modal mounted editor host updates", () => {
   it("writes the listed replacement from its accepted editor body", async () => {
     const staleDraftId = "mounted-new-chat-stale-a";
@@ -294,7 +352,7 @@ describe("new-conversation modal mounted editor host updates", () => {
       [],
       SESSION_HOST_ID,
     );
-    await mountModal();
+    await mountModal(() => undefined);
 
     const editor = screen.getByTestId("composer-editor");
     expect(editorDocument()).toEqual(staleBody);
@@ -350,7 +408,7 @@ describe("new-conversation modal mounted editor host updates", () => {
 
   it("replaces a deleted draft's editor body when the next host draft is empty", async () => {
     bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
-    await mountModal();
+    await mountModal(() => undefined);
     const editor = screen.getByTestId("composer-editor");
     const emptyBody = editorDocument();
     await applyIncomingDraftDocument(
@@ -378,7 +436,7 @@ describe("new-conversation modal mounted editor host updates", () => {
 
   it("projects a first host draft after a selection-only action", async () => {
     bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
-    await mountModal();
+    await mountModal(() => undefined);
     const editor = screen.getByTestId("composer-editor");
     const mountedEditor = editorOf(editor);
     act(() => {
@@ -424,7 +482,7 @@ describe("new-conversation modal mounted editor host updates", () => {
     await applyIncomingDraftDocument(
       newChatDocument(1, body, DEFAULT_NEW_CHAT_DRAFT_ID),
     );
-    await mountModal();
+    await mountModal(() => undefined);
     const handle = testState.editorRef?.current;
     if (handle === null || handle === undefined)
       throw new Error("the modal's editor is not mounted");
@@ -456,7 +514,7 @@ describe("new-conversation modal mounted editor host updates", () => {
       await applyIncomingDraftDocument(
         newChatDocument(1, initial, DEFAULT_NEW_CHAT_DRAFT_ID),
       );
-      await mountModal();
+      await mountModal(() => undefined);
       const editor = testState.editorRef?.current;
       const ready = testState.handleEditorReady;
       if (editor === null || editor === undefined || ready === null)
@@ -573,7 +631,7 @@ describe("new-conversation modal mounted editor host updates", () => {
       newChatDocument(1, localContent, DEFAULT_NEW_CHAT_DRAFT_ID),
     );
 
-    await mountModal();
+    await mountModal(() => undefined);
     const editor = screen.getByTestId("composer-editor");
     const handle = testState.editorRef?.current;
     if (handle === null || handle === undefined)
@@ -634,7 +692,7 @@ describe("new-conversation modal mounted editor host updates", () => {
     await applyIncomingDraftDocument(
       newChatDocument(1, originalBody, originalDraftId),
     );
-    await mountModal();
+    await mountModal(() => undefined);
     const editor = testState.editorRef?.current;
     if (editor === null || editor === undefined)
       throw new Error("the modal's editor is not mounted");
@@ -701,7 +759,7 @@ describe("new-conversation modal mounted editor host updates", () => {
     await applyIncomingDraftDocument(
       newChatDocument(1, originalBody, originalDraftId),
     );
-    await mountModal();
+    await mountModal(() => undefined);
 
     const mountedEditor = screen.getByTestId("composer-editor");
     const editorHandle = testState.editorRef?.current;
@@ -811,7 +869,7 @@ describe("new-conversation modal mounted editor host updates", () => {
       ...original,
       portable: { ...original.portable, selection: caret },
     });
-    await mountModal();
+    await mountModal(() => undefined);
 
     const mountedEditor = screen.getByTestId("composer-editor");
     const editor = editorOf(mountedEditor);
@@ -863,7 +921,7 @@ describe("new-conversation modal mounted editor host updates", () => {
       portable: { ...original.portable, selection: null },
     });
     setMobileApp(true);
-    await mountModal();
+    await mountModal(() => undefined);
 
     const mountedEditor = screen.getByTestId("composer-editor");
     const editor = editorOf(mountedEditor);
@@ -935,7 +993,7 @@ describe("new-conversation modal mounted editor host updates", () => {
       portable: { ...original.portable, selection: null },
     });
     setMobileApp(true);
-    await mountModal();
+    await mountModal(() => undefined);
 
     const mountedEditor = screen.getByTestId("composer-editor");
     const editor = editorOf(mountedEditor);
@@ -1036,7 +1094,7 @@ describe("new-conversation modal mounted editor host updates", () => {
       ...original,
       portable: { ...original.portable, selection: caret },
     });
-    await mountModal();
+    await mountModal(() => undefined);
 
     const mountedEditor = screen.getByTestId("composer-editor");
     const editor = editorOf(mountedEditor);
@@ -1139,7 +1197,7 @@ describe("new-conversation modal mounted editor host updates", () => {
       portable: { ...original.portable, selection: null },
     });
     setMobileApp(true);
-    await mountModal();
+    await mountModal(() => undefined);
 
     const mountedEditor = screen.getByTestId("composer-editor");
     const editor = editorOf(mountedEditor);
@@ -1243,7 +1301,7 @@ describe("new-conversation modal mounted editor host updates", () => {
       portable: { ...original.portable, selection: null },
     });
     setMobileApp(true);
-    await mountModal();
+    await mountModal(() => undefined);
 
     const mountedEditor = screen.getByTestId("composer-editor");
     const editor = editorOf(mountedEditor);
@@ -1322,7 +1380,7 @@ describe("new-conversation modal mounted editor host updates", () => {
       portable: { ...firstDocument.portable, selection: null },
     });
     setMobileApp(true);
-    await mountModal();
+    await mountModal(() => undefined);
 
     const mountedEditor = screen.getByTestId("composer-editor");
     const editor = editorOf(mountedEditor);
@@ -1389,7 +1447,7 @@ describe("new-conversation modal mounted editor host updates", () => {
       portable: { ...documentA.portable, selection: null },
     });
     setMobileApp(true);
-    await mountModal();
+    await mountModal(() => undefined);
 
     const mountedEditor = screen.getByTestId("composer-editor");
     const editor = editorOf(mountedEditor);
@@ -1465,7 +1523,7 @@ describe("new-conversation modal mounted editor host updates", () => {
     bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
     setMobileApp(true);
     await applyIncomingDraftDocument(deletedDocument);
-    await mountModal();
+    await mountModal(() => undefined);
 
     const mountedEditor = screen.getByTestId("composer-editor");
     const editor = editorOf(mountedEditor);

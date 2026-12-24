@@ -329,13 +329,14 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
       : { data: CLAUDE_MODELS, isPending: false },
 }));
 
-vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
-  useSandboxCatalogue: () => ({
-    data: { providers: [] },
-    isFetching: false,
-    isError: false,
-  }),
-}));
+vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", async () => {
+  const { budgetCatalogue } =
+    await import("@/lib/sandboxes/__tests__/sandbox-catalogue-fixture");
+  const data = budgetCatalogue(480_000);
+  return {
+    useSandboxCatalogue: () => ({ data, isFetching: false, isError: false }),
+  };
+});
 
 import { ChatForkDialog, type ChatForkDialogTarget } from "../chat-fork-dialog";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";

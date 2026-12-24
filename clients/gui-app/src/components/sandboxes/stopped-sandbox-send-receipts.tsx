@@ -1,3 +1,8 @@
+import { SandboxWakeOffer } from "@/components/sandboxes/sandbox-wake-offer";
+import {
+  useSandboxWakeGuard,
+  type SandboxWakeGuard,
+} from "@/hooks/sandboxes/use-sandbox-wake-guard";
 import { newChatDraftSlotId } from "@/lib/persist/draft-take-source";
 import { HostRuntimeContext, useHostBinding } from "@/lib/host";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -306,6 +311,11 @@ function StoppedReceiptOwner(props: {
       },
     });
   }, [mutate, receipt.id, receipt.userId]);
+  const guard = useSandboxWakeGuard({
+    sandbox: row ?? null,
+    configuration: null,
+    priceOnScreen: false,
+  });
   const operation = useSandboxOperation(receipt.sandboxId);
   const pending =
     verb.isPending || row?.state === "starting" || row?.state === "resuming";
@@ -324,8 +334,8 @@ function StoppedReceiptOwner(props: {
     () =>
       row !== undefined && sandboxCapacityWait(row) !== null
         ? null
-        : { start, pending, failure },
-    [start, pending, failure, row],
+        : { guard, start, pending, failure },
+    [guard, start, pending, failure, row],
   );
   return (
     <ReturnedSendReceipt
@@ -361,6 +371,7 @@ function ReturnedSendReceipt(props: {
   readonly receipt: StoppedSandboxSendReceipt;
   readonly tabId: string | null;
   readonly startSandbox: {
+    readonly guard: SandboxWakeGuard;
     readonly start: () => void;
     readonly pending: boolean;
     readonly failure: ReactNode;
@@ -603,6 +614,7 @@ function ReturnedSendReceiptActions(props: {
   readonly showOpenDraft: boolean;
   readonly openDraft: () => void;
   readonly startSandbox: {
+    readonly guard: SandboxWakeGuard;
     readonly start: () => void;
     readonly pending: boolean;
     readonly failure: ReactNode;
@@ -640,7 +652,11 @@ function ReturnedSendReceiptActions(props: {
             variant="link"
             size="inline-xs"
             disabled={props.startSandbox.pending}
-            onClick={props.startSandbox.start}
+            {...props.startSandbox.guard.presses}
+            onClick={() => {
+              if (props.startSandbox?.guard.admits() === true)
+                props.startSandbox.start();
+            }}
           >
             Start
           </Button>
@@ -654,6 +670,7 @@ function ReturnedSendReceiptActions(props: {
               {CHOOSE_ANOTHER_HOST}
             </Button>
           ) : null}
+          <SandboxWakeOffer offer={props.startSandbox.guard.offer} />
         </>
       )}
     </div>

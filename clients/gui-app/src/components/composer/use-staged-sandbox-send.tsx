@@ -1,3 +1,10 @@
+import { useWakeOfferToast } from "@/hooks/sandboxes/use-wake-offer-toast";
+import { SandboxWakeOffer } from "@/components/sandboxes/sandbox-wake-offer";
+import {
+  usePaidStartGuard,
+  type SandboxWakeGuard,
+} from "@/hooks/sandboxes/use-sandbox-wake-guard";
+import { stagedStartCost } from "@/lib/sandboxes/sandbox-wake-cost";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import {
   observeHostDirectory,
@@ -59,6 +66,7 @@ import {
   stagePrice,
   stageProviderForShape,
   stageSmallestShape,
+  type StageConfiguration,
   type StagePrice,
 } from "@/lib/sandboxes/sandbox-stage-model";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
@@ -150,6 +158,13 @@ export interface StagedSandboxSend {
    * without a host for its task passes the captured chat launch.
    */
   readonly intercept: (chatLaunch: StagedChatLaunch | null) => boolean;
+  /**
+   * Whether the press that ends now may start the stage. One that may not, as
+   * its price is not known, says so in `line` for the next press to answer.
+   */
+  readonly admitsStart: () => boolean;
+  /** For `SandboxSendBox`, around everything that may start the stage. */
+  readonly startGuard: SandboxWakeGuard;
   /** The setup line, above the draft. */
   readonly line: ReactNode;
 }
@@ -617,6 +632,7 @@ export function useStagedSandboxSend(input: {
           stage={stage}
           name={stage.target.name}
           facts={facts}
+          priceBeside
           actions={{
             onKeepWaiting: () => runFromLine(false),
             onCancel: () => useStagedSandboxStore.getState().cancel(surfaceKey),
@@ -656,11 +672,120 @@ export function useStagedSandboxSend(input: {
       </>
     );
 
+  const { admitsStart, guard } = useStagedStartGuard(surfaceKey, facts);
+
   return {
     intercept,
-    line,
+    admitsStart,
+    startGuard: guard,
+    line: (
+      <>
+        {line}
+        <SandboxWakeOffer offer={guard.offer} />
+      </>
+    ),
     preparation: facts?.canPrepare ? { run, costLine: facts.costLine } : null,
   };
+}
+
+/** {@link useStagedStartGuard} for a control with no setup line: a toast asks. */
+export function useAdmitsStagedStart(surfaceKey: string): {
+  readonly admitsStart: () => boolean;
+  readonly guard: SandboxWakeGuard;
+} {
+  const facts = useStagedStartFacts(useStagedSandbox(surfaceKey));
+  const { admitsStart, guard } = useStagedStartGuard(surfaceKey, facts);
+  useWakeOfferToast(guard);
+  return { admitsStart, guard };
+}
+
+/** {@link useSetupLineFacts}' price alone. `null` while there is no stage. */
+function useStagedStartFacts(
+  stage: StagedSandbox | null,
+): Pick<SandboxSetupLineFacts, "startCost"> | null {
+  const target = stage?.target ?? null;
+  const sandboxId = stagedSandboxId(stage);
+  const catalogue = useSandboxCatalogue(target?.kind === "new").data ?? null;
+  const row = useSandboxList(sandboxId !== null).data?.sandboxes.find(
+    (candidate) => candidate.id === sandboxId,
+  );
+  return useMemo(() => {
+    if (target === null) return null;
+    if (row?.state === "awake") return { startCost: null };
+    let price: StagePrice | null = null;
+    if (target.kind === "existing") {
+      price = restingStagePrice(row);
+    } else if (catalogue !== null) {
+      price = stagePrice(catalogue, target.shape);
+    }
+    return {
+      startCost: stagedStartCost(
+        target,
+        target.configuration,
+        price,
+        stagedCostLine(target.configuration, price),
+      ),
+    };
+  }, [catalogue, row, target]);
+}
+
+function stagedCostLine(
+  configuration: StageConfiguration,
+  price: StagePrice | null,
+): string {
+  return priceClause({
+    configuration,
+    price,
+    needsCredits: false,
+    billingStarted: false,
+    audience: "private",
+    reachHost: null,
+    unmovedComputer: null,
+  }).text;
+}
+
+/** The sandbox a stage woke or created; `null` before a New one has its row. */
+function stagedSandboxId(stage: StagedSandbox | null): string | null {
+  return (
+    stage?.createdSandboxId ??
+    (stage?.target.kind === "existing" ? stage.target.sandboxId : null)
+  );
+}
+
+/** A resting sandbox of the person's costs what its row says. */
+function restingStagePrice(row: SandboxSummary | undefined): StagePrice | null {
+  const price = row?.priceMcPerHour;
+  return price === null || price === undefined
+    ? null
+    : {
+        awakeMcPerHour: price.awakeMc,
+        suspendedMcPerHour: price.suspendedMc,
+        stoppedMcPerHour: price.stoppedMc,
+        exact: true,
+        offer: price.offer ?? null,
+      };
+}
+
+/**
+ * The guard on a press that starts a surface's stage. The surface shows the
+ * stage's price, so only a price not known here asks for a second press.
+ */
+function useStagedStartGuard(
+  surfaceKey: string | null,
+  facts: Pick<SandboxSetupLineFacts, "startCost"> | null,
+): {
+  readonly admitsStart: () => boolean;
+  readonly guard: SandboxWakeGuard;
+} {
+  const guard = usePaidStartGuard(facts?.startCost ?? null, true);
+  const admitsStart = useCallback((): boolean => {
+    const current = surfaceKey === null ? null : readStagedSandbox(surfaceKey);
+    const starts =
+      current !== null &&
+      (current.phase === "staged" || current.failure !== null);
+    return !starts || guard.admits();
+  }, [guard, surfaceKey]);
+  return { admitsStart, guard };
 }
 
 /**
@@ -737,9 +862,7 @@ export function useSetupLineFacts(
   const sandboxList = useSandboxList();
   const sandboxes = sandboxList.data?.sandboxes;
   // Whether the stage's sandbox is awake: `null` until the list has its row.
-  const stageSandboxId =
-    stage?.createdSandboxId ??
-    (stage?.target.kind === "existing" ? stage.target.sandboxId : null);
+  const stageSandboxId = stagedSandboxId(stage);
   const stageRow =
     stageSandboxId === null
       ? undefined
@@ -762,35 +885,29 @@ export function useSetupLineFacts(
     sandboxList.dataUpdatedAt,
     operation,
   );
-  // A resting sandbox of the person's costs what its row says.
-  const existingPrice = useMemo<StagePrice | null>(() => {
-    if (stage === null || stage.target.kind !== "existing") return null;
-    const sandboxId = stage.target.sandboxId;
-    const row = sandboxes?.find((candidate) => candidate.id === sandboxId);
-    return row === undefined || row.priceMcPerHour === null
-      ? null
-      : {
-          awakeMcPerHour: row.priceMcPerHour.awakeMc,
-          suspendedMcPerHour: row.priceMcPerHour.suspendedMc,
-          stoppedMcPerHour: row.priceMcPerHour.stoppedMc,
-          exact: true,
-          offer: row.priceMcPerHour.offer ?? null,
-        };
-  }, [sandboxes, stage]);
+  const existingPrice = useMemo<StagePrice | null>(
+    () =>
+      stage?.target.kind === "existing" ? restingStagePrice(stageRow) : null,
+    [stage, stageRow],
+  );
   return useMemo(() => {
     if (stage === null) return null;
     if (stage.target.kind === "existing" || catalogue === null) {
+      const costLine = stagedCostLine(
+        stage.target.configuration,
+        existingPrice,
+      );
       return {
         canPrepare: false,
-        costLine: priceClause({
-          configuration: stage.target.configuration,
-          price: existingPrice,
-          needsCredits: false,
-          billingStarted: false,
-          audience: "private",
-          reachHost: null,
-          unmovedComputer: null,
-        }).text,
+        costLine,
+        startCost: sandboxAwake
+          ? null
+          : stagedStartCost(
+              stage.target,
+              stage.target.configuration,
+              existingPrice,
+              costLine,
+            ),
         regionLabel: "",
         shapeLabel: "",
         smallerShapeAffordable: false,
@@ -810,6 +927,7 @@ export function useSetupLineFacts(
       stageProviderForShape(catalogue, shape)?.regions.find(
         (candidate) => candidate.id === shape.region,
       ) ?? null;
+    const costLine = stagedCostLine(configuration, price);
     return {
       canPrepare:
         configuration.kind === "personal" &&
@@ -818,15 +936,10 @@ export function useSetupLineFacts(
           stageBalanceMc(user, configuration, teamBalanceMc),
           price,
         ),
-      costLine: priceClause({
-        configuration,
-        price,
-        needsCredits: false,
-        billingStarted: false,
-        audience: "private",
-        reachHost: null,
-        unmovedComputer: null,
-      }).text,
+      costLine,
+      startCost: sandboxAwake
+        ? null
+        : stagedStartCost(stage.target, configuration, price, costLine),
       readinessLine,
       // A region the catalogue does not name is left unsaid, never its id.
       regionLabel: region === null ? "" : region.label,

@@ -1,3 +1,4 @@
+import { IDLE_WAKE_GUARD } from "@/hooks/sandboxes/__tests__/sandbox-wake-guard-fixture";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useState, type ReactNode } from "react";
 import {
@@ -106,7 +107,12 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/components/composer/use-staged-sandbox-send")
     >()),
-    useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+    useStagedSandboxSend: () => ({
+      admitsStart: () => true,
+      startGuard: IDLE_WAKE_GUARD,
+      intercept: () => false,
+      line: null,
+    }),
   }),
 );
 // No sandbox is staged here, so the picker names no sandbox host to read.

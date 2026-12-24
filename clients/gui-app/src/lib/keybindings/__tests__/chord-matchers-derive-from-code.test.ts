@@ -200,6 +200,10 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // key, not a registered chord (Mod+Shift+E uses chordFromEventCtrlAware).
   "gui-app/src/components/home/composer/composer-shell.tsx": 2,
   "gui-app/src/components/home/host-workspace-selector/folder-location-control.tsx": 3,
+  // Enter and Space as the presses of a focused button, and Enter as a message
+  // box's Send. Named keys, not chords.
+  "gui-app/src/components/host/priced-press.ts": 4,
+  "gui-app/src/components/host/restart-host-confirm-dialog.tsx": 1,
   // The layout editor's sortable list: Space grabs a row (or activates it in
   // an unordered list), Enter activates, arrows move a grabbed row or, with
   // Alt, reorder it (L-31), and Escape cancels a grab. All named keys, none of

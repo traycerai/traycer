@@ -153,6 +153,8 @@ export interface CommandItem {
   readonly readDisabled?: () => boolean;
   /** Browser destinations keep the gesture tied to one row and its displayed wake terms. */
   readonly browserHostGestureKey?: string;
+  /** The description asks to run the row again, so Enter alone may answer. */
+  readonly asksAgain?: boolean;
   /** Keep the current picker mounted for an inline action such as Retry. */
   readonly keepOpen?: boolean;
   /** The provider the row picks or belongs to: drawn as its icon. */

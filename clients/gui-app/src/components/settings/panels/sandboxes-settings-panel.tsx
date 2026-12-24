@@ -1,3 +1,5 @@
+import { SandboxWakeOffer } from "@/components/sandboxes/sandbox-wake-offer";
+import { useSandboxWakeGuard } from "@/hooks/sandboxes/use-sandbox-wake-guard";
 import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
@@ -1096,6 +1098,12 @@ function UnstartedAutomationsRow(props: {
     existing: null,
     teamEnvironmentId: props.teamEnvironmentId,
   });
+  // No host yet, so no price, and nothing says whether it will be charged.
+  const guard = useSandboxWakeGuard({
+    sandbox: null,
+    configuration: props.configuration,
+    priceOnScreen: false,
+  });
   return (
     <li
       data-state="released"
@@ -1135,14 +1143,17 @@ function UnstartedAutomationsRow(props: {
           </p>
         </div>
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
+      <div className="flex min-w-0 flex-col items-start gap-1 sm:max-w-xs sm:shrink-0 sm:items-end sm:text-end">
         <Button
           type="button"
           variant="outline"
           size="sm"
           disabled={open.starting}
           data-testid="sandbox-row-open-terminal"
-          onClick={open.run}
+          {...guard.presses}
+          onClick={() => {
+            if (guard.admits()) open.run();
+          }}
         >
           {open.starting ? (
             <AgentSpinningDots
@@ -1153,6 +1164,7 @@ function UnstartedAutomationsRow(props: {
           ) : null}
           Open terminal
         </Button>
+        <SandboxWakeOffer offer={guard.offer} />
       </div>
     </li>
   );

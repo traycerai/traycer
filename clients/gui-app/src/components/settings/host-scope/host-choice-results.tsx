@@ -83,9 +83,11 @@ export function HostChoiceResults(props: {
           role="status"
           className="max-h-24 shrink-0 overflow-y-auto overscroll-contain border-t px-3 py-2 text-ui-xs wrap-anywhere"
         >
-          <p className="font-medium">{review.wakeLabel}</p>
-          <p>{review.name}</p>
-          <p className="text-muted-foreground">Choose again to continue.</p>
+          <p className="font-medium">{review.name}</p>
+          <p>{review.wakeOffer?.cost ?? review.wakeLabel}</p>
+          <p className="text-muted-foreground">
+            {review.wakeOffer?.next ?? "Choose again to continue."}
+          </p>
         </div>
       ) : null}
     </>

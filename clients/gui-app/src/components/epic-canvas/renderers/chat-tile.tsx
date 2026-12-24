@@ -1,3 +1,4 @@
+import { SandboxSendBox } from "@/components/sandboxes/sandbox-send-box";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { threadBotId } from "@/stores/epics/open-epic/projection-helpers";
 import { cn } from "@/lib/utils";
@@ -3855,47 +3856,51 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                                           <ComposerStartupTileContext
                                             value={startupTile}
                                           >
-                                            <ChatTileLowerSurfaces
-                                              courierChat={courierChat}
-                                              epicId={view.currentEpicId}
-                                              viewTabId={view.viewTabId}
-                                              chatId={view.node.id}
-                                              hostId={hostId}
-                                              runtime={composerRuntime}
-                                              access={view.lower.access}
-                                              turn={view.lower.turn}
-                                              interview={view.lower.interview}
-                                              approvals={view.lower.approvals}
-                                              queue={view.lower.queue}
-                                              composer={view.lower.composer}
-                                              todo={view.todo}
-                                              codexGoal={view.lower.codexGoal}
-                                              restoreContext={
-                                                view.restoreContext
-                                              }
-                                              providerFallback={
-                                                view.lower.fallback
-                                              }
-                                              backgroundItems={
-                                                view.lower.backgroundItems
-                                              }
-                                              backgroundStopPendingTaskIds={
-                                                view.lower
-                                                  .backgroundStopPendingTaskIds
-                                              }
-                                              backgroundStopAllPending={
-                                                view.lower
-                                                  .backgroundStopAllPending
-                                              }
-                                              backgroundSessionStopPending={
-                                                view.lower
-                                                  .backgroundSessionStopPending
-                                              }
-                                              onBackgroundItemClick={
-                                                scrollToBackgroundItem
-                                              }
-                                              subagentView={subagentDockView}
-                                            />
+                                            <SandboxSendBox
+                                              guard={view.sendGuard}
+                                            >
+                                              <ChatTileLowerSurfaces
+                                                courierChat={courierChat}
+                                                epicId={view.currentEpicId}
+                                                viewTabId={view.viewTabId}
+                                                chatId={view.node.id}
+                                                hostId={hostId}
+                                                runtime={composerRuntime}
+                                                access={view.lower.access}
+                                                turn={view.lower.turn}
+                                                interview={view.lower.interview}
+                                                approvals={view.lower.approvals}
+                                                queue={view.lower.queue}
+                                                composer={view.lower.composer}
+                                                todo={view.todo}
+                                                codexGoal={view.lower.codexGoal}
+                                                restoreContext={
+                                                  view.restoreContext
+                                                }
+                                                providerFallback={
+                                                  view.lower.fallback
+                                                }
+                                                backgroundItems={
+                                                  view.lower.backgroundItems
+                                                }
+                                                backgroundStopPendingTaskIds={
+                                                  view.lower
+                                                    .backgroundStopPendingTaskIds
+                                                }
+                                                backgroundStopAllPending={
+                                                  view.lower
+                                                    .backgroundStopAllPending
+                                                }
+                                                backgroundSessionStopPending={
+                                                  view.lower
+                                                    .backgroundSessionStopPending
+                                                }
+                                                onBackgroundItemClick={
+                                                  scrollToBackgroundItem
+                                                }
+                                                subagentView={subagentDockView}
+                                              />
+                                            </SandboxSendBox>
                                           </ComposerStartupTileContext>
                                         </ChatReadOnlyReasonContext>
                                       </CourierBotDoingContext>
@@ -6396,11 +6401,12 @@ function useChatTileSessionViewModel(
     [judgeGatedSend, node.id],
   );
 
-  const submitBoundSandboxMessage = useBoundSandboxSend({
-    epicId: currentEpicId,
-    chatId: node.id,
-    target: props.restingSandbox ?? null,
-  });
+  const { send: submitBoundSandboxMessage, guard: sendGuard } =
+    useBoundSandboxSend({
+      epicId: currentEpicId,
+      chatId: node.id,
+      target: props.restingSandbox ?? null,
+    });
   // The ordinary road for a message on this session: the parked message of an
   // evicted chat takes it too, once the session is the host's.
   const submitLiveMessage = useCallback(
@@ -7601,6 +7607,7 @@ function useChatTileSessionViewModel(
     getMessageActions: messageActionsFor,
     nextStepActions,
     planActions,
+    sendGuard,
     lower: {
       runtime: lowerRuntime,
       access: lowerAccess,

@@ -1,3 +1,5 @@
+import { SandboxWakeOffer } from "@/components/sandboxes/sandbox-wake-offer";
+import { useSandboxWakeGuard } from "@/hooks/sandboxes/use-sandbox-wake-guard";
 import { useState, type ReactNode } from "react";
 import {
   HOST_FROZEN_WORD,
@@ -65,6 +67,11 @@ function FrozenSandboxFooter(props: {
 }): ReactNode {
   const { sandbox, configuration } = props.state;
   const verb = useSandboxVerb(sandbox);
+  const guard = useSandboxWakeGuard({
+    sandbox,
+    configuration,
+    priceOnScreen: false,
+  });
   const operation = useSandboxOperation(sandbox.id);
   const pending = operation?.kind === "pending";
   const wakeVerb = sandbox.state === "stopped" ? "start" : "resume";
@@ -100,7 +107,10 @@ function FrozenSandboxFooter(props: {
           size="sm"
           variant="ghost"
           disabled={pending}
-          onClick={() => verb.mutate(wakeVerb)}
+          {...guard.presses}
+          onClick={() => {
+            if (guard.admits()) verb.mutate(wakeVerb);
+          }}
         >
           {showPending ? (
             <AgentSpinningDots
@@ -121,6 +131,7 @@ function FrozenSandboxFooter(props: {
           Add credits ↗
         </Button>
       )}
+      <SandboxWakeOffer offer={guard.offer} />
       <SandboxOperationFailure
         sandboxId={sandbox.id}
         name={sandbox.displayName}

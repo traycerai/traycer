@@ -1,3 +1,8 @@
+import {
+  useSandboxWakeGuard,
+  type SandboxWakeGuard,
+} from "@/hooks/sandboxes/use-sandbox-wake-guard";
+import { useWakeOfferToast } from "@/hooks/sandboxes/use-wake-offer-toast";
 import { useCallback } from "react";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
@@ -14,9 +19,19 @@ export function useBoundSandboxSend(input: {
   readonly epicId: string;
   readonly chatId: string;
   readonly target: RestingChatSandbox | null;
-}): (submission: ChatComposerSubmitInput) => boolean {
+}): {
+  readonly send: (submission: ChatComposerSubmitInput) => boolean;
+  readonly guard: SandboxWakeGuard;
+} {
   const { epicId, chatId, target } = input;
-  return useCallback(
+  // The footer under the chat names the price; only an unknown one asks.
+  const guard = useSandboxWakeGuard({
+    sandbox: target?.sandbox ?? null,
+    configuration: target?.configuration ?? null,
+    priceOnScreen: true,
+  });
+  useWakeOfferToast(guard);
+  const send = useCallback(
     (submission: ChatComposerSubmitInput): boolean => {
       if (target === null) return false;
       const userId = useAuthStore.getState().profile?.userId ?? null;
@@ -30,7 +45,7 @@ export function useBoundSandboxSend(input: {
           send.request.chatId === chatId &&
           send.delivery === null,
       );
-      if (held) return false;
+      if (held || !guard.admits()) return false;
       const { sandbox } = target;
       const surfaceKey = JSON.stringify([
         "bound-sandbox-send",
@@ -78,6 +93,7 @@ export function useBoundSandboxSend(input: {
         }) !== null
       );
     },
-    [chatId, epicId, target],
+    [chatId, epicId, guard, target],
   );
+  return { send, guard };
 }

@@ -1,4 +1,12 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { pressSeenOffer } from "@/components/sandboxes/__tests__/press-priced";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -98,12 +106,13 @@ afterEach(() => {
 function renderRow(
   client: QueryClient,
   kind: "agent" | "automation",
+  state: SandboxSummary["state"],
 ): { readonly show: (readOnly: boolean) => void } {
   const summary = sandboxSummaryFixture({
     id: "sbx-live",
     displayName: "build-box",
     kind,
-    state: "awake",
+    state,
   });
   const element = (readOnly: boolean) => (
     <QueryClientProvider client={client}>
@@ -125,7 +134,7 @@ describe("<LiveSandboxStatusRow /> a failure from another surface", () => {
     async (operation) => {
       const client = new QueryClient();
       await leaveFailedSandboxOperation(client, "sbx-live", operation, VIEWER);
-      renderRow(client, "automation");
+      renderRow(client, "automation", "awake");
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     },
@@ -134,7 +143,7 @@ describe("<LiveSandboxStatusRow /> a failure from another surface", () => {
   it("still shows an ordinary sandbox's failed Destroy with its Retry", async () => {
     const client = new QueryClient();
     await leaveFailedSandboxOperation(client, "sbx-live", "destroy", VIEWER);
-    renderRow(client, "agent");
+    renderRow(client, "agent", "awake");
     expect((await screen.findByRole("alert")).textContent).toContain(
       "Couldn't destroy build-box",
     );
@@ -152,7 +161,7 @@ describe("<LiveSandboxStatusRow /> a pod's Retry where the row offers its action
       offer.override = { open: true, rest: "stop", wake: null, destroy: true };
       const client = new QueryClient();
       await leaveFailedSandboxOperation(client, "sbx-live", operation, VIEWER);
-      renderRow(client, "automation");
+      renderRow(client, "automation", "awake");
       await userEvent.click(
         await screen.findByRole("button", { name: "Retry" }),
       );
@@ -165,7 +174,7 @@ describe("<LiveSandboxStatusRow /> a pod's Retry where the row offers its action
 
 describe("<LiveSandboxStatusRow /> a confirmation across a read-only spell", () => {
   it("closes an open confirmation when the row turns read-only, and does not reopen it when the row can act again", async () => {
-    const row = renderRow(new QueryClient(), "agent");
+    const row = renderRow(new QueryClient(), "agent", "awake");
     await userEvent.click(
       screen.getByRole("button", { name: "Actions for build-box" }),
     );
@@ -185,5 +194,31 @@ describe("<LiveSandboxStatusRow /> a confirmation across a read-only spell", () 
       screen.getByRole("button", { name: "Actions for build-box" }),
     ).toBeDefined();
     expect(fake.destroySandbox).not.toHaveBeenCalled();
+  });
+});
+
+describe("<LiveSandboxStatusRow /> a wake in the card menu", () => {
+  it("keeps the menu open with the price in the item, and resumes on the next press", async () => {
+    fake.runSandboxVerb.mockResolvedValue({
+      kind: "ok",
+      settled: true,
+      state: "awake",
+    });
+    renderRow(new QueryClient(), "agent", "suspended");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Actions for build-box" }),
+    );
+    const resume = await screen.findByRole("menuitem", { name: "Resume" });
+
+    fireEvent.click(resume);
+    expect(
+      within(resume).getByTestId("sandbox-wake-offer").textContent,
+    ).toContain("an hour while awake");
+    expect(screen.getByRole("menu")).toBeDefined();
+    expect(fake.runSandboxVerb).not.toHaveBeenCalled();
+
+    pressSeenOffer(() => resume);
+    await waitFor(() => expect(fake.runSandboxVerb).toHaveBeenCalledTimes(1));
+    expect(fake.runSandboxVerb.mock.calls[0]?.[1]).toBe("resume");
   });
 });

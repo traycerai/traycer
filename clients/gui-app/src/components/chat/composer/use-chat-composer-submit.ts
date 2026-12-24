@@ -1,3 +1,4 @@
+import { SendPressContext } from "@/hooks/sandboxes/send-press-context";
 import {
   use,
   useCallback,
@@ -387,6 +388,7 @@ export function useChatComposerSubmit(
   const storedDraft = textOnly ? undefined : draftAddress;
   const appendMessage = useChatStore((state) => state.appendMessage);
   const takeWritePress = useWritePress();
+  const takeSandboxPress = use(SendPressContext);
   const { connectionStatus } = use(QueuedMessageStagesContext);
   // LIVE, for the same reason `submitBlockedRef` is: the re-checks that run
   // after an awaited read log from a continuation that holds the closure of the
@@ -750,6 +752,7 @@ export function useChatComposerSubmit(
       }
       const draft = readSendableDraft();
       if (draft === null) return;
+      if (reentryPress === null) takeSandboxPress?.();
       const { toolbar, editor, annotationRecords, editorContent } = draft;
 
       const submitPreparedDraft = (
@@ -1296,6 +1299,7 @@ export function useChatComposerSubmit(
       // captured at this render is stale by the time an awaited image read
       // returns. Listing them would rebuild the callback for values it no
       // longer reads.
+      takeSandboxPress,
       takeWritePress,
       submitSideChat,
       storedDraft,

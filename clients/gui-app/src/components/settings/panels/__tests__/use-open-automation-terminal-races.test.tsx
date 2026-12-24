@@ -1,3 +1,7 @@
+import {
+  pressPriced,
+  pressSeenOffer,
+} from "@/components/sandboxes/__tests__/press-priced";
 import type { SandboxAutomationOpenFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { StrictMode } from "react";
 import type { AuthService } from "@/lib/auth/auth-service";
@@ -76,6 +80,7 @@ const network = vi.hoisted(() => ({
   readyHostIds: new Set<string>(),
   sandboxListData: undefined as SandboxListResponse | null | undefined,
   sandboxListSentAt: null as number | null,
+  paneRow: null as SandboxSummary | null,
   responses: new Map<string, () => Promise<unknown>>(),
   openSandboxAutomation: vi.fn<AuthService["openSandboxAutomation"]>(),
   refreshDirectory: vi.fn(),
@@ -104,14 +109,22 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-effective",
   useDerivedEffectiveHostId: () => "host-effective",
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
-  >()),
-  useSandboxList: () => ({ data: network.sandboxListData }),
-  sandboxListReadSentAt: (data: SandboxListResponse | null | undefined) =>
-    data === network.sandboxListData ? network.sandboxListSentAt : null,
-}));
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+    >();
+  return {
+    ...actual,
+    useSandboxRow: (...args: Parameters<typeof actual.useSandboxRow>) => {
+      const read = actual.useSandboxRow(...args);
+      return network.paneRow ?? read;
+    },
+    useSandboxList: () => ({ data: network.sandboxListData }),
+    sandboxListReadSentAt: (data: SandboxListResponse | null | undefined) =>
+      data === network.sandboxListData ? network.sandboxListSentAt : null,
+  };
+});
 vi.mock("@/hooks/sandboxes/use-sandbox-automation-query", () => ({
   useSandboxTeamPods: () => network.teamPods,
   useSandboxAutomation: (environmentId: string | null) => ({
@@ -393,6 +406,7 @@ beforeEach(() => {
   network.sandboxListSentAt = null;
   network.responses.clear();
   network.openSandboxAutomation.mockReset();
+  network.paneRow = null;
   network.refreshDirectory.mockReset();
   network.request.mockReset();
   network.close.mockReset();
@@ -543,6 +557,8 @@ describe("useOpenAutomationTerminal readiness and stale completions", () => {
     expect(screen.getByText("E_HOST_UNSUPPORTED")).toBeTruthy();
     expect(screen.queryByText("Guest text must stay hidden")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    // The sandbox is awake and only the terminal failed: nothing to ask.
+    expect(screen.queryByTestId("sandbox-wake-offer")).toBeNull();
     await waitFor(() =>
       expect(useLandingPanelStore.getState().tabs).toHaveLength(1),
     );
@@ -731,30 +747,48 @@ describe("useOpenAutomationTerminal readiness and stale completions", () => {
     ).toBe(true);
   });
 
-  it("shows Retry after a wake failure and starts a terminal when the wake retry succeeds", async () => {
-    setHostReady(AUTOMATION_HOST);
-    network.openSandboxAutomation
-      .mockRejectedValueOnce(new Error("wake failed"))
-      .mockResolvedValueOnce(openedSandbox(AUTOMATION_HOST, true));
-    renderHarness({ hostId: ROW_HOST, sandboxId: "sbx-row", awake: false });
+  it.each([
+    { sandbox: "a sandbox not listed", row: null, asks: true },
+    {
+      sandbox: "a free personal sandbox",
+      row: sandboxSummaryFixture({
+        id: "sbx-row",
+        kind: "automation",
+        priceMcPerHour: null,
+      }),
+      asks: false,
+    },
+  ])(
+    "retries a failed wake of $sandbox, asking first: $asks",
+    async ({ row, asks }) => {
+      network.paneRow = row;
+      setHostReady(AUTOMATION_HOST);
+      network.openSandboxAutomation
+        .mockRejectedValueOnce(new Error("wake failed"))
+        .mockResolvedValueOnce(openedSandbox(AUTOMATION_HOST, true));
+      renderHarness({ hostId: ROW_HOST, sandboxId: "sbx-row", awake: false });
 
-    await userEvent.click(
-      screen.getByRole("button", { name: "Open terminal" }),
-    );
-    expect((await screen.findByRole("alert")).textContent).toContain(
-      "Couldn't open a terminal on Automations.",
-    );
-    expect(network.calls).toHaveLength(0);
+      await userEvent.click(
+        screen.getByRole("button", { name: "Open terminal" }),
+      );
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        "Couldn't open a terminal on Automations.",
+      );
+      expect(network.calls).toHaveLength(0);
 
-    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => {
-      expect(useLandingPanelStore.getState().tabs).toHaveLength(1);
-    });
-    expect(network.openSandboxAutomation).toHaveBeenCalledTimes(2);
-    expect(
-      network.calls.some((call) => call.method === "terminal.plain.create"),
-    ).toBe(true);
-  });
+      const retry = () => screen.getByRole("button", { name: "Retry" });
+      fireEvent.click(retry());
+      expect(screen.queryByTestId("sandbox-wake-offer") !== null).toBe(asks);
+      if (asks) pressSeenOffer(retry);
+      await waitFor(() => {
+        expect(useLandingPanelStore.getState().tabs).toHaveLength(1);
+      });
+      expect(network.openSandboxAutomation).toHaveBeenCalledTimes(2);
+      expect(
+        network.calls.some((call) => call.method === "terminal.plain.create"),
+      ).toBe(true);
+    },
+  );
 
   it("shows Retry for a folderless cwd failure and re-reads the binding before creating", async () => {
     setHostReady(AUTOMATION_HOST);
@@ -1103,7 +1137,7 @@ describe("useOpenAutomationTerminal readiness and stale completions", () => {
     expect((await screen.findByRole("alert")).textContent).toContain(
       "Couldn't open a terminal on Automations.",
     );
-    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    pressPriced(() => screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => {
       expect(network.openSandboxAutomation).toHaveBeenNthCalledWith(2, {
         environmentId: teamEnvironmentId,

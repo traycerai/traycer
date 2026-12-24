@@ -1368,7 +1368,7 @@ describe("the composer of an evicted chat the pool serves", () => {
       throw new Error("the known configuration did not permit wake");
 
     const BoundRestingComposer = () => {
-      const onSubmitMessage = useBoundSandboxSend({
+      const { send: onSubmitMessage } = useBoundSandboxSend({
         epicId: "epic-1",
         chatId: "chat-1",
         target,

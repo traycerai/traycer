@@ -1,4 +1,5 @@
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
@@ -30,6 +31,8 @@ const catalogue = vi.hoisted(() => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({ data: catalogue.data }),
 }));
+
+vi.mock("sonner", () => ({ toast: { info: vi.fn(), dismiss: vi.fn() } }));
 
 const OFFERS_PICK: SandboxCatalogue = {
   providers: [],
@@ -72,9 +75,11 @@ beforeEach(() => {
   catalogue.data = OFFERS_PICK;
   usePendingSandboxSendStore.setState({ sends: {} });
   useStagedSandboxStore.setState({ bySurface: {} });
+  vi.mocked(toast.info).mockClear();
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   useAuthStore.getState().setSignedOut();
   usePendingSandboxSendStore.setState({ sends: {} });
   useStagedSandboxStore.setState({ bySurface: {} });
@@ -95,7 +100,7 @@ describe("useBoundSandboxSend", () => {
         }),
       );
 
-      expect(result.current(INPUT)).toBe(true);
+      expect(result.current.send(INPUT)).toBe(true);
 
       const [send, ...rest] = pendingSends();
       expect(rest).toEqual([]);
@@ -131,9 +136,9 @@ describe("useBoundSandboxSend", () => {
       }),
     );
 
-    expect(result.current(INPUT)).toBe(true);
+    expect(result.current.send(INPUT)).toBe(true);
     const before = pendingSends().map((send) => send.id);
-    const second = result.current(INPUT);
+    const second = result.current.send(INPUT);
 
     expect(second).toBe(false);
     expect(pendingSends().map((send) => send.id)).toEqual(before);
@@ -152,7 +157,7 @@ describe("useBoundSandboxSend", () => {
       }),
     );
 
-    expect(result.current(INPUT)).toBe(true);
+    expect(result.current.send(INPUT)).toBe(true);
 
     const [send] = pendingSends();
     const stage =
@@ -173,12 +178,47 @@ describe("useBoundSandboxSend", () => {
     expect(decision.effects).toContain("run-stage");
   });
 
+  it("starts nothing on the first message to a sandbox with no price, and wakes it on a later one", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const priced = resting("suspended");
+    const target: RestingChatSandbox = {
+      ...priced,
+      sandbox: { ...priced.sandbox, priceMcPerHour: null },
+    };
+    const { result } = renderHook(() =>
+      useBoundSandboxSend({ epicId: "epic-1", chatId: "chat-1", target }),
+    );
+
+    let taken = true;
+    act(() => {
+      taken = result.current.send(INPUT);
+    });
+
+    expect(taken).toBe(false);
+    expect(pendingSends()).toEqual([]);
+    expect(useStagedSandboxStore.getState().bySurface).toEqual({});
+    expect(toast.info).toHaveBeenCalledWith(
+      "This starts a paid sandbox that uses Acme's credits. Its price isn't known here.",
+      expect.objectContaining({
+        description: "Nothing has started. Press again to start it anyway.",
+      }),
+    );
+
+    vi.setSystemTime(Date.now() + 501);
+    act(() => {
+      taken = result.current.send(INPUT);
+    });
+
+    expect(taken).toBe(true);
+    expect(pendingSends()).toHaveLength(1);
+  });
+
   it("sends nothing and stages nothing without a resting target", () => {
     const { result } = renderHook(() =>
       useBoundSandboxSend({ epicId: "epic-1", chatId: "chat-1", target: null }),
     );
 
-    expect(result.current(INPUT)).toBe(false);
+    expect(result.current.send(INPUT)).toBe(false);
     expect(pendingSends()).toEqual([]);
     expect(useStagedSandboxStore.getState().bySurface).toEqual({});
   });
@@ -209,7 +249,7 @@ describe("useBoundSandboxSend", () => {
       }),
     );
 
-    expect(result.current(INPUT)).toBe(true);
+    expect(result.current.send(INPUT)).toBe(true);
 
     expect(pendingSends().map((send) => send.userId)).toEqual([
       "user-a",

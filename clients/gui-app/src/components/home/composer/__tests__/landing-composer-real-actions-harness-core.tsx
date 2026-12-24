@@ -644,19 +644,22 @@ vi.mock("@/hooks/auth/use-auth-user-query", () => ({
 }));
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-catalogue-query",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/sandboxes/use-sandbox-catalogue-query")
-    >()),
-    useSandboxCatalogue: () => ({
-      data: host.poolCatalogue ?? {
-        providers: [],
-      },
-      isFetching: false,
-      isError: false,
-      refetch: vi.fn(),
-    }),
-  }),
+  async (importOriginal) => {
+    const { pricedCatalogue } =
+      await import("@/lib/sandboxes/__tests__/sandbox-catalogue-fixture");
+    const priced = pricedCatalogue();
+    return {
+      ...(await importOriginal<
+        typeof import("@/hooks/sandboxes/use-sandbox-catalogue-query")
+      >()),
+      useSandboxCatalogue: () => ({
+        data: host.poolCatalogue ?? priced,
+        isFetching: false,
+        isError: false,
+        refetch: vi.fn(),
+      }),
+    };
+  },
 );
 vi.mock("@/hooks/sandboxes/use-sandbox-defaults", async (importOriginal) => ({
   ...(await importOriginal<

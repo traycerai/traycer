@@ -455,6 +455,17 @@ export function sandboxShapeAndCostLine(
   return sandboxRowShapeAndCostLine(summary, configuration);
 }
 
+/** Whether `sandboxRowShapeAndCostLine` says what an hour awake costs. */
+export function sandboxRowNamesAwakePrice(
+  summary: SandboxSummary,
+  credits: SandboxPageConfiguration | null,
+): boolean {
+  return (
+    summary.priceMcPerHour !== null &&
+    (summary.kind !== "automation" || credits?.kind === "personal")
+  );
+}
+
 /** `credits` null (unknown) leaves the funding clause out. */
 export function sandboxRowShapeAndCostLine(
   summary: SandboxSummary,
