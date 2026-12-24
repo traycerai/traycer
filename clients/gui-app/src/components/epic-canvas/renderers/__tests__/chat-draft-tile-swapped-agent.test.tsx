@@ -122,6 +122,25 @@ function modelsOf(
   };
 }
 
+type HeldModelList = PromiseWithResolvers<
+  ResponseOfMethod<HostRpcRegistry, "agent.gui.listModels">
+>;
+
+/** The host's answers, with `harnessId`'s model list left to the case. */
+function heldModels(harnessId: GuiHarnessId) {
+  const list: HeldModelList =
+    Promise.withResolvers<
+      ResponseOfMethod<HostRpcRegistry, "agent.gui.listModels">
+    >();
+  const handlers: MockHandlerMap<HostRpcRegistry> = {
+    "agent.gui.listModels": (params) =>
+      params.harnessId === harnessId
+        ? list.promise
+        : modelsOf(params.harnessId),
+  };
+  return { list, handlers };
+}
+
 /** A thread of a Codex bot, on a computer that can run only Claude. */
 const SWAPPED: MockHandlerMap<HostRpcRegistry> = {
   "epic.getChatRunSettings": () => ({ settings: BOT_SETTINGS }),
@@ -161,10 +180,13 @@ function mountThread(
 }
 
 /** A New bot whose last run used `lastRun`. */
-function mountNewBot(lastRun: ChatRunSettings): Promise<MountedTileRig> {
+function mountNewBot(
+  lastRun: ChatRunSettings,
+  handlers: MockHandlerMap<HostRpcRegistry>,
+): Promise<MountedTileRig> {
   return mount({
     isThread: false,
-    handlers: {},
+    handlers,
     prepare: () => {
       const runs = useComposerRunSettingsStore.getState();
       runs.setGlobalRunSettings(HOST, lastRun, 1);
@@ -211,6 +233,18 @@ async function mountStandIn(
     () => toolbar().values.selection.modelSlug === botSettings.model,
   );
   return rig;
+}
+
+/** Claude stands in for Codex, and its model list is not read yet. */
+async function untilAwaitsModels(): Promise<void> {
+  await untilClockless(
+    () =>
+      bodySeam.latestProps !== null &&
+      toolbar().selection.harnessId === "claude" &&
+      composerBody().workspaceDisabledHint === "Loading models…",
+  );
+  expect(toolbar().selection.modelSlug).toBe("");
+  expect(composerBody().canSubmit).toBe(false);
 }
 
 function creates(rig: MountedTileRig) {
@@ -373,31 +407,44 @@ describe("ChatDraftTile thread with another agent or model shown in place of the
     );
   });
 
-  it("names no setting while the bot's settings are unread, though the default agent is swapped", async () => {
-    const rig = await mount({
-      isThread: true,
-      handlers: {
-        "epic.getChatRunSettings": () => new Promise<never>(() => undefined),
-      },
-      prepare: () => {
-        useSettingsStore.setState({
-          defaultSelection: {
-            harnessId: "codex",
-            modelSlug: "",
-            profileId: null,
-          },
-        });
-      },
-    });
-    await untilShows("claude");
-    expect(composerBody().settingsPending).toBe(true);
+  it.each([
+    { list: "has answered", handlers: {} },
+    { list: "never answers", handlers: heldModels("claude").handlers },
+  ])(
+    "names no setting while the bot's settings are unread, though the default agent is swapped and its model list $list",
+    async ({ handlers }) => {
+      const rig = await mount({
+        isThread: true,
+        handlers: {
+          ...handlers,
+          "epic.getChatRunSettings": () => new Promise<never>(() => undefined),
+        },
+        prepare: () => {
+          useSettingsStore.setState({
+            defaultSelection: {
+              harnessId: "codex",
+              modelSlug: "",
+              profileId: null,
+            },
+          });
+        },
+      });
+      await untilClockless(
+        () =>
+          bodySeam.latestProps !== null &&
+          toolbar().selection.harnessId === "claude" &&
+          composerBody().canSubmit,
+      );
+      expect(composerBody().settingsPending).toBe(true);
+      expect(composerBody().workspaceDisabledHint).toBeNull();
 
-    const request = await send(rig);
+      const request = await send(rig);
 
-    expect(request).not.toHaveProperty("settings");
-    expect(request).not.toHaveProperty("initialMessage.settings");
-    expect(request).toHaveProperty("overrideMask", NO_SETTING);
-  });
+      expect(request).not.toHaveProperty("settings");
+      expect(request).not.toHaveProperty("initialMessage.settings");
+      expect(request).toHaveProperty("overrideMask", NO_SETTING);
+    },
+  );
 
   it("holds Send while the bot's agent downloads, after a change too", async () => {
     const downloading: ProviderCliState = providerRow("codex", {
@@ -424,19 +471,13 @@ describe("ChatDraftTile thread with another agent or model shown in place of the
   });
 
   it("holds Send after a switch to another agent until its models are read", async () => {
-    let answer: () => void = () => undefined;
-    const codexModels = new Promise<
-      ResponseOfMethod<HostRpcRegistry, "agent.gui.listModels">
-    >((resolve) => {
-      answer = () => resolve(modelsOf("codex"));
-    });
+    const { list, handlers } = heldModels("codex");
     await mountThread({
+      ...handlers,
       "epic.getChatRunSettings": () => ({ settings: SHOWN_SETTINGS }),
       "agent.gui.listHarnesses": () => ({
         harnesses: [harnessRow("claude", {}), harnessRow("codex", {})],
       }),
-      "agent.gui.listModels": (params) =>
-        params.harnessId === "codex" ? codexModels : modelsOf(params.harnessId),
     });
     await untilShows("claude");
 
@@ -450,40 +491,14 @@ describe("ChatDraftTile thread with another agent or model shown in place of the
     });
     expect(composerBody().canSubmit).toBe(false);
 
-    act(() => answer());
+    act(() => list.resolve(modelsOf("codex")));
     await untilShows("codex");
-  });
-
-  it("asks for a model when the agent shown has no model list, and keeps the text", async () => {
-    const rig = await mountThread({
-      "agent.gui.listModels": () => {
-        throw new Error("no models");
-      },
-    });
-    await untilClockless(
-      () =>
-        bodySeam.latestProps !== null &&
-        toolbar().selection.harnessId === "claude" &&
-        toolbar().catalog.modelsFailed &&
-        composerBody().canSubmit,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Choose a model before sending.");
-    await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
-    expect(creates(rig)).toHaveLength(0);
-    const box: unknown = JSON.parse(
-      screen.getByTestId("draft-box").textContent,
-    );
-    expect(box).toEqual(doc("build it"));
   });
 });
 
 describe("ChatDraftTile New bot with another agent or model shown", () => {
   it("runs the agent shown with the change, and remembers the person's own", async () => {
-    const rig = await mountNewBot(BOT_SETTINGS);
+    const rig = await mountNewBot(BOT_SETTINGS, {});
     await untilShows("claude");
 
     edit((state) => state.setReasoning("high"));
@@ -502,10 +517,10 @@ describe("ChatDraftTile New bot with another agent or model shown", () => {
   });
 
   it("sends the model shown when the saved one is no longer listed", async () => {
-    const rig = await mountNewBot({
-      ...SHOWN_SETTINGS,
-      model: "claude-retired",
-    });
+    const rig = await mountNewBot(
+      { ...SHOWN_SETTINGS, model: "claude-retired" },
+      {},
+    );
     await untilShows("claude");
 
     edit((state) => state.setReasoning("high"));
@@ -516,4 +531,112 @@ describe("ChatDraftTile New bot with another agent or model shown", () => {
       reasoningEffort: "high",
     });
   });
+
+  it("shows no loading reason on a message that already went out", async () => {
+    let listAnswers = true;
+    const rig = await mountNewBot(BOT_SETTINGS, {
+      "agent.gui.listModels": (params) =>
+        listAnswers
+          ? modelsOf(params.harnessId)
+          : new Promise<never>(() => undefined),
+      "epic.createChat": () => {
+        throw new Error("lost");
+      },
+    });
+    await untilShows("claude");
+    await send(rig);
+    expect(
+      (await readChatDraft(USER, rig.draft.id))?.submission,
+    ).not.toBeNull();
+
+    listAnswers = false;
+    act(() => rig.reload());
+    await untilClockless(
+      () =>
+        bodySeam.latestProps !== null &&
+        toolbar().selection.harnessId === "claude",
+    );
+
+    expect(toolbar().selection.modelSlug).toBe("");
+    expect(composerBody().workspaceDisabledHint).toBeNull();
+  });
+});
+
+/** The two drafts Claude stands in on, and what each asks for without a model. */
+const THREAD_DRAFT = {
+  draft: "thread",
+  open: mountThread,
+  asks: "Choose a model before sending.",
+};
+const NEW_BOT_DRAFT = {
+  draft: "New bot",
+  open: (handlers: MockHandlerMap<HostRpcRegistry>) =>
+    mountNewBot(BOT_SETTINGS, handlers),
+  asks: "Check the model and task folders before sending.",
+};
+
+describe("ChatDraftTile Send while the model list of the agent shown is read", () => {
+  it.each([THREAD_DRAFT, NEW_BOT_DRAFT])(
+    "turns Send on by itself on a $draft once the list answers, and starts the chat on what is shown",
+    async ({ open }) => {
+      const { list, handlers } = heldModels("claude");
+      const rig = await open(handlers);
+      await untilAwaitsModels();
+
+      act(() => list.resolve(modelsOf("claude")));
+      await untilShows("claude");
+
+      expect(composerBody().workspaceDisabledHint).toBeNull();
+      const request = await send(rig);
+      expect(request).toHaveProperty("settings", SHOWN_SETTINGS);
+      expect(request).toHaveProperty("initialMessage.settings", SHOWN_SETTINGS);
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
+
+  const failed = {
+    outcome: "fails",
+    end: (list: HeldModelList) => list.reject(new Error("no models")),
+  };
+  const empty = {
+    outcome: "answers without models",
+    end: (list: HeldModelList) =>
+      list.resolve({ harnessId: "claude", models: [] }),
+  };
+  const unchanged = { after: "nothing changed", change: () => undefined };
+  const effortChanged = {
+    after: "a change of effort",
+    change: () => edit((state) => state.setReasoning("high")),
+  };
+
+  it.each([
+    { ...THREAD_DRAFT, ...failed, ...unchanged },
+    { ...THREAD_DRAFT, ...empty, ...effortChanged },
+    { ...NEW_BOT_DRAFT, ...failed, ...effortChanged },
+    { ...NEW_BOT_DRAFT, ...empty, ...unchanged },
+  ])(
+    "asks for a model on a $draft once its list $outcome, after $after, and keeps the text",
+    async ({ open, asks, end, change }) => {
+      const { list, handlers } = heldModels("claude");
+      const rig = await open(handlers);
+      await untilAwaitsModels();
+      change();
+      expect(composerBody().canSubmit).toBe(false);
+
+      act(() => end(list));
+      await untilClockless(() => composerBody().canSubmit);
+      expect(composerBody().workspaceDisabledHint).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain(asks);
+      await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
+      expect(creates(rig)).toHaveLength(0);
+      const box: unknown = JSON.parse(
+        screen.getByTestId("draft-box").textContent,
+      );
+      expect(box).toEqual(doc("build it"));
+    },
+  );
 });

@@ -926,18 +926,27 @@ export function showsAnotherPick(
 }
 
 /**
- * Whether an edit still waits for the model or the account's list that Send
- * would launch with. An edit held only because another agent or model is shown
- * in the pick's place is not waited for: Send launches on the one shown, and
- * the edit is written once the pick is back.
+ * Whether Send waits for the model list of the agent shown. That list settles
+ * an edit, and names the model when none is. One that answered or failed is
+ * never waited for: without a model from it, Send asks for one. Nor is an edit
+ * held only because another agent or model is shown in the pick's place: Send
+ * launches on the one shown, and the edit is written once the pick is back.
+ *
+ * `launchesShown` is whether Send launches with the settings shown. A thread
+ * whose bot's settings are unread sends none, so it needs no model.
  */
-export function launchSettingsPending(state: ComposerToolbarState): boolean {
+export function launchSettingsPending(
+  state: ComposerToolbarState,
+  launchesShown: boolean,
+): boolean {
   const { catalog, selection } = state;
+  const listPending =
+    !catalogMatchesSelection(catalog, selection) ||
+    (!catalog.modelsLoaded && !catalog.modelsFailed);
   return (
-    state.pendingSettingsEmit &&
-    (selection.modelSlug.length === 0 ||
-      !catalogMatchesSelection(catalog, selection) ||
-      (!catalog.modelsLoaded && !catalog.modelsFailed))
+    listPending &&
+    (state.pendingSettingsEmit ||
+      (launchesShown && selection.modelSlug.length === 0))
   );
 }
 
