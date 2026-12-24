@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useCallback, type ReactNode, type RefCallback } from "react";
 import { ArrowRight } from "lucide-react";
 import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
 import { HostSessionsPreview } from "@/components/hosts/sandbox-reported-sessions";
@@ -36,7 +36,8 @@ export function SandboxRowQuickLook(props: {
   readonly focusRow: () => void;
   readonly sessions: SandboxSessionReport;
 }): ReactNode {
-  const { need, fix, sessions, focusRow } = props;
+  const { need, fix, sessions } = props;
+  const passing = usePassingPart(props.focusRow);
   return (
     <div
       id={props.id}
@@ -47,6 +48,7 @@ export function SandboxRowQuickLook(props: {
         <HostSessionsPreview
           hostId={props.hostId}
           sessions={sessions.kind === "live" ? sessions.sessions : NO_SESSIONS}
+          itemRef={passing}
         >
           {({ list, showAll }) => (
             <>
@@ -55,17 +57,15 @@ export function SandboxRowQuickLook(props: {
                   {need}
                 </p>
               ) : null}
-              {need === null && list !== null ? (
-                <PassingPart focusRow={focusRow}>{list}</PassingPart>
-              ) : null}
+              {need === null ? list : null}
               <div className="flex min-h-7 items-center gap-3">
                 {need === null && showAll !== null ? (
-                  <PassingPart focusRow={focusRow}>{showAll}</PassingPart>
+                  <div ref={passing}>{showAll}</div>
                 ) : null}
                 {need !== null && fix !== null ? (
-                  <PassingPart focusRow={focusRow}>
+                  <div ref={passing}>
                     <FixButton fix={fix} />
-                  </PassingPart>
+                  </div>
                 ) : null}
                 <Button
                   type="button"
@@ -89,19 +89,13 @@ export function SandboxRowQuickLook(props: {
 }
 
 /** A part that can go by itself, and would take focus with it: the row gets it. */
-function PassingPart(props: {
-  readonly focusRow: () => void;
-  readonly children: ReactNode;
-}): ReactNode {
-  const { focusRow } = props;
-  const ref = useRef<HTMLDivElement | null>(null);
-  useLayoutEffect(() => {
-    const part = ref.current;
-    return () => {
+function usePassingPart(focusRow: () => void): RefCallback<HTMLElement> {
+  return useCallback(
+    (part: HTMLElement | null) => () => {
       if (part?.contains(document.activeElement)) focusRow();
-    };
-  }, [focusRow]);
-  return <div ref={ref}>{props.children}</div>;
+    },
+    [focusRow],
+  );
 }
 
 function FixButton(props: { readonly fix: SandboxRowFix }): ReactNode {

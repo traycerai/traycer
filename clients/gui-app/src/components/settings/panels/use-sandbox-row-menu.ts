@@ -67,9 +67,17 @@ export function useSandboxRowMenu(): SandboxRowMenuState {
   };
 }
 
+/** Focuses the button that folds `row` out, and scrolls nothing. */
+export function focusSandboxRow(row: Element): void {
+  row
+    .querySelector<HTMLElement>("[data-sandbox-row-toggle]")
+    ?.focus({ preventScroll: true });
+}
+
 /**
  * For the element of a whole row. One that starts failing has other actions and
- * is drawn anew around them: focus that was in it goes to its name.
+ * is drawn anew around them: focus that was in it or its open menu goes to its
+ * name.
  */
 export function useRedrawnRowFocus(): RefCallback<HTMLElement> {
   const dropped = useRef(false);
@@ -79,13 +87,12 @@ export function useRedrawnRowFocus(): RefCallback<HTMLElement> {
   });
   return useCallback((row: HTMLElement | null) => {
     if (row === null) return;
-    if (dropped.current) {
-      row
-        .querySelector<HTMLElement>("[data-sandbox-row-toggle]")
-        ?.focus({ preventScroll: true });
-    }
+    if (dropped.current) focusSandboxRow(row);
     return () => {
-      dropped.current = row.contains(document.activeElement);
+      dropped.current =
+        row.contains(document.activeElement) ||
+        row.querySelector("[data-sandbox-row-control] [aria-expanded=true]") !==
+          null;
     };
   }, []);
 }

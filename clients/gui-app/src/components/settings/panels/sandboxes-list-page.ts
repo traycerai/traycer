@@ -6,6 +6,7 @@ import {
   type RefObject,
 } from "react";
 import { shallow } from "zustand/shallow";
+import { focusSandboxRow } from "@/components/settings/panels/use-sandbox-row-menu";
 import { cssEscape } from "@/lib/dom/css-escape";
 import {
   SANDBOX_ROW_FILTER_NONE,
@@ -97,8 +98,9 @@ export function useSandboxesListPage(input: {
 /**
  * Coming back to the page with a row left open goes to the page that row is on
  * now, or folds it in where it no longer matches. Coming back from the page the
- * row opened on Settings › Hosts also brings the row into view. Once per visit:
- * from then on the open row holds its place, and nothing scrolls to it.
+ * row opened on Settings › Hosts also brings the row into view, with focus
+ * where nothing else has it. Once per visit: from then on the open row holds
+ * its place, and nothing scrolls to it.
  */
 export function useReturnToOpenSandboxRow(input: {
   readonly configurationKey: string;
@@ -135,11 +137,14 @@ export function useReturnToOpenSandboxRow(input: {
         return;
       }
       leftOpen.current = null;
-      if (fromItsPage.current) {
-        listRef.current
-          ?.querySelector(`[data-sandbox-row="${cssEscape(row)}"]`)
-          ?.scrollIntoView({ block: "nearest" });
-      }
+      const drawn = fromItsPage.current
+        ? listRef.current?.querySelector(
+            `[data-sandbox-row="${cssEscape(row)}"]`,
+          )
+        : null;
+      drawn?.scrollIntoView({ block: "nearest" });
+      if (drawn && document.activeElement === document.body)
+        focusSandboxRow(drawn);
       return;
     }
     if (undecidedIds.has(row)) return;

@@ -5,7 +5,7 @@
  */
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
-import { notifyManager } from "@tanstack/react-query";
+import { notifyManager, type Query } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -740,6 +740,31 @@ async function readList(w: World): Promise<void> {
     });
   });
   await advanceUntil(() => delivered);
+}
+
+function isHostStatus(query: Query): boolean {
+  return query.queryKey.includes("host.status");
+}
+
+/** Asks every host for its sessions again. */
+async function readHosts(w: World): Promise<void> {
+  await act(async () => {
+    await w.harness.queryClient.refetchQueries({ predicate: isHostStatus });
+  });
+}
+
+/** Has every host report a chat, "Planner", and four terminals. */
+function listFiveSessions(w: World): void {
+  w.state.hostStatus = () => ({
+    busy: true,
+    busySessionCount: 5,
+    sessions: {
+      agents: [agentSessionFixture({})],
+      terminals: ["one", "two", "three", "four"].map((session) =>
+        terminalSessionFixture({ sessionId: session, name: session }),
+      ),
+    },
+  });
 }
 
 /** Every row has asked its host for its settings: the page has settled. */
@@ -1629,47 +1654,68 @@ describe("Settings › Sandboxes with a long list", () => {
       { name: "Planner", change: "a need takes its place" },
       { name: "Show all 5", change: "a need takes its place" },
       { name: "Show all 5", change: "the row starts suspending" },
+      { name: "Planner", change: "its session ends and others stay" },
     ] as const)(
       "gives the row the focus of $name when $change",
       async ({ name, change }) => {
         const w = world(0);
-        w.state.hostStatus = () => ({
-          busy: true,
-          busySessionCount: 5,
-          sessions: {
-            agents: [agentSessionFixture({})],
-            terminals: ["one", "two", "three", "four"].map((session) =>
-              terminalSessionFixture({ sessionId: session, name: session }),
-            ),
-          },
-        });
+        listFiveSessions(w);
         await mountPanel(w);
         pressRow(0);
         await advanceUntil(() => textsOfList(openFoldOutOf(0)).length > 0);
         const part = within(openFoldOutOf(0)).getByRole("button", { name });
         act(() => part.focus());
 
-        if (change === "the row starts suspending") {
-          listRowAs(w, 0, "suspending");
-        } else losingSession(w, 0);
-        await readList(w);
+        switch (change) {
+          case "a need takes its place":
+            losingSession(w, 0);
+            await readList(w);
+            break;
+          case "the row starts suspending":
+            listRowAs(w, 0, "suspending");
+            await readList(w);
+            break;
+          case "its session ends and others stay":
+            w.state.hostStatus = () => ONE_TERMINAL;
+            await readHosts(w);
+            await advanceUntil(() => !part.isConnected);
+            expect(textsOfList(openFoldOutOf(0))).toHaveLength(1);
+        }
 
         expect(part.isConnected).toBe(false);
         expect(document.activeElement).toBe(nameOf(0));
       },
     );
 
-    it.each(["More in Hosts", "box-0"])(
+    it("takes no focus when a part of the fold-out that has none goes", async () => {
+      const w = world(0);
+      listFiveSessions(w);
+      await mountPanel(w);
+      pressRow(0);
+      await advanceUntil(() => textsOfList(openFoldOutOf(0)).length > 0);
+
+      losingSession(w, 0);
+      await readList(w);
+
+      expect(textsOfList(openFoldOutOf(0))).toEqual([]);
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it.each(["More in Hosts", "box-0", "its open menu"])(
       "moves focus from %s to the row's name when the row starts failing",
       async (name) => {
         const w = world(0);
         await mountPanel(w);
         pressRow(0);
-        const focused = within(rowOf(0)).getByRole("button", { name });
+        const focused =
+          name === "its open menu"
+            ? within(openMenu(0)).getAllByRole("menuitem")[0]
+            : within(rowOf(0)).getByRole("button", { name });
         act(() => focused.focus());
 
         listRowAs(w, 0, "failed");
         await readList(w);
+        await focusReturned();
 
         // The row is drawn anew, so what had focus is gone.
         expect(focused.isConnected).toBe(false);
@@ -1963,6 +2009,30 @@ describe("Settings › Sandboxes with a long list", () => {
       );
     }
 
+    async function showNothingRunning(): Promise<void> {
+      await advanceUntil(() => stateOf(0) === "Nothing running");
+      await advanceUntil(
+        () => screen.queryByRole("button", { name: "Review" }) !== null,
+      );
+      click(screen.getByRole("button", { name: "Review" }));
+    }
+
+    /** Comes back with no host known, and each asked again answering `answer`. */
+    async function leaveAndReturnUnanswered(
+      w: World,
+      answer: Promise<unknown>,
+    ): Promise<void> {
+      await leaveAndChange(w, () => {
+        w.harness.queryClient.removeQueries({ predicate: isHostStatus });
+        w.state.hostStatus = () => answer;
+      });
+      const asked = readsOf(w, "host.status", hostOf(0));
+      act(() => {
+        render(<SandboxesSettingsPanel />, { wrapper: w.harness.Wrapper });
+      });
+      await advanceUntil(() => readsOf(w, "host.status", hostOf(0)) > asked);
+    }
+
     it("goes to the page the row is on now", async () => {
       const w = world(0);
       await mountPanel(w);
@@ -1982,12 +2052,18 @@ describe("Settings › Sandboxes with a long list", () => {
       expect(foldOutOf(PAGE_ROWS)).not.toBeNull();
     });
 
-    it.each(["segment", "search", "list"] as const)(
+    it.each([
+      "segment",
+      "search",
+      "list",
+      "list under Nothing running",
+    ] as const)(
       "folds it in once it has left the %s, so it returns folded in",
       async (left) => {
         const w = world(0);
         const rows = w.state.rows;
         await mountPanel(w);
+        if (left === "list under Nothing running") await showNothingRunning();
         if (left === "segment") {
           click(screen.getByRole("button", { name: /^Awake/ }));
         }
@@ -2002,12 +2078,11 @@ describe("Settings › Sandboxes with a long list", () => {
 
         await leaveAndChange(w, () => {
           if (left === "segment") listRowAs(w, 0, "suspended");
-          else if (left === "list") w.state.rows = rows.slice(1);
-          else {
+          else if (left === "search") {
             w.state.rows = rows.map((row) =>
               row.id === rowId(0) ? { ...row, displayName: "renamed" } : row,
             );
-          }
+          } else w.state.rows = rows.slice(1);
         });
         await showList(w);
         expect(queryRow(0)).toBeNull();
@@ -2027,27 +2102,13 @@ describe("Settings › Sandboxes with a long list", () => {
       async ({ terminals, kept }) => {
         const w = world(0);
         await mountPanel(w);
-        await advanceUntil(() => stateOf(0) === "Nothing running");
-        await advanceUntil(
-          () => screen.queryByRole("button", { name: "Review" }) !== null,
-        );
-        click(screen.getByRole("button", { name: "Review" }));
+        await showNothingRunning();
         pressRow(0);
         click(tickBoxOf(0));
         const idle = w.state.hostStatus;
         const answer = Promise.withResolvers<unknown>();
 
-        await leaveAndChange(w, () => {
-          w.harness.queryClient.removeQueries({
-            predicate: (query) => query.queryKey.includes("host.status"),
-          });
-          w.state.hostStatus = () => answer.promise;
-        });
-        const asked = readsOf(w, "host.status", hostOf(0));
-        act(() => {
-          render(<SandboxesSettingsPanel />, { wrapper: w.harness.Wrapper });
-        });
-        await advanceUntil(() => readsOf(w, "host.status", hostOf(0)) > asked);
+        await leaveAndReturnUnanswered(w, answer.promise);
         expect(queryRow(0)).toBeNull();
         await act(async () => {
           answer.resolve(terminals === 0 ? idle() : ONE_TERMINAL);
@@ -2062,16 +2123,29 @@ describe("Settings › Sandboxes with a long list", () => {
             ),
           );
           w.state.hostStatus = idle;
-          await act(async () => {
-            await w.harness.queryClient.refetchQueries({
-              predicate: (query) => query.queryKey.includes("host.status"),
-            });
-          });
+          await readHosts(w);
         }
         await advanceUntil(() => queryRow(0) !== null);
         expect(foldOutOf(0) !== null).toBe(kept);
         expect(ticked(0)).toBe(kept);
       },
     );
+
+    it("goes to no row the person folded in before its host answered", async () => {
+      const w = world(0);
+      await mountPanel(w);
+      await showNothingRunning();
+      goToPage(2);
+      pressRow(PAGE_ROWS);
+      await leaveAndReturnUnanswered(w, new Promise(() => undefined));
+
+      // A change of filter folds the open row in, and opens page 1.
+      click(
+        screen.getByRole("button", { name: "Remove filter: Nothing running" }),
+      );
+
+      expect(drawnRows()[0]).toBe(rowId(0));
+      expect(screen.queryByTestId("sandboxes-row-quick-look")).toBeNull();
+    });
   });
 });

@@ -1196,9 +1196,10 @@ name, three at first, with **Show all {n}**. **More in Hosts** is on the right o
 every fold-out: it opens the sandbox's page, **Hosts › Overview**, for its
 status, settings diagnostics, history and export, or says why there is none, and
 **Sandboxes** there leads back to the same open row. That page opens at its top,
-and coming back from it scrolls once, just enough to show the row. Any other way
-to either page leaves the scrolling as it is. An Automations row that has not
-started yet does not fold out.
+and coming back from it scrolls once, just enough to show the row, whose name
+takes the focus unless something else has it. Any other way to either page
+leaves the scrolling as it is. An Automations row that has not started yet does
+not fold out.
 
 A row's actions are in the **⋯** menu (`panels/sandbox-row-menu.tsx`), the
 state's main one first and **Destroy** last. **Give it another {period}** leads
@@ -1219,8 +1220,9 @@ until it is pressed for that refusal, and then follows the Retry; where the
 refusal is over their seat's payment, it follows from the start. A dialog opened
 from a row's menu returns focus to that row's **⋯** when it closes without the
 row leaving, one opened by the fix in its fold-out returns it to the row, and
-the one from **More in Hosts** returns it to that link. A state with nothing to offer has no **⋯**.
-Keep states who pays while it is awake (you, or the team) once.
+the one from **More in Hosts** returns it to that link. A state with nothing to
+offer has no **⋯**. Keep states who pays while it is awake (you, or the team)
+once.
 
 A team pod's row reads **{name} (Pod {n})**, numbered from the environment's pod
 list; when that label is another row's too, or the pod list does not name the
@@ -6335,15 +6337,16 @@ set-state-in-effect` forbids the effect form, and an effect would also
   it, and this computer is always asked. A sandbox's More menu adds **Keep this
   sandbox** on an agent's sandbox and **Copy diagnostics** on every one, a
   sandbox waiting for capacity included.
-  Every **Details** of a sandbox, on a Sandboxes row, in a chat, the composer or
-  an agent's hover card, asks for this page (`requestSandboxPage`), and only a
-  Sandboxes row's leaves a way back. `SandboxPageRequestHost`, at the app root,
-  asks the resolver a named entry uses (`useHostEntryResolution`), so what it
-  opens the page never abandons. What the account answered before the press may
-  miss a sandbox that has just joined its configuration, so it is read again
-  before it decides anything. While there is no page to open, a dialog says
-  so: the sandbox is being looked up, still starting (the page opens by itself),
-  being destroyed, gone, failed before it had a page, or could not be read.
+  **More in Hosts** on a Sandboxes row, and every **Details** of a sandbox in a
+  chat, the composer or an agent's hover card, ask for this page
+  (`requestSandboxPage`), and only the row's leaves a way back.
+  `SandboxPageRequestHost`, at the app root, asks the resolver a named entry uses
+  (`useHostEntryResolution`), so what it opens the page never abandons. What the
+  account answered before the press may miss a sandbox that has just joined its
+  configuration, so it is read again before it decides anything. While there is
+  no page to open, a dialog says so: the sandbox is being looked up, still
+  starting (the page opens by itself), being destroyed, gone, failed before it
+  had a page, or could not be read.
   On a sandbox, Secrets keeps grants, readiness and network
   events, and **Manage** opens that environment's Secrets page.
   Overview mounts a computer's inventory on open, so the names read starts

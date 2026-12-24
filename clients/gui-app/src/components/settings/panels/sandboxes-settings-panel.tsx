@@ -1278,8 +1278,8 @@ function SandboxFilterMenu(props: {
 
 /**
  * The configuration's Automations host before its first shell creates it: its
- * `Open terminal` creates and starts it. Rename and Details come with the row
- * once it exists.
+ * `Open terminal` creates and starts it. Rename comes with the row once it
+ * exists.
  */
 function UnstartedAutomationsRow(props: {
   readonly configuration: SandboxPageConfiguration;

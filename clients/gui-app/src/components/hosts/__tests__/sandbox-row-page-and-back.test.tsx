@@ -60,6 +60,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   clearSandboxPageRequest();
   resetSandboxesPage();
@@ -106,9 +107,7 @@ async function mountOpenRow(): Promise<TeamPageHarness> {
       </RunnerHostProvider>
     </harness.Wrapper>,
   );
-  const name = within(await findRow()).getByRole("button", {
-    name: "build-box",
-  });
+  const name = rowName(await findRow());
   fireEvent.click(name);
   expect(name.getAttribute("aria-expanded")).toBe("true");
   return harness;
@@ -116,6 +115,11 @@ async function mountOpenRow(): Promise<TeamPageHarness> {
 
 function findRow(): Promise<HTMLElement> {
   return screen.findByTestId("sandboxes-row", {}, { timeout: 5_000 });
+}
+
+/** The button that folds the row out. */
+function rowName(row: HTMLElement): HTMLElement {
+  return within(row).getByRole("button", { name: "build-box" });
 }
 
 function tickBox(): HTMLElement {
@@ -135,8 +139,9 @@ async function showsItsPage(): Promise<void> {
 }
 
 describe("a row's page on Settings › Hosts, and back", () => {
-  it("opens at its top, and comes back once to the open row, still ticked", async () => {
+  it("opens at its top, and comes back once to the open row, still ticked and with focus on its name", async () => {
     const harness = await mountOpenRow();
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
     fireEvent.click(tickBox());
     pane().scrollTop = SCROLLED;
 
@@ -150,6 +155,9 @@ describe("a row's page on Settings › Hosts, and back", () => {
     expect(scrolledTo).toEqual([SANDBOX_ID]);
     expect(screen.getByRole("button", { name: "More in Hosts" })).toBeTruthy();
     expect(tickBox().getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(rowName(row));
+    // Focus would scroll by itself.
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
 
     account.sandboxes = [{ ...OPEN_ROW, displayName: "renamed" }];
     await act(() => harness.queryClient.invalidateQueries());
@@ -181,6 +189,20 @@ describe("a row's page on Settings › Hosts, and back", () => {
 
     expect((await findRow()).getAttribute("data-sandbox-row")).toBe(SANDBOX_ID);
     expect(scrolledTo).toEqual([SANDBOX_ID]);
+  });
+
+  it("comes back to the open row and leaves focus with what has it", async () => {
+    await mountOpenRow();
+    fireEvent.click(screen.getByRole("button", { name: "More in Hosts" }));
+    await showsItsPage();
+    const sidebarItem = screen.getByTestId("settings-sidebar-item-sandboxes");
+    act(() => sidebarItem.focus());
+
+    showSection("sandboxes");
+    await findRow();
+
+    expect(scrolledTo).toEqual([SANDBOX_ID]);
+    expect(document.activeElement).toBe(sidebarItem);
   });
 
   it("leaves the scrolling alone for a page opened from anywhere else", async () => {
