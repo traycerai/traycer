@@ -190,11 +190,15 @@ export class BrowserFrameRoutes {
         "Malformed CDP response: Page.getFrameTree must contain one root frame.",
       );
     }
+    const routes = this.buildFrameRoutes(frames, rootFrame.frameId, {
+      kind: "root",
+      parentFrameId: null,
+    });
+    // Frames changed during the read. Their events have kept the recorded
+    // routes current, also those to other processes, which no tree read names.
+    const changed = this.topologyRevision !== resolvedRoute.topologyRevision;
     this.replaceFrameRoutes(
-      this.buildFrameRoutes(frames, rootFrame.frameId, {
-        kind: "root",
-        parentFrameId: null,
-      }),
+      changed ? new Map([...this.frameRouteById, ...routes]) : routes,
     );
   }
 

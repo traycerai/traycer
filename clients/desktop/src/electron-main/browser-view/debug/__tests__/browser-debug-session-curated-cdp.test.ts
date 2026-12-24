@@ -2146,6 +2146,138 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
   });
 
+  /** A root tree names the frames of its own process: never an embed. */
+  const TREE_WITHOUT_EMBED = {
+    frameTree: {
+      frame: {
+        id: ROOT_FRAME_ID,
+        url: "https://example.com",
+        loaderId: "loader-0",
+      },
+      childFrames: [
+        {
+          frame: {
+            id: "late-frame",
+            parentId: ROOT_FRAME_ID,
+            url: "https://example.com/late",
+          },
+        },
+      ],
+    },
+  };
+
+  /** Reads the root tree, with `duringRead` happening before the reply. */
+  async function readRootTreeWithoutEmbed(
+    harness: BrowserDebugSessionHarness,
+    duringRead: (browserDebugger: FakeDebugger) => void,
+  ): Promise<void> {
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Page.getFrameTree", TREE_WITHOUT_EMBED);
+    browserDebugger.onSendCommand = ({ method }) => {
+      if (method !== "Page.getFrameTree") return;
+      duringRead(browserDebugger);
+    };
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, { kind: "cdpGetFrameTree" }),
+    ).resolves.toMatchObject({ kind: "cdpGetFrameTree", ok: true });
+    browserDebugger.onSendCommand = null;
+  }
+
+  function sent(browserDebugger: FakeDebugger, method: string): number {
+    return browserDebugger.commands.filter(
+      (command) => command.method === method,
+    ).length;
+  }
+
+  it.each([
+    {
+      name: "an embedded page",
+      record: (_harness: BrowserDebugSessionHarness): Promise<void> =>
+        Promise.resolve(),
+      target: frameTarget("frame-1", ROOT_FRAME_ID),
+    },
+    {
+      name: "a frame inside an embedded page",
+      record: recordNestedOopifFrame,
+      target: frameTarget("frame-2", "frame-1"),
+    },
+  ])(
+    "keeps $name's own session when a frame attaches during a root frame-tree read",
+    async ({ record, target }) => {
+      const harness = createHarness();
+      const browserDebugger = harness.webContents.debugger;
+      await establishOopif(harness);
+      await record(harness);
+
+      await readRootTreeWithoutEmbed(harness, (during) =>
+        during.emitMessage(
+          "Page.frameAttached",
+          { frameId: "late-frame", parentFrameId: ROOT_FRAME_ID },
+          undefined,
+        ),
+      );
+
+      await expect(
+        harness.session.dispatch(target, {
+          kind: "cdpInsertText",
+          text: "after",
+        }),
+      ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
+      expect(browserDebugger.commands).toContainEqual({
+        method: "Input.insertText",
+        params: { text: "after" },
+        sessionId: "child-1",
+      });
+      expect(sent(browserDebugger, "Target.attachToTarget")).toBe(1);
+      expect(sent(browserDebugger, "Target.detachFromTarget")).toBe(0);
+    },
+  );
+
+  it.each([
+    {
+      name: "that is removed during the read",
+      duringRead: (browserDebugger: FakeDebugger): void =>
+        browserDebugger.emitMessage(
+          "Page.frameDetached",
+          { frameId: "frame-1" },
+          undefined,
+        ),
+    },
+    {
+      name: "of a document replaced during the read",
+      duringRead: (browserDebugger: FakeDebugger): void => {
+        navigateRoot(browserDebugger, 1);
+        browserDebugger.responses.set("Page.getFrameTree", documentTree(1));
+      },
+    },
+    {
+      name: "that an undisturbed read does not name",
+      duringRead: (_browserDebugger: FakeDebugger): void => undefined,
+    },
+  ])("drops an embedded page $name", async ({ duringRead }) => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await establishOopif(harness);
+
+    await readRootTreeWithoutEmbed(harness, duringRead);
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "gone",
+      }),
+    ).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message:
+          "Cannot resolve frame frame-1: frame is not present in the recorded tree.",
+      },
+    });
+    expect(sent(browserDebugger, "Target.detachFromTarget")).toBe(1);
+  });
+
   it.each([
     {
       name: "the debugger detaching",
