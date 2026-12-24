@@ -191,6 +191,7 @@ function createComposerPlacement(
     pendingDraft: {
       mayEdit: binding.mayEdit,
       mayKeep: binding.mayKeep,
+      awaitsChat: () => !settled && binding.mayEdit(),
       onConfirmation(callback) {
         confirm = callback;
         return () => {

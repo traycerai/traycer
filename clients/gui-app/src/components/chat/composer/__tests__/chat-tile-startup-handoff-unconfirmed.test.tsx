@@ -2,7 +2,8 @@
  * Text typed before the chat's host answers, when no answer lets it be sent:
  * stored as the chat's draft when access is refused, the chat moves to a new
  * window, its message box closes or the window goes, and dropped when the
- * account changed. A confirmed editor stays mounted while its pane is hidden.
+ * account changed. What is typed after the box went is kept for the chat's own
+ * box. A confirmed editor stays mounted while its pane is hidden.
  * Setup: `chat-tile-startup-handoff-test-support.tsx`.
  */
 import {
@@ -10,7 +11,9 @@ import {
   answers,
   CHAT,
   ChatLowerDock,
+  clearSeenKeys,
   composerLocks,
+  composerText,
   draftStore,
   EPIC,
   harnessRow,
@@ -22,6 +25,7 @@ import {
   restoredPlacementUi,
   savedDraft,
   savedText,
+  seen,
   setCommittedSettings,
   surfaceProps,
   Surfaces,
@@ -39,8 +43,14 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { act, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  type RenderResult,
+} from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { DesktopWindowsBridge } from "@/lib/windows/types";
 
@@ -233,7 +243,7 @@ describe("text typed before the chat's host answers", () => {
     expect(answers.authoredEdits).toEqual([]);
   });
 
-  it("becomes the chat's draft when the chat's published copy takes its place", async () => {
+  it("goes on in the chat's own box after the chat's published copy took this box's place", async () => {
     const { reportChatRemoteDeletionState } =
       await import("@/components/epic-canvas/surface-host/remote-deleted-chat-registry");
     const { recordId, RestoredRecord } = await restoredRecord();
@@ -241,7 +251,7 @@ describe("text typed before the chat's host answers", () => {
       reportChatRemoteDeletionState(TILE.tileInstanceId, false);
     });
     const user = userEvent.setup();
-    render(
+    const view = render(
       <QueryClientProvider client={queryClient}>
         <TooltipProvider delayDuration={0}>
           <RestoredRecord />
@@ -249,16 +259,76 @@ describe("text typed before the chat's host answers", () => {
       </QueryClientProvider>,
     );
     await user.click(await screen.findByRole("textbox"));
-    await user.keyboard("typed while the computer was away");
+    await user.keyboard("abcdefghijklmnopq");
     expect(savedDraft()).toBeUndefined();
 
     act(() => {
       reportChatRemoteDeletionState(TILE.tileInstanceId, true);
     });
-
     expect(screen.queryByTestId(recordId)).toBeNull();
-    expect(savedText()).toContain("typed while the computer was away");
+    expect(savedText()).toContain("abcdefghijklmnopq");
+    await user.keyboard("rstuvwxyz");
+
+    view.rerender(tileUi(TILE, true, undefined));
+    await waitFor(() =>
+      expect(composerText()).toBe("abcdefghijklmnopqrstuvwxyz"),
+    );
+    expect(savedText()).toContain("abcdefghijklmnopqrstuvwxyz");
+    expect(answers.submitDraft).not.toHaveBeenCalled();
   });
+
+  it.each<{
+    readonly when: string;
+    readonly boxGoes: (
+      view: RenderResult,
+      user: UserEvent,
+    ) => void | Promise<void>;
+  }>([
+    {
+      when: "the chat refused messages",
+      boxGoes: (view) => {
+        view.rerender(restoredPlacementUi("refused", false, null));
+      },
+    },
+    {
+      when: "the chat had already taken the box over",
+      boxGoes: (view) => {
+        view.rerender(restoredPlacementUi("writable", true, null));
+        view.unmount();
+      },
+    },
+    {
+      when: "the person had left the box",
+      boxGoes: async (view, user) => {
+        await user.click(document.body);
+        view.unmount();
+      },
+    },
+    {
+      when: "the window shows something else",
+      boxGoes: (view) => {
+        const mayEdit = vi.spyOn(RESTORED_BINDING, "mayEdit");
+        onTestFinished(() => mayEdit.mockRestore());
+        mayEdit.mockReturnValue(false);
+        view.unmount();
+      },
+    },
+  ])(
+    "leaves what is typed after the box went to the app when $when",
+    async ({ boxGoes }) => {
+      const user = userEvent.setup();
+      const view = render(restoredPlacementUi("pending", false, null));
+      await user.click(await screen.findByRole("textbox"));
+      await user.keyboard("typed");
+
+      await boxGoes(view, user);
+      expect(screen.queryByRole("textbox")).toBeNull();
+      clearSeenKeys();
+      await user.keyboard("x");
+
+      expect(seen.map((event) => event.key)).toEqual(["x"]);
+    },
+  );
 
   it("moves a pending chat immediately, releases the source record and opens on what was typed", async () => {
     const { useEpicOpenInNewWindowFlow } =

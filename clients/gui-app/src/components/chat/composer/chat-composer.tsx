@@ -153,7 +153,10 @@ import {
   ComposerStartupTileContext,
   type ComposerStartupText,
 } from "./composer-startup-text-context";
-import { takeStartupKeys } from "@/lib/composer/startup-keys";
+import {
+  keepStartupKeysAgain,
+  takeStartupKeys,
+} from "@/lib/composer/startup-keys";
 import { onWindowGoing } from "@/lib/windows/window-going";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { ChatComposerToolbarSlot } from "./chat-composer-toolbar-slot";
@@ -1238,6 +1241,15 @@ function ChatComposerImpl(props: ChatComposerProps) {
       keep();
     };
   }, [restoredDraft, storePendingEdit]);
+  // This box can go before the chat comes, as when the chat's published copy
+  // takes its place. A person typing in it then goes on with nothing focused.
+  const keepTypingForChat = useCallback((): void => {
+    if (startupTile === null || signedInUserId === null) return;
+    if (restoredDraft?.awaitsChat?.() !== true) return;
+    if (editorRef.current?.hasFocus() !== true) return;
+    keepStartupKeysAgain(startupTile, signedInUserId);
+  }, [restoredDraft, signedInUserId, startupTile]);
+  useLayoutEffect(() => keepTypingForChat, [keepTypingForChat]);
   // The first edit of a draft this host does not own forks it underneath
   // (a fresh id, same content) before the keystroke lands; the editor is
   // never held for it.
