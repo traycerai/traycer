@@ -1829,9 +1829,7 @@ describe("The MCP servers page", () => {
     });
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
-    const failure = await screen.findByText(
-      "Couldn't read Acme's MCP servers.",
-    );
+    const failure = await screen.findByText("Couldn't read Acme's connectors.");
     fail = false;
     await userEvent.click(
       failure.closest("p")?.querySelector("button") ?? failure,

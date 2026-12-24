@@ -20,8 +20,8 @@ export function editServerTitle(server: string): string {
   return `Edit ${server}`;
 }
 
-export function mcpReadFailed(name: string): string {
-  return `Couldn't read ${name}'s MCP servers.`;
+export function connectorsReadFailed(name: string): string {
+  return `Couldn't read ${name}'s connectors.`;
 }
 
 export function skillsReadFailed(name: string): string {

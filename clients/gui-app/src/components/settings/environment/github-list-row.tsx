@@ -412,6 +412,8 @@ function HandAddedLine(props: {
   const { switching, setServerEnabled } = useServerSwitch(writes);
   const { removing, removeServer } = useServerRemoval(writes);
   const [opener, setOpener] = useState<HTMLElement | null>(null);
+  // A right that returns must not bring back a question its loss took away.
+  if (opener !== null && !page.canEdit) setOpener(null);
   const off = connectorSwitchedOff(server);
   const address = connectorAddress(server);
   const difference = page.differences.get(server.serverId);
@@ -428,8 +430,8 @@ function HandAddedLine(props: {
       page={page}
       busy={busy}
       toolsServer={undefined}
-      pending={switching || removing}
-      held={false}
+      pending={removing}
+      held={switching}
       items={
         page.canEdit
           ? [
@@ -474,7 +476,7 @@ function HandAddedLine(props: {
               {switching ? <MutedAgentSpinner /> : null}
             </Button>
           ) : null}
-          {page.canEdit && opener !== null ? (
+          {opener !== null ? (
             <RemoveServerDialog
               server={server}
               displayName={server.name}

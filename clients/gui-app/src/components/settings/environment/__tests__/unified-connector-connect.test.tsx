@@ -127,8 +127,9 @@ interface HarnessOptions {
   readonly row: EnvironmentConnectorSummary;
   /** The rows the start's own service read finds, when they are not the offered one. */
   readonly admittedRows: readonly EnvironmentConnectorSummary[];
-  /** A status read or a new launch link answers once this settles. */
+  /** A status read, a cancel or a new launch link answers once this settles. */
   readonly statusGate: Promise<void>;
+  readonly cancelGate: Promise<void>;
   readonly relaunchGate: Promise<void>;
   /** Holds the reread a "Try again" refusal waits for. */
   readonly rereadGate: Promise<void>;
@@ -495,11 +496,14 @@ const routeCancel: WireRoute = ({ path }, state) => {
   if (!path.endsWith(`/${state.attemptId}/cancel`)) return null;
   if (state.options.cancelFails)
     return { status: 503, text: JSON.stringify({ code: "server_error" }) };
-  return envelope(
-    state,
-    state.options.cancelResult ?? { kind: "cancelled" },
-    state.phaseId,
-  );
+  const answer = () =>
+    envelope(
+      state,
+      state.options.cancelResult ?? { kind: "cancelled" },
+      state.phaseId,
+    );
+  const gate = state.options.cancelGate;
+  return gate ? gate.then(answer) : answer();
 };
 
 const routeRelaunch: WireRoute = ({ path }, state) => {
@@ -3990,14 +3994,20 @@ describe("Not an admin? and Start again", () => {
 
   it("starts one new attempt though a status read was on its way", async () => {
     const read = held();
+    const cancel = held();
     const { test, view, startedOnce } = await startedSlack({
       statusGate: read.promise,
+      cancelGate: cancel.promise,
     });
     refreshConnectorReturns();
     await vi.waitFor(() => expect(sentTo(test, "/status")).toHaveLength(1));
 
     returnActions(view()).restart();
+    await vi.waitFor(() => expect(sentTo(test, "/cancel")).toHaveLength(1));
     read.resolve();
+    // The app has taken the read's answer in: only the cancel is still out.
+    await vi.waitFor(() => expect(test.runtime.client.isMutating()).toBe(1));
+    cancel.resolve();
     await startedOnce();
 
     expect(sentTo(test, "/cancel")).toHaveLength(1);
