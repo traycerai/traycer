@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -169,6 +177,19 @@ function targetLines(): string[] {
   return screen
     .getAllByTestId("sandbox-destroy-selected-target")
     .map((line) => line.textContent);
+}
+
+/** Watches what the dialog scrolls into view, until the test ends. */
+function watchScrolls() {
+  const scrolled = vi
+    .spyOn(Element.prototype, "scrollIntoView")
+    .mockImplementation(() => undefined);
+  onTestFinished(() => scrolled.mockRestore());
+  return scrolled;
+}
+
+function targetRow(index: number): HTMLElement {
+  return screen.getAllByTestId("sandbox-destroy-selected-target")[index];
 }
 
 /** Presses the button, typing the word first when it is asked for. */
@@ -607,6 +628,61 @@ describe("Destroy the ticked sandboxes", () => {
     await dialog.listed([{ ...before, displayName: "after" }]);
 
     expect(targetLines()).toEqual(["afterSuspended"]);
+  });
+
+  it("scrolls to the first target left as the batch ends, and not again when the list is next read", async () => {
+    const rows = [
+      row("first", { state: "suspended" }),
+      row("second", { state: "suspended" }),
+      row("woken", { state: "suspended" }),
+      row("refused", { state: "suspended" }),
+    ];
+    const dialog = await open(rows);
+    const woken = rows.map((sandbox) =>
+      sandbox.id === "woken"
+        ? { ...sandbox, state: "awake" as const }
+        : sandbox,
+    );
+    serve(woken);
+    binding().auth.destroySandbox.mockImplementation((sandboxId) =>
+      Promise.resolve(
+        sandboxId === "refused"
+          ? refusal(503, "provider_unavailable")
+          : { kind: "ok", settled: true },
+      ),
+    );
+    const scrolled = watchScrolls();
+
+    press();
+    await screen.findByRole("button", { name: "Retry" });
+
+    expect(scrolled.mock.calls).toEqual([[{ block: "nearest" }]]);
+    expect(scrolled.mock.contexts[0]).toBe(targetRow(2));
+    await dialog.listed(woken);
+    await dialog.listed(woken.slice(2));
+    expect(scrolled).toHaveBeenCalledTimes(1);
+  });
+
+  it("scrolls again when Retry ends, past a failed target that has since left the list", async () => {
+    const gone = row("gone", { state: "suspended" });
+    const kept = row("kept", { state: "stopped" });
+    const dialog = await open([gone, kept]);
+    binding().auth.destroySandbox.mockResolvedValue(
+      refusal(503, "provider_unavailable"),
+    );
+    const scrolled = watchScrolls();
+    press();
+    await screen.findByRole("button", { name: "Retry" });
+    expect(scrolled.mock.contexts).toEqual([targetRow(0)]);
+    await dialog.listed([kept]);
+    binding().auth.destroySandbox.mockClear();
+
+    press();
+
+    await waitFor(() => expect(scrolled).toHaveBeenCalledTimes(2));
+    expect(scrolled.mock.contexts[1]).toBe(targetRow(1));
+    expect(scrolled.mock.calls[1]).toEqual([{ block: "nearest" }]);
+    expect(sent()).toEqual([["kept", true]]);
   });
 
   it("leaves one that is being destroyed out of Retry", async () => {
