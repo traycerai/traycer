@@ -1237,6 +1237,12 @@ function SandboxFrameInstance(props: {
       assignRef(forwardedRef, null);
       onBridge(null);
       gateRef.current = false;
+      // `inert` leaves the keyboard where it is, and keys would go on to this
+      // page. Only now: handing back the frame lets the caller see that it had
+      // the keyboard, and pass it on to the new page.
+      const frame = frameRef.current;
+      if (frame !== null && frame.ownerDocument.activeElement === frame)
+        frame.blur();
       return;
     }
     gateRef.current = true;
@@ -1287,8 +1293,10 @@ function SandboxFrameInstance(props: {
           className,
           stage === "waiting" && "invisible absolute inset-0",
           // Opaque, as the container is, or a page without a background of
-          // its own would show both.
-          stage === "leaving" && "absolute inset-0 bg-card",
+          // its own would show both. But not fully: Chromium doesn't draw a
+          // page that is completely hidden, so the new one would never report
+          // the paint that uncovers it.
+          stage === "leaving" && "absolute inset-0 bg-card opacity-99",
         )}
         style={{ height: height ?? undefined }}
       />

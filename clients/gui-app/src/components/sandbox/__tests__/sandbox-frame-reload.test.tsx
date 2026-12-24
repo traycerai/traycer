@@ -371,6 +371,24 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
     expect(onScreen(TITLE)).toBe(next.iframe);
   });
 
+  it.each(["the old page", "an app field"] as const)(
+    "with the keyboard in %s, only a page that is leaving gives it up",
+    async (had) => {
+      const { first, reload } = await mountBoard(primed);
+      const input = appInput();
+      blurAsABrowserDoes(first.iframe);
+      act(() => (had === "the old page" ? first.iframe : input).focus());
+      await reload(2);
+      const next = pageIn(waitingFrame(TITLE));
+      await next.serve();
+
+      expect(iframes(TITLE)).toEqual([first.iframe, next.iframe]);
+      expect(document.activeElement).toBe(
+        had === "the old page" ? document.body : input,
+      );
+    },
+  );
+
   it("uncovers a page that never reports a paint after a second, and not before", async () => {
     const { first, reload } = await mountBoard(primed);
     await reload(2);

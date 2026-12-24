@@ -67,8 +67,14 @@ async function tokenOf(page: Page, title: string): Promise<string> {
   return board(page, title).locator('[data-tid="token"]').innerText();
 }
 
-/** Boards come from an address no network answers; the page serves them. */
-async function serveBoardsFromPage(page: Page): Promise<void> {
+/**
+ * Boards come from an address no network answers; the page serves them, each
+ * with `appended` at its end.
+ */
+async function serveBoardsFromPage(
+  page: Page,
+  appended: string,
+): Promise<void> {
   await page.route(
     /^https:\/\/artifact-[^/]+\.traycer-artifact\.invalid\//,
     async (route) => {
@@ -83,14 +89,16 @@ async function serveBoardsFromPage(page: Page): Promise<void> {
       await route.fulfill({
         status: served.status,
         contentType: served.mediaType,
-        body: Buffer.from(served.base64, "base64"),
+        body: Buffer.concat([
+          Buffer.from(served.base64, "base64"),
+          Buffer.from(appended),
+        ]),
       });
     },
   );
 }
 
-async function open(page: Page): Promise<void> {
-  await serveBoardsFromPage(page);
+async function loadCanvas(page: Page): Promise<void> {
   await page.goto(fixture("canvas-play"));
   await page.waitForFunction(
     () => (window as ProbeWindow).__playProbe?.ready === true,
@@ -98,6 +106,11 @@ async function open(page: Page): Promise<void> {
   // The positive event: both boards' pages are drawn.
   await expect(board(page, "A").locator('[data-tid="name"]')).toHaveText("A");
   await expect(board(page, "B").locator('[data-tid="name"]')).toHaveText("B");
+}
+
+async function open(page: Page): Promise<void> {
+  await serveBoardsFromPage(page, "");
+  await loadCanvas(page);
 }
 
 /** How long one click may take to focus the board before it is treated as
@@ -172,7 +185,7 @@ async function pointOnBoard(
 test("a canvas opens with the title over its first row below the tools bar", async ({
   page,
 }) => {
-  await serveBoardsFromPage(page);
+  await serveBoardsFromPage(page, "");
   await page.goto(`${fixture("canvas-play")}?rowTitle`);
   const title = page.locator('.react-flow__node[data-id="note:row-title"]');
   await expect(title).toBeVisible();
@@ -405,13 +418,67 @@ test.describe("Escape and arrows around a board's own controls", () => {
   });
 });
 
-// A board's frame replaced while it holds the keyboard (its file rewritten
-// while shown, as an agent's edit does) leaves nothing focused; full view
-// still hears the arrows and Escape.
-test.describe("the keyboard after a board's frame is replaced in full view", () => {
-  test("an arrow still steps to the next board once the shown board's file was rewritten", async ({
+/**
+ * Rewrites board A's file and resolves once its old page is gone, with how
+ * long that page stayed over the new one: 0 when it went at the swap.
+ */
+function coverTimeOfRewrite(page: Page): Promise<number> {
+  return page.evaluate(
+    () =>
+      new Promise<number>((resolve) => {
+        const old = document.querySelector('iframe[title="A"]');
+        if (old === null) throw new Error("board A has no frame");
+        let swappedAt: number | null = null;
+        const observer = new MutationObserver(() => {
+          const now = performance.now();
+          // The new page takes the name, and the old one stays without it.
+          if (!old.hasAttribute("title")) swappedAt ??= now;
+          if (old.isConnected) return;
+          observer.disconnect();
+          resolve(now - (swappedAt ?? now));
+        });
+        observer.observe(document, {
+          subtree: true,
+          childList: true,
+          attributeFilter: ["title"],
+        });
+        (window as ProbeWindow).__playProbe?.rewriteBoardA();
+      }),
+  );
+}
+
+test.describe("the old page over an edited board's new one", () => {
+  // Chromium doesn't draw a page that is completely hidden, and such a page
+  // reports no paint, so only the one-second limit would take the old page
+  // away. Now and then it draws one all the same, more often one that is quick
+  // to draw: hence the shadows, and three canvases.
+  test("goes once the new page has painted, well before the limit", async ({
     page,
   }) => {
+    const row =
+      '<p style="border-radius:9px;box-shadow:0 2px 9px">A long board</p>';
+    await serveBoardsFromPage(page, row.repeat(2500));
+    const covered: number[] = [];
+    for (let canvas = 0; canvas < 3; canvas += 1) {
+      await loadCanvas(page);
+      covered.push(await coverTimeOfRewrite(page));
+    }
+
+    expect(Math.max(...covered)).toBeLessThan(700);
+  });
+});
+
+// A board's frame replaced while it holds the keyboard (its file rewritten
+// while shown, as an agent's edit does) leaves nothing focused; full view
+// still hears the arrows and Escape. The old frame gives the keyboard up at
+// the swap, not when it goes.
+test.describe("the keyboard after a board's frame is replaced", () => {
+  const boardAHasFocus = (page: Page) =>
+    board(page, "A")
+      .locator("body")
+      .evaluate(() => document.hasFocus());
+
+  async function openFullViewWithKeyboardInBoardA(page: Page): Promise<void> {
     await open(page);
     await page.getByRole("button", { name: "Play A fullscreen" }).click();
     await expect(fullscreenBoardChoice(page)).toHaveText("A");
@@ -424,11 +491,36 @@ test.describe("the keyboard after a board's frame is replaced in full view", () 
         const box = await frame.boundingBox();
         if (box === null) return false;
         await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-        return board(page, "A")
-          .locator("body")
-          .evaluate(() => document.hasFocus());
+        return boardAHasFocus(page);
       })
       .toBe(true);
+  }
+
+  /** No page reports its paint, so an old page stays for its whole second. */
+  async function withholdPaintReports(page: Page): Promise<void> {
+    await page.addInitScript(() => {
+      if (window === window.top) return;
+      window.PerformanceObserver = class extends PerformanceObserver {
+        override observe(): void {}
+      };
+    });
+  }
+
+  const oldPage = (page: Page) => page.locator("iframe[inert]");
+
+  async function rewriteBoardAUntilCovered(page: Page): Promise<void> {
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.rewriteBoardA(),
+    );
+    await page.waitForFunction(
+      () => document.querySelector("iframe[inert]") !== null,
+    );
+  }
+
+  test("an arrow still steps to the next board once the shown board's file was rewritten", async ({
+    page,
+  }) => {
+    await openFullViewWithKeyboardInBoardA(page);
 
     await page.evaluate(() =>
       (window as ProbeWindow).__playProbe?.rewriteBoardA(),
@@ -439,6 +531,40 @@ test.describe("the keyboard after a board's frame is replaced in full view", () 
     await page.keyboard.press("ArrowRight");
 
     await expect(fullscreenBoardChoice(page)).toHaveText("B");
+  });
+
+  test("an arrow steps while the old page still covers the new one", async ({
+    page,
+  }) => {
+    await withholdPaintReports(page);
+    await openFullViewWithKeyboardInBoardA(page);
+
+    await rewriteBoardAUntilCovered(page);
+    await page.keyboard.press("ArrowRight");
+    expect(await oldPage(page).count()).toBe(1);
+
+    await expect(fullscreenBoardChoice(page)).toHaveText("B");
+  });
+
+  test("a playing board's new page has the keyboard while the old one still covers it", async ({
+    page,
+  }) => {
+    await withholdPaintReports(page);
+    await open(page);
+    await page.getByRole("button", { name: "Play A on canvas" }).click();
+    await expect.poll(() => boardAHasFocus(page)).toBe(true);
+
+    await rewriteBoardAUntilCovered(page);
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("typed");
+    expect(await oldPage(page).count()).toBe(1);
+
+    await expect(board(page, "A").locator('[data-tid="name"]')).toHaveText(
+      "A2",
+    );
+    await expect(board(page, "A").locator('[data-tid="field"]')).toHaveValue(
+      "typed",
+    );
   });
 });
 
