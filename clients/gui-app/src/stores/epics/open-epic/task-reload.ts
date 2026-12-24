@@ -25,8 +25,10 @@ function mayStillSeeTask(access: TaskAccess): boolean {
 }
 
 /**
- * Only a reload that keeps the open documents keeps the task on screen. The
- * others throw their text away, so anything typed meanwhile would be lost.
+ * Only a reload that leaves the open documents in place keeps the task on
+ * screen. The others replace them, so an editor left there would go on writing
+ * into a document that is no longer read. That holds also for the ones that
+ * keep the text typed before and send it again.
  */
 function causeKeepsTask(cause: ReplicaResetCause): boolean {
   if (cause.origin === "client") return false;
