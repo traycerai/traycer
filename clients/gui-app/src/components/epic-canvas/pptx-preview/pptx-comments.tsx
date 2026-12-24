@@ -11,6 +11,7 @@ import { useFrameCommentThreads } from "@/hooks/comments/use-frame-comment-threa
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { COMMENT_OPENER_ATTRIBUTE } from "@/lib/comments/comment-opener";
+import { notePendingPinDrawn } from "@/lib/comments/pending-comment-sender";
 import {
   markDocumentPin,
   pendingCommentText,
@@ -228,12 +229,18 @@ export function CommentablePresentation({
       const count = Number(pin.dataset.count ?? 0) + 1;
       pin.dataset.count = String(count);
       const status = pendingStatuses.get(thread.threadId);
-      markDocumentPin(
-        pin,
-        "Show comments on " + (thread.data.label ?? slideOf(node)),
-        pendingCommentText(status),
-        status?.state === "failed",
-      );
+      notePendingPinDrawn(thread.threadId);
+      // Comments on one element share its pin, which says the worst of them.
+      if (
+        count === 1 ||
+        (status !== undefined && pin.dataset.failed === undefined)
+      )
+        markDocumentPin(
+          pin,
+          "Show comments on " + (thread.data.label ?? slideOf(node)),
+          pendingCommentText(status),
+          status?.state === "failed",
+        );
     }
     return () => {
       highlighted?.removeAttribute("data-selected");

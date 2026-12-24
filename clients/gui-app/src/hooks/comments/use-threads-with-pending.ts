@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from "react";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
-import { notePendingCommentsShown } from "@/lib/comments/pending-comment-sender";
+import { settleListedComments } from "@/lib/comments/pending-comment-sender";
 import {
   usePendingComments,
   type PendingComment,
@@ -30,7 +30,7 @@ export function useThreadsWithPending(
 ): readonly CommentThreadWire[] | null {
   const pending = usePendingComments(epicId, artifactId);
   useEffect(() => {
-    notePendingCommentsShown(pending, threads);
+    settleListedComments(pending, threads);
   }, [pending, threads]);
   return useMemo(
     () => withPendingThreads(threads, pending),

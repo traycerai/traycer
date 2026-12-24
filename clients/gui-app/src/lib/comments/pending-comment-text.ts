@@ -1,5 +1,5 @@
 import type {
-  PendingCommentRefusal,
+  PendingCommentFailure,
   PendingCommentStatus,
 } from "@/stores/comments/pending-comment-store";
 
@@ -7,7 +7,7 @@ export const SAVE_COMMENT_FAILED = "The comment could not be saved. Try again.";
 export const SELECT_AGAIN =
   "The page changed. Select the element again. Your text is kept.";
 
-function failureText(reason: PendingCommentRefusal | "unconfirmed"): string {
+function failureText(reason: PendingCommentFailure): string {
   switch (reason) {
     case "unconfirmed":
       return "This comment could not be confirmed.";
@@ -20,6 +20,7 @@ function failureText(reason: PendingCommentRefusal | "unconfirmed"): string {
       return "The selected text is too long. Select less text.";
     case "E_COMMENT_BOARD_STALE":
       return SELECT_AGAIN;
+    case "unsent":
     case "E_INVALID_ARGUMENT":
     case "E_COMMENT_BOARD_UNAVAILABLE":
     case "E_COMMENT_TID_COLLISION":
@@ -58,6 +59,8 @@ export function markDocumentPin(
   failed: boolean,
 ): void {
   pin.setAttribute("aria-label", commentPinLabel(name, saveText));
-  if (failed) pin.dataset.failed = "";
-  else if (saveText !== null) pin.dataset.saving = saveText;
+  if (failed) {
+    delete pin.dataset.saving;
+    pin.dataset.failed = "";
+  } else if (saveText !== null) pin.dataset.saving = saveText;
 }

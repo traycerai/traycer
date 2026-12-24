@@ -61,7 +61,7 @@ describe("useThreadsWithPending", () => {
 
   it.each<PendingCommentStatus>([
     { state: "saving" },
-    { state: "checking" },
+    { state: "checking", unsent: false },
     { state: "saved" },
     { state: "failed", reason: "unconfirmed" },
   ])(

@@ -28,7 +28,10 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { threadQuotedText } from "@/lib/comments/thread-quoted-text";
-import { usePendingCommentStatuses } from "@/stores/comments/pending-comment-store";
+import {
+  usePendingCommentStatuses,
+  type PendingCommentStatus,
+} from "@/stores/comments/pending-comment-store";
 import { CommentThreadSendToChat } from "./comment-thread-send-to-chat";
 import { CommentThreadCard } from "./comment-thread-card";
 import { orderFrameThreads } from "./use-ordered-frame-threads";
@@ -150,7 +153,7 @@ export function CommentSidebar(props: CommentSidebarProps) {
     return sortThreadsByDocumentOrder(filtered, anchorPositions);
   }, [threads, filter, anchorPositions]);
 
-  // `threads === null` - not `sorted.length === 0` - separates "we do
+  // `resolved === null` - not `sorted.length === 0` - separates "we do
   // not know" from "there are none", and it now takes BOTH sources to reach
   // unknown. An artifact the lane has said nothing about is not an artifact
   // with no threads (on a legacy connection the lane says nothing about any of
@@ -164,14 +167,15 @@ export function CommentSidebar(props: CommentSidebarProps) {
   // which `epic.listCommentThreads` answers with an error for the whole
   // duration of every reconnect. A cold query that is disabled because no host
   // client is ready is unknown for the same reason: it has never produced a
-  // snapshot.
+  // snapshot. A pending comment says nothing about the others, so it does not
+  // make the list known.
   const isUnavailable =
     commentsUnavailable ||
-    (threads === null && query.fetchStatus !== "fetching");
+    (resolved === null && query.fetchStatus !== "fetching");
 
   // Gated on having nothing to show: a lane-served list must not be replaced
   // by a spinner while the poll runs its first load beside it.
-  const isLoading = threads === null && query.isLoading;
+  const isLoading = resolved === null && query.isLoading;
 
   const handleExpandedChange = useCallback(
     (threadId: string, next: boolean) => {
@@ -294,44 +298,66 @@ function groupThreadsByLocation(
 }
 
 function SidebarBody(props: SidebarBodyProps) {
+  const pendingStatuses = usePendingCommentStatuses(
+    props.epicId,
+    props.artifactId,
+  );
+  // The list is not known in either state, but this app's own comments are.
+  const isUnknown = props.isLoading || props.isUnavailable;
+  const sorted = isUnknown
+    ? props.sorted.filter(({ thread }) => pendingStatuses.has(thread.threadId))
+    : props.sorted;
+  const list =
+    sorted.length === 0 ? null : (
+      <ThreadList
+        key={JSON.stringify([props.epicId, props.artifactId])}
+        {...props}
+        sorted={sorted}
+        pendingStatuses={pendingStatuses}
+      />
+    );
   if (props.isLoading) {
     return (
-      <div
-        data-slot="comment-sidebar-loading"
-        className="flex items-center justify-center py-8"
-      >
-        <AgentSpinningDots
-          className={undefined}
-          testId={undefined}
-          variant={undefined}
-        />
-      </div>
+      <>
+        <div
+          data-slot="comment-sidebar-loading"
+          className="flex items-center justify-center py-8"
+        >
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+        </div>
+        {list}
+      </>
     );
   }
   // Ordered ahead of the empty state on purpose: both render zero threads, and
   // only one of them knows that to be true.
   if (props.isUnavailable) {
     return (
-      <UnavailableState
-        commentsUnavailable={props.commentsUnavailable}
-        commentRoomAvailability={props.commentRoomAvailability}
-      />
-    );
-  }
-  if (props.sorted.length === 0) {
-    return (
-      <EmptyState filter={props.filter} onPromptDraft={props.onPromptDraft} />
+      <div className="flex flex-col gap-3">
+        <UnavailableState
+          commentsUnavailable={props.commentsUnavailable}
+          commentRoomAvailability={props.commentRoomAvailability}
+        />
+        {list}
+      </div>
     );
   }
   return (
-    <ThreadList
-      key={JSON.stringify([props.epicId, props.artifactId])}
-      {...props}
-    />
+    list ?? (
+      <EmptyState filter={props.filter} onPromptDraft={props.onPromptDraft} />
+    )
   );
 }
 
-function ThreadList(props: SidebarBodyProps) {
+function ThreadList(
+  props: SidebarBodyProps & {
+    readonly pendingStatuses: ReadonlyMap<string, PendingCommentStatus>;
+  },
+) {
   const viewTabId = useEpicViewTabId();
   const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
   const [filter, setFilter] = useState(props.filter);
@@ -341,12 +367,8 @@ function ThreadList(props: SidebarBodyProps) {
   }
   const groups = groupThreadsByLocation(props.sorted, props.artifactType);
   // A pending comment has no file for a chat to read yet.
-  const pendingStatuses = usePendingCommentStatuses(
-    props.epicId,
-    props.artifactId,
-  );
   const isSelectable = (thread: CommentThreadWire): boolean =>
-    thread.comments.length > 0 && !pendingStatuses.has(thread.threadId);
+    thread.comments.length > 0 && !props.pendingStatuses.has(thread.threadId);
   const available = groups.flatMap((group) =>
     group.threads.filter(({ thread }) => isSelectable(thread)),
   );

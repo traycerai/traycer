@@ -1,0 +1,497 @@
+// Each surface that shows threads, over its real hooks, with a comment that is
+// still being saved.
+import { QueryClientProvider } from "@tanstack/react-query";
+import { Editor } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { useEffect, useRef, type ReactNode } from "react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import type {
+  CommentThreadWire,
+  CreateCommentThreadResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
+import { CanvasCommentPointPins } from "@/components/canvas-artifact/canvas-comments";
+import {
+  disposeBridges,
+  realBridge,
+} from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
+import { CommentSidebar } from "@/components/comments/comment-sidebar";
+import { FrameCommentPins } from "@/components/comments/frame-comment-pins";
+import { ThreadAnchorHoverPopover } from "@/components/comments/thread-anchor-hover-popover";
+import { FileCommentContext } from "@/components/epic-canvas/document-preview/file-comment-context";
+import { PdfComments } from "@/components/epic-canvas/pdf-preview/pdf-comments";
+import PptxPreview from "@/components/epic-canvas/pptx-preview/pptx-preview";
+import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import {
+  answerError,
+  answerSaved,
+  ARTIFACT_ID,
+  closeCommentSession,
+  CONTENT,
+  EPIC_ID,
+  openCommentSession,
+  pendingDraft,
+  pressComment,
+  type CommentSession,
+} from "@/lib/comments/__tests__/pending-comment-test-support";
+import { createAppQueryClient } from "@/lib/query-client";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import {
+  composerEditorAt,
+  createDeferred,
+} from "./comment-submit-test-support";
+
+const SHA = "a".repeat(64);
+const PDF_ELEMENT = SHA + ":pdf:1000:1000:6000:2000";
+
+const tab = vi.hoisted(() => ({ session: null as CommentSession | null }));
+
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => tab.session?.client ?? null,
+}));
+vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
+  useFrameCommentsEnabled: () => true,
+}));
+// The deck renderer needs a worker and a real file. Its wrapper is what the
+// comment layer works on.
+vi.mock(
+  "@/components/epic-canvas/document-preview/shadow-document-viewer",
+  () => ({
+    ShadowDocumentViewer: (props: {
+      readonly onWrapper: (wrapper: HTMLElement | null) => void;
+      readonly toolbarActions: ReactNode;
+    }) => {
+      const { onWrapper } = props;
+      const ref = useRef<HTMLDivElement>(null);
+      useEffect(() => onWrapper(ref.current), [onWrapper]);
+      return (
+        <>
+          {props.toolbarActions}
+          <div ref={ref}>
+            <div className="pptx-slide" aria-label="Slide 1">
+              <div className="pptx-el">Title</div>
+            </div>
+          </div>
+        </>
+      );
+    },
+  }),
+);
+
+let session: CommentSession;
+
+beforeEach(() => {
+  session = openCommentSession();
+  tab.session = session;
+});
+
+afterEach(() => {
+  cleanup();
+  disposeBridges();
+  vi.restoreAllMocks();
+  useAnchoredDraftStore.setState({ byEpicId: {} });
+  useCommentThreadsStore.setState({ activeByEpicId: {}, hoverByEpicId: {} });
+  closeCommentSession();
+});
+
+const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+function renderInTask(children: ReactNode) {
+  return render(
+    <QueryClientProvider client={createAppQueryClient()}>
+      <EpicSessionContext.Provider value={getOpenEpicRegistry().peek(EPIC_ID)}>
+        <EpicSessionHostClientContext.Provider value={session.client}>
+          {children}
+        </EpicSessionHostClientContext.Provider>
+      </EpicSessionContext.Provider>
+    </QueryClientProvider>,
+  );
+}
+
+/**
+ * Presses Comment, draws the surface 100 ms later and saves the comment, then
+ * answers with the pin time the event reported.
+ */
+async function reportedPinTime(
+  press: () => string,
+  draw: (threadId: string) => void | Promise<void>,
+): Promise<unknown> {
+  const track = vi.spyOn(Analytics.getInstance(), "track");
+  const held = createDeferred<CreateCommentThreadResponse>();
+  session.answer = () => held.promise;
+  const threadId = press();
+  await advance(100);
+  await draw(threadId);
+  held.resolve(answerSaved(session.sends[0].request));
+  await advance(0);
+  const reported = track.mock.calls.find(
+    ([event]) => event === AnalyticsEvent.CommentCreated,
+  );
+  return reported?.[1];
+}
+
+const sidebar = () => (
+  <CommentSidebar
+    epicId={EPIC_ID}
+    hostClient={session.client}
+    artifactType="canvas"
+    artifactId={ARTIFACT_ID}
+    laneThreads={null}
+    laneDroppedAt={null}
+    commentRoomAvailability={{ kind: "available" }}
+    anchorPositions={{ positions: new Map() }}
+    currentUserId="viewer"
+    canModerate
+    onActivateThread={() => undefined}
+  />
+);
+
+const sidebarCard = () =>
+  document.querySelector('[data-slot="comment-thread-card"]');
+
+describe("the comment sidebar", () => {
+  it("lists a comment that is being saved", async () => {
+    pressComment({});
+    renderInTask(sidebar());
+    await advance(0);
+
+    expect(sidebarCard()?.textContent).toContain("Saving");
+  });
+
+  it("shows the card under the loading state while the list is read", async () => {
+    session.list = () => new Promise(() => undefined);
+    pressComment({});
+    renderInTask(sidebar());
+    await advance(0);
+
+    expect(
+      document.querySelector('[data-slot="comment-sidebar-loading"]'),
+    ).not.toBeNull();
+    expect(sidebarCard()).not.toBeNull();
+  });
+
+  it("shows the card under the unavailable state when the list cannot be read", async () => {
+    session.list = () => {
+      throw new Error("no_active_session");
+    };
+    pressComment({});
+    renderInTask(sidebar());
+    await advance(60_000);
+
+    expect(
+      document.querySelector('[data-slot="comment-sidebar-unavailable"]'),
+    ).not.toBeNull();
+    expect(sidebarCard()).not.toBeNull();
+  });
+});
+
+describe("the canvas pins", () => {
+  it("draws the pin of a comment being saved, and times it", async () => {
+    const properties = await reportedPinTime(
+      () =>
+        pressComment({
+          anchor: {
+            kind: "canvas-point",
+            page: "p1",
+            x: 1,
+            y: 2,
+            label: "Point",
+          },
+        }).request.ids.threadId,
+      () => {
+        renderInTask(
+          <CanvasCommentPointPins
+            scope={{
+              epicId: EPIC_ID,
+              artifactId: ARTIFACT_ID,
+              artifactTitle: "Canvas",
+              artifactType: "canvas",
+              hostId: "host-1",
+              viewTabId: "tab-1",
+            }}
+            page="p1"
+            viewport={{ x: 0, y: 0, zoom: 1 }}
+          />,
+        );
+        expect(
+          screen.getByRole("button", { name: "Open comment 1. Saving" }),
+        ).toBeDefined();
+      },
+    );
+
+    expect(properties).toMatchObject({ press_to_pin_ms: 100 });
+  });
+
+  it("times the pin drawn on a page's element", async () => {
+    // Without layout every box is zero-sized and no pin is placed.
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 800, 600),
+    );
+    const bridge = realBridge();
+    vi.spyOn(bridge, "elementBox").mockResolvedValue({
+      x: 100,
+      y: 50,
+      width: 40,
+      height: 20,
+    });
+    let thread: CommentThreadWire | null = null;
+
+    const properties = await reportedPinTime(
+      () => {
+        const entry = pressComment({});
+        thread = entry.thread;
+        return entry.request.ids.threadId;
+      },
+      async () => {
+        if (thread === null) throw new Error("nothing was pressed");
+        renderInTask(
+          <FrameCommentPins
+            epicId={EPIC_ID}
+            artifactId={ARTIFACT_ID}
+            artifactType="html"
+            ordered={[{ thread, number: 1 }]}
+            threads={[thread]}
+            source={'<p data-tid="el-1">one</p>'}
+            bridge={bridge}
+            frame={document.createElement("iframe")}
+            onActivate={() => undefined}
+          />,
+        );
+        await advance(0);
+        expect(
+          screen.getByRole("button", { name: "Open comment 1. Saving" }),
+        ).toBeDefined();
+      },
+    );
+
+    expect(properties).toMatchObject({ press_to_pin_ms: 100 });
+  });
+});
+
+function Pdf(props: { readonly ready: boolean }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  return (
+    <>
+      <PdfComments
+        scope={{
+          epicId: EPIC_ID,
+          artifactId: ARTIFACT_ID,
+          tileId: "tile-1",
+          viewTabId: "tab-1",
+          sha256: SHA,
+        }}
+        containerRef={containerRef}
+        ready={props.ready}
+        rotation={0}
+        pageCount={1}
+      />
+      <div ref={containerRef}>
+        <div className="page" data-page-number="1" />
+      </div>
+    </>
+  );
+}
+
+const fileDraft = (elementId: string) =>
+  pendingDraft({
+    artifactType: "file",
+    anchor: { kind: "element", artboard: "Page 1", elementId, label: "Area" },
+  });
+
+describe("the PDF preview", () => {
+  it("draws the pin of a comment being saved, and times it", async () => {
+    const properties = await reportedPinTime(
+      () => pressComment(fileDraft(PDF_ELEMENT)).request.ids.threadId,
+      () => {
+        renderInTask(<Pdf ready />);
+        fireEvent.click(screen.getByRole("button", { name: /^Comments/ }));
+        expect(
+          screen.getByRole("button", {
+            name: "Show comment on Area. Saving",
+          }),
+        ).toBeDefined();
+      },
+    );
+
+    expect(properties).toMatchObject({ press_to_pin_ms: 100 });
+  });
+
+  it.each([true, false])(
+    "keeps the box of a draft written on a replaced file (ready: %s)",
+    async (ready) => {
+      useAnchoredDraftStore.getState().setDraft(EPIC_ID, {
+        ...fileDraft("b".repeat(64) + ":pdf:1000:1000:6000:2000"),
+        content: CONTENT,
+      });
+      renderInTask(<Pdf ready={ready} />);
+      await advance(0);
+
+      expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    },
+  );
+});
+
+const deckElement = SHA + ":1";
+
+function renderDeck() {
+  renderInTask(
+    <FileCommentContext
+      value={{
+        epicId: EPIC_ID,
+        artifactId: ARTIFACT_ID,
+        tileId: "tile-1",
+        viewTabId: "tab-1",
+        sha256: SHA,
+      }}
+    >
+      <PptxPreview
+        url="blob:deck"
+        fileName="deck.pptx"
+        compact={false}
+        toolbarActions={null}
+        onRenderFailure={() => undefined}
+      />
+    </FileCommentContext>,
+  );
+}
+
+const openDeckComments = () =>
+  fireEvent.click(screen.getByRole("button", { name: /^Comments/ }));
+
+const pressOnSlide = () =>
+  pressComment({
+    artifactType: "file",
+    anchor: {
+      kind: "element",
+      artboard: "Slide 1",
+      elementId: deckElement,
+      label: "Title",
+    },
+  }).request.ids.threadId;
+
+const slidePinName = () =>
+  document.querySelector(".pptx-pin")?.getAttribute("aria-label");
+
+describe("the PowerPoint preview", () => {
+  it("draws the pin of a comment being saved, and times it", async () => {
+    const properties = await reportedPinTime(pressOnSlide, async () => {
+      renderDeck();
+      await advance(0);
+      openDeckComments();
+      expect(slidePinName()).toBe("Show comments on Title. Saving");
+    });
+
+    expect(properties).toMatchObject({ press_to_pin_ms: 100 });
+  });
+
+  it("names a pin it shares with a listed comment by the one being saved", async () => {
+    session.list = () => ({
+      threads: [
+        {
+          threadId: "listed",
+          resolved: false,
+          createdAt: 1,
+          comments: [],
+          data: {
+            createdByUserId: "viewer",
+            quotedText: "",
+            anchorKind: "element",
+            artboard: "Slide 1",
+            elementId: deckElement,
+            label: "Title",
+          },
+        },
+      ],
+    });
+    pressOnSlide();
+    renderDeck();
+    await advance(0);
+    openDeckComments();
+
+    expect(
+      document.querySelector(".pptx-pin")?.getAttribute("data-count"),
+    ).toBe("2");
+    expect(slidePinName()).toBe("Show comments on Title. Saving");
+  });
+
+  it("keeps a failed comment's words on a shared pin", async () => {
+    session.answer = answerError("FORBIDDEN");
+    pressOnSlide();
+    await advance(0);
+    session.answer = () => new Promise(() => undefined);
+    pressOnSlide();
+    renderDeck();
+    await advance(0);
+    openDeckComments();
+
+    expect(slidePinName()).toBe(
+      "Show comments on Title. You can't comment on this task.",
+    );
+  });
+});
+
+describe("the hover preview", () => {
+  it("previews a comment being saved", () => {
+    const threadId = pressComment({}).request.ids.threadId;
+    const element = document.createElement("div");
+    document.body.appendChild(element);
+    const editor = new Editor({
+      element,
+      extensions: [StarterKit],
+      content: { type: "doc", content: [{ type: "paragraph" }] },
+    });
+    onTestFinished(() => {
+      editor.destroy();
+      element.remove();
+    });
+    renderInTask(
+      <ThreadAnchorHoverPopover
+        epicId={EPIC_ID}
+        hostClient={session.client}
+        artifactType="spec"
+        artifactId={ARTIFACT_ID}
+        laneThreads={null}
+        laneDroppedAt={null}
+        editor={editor}
+        resolvedThreadIds={new Set<string>()}
+        onActivateThread={() => undefined}
+      />,
+    );
+
+    // The editor drops a foreign node once it observes it, so the hover delay
+    // is run without yielding.
+    const anchor = document.createElement("span");
+    anchor.dataset.threadId = threadId;
+    editor.view.dom.appendChild(anchor);
+    fireEvent.pointerOver(anchor, { pointerType: "mouse" });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+
+    expect(
+      screen.getByRole("button", { name: "Open thread" }).textContent,
+    ).toContain("Needs attention");
+  });
+});

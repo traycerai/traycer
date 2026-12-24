@@ -1,5 +1,8 @@
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  toHostRpcError,
+  type HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -32,6 +35,7 @@ import {
   readPendingComment,
   usePendingCommentStore,
   type PendingComment,
+  type PendingCommentFailure,
   type PendingCommentRequest,
   type PendingCommentStatus,
 } from "@/stores/comments/pending-comment-store";
@@ -42,10 +46,14 @@ const RESEND_DELAYS_MS: readonly number[] = [2_000, 5_000, 15_000];
 const RESEND_INTERVAL_MS = 30_000;
 /** How long a comment says "Saving" before it says "Still saving". */
 const STILL_SAVING_AFTER_MS = 30_000;
-/** How long lost answers are followed up before the person is asked. */
-const CONFIRM_WINDOW_MS = 10 * 60_000;
+/** How long a save is tried, from the press or a Retry, before it fails. */
+const SAVE_WINDOW_MS = 10 * 60_000;
 /** When the thread list is read again after a save that it does not push. */
-const LIST_REFRESH_AT_MS: readonly number[] = [0, 1_000, 3_000, 10_000];
+const LIST_REFRESH_AT_MS: readonly number[] = [0, 1_000, 3_000];
+/** The last of those reads. A comment still not listed by then is asked about. */
+const LAST_LIST_REFRESH_AT_MS = 10_000;
+/** The longest time the analytics events accept. */
+const MAX_REPORTED_MS = 1_000_000;
 
 /**
  * An older server drops the ids and saves a second comment on every send, so a
@@ -69,16 +77,18 @@ interface Delivery {
   /** Serves the sends after the task's last tab is closed. */
   lastClient: HostClient<HostRpcRegistry>;
   readonly pressedAt: number;
-  shownAt: number | null;
+  pinDrawnAt: number | null;
   recorded: boolean;
   sending: boolean;
   /** The last attempt did not go out, so a regained connection sends at once. */
   waiting: boolean;
   connected: boolean;
+  /** A send may have landed, so a later refusal doesn't prove it did not. */
+  mayBeSaved: boolean;
   resends: number;
   resendTimer: number | undefined;
   stillSavingTimer: number | undefined;
-  confirmTimer: number | undefined;
+  windowTimer: number | undefined;
   readonly refreshTimers: number[];
   stopWatching: () => void;
 }
@@ -240,15 +250,16 @@ export function savePendingComment(
     artifactId,
     lastClient: peer.client,
     pressedAt: performance.now(),
-    shownAt: null,
+    pinDrawnAt: null,
     recorded: false,
     sending: false,
     waiting: false,
     connected: true,
+    mayBeSaved: false,
     resends: 0,
     resendTimer: undefined,
     stillSavingTimer: undefined,
-    confirmTimer: undefined,
+    windowTimer: undefined,
     refreshTimers: [],
     stopWatching: () => {},
   };
@@ -270,27 +281,34 @@ export function retryPendingComment(threadId: string): void {
  * Takes the thread list a surface shows. A comment that is in it is removed
  * here, whatever its state: the list's own thread is on screen from then on.
  */
-export function notePendingCommentsShown(
+export function settleListedComments(
   pending: readonly PendingComment[],
   threads: readonly CommentThreadWire[] | null,
 ): void {
   for (const { request } of pending) {
     const { threadId } = request.ids;
-    const delivery = deliveries.get(threadId);
-    if (delivery !== undefined) delivery.shownAt ??= performance.now();
     if (threads?.some((thread) => thread.threadId === threadId))
       settle(request.epicId, threadId);
   }
 }
 
+/** Takes the moment a pin of the comment is first drawn. */
+export function notePendingPinDrawn(threadId: string): void {
+  const delivery = deliveries.get(threadId);
+  if (delivery !== undefined) delivery.pinDrawnAt ??= performance.now();
+}
+
 function start(delivery: Delivery): void {
   delivery.resends = 0;
-  window.clearTimeout(delivery.confirmTimer);
-  delivery.confirmTimer = undefined;
+  window.clearTimeout(delivery.windowTimer);
+  delivery.windowTimer = window.setTimeout(() => {
+    if (!isUnsettled(delivery)) return;
+    delivery.mayBeSaved ||= delivery.sending;
+    fail(delivery, "unsent");
+  }, SAVE_WINDOW_MS);
   window.clearTimeout(delivery.stillSavingTimer);
   delivery.stillSavingTimer = window.setTimeout(() => {
-    if (readStatus(delivery)?.state === "saving")
-      setStatus(delivery, { state: "checking" });
+    if (readStatus(delivery)?.state === "saving") showChecking(delivery);
   }, STILL_SAVING_AFTER_MS);
   send(delivery);
 }
@@ -303,6 +321,13 @@ function setStatus(delivery: Delivery, status: PendingCommentStatus): void {
   usePendingCommentStore
     .getState()
     .setStatus(delivery.epicId, delivery.threadId, status);
+}
+
+function showChecking(delivery: Delivery): void {
+  setStatus(delivery, {
+    state: "checking",
+    unsent: !delivery.sending && !delivery.mayBeSaved,
+  });
 }
 
 function isUnsettled(delivery: Delivery): boolean {
@@ -345,7 +370,7 @@ function stop(delivery: Delivery): void {
   [
     delivery.resendTimer,
     delivery.stillSavingTimer,
-    delivery.confirmTimer,
+    delivery.windowTimer,
     ...delivery.refreshTimers,
   ].forEach((timer) => window.clearTimeout(timer));
 }
@@ -364,11 +389,15 @@ function recordCreated(delivery: Delivery): void {
   Analytics.getInstance().track(AnalyticsEvent.CommentCreated, {
     has_mention: extractUserMentionIds(entry.request.content).length > 0,
     press_to_pin_ms:
-      delivery.shownAt === null
+      delivery.pinDrawnAt === null
         ? null
-        : Math.round(delivery.shownAt - delivery.pressedAt),
-    press_to_saved_ms: Math.round(performance.now() - delivery.pressedAt),
+        : reportedMs(delivery.pinDrawnAt - delivery.pressedAt),
+    press_to_saved_ms: reportedMs(performance.now() - delivery.pressedAt),
   });
+}
+
+function reportedMs(elapsed: number): number {
+  return Math.min(Math.round(elapsed), MAX_REPORTED_MS);
 }
 
 function send(delivery: Delivery): void {
@@ -388,20 +417,35 @@ async function sendTo(
   delivery.sending = true;
   delivery.waiting = false;
   delivery.lastClient = peer.client;
-  const finishPoolWrite = beginPoolCommentWrite(
-    peer.handle,
-    peer.hostId,
-    delivery.epicId,
-  );
+  // In this same step the comment stops being editable, so no new ids can go
+  // out for a text that is on its way.
+  if (readStatus(delivery)?.state === "checking") showChecking(delivery);
   /** Whether the comment is still pending when its send ends. */
   const endSend = (): boolean => {
     delivery.sending = false;
-    finishPoolWrite?.();
     return deliveries.get(delivery.threadId) === delivery;
   };
   let response: CreateCommentThreadResponse;
   try {
-    response = await peer.client.requestWithOptions(
+    response = await createThread(peer, request);
+  } catch (error) {
+    if (endSend()) onFailure(delivery, error, peer.hostId);
+    return;
+  }
+  if (endSend()) onAnswer(delivery, request, response);
+}
+
+async function createThread(
+  peer: CommentPeer,
+  request: PendingCommentRequest,
+): Promise<CreateCommentThreadResponse> {
+  const finishPoolWrite = beginPoolCommentWrite(
+    peer.handle,
+    peer.hostId,
+    request.epicId,
+  );
+  try {
+    return await peer.client.requestWithOptions(
       CREATE_WITH_IDS.method,
       request,
       {
@@ -413,11 +457,9 @@ async function sendTo(
         signal: undefined,
       },
     );
-  } catch (error) {
-    if (endSend()) onFailure(delivery, error, peer.hostId);
-    return;
+  } finally {
+    finishPoolWrite?.();
   }
-  if (endSend()) onAnswer(delivery, request, response);
 }
 
 function onAnswer(
@@ -427,20 +469,50 @@ function onAnswer(
 ): void {
   const { threadId, commentId } = request.ids;
   if (response.threadId !== threadId || response.commentId !== commentId) {
-    // The server ignored the ids, so each further send could add a comment.
+    // The server ignored the ids, so another send could add a second comment.
+    // Only the person decides on one.
     appLogger.warn("[comments] comment saved under other ids", {
       artifactId: delivery.artifactId,
     });
+    delivery.mayBeSaved = true;
     fail(delivery, "unconfirmed");
     return;
   }
   endSending(delivery);
   setStatus(delivery, { state: "saved" });
   recordCreated(delivery);
-  for (const delay of LIST_REFRESH_AT_MS)
-    delivery.refreshTimers.push(
-      window.setTimeout(() => refreshList(delivery, request), delay),
-    );
+  delivery.refreshTimers.push(
+    ...LIST_REFRESH_AT_MS.map((delay) =>
+      window.setTimeout(() => void refreshList(delivery, request), delay),
+    ),
+    window.setTimeout(() => {
+      void refreshList(delivery, request).then(() =>
+        removeIfDeleted(delivery, request),
+      );
+    }, LAST_LIST_REFRESH_AT_MS),
+  );
+}
+
+/**
+ * A saved comment that someone deletes before this app reads it is in no list,
+ * and would stay on screen. The server says so when it is sent once more.
+ */
+async function removeIfDeleted(
+  delivery: Delivery,
+  request: PendingCommentRequest,
+): Promise<void> {
+  const peer = readPeer(delivery.epicId, delivery.lastClient);
+  if (peer === null || readStatus(delivery)?.state !== "saved") return;
+  try {
+    await createThread(peer, request);
+  } catch (error) {
+    if (wasDeleted(toHostRpcError(error, CREATE_WITH_IDS.method)))
+      settle(delivery.epicId, delivery.threadId);
+  }
+}
+
+function wasDeleted(failure: HostRpcError): boolean {
+  return failure.code === "E_COMMENT_CREATED_THEN_DELETED";
 }
 
 function onFailure(delivery: Delivery, error: unknown, hostId: string): void {
@@ -452,7 +524,7 @@ function onFailure(delivery: Delivery, error: unknown, hostId: string): void {
     outcome,
   });
   if (outcome === "refused") {
-    if (failure.code === "E_COMMENT_CREATED_THEN_DELETED") {
+    if (wasDeleted(failure)) {
       settle(delivery.epicId, delivery.threadId);
       return;
     }
@@ -466,21 +538,20 @@ function onFailure(delivery: Delivery, error: unknown, hostId: string): void {
   }
   if (!isUnsettled(delivery)) return;
   if (outcome === "not-sent") {
+    if (readStatus(delivery)?.state === "checking") showChecking(delivery);
     waitForConnection(delivery);
     return;
   }
   // Any other refusal can come from a server that passed the write on first.
-  setStatus(delivery, { state: "checking" });
-  if (delivery.confirmTimer === undefined) {
+  if (!delivery.mayBeSaved) {
+    delivery.mayBeSaved = true;
     // Attempts that never went out don't slow the first follow-ups down.
     delivery.resends = 0;
-    delivery.confirmTimer = window.setTimeout(() => {
-      if (isUnsettled(delivery)) fail(delivery, "unconfirmed");
-    }, CONFIRM_WINDOW_MS);
   }
+  showChecking(delivery);
   scheduleResend(delivery);
   const entry = readPendingComment(delivery.epicId, delivery.threadId);
-  if (entry !== null) refreshList(delivery, entry.request);
+  if (entry !== null) void refreshList(delivery, entry.request);
 }
 
 function waitForConnection(delivery: Delivery): void {
@@ -498,21 +569,25 @@ function scheduleResend(delivery: Delivery): void {
 function endSending(delivery: Delivery): void {
   delivery.waiting = false;
   window.clearTimeout(delivery.resendTimer);
-  window.clearTimeout(delivery.confirmTimer);
+  window.clearTimeout(delivery.windowTimer);
 }
 
-function fail(
-  delivery: Delivery,
-  reason: Extract<PendingCommentStatus, { readonly state: "failed" }>["reason"],
-): void {
+/** A refusal says nothing about an earlier send whose answer was lost. */
+function fail(delivery: Delivery, reason: PendingCommentFailure): void {
   endSending(delivery);
-  setStatus(delivery, { state: "failed", reason });
+  setStatus(delivery, {
+    state: "failed",
+    reason: delivery.mayBeSaved ? "unconfirmed" : reason,
+  });
 }
 
 /** Reads the list again from whichever server the task is on by now. */
-function refreshList(delivery: Delivery, request: PendingCommentRequest): void {
+async function refreshList(
+  delivery: Delivery,
+  request: PendingCommentRequest,
+): Promise<void> {
   if (livePushedThreads(delivery.epicId, delivery.artifactId) !== null) return;
-  invalidateCommentThreads(
+  await invalidateCommentThreads(
     queryClient,
     {
       hostId:

@@ -21,6 +21,7 @@ import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import type {
   CreateCommentThreadRequest,
   CreateCommentThreadResponse,
+  ListCommentThreadsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   HostMethodVersionUnsatisfiedError,
@@ -109,22 +110,30 @@ export type CreateAnswer = (
   request: CreateCommentThreadRequest,
 ) => CreateCommentThreadResponse | Promise<CreateCommentThreadResponse>;
 
-export const answerSaved: CreateAnswer = (request) => ({
-  threadId: request.ids?.threadId ?? "",
-  commentId: request.ids?.commentId ?? "",
-});
+export function answerSaved(
+  request: CreateCommentThreadRequest,
+): CreateCommentThreadResponse {
+  return {
+    threadId: request.ids?.threadId ?? "",
+    commentId: request.ids?.commentId ?? "",
+  };
+}
 
 const answerNever: CreateAnswer = () => new Promise(() => undefined);
 
 /** The connection drops after the request was sent. */
-export const answerLost: CreateAnswer = () => {
-  throw new HostTransportFailureError({
+export function lostAnswer(): HostTransportFailureError {
+  return new HostTransportFailureError({
     code: "RPC_ERROR",
     message: "The connection dropped after the request was sent.",
     requestId: "lost",
     method: "epic.createCommentThread",
     fatalDetails: null,
   });
+}
+
+export const answerLost: CreateAnswer = () => {
+  throw lostAnswer();
 };
 
 /** The computer's own error answer. */
@@ -149,6 +158,8 @@ export interface CommentSession {
   answer: CreateAnswer;
   /** The minor version a send's own handshake finds. */
   handshakeMinor: number;
+  /** What the computer's thread list holds from now on. */
+  list: () => ListCommentThreadsResponse | Promise<ListCommentThreadsResponse>;
 }
 
 /** Installs fake timers, a signed-in person and the task's session. */
@@ -182,6 +193,7 @@ export function openCommentSession(): CommentSession {
         sends.push({ request, key, requiredMinor, at: Date.now() });
         return session.answer(request);
       },
+      "epic.listCommentThreads": () => session.list(),
       "epic.listCollaborators": () => ({
         collaborators: [],
         collaboratorsAvailable: true,
@@ -234,6 +246,7 @@ export function openCommentSession(): CommentSession {
     sends,
     answer: answerNever,
     handshakeMinor: 4,
+    list: () => ({ threads: [] }),
   };
   const handle = openStoreForTest({
     epicId: EPIC_ID,

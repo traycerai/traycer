@@ -22,6 +22,16 @@ const pendingReveals = new Map<
   { readonly artifactId: string; readonly threadId: string }
 >();
 let unsubscribePending: (() => void) | null = null;
+const surfaceListeners = new Set<() => void>();
+
+/** Hears each surface that starts or stops showing an artifact. */
+export function subscribeToCommentEditors(listener: () => void): () => void {
+  surfaceListeners.add(listener);
+  return () => surfaceListeners.delete(listener);
+}
+function surfacesChanged(): void {
+  for (const listener of surfaceListeners) listener();
+}
 
 function retirePending(epicId: string): void {
   pendingReveals.delete(epicId);
@@ -124,6 +134,7 @@ export function registerCommentEditor(
     editorsByArtifact.get(key) ?? new Map<string, RegisteredCommentEditor>();
   editors.set(tileId, { reveal, isActive, draftOwner });
   editorsByArtifact.set(key, editors);
+  surfacesChanged();
   retryPendingReveal(epicId);
 
   return () => {
@@ -134,6 +145,7 @@ export function registerCommentEditor(
     if (currentEditors.size === 0) {
       editorsByArtifact.delete(key);
     }
+    surfacesChanged();
   };
 }
 

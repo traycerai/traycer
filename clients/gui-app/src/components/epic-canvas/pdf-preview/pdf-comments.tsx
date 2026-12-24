@@ -20,6 +20,7 @@ import { useFrameCommentThreads } from "@/hooks/comments/use-frame-comment-threa
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
+import { notePendingPinDrawn } from "@/lib/comments/pending-comment-sender";
 import {
   markDocumentPin,
   pendingCommentText,
@@ -220,17 +221,12 @@ export function PdfComments({
   const [hasText, setHasText] = useState(false);
   const [draftElement, setDraftElement] = useState<HTMLElement>();
   const draft = useAnchoredDraftStore((state) => state.byEpicId[epicId]);
-  const draftAnchor =
-    ownsAnchoredDraft(draft, scope) &&
-    draft.artifactId === artifactId &&
-    draft.anchor.kind === "element"
-      ? draft.anchor
+  const ownDraft =
+    ownsAnchoredDraft(draft, scope) && draft.artifactId === artifactId
+      ? draft
       : null;
-  const ownDraft = readPdfCommentAnchor(
-    draftAnchor?.artboard,
-    draftAnchor?.elementId,
-    sha256,
-  );
+  const draftAnchor =
+    ownDraft?.anchor.kind === "element" ? ownDraft.anchor : null;
   const available = ready && supported && threads !== null;
   const commenting = available && (requested || ownDraft !== null);
 
@@ -337,6 +333,7 @@ export function PdfComments({
         pin.className = "pdf-comment-pin";
         pin.textContent = "•";
         pin.onclick = () => activate(threadId);
+        notePendingPinDrawn(threadId);
         markDocumentPin(
           pin,
           "Show comment on " + mark.label,
@@ -447,9 +444,27 @@ export function PdfComments({
     return watchRegionDrag(container, (pick) => openRegionDraft(pick));
   }, [commenting, drawing, containerRef, rotation]);
 
+  // Shown for every draft that is this tile's, also one written on a file that
+  // was replaced since: nowhere else would its text be on screen.
+  const box =
+    ownDraft === null ? null : (
+      <AnchoredDraftPopover
+        epicId={epicId}
+        artifactId={artifactId}
+        tileId={tileId}
+        hostClient={client}
+        onCreated={activate}
+        onClosed={() => setRequested(true)}
+        anchorElement={draftElement?.isConnected ? draftElement : undefined}
+        sendToChat={null}
+      />
+    );
   if (!available)
     return (
-      <FrameCommentsUnavailable reason="Comments are unavailable for this PDF." />
+      <>
+        <FrameCommentsUnavailable reason="Comments are unavailable for this PDF." />
+        {box}
+      </>
     );
 
   return (
@@ -476,18 +491,7 @@ export function PdfComments({
           }}
         />
       ) : null}
-      {ownDraft !== null && (
-        <AnchoredDraftPopover
-          epicId={epicId}
-          artifactId={artifactId}
-          tileId={tileId}
-          hostClient={client}
-          onCreated={activate}
-          onClosed={() => setRequested(true)}
-          anchorElement={draftElement?.isConnected ? draftElement : undefined}
-          sendToChat={null}
-        />
-      )}
+      {box}
     </>
   );
 }

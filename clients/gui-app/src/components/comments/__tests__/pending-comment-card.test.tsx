@@ -20,6 +20,7 @@ import { AnchoredDraftPopover } from "@/components/comments/anchored-draft-popov
 import { CommentThreadCard } from "@/components/comments/comment-thread-card";
 import {
   answerError,
+  answerLost,
   ARTIFACT_ID,
   closeCommentSession,
   CONTENT,
@@ -192,23 +193,38 @@ describe("the comment box", () => {
 describe("the card of a pending comment", () => {
   const serverControls = /^(Reply|Resolve|Delete thread|Comment actions)$/;
 
-  it("says it is saving, then still saving, with no reply, resolve or delete", async () => {
+  it("says it is saving, then still saving with a Discard, and no reply, resolve or delete", async () => {
+    session.handshakeMinor = 3;
     const entry = pressComment({});
     renderCard(entry, () => undefined);
 
     expect(screen.getByRole("status").textContent).toBe("Saving");
+    expect(button("Discard")).toBeNull();
     await advance(30_000);
     expect(screen.getByRole("status").textContent).toBe("Still saving");
+    expect(button("Edit")).not.toBeNull();
     expect(screen.queryAllByRole("button", { name: serverControls })).toEqual(
       [],
     );
 
-    act(() => {
-      usePendingCommentStore.getState().remove(EPIC_ID, threadIdOf(entry));
-    });
+    press("Discard");
+    expect(readPendingComment(EPIC_ID, threadIdOf(entry))).toBeNull();
     expect(
       screen.getAllByRole("button", { name: serverControls }),
     ).not.toHaveLength(0);
+    session.handshakeMinor = 4;
+    recordCommentVersion(4);
+    await advance(60_000);
+    expect(session.sends).toHaveLength(0);
+  });
+
+  it("offers no Edit on Still saving once a send has left", async () => {
+    renderCard(pressComment({}), () => undefined);
+    await advance(30_000);
+
+    expect(screen.getByRole("status").textContent).toBe("Still saving");
+    expect(button("Edit")).toBeNull();
+    expect(button("Discard")).not.toBeNull();
   });
 
   it("offers Retry and Discard when the save could not be confirmed", async () => {
@@ -229,6 +245,32 @@ describe("the card of a pending comment", () => {
     await advance(0);
     expect(session.sends).toHaveLength(2);
     expect(session.sends[1].request).toEqual(session.sends[0].request);
+  });
+
+  it("calls a refusal after a lost answer unconfirmed, with Retry and no Edit", async () => {
+    session.answer = answerLost;
+    renderCard(pressComment({}), () => undefined);
+    await advance(0);
+    session.answer = answerError("FORBIDDEN");
+    await advance(2_000);
+
+    expect(screen.getByRole("alert").textContent).toBe(
+      "This comment could not be confirmed.",
+    );
+    expect(button("Retry")).not.toBeNull();
+    expect(button("Discard")).not.toBeNull();
+    expect(button("Edit")).toBeNull();
+  });
+
+  it("offers Edit and Discard for a comment that never left", async () => {
+    session.handshakeMinor = 3;
+    renderCard(pressComment({}), () => undefined);
+    await advance(10 * 60_000);
+
+    expect(screen.getByRole("alert").textContent).toBe(NEUTRAL);
+    expect(button("Edit")).not.toBeNull();
+    expect(button("Discard")).not.toBeNull();
+    expect(button("Retry")).toBeNull();
   });
 
   it.each(PENDING_COMMENT_REFUSALS)(
@@ -263,29 +305,61 @@ describe("the card of a pending comment", () => {
     );
   }
 
-  it("reopens the box with its text in the surface mounted now on Edit", async () => {
+  const openDraft = () => useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
+
+  it.each([
+    { code: "E_COMMENT_BOARD_STALE", selectAgain: true },
+    { code: "E_INVALID_ARGUMENT", selectAgain: false },
+  ] as const)(
+    "reopens the box with its text in the surface mounted now on Edit after $code",
+    async ({ code, selectAgain }) => {
+      mountSurface();
+      const onActivateAnchor = vi.fn<() => void>();
+      const entry = await renderRefused(code, onActivateAnchor);
+
+      press("Edit");
+
+      expect(openDraft()).toMatchObject({
+        tileId: "tile-now",
+        content: CONTENT,
+        anchor: entry.draft.anchor,
+        selectAgain,
+      });
+      expect(openDraft()?.draftId).not.toBe(entry.draft.draftId);
+      expect(onActivateAnchor).toHaveBeenCalledOnce();
+      expect(readPendingComment(EPIC_ID, threadIdOf(entry))).toBeNull();
+    },
+  );
+
+  it("reopens a comment that has not left, and then sends nothing", async () => {
     mountSurface();
-    const onActivateAnchor = vi.fn<() => void>();
-    const entry = await renderRefused("E_INVALID_ARGUMENT", onActivateAnchor);
+    session.handshakeMinor = 3;
+    renderCard(pressComment({}), () => undefined);
+    await advance(30_000);
 
     press("Edit");
 
-    const draft = useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
-    expect(draft).toMatchObject({
-      tileId: "tile-now",
-      content: CONTENT,
-      anchor: entry.draft.anchor,
-    });
-    expect(draft?.draftId).not.toBe(entry.draft.draftId);
-    expect(onActivateAnchor).toHaveBeenCalledOnce();
-    expect(readPendingComment(EPIC_ID, threadIdOf(entry))).toBeNull();
+    expect(openDraft()?.content).toEqual(CONTENT);
+    session.handshakeMinor = 4;
+    recordCommentVersion(4);
+    await advance(10 * 60_000);
+    expect(session.sends).toHaveLength(0);
   });
 
-  it.each([
-    { when: "no surface shows the artifact", surface: false },
-    { when: "the person keeps another draft", surface: true },
-  ])("changes nothing on Edit when $when", async ({ surface }) => {
-    if (surface) mountSurface();
+  it("disables Edit until a surface shows the artifact", async () => {
+    await renderRefused("E_INVALID_ARGUMENT", () => undefined);
+    const edit = screen.getByRole("button", { name: "Edit" });
+    expect(edit.hasAttribute("disabled")).toBe(true);
+
+    act(() => {
+      mountSurface();
+    });
+
+    expect(edit.hasAttribute("disabled")).toBe(false);
+  });
+
+  it("changes nothing on Edit when the person keeps another draft", async () => {
+    mountSurface();
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     onTestFinished(() => confirm.mockRestore());
     const entry = await renderRefused("E_INVALID_ARGUMENT", () => undefined);
@@ -296,9 +370,33 @@ describe("the card of a pending comment", () => {
 
     press("Edit");
 
-    expect(confirm).toHaveBeenCalledTimes(surface ? 1 : 0);
-    expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBe(other);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(openDraft()).toBe(other);
     expect(readPendingComment(EPIC_ID, threadIdOf(entry))).not.toBeNull();
+  });
+
+  it("opens the box at the pin in the tile that takes the draft", async () => {
+    mountSurface();
+    const entry = await renderRefused("E_INVALID_ARGUMENT", () => undefined);
+    const tiles = document.createElement("div");
+    document.body.appendChild(tiles);
+    onTestFinished(() => tiles.remove());
+    for (const [tileId, x] of [
+      ["tile-other", 1],
+      ["tile-now", 40],
+    ] as const) {
+      const tile = document.createElement("div");
+      tile.dataset.tileInstanceId = tileId;
+      const pin = document.createElement("button");
+      pin.dataset.commentPin = threadIdOf(entry);
+      pin.getBoundingClientRect = () => new DOMRect(x, 2, 3, 4);
+      tile.append(pin);
+      tiles.append(tile);
+    }
+
+    press("Edit");
+
+    expect(openDraft()?.rect).toEqual({ x: 40, y: 2, width: 3, height: 4 });
   });
 
   it("removes the comment on Discard", async () => {

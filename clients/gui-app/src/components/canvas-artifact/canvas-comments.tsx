@@ -365,7 +365,7 @@ export function CanvasCommentPointPins(props: {
             }}
           >
             {entry.number}
-            <PendingPinChip status={status} />
+            <PendingPinChip threadId={thread.threadId} status={status} />
           </button>
         );
       })}

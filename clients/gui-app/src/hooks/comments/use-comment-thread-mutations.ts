@@ -3,6 +3,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import type {
+  CommentAnchor,
   CreateCommentThreadRequest,
   ReplyToCommentThreadRequest,
   EditCommentRequest,
@@ -120,8 +121,8 @@ export function invalidateCommentThreads(
   { hostId, viewerUserId }: CommentThreadsReader,
   { epicId, artifactType, artifactId }: CommentWriteVariables,
   exact: boolean,
-): void {
-  if (hostId === null) return;
+): Promise<void> {
+  if (hostId === null) return Promise.resolve();
   const handle = exact ? getOpenEpicRegistry().peek(epicId) : null;
   const scope = {
     exact,
@@ -145,7 +146,7 @@ export function invalidateCommentThreads(
   // Cancel it so invalidation starts a fresh read instead of joining it.
   if (exact || hostId === POOL_HOST_ID)
     void queryClient.cancelQueries(scope, { revert: true });
-  void queryClient.invalidateQueries(scope);
+  return queryClient.invalidateQueries(scope);
 }
 
 /** Tells a session served by Traycer cloud that a comment write is out. */
@@ -167,7 +168,8 @@ function useThreadInvalidator() {
     reader: CommentThreadsReader,
     variables: CommentWriteVariables,
     exact: boolean,
-  ): void => invalidateCommentThreads(queryClient, reader, variables, exact);
+  ): void =>
+    void invalidateCommentThreads(queryClient, reader, variables, exact);
 }
 
 interface CommentWriteVariables {
@@ -176,8 +178,16 @@ interface CommentWriteVariables {
   readonly artifactId: string;
 }
 
-export interface CreateCommentThreadVariables extends CreateCommentThreadRequest {
+/**
+ * No `ids` and no anchor `insert`: a host below 1.4 drops them in silence and
+ * saves the rest, under other ids or on an element id its page doesn't have.
+ */
+export interface CreateCommentThreadVariables extends Omit<
+  CreateCommentThreadRequest,
+  "ids" | "anchor"
+> {
   readonly artifactType: CommentArtifactKind;
+  readonly anchor?: CommentAnchor;
   readonly onUnknownOutcome?: () => void;
   readonly writeKey?: string;
 }

@@ -26,18 +26,37 @@ export const PENDING_COMMENT_REFUSALS = [
 export type PendingCommentRefusal = (typeof PENDING_COMMENT_REFUSALS)[number];
 
 /**
+ * Why a save ended without the comment: a refusal, or no answer in time.
+ * `unsent` when no send left the app, `unconfirmed` when one may have landed.
+ */
+export type PendingCommentFailure =
+  | PendingCommentRefusal
+  | "unsent"
+  | "unconfirmed";
+
+/**
  * - `saving`: no answer yet.
- * - `checking`: the answer is late or lost, and the comment may be saved.
+ * - `checking`: still no answer after a while. `unsent` while nothing has left
+ *   the app and nothing is on its way out.
  * - `saved`: the save succeeded and the thread list does not have it yet.
- * - `failed`: refused, or `unconfirmed` when no send settled it in time. An
- *   unconfirmed comment may still have been saved.
+ * - `failed`: any reason but `unconfirmed` proves that nothing was saved.
  */
 export type PendingCommentStatus =
-  | { readonly state: "saving" | "checking" | "saved" }
-  | {
-      readonly state: "failed";
-      readonly reason: PendingCommentRefusal | "unconfirmed";
-    };
+  | { readonly state: "saving" | "saved" }
+  | { readonly state: "checking"; readonly unsent: boolean }
+  | { readonly state: "failed"; readonly reason: PendingCommentFailure };
+
+/**
+ * Whether the comment is known not to be saved. Any other may be, with the
+ * text it has, so it can only be sent again as it is.
+ */
+export function isPendingCommentEditable(
+  status: PendingCommentStatus,
+): boolean {
+  return status.state === "checking"
+    ? status.unsent
+    : status.state === "failed" && status.reason !== "unconfirmed";
+}
 
 export interface PendingComment {
   readonly request: PendingCommentRequest;

@@ -275,7 +275,10 @@ export function FrameCommentPins(props: {
               }}
             >
               {pin.number}
-              <PendingPinChip status={pendingStatuses.get(pin.threadId)} />
+              <PendingPinChip
+                threadId={pin.threadId}
+                status={pendingStatuses.get(pin.threadId)}
+              />
             </button>
           ))}
     </div>
