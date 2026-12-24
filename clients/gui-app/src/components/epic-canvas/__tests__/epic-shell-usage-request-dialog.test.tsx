@@ -9,6 +9,7 @@ import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { EpicUsageMenuDialog } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { HostSandboxUsageSummaryResponse } from "@traycer/protocol/host/usage-analytics/schemas";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
@@ -58,9 +59,26 @@ const taskSandboxFixture: {
     readonly sandboxEnd: null;
   }>;
   sandboxes: SandboxSummary[];
+  usageReport: HostSandboxUsageSummaryResponse | null;
 } = {
   hosts: [],
   sandboxes: [],
+  usageReport: null,
+};
+
+const CHARGED_SECOND_BOX_REPORT: HostSandboxUsageSummaryResponse = {
+  window: { fromAtMs: 0, toAtMs: 1 },
+  coverage: "complete",
+  sandboxes: [
+    {
+      sandboxId: "sandbox-2",
+      settledAmountMc: 1250,
+      awakeMinutes: 35,
+      suspendedMinutes: 8,
+      lifetimeAwakeMinutes: 900,
+      days: [],
+    },
+  ],
 };
 
 const hostClient = {
@@ -81,6 +99,11 @@ const hostClient = {
       return Promise.resolve({ hosts: taskSandboxFixture.hosts });
     if (method === "epic.listTasks")
       return Promise.resolve({ tasks: [], hasMore: false });
+    if (
+      method === "host.usage.sandboxSummary" &&
+      taskSandboxFixture.usageReport !== null
+    )
+      return Promise.resolve(taskSandboxFixture.usageReport);
     return Promise.reject(
       new HostRpcError({
         code: "E_HOST_UNSUPPORTED",
@@ -125,7 +148,9 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => null,
+  // A case with a usage report needs a client to read it through.
+  useHostClientForHostId: () =>
+    taskSandboxFixture.usageReport === null ? null : hostClient,
 }));
 
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
@@ -313,6 +338,7 @@ function twoPaneCanvas(): string {
 beforeEach(() => {
   taskSandboxFixture.hosts = [];
   taskSandboxFixture.sandboxes = [];
+  taskSandboxFixture.usageReport = null;
   window.localStorage.clear();
   __getOpenEpicRegistryForTests().disposeAll();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -534,18 +560,17 @@ describe("a sandbox picked in the menu's Usage dialog", () => {
     });
   }
 
-  it("opens on the task's overview", async () => {
+  it("opens on the task's usage report", async () => {
     await openMenuDialog();
 
     expect(screen.getByTestId("menu-dialog-open").dataset.open).toBe("true");
     expect(
-      screen
-        .getByRole("button", { name: /^Overview$/ })
-        .getAttribute("aria-current"),
-    ).toBe("page");
+      screen.getByTestId("usage-window-7").getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.queryByTestId("epic-usage-all-usage")).toBeNull();
   });
 
-  it("opens a sandbox's detail in the same menu dialog and preserves the picked window back to Overview", async () => {
+  it("opens a sandbox's detail in the same menu dialog and preserves the picked window back to the report", async () => {
     taskSandboxFixture.hosts = [
       {
         hostId: "host-sandbox-2",
@@ -563,6 +588,7 @@ describe("a sandbox picked in the menu's Usage dialog", () => {
         state: "suspended",
       }),
     ];
+    taskSandboxFixture.usageReport = CHARGED_SECOND_BOX_REPORT;
     await openMenuDialog();
 
     const user = userEvent.setup();
@@ -587,7 +613,7 @@ describe("a sandbox picked in the menu's Usage dialog", () => {
       name: "Second box",
     });
 
-    await user.click(screen.getByRole("button", { name: /^Overview$/ }));
+    await user.click(screen.getByRole("button", { name: "All usage" }));
     await waitFor(() => {
       expect(useSandboxUsageNavigation.getState().request).toBeNull();
     });
@@ -616,6 +642,7 @@ describe("a sandbox picked in the menu's Usage dialog", () => {
         state: "suspended",
       }),
     ];
+    taskSandboxFixture.usageReport = CHARGED_SECOND_BOX_REPORT;
     const controlled = installControlledFactory();
     renderTask(
       <>
@@ -640,7 +667,7 @@ describe("a sandbox picked in the menu's Usage dialog", () => {
     expect(screen.getByTestId("menu-dialog-open").dataset.open).toBe("true");
     expect(usageDialogs()).toHaveLength(1);
 
-    await user.click(screen.getByRole("button", { name: /^Overview$/ }));
+    await user.click(screen.getByRole("button", { name: "All usage" }));
     await waitFor(() => {
       expect(useSandboxUsageNavigation.getState().request).toBeNull();
     });
@@ -676,7 +703,7 @@ describe("a sandbox picked in the menu's Usage dialog", () => {
     expect(useSandboxUsageNavigation.getState().request).toBeNull();
   });
 
-  it("returns to the overview from the sandbox's Overview control, clearing the request", async () => {
+  it("returns to the report from the sandbox's All usage control, clearing the request", async () => {
     await openMenuDialog();
     act(() => {
       openSandboxUsage(EPIC_ID, "sandbox-2", "Second box");
@@ -685,18 +712,13 @@ describe("a sandbox picked in the menu's Usage dialog", () => {
 
     await userEvent
       .setup()
-      .click(screen.getByRole("button", { name: /^Overview$/ }));
+      .click(screen.getByRole("button", { name: "All usage" }));
 
     await waitFor(() => {
       expect(useSandboxUsageNavigation.getState().request).toBeNull();
     });
     expect(usageDialogs()).toHaveLength(1);
     expect(screen.queryByRole("heading", { name: "Second box" })).toBeNull();
-    // The overview is the page the dialog is on now.
-    expect(
-      screen
-        .getByRole("button", { name: /^Overview$/ })
-        .getAttribute("aria-current"),
-    ).toBe("page");
+    expect(screen.queryByTestId("epic-usage-all-usage")).toBeNull();
   });
 });
