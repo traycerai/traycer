@@ -160,9 +160,9 @@ function contentWith(card: object): object {
   };
 }
 
-function serveVersion(changes: object): void {
+function serveVersionAt(turnOnCount: number, changes: object): void {
   serve("version", 200, {
-    setup: { enabled: true, turnOnCount: 4 },
+    setup: { enabled: true, turnOnCount },
     version: {
       ...baseStatus,
       baseVersionId: null,
@@ -175,6 +175,8 @@ function serveVersion(changes: object): void {
     },
   });
 }
+
+const serveVersion = (changes: object): void => serveVersionAt(4, changes);
 
 function posted(operation: string): unknown[] {
   return state.calls
@@ -477,6 +479,28 @@ describe("the sent line", () => {
       await screen.findByRole("button", { name: "Send for saving" }),
     ).toBeTruthy();
     expect(posted("take-back")).toStrictEqual([press]);
+  });
+
+  it("offers Take back only once both reads agree that setup is on again", async () => {
+    serve("take-back", 200, { versionId, state: "ready" });
+    serve("settings", 200, {
+      ...settingsFor(false, savers),
+      setup: { enabled: true, turnOnCount: 5 },
+    });
+    const client = renderSender();
+    const takeBack = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Take back",
+    });
+    expect(takeBack.disabled).toBe(true);
+
+    serveVersionAt(5, sent());
+    await act(() => client.invalidateQueries());
+    await waitFor(() => expect(takeBack.disabled).toBe(false));
+    fireEvent.click(takeBack);
+
+    await waitFor(() =>
+      expect(posted("take-back")).toStrictEqual([{ ...press, turnOnCount: 5 }]),
+    );
   });
 
   it.each([

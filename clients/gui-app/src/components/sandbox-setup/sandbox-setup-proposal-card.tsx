@@ -235,6 +235,7 @@ function OpenProposal(
 ) {
   const { settings, source, view, evidence } = props;
   const { turnOnCount } = props.read.setup;
+  const decidable = turnOnCount === settings.setup.turnOnCount;
   const part = sendingPart(settings, view);
   // Once the setup has changed nobody can save it, so it waits for no one.
   if (part === "waits" && source.kind === "transcript" && view.current)
@@ -245,6 +246,7 @@ function OpenProposal(
         evidence={evidence}
         repositories={props.repositories}
         turnOnCount={turnOnCount}
+        decidable={decidable}
         savers={settings.savers}
       />
     );
@@ -257,7 +259,7 @@ function OpenProposal(
       sourceChat={sourceChat}
       approved={settings.approved}
       turnOnCount={turnOnCount}
-      decidable={turnOnCount === settings.setup.turnOnCount}
+      decidable={decidable}
       inUseId={settings.running?.versionId ?? null}
     />
   );

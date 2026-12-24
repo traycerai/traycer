@@ -32,6 +32,8 @@ export function SandboxSetupSentVersion(props: {
   readonly evidence: SandboxSetupVersion | null;
   readonly repositories: readonly SandboxSetupRepository[];
   readonly turnOnCount: number;
+  /** Whether the Settings read is at that generation too. */
+  readonly decidable: boolean;
   readonly savers: SandboxSetupSettings["savers"];
 }) {
   const { environmentId, version, evidence, turnOnCount } = props;
@@ -79,7 +81,7 @@ export function SandboxSetupSentVersion(props: {
           <SandboxSetupLineAction
             label="Take back"
             working={action.pendingAction === "take-back"}
-            disabled={action.isPending}
+            disabled={!props.decidable || action.isPending}
             onPress={() =>
               action.mutate({
                 action: "take-back",
