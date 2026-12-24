@@ -3756,7 +3756,7 @@ describe("chat session viewport hydration: a read made while the client holds an
     }
   });
 
-  it("stops charging a copy only an evicted request declared, at the eviction, on an idle store", () => {
+  it("charges a copy only an evicted request declared until its late answer arrives", () => {
     vi.useFakeTimers({
       toFake: ["setTimeout", "clearTimeout", "performance"],
     });
@@ -3828,6 +3828,11 @@ describe("chat session viewport hydration: a read made while the client holds an
         id: "old-turn",
         tag: hostTag(oldTurnOf(after)),
       });
+      expect(chatWindows.rawOwnedStateBytes() - unpinned).toBe(
+        recordByteLength(oldTurnOf(before)),
+      );
+      harness.deliverRange(hostHeldAnswer(before, kept));
+      expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(after));
       expect(chatWindows.rawOwnedStateBytes()).toBe(unpinned);
     } finally {
       harness.handle.dispose();
