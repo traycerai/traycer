@@ -503,6 +503,8 @@ function WorktreeInactivityFilter(props: {
   readonly onInactiveDaysChange: (days: number | null) => void;
 }): ReactNode {
   const { inactiveDays, onInactiveDaysChange } = props;
+  // Remounts the field on "Any time", so a rejected number goes with it.
+  const [clearCount, setClearCount] = useState(0);
   const label =
     inactiveDays === null
       ? "Last active: any time"
@@ -528,6 +530,7 @@ function WorktreeInactivityFilter(props: {
         data-testid="worktrees-inactive-popover"
       >
         <InactiveDaysField
+          key={clearCount}
           days={inactiveDays}
           bounds={WORKTREE_INACTIVE_DAYS_BOUNDS}
           disabled={false}
@@ -539,7 +542,10 @@ function WorktreeInactivityFilter(props: {
           size="sm"
           className="self-start"
           disabled={inactiveDays === null}
-          onClick={() => onInactiveDaysChange(null)}
+          onClick={() => {
+            onInactiveDaysChange(null);
+            setClearCount((count) => count + 1);
+          }}
           data-testid="worktrees-inactive-clear"
         >
           Any time

@@ -3308,8 +3308,16 @@ describe("WorktreesList confirm-time re-check", () => {
     chooseThirtyDays();
     expect(visible()).toEqual(["feat-old"]);
 
+    // Clearing drops a rejected number too, not only the saved one.
+    const customDays = (): HTMLElement =>
+      screen.getByRole("textbox", { name: "Custom inactivity days" });
+    fireEvent.change(customDays(), { target: { value: "400" } });
+    fireEvent.blur(customDays());
+    expect(customDays().getAttribute("aria-invalid")).toBe("true");
     fireEvent.click(screen.getByTestId("worktrees-inactive-clear"));
     expect(visible()).toEqual(["feat-old", "feat-recent", "feat-unknown"]);
+    expect(customDays().getAttribute("aria-invalid")).toBe("false");
+    expect(customDays().getAttribute("value")).toBe("");
 
     chooseThirtyDays();
     fireEvent.click(screen.getByTestId("worktrees-select-all"));
