@@ -15,6 +15,7 @@ import {
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { keepThreadStartMessage } from "@/stores/courier/thread-start-message-store";
 import {
   changeChatDraft,
   type ChatDraft,
@@ -419,6 +420,7 @@ export async function sendChatDraft(
   if (!signedIn()) return;
   const pending = await claim(draft, input);
   if (!pending?.submission || !signedIn()) return;
+  keepStartMessage(pending, pending.chatId);
   let outcome: Outcome;
   let mismatch: ChatDraftAddress | null = null;
   try {
@@ -427,6 +429,8 @@ export async function sendChatDraft(
       pending.submission.files,
     );
     outcome = settle(pending, result);
+    if (outcome.destination !== null && signedIn())
+      keepStartMessage(pending, outcome.destination);
     if (result.refusal?.kind === "mismatch")
       mismatch = result.refusal.destination;
   } catch (error) {
@@ -466,6 +470,13 @@ export async function sendChatDraft(
   if (canAutoRecover(saved)) {
     await recoverChatDraft(saved, null);
   }
+}
+
+/** Keeps the message a thread from one starts on, for the thread to show. */
+function keepStartMessage(draft: ChatDraft, chatId: string): void {
+  if (!draft.startMessage || (draft.thread?.anchorMessageId ?? null) === null)
+    return;
+  keepThreadStartMessage(draft.epicId, chatId, draft.startMessage);
 }
 
 function canAutoRecover(saved: ChatDraft | undefined): saved is ChatDraft {

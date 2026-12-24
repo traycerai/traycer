@@ -1,9 +1,15 @@
 import type { Editor } from "@tiptap/core";
+import {
+  ownsAnchoredDraft,
+  type AnchoredCommentDraft,
+  type AnchoredDraftOwner,
+} from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 
 interface RegisteredCommentEditor {
   readonly reveal: (threadId: string) => boolean;
   readonly isActive: boolean;
+  readonly draftOwner: AnchoredDraftOwner | undefined;
 }
 
 const editorsByArtifact = new Map<
@@ -16,6 +22,16 @@ const pendingReveals = new Map<
   { readonly artifactId: string; readonly threadId: string }
 >();
 let unsubscribePending: (() => void) | null = null;
+const surfaceListeners = new Set<() => void>();
+
+/** Hears each surface that starts or stops showing an artifact. */
+export function subscribeToCommentEditors(listener: () => void): () => void {
+  surfaceListeners.add(listener);
+  return () => surfaceListeners.delete(listener);
+}
+function surfacesChanged(): void {
+  for (const listener of surfaceListeners) listener();
+}
 
 function retirePending(epicId: string): void {
   pendingReveals.delete(epicId);
@@ -86,6 +102,8 @@ interface CommentEditorScope {
   readonly artifactId: string;
   readonly tileId: string;
   readonly isActive: boolean;
+  /** Whose anchored drafts this surface shows, when it can show any. */
+  readonly draftOwner?: AnchoredDraftOwner;
 }
 
 export type RegisterCommentEditorArgs = CommentEditorScope &
@@ -100,7 +118,7 @@ export type RegisterCommentEditorArgs = CommentEditorScope &
 export function registerCommentEditor(
   args: RegisterCommentEditorArgs,
 ): () => void {
-  const { epicId, artifactId, tileId, isActive } = args;
+  const { epicId, artifactId, tileId, isActive, draftOwner } = args;
   const reveal =
     args.reveal ??
     ((threadId: string): boolean => {
@@ -114,8 +132,9 @@ export function registerCommentEditor(
   const key = registryKey(epicId, artifactId);
   const editors =
     editorsByArtifact.get(key) ?? new Map<string, RegisteredCommentEditor>();
-  editors.set(tileId, { reveal, isActive });
+  editors.set(tileId, { reveal, isActive, draftOwner });
   editorsByArtifact.set(key, editors);
+  surfacesChanged();
   retryPendingReveal(epicId);
 
   return () => {
@@ -126,6 +145,7 @@ export function registerCommentEditor(
     if (currentEditors.size === 0) {
       editorsByArtifact.delete(key);
     }
+    surfacesChanged();
   };
 }
 
@@ -147,19 +167,46 @@ function scrollRangeIntoView(
   });
 }
 
+function activeFirstEditors(
+  epicId: string,
+  artifactId: string,
+): readonly RegisteredCommentEditor[] {
+  const editors = [
+    ...(editorsByArtifact.get(registryKey(epicId, artifactId))?.values() ?? []),
+  ];
+  return [
+    ...editors.filter((entry) => entry.isActive),
+    ...editors.filter((entry) => !entry.isActive),
+  ];
+}
+
 export function revealCommentThreadAnchor(
   epicId: string,
   artifactId: string,
   threadId: string,
 ): boolean {
-  const editors = editorsByArtifact.get(registryKey(epicId, artifactId));
-  if (editors === undefined) return false;
-  const registeredEditors = Array.from(editors.values());
-  const preferredEditors = [
-    ...registeredEditors.filter((entry) => entry.isActive),
-    ...registeredEditors.filter((entry) => !entry.isActive),
-  ];
-  return preferredEditors.some((entry) => entry.reveal(threadId));
+  return activeFirstEditors(epicId, artifactId).some((entry) =>
+    entry.reveal(threadId),
+  );
+}
+
+/**
+ * The mounted surface that can show a draft of the artifact: the one it was
+ * written in while that is still open, or else the active one.
+ */
+export function commentDraftOwner(
+  epicId: string,
+  artifactId: string,
+  draft: AnchoredCommentDraft,
+): AnchoredDraftOwner | null {
+  const owners = activeFirstEditors(epicId, artifactId).flatMap(
+    ({ draftOwner }) => (draftOwner === undefined ? [] : [draftOwner]),
+  );
+  return (
+    owners.find((owner) => ownsAnchoredDraft(draft, owner)) ??
+    owners.at(0) ??
+    null
+  );
 }
 
 export function clearCommentEditorRegistryForTests(): void {

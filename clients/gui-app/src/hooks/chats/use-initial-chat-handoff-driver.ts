@@ -257,10 +257,7 @@ export function useInitialChatHandoffDriver(
       failedPersistRef.current = null;
     }
     const holdOpeningConsume =
-      !openingSettled &&
-      handoff?.opensNewTask === true &&
-      !taskReady &&
-      !withdrawn;
+      !openingSettled && holdsOpening(state, handoff, taskReady);
     const input: ApplyInitialChatHandoffStepInput = {
       draftAddress,
       failedPersistRef,
@@ -542,8 +539,34 @@ function matchingDeliveryPhase(
     : null;
 }
 
-/** The host can hold an opening long before the agent has it. Only the
- * started phase or a legacy acknowledgement may release its follow-ups. */
+/**
+ * Whether the opening stays once its follow-ups have gone: a new task's until
+ * the task can draw it, and a host-owned one while it is prepared, to be drawn
+ * until it starts or given back if it never does.
+ */
+function holdsOpening(
+  state: ChatSessionState,
+  handoff: InitialChatHandoff | null,
+  taskReady: boolean,
+): boolean {
+  if (handoff === null) return false;
+  if (
+    handoff.opensNewTask &&
+    !taskReady &&
+    state.messageDelivery?.state.phase !== "withdrawn"
+  )
+    return true;
+  return (
+    handoff.opening !== undefined &&
+    matchingDeliveryPhase(state, handoff) === "preparing"
+  );
+}
+
+/**
+ * The follow-ups of an opening go once the host prepares it: the host keeps
+ * them through a disconnect and steers them into the opening's turn. A pending
+ * opening is still the create's, and holds them here.
+ */
 function settleFollowUps(
   input: ApplyInitialChatHandoffStepInput,
   handoff: InitialChatHandoff,
@@ -566,7 +589,7 @@ function settleFollowUps(
   const phase = matchingDeliveryPhase(state, handoff);
   if (handoff.opening !== undefined)
     return deliverFollowUps(input, owner, items, handoff);
-  if (phase === "pending" || phase === "preparing") return false;
+  if (phase === "pending") return false;
   if (phase !== "withdrawn")
     return deliverFollowUps(input, owner, items, handoff);
   // Held before anything goes back: a composer that cannot take them yet, or
@@ -785,7 +808,8 @@ function applyInitialChatHandoffStep(
   }
 }
 
-function openingDelivered(
+/** Whether a host-owned opening is far enough along for its follow-ups to go. */
+function openingTakesFollowUps(
   input: ApplyInitialChatHandoffStepInput,
   handoff: InitialChatHandoff,
 ): boolean {
@@ -799,7 +823,11 @@ function openingDelivered(
     return false;
   const phase = matchingDeliveryPhase(live, handoff);
   if (phase === "withdrawn" || handoff.opening?.withdrawn) return false;
-  return phase === "started" || handoff.opening?.intent?.kind === "delivered";
+  return (
+    phase === "preparing" ||
+    phase === "started" ||
+    handoff.opening?.intent?.kind === "delivered"
+  );
 }
 
 function consumeBrowserOpening(
@@ -810,7 +838,7 @@ function consumeBrowserOpening(
   if (
     !supportsExclusiveDraftWrites() ||
     lifetime?.owner !== handoff.userId ||
-    !openingDelivered(input, handoff)
+    !openingTakesFollowUps(input, handoff)
   )
     return undefined;
   let active = true;
@@ -945,7 +973,7 @@ function consumeOpening(
     selectInitialChatHandoff(store, input.scope) !== handoff
   )
     return;
-  if (handoff.opening !== undefined && !openingDelivered(input, handoff))
+  if (handoff.opening !== undefined && !openingTakesFollowUps(input, handoff))
     return;
   const followUps = handoff.followUps?.length ? handoff.followUps : null;
   if (input.holdOpeningConsume && followUps === null) return;

@@ -30,6 +30,7 @@ export function DecidedApprovalLine(props: {
   return (
     <OutcomeLine
       initiallyOpen={props.initiallyOpen}
+      detailsMount="with-line"
       findUnitId={props.findUnitId}
       icon={decision.approved ? Check : X}
       tone={decision.approved ? "success" : "destructive"}

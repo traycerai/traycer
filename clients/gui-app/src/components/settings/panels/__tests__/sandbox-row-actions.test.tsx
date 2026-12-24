@@ -81,6 +81,8 @@ const patchMutate = vi.hoisted(() => vi.fn());
 
 // The auth service is the network boundary of the Automations open and read.
 const automation = vi.hoisted(() => ({
+  chosenSignIn: () => ({ userId: null }),
+  signInCurrent: () => true,
   openSandboxAutomation: vi.fn(),
   getSandboxAutomation: vi.fn(),
   close: vi.fn(),
@@ -229,7 +231,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => ({
     auth: automation,
-    directory: { refresh: vi.fn() },
+    directory: { refresh: vi.fn(), findById: () => null },
   }),
 }));
 vi.mock("@/providers/use-runner-host", () => ({

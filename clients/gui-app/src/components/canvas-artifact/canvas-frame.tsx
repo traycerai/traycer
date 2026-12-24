@@ -73,6 +73,16 @@ export interface CanvasFrameEvents {
     previousSha256: string,
     nextSha256: string,
   ) => boolean;
+  /**
+   * Whether a page of `source` would be without a text the person has saved, so
+   * it must not take the place of the page on screen yet.
+   */
+  readonly isBehindSavedText?: (
+    path: string,
+    source: SandboxSource,
+  ) => Promise<boolean>;
+  /** Hands over how to load the page again from its file, while mounted. */
+  readonly onReloadable?: (path: string, reload: () => void) => () => void;
   readonly onFrame?: (path: string, iframe: HTMLIFrameElement | null) => void;
   readonly onTextSelection?: (
     path: string,
@@ -250,6 +260,11 @@ export function CanvasBoardFrame({
     });
   }, [navigation]);
   useEffect(navigate, [navigate]);
+  const reload = useCallback((): void => {
+    adoptedDocument.current = false;
+    setRemountEpoch((epoch) => epoch + 1);
+  }, []);
+  useEffect(() => events?.onReloadable?.(path, reload), [events, path, reload]);
   const fittedPathRef = useRef<string | null>(null);
   const onSource = useCallback(
     (served: SandboxSource | null): void => {
@@ -336,6 +351,8 @@ export function CanvasBoardFrame({
   }, [covered]);
   const retainWhileReloading = useCallback(
     async (bridge: SandboxBridgeHost): Promise<boolean> => {
+      if ((await events?.isBehindSavedText?.(path, source)) === true)
+        return false;
       const answers = [bridge.setMode(mode), bridge.setCovered(covered)];
       if (navigation !== null && navigation !== undefined) {
         // Asked once, though the document it loads is primed too: that page's
@@ -366,18 +383,21 @@ export function CanvasBoardFrame({
       }
       return (await Promise.all(answers)).every(Boolean);
     },
-    [mode, covered, navigation],
+    [mode, covered, navigation, events, path, source],
   );
   const sourceEquivalent = useCallback(
-    (previous: SandboxSource, next: SandboxSource): boolean => {
+    (
+      previous: SandboxSource,
+      next: SandboxSource,
+      isOnScreen: boolean,
+    ): boolean => {
       const verdict = boardSourceEquivalent(
         previous,
         next,
         // Only the page on screen adopts a change in place. A replacement
         // still loading behind it was mounted from bytes without the change.
         (before, after) =>
-          previous === presentedSource.current &&
-          events?.sourceAdopted?.(path, before, after) === true,
+          isOnScreen && events?.sourceAdopted?.(path, before, after) === true,
       );
       if (verdict === "adopted") adoptedDocument.current = true;
       return verdict !== null;

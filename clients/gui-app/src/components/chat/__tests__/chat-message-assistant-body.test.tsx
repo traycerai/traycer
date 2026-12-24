@@ -1575,6 +1575,8 @@ function courierMarksFor(segmentId: string): CourierThreadMarks {
     otherPersonRows: new Map(),
     cardRunTime: new Map(),
     unreadFrom: null,
+    unreadCount: 0,
+    unreadMore: false,
   };
 }
 
@@ -1652,6 +1654,8 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
     authorStart: new Set(),
     otherPersonRows: new Map(),
     unreadFrom: null,
+    unreadCount: 0,
+    unreadMore: false,
   };
 
   function Bubble(props: {

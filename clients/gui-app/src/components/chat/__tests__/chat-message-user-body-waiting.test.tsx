@@ -41,6 +41,8 @@ const MARKS: CourierThreadMarks = {
   authorStart: new Set(),
   otherPersonRows: new Map(),
   unreadFrom: null,
+  unreadCount: 0,
+  unreadMore: false,
 };
 
 /** `message-1`, a person's message sent at `SENT_AT`. */
@@ -68,6 +70,8 @@ function marksFor(message: ChatMessage): CourierThreadMarks {
     authorStart: new Set(),
     otherPersonRows: new Map(),
     unreadFrom: null,
+    unreadCount: 0,
+    unreadMore: false,
   };
 }
 

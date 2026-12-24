@@ -74,6 +74,7 @@ export class CanvasFrameRegistry {
   private readonly frames = new Map<string, CanvasSelectionFrame>();
   private adoptedTexts: ReadonlyMap<string, string> = new Map();
   private readonly listeners = new Set<() => void>();
+  private readonly reloads = new Map<string, Set<() => void>>();
   private version = 0;
   view: CanvasCommentView | null = null;
   setView(view: CanvasCommentView | null): void {
@@ -87,18 +88,24 @@ export class CanvasFrameRegistry {
   readonly getSnapshot = (): number => this.version;
   readonly getAdoptedTexts = (): ReadonlyMap<string, string> =>
     this.adoptedTexts;
+  /** A board can be mounted twice, on the canvas and in full screen. */
+  addReload(path: string, reload: () => void): () => void {
+    const reloads = this.reloads.get(path) ?? new Set();
+    this.reloads.set(path, reloads.add(reload));
+    return () => reloads.delete(reload);
+  }
+  /** Loads the board's page again from its file. */
+  reload(path: string): void {
+    this.reloads.get(path)?.forEach((reload) => reload());
+  }
   get(path: string): CanvasSelectionFrame {
     return this.frames.get(path) ?? EMPTY_FRAME;
   }
   update(path: string, update: Partial<CanvasSelectionFrame>): void {
     const previous = this.get(path);
     const next = { ...previous, ...update };
-    if (
-      next.bridge !== previous.bridge ||
-      next.frame !== previous.frame ||
-      next.source !== previous.source ||
-      next.sha256 !== previous.sha256
-    )
+    // The page can take an edit in, or be reported at it, under an open field.
+    if (next.bridge !== previous.bridge || next.frame !== previous.frame)
       next.retype = null;
     this.frames.set(path, next);
     const previousAdopted = adoptedFrameText(previous);

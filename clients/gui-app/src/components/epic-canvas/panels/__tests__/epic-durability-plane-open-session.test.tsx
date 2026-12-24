@@ -1484,7 +1484,10 @@ describe("open-session durability status in the connection pill", () => {
         }
 
         act(() => {
-          answer.resolve({ threadId: "thread-comment-status" });
+          answer.resolve({
+            threadId: "thread-comment-status",
+            commentId: "comment-1",
+          });
         });
         await waitFor(() => {
           expect(pill().getAttribute("aria-label")).toBe("All changes synced");

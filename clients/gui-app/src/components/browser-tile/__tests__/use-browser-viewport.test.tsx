@@ -3486,6 +3486,51 @@ describe("useBrowserViewport opening a tab on a device", () => {
       { claim: false, geometry: FIT },
     ]);
   });
+
+  it.each([
+    {
+      change: "turned while it was away",
+      size: { width: 800, height: 400 },
+      after: [FIT, { width: 800, height: 400 }],
+    },
+    {
+      change: "given another height only",
+      size: { width: FIT.width, height: 400 },
+      after: [FIT],
+    },
+  ])(
+    "reports a phone pane $change after a reconnect, never claiming",
+    async ({ size, after }) => {
+      vi.useFakeTimers();
+      pointerSnapshot.coarse = true;
+      const pane = stubMutablePane(FIT.width, FIT.height);
+      const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+      const queryClient = new QueryClient();
+      const tree = (connectionGeneration: number) =>
+        openedTree({
+          focused: false,
+          reportViewport,
+          connectionGeneration,
+          queryClient,
+        });
+      const settle = () => act(() => vi.advanceTimersByTimeAsync(1_000));
+      const view = render(tree(1));
+      await settle();
+      reportViewport.mockClear();
+
+      Object.assign(pane, size);
+      view.rerender(tree(2));
+      // The last shape goes out at once; a new one waits to settle.
+      expect(reportViewport.mock.calls.map(([report]) => report)).toMatchObject(
+        [{ claim: false, geometry: FIT }],
+      );
+      await settle();
+
+      expect(reportViewport.mock.calls.map(([report]) => report)).toMatchObject(
+        after.map((geometry) => ({ claim: false, geometry })),
+      );
+    },
+  );
 });
 
 describe("useBrowserViewport tile chrome never resizes the page", () => {

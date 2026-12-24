@@ -54,7 +54,7 @@ function resolve(input: {
     hasLocalHost: true,
     hasMobileNoHost: false,
     poolBuild: false,
-    servedByPool: false,
+    servedElsewhere: false,
     hasReadySessionFor: () => false,
     leases: input.leases,
     authorityAttached: input.authorityAttached,

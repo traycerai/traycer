@@ -38,7 +38,7 @@ export function sandboxCostQueryOptions(
   });
 }
 
-/** Mounted by an open Details drawer, never by the list or a card. */
+/** One sandbox's ledger, for a view of that sandbox alone; the list reads `useSandboxCosts`. */
 export function useSandboxCost(
   summary: SandboxSummary,
   accruing: boolean,

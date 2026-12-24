@@ -73,6 +73,14 @@ export interface CourierThreadMarks {
    * seen, which the New divider stands above; `null` for none.
    */
   readonly unreadFrom: string | null;
+  /** How many bubbles the person had not seen, of those in rows that are
+   *  loaded. */
+  readonly unreadCount: number;
+  /**
+   * Rows that are not loaded stand after everything known to be seen, so
+   * they may hold more that is new: `unreadCount` is then a floor.
+   */
+  readonly unreadMore: boolean;
 }
 
 /** What the marks read beside the rows. */
@@ -148,6 +156,9 @@ interface MutableMarks {
   readonly authorStart: Set<string>;
   readonly otherPersonRows: Map<string, string | null>;
   unreadFrom: string | null;
+  unreadCount: number;
+  /** A row not loaded has been passed since the last thing known seen. */
+  unreadMore: boolean;
 }
 
 export function courierSegmentKey(
@@ -414,8 +425,11 @@ function walkTurn(
         courierSegmentKey(message.id, segment.id),
         at,
       );
-      if (marks.unreadFrom === null && isUnseen(walk.unseen, at)) {
-        marks.unreadFrom = rowKey;
+      if (isUnseen(walk.unseen, at)) {
+        marks.unreadFrom ??= rowKey;
+        marks.unreadCount += 1;
+      } else if (isSeen(walk.unseen, at)) {
+        marks.unreadMore = false;
       }
     }
   }
@@ -427,6 +441,12 @@ function walkTurn(
 /** Whether a bubble sent at `at` is one the person had not seen. */
 function isUnseen(unseen: CourierUnseen | null, at: number): boolean {
   return unseen !== null && at > unseen.after && at <= unseen.upTo;
+}
+
+/** Sent by the time the person last saw the conversation: so was everything
+ *  before it. */
+function isSeen(unseen: CourierUnseen | null, at: number): boolean {
+  return unseen !== null && at <= unseen.after;
 }
 
 /**
@@ -508,6 +528,8 @@ export function courierThreadMarks(
     authorStart: new Set(),
     otherPersonRows: new Map(),
     unreadFrom: null,
+    unreadCount: 0,
+    unreadMore: false,
   };
   const walk: Walk = {
     run: null,
@@ -527,6 +549,7 @@ export function courierThreadMarks(
       closeRun(walk.run, marks);
       walk.run = null;
       previousMessageId = null;
+      marks.unreadMore = true;
       continue;
     }
     const message = row.model;
@@ -561,6 +584,7 @@ export function courierThreadMarks(
       walk.run = null;
       continue;
     }
+    if (isSeen(walk.unseen, at)) marks.unreadMore = false;
     const side = marks.group ? personSide(message, authorship) : "you";
     walkPersonRow(
       walk,
@@ -582,5 +606,7 @@ export function courierThreadMarks(
     otherPersonRows: marks.otherPersonRows,
     cardRunTime: marks.cardRunTime,
     unreadFrom: marks.unreadFrom,
+    unreadCount: marks.unreadCount,
+    unreadMore: marks.unreadMore,
   };
 }
