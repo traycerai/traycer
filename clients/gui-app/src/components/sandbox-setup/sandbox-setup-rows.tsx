@@ -11,15 +11,26 @@ export function SandboxSetupRows(props: {
   return (
     <section aria-label={props.title} className="flex min-w-0 flex-col gap-2">
       <h2 className="text-ui-sm font-semibold">{props.title}</h2>
-      <ul
-        className={cn(
-          "divide-y divide-border/60 rounded-lg border border-border/60 bg-foreground/3 text-ui-sm",
-          props.columns,
-        )}
-      >
+      <SandboxSetupRowList columns={props.columns}>
         {props.children}
-      </ul>
+      </SandboxSetupRowList>
     </section>
+  );
+}
+
+export function SandboxSetupRowList(props: {
+  readonly columns: string | null;
+  readonly children: ReactNode;
+}) {
+  return (
+    <ul
+      className={cn(
+        "divide-y divide-border/60 rounded-lg border border-border/60 bg-foreground/3 text-ui-sm",
+        props.columns,
+      )}
+    >
+      {props.children}
+    </ul>
   );
 }
 

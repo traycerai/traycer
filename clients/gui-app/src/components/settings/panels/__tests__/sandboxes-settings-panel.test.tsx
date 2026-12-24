@@ -4713,7 +4713,12 @@ describe("<SandboxesSettingsPanel />", () => {
       });
     }
 
-    type SetupRead = "settings" | "version" | "edit" | "builds";
+    type SetupRead =
+      | "settings"
+      | "version"
+      | "edit"
+      | "repositories"
+      | "builds";
 
     /**
      * The setup account behind the real reads: Personal has an approved Linux
@@ -4739,6 +4744,8 @@ describe("<SandboxesSettingsPanel />", () => {
         page,
         edits: [] as unknown[],
         editStatus: 200,
+        /** The repositories of the approved Linux setup. */
+        repositories: [] as Array<typeof setupRepository>,
         /** Holds every later request for `read` until `release`. */
         hold: (read: SetupRead) => {
           const gate = {
@@ -4761,10 +4768,18 @@ describe("<SandboxesSettingsPanel />", () => {
         gate.reached.resolve();
         return gate.released.promise.then(answer);
       }
-      const settingsFor = (body: unknown): SandboxSetupSettings =>
-        JSON.stringify(body).includes('"os":"windows"')
-          ? setupSettings
-          : approvedScript(PERSONAL_SCRIPT).settings;
+      const settingsFor = (body: unknown): SandboxSetupSettings => {
+        if (JSON.stringify(body).includes('"os":"windows"'))
+          return setupSettings;
+        const { settings } = approvedScript(PERSONAL_SCRIPT);
+        return {
+          ...settings,
+          approved: {
+            ...settings.approved,
+            repositories: account.repositories,
+          },
+        };
+      };
       const editAnswer = () => ({
         status: account.editStatus,
         text: JSON.stringify({
@@ -4828,6 +4843,11 @@ describe("<SandboxesSettingsPanel />", () => {
             case "edit":
               account.edits.push(request.body);
               return answered("edit", editAnswer);
+            case "repositories":
+              return answered("repositories", () => ({
+                status: 200,
+                text: JSON.stringify({ approvals: [] }),
+              }));
             default:
               return cloud.transport(request);
           }
@@ -5003,6 +5023,48 @@ describe("<SandboxesSettingsPanel />", () => {
       });
       expect(unsavedMark()).toBeNull();
       expect(await scriptText()).toBe(PERSONAL_SCRIPT);
+    });
+
+    it("drops a repository change being saved when another configuration is picked", async () => {
+      const account = realSetupAccount();
+      account.repositories = [setupRepository];
+      addTeamConfiguration();
+      const change = account.hold("repositories");
+      const addButton = () =>
+        screen.findByRole<HTMLButtonElement>("button", {
+          name: "Add repository",
+        });
+      const pressEnter = (view: EditorView) =>
+        fireEvent.keyDown(view.contentDOM, { key: "Enter" });
+      renderPanel([]);
+      openTab(SETUP_TAB);
+      const actions = await screen.findByRole("button", {
+        name: "Actions for acme/api",
+      });
+      const personalAdd = await addButton();
+      await waitFor(() => expect(personalAdd.disabled).toBe(false));
+      fireEvent.pointerDown(actions, { button: 0, ctrlKey: false });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
+      fireEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: "Remove",
+        }),
+      );
+      await act(() => change.reached);
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+      expect((await addButton()).getAttribute("aria-busy")).toBe("true");
+      const locked = await scriptEditor("Linux");
+      pressEnter(locked);
+      expect(locked.state.doc.toString()).toBe(PERSONAL_SCRIPT);
+
+      pickTeam();
+      const teamAdd = await addButton();
+      await waitFor(() => expect(teamAdd.disabled).toBe(false));
+      expect(teamAdd.getAttribute("aria-busy")).toBe("false");
+      expect(teamAdd.getAttribute("aria-disabled")).toBeNull();
+      const editor = await scriptEditor("Linux");
+      pressEnter(editor);
+      expect(editor.state.doc.toString()).not.toBe(PERSONAL_SCRIPT);
     });
 
     it("keeps an unsaved script while the Personal environment is briefly unread", async () => {
