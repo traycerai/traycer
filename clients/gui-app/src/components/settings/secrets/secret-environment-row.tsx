@@ -84,6 +84,8 @@ type RowPanel = null | "access" | "replace" | "delete";
 
 /** A row's box among the secrets selected to remove together. */
 export interface SecretRowSelection {
+  /** The list is being selected from: a press on the row ticks it. */
+  readonly selecting: boolean;
   readonly selected: boolean;
   /** Why the last Remove of the selected secrets left this one. */
   readonly line: string | null;
@@ -418,7 +420,10 @@ function pendingLabel(
   return holder === "limits" ? SECRET_APPLYING_LABEL : null;
 }
 
-/** The row's one line: its box, name, state, date and "⋯". */
+/**
+ * The row's one line: its box, name, state, date and "⋯". A press on it opens
+ * the row, and ticks it while the list is being selected from.
+ */
 function RowHeader(props: {
   readonly secret: ListedSecret;
   readonly selection: SecretRowSelection | null;
@@ -438,18 +443,23 @@ function RowHeader(props: {
         <SecretsListRowSelect
           name={name}
           checked={removable ? selection.selected : false}
-          disabled={!removable}
+          canSelect={removable}
+          selecting={selection.selecting}
           onToggle={() => selection.onToggle(secretId)}
         />
       )}
       <SecretsListRowOpener
         name={name}
-        code
-        muted={false}
         expanded={props.expanded}
         disabled={props.disabled}
-        ariaLabel={`Details for ${name}`}
-        pendingFocus={false}
+        tick={
+          selection?.selecting === true
+            ? {
+                canSelect: removable,
+                onToggle: () => selection.onToggle(secretId),
+              }
+            : null
+        }
         testId="secret-row-name"
         onToggle={props.onToggle}
       />
@@ -475,7 +485,6 @@ function UnknownModeRow(props: {
   return (
     <SecretsListRow
       tinted={false}
-      className={undefined}
       attributes={rowAttributes(row.secret, "unknown", false)}
     >
       <RowHeader
@@ -825,7 +834,6 @@ function KeyRow(props: {
   return (
     <SecretsListRow
       tinted={opened}
-      className={undefined}
       attributes={rowAttributes(secret, access.accessMode, row.removing)}
     >
       <RowHeader

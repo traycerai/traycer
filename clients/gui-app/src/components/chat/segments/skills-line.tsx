@@ -156,8 +156,9 @@ function SkillsLineWords(props: {
   return (
     <p
       className={cn(
-        // As tall without Review as with it, so a decision moves nothing.
-        "m-0 flex min-h-7.5 max-w-full min-w-0 items-center gap-x-1 px-1 py-1 text-left text-ui-sm whitespace-nowrap text-muted-foreground",
+        // As tall without Review as with it, whose button has a border, so a
+        // decision moves nothing.
+        "m-0 flex min-h-[calc(1.75rem+2px)] max-w-full min-w-0 items-center gap-x-1 px-1 py-1 text-left text-ui-sm whitespace-nowrap text-muted-foreground",
         onOpen !== null && "pointer-events-none",
       )}
     >

@@ -93,7 +93,8 @@ function TeamSecretsSettingsPanel(): ReactNode {
  * editor's list is empty: that empty state says the same sentence, and a
  * reader who cannot edit reads "No secrets." instead, so the subtitle stays
  * here for them. The environment form opens Add instead of that sentence, so
- * its header is the same empty or not.
+ * its header is the same empty or not, and stays the same until the form is
+ * known.
  */
 function SecretsListPanel(props: {
   readonly client: HostClient<HostRpcRegistry>;
@@ -105,14 +106,11 @@ function SecretsListPanel(props: {
   // The read pools the client itself, so the header and the page share one key.
   const list = useEnvironmentSecretsQuery(props.client);
   const canEdit = useCanEditConfiguration();
-  const environmentForm = useEnvironmentSecretsWriter(
-    props.client,
-    canEdit,
-  ).environmentKeys;
+  const { form } = useEnvironmentSecretsWriter(props.client, canEdit);
   // Match the page's retained answer even if a refetch fails: the failure
   // stays beside that content rather than duplicating its empty-state copy.
   const empty =
-    !environmentForm &&
+    form === "released" &&
     canEdit &&
     list.data !== undefined &&
     !list.data.secrets.some(isListedSecret) &&

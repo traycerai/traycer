@@ -453,6 +453,11 @@ export const RPC_ERROR_CODES = [
   // Additive, as above.
   "CHAT_PUBLICATION_STALE_AUTHORITY",
   "NOT_FOUND",
+  // `drafts.saveForHost`: this id takes no save any more. The draft was
+  // deleted, is another kind of draft or another computer's, or was published
+  // by a computer that takes back no edit. Nothing was written; the text can
+  // be saved again under a new id. Additive, as above.
+  "DRAFT_ID_SPENT",
   // ─── A Factory's custom metrics (`host.factory.metrics.*`) ─────────────
   //
   // Additive, as above. Nothing was written on any of them.

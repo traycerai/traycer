@@ -304,7 +304,7 @@ describe("a confirmed run whose page goes away", () => {
 
     for (const name of ["STRIPE_KEY", "OTHER_KEY"]) {
       expect(rowOf(name).textContent).toContain("Removing");
-      expect(boxOf(name).hasAttribute("disabled")).toBe(true);
+      expect(boxOf(name).getAttribute("aria-disabled")).toBe("true");
     }
     await tick(user, "THIRD_KEY");
     await user.click(screen.getByTestId("secrets-selection-remove"));
@@ -529,9 +529,9 @@ describe("runs of one sign-in and of the next", () => {
       harness.cloudResponses.set(`GET ${teamPath}/capabilities`, () =>
         authnAnswer(200, state.capabilities),
       );
-      harness.cloudResponses.set(`GET ${teamPath}`, (request) =>
+      harness.cloudResponses.set(`GET ${teamPath}`, () =>
         authnAnswer(200, {
-          secrets: [toListRow(teamKey, asksForAccess(request))],
+          secrets: [toListRow(teamKey, true)],
           removed: [],
         }),
       );

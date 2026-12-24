@@ -1471,8 +1471,8 @@ a secret, and the page
 has no subtitle, which would say it twice. A failed read shows only "Couldn't
 read Personal's secrets." with Retry, never the empty state. A team's empty
 state reads "Values and logins Acme's agents use, on its sandboxes without being
-seen." A removed secret keeps a row until it is destroyed (`list@1.1`'s
-`removed`): "Removing · no longer usable · waiting for dev-box to delete its
+seen." On the released form a removed secret keeps a row until it is destroyed
+(`list@1.1`'s `removed`): "Removing · no longer usable · waiting for dev-box to delete its
 copy · Retry", or "waiting for 2 hosts to delete their copies". A failed cleanup
 reads "dev-box couldn't delete its copy". Retry on the row, Secrets Details and
 the single-secret drawer uses Remove again on the current version. While host
@@ -1527,21 +1527,32 @@ another secret on MCP servers."), whose "MCP servers" opens that page
 **What Secrets asks for.** One list answers every reader of
 `environment.secrets.list` (`clients/shared/environment/configuration-secrets.ts`).
 It leaves out who holds each secret and each removal's per-host progress
-(`omit=holders,removal_targets`), and adds failed cleanups and value dates
-(`include=cleanup_failure,version_dates`); the access read asks
-`include=access&omit=holders,removed`. An older server ignores a name it doesn't
-know and answers in full, and the page draws the same from both. Where the
-environment takes keys by name and value, no live row reads its versions and no
-closed removed row polls; only a fixed key asks for more, the connector servers,
-in one read the page shares. Replace compares against the list's
-`currentVersionId`, a fixed key is dated by `currentVersionCreatedAt`, else
-`updatedAt`, and Remove reads the key's versions as its panel opens, to pin the
-value it confirms. The released form, which also draws when the capabilities
-read fails, still reads every row's versions. Removed keys are drawn from the
-list and counted in hosts by `removal.targetCounts`, else by `targets`. Opening
-one reads its versions, polled while it stays open, for the names of the
-sandboxes still holding a copy; until that read answers, the row keeps the
-list's count. A write's re-read starts at the server's answer, and the form or
+(`omit=holders,removal_targets`), and adds each key's type and limits, failed
+cleanups and value dates (`include=access,cleanup_failure,version_dates`). An
+older server ignores a name it doesn't know and answers in full, and the page
+draws the same from both. A second read of the limits alone
+(`include=access&omit=holders,removed`) starts when Domain limits opens, or when
+a delivery failed and its Retry needs the newest ones; the answer with the
+higher `accessRevision` counts.
+
+The page opens once. It shows one loading state until the list and the
+environment's capabilities have both answered, then every row in its final
+form. A read that fails, or has not answered within 15 s, shows the failure with
+Retry instead. The released form draws only for an environment whose server
+answered that it doesn't take keys by name and value, and for a computer that
+keeps its own secrets; a failed capabilities read never brings it up. The form
+is chosen once a visit, so a later answer never replaces the page under a
+draft.
+
+Where the environment takes keys by name and value, no live row reads its
+versions, and only a fixed key asks for more, the connector servers, in one read
+the page shares. Replace compares against the list's `currentVersionId`, a fixed
+key is dated by `currentVersionCreatedAt`, else `updatedAt`, and Remove reads
+the key's versions as its panel opens, to pin the value it confirms. A removed
+key leaves the page, and its name is free again; the server finishes its cleanup
+unseen. The released form still reads every row's versions.
+
+A write's re-read starts at the server's answer, and the form or
 panel moves on at that answer too, refused or not: the hand-over to the
 computers is started beside it and never waited for. Only Retry cleanup waits
 for it, since the computers' own copies are what it clears. A Remove or an Add whose
@@ -1560,28 +1571,44 @@ confirm STRIPE_KEY was saved. Try again." Any other change left unanswered reads
 and its capabilities answer `bulkRemove` (asked with
 `include=enabled,bulk_remove`), a person who may change keys selects rows and
 removes them together (`secrets/use-secrets-selection.ts`,
-`secrets/use-secrets-remove.ts`). Anywhere else the page draws no box. A row's
-box is disabled while its mode is unknown, one of its writes is in flight, it is
-being removed, or GitHub manages the key. Select all sits beside Add secret. The
-bar ("3 selected", Clear, Remove 3 secrets) comes after the list and sticks to
-the foot of the scroller, so no row moves for it. The selection is the page's
-own: it drops keys the list no longer names, survives a failed read, and ends
-with the page or with the right to change keys. One confirmation names the keys
-under the cost of each type, and the connectors that use any; what it names and
-the versions it sends are fixed as it opens. It sends `POST …/secrets/remove`,
-at most `bulkRemove.max` keys to a request, the next only once the list has been
-read after one that may have landed. A confirmed run finishes: leaving the page
-neither stops it nor drops a request not sent yet, and the environment takes no
-second run meanwhile. The run and what it left are the window's, by environment
-and for one sign-in (`secrets-remove-runs-store.ts`), so the page opened again
-shows what staying would have, with no toast. A removed key leaves with the read
-after its request. One that stays is selected again with why under its row, or
-over its open panel: "Not removed: its value changed.", or what its own Remove
-would say. An accepted write of that key drops the line. A lost answer reads the
-list too: a key it still names reads "Couldn't confirm STRIPE_KEY was removed.
-Try again.", and one gone from it leaves the selection. Only a row the list drew
-can be selected, so a key is never taken for removed by a list that never named
-it. Focus goes from the bar to Select all, else to the first row left.
+`secrets/use-secrets-remove.ts`). Anywhere else the page draws no box and keeps
+no place for one.
+
+At rest a row's box (`controls/selection-checkbox.tsx`) shows under the
+pointer, on keyboard focus, or while it is ticked, in a place kept for it, so no
+row moves. Select, beside Add secret, starts selecting; so does ticking a box,
+and on touch Select is the only way in. While selecting, every box shows,
+fainter on a row that can't be removed; a press anywhere on a row's line ticks
+or unticks it instead of opening it, "⋯" still opens its menu, and the header
+holds Select all and Cancel in place of Select and Add secret. A row can't be
+removed while its mode is unknown, one of its writes is in flight, it is being
+removed, or GitHub manages the key.
+
+Selecting ends with Cancel, the bar's Clear, a confirmed Remove that took every
+selected key, an emptied list, the page, or the right to change keys. A selected
+key the Remove did not take, as while one of its writes is in flight, stays
+selected. Unticking the last key stays in it, and Escape does nothing. The bar
+("3 selected", Clear, Remove 3 secrets) comes after the list and sticks to the
+foot of the scroller, so no row moves for it. The selection drops keys the list
+no longer names and survives a failed read.
+
+One confirmation names the keys under the cost of each type, and the connectors
+that use any; what it names and the versions it sends are fixed as it opens. It
+sends `POST …/secrets/remove`, at most `bulkRemove.max` keys to a request, the
+next only once the list has been read after one that may have landed. A
+confirmed run finishes: leaving the page neither stops it nor drops a request
+not sent yet, and the environment takes no second run meanwhile. The run and
+what it left are the window's, by environment and for one sign-in
+(`secrets-remove-runs-store.ts`), so the page opened again shows what staying
+would have, with no toast. A removed key leaves with the read after its request.
+One that stays is selected again, which starts selecting again, with why under
+its row, or over its open panel: "Not removed: its value changed.", or what its
+own Remove would say. An accepted write of that key drops the line. A lost
+answer reads the list too: a key it still names reads "Couldn't confirm
+STRIPE_KEY was removed. Try again.", and one gone from it leaves the selection.
+Only a row the list drew can be selected, so a key is never taken for removed by
+a list that never named it. Focus goes from the bar to the header's Select or
+Select all, else to the first row left.
 
 **Environment ▸ Retrospective sheet and Stop using Personal.** On a 1.1
 host, Overview shows `Shared by an earlier version` / `This computer stopped

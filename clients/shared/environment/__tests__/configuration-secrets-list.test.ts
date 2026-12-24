@@ -76,8 +76,29 @@ describe("the app's secrets reads", () => {
     await listSecretAccess(cloud, "team-a");
 
     expect(urls).toEqual([
-      "https://authn.example.test/api/v3/environments/team-a/secrets?include=cleanup_failure,version_dates&omit=holders,removal_targets",
+      "https://authn.example.test/api/v3/environments/team-a/secrets?include=access,cleanup_failure,version_dates&omit=holders,removal_targets",
       "https://authn.example.test/api/v3/environments/team-a/secrets?include=access&omit=holders,removed",
+    ]);
+  });
+
+  it("reads a row whose access mode this app doesn't know as naming no access, beside the others", async () => {
+    const access = { destinationPatterns: [], accessRevision: 1 };
+    answerWith({
+      secrets: [
+        { ...ROW, ...access, accessMode: "a-later-mode" },
+        { ...ROW, ...access, id: "other-id", accessMode: "fixed" },
+      ],
+      removed: [],
+    });
+
+    const list = await listSecrets(
+      createEnvironmentCloud("test-bearer"),
+      "team-a",
+    );
+
+    expect(list.secrets.map((secret) => secret.access)).toEqual([
+      undefined,
+      { ...access, accessMode: "fixed" },
     ]);
   });
 

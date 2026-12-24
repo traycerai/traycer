@@ -85,6 +85,7 @@ import {
   type FileAttachmentUploadTarget,
   type FileInsertion,
   type FileNodeSettle,
+  type FileUploadGate,
   type PutFileBlob,
   type PutFileBlobVariables,
 } from "@/lib/composer/file-attachment-upload";
@@ -1828,17 +1829,19 @@ export function useComposerFileRoute(input: {
   >;
   readonly settleDraft: FileNodeSettle;
   readonly uploadAdmission?: (() => Promise<boolean>) | undefined;
+  readonly gate?: FileUploadGate | undefined;
 }): ComposerFileRoute {
-  const { hostId, client, settleDraft, uploadAdmission } = input;
+  const { hostId, client, settleDraft, uploadAdmission, gate } = input;
   const put = usePutFileBlob(input.putFileBlob);
   return useMemo(
     () => ({
-      target: hostId === null || client === null ? null : { hostId, client },
+      target:
+        hostId === null || client === null ? null : { hostId, client, gate },
       put,
       settleDraft,
       uploadAdmission,
     }),
-    [client, hostId, put, settleDraft, uploadAdmission],
+    [client, gate, hostId, put, settleDraft, uploadAdmission],
   );
 }
 
