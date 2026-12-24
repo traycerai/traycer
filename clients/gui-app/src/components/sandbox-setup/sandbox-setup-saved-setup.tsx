@@ -90,7 +90,7 @@ function useSavedStanding(
     current,
     inUse: settings.running?.versionId === versionId,
     mine: userId !== null && approver?.userId === userId,
-    toolsHere: useSandboxSetupToolsHere({ versionId, settings, builds }),
+    toolsHere: useSandboxSetupToolsHere(versionId),
     build,
     image: imageOf(build, known !== null && current),
     usual: sandboxSetupUsualBuild(builds, os),
