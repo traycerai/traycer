@@ -364,6 +364,39 @@ describe("what the dropdown says of what waits", () => {
   });
 });
 
+describe("the dropdown while it is open", () => {
+  it("turns Self-evolving off, saying why, once two changes wait", async () => {
+    const skill = notes("v1", { mode: "supervised", waiting: [] });
+    const shell = shellOf(skill);
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const listbox = openModeSelect(await openNotes(userEvent.setup()));
+    const selfEvolving = within(listbox).getByRole("option", {
+      name: /^Self-evolving/,
+    });
+    expect(selfEvolving.getAttribute("aria-disabled")).toBeNull();
+
+    await serverMovesOnTo(shell, harness, {
+      ...skill,
+      waiting: [
+        waitingChange({ version: "notes-w1", name: "notes" }),
+        waitingChange({
+          version: "notes-w2",
+          name: "notes",
+          by: byBot("Release bot"),
+        }),
+      ],
+    });
+
+    await waitFor(() =>
+      expect(selfEvolving.getAttribute("aria-disabled")).toBe("true"),
+    );
+    expect(
+      within(selfEvolving).getByText("Decide on what waits first."),
+    ).toBeTruthy();
+    expect(screen.getByRole("listbox")).toBe(listbox);
+  });
+});
+
 describe("the pointer over an item of the ⋯ menu", () => {
   it("leaves Remove unfocused and unlit under a mouse while a change waits, and shows its tooltip", async () => {
     const user = userEvent.setup();
