@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { expectTypingAtCaret, typeAndStepBack } from "./support/comment-box.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // Browser regression: a new-comment draft reaches the host once per user
@@ -166,6 +167,41 @@ test("a mention picker left open cannot change the text being saved", async ({
 
   await expect(composerEditor(page)).toHaveText("hi @al");
   await expect(composerEditor(page)).not.toContainText("Alice");
+});
+
+// The box is a dialog: a press on a part of it that is no control focuses the
+// dialog itself.
+for (const part of ["its padding", "the space beside its buttons"] as const)
+  test(`a press on ${part} leaves the keyboard in the field`, async ({
+    page,
+  }) => {
+    await page.getByRole("button", { name: "Draft on commentable" }).click();
+    await typeAndStepBack(page, composerEditor(page));
+    const box = await page.getByRole("dialog").boundingBox();
+    const cancel = await page
+      .getByRole("button", { name: "Cancel" })
+      .boundingBox();
+    if (box === null || cancel === null) throw new Error("no comment box");
+    const points = {
+      "its padding": { x: box.x + 3, y: box.y + box.height / 2 },
+      "the space beside its buttons": {
+        x: box.x + 30,
+        y: cancel.y + cancel.height / 2,
+      },
+    };
+
+    await page.mouse.click(points[part].x, points[part].y);
+
+    await expectTypingAtCaret(page, composerEditor(page));
+  });
+
+// Only the box's own focus is passed on to the field, never its buttons'.
+test("Tab still goes from the field to the box's buttons", async ({ page }) => {
+  await startDraft(page, "commentable", "a comment");
+
+  await page.keyboard.press("Tab");
+
+  await expect(page.getByRole("button", { name: "Cancel" })).toBeFocused();
 });
 
 // A comment far taller than the window must not push its own Comment button
