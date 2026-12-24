@@ -63,7 +63,7 @@ export function HostRuntimeBootFallback(props: {
 
   return (
     <div
-      className="flex min-h-safe-svh w-full flex-col bg-background text-foreground"
+      className="flex h-safe-svh w-full flex-col overflow-y-auto bg-background text-foreground"
       data-testid="host-runtime-boot-fallback"
     >
       <BootDesktopMenus onMenuOpenSettings={props.onMenuOpenSettings} />

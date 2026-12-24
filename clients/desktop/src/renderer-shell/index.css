@@ -12,3 +12,22 @@
 
 @source "../../../gui-app/src";
 @source ".";
+
+/*
+ * The window never scrolls as a whole: anything that sticks out below the app
+ * would otherwise give the document a scroll range, and a wheel over a list
+ * with nothing left to scroll, a focus() or a scrollIntoView would move the
+ * entire app up under the title bar. A fixed body adds nothing to the
+ * viewport's scroll range, and `clip` (not `hidden`) leaves no scroll
+ * container behind for a script to move. Surfaces scroll inside themselves.
+ *
+ * Important, and also named with the attribute: while a modal dialog or menu
+ * is open, its scroll lock writes `position: relative !important` on
+ * `body[data-scroll-locked]`, which would lift this lock for that time.
+ */
+body,
+:root > body[data-scroll-locked] {
+  position: fixed !important;
+  inset: 0;
+  overflow: clip !important;
+}
