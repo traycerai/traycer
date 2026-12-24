@@ -1,0 +1,247 @@
+import { describe, expect, it } from "vitest";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
+import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
+import { joinSandboxesAcrossRows } from "@/components/courier/courier-sandbox-lines";
+import {
+  courierRowsAdjacent,
+  joinCourierLinesAcrossRows,
+  projectCourierTranscript,
+} from "@/components/courier/courier-transcript-projection";
+import {
+  skeletonEntry,
+  span,
+  windowOf,
+} from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
+
+const BASE = new Date(2026, 11, 25, 10).getTime();
+const PEERS = new Map([["peer-agent", "peer-chat"]]);
+
+function call(id: string, startedAt: number): ToolSegment {
+  return {
+    id,
+    kind: "tool",
+    toolName: "Read",
+    inputSummary: null,
+    inputDetail: null,
+    taskTodoItems: null,
+    error: null,
+    agentMessageSend: null,
+    managedCommand: null,
+    agentMessageReceipt: null,
+    agentMessageDelivery: null,
+    botSendReceipt: null,
+    status: "completed",
+    isStreaming: false,
+    endState: null,
+    stopped: false,
+    progress: null,
+    backgroundOutput: null,
+    backgroundTask: false,
+    imageResults: [],
+    artifact: null,
+    mcpApp: null,
+    feedbackDraft: null,
+    startedAt,
+    durationMs: 1,
+    parentId: null,
+  };
+}
+
+function sandbox(id: string, startedAt: number): ToolSegment {
+  return {
+    ...call(id, startedAt),
+    toolName: "traycer_sandbox_create",
+    sandbox: {
+      sandboxId: id,
+      hostId: `host-${id}`,
+      name: id,
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+    },
+  };
+}
+
+function send(id: string, receiverAgentId: string, at: number): ToolSegment {
+  return {
+    ...call(id, at),
+    toolName: "mcp__traycer_a2a__traycer_send_message",
+    agentMessageSend: {
+      receiverAgentId,
+      message: `message ${id}`,
+      responseId: `response-${id}`,
+      expectReply: false,
+    },
+  };
+}
+
+function turn(
+  index: number,
+  segments: ReadonlyArray<ToolSegment>,
+): ChatMessage {
+  return {
+    ...makeMessageAt(index, "assistant", BASE + index * 1_000),
+    completedAt: BASE + index * 1_000 + 10,
+    segments,
+  };
+}
+
+function fromAgent(index: number, agentId: string): ChatMessage {
+  return {
+    ...makeMessageAt(index, "user", BASE + index * 1_000),
+    agentSenderInfo: {
+      agentId,
+      senderTitle: agentId,
+      expectReply: false,
+      responseId: null,
+    },
+  };
+}
+
+/** The rows a bot's chat draws, as the chat's list builds them. */
+function draw(
+  messages: ReadonlyArray<ChatMessage>,
+  window: TranscriptWindow | null,
+): ReadonlyArray<ChatMessage> {
+  const adjacent = courierRowsAdjacent(messages, window);
+  return joinCourierLinesAcrossRows(
+    joinSandboxesAcrossRows(
+      projectCourierTranscript({
+        messages,
+        judgingApprovalIds: new Set(),
+        exchangePeers: PEERS,
+      }),
+      adjacent,
+    ),
+    adjacent,
+  );
+}
+
+/** The sandboxes on each line drawn, line by line. */
+function sandboxLines(
+  rows: ReadonlyArray<ChatMessage>,
+): ReadonlyArray<ReadonlyArray<string>> {
+  return rows.flatMap((row) =>
+    buildChatActivityTimeline(row.segments, {
+      turnState: "complete",
+      promotedToolBlockIds: new Set(),
+      hideReasoning: false,
+    }).flatMap((item) =>
+      item.kind === "sandbox_group"
+        ? [item.segments.map((segment) => segment.id)]
+        : [],
+    ),
+  );
+}
+
+describe("sandboxes a bot creates over several turns", () => {
+  it("draws one line for turns that only hidden messages separate", () => {
+    const rows = draw(
+      [
+        turn(1, [sandbox("a", BASE + 1_000)]),
+        fromAgent(2, "a-worker"),
+        turn(3, [call("read", BASE + 3_000), sandbox("b", BASE + 3_001)]),
+        fromAgent(4, "traycer:system"),
+        turn(5, [sandbox("c", BASE + 5_000), sandbox("d", BASE + 5_001)]),
+      ],
+      null,
+    );
+    expect(rows.map((row) => row.id)).toEqual(["message-1"]);
+    expect(sandboxLines(rows)).toEqual([["a", "b", "c", "d"]]);
+  });
+
+  it("starts a new line below a message to or from the person", () => {
+    const rows = draw(
+      [
+        turn(1, [sandbox("a", BASE + 1_000)]),
+        makeMessageAt(2, "user", BASE + 2_000),
+        turn(3, [sandbox("b", BASE + 3_000)]),
+        fromAgent(4, "a-worker"),
+        turn(5, [
+          sandbox("c", BASE + 5_000),
+          send("reply", COURIER_PERSON_RECIPIENT, BASE + 5_001),
+          sandbox("d", BASE + 5_002),
+        ]),
+        fromAgent(6, "a-worker"),
+        turn(7, [sandbox("e", BASE + 7_000)]),
+      ],
+      null,
+    );
+    expect(sandboxLines(rows)).toEqual([["a"], ["b", "c"], ["d", "e"]]);
+    expect(rows.map((row) => row.segments.map(({ id }) => id))).toEqual([
+      ["a"],
+      [],
+      ["b", "c"],
+      ["reply", "d", "e"],
+    ]);
+  });
+
+  it("joins past the lines for other bots, which then join each other", () => {
+    const rows = draw(
+      [
+        turn(1, [
+          sandbox("a", BASE + 1_000),
+          send("sent", "peer-agent", BASE + 1_001),
+        ]),
+        turn(2, [sandbox("b", BASE + 2_000)]),
+        fromAgent(3, "peer-agent"),
+        turn(4, [sandbox("c", BASE + 4_000)]),
+      ],
+      null,
+    );
+    expect(sandboxLines(rows)).toEqual([["a", "b", "c"]]);
+    expect(
+      rows
+        .flatMap((row) => [row, ...row.segments])
+        .flatMap((item) => courierExchangeOf(item)?.messages ?? []),
+    ).toEqual([2]);
+  });
+
+  it("starts a new line on a new day", () => {
+    const tomorrow = new Date(2026, 11, 26, 0, 1).getTime();
+    const rows = draw(
+      [turn(1, [sandbox("a", BASE)]), turn(2, [sandbox("b", tomorrow)])],
+      null,
+    );
+    expect(sandboxLines(rows)).toEqual([["a"], ["b"]]);
+  });
+
+  it("joins across a row only once it has loaded and shows nothing", () => {
+    const first = turn(1, [sandbox("a", BASE + 1_000)]);
+    const hidden = fromAgent(2, "a-worker");
+    const last = turn(3, [sandbox("b", BASE + 3_000)]);
+    const index = {
+      rowCount: 3,
+      skeleton: [first, hidden, last].map((row) => skeletonEntry(row.id)),
+      skeletonComplete: true,
+      invalidated: false,
+    };
+    const unloaded = windowOf({
+      ...index,
+      spans: [span(0, [first.id]), span(2, [last.id])],
+    });
+    expect(sandboxLines(draw([first, last], unloaded))).toEqual([["a"], ["b"]]);
+    const loaded = windowOf({
+      ...index,
+      spans: [span(0, [first.id, hidden.id, last.id])],
+    });
+    expect(sandboxLines(draw([first, hidden, last], loaded))).toEqual([
+      ["a", "b"],
+    ]);
+  });
+
+  it("keeps a joined row the same object until its sandboxes change", () => {
+    const messages = [
+      turn(1, [sandbox("a", BASE + 1_000)]),
+      turn(2, [sandbox("b", BASE + 2_000)]),
+    ];
+    const before = draw(messages, null).at(0);
+    expect(draw(messages, null).at(0)).toBe(before);
+    const grown = [...messages, turn(3, [sandbox("c", BASE + 3_000)])];
+    expect(draw(grown, null).at(0)).not.toBe(before);
+  });
+});

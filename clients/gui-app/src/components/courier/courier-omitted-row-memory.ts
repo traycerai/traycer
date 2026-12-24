@@ -239,33 +239,50 @@ export function createCourierOmittedRowMemory(): CourierOmittedRowMemory {
 }
 
 /**
- * Keep contiguous hydrated trailing rows that only vanished by collapsing into
- * a drawn neighbour (`joinCourierLinesAcrossRows` / `withoutHiddenRequestAnswers`)
- * inside the visible eviction-protection range while the end of the list is
- * visible. Stops at the first unhydrated ordinal so unloaded agent chatter is
- * never dragged into hydration.
+ * Where the rows drawn right after `toIndex` start, which the rows a visible
+ * line took in come before: `Infinity` when nothing placed is drawn after it,
+ * and `null` when the list's slice ends first.
  */
-export function extendVisibleOrdinalRangeForHydratedOmittedTail(input: {
+export function nextDrawnOrdinal(
+  rows: ReadonlyArray<{ readonly ordinal: number | null }>,
+  toIndex: number,
+  touchesTail: boolean,
+): number | null {
+  for (let index = toIndex; index < rows.length; index += 1) {
+    const { ordinal } = rows[index];
+    if (ordinal !== null) return ordinal;
+  }
+  return touchesTail ? Number.POSITIVE_INFINITY : null;
+}
+
+/**
+ * Keep the hydrated rows that only vanished by collapsing into a drawn
+ * neighbour (`joinSandboxesAcrossRows` / `joinCourierLinesAcrossRows` /
+ * `withoutHiddenRequestAnswers`) inside the visible eviction-protection range
+ * while that neighbour is the last row on screen: evicted, they would come
+ * back as placeholders under a line that no longer counts them. Stops at the
+ * next drawn row, and at the first unhydrated ordinal so unloaded agent
+ * chatter is never dragged into hydration.
+ */
+export function extendVisibleOrdinalRangeForHydratedOmittedRows(input: {
   readonly range: OrdinalRange | null;
-  readonly reachesListEnd: boolean;
+  /** Where the next row drawn after `range` is; `null` when not known. */
+  readonly nextDrawnOrdinal: number | null;
   readonly transcript: TranscriptWindow | null;
   readonly dependentOmittedRowIds: ReadonlySet<string>;
 }): OrdinalRange | null {
-  const { range, reachesListEnd, transcript, dependentOmittedRowIds } = input;
+  const { range, nextDrawnOrdinal, transcript, dependentOmittedRowIds } = input;
   if (
     range === null ||
-    !reachesListEnd ||
+    nextDrawnOrdinal === null ||
     transcript === null ||
     dependentOmittedRowIds.size === 0
   ) {
     return range;
   }
+  const end = Math.min(transcript.rowCount, nextDrawnOrdinal);
   let extendedTo = range.toOrdinal;
-  for (
-    let ordinal = range.toOrdinal;
-    ordinal < transcript.rowCount;
-    ordinal += 1
-  ) {
+  for (let ordinal = range.toOrdinal; ordinal < end; ordinal += 1) {
     const entry = transcript.skeleton[ordinal];
     if (
       entry === undefined ||
