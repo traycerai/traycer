@@ -106,7 +106,6 @@ import {
 import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
 import {
   awakeHourlyRate,
-  CHANGE_LABEL,
   formatSandboxChargeRoundedUp,
   formatSandboxCost,
   formatSandboxDollars,
@@ -609,8 +608,8 @@ function SandboxIdleFacts(props: {
   const change = (when: string): ReactNode =>
     offered ? (
       <SandboxFactAction
-        label={CHANGE_LABEL}
-        ariaLabel={`${CHANGE_LABEL} ${when}`}
+        label="Change"
+        ariaLabel={`Change ${when}`}
         disabled={!canEdit}
         onClick={() => setChanging(true)}
       />
