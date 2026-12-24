@@ -1100,7 +1100,14 @@ export class BrowserDebugSession {
         return this.touchFrames
           .whileUnanswered(plan.sessionId, () => {
             const answers = this.touchFrames
-              .takeStep(touchInput.type, mappedPoints, plan.numbers)
+              .takeStep(
+                touchInput.type,
+                mappedPoints,
+                plan.numbers,
+                command.timestamp,
+                // An embedded page scrolls by the whole density at any zoom.
+                this.viewportDensityOverride?.scale ?? 1,
+              )
               .map((step) =>
                 this.webContents.debugger.sendCommand(
                   method,
@@ -2198,6 +2205,8 @@ export class BrowserDebugSession {
       this.frameRoutes.handleFrameDetached(event.params, event.sessionId);
     }
     if (event.method === "Runtime.bindingCalled") {
+      if (event.sessionId !== undefined)
+        this.touchFrames.noteBindingCalled(event.sessionId, event.params);
       for (const listener of this.bindingCalledListeners) {
         listener(event.params);
       }

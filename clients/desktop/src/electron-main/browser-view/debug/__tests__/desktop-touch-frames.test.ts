@@ -2855,3 +2855,128 @@ describe("a finger on a tab whose next page is loading", () => {
     expect(tab.touches()).toEqual([]);
   });
 });
+
+describe("a drag in a page embedded from another site, under the phone's density", () => {
+  async function denseTab() {
+    const harness = new TouchSceneHarness(twoOopifScenes());
+    await harness.ready();
+    await harness.session.setViewportDensityOverride({
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2.5,
+      scale: 2.5,
+      boxScale: 2.5,
+    });
+    const step = async (
+      type: TouchCommand["type"],
+      x: number,
+      y: number,
+      timestamp: number | null,
+    ): Promise<void> => {
+      const points = type === "touchEnd" ? [] : [{ id: 1, x, y }];
+      await expect(
+        harness.session.dispatch(ROOT_TARGET, {
+          ...touchCommand(type, points),
+          timestamp,
+        }),
+      ).resolves.toMatchObject({ ok: true });
+    };
+    /** The embedded page's script says that Chromium scrolls it. */
+    const reportScroll = (sessionId: string | undefined): void => {
+      for (const payload of ["landed", "taken", "scroll"])
+        harness.webContents.debugger.emitMessage(
+          "Runtime.bindingCalled",
+          { name: "traycerEmbedScrollReport", payload },
+          sessionId,
+        );
+    };
+    const embedSession = () => harness.sessionByFrameId.get("oopif-a");
+    /** Where the last step sent put its finger. */
+    const sentPoint = () => harness.touchCommands().at(-1)?.params;
+    const commands = () => harness.webContents.debugger.commands;
+    return { harness, step, reportScroll, embedSession, sentPoint, commands };
+  }
+
+  it.each([1, 1.25])(
+    "is sent with its way divided by the whole density once the embedded page reports the scroll, at zoom %s",
+    async (zoom) => {
+      const tab = await denseTab();
+      vi.spyOn(tab.harness.webContents, "getZoomFactor").mockReturnValue(zoom);
+      // (70, 50) and then (70, 30) in the embedded page, which starts at (30, 210).
+      await tab.step("touchStart", 100, 260, null);
+      await tab.step("touchMove", 100, 240, null);
+      expect(tab.commands()).toContainEqual(
+        expect.objectContaining({
+          method: "Runtime.addBinding",
+          sessionId: tab.embedSession(),
+        }),
+      );
+      expect(tab.sentPoint()).toMatchObject({
+        touchPoints: [{ x: 70, y: 30 }],
+      });
+
+      tab.reportScroll(tab.embedSession());
+      await tab.step("touchMove", 150, 190, null);
+
+      // 50 further each way, told as 20.
+      expect(tab.sentPoint()).toMatchObject({
+        touchPoints: [{ x: 90, y: 10 }],
+      });
+    },
+  );
+
+  it("gives the embedded page its script again when its frame comes back", async () => {
+    const tab = await denseTab();
+    const { harness } = tab;
+    const given = () =>
+      tab
+        .commands()
+        .filter(
+          ({ method, params }) =>
+            method === "Page.addScriptToEvaluateOnNewDocument" &&
+            params["worldName"] === "traycerEmbedScroll",
+        )
+        .map(({ sessionId }) => sessionId);
+    await tab.step("touchStart", 100, 260, null);
+    await tab.step("touchEnd", 0, 0, null);
+    const first = tab.embedSession();
+    const frame = harness.documents.get("oopif-a");
+    if (frame === undefined) throw new Error("expected the embedded page");
+
+    harness.detachFrame("oopif-a");
+    harness.documents.set("oopif-a", frame);
+    await tab.step("touchStart", 100, 260, null);
+
+    expect(tab.embedSession()).not.toBe(first);
+    expect(given()).toEqual([first, tab.embedSession()]);
+  });
+
+  it("is sent as it is, with its time, after a report that names no page", async () => {
+    const tab = await denseTab();
+    await tab.step("touchStart", 100, 260, 5);
+
+    tab.reportScroll(undefined);
+    await tab.step("touchMove", 150, 190, 5.01);
+
+    expect(tab.sentPoint()).toMatchObject({
+      touchPoints: [{ x: 120, y: -20 }],
+      timestamp: 5.01,
+    });
+  });
+
+  it("leaves a later drag in the tab's own page as it is, whatever the embedded page reports", async () => {
+    const tab = await denseTab();
+    await tab.step("touchStart", 100, 260, null);
+    await tab.step("touchEnd", 0, 0, null);
+    await tab.step("touchStart", 100, 600, 5);
+
+    tab.reportScroll(tab.embedSession());
+    await tab.step("touchMove", 150, 530, 5.01);
+
+    // The density's place, in the tab's own page.
+    expect(tab.sentPoint()).toMatchObject({
+      touchPoints: [{ x: 375, y: 1325 }],
+      timestamp: 5.01,
+    });
+  });
+});
