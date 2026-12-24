@@ -111,6 +111,10 @@ const WORKSPACE_FOLDERS_FILE = "workspace-folders";
 const IMPORT_FILE_NAME = "import.json";
 const ACCOUNT_RETIREMENT_CUTOFF_PREFIX = "staging-account.";
 const IMPORT_STEM = "import";
+const IMPORT_COPY_FILE_NAME = "import-copy.json";
+const IMPORT_COPY_STEM = "import-copy";
+/** How long neither index file may help, unchanged, before the person is told. */
+const INDEX_FAULT_NOTICE_MS = 30_000;
 const FORMAT_VERSION = 1;
 const BATCH_MS = 100;
 /** The last delay repeats. */
@@ -467,9 +471,41 @@ interface LegacyPending {
   readonly generation: number;
 }
 
+/** The index file that must still be given `text`. */
+interface LedgerFileOwed {
+  readonly stem: string;
+  readonly text: string;
+}
+
 interface LedgerRead {
   readonly keys: readonly string[];
   readonly cutoffs: Cutoffs;
+  readonly fileOwed: LedgerFileOwed | null;
+}
+
+/** `import.json` or its copy, as read. */
+type LedgerFile =
+  | {
+      readonly kind: "ok";
+      readonly text: string;
+      readonly keys: readonly string[];
+      readonly cutoffs: Cutoffs;
+    }
+  | { readonly kind: "missing" }
+  | { readonly kind: "damaged"; readonly text: string }
+  | { readonly kind: "newer"; readonly text: string }
+  | { readonly kind: "error"; readonly error: unknown };
+
+/**
+ * Why the saved drafts and settings stay unread until someone acts:
+ * `unreadable`, or `newer` when a later version of the app wrote the index.
+ */
+export type DesktopStateIndexFault = "unreadable" | "newer";
+
+interface LedgerFault {
+  readonly reason: DesktopStateIndexFault;
+  /** What the files held, to tell whether they changed since. */
+  readonly content: string;
 }
 
 interface ImportLedger extends WriteStreak {
@@ -477,8 +513,12 @@ interface ImportLedger extends WriteStreak {
   readonly retiredOnDisk: Set<string>;
   cutoffs: Cutoffs;
   blocked: boolean;
-  /** The last rename landed. These retirements wait for the directory sync. */
+  /**
+   * The last rename landed. These retirements wait for the directory sync
+   * and for the file in `fileOwed`: a change counts once both files hold it.
+   */
   syncOwed: readonly string[] | null;
+  fileOwed: LedgerFileOwed | null;
 }
 
 interface ClearWork extends WriteStreak {
@@ -572,6 +612,12 @@ type ReadResult =
  * routed store, one per account for an account-scoped store, and
  * `import.json` for the keys whose move from Local Storage is done.
  *
+ * `import-copy.json` holds the same text and is read when that file cannot
+ * be used. The file is written first: a copy ahead of it could hold a Clear
+ * nobody was told of, and used later would delete what was typed since.
+ * Nothing is deleted and no Clear answers before both hold it, so the copy
+ * lacks at most what nothing has acted on.
+ *
  * Every operation that changes state runs whole, file work included, as one
  * turn of a single lane, in arrival order; timers and retries take turns of
  * their own. Revisions are minted in the turn that publishes them, so a
@@ -619,6 +665,7 @@ export class DesktopStateService {
     cutoffs: EMPTY_CUTOFFS,
     blocked: false,
     syncOwed: null,
+    fileOwed: null,
     retry: null,
     retryAttempt: 0,
     failing: false,
@@ -642,6 +689,11 @@ export class DesktopStateService {
   private pendingTurns = 0;
   private revisionCounter = 0;
   private clearRevision = 0;
+  private ledgerFault: (LedgerFault & { readonly since: number }) | null = null;
+  private ledgerFaultTold = false;
+  private readonly ledgerFaultListeners = new Set<
+    (reason: DesktopStateIndexFault) => void
+  >();
   /**
    * A Clear whose ledger rename landed and whose sync is not yet proven.
    * Nothing in memory takes it before `noteLedgerSynced`: cutoffs, retired
@@ -722,7 +774,7 @@ export class DesktopStateService {
 
   constructor(options: DesktopStateServiceOptions) {
     this.options = options;
-    const stems = new Set<string>([IMPORT_STEM]);
+    const stems = new Set<string>([IMPORT_STEM, IMPORT_COPY_STEM]);
     for (const route of options.routes) {
       if (!FILE_STEM_PATTERN.test(route.file) || stems.has(route.file)) {
         throw new Error(
@@ -2282,6 +2334,22 @@ export class DesktopStateService {
     return this.clearRevision;
   }
 
+  /** Both index files hold what is served: a deletion may rely on it. */
+  indexSaved(): boolean {
+    return !this.ledger.blocked && this.ledger.syncOwed === null;
+  }
+
+  /**
+   * Hears, once in a launch, that neither index file can be used and that
+   * waiting will not help: the saved drafts and settings stay unread.
+   */
+  onIndexFault(listener: (reason: DesktopStateIndexFault) => void): () => void {
+    this.ledgerFaultListeners.add(listener);
+    return () => {
+      this.ledgerFaultListeners.delete(listener);
+    };
+  }
+
   /** A Clear's rename landed and is not yet proven on disk: nothing may act. */
   clearAwaitingProof(): boolean {
     return this.unprovenClear !== null;
@@ -2788,7 +2856,9 @@ export class DesktopStateService {
         mark.state !== "imported" ||
         mark.generation < this.ledger.cutoffs.clearCutoff
       ) {
-        await this.unlinkQuietly(this.pathOf(stem));
+        // Left for the next start until both index files say so.
+        if (this.ledger.syncOwed === null)
+          await this.unlinkQuietly(this.pathOf(stem));
         continue;
       }
       // A read fault is no proof the stage is gone: it is read again.
@@ -2957,26 +3027,103 @@ export class DesktopStateService {
     }
   }
 
-  /** Read older ledgers without cutoffs as generation zero. */
+  /**
+   * The index, from its copy when the file gives no answer. A file a newer
+   * version wrote is left alone, and its copy with it. `null` while neither
+   * can be used: a guess could bring back what a Clear deleted.
+   */
   private async readLedger(): Promise<LedgerRead | null> {
-    const result = await this.readEnvelope(this.pathOf(IMPORT_STEM));
-    if (result.kind === "missing") return { keys: [], cutoffs: EMPTY_CUTOFFS };
+    const file = await this.readLedgerFile(IMPORT_STEM);
+    if (file.kind === "newer") return this.noLedger([file]);
+    const copy = await this.readLedgerFile(IMPORT_COPY_STEM);
+    if (file.kind === "ok") {
+      const { keys, cutoffs, text } = file;
+      const copied = copy.kind === "ok" && copy.text === text;
+      return {
+        keys,
+        cutoffs,
+        fileOwed: copied ? null : { stem: IMPORT_COPY_STEM, text },
+      };
+    }
+    if (copy.kind === "ok") {
+      this.options.logger.warn(
+        "[desktop-state] could not use the import ledger; using its copy",
+        { ledger: file.kind },
+      );
+      if (file.kind === "damaged") await this.keepDamagedLedger();
+      const { keys, cutoffs, text } = copy;
+      return { keys, cutoffs, fileOwed: { stem: IMPORT_STEM, text } };
+    }
+    if (file.kind === "missing" && copy.kind === "missing")
+      return { keys: [], cutoffs: EMPTY_CUTOFFS, fileOwed: null };
+    return this.noLedger([file, copy]);
+  }
+
+  /** Reads older ledgers without cutoffs as generation zero. */
+  private async readLedgerFile(stem: string): Promise<LedgerFile> {
+    let text: string;
+    try {
+      text = await this.options.fs.readFile(this.pathOf(stem));
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") return { kind: "missing" };
+      return { kind: "error", error };
+    }
+    const result = parseEnvelope(text);
+    if (result.kind === "newer") return { kind: "newer", text };
     if (result.kind === "ok") {
       const keys = parseRetiredList(result.body);
       const cutoffs = parseCutoffs(result.fields);
-      if (keys !== null && cutoffs !== null) return { keys, cutoffs };
+      if (keys !== null && cutoffs !== null)
+        return { kind: "ok", text, keys, cutoffs };
     }
+    return { kind: "damaged", text };
+  }
+
+  /** Rename the damaged ledger aside. One that cannot be moved is replaced. */
+  private async keepDamagedLedger(): Promise<void> {
+    try {
+      await this.options.fs.rename(
+        this.pathOf(IMPORT_STEM),
+        this.unreadablePathOf(IMPORT_STEM),
+      );
+    } catch (error) {
+      this.options.logger.warn(
+        "[desktop-state] could not set the damaged import ledger aside",
+        { error: loggableError(error) },
+      );
+    }
+  }
+
+  private noLedger(files: readonly LedgerFile[]): null {
+    const failed = files.find((file) => file.kind === "error");
     this.noteRetryFault(
       this.ledger,
       IMPORT_FILE_NAME,
       "[desktop-state] could not read the import ledger; using defaults",
-      result.kind === "error" ? { error: loggableError(result.error) } : {},
+      failed === undefined ? {} : { error: loggableError(failed.error) },
     );
+    this.noteLedgerFault(ledgerFault(files));
     return null;
+  }
+
+  /** Tell the listeners once the same fault has lasted. A changed file may still be on its way back. */
+  private noteLedgerFault(fault: LedgerFault | null): void {
+    const now = this.options.clock.now();
+    const known = this.ledgerFault;
+    if (fault === null || known === null || fault.content !== known.content) {
+      this.ledgerFault = fault === null ? null : { ...fault, since: now };
+      return;
+    }
+    if (this.ledgerFaultTold || now - known.since < INDEX_FAULT_NOTICE_MS)
+      return;
+    this.ledgerFaultTold = true;
+    for (const listener of this.ledgerFaultListeners) listener(fault.reason);
   }
 
   private rememberLedgerRead(read: LedgerRead): void {
     this.ledger.cutoffs = read.cutoffs;
+    this.ledger.fileOwed = read.fileOwed;
+    this.ledger.syncOwed = read.fileOwed === null ? null : read.keys;
     for (const key of read.keys) {
       this.ledger.retired.add(key);
       this.ledger.retiredOnDisk.add(key);
@@ -3113,12 +3260,11 @@ export class DesktopStateService {
 
   /** Rename an unreadable file aside. Answers whether it moved. */
   private async setAside(unit: RecordUnit, reason: string): Promise<boolean> {
-    const to = join(
-      this.options.directory,
-      `${unit.stem}.unreadable-${this.options.clock.now()}.json`,
-    );
     try {
-      await this.options.fs.rename(this.pathOf(unit.stem), to);
+      await this.options.fs.rename(
+        this.pathOf(unit.stem),
+        this.unreadablePathOf(unit.stem),
+      );
     } catch (error) {
       this.noteRetryFault(
         unit,
@@ -3581,6 +3727,7 @@ export class DesktopStateService {
     const listed = names.filter(
       (name) =>
         name !== IMPORT_FILE_NAME &&
+        name !== IMPORT_COPY_FILE_NAME &&
         name !== DRAFT_IMAGES_DIRECTORY_NAME &&
         !UNDELIVERED_SENDS_CLEARED_BY_STORE.has(name) &&
         !LANDING_SENDS_CLEARED_BY_STORE.has(name),
@@ -3800,31 +3947,42 @@ export class DesktopStateService {
     accept();
   }
 
+  /** The file first, then its copy. */
   private async writeLedger(
     keys: readonly string[],
     cutoffs: Cutoffs,
   ): Promise<WriteOutcome> {
-    return this.writeStemFile(
-      IMPORT_STEM,
-      `${JSON.stringify(
-        {
-          formatVersion: FORMAT_VERSION,
-          body: keys,
-          clearGeneration: cutoffs.clearGeneration,
-          clearCutoff: cutoffs.clearCutoff,
-          recordCutoffs: Object.fromEntries(cutoffs.recordCutoffs),
-          accountChoiceCutoffs: Object.fromEntries(
-            cutoffs.accountChoiceCutoffs,
-          ),
-          clearFiles: cutoffs.clearFiles,
-          draftImagesFrom: cutoffs.draftImagesFrom,
-          legacyMarks: Object.fromEntries(cutoffs.legacyMarks),
-        },
-        null,
-        2,
-      )}
-`,
-    );
+    const text = `${JSON.stringify(
+      {
+        formatVersion: FORMAT_VERSION,
+        body: keys,
+        clearGeneration: cutoffs.clearGeneration,
+        clearCutoff: cutoffs.clearCutoff,
+        recordCutoffs: Object.fromEntries(cutoffs.recordCutoffs),
+        accountChoiceCutoffs: Object.fromEntries(cutoffs.accountChoiceCutoffs),
+        clearFiles: cutoffs.clearFiles,
+        draftImagesFrom: cutoffs.draftImagesFrom,
+        legacyMarks: Object.fromEntries(cutoffs.legacyMarks),
+      },
+      null,
+      2,
+    )}
+`;
+    const outcome = await this.writeStemFile(IMPORT_STEM, text);
+    if (outcome.kind === "failed") return outcome;
+    this.ledger.fileOwed = { stem: IMPORT_COPY_STEM, text };
+    return outcome.kind === "committed" ? this.writeOwedLedgerFile() : outcome;
+  }
+
+  /** The change is on disk in one file, so a failure here leaves it unproven. */
+  private async writeOwedLedgerFile(): Promise<WriteOutcome> {
+    const owed = this.ledger.fileOwed;
+    if (owed === null) return { kind: "committed" };
+    const outcome = await this.writeStemFile(owed.stem, owed.text);
+    if (outcome.kind !== "committed")
+      return { kind: "uncertain", error: outcome.error };
+    this.ledger.fileOwed = null;
+    return outcome;
   }
 
   private noteLedgerRename(
@@ -3862,22 +4020,12 @@ export class DesktopStateService {
 
   private async flushLedger(): Promise<void> {
     if (!(await this.recoverLedger("retry"))) return;
-    if (this.ledger.syncOwed !== null) {
-      const outcome = await this.syncFolder();
-      this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome);
-      if (outcome.kind !== "committed") {
-        this.scheduleRetry(this.ledger, () => this.flushLedger());
-        return;
-      }
-      const keys = this.ledger.syncOwed;
-      this.ledger.syncOwed = null;
-      const clearProven = this.unprovenClear !== null;
-      this.noteLedgerSynced(keys);
-      // The Clear's own turn could not do its proven work before its proof.
-      if (clearProven) {
-        this.clearWork.relistOwed = true;
-        await this.finishClear();
-      }
+    const clearUnproven = this.unprovenClear !== null;
+    if (!(await this.proveLedger())) return;
+    // The Clear's own turn could not do its proven work before its proof.
+    if (clearUnproven) {
+      this.clearWork.relistOwed = true;
+      await this.finishClear();
     }
     if (!(await this.commitScopedDeletes())) {
       this.scheduleRetry(this.ledger, () => this.flushLedger());
@@ -3892,6 +4040,23 @@ export class DesktopStateService {
       return;
     }
     this.noteLedgerRename(written, outcome);
+  }
+
+  /** Prove the last rename and save the file still owed, or retry. Answers whether nothing is owed. */
+  private async proveLedger(): Promise<boolean> {
+    const keys = this.ledger.syncOwed;
+    if (keys === null) return true;
+    const synced = await this.syncFolder();
+    const outcome =
+      synced.kind === "committed" ? await this.writeOwedLedgerFile() : synced;
+    this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome);
+    if (outcome.kind !== "committed") {
+      this.scheduleRetry(this.ledger, () => this.flushLedger());
+      return false;
+    }
+    this.ledger.syncOwed = null;
+    this.noteLedgerSynced(keys);
+    return true;
   }
 
   private ledgerOwed(): boolean {
@@ -5211,6 +5376,13 @@ export class DesktopStateService {
     return join(this.options.directory, `${stem}.json`);
   }
 
+  private unreadablePathOf(stem: string): string {
+    return join(
+      this.options.directory,
+      `${stem}.unreadable-${this.options.clock.now()}.json`,
+    );
+  }
+
   private async listDirectory(): Promise<readonly string[]> {
     try {
       return await this.options.fs.readdir(this.options.directory);
@@ -5259,6 +5431,33 @@ export class DesktopStateService {
       });
     });
   }
+}
+
+/** Why `files` stay unusable until someone acts, or `null` when waiting may help. */
+function ledgerFault(files: readonly LedgerFile[]): LedgerFault | null {
+  const held: string[] = [];
+  for (const file of files) {
+    if (file.kind === "error") {
+      const code = errorCode(file.error);
+      if (!refusedForGood(code)) return null;
+      held.push(`${code}`);
+    } else {
+      held.push("text" in file ? file.text : "");
+    }
+  }
+  return {
+    reason: files.some((file) => file.kind === "newer")
+      ? "newer"
+      : "unreadable",
+    content: JSON.stringify(held),
+  };
+}
+
+/** Windows also refuses a file for the moment another program holds it. */
+function refusedForGood(code: string | null): boolean {
+  return (
+    process.platform !== "win32" && (code === "EACCES" || code === "EPERM")
+  );
 }
 
 function retryDelay(attempt: number): number {
@@ -5745,7 +5944,8 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     ) {
       return null;
     }
-    clearFiles.push(name);
+    // An earlier version's Clear lists the copy, which it does not know.
+    if (name !== IMPORT_COPY_FILE_NAME) clearFiles.push(name);
   }
   // Absent from a ledger no such build has written: its first read is now,
   // before any clear it accepts moves the cutoff.

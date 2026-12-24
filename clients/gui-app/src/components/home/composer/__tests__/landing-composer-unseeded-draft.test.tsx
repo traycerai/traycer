@@ -22,6 +22,7 @@ import {
   preferenceStorage,
 } from "@/lib/persist/preference-storage";
 import { nodeDesktopStateFs } from "../../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { isIndexFile } from "../../../../../../desktop/src/electron-main/desktop-state/__tests__/desktop-state-test-support";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 
@@ -630,7 +631,7 @@ it("fills a mounted draft when desktop folder replay finishes", async () => {
     {
       ...nodeDesktopStateFs,
       readFile: (path) =>
-        !readable && path.endsWith("/import.json")
+        !readable && isIndexFile(path)
           ? Promise.reject(
               Object.assign(new Error("unreadable index"), { code: "EACCES" }),
             )

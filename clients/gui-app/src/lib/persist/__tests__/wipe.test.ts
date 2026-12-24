@@ -22,6 +22,7 @@ import {
   type DesktopStateFs,
   type DesktopStateLogger,
 } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { isIndexFile } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/desktop-state-test-support";
 import { DESKTOP_STATE_ROUTES } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-routes";
 import { DesktopStateAdmissions } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions";
 import {
@@ -1325,13 +1326,12 @@ class SettingsUnlinkFs implements DesktopStateFs {
 
 /**
  * Real filesystem, except one operation `clear` must refuse on.
- * `ledger` fails `import.json` reads with EIO, so the ledger stays blocked.
+ * `ledger` fails the index reads with EIO, so the ledger stays blocked.
  * `folder` fails every listing with EIO, so account files stay undiscovered.
  * `after-load` lists for real until `refuseListings`, then fails listings
  * with EIO: load has seen the folder, and the failed listing is `clear`'s.
  */
 class RefusingFs implements DesktopStateFs {
-  private readonly ledgerSuffix = `${sep}import.json`;
   private listingsRefused: boolean;
   private ledgerReadsRefused: boolean;
 
@@ -1361,7 +1361,7 @@ class RefusingFs implements DesktopStateFs {
   }
 
   readFile(path: string): Promise<string> {
-    if (this.ledgerReadsRefused && path.endsWith(this.ledgerSuffix)) {
+    if (this.ledgerReadsRefused && isIndexFile(path)) {
       return Promise.reject(ioError("EIO"));
     }
     return nodeDesktopStateFs.readFile(path);

@@ -19,6 +19,7 @@ import {
   FsControl,
   RecordingLogger,
   writeLegacyStage,
+  isIndexFile,
 } from "../../desktop-state/__tests__/desktop-state-test-support";
 import type {
   LegacyImportAnswer,
@@ -407,7 +408,7 @@ describe("draft images across a Clear", () => {
     await rm(join(root, "draft-images", "cleared.json"));
     await writeFile(join(root, "draft-images", pasted.hash), pasted.bytes);
     control.readFileError = (path) =>
-      basename(path) === "import.json"
+      isIndexFile(path)
         ? Object.assign(new Error("i/o error"), { code: "EIO" })
         : null;
     const upgraded = await launch();
@@ -507,7 +508,7 @@ describe("draft images across a Clear", () => {
     await first.service.flush();
     first.images.dispose();
     control.readFileError = (path) =>
-      basename(path) === "import.json"
+      isIndexFile(path)
         ? Object.assign(new Error("i/o error"), { code: "EIO" })
         : null;
 

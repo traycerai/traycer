@@ -236,6 +236,11 @@ export function createTrackedFs(control: FsControl): TrackedFs {
   };
 }
 
+/** `import.json` or its copy: the index is unread only while both are. */
+export function isIndexFile(path: string): boolean {
+  return /^import(-copy)?\.json$/.test(basename(path));
+}
+
 /** A store temp: `<file>.<account hash>.json.tmp`, not the ledger's temp. */
 export function isStoreTemp(path: string, file: string): boolean {
   const name = basename(path);

@@ -126,6 +126,7 @@ beforeEach(async () => {
     logger: { info: vi.fn(), warn: vi.fn() },
     ledger: {
       legacyImageCollection: () => ({ held: false, pinLegacy: false }),
+      indexSaved: () => true,
       clearFence: () => ({
         revision: 0,
         generation: 0,

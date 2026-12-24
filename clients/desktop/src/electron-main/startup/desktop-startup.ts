@@ -168,6 +168,7 @@ import {
 import {
   DESKTOP_STATE_DIRECTORY_NAME,
   DesktopStateService,
+  type DesktopStateIndexFault,
   nodeDesktopStateFs,
   systemDesktopStateClock,
 } from "../desktop-state/desktop-state-service";
@@ -624,6 +625,22 @@ function noticeDefaultDataRoot(): void {
   });
 }
 
+/** The saved drafts and settings stay hidden this launch, and new ones end with it. */
+function noticeIndexFault(reason: DesktopStateIndexFault): void {
+  const newer = reason === "newer";
+  void dialog.showMessageBox({
+    type: "warning",
+    title: "Traycer",
+    message: newer
+      ? "A newer version of Traycer saved your drafts and settings, and this one can't read them."
+      : "Traycer can't read your saved drafts and settings.",
+    detail: newer
+      ? "Update Traycer to get them back. Until then, new settings and unsent messages won't be kept after you quit."
+      : "They are still on this computer, but new settings and unsent messages won't be kept after you quit.",
+    buttons: ["OK"],
+  });
+}
+
 // Wrap a step in timing + a best-effort boundary. A non-fatal step throwing
 // must not abort boot; the failure is logged and the next step proceeds.
 async function timed(
@@ -803,6 +820,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     clock: systemDesktopStateClock,
     logger: log,
   });
+  desktopStateService.onIndexFault(noticeIndexFault);
   const draftImageStore = new DraftImageStore({
     directory: join(
       app.getPath("userData"),

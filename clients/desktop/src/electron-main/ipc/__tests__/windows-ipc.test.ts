@@ -202,7 +202,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     path: Parameters<typeof actual.readFile>[0],
     options: Parameters<typeof actual.readFile>[1],
   ) => {
-    if (path === windowRenameFault.unreadablePath)
+    const { unreadablePath } = windowRenameFault;
+    // The index is unread only while its copy is, too.
+    const copyPath = unreadablePath.replace("import.json", "import-copy.json");
+    if (path === unreadablePath || path === copyPath)
       throw Object.assign(
         new Error(`EACCES: permission denied, open '${path}'`),
         { code: "EACCES" },

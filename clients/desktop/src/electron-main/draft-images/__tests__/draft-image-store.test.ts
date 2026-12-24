@@ -98,6 +98,10 @@ class StillLedger implements DraftImageLedger {
     return this.fence;
   }
 
+  indexSaved(): boolean {
+    return true;
+  }
+
   legacyImageCollection(): { held: boolean; pinLegacy: boolean } {
     return this.collection;
   }

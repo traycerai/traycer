@@ -42,6 +42,7 @@ import {
   type DesktopStateLogger,
   type DesktopStateTimer,
 } from "../desktop-state-service";
+import { isIndexFile } from "./desktop-state-test-support";
 
 const DIRECTORY = "/virtual/desktop-state";
 const UNRELATED_KEY = "traycer-gui-app:tabs";
@@ -133,10 +134,7 @@ class MemoryFs implements DesktopStateFs {
   }
 
   async readFile(path: string): Promise<string> {
-    if (
-      this.unreadableFile !== null &&
-      path.endsWith(`/${this.unreadableFile}`)
-    ) {
+    if (this.indexUnreadable && isIndexFile(path)) {
       throw eio(path);
     }
     const data = this.files.get(path);
@@ -240,7 +238,7 @@ class MemoryFs implements DesktopStateFs {
   } | null = null;
 
   /** A file name every read of fails with EIO, or `null`. */
-  unreadableFile: string | null = null;
+  indexUnreadable = false;
   /** Every folder listing fails with EIO. */
   listingFails = false;
   /** Writes of the import ledger's temp file fail with ENOSPC. */
@@ -1510,13 +1508,13 @@ describe("desktop preference import", () => {
     window.localStorage.setItem(LEFT_PANEL_KEY, panel);
 
     vi.resetModules();
-    fs.unreadableFile = "import.json";
+    fs.indexUnreadable = true;
     const service = createService(fs, clock);
     await openWindow(service, new SaveGate());
     const preferencesA = await import("@/lib/persist/preference-storage");
     expect(preferencesA.preferenceStorage.getItem(LEFT_PANEL_KEY)).toBeNull();
 
-    fs.unreadableFile = null;
+    fs.indexUnreadable = false;
     fs.listingFails = true;
     const changes: DesktopStateChange[] = [];
     service.onChange((change) => changes.push(change));
@@ -1730,7 +1728,7 @@ describe("desktop preference import", () => {
         await openWindow(createService(fs, new FakeClock()), new SaveGate());
         vi.resetModules();
       }
-      fs.unreadableFile = "import.json";
+      fs.indexUnreadable = true;
       const clock = new FakeClock();
       const service = createService(fs, clock);
       await openWindow(service, new SaveGate());
@@ -1740,7 +1738,7 @@ describe("desktop preference import", () => {
       const change = useThemeLibraryStore
         .getState()
         .setAppearancePreference({ contrast: 114 });
-      fs.unreadableFile = null;
+      fs.indexUnreadable = false;
       if (scenario === "cleared") {
         await service.clear({ requestId: "clear-held-theme-edit" });
       } else {
@@ -1766,13 +1764,12 @@ describe("desktop preference import", () => {
     async (scenario) => {
       const directory = await mkdtemp(join(tmpdir(), "traycer-held-contrast-"));
       onTestFinished(() => rm(directory, { recursive: true, force: true }));
-      const ledgerPath = join(directory, "import.json");
       const themePath = join(directory, "theme-library.json");
       let ledgerUnreadable = false;
       const fs: DesktopStateFs = {
         ...nodeDesktopStateFs,
         readFile: (path) => {
-          if (ledgerUnreadable && path === ledgerPath)
+          if (ledgerUnreadable && isIndexFile(path))
             return Promise.reject(eio(path));
           return nodeDesktopStateFs.readFile(path);
         },
@@ -1880,7 +1877,7 @@ describe("desktop preference import", () => {
         true,
       ),
     );
-    fs.unreadableFile = "import.json";
+    fs.indexUnreadable = true;
     const service = createService(fs, clock);
     await openWindow(service, new SaveGate());
     const first = await import("@/stores/settings/feature-announcements-store");
@@ -1893,7 +1890,7 @@ describe("desktop preference import", () => {
       .getState()
       .claim("session-import");
     expect(second.useFeatureAnnouncementsStore.getState().consumed).toEqual({});
-    fs.unreadableFile = null;
+    fs.indexUnreadable = false;
     clock.advance(1_000);
     await service.flush();
     expect(await claimed).toBe(true);
@@ -1925,7 +1922,7 @@ describe("desktop preference import", () => {
       const clock = new FakeClock();
       const key = deviceKey("feature-announcements");
       await plant(fs, "import.json", recordEnvelope([key], false));
-      fs.unreadableFile = "import.json";
+      fs.indexUnreadable = true;
       const service = createService(fs, clock);
       const bridge = await openWindow(service, new SaveGate());
       const announcements =
@@ -1946,7 +1943,7 @@ describe("desktop preference import", () => {
         .consume("session-import");
       await started.promise;
       if (scenario === "already held") await sent.promise;
-      fs.unreadableFile = null;
+      fs.indexUnreadable = false;
       await service.clear({ requestId: "clear-announcement-dismissal" });
       deliver.resolve();
       await sent.promise;
@@ -2012,7 +2009,7 @@ describe("desktop preference import", () => {
     expect(window.localStorage.getItem(THEME_KEY)).toContain(THEME_ID);
 
     fs.failImportWrites = false;
-    fs.unreadableFile = "import.json";
+    fs.indexUnreadable = true;
     vi.resetModules();
     const degraded = createService(fs, new FakeClock());
     await openWindow(degraded, new SaveGate());
@@ -2033,7 +2030,7 @@ describe("desktop preference import", () => {
     expect(themes.useThemeLibraryStore.getState().error).toBeNull();
     expect(contrastOf(await fileBody(fs, "theme-library"))).not.toBe(80);
 
-    fs.unreadableFile = null;
+    fs.indexUnreadable = false;
     await degraded.flush();
     expect(await pending).toBe(true);
     const settingsRenames = fs.renameCount("settings");
@@ -2156,7 +2153,7 @@ describe("desktop preference import", () => {
     expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(kept);
     const writesAfterClear = fs.renameCount("settings");
 
-    fs.unreadableFile = "import.json";
+    fs.indexUnreadable = true;
     vi.resetModules();
     await openWindow(createService(fs, new FakeClock()), new SaveGate());
     expect(await servesLocal(SETTINGS_KEY)).toBe(false);
@@ -2164,7 +2161,7 @@ describe("desktop preference import", () => {
     expect(fs.hasFile("settings.json")).toBe(false);
     expect(fs.renameCount("settings")).toBe(writesAfterClear);
 
-    fs.unreadableFile = null;
+    fs.indexUnreadable = false;
     vi.resetModules();
     await openWindow(createService(fs, new FakeClock()), new SaveGate());
     expect(await servesLocal(SETTINGS_KEY)).toBe(false);
@@ -2446,7 +2443,7 @@ describe("desktop preference import", () => {
     });
     await first.flush();
     await plant(fs, "import.json", recordEnvelope([], false));
-    fs.unreadableFile = "import.json";
+    fs.indexUnreadable = true;
     const service = createService(fs, clock);
     const bridge = new ServiceBridge(service, new SaveGate(), []);
     bridge.admission = () => Promise.resolve({ admissionId: 1, accountId });
@@ -2478,7 +2475,7 @@ describe("desktop preference import", () => {
     edits.setGlobalRunSettings("recovered-host", picked, 20);
     edits.clearEpicRunSettings(["removed"]);
     await Promise.all(bridge.writeSettled);
-    fs.unreadableFile = null;
+    fs.indexUnreadable = false;
     await service.flush();
     const reopened = createService(fs, new FakeClock());
     await reopened.load();
@@ -2523,7 +2520,7 @@ describe("desktop preference import", () => {
         true,
       ),
     );
-    fs.unreadableFile = "import.json";
+    fs.indexUnreadable = true;
     window.localStorage.setItem(
       SETTINGS_KEY,
       JSON.stringify(settingsRecord("dark")),
@@ -2555,7 +2552,7 @@ describe("desktop preference import", () => {
     ).rejects.toThrow(/cannot save retired keys/);
     expect(await fileImported(fs, "layout")).toBe(true);
 
-    fs.unreadableFile = null;
+    fs.indexUnreadable = false;
     const rewritten = fs.nextRename(`${DIRECTORY}/import.json`);
     clock.advance(1_000);
     await rewritten;

@@ -22,6 +22,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { isIndexFile } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/desktop-state-test-support";
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import {
   DRAFT_LIST_OPTIONS,
@@ -447,7 +448,7 @@ describe("landing draft folders during an import index hold", () => {
       {
         ...nodeDesktopStateFs,
         readFile: (path) =>
-          (!readable && path.endsWith("/import.json")) ||
+          (!readable && isIndexFile(path)) ||
           (!foldersReadable && path.endsWith("/workspace-folders.json"))
             ? Promise.reject(
                 Object.assign(new Error("unreadable index"), {

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import {
   mkdtemp,
   readFile,
@@ -29,7 +30,7 @@ import {
   type DesktopStateLogger,
   type DesktopStateTimer,
 } from "../desktop-state-service";
-import { createFsActivity } from "./desktop-state-test-support";
+import { createFsActivity, isIndexFile } from "./desktop-state-test-support";
 
 const START_MS = 1_735_689_600_000;
 const LAYOUT_KEY = "traycer-gui-app:command-palette";
@@ -2181,7 +2182,7 @@ describe("DesktopStateService", () => {
         const bootFault = new FsControl();
         let unreadable = true;
         bootFault.readFileError = (path) =>
-          unreadable && basename(path) === "import.json" ? errno("EIO") : null;
+          unreadable && isIndexFile(path) ? errno("EIO") : null;
         const blocked = start(dir, bootFault);
         const snapshot = await blocked.service.open({
           requestId: "reopen-clear-with-unreadable-ledger",
@@ -2486,8 +2487,7 @@ describe("DesktopStateService", () => {
     await first.service.flush();
 
     const control = new FsControl();
-    control.readFileError = (path) =>
-      basename(path) === "import.json" ? errno("EIO") : null;
+    control.readFileError = (path) => (isIndexFile(path) ? errno("EIO") : null);
     const blocked = new DesktopStateService({
       directory: dir,
       routes,
@@ -2583,7 +2583,7 @@ describe("DesktopStateService", () => {
 
     let unreadable = true;
     control.readFileError = (path) =>
-      unreadable && basename(path) === "import.json" ? errno("EIO") : null;
+      unreadable && isIndexFile(path) ? errno("EIO") : null;
     const blocked = start(dir, control);
     await blocked.service.load();
     const held = await blocked.service.open({
@@ -2728,7 +2728,7 @@ describe("DesktopStateService", () => {
     const control = new FsControl();
     let failLedgerRead = true;
     control.readFileError = (path) =>
-      failLedgerRead && basename(path) === "import.json" ? errno("EIO") : null;
+      failLedgerRead && isIndexFile(path) ? errno("EIO") : null;
     const { service } = start(dir, control);
     await service.load();
 
@@ -2804,7 +2804,7 @@ describe("DesktopStateService", () => {
     const blockedLedger = await readFile(join(dir, "import.json"), "utf8");
     const unreadableLedger = new FsControl();
     unreadableLedger.readFileError = (path) =>
-      basename(path) === "import.json" ? errno("EIO") : null;
+      isIndexFile(path) ? errno("EIO") : null;
     const unreadable = start(dir, unreadableLedger);
     await unreadable.service.load();
     const servedBeforeUnreadableClear = await unreadable.service.open({
@@ -2853,12 +2853,13 @@ describe("DesktopStateService", () => {
     await writeStore(dir, "layout", 1, stored);
     await writeStore(dir, "import", 1, [LAYOUT_KEY]);
     const syncControl = new FsControl();
-    let syncs = 0;
+    let refused = false;
     let successfulSyncs = 0;
     syncControl.syncDirectoryError = () => {
-      syncs += 1;
-      // The cutoff syncs first. The unlink's own sync is next.
-      if (syncs === 2) return errno("EIO");
+      if (!refused && !existsSync(join(dir, "layout.json"))) {
+        refused = true;
+        return errno("EIO");
+      }
       successfulSyncs += 1;
       return null;
     };
@@ -3456,8 +3457,7 @@ describe("DesktopStateService", () => {
     const stored = themeRecord("only-local");
     const ledgerBytes = await writeStore(dir, "import", 1, []);
     const blocked = new FsControl();
-    blocked.readFileError = (path) =>
-      basename(path) === "import.json" ? errno("EIO") : null;
+    blocked.readFileError = (path) => (isIndexFile(path) ? errno("EIO") : null);
     const first = start(dir, blocked);
     await first.service.load();
     const before = await first.service.open({
@@ -3520,9 +3520,7 @@ describe("DesktopStateService", () => {
     const reread = new FsControl();
     let ledgerUnreadable = true;
     reread.readFileError = (path) =>
-      ledgerUnreadable && basename(path) === "import.json"
-        ? errno("EIO")
-        : null;
+      ledgerUnreadable && isIndexFile(path) ? errno("EIO") : null;
     const third = start(dir, reread);
     await third.service.load();
     ledgerUnreadable = false;
@@ -3916,9 +3914,7 @@ describe("DesktopStateService", () => {
     const control = new FsControl();
     let ledgerUnreadable = true;
     control.readFileError = (path) =>
-      ledgerUnreadable && basename(path) === "import.json"
-        ? errno("EIO")
-        : null;
+      ledgerUnreadable && isIndexFile(path) ? errno("EIO") : null;
     const blocked = start(dir, control);
     await blocked.service.load();
     const beforeDelete = await blocked.service.open({
@@ -4082,9 +4078,7 @@ describe("DesktopStateService", () => {
     const control = new FsControl();
     let ledgerUnreadable = true;
     control.readFileError = (path) =>
-      ledgerUnreadable && basename(path) === "import.json"
-        ? errno("EIO")
-        : null;
+      ledgerUnreadable && isIndexFile(path) ? errno("EIO") : null;
     let importRenames = 0;
     control.renameError = (_from, to) => {
       if (basename(to) === "import.json") importRenames += 1;

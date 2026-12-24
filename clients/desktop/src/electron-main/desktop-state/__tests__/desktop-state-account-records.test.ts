@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
@@ -46,6 +46,7 @@ import {
   type HeldWrite,
   type TrackedFs,
   type WriteHold,
+  isIndexFile,
 } from "./desktop-state-test-support";
 
 vi.mock("../../app/logger", () => ({ log: { warn: () => undefined } }));
@@ -983,7 +984,7 @@ describe("account records", () => {
       return readdir(path);
     };
     fs.readFile = async (path) => {
-      if (ledgerUnavailable && basename(path) === "import.json") {
+      if (ledgerUnavailable && isIndexFile(path)) {
         throw transientIoError();
       }
       return readFile(path);
@@ -1397,7 +1398,7 @@ describe("account records", () => {
     const readFile = fs.readFile;
     let ledgerUnavailable = true;
     fs.readFile = async (path) => {
-      if (ledgerUnavailable && basename(path) === "import.json") {
+      if (ledgerUnavailable && isIndexFile(path)) {
         throw transientIoError();
       }
       return readFile(path);
@@ -1732,6 +1733,7 @@ describe("account records", () => {
     expect(await readFile(runPath, "utf8")).toContain('"imported": true');
     await seed.service.flush();
     await rm(join(dir, "import.json"), { force: true });
+    await rm(join(dir, "import-copy.json"), { force: true });
 
     const control = new FsControl();
     const hold = holdFirstWrite(control, (path) => isStoreTemp(path, "import"));
@@ -1985,7 +1987,7 @@ describe("account records", () => {
     const readOriginal = blockedFs.readFile;
     let ledgerUnavailable = true;
     blockedFs.readFile = async (file) => {
-      if (ledgerUnavailable && basename(file) === "import.json") {
+      if (ledgerUnavailable && isIndexFile(file)) {
         throw transientIoError();
       }
       return readOriginal(file);
@@ -3058,7 +3060,7 @@ function unreadableLedger(): { readonly fs: TrackedFs; recover(): void } {
   const readFile = fs.readFile;
   let unavailable = true;
   fs.readFile = async (path) => {
-    if (unavailable && basename(path) === "import.json") {
+    if (unavailable && isIndexFile(path)) {
       throw transientIoError();
     }
     return readFile(path);
