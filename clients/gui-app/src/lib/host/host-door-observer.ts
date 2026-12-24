@@ -21,6 +21,7 @@ import {
   hostDoorStateFor,
   noteHostDoorState,
 } from "@/stores/host/host-door-state-store";
+import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 
 /**
  * How many of this app's connections each host process instance has admitted
@@ -107,6 +108,8 @@ function noteRefusal(hostId: string, details: FatalErrorDetails): void {
   )
     return;
   if (kind === null) return;
+  if (kind === "nobody-signed-in")
+    transportEvidenceRelay.reportNobodySignedIn(hostId);
   noteHostDoorState({
     hostId,
     kind,
