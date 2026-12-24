@@ -402,6 +402,10 @@ describe("a move to another page in the middle of a zoom", () => {
     press("Play home on canvas");
     act(() => pages.get("home")?.onRelativeLink?.("details.html"));
   };
+  const choosePage = (): void => {
+    press("Pages");
+    press("Details");
+  };
   const revealSpot = (mounted: Mounted): void => {
     act(() => {
       viewOf(mounted).revealCanvasPoint("page-2", 5000, 3000);
@@ -434,6 +438,7 @@ describe("a move to another page in the middle of a zoom", () => {
 
   it.each([
     { by: "a link in the playing board", go: followLink },
+    { by: "the page menu", go: choosePage },
     { by: "a revealed spot", go: revealSpot },
     { by: "a revealed board", go: revealBoard },
   ])("keeps the zoom on screen for the page left by $by", ({ go }) => {

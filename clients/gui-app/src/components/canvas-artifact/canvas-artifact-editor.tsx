@@ -1689,12 +1689,13 @@ function CanvasEditorSurface({
     setChosenPage(id);
     setInteractions({});
     if (id === page) return;
+    // Ends a running gesture first, so the page left keeps the view on screen.
+    cancelWheelSettlement();
     const shown = pageViews.switchTo(
       id,
       canvasPageItems(snapshot, id, boardFiles).boards,
-      viewport,
+      viewportRef.current,
     );
-    cancelWheelSettlement();
     setViewport(shown);
     setSettledViewport(shown);
   };
