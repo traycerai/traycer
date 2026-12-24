@@ -792,8 +792,8 @@ async function waitForBoardCentred(page: Page, title: string): Promise<void> {
   }).toPass({ timeout: 2000 });
 }
 
-/** Waits until everything on the canvas, taken together, sits in its middle. */
-async function waitForCanvasCentred(page: Page): Promise<void> {
+/** Waits until everything on the canvas is in sight, and in the middle. */
+async function waitForCanvasFitted(page: Page): Promise<void> {
   await expect(async () => {
     const stage = await boxOf(canvasStage(page));
     const nodes = await page
@@ -813,6 +813,10 @@ async function waitForCanvasCentred(page: Page): Promise<void> {
     const right = Math.max(...nodes.map((node) => node.right));
     const top = Math.min(...nodes.map((node) => node.top));
     const bottom = Math.max(...nodes.map((node) => node.bottom));
+    expect(left).toBeGreaterThan(stage.x);
+    expect(top).toBeGreaterThan(stage.y);
+    expect(right).toBeLessThan(stage.x + stage.width);
+    expect(bottom).toBeLessThan(stage.y + stage.height);
     expect(
       Math.abs((left + right) / 2 - (stage.x + stage.width / 2)),
     ).toBeLessThan(1);
@@ -2184,7 +2188,7 @@ test("Fit to screen shows the whole canvas from every zoom", async ({
   const view = (): Promise<string> => viewportTransform(page);
 
   await choose(/^Fit to screen$/);
-  await waitForCanvasCentred(page);
+  await waitForCanvasFitted(page);
   // Centred to the pixel can still be a frame short of the end.
   let fitted = await view();
   await expect(async () => {
