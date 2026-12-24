@@ -571,6 +571,22 @@ function heldClearingCover(input: WindowNarrationInput): DoorNarration | null {
       };
 }
 
+/**
+ * While this machine's own host is away the app tries the account's other
+ * computers. Nobody being signed in on one of those is nothing this person has
+ * to act on here.
+ */
+function isFallbackNobodySignedInOn(
+  input: WindowNarrationInput,
+  state: HostDoorState,
+): boolean {
+  return (
+    state.kind === "nobody-signed-in" &&
+    input.targetHostId !== null &&
+    state.hostId !== input.targetHostId
+  );
+}
+
 function doorStateCover(input: WindowNarrationInput): DoorNarration | null {
   const clearing = heldClearingCover(input);
   if (clearing !== null) return clearing;
@@ -578,7 +594,8 @@ function doorStateCover(input: WindowNarrationInput): DoorNarration | null {
   if (
     state === null ||
     state.kind === "local-record-stalled" ||
-    !HOST_DOOR_STATE_POLICY[state.kind].blocks
+    !HOST_DOOR_STATE_POLICY[state.kind].blocks ||
+    isFallbackNobodySignedInOn(input, state)
   )
     return null;
   const alreadyServing =

@@ -8961,6 +8961,154 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the local c
     authority.dispose();
   });
 
+  /** The local host stops for good while the app starts it again, and is back 6 s later. */
+  async function restartLocalHostWithRemote(input: {
+    readonly poolConfigured: boolean;
+    readonly remoteAnswers: "nobody-signed-in" | "signed-in";
+  }) {
+    const ensures: PromiseWithResolvers<{ readonly ok: true }>[] = [];
+    const { authority, clock, window } = await ownComputerAuthority({
+      poolConfigured: input.poolConfigured,
+      remotes: ["Q"],
+      localHostEnsure: {
+        ensureReady: () => {
+          const ensure = Promise.withResolvers<{ readonly ok: true }>();
+          ensures.push(ensure);
+          return ensure.promise;
+        },
+      },
+    });
+    const { engine } = authority;
+    const settleEnsures = async (): Promise<void> => {
+      for (const ensure of ensures.splice(0)) {
+        ensure.resolve({ ok: true });
+        await ensure.promise;
+      }
+    };
+    if (input.poolConfigured) poolOpen(authority, window);
+    establish(authority, window, "L", "l-1");
+    await settleEnsures();
+    expect(engine.snapshot().effectiveHostId).toBe("L");
+
+    clock.advance(1_000);
+    engine.ingestEvidence("window", window, {
+      kind: "final-stop",
+      hostId: "L",
+      hostInstanceId: "l-1",
+      at: clock.now(),
+    });
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "l-1", "lost", clock.now()),
+    );
+    expect(engine.snapshot().effectiveHostId).toBe("Q");
+    if (input.remoteAnswers === "nobody-signed-in") {
+      const report = parseSelectionEvidenceReport({
+        kind: "nobody-signed-in",
+        hostId: "Q",
+        at: clock.now(),
+      });
+      if (report === null) throw new Error("expected evidence to parse");
+      engine.ingestEvidence("window", window, report);
+    } else {
+      establish(authority, window, "Q", "q-1");
+    }
+    const whileAway = engine.snapshot().effectiveHostId;
+    clock.advance(6_000);
+    await settleEnsures();
+    establish(authority, window, "L", "l-2");
+    return { authority, clock, window, whileAway };
+  }
+
+  it("leaves a computer nobody is signed in on, and returns to the local host the moment it is back", async () => {
+    const { authority, whileAway } = await restartLocalHostWithRemote({
+      poolConfigured: false,
+      remoteAnswers: "nobody-signed-in",
+    });
+
+    expect(whileAway).toBeNull();
+    expect(authority.engine.snapshot().effectiveHostId).toBe("L");
+    authority.dispose();
+  });
+
+  it("serves the cloud, never a computer nobody is signed in on, until the local host's return window ends", async () => {
+    const { authority, clock, whileAway } = await restartLocalHostWithRemote({
+      poolConfigured: true,
+      remoteAnswers: "nobody-signed-in",
+    });
+
+    expect(whileAway).toBeNull();
+    expect(authority.engine.snapshot().effectiveHostId).toBeNull();
+    expect(serving(authority)).toEqual({ kind: "pool" });
+    clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+    expect(authority.engine.snapshot().effectiveHostId).toBe("L");
+    expect(serving(authority)).toEqual(OWN);
+    authority.dispose();
+  });
+
+  it("still waits out the return window behind a computer that serves", async () => {
+    const { authority, clock, whileAway } = await restartLocalHostWithRemote({
+      poolConfigured: false,
+      remoteAnswers: "signed-in",
+    });
+
+    expect(whileAway).toBe("Q");
+    expect(authority.engine.snapshot().effectiveHostId).toBe("Q");
+    clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+    expect(authority.engine.snapshot().effectiveHostId).toBe("L");
+    authority.dispose();
+  });
+
+  it("picks a computer again once somebody has signed in on it", async () => {
+    const { authority, clock, window } = await restartLocalHostWithRemote({
+      poolConfigured: false,
+      remoteAnswers: "nobody-signed-in",
+    });
+    const { engine } = authority;
+    establish(authority, window, "Q", "q-1");
+
+    engine.ingestEvidence("window", window, {
+      kind: "final-stop",
+      hostId: "L",
+      hostInstanceId: "l-2",
+      at: clock.now(),
+    });
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "l-2", "lost", clock.now()),
+    );
+
+    expect(engine.snapshot().effectiveHostId).toBe("Q");
+    authority.dispose();
+  });
+
+  it("without a computer of its own, prefers one somebody is signed in on, and names the only one that refused", async () => {
+    const { authority, window } = await ownComputerAuthority({
+      poolConfigured: false,
+      remotes: [],
+    });
+    const { engine } = authority;
+    authority.fleet.publish(0, null, [
+      fleetHost("P", "remote"),
+      fleetHost("Q", "remote"),
+    ]);
+    const first = engine.snapshot().effectiveHostId;
+    if (first === null) throw new Error("expected a computer to be picked");
+    engine.ingestEvidence("window", window, {
+      kind: "nobody-signed-in",
+      hostId: first,
+      at: 0,
+    });
+    const other = first === "P" ? "Q" : "P";
+    expect(engine.snapshot().effectiveHostId).toBe(other);
+
+    authority.fleet.publish(0, null, [fleetHost(first, "remote")]);
+    expect(engine.snapshot().effectiveHostId).toBe(first);
+    authority.dispose();
+  });
+
   it("clears finalStop on a successful local ensure after >64 s away without looping, while keeping the stopped instance fenced", async () => {
     type EnsureOutcome =
       | { readonly ok: true }

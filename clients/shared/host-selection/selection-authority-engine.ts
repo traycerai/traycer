@@ -612,6 +612,8 @@ interface HostEvidence {
   effectiveSessionLostAt: number | null;
   /** This outage's silence deadline actually declared the effective host dead. */
   silenceDead: boolean;
+  /** The host's last answer was that nobody is signed in on it. */
+  nobodySignedIn: boolean;
 }
 
 function emptyHostEvidence(): HostEvidence {
@@ -626,6 +628,7 @@ function emptyHostEvidence(): HostEvidence {
     provedAliveAtLeastOnce: false,
     effectiveSessionLostAt: null,
     silenceDead: false,
+    nobodySignedIn: false,
   };
 }
 
@@ -1212,6 +1215,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       case "host-absence-ended":
         this.endAbsence(attachment, report.hostId, report.parkId);
         break;
+      case "nobody-signed-in":
+        this.ingestNobodySignedIn(report.hostId);
+        break;
     }
     this.commit("failover");
   }
@@ -1608,6 +1614,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // and a successful ensure.
     evidence.effectiveSessionLostAt = null;
     evidence.silenceDead = false;
+    evidence.nobodySignedIn = false;
     if (hostId !== this.fleet.localHostId) return true;
     // Bumped BEFORE the clear so an ensure still in flight can tell that its
     // own failure - whenever it lands - post-dates this moment.
@@ -1932,6 +1939,18 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       evidence.finalStopEnsureHoldUntil =
         this.options.clock.now() + LOCAL_ENSURE_RETRY_COOLDOWN_MS;
     }
+  }
+
+  private ingestNobodySignedIn(hostId: string): void {
+    // This machine's own host answers its sign-in here, and is never a fallback.
+    if (
+      hostId === POOL_HOST_ID ||
+      hostId === this.fleet.localHostId ||
+      this.dropsAsOutsideFleet(hostId, "nobody-signed-in")
+    ) {
+      return;
+    }
+    this.hostEvidence(hostId).nobodySignedIn = true;
   }
 
   private ingestRestartIntent(
@@ -2686,6 +2705,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    *  - An incumbent held usable ONLY by the engine's own in-flight ensure: NO
    *    window either. If the local identity changes mid-boot, only a live
    *    session on the old host justifies waiting for the new target.
+   *  - An incumbent nobody is signed in on: NO window. It serves nobody.
    */
   private applyDamping(
     desired: string | null,
@@ -2706,7 +2726,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       !this.isUsable(effectiveHostId, leases) ||
       (desired !== targetHostId &&
         !this.hasProvedAliveAtLeastOnce(effectiveHostId)) ||
-      this.isHeldOnlyByOwnEnsure(effectiveHostId)
+      this.isHeldOnlyByOwnEnsure(effectiveHostId) ||
+      this.nobodySignedInOn(effectiveHostId)
     ) {
       this.pendingDampingDeadline = null;
       return desired;
@@ -2738,6 +2759,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    */
   private hasProvedAliveAtLeastOnce(hostId: string): boolean {
     return this.evidence.get(hostId)?.provedAliveAtLeastOnce === true;
+  }
+
+  /** Whether the host said nobody is signed in on it, and no session stands. */
+  private nobodySignedInOn(hostId: string): boolean {
+    return (
+      this.evidence.get(hostId)?.nobodySignedIn === true &&
+      !this.hasLiveSession(hostId)
+    );
   }
 
   /**
@@ -2897,10 +2926,23 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       localHostId,
       leases,
       remoteOrder,
-      (hostId) => this.hasProvedCompatible(hostId),
+      (hostId) =>
+        this.hasProvedCompatible(hostId) && !this.nobodySignedInOn(hostId),
     );
     if (proved !== null) return proved;
-    return this.firstUsableRemote(localHostId, leases, remoteOrder, () => true);
+    const signedIn = this.firstUsableRemote(
+      localHostId,
+      leases,
+      remoteOrder,
+      (hostId) => !this.nobodySignedInOn(hostId),
+    );
+    if (signedIn !== null) return signedIn;
+    // A machine with its own host waits for that one. An app without one (a
+    // phone, a browser) still names the computer, so its window can say that
+    // nobody is signed in there.
+    return localHostId === null
+      ? this.firstUsableRemote(localHostId, leases, remoteOrder, () => true)
+      : null;
   }
 
   /**
