@@ -56,6 +56,7 @@ import type { CanvasFrameEvents } from "./canvas-frame";
 import { adoptedFrameText, CanvasFrameRegistry } from "./canvas-frame-registry";
 import { CanvasEditingOverlay } from "./canvas-editing-overlay";
 import { CanvasTextUndo } from "./canvas-text-undo";
+import { FailedCommentToasts } from "./failed-comment-toasts";
 import { isBehindSavedText } from "./adopt-saved-text";
 import { createElementStamper } from "./element-stamper";
 import { LiveBoardRevisions } from "./live-board-revisions";
@@ -529,6 +530,7 @@ export function CanvasSelectionProvider(
       },
       onStatus: (path, status) => {
         parent?.onStatus(path, status);
+        registry.setCrashed(path, status === "crashed");
         const bridge = registry.get(path).bridge;
         const current = useCanvasSelectionStore.getState().selection;
         if (
@@ -775,6 +777,7 @@ export function CanvasSelectionProvider(
           registry={registry}
           draftOwner={owner}
         />
+        <FailedCommentToasts scope={scope} registry={registry} />
         {commentMessage === null ? null : (
           <div
             role="status"
