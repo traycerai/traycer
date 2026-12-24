@@ -1,4 +1,10 @@
-import { expect, test, type FrameLocator, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type FrameLocator,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 
 import {
   boxOf,
@@ -198,28 +204,58 @@ const MARK_KEYS: Readonly<Record<Mark, string>> = {
   pen: "p",
 };
 
-async function drag(page: Page, from: Point, to: Point): Promise<void> {
+function markNode(page: Page, mark: Mark): Locator {
+  return page.locator(`.react-flow__node-${mark}`);
+}
+
+/** Presses at the first point, moves through the rest and lets go. */
+async function drag(page: Page, path: readonly Point[]): Promise<void> {
+  const [from, ...through] = path;
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
-  await page.mouse.move(to.x, to.y, { steps: 5 });
+  for (const to of through) await page.mouse.move(to.x, to.y, { steps: 5 });
   await page.mouse.up();
 }
 
-/** Draws a mark with the canvas's own tool, between two points of the board. */
+/** Draws a mark with the canvas's own tool, along points of the screen. */
 async function draw(
+  page: Page,
+  mark: Mark,
+  path: readonly Point[],
+): Promise<void> {
+  await page.getByRole("application", { name: "Canvas", exact: true }).focus();
+  await page.keyboard.press(MARK_KEYS[mark]);
+  await expect(page.getByLabel(`Draw ${mark}`)).toBeVisible();
+  await drag(page, path);
+  await expect(markNode(page, mark)).toBeVisible();
+  // The pen stays in hand after a stroke.
+  await page.keyboard.press("v");
+  await expect(page.getByLabel(`Draw ${mark}`)).toBeHidden();
+}
+
+async function drawOnBoard(
   page: Page,
   mark: Mark,
   from: Point,
   to: Point,
 ): Promise<void> {
-  await page.getByRole("application", { name: "Canvas", exact: true }).focus();
-  await page.keyboard.press(MARK_KEYS[mark]);
-  await expect(page.getByLabel(`Draw ${mark}`)).toBeVisible();
-  await drag(page, await onScreen(page, from), await onScreen(page, to));
-  await expect(page.locator(`.react-flow__node-${mark}`)).toBeVisible();
-  // The pen stays in hand after a stroke.
-  await page.keyboard.press("v");
-  await expect(page.getByLabel(`Draw ${mark}`)).toBeHidden();
+  await draw(page, mark, [
+    await onScreen(page, from),
+    await onScreen(page, to),
+  ]);
+}
+
+async function deselect(page: Page): Promise<void> {
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".react-flow__node.selected")).toHaveCount(0);
+}
+
+async function zoomTo(page: Page, percent: "50%" | "200%"): Promise<void> {
+  await page.getByRole("button", { name: /, zoom$/ }).click();
+  await page.getByRole("menuitem", { name: percent, exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: `${percent}, zoom` }),
+  ).toBeVisible();
 }
 
 test("a press inside a rectangle drawn over a board reaches the board", async ({
@@ -228,11 +264,27 @@ test("a press inside a rectangle drawn over a board reaches the board", async ({
   await open(page);
   await selectFirst(page);
   // Around both of the board's elements.
-  await draw(page, "rect", { x: 8, y: 8 }, { x: 340, y: 130 });
+  await drawOnBoard(page, "rect", { x: 8, y: 8 }, { x: 340, y: 130 });
 
   await click(page, "second");
 
   await expect.poll(() => selectedTid(page)).toBe("second");
+});
+
+test("a board element picked through a rectangle leaves the rectangle on top", async ({
+  page,
+}) => {
+  await open(page);
+  await selectFirst(page);
+  // Its bottom line lies over the board, clear of both elements.
+  await drawOnBoard(page, "rect", { x: 8, y: 8 }, { x: 600, y: 380 });
+  await click(page, "second");
+  await expect.poll(() => selectedTid(page)).toBe("second");
+
+  const onLine = await onScreen(page, { x: 300, y: 379 });
+  await page.mouse.click(onLine.x, onLine.y);
+
+  await expect(markNode(page, "rect")).toHaveClass(/selected/);
 });
 
 test("a press inside a diagonal arrow's box, away from the arrow, reaches the board", async ({
@@ -241,7 +293,7 @@ test("a press inside a diagonal arrow's box, away from the arrow, reaches the bo
   await open(page);
   await selectFirst(page);
   // The second element is inside the arrow's box and well above its line.
-  await draw(page, "arrow", { x: 20, y: 30 }, { x: 220, y: 220 });
+  await drawOnBoard(page, "arrow", { x: 20, y: 30 }, { x: 220, y: 220 });
 
   await click(page, "second");
 
@@ -252,7 +304,8 @@ test("a press just beside a mark's thin line selects the mark", async ({
   page,
 }) => {
   await open(page);
-  // Each press is 5px off the middle of the ink, which is 2 to 4px wide.
+  // Each press is 5 board pixels, 3 on screen at this zoom, off the middle of
+  // the ink: beside what is painted, within the band.
   const marks = [
     { mark: "rect", from: [360, 20], to: [480, 100], press: [366, 60] },
     { mark: "oval", from: [500, 20], to: [620, 100], press: [507, 60] },
@@ -261,49 +314,132 @@ test("a press just beside a mark's thin line selects the mark", async ({
     { mark: "pen", from: [360, 350], to: [600, 350], press: [480, 355] },
   ] as const;
   for (const { mark, from, to } of marks)
-    await draw(page, mark, { x: from[0], y: from[1] }, { x: to[0], y: to[1] });
+    await drawOnBoard(
+      page,
+      mark,
+      { x: from[0], y: from[1] },
+      { x: to[0], y: to[1] },
+    );
 
   for (const { mark, press } of marks) {
     const point = await onScreen(page, { x: press[0], y: press[1] });
     await page.mouse.click(point.x, point.y);
-    await expect(page.locator(`.react-flow__node-${mark}`)).toHaveClass(
-      /selected/,
-    );
+    await expect(markNode(page, mark)).toHaveClass(/selected/);
   }
 });
 
-test("a selected rectangle still resizes by a corner handle and by an edge", async ({
+for (const zoom of ["50%", "200%"] as const) {
+  test(`the band that takes a press on a line is about 12 screen pixels wide at ${zoom}`, async ({
+    page,
+  }) => {
+    await open(page);
+    await zoomTo(page, zoom);
+    await draw(page, "line", [
+      { x: 600, y: 450 },
+      { x: 800, y: 450 },
+    ]);
+    await deselect(page);
+    const line = markNode(page, "line");
+
+    await page.mouse.click(700, 459);
+    await nextFrames(page, 2);
+    await expect(line).not.toHaveClass(/selected/);
+
+    await page.mouse.click(700, 454);
+    await expect(line).toHaveClass(/selected/);
+  });
+}
+
+test("a press on an arrow's tip, and just past it, picks the arrow", async ({
   page,
 }) => {
   await open(page);
-  await draw(page, "rect", { x: 360, y: 120 }, { x: 480, y: 220 });
-  const rect = page.locator(".react-flow__node-rect");
+  await draw(page, "arrow", [
+    { x: 600, y: 450 },
+    { x: 800, y: 450 },
+  ]);
+
+  for (const past of [4, 0]) {
+    await deselect(page);
+    await page.mouse.click(800 + past, 450);
+    await expect(markNode(page, "arrow")).toHaveClass(/selected/);
+  }
+});
+
+test("a press on an arrow's head picks the arrow where the head is wider than the band", async ({
+  page,
+}) => {
+  await open(page);
+  // At this zoom the head is 24px across.
+  await zoomTo(page, "200%");
+  await draw(page, "arrow", [
+    { x: 600, y: 450 },
+    { x: 800, y: 450 },
+  ]);
+  await deselect(page);
+
+  await page.mouse.click(774, 441);
+
+  await expect(markNode(page, "arrow")).toHaveClass(/selected/);
+});
+
+test("a pen stroke resized much wider is not picked far from its ink", async ({
+  page,
+}) => {
+  await open(page);
+  // An L: down the left side, then a little way along the bottom.
+  await draw(page, "pen", [
+    { x: 600, y: 300 },
+    { x: 600, y: 500 },
+    { x: 640, y: 500 },
+  ]);
+  const pen = markNode(page, "pen");
+  await page.mouse.click(600, 380);
+  await expect(pen).toHaveClass(/selected/);
+  const corner = await centreOf(
+    pen.locator(".react-flow__resize-control.handle.bottom.right"),
+  );
+  await drag(page, [corner, { x: corner.x + 160, y: corner.y }]);
+  await expect.poll(async () => (await boxOf(pen)).width).toBeGreaterThan(180);
+  await deselect(page);
+
+  // Inside the box, 20px from the upright and far from the foot.
+  await page.mouse.click(620, 380);
+  await nextFrames(page, 2);
+  await expect(pen).not.toHaveClass(/selected/);
+
+  await page.mouse.click(600, 380);
+  await expect(pen).toHaveClass(/selected/);
+});
+
+test("a selected rectangle dragged by its line moves, and by a corner resizes", async ({
+  page,
+}) => {
+  await open(page);
+  await drawOnBoard(page, "rect", { x: 360, y: 120 }, { x: 480, y: 220 });
+  const rect = markNode(page, "rect");
   const drawn = await boxOf(rect);
+
+  // Where the box's right edge control lies on the line.
+  const edge = await boxOf(
+    rect.locator(".react-flow__resize-control.line.right"),
+  );
+  const onLine = { x: edge.x + edge.width / 2, y: edge.y + edge.height / 4 };
+  await drag(page, [onLine, { x: onLine.x + 40, y: onLine.y }]);
+
+  await expect
+    .poll(async () => (await boxOf(rect)).x - drawn.x)
+    .toBeGreaterThan(25);
+  const moved = await boxOf(rect);
+  expect(Math.abs(moved.width - drawn.width)).toBeLessThan(2);
 
   const corner = await centreOf(
     rect.locator(".react-flow__resize-control.handle.bottom.right"),
   );
-  await drag(page, corner, { x: corner.x + 40, y: corner.y + 30 });
+  await drag(page, [corner, { x: corner.x + 40, y: corner.y + 30 }]);
 
   await expect
-    .poll(async () => (await boxOf(rect)).width - drawn.width)
+    .poll(async () => (await boxOf(rect)).width - moved.width)
     .toBeGreaterThan(35);
-  const widened = await boxOf(rect);
-  expect(widened.height - drawn.height).toBeGreaterThan(25);
-
-  // The edge's control lies on the ink, so losing the press to the ink would
-  // move the rectangle instead.
-  const edge = await boxOf(
-    rect.locator(".react-flow__resize-control.line.right"),
-  );
-  const onEdge = {
-    x: edge.x + edge.width / 2,
-    y: edge.y + edge.height / 4,
-  };
-  await drag(page, onEdge, { x: onEdge.x + 30, y: onEdge.y });
-
-  await expect
-    .poll(async () => (await boxOf(rect)).width - widened.width)
-    .toBeGreaterThan(25);
-  expect(Math.abs((await boxOf(rect)).x - widened.x)).toBeLessThan(2);
+  expect((await boxOf(rect)).height - moved.height).toBeGreaterThan(25);
 });
