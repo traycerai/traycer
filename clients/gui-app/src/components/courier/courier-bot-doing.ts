@@ -11,10 +11,13 @@ import type {
 
 /**
  * What a bot is doing in its running turn, as its working line names it: the
- * step its turn is in, or `working` when no step is in flight (between steps,
- * before the first token, a queued message starting).
+ * step its turn is in, or, when no step is in flight (between steps, before
+ * the first token, a queued message starting), the worktree step a send is
+ * held behind, else `working`.
  */
 export type CourierBotDoing =
+  | "creatingWorktree"
+  | "settingUpWorktree"
   | "thinking"
   | "writingToYou"
   | "messagingWorker"
@@ -63,8 +66,33 @@ export function courierBotDoing(
       return running.runState === "stopping" ? "stopping" : doing;
     }
   }
-  if (running === null) return "working";
-  return running.runState === "stopping" ? "stopping" : "working";
+  if (running?.runState === "stopping") return "stopping";
+  return worktreeDoing(messages) ?? "working";
+}
+
+/**
+ * The step of the live worktree setup, or `null` when none is in flight. The
+ * bots view drops the setup line the Detailed view draws, so the working line
+ * names its step. Read per workspace of the live window, as the pre-turn
+ * row's gate reads it (`useRenderedMessages`): a window closed mid-setup
+ * keeps its last state, and the rolled-up state ranks a failed repository
+ * above one still running.
+ */
+function worktreeDoing(
+  messages: ReadonlyArray<ChatMessage>,
+): CourierBotDoing | null {
+  let doing: CourierBotDoing | null = null;
+  for (const row of messages) {
+    if (row.role !== "system") continue;
+    for (const segment of row.segments) {
+      if (segment.kind !== "setup-card" || !segment.model.isActive) continue;
+      for (const workspace of segment.model.workspaces) {
+        if (workspace.state === "creating") return "creatingWorktree";
+        if (workspace.state === "setting-up") doing = "settingUpWorktree";
+      }
+    }
+  }
+  return doing;
 }
 
 function inRunningTurn(row: ChatMessage, activeTurnId: string | null): boolean {
@@ -188,6 +216,8 @@ function toolDoing(toolName: string): CourierBotDoing {
 }
 
 const DOING_TEXT: Readonly<Record<CourierBotDoing, string>> = {
+  creatingWorktree: "Creating worktree",
+  settingUpWorktree: "Setting up worktree",
   thinking: "Thinking",
   writingToYou: "Writing to you",
   messagingWorker: "Messaging a worker",

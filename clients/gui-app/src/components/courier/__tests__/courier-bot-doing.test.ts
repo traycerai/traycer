@@ -8,6 +8,10 @@ import {
   courierWorkingLineText,
   type CourierBotDoing,
 } from "@/components/courier/courier-bot-doing";
+import type {
+  SetupCardViewModel,
+  SetupWorkspaceState,
+} from "@/components/chat/segments/setup-card-segment";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import type {
   ChatMessage,
@@ -485,6 +489,103 @@ describe("courierBotDoing: a steered turn split over several rows", () => {
     ];
 
     expect(courierBotDoing(messages, TURN, receiverIsAWorker)).toBe("stopping");
+  });
+});
+
+describe("courierBotDoing: a worktree being set up", () => {
+  function setupRow(
+    isActive: boolean,
+    states: ReadonlyArray<SetupWorkspaceState>,
+  ): ChatMessage {
+    const model: SetupCardViewModel = {
+      aggregate: {
+        epicId: "epic-1",
+        ownerId: "chat-1",
+        ownerKind: "chat",
+        state: states[0],
+      },
+      workspaces: states.map((state, index) => ({
+        workspacePath: `/repo-${String(index)}`,
+        label: `repo-${String(index)}`,
+        state,
+        setupExitCode: null,
+        terminalSessionId: null,
+        worktreePath: null,
+        branch: null,
+        errorMessage: null,
+        retryFolderIntent: null,
+      })),
+      createdAt: 1,
+      isActive,
+    };
+    return {
+      ...makeMessage(0, "system"),
+      segments: [
+        {
+          id: "setup-1",
+          kind: "setup-card",
+          model,
+          viewTabId: "tab-1",
+          anchorMessageId: null,
+          isGenesisPin: false,
+        },
+      ],
+    };
+  }
+
+  it("names a worktree being created, before any assistant row", () => {
+    const doing = courierBotDoing(
+      [setupRow(true, ["creating"])],
+      null,
+      receiverIsAWorker,
+    );
+
+    expect(doing).toBe("creatingWorktree");
+    expect(courierWorkingLineText({ kind: "bot", doing })).toBe(
+      "Creating worktree",
+    );
+  });
+
+  it.each<
+    readonly [
+      string,
+      boolean,
+      ReadonlyArray<SetupWorkspaceState>,
+      CourierBotDoing,
+    ]
+  >([
+    ["a live setup script", true, ["setting-up"], "settingUpWorktree"],
+    [
+      "one repository failed and one still setting up",
+      true,
+      ["failed", "setting-up"],
+      "settingUpWorktree",
+    ],
+    [
+      "one repository setting up and one still being created",
+      true,
+      ["setting-up", "creating"],
+      "creatingWorktree",
+    ],
+    ["a closed window stranded mid-setup", false, ["setting-up"], "working"],
+    ["a finished setup", true, ["ready"], "working"],
+  ])("reads %s", (_name, isActive, states, expected) => {
+    expect(
+      courierBotDoing([setupRow(isActive, states)], null, receiverIsAWorker),
+    ).toBe(expected);
+  });
+
+  it.each([
+    ["the turn's step in flight", [command(true)], "runningCommand"],
+    ["the setup when the turn has no step", [], "settingUpWorktree"],
+  ] as const)("names %s", (_name, segments, expected) => {
+    expect(
+      courierBotDoing(
+        [setupRow(true, ["setting-up"]), running(segments)],
+        null,
+        receiverIsAWorker,
+      ),
+    ).toBe(expected);
   });
 });
 
