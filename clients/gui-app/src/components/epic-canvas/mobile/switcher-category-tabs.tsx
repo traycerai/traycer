@@ -219,7 +219,7 @@ export function SwitcherCategoryTabs(props: {
             >
               <span className="relative">
                 <Icon className="size-4" />
-                <AttentionDot panelId={definition.id} />
+                <AttentionDot panelIds={[definition.id]} />
               </span>
               {definition.title}
             </TabsTrigger>

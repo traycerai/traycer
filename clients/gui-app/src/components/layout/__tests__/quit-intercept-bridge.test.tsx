@@ -1,4 +1,5 @@
 import { parseEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
+import { INERT_ARTIFACT_RECORDS } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   afterEach,
   beforeEach,
@@ -131,6 +132,7 @@ function buildHandle(epicId: string, title: string): FakeHandle {
     wakeTransport: () => undefined,
     isClean: () => !state.isDirty,
     hotArtifactRoomIdsForTests: () => [],
+    ...INERT_ARTIFACT_RECORDS,
     setDirty: (isDirty, queueSize) => {
       state.isDirty = isDirty;
       state.unsyncedQueueSize = queueSize;

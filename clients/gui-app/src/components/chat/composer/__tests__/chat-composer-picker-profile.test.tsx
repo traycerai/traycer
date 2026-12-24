@@ -51,10 +51,8 @@ const captured = vi.hoisted(() => ({
   } | null,
 }));
 
-// A chat composer on a sandbox host, or on a resting sandbox's chat, refuses
-// an unrunnable agent at Send; nothing in this suite sits on either.
+// A resting sandbox's chat can be refused at Send; nothing here is one.
 vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
   useRestingSandboxAgentGate: () => ({
     blocked: false,
     hint: null,
@@ -357,6 +355,7 @@ function mountComposer() {
         isActive
         sendDisabled={false}
         sendDisabledHint={null}
+        sendDisabledNotice="toast"
         mentionRoots={["/repo"]}
         runWorkingDirectory={null}
         fallbackToGlobalMentionRoots={false}

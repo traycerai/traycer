@@ -4,7 +4,7 @@ import {
   taskOrBotName,
   type TaskOrBotPlace,
 } from "./skill-store-words";
-import type { SkillsPick } from "./skills-pick";
+import type { BotPick, SkillsPick } from "./skills-pick";
 
 /**
  * Where a person sets a skill to apply, in an opened skill's "Applies to" and
@@ -30,15 +30,19 @@ function isTaskOrBot(place: SkillPlace): place is TaskOrBotPlace {
   return place.kind === "factory" || place.kind === "bot";
 }
 
-/** A task by its id; a bot by its chat within its task. */
+/** One string for each task, by its id, and each bot, by its chat within its task. */
+export function taskOrBotKey(place: TaskOrBotPlace): string {
+  return place.kind === "factory"
+    ? `task:${place.taskId}`
+    : `bot:${place.taskId ?? ""}:${place.chatId}`;
+}
+
 function samePlace(a: TaskOrBotPlace, b: TaskOrBotPlace): boolean {
-  return a.kind === "factory"
-    ? b.kind === "factory" && a.taskId === b.taskId
-    : b.kind === "bot" && a.taskId === b.taskId && a.chatId === b.chatId;
+  return taskOrBotKey(a) === taskOrBotKey(b);
 }
 
 /** A task or bot with no name is one this person cannot open, which keeps the skill whatever they send. */
-function isOpenable(place: TaskOrBotPlace): boolean {
+export function isOpenable(place: TaskOrBotPlace): boolean {
   return place.name !== null;
 }
 
@@ -74,6 +78,26 @@ export function openablePart(appliesTo: AppliesTo): AppliesTo | null {
     : appliesTo;
 }
 
+/** The bots a skill applies to in one task, and the task itself when it does too. */
+export interface PlacesOfTask {
+  /** What its bots stand under where the task is not among `places`: its name, or "A task" for one this person cannot open. */
+  readonly under: string | null;
+  readonly places: readonly TaskOrBotPlace[];
+}
+
+/** The tasks and bots of `appliesTo`, each bot under its task; none when it is wider. */
+export function placesByTask(appliesTo: AppliesTo): readonly PlacesOfTask[] {
+  if (appliesTo.kind !== "only") return [];
+  const byTask = Map.groupBy(appliesTo.places, (place) => place.taskId);
+  return [...byTask.values()].map((places) => {
+    const task = places.find((place) => place.kind === "factory");
+    const bots = places.filter((place) => place.kind === "bot");
+    return task === undefined
+      ? { under: bots[0].taskName ?? "A task", places: bots }
+      : { under: null, places: [task, ...bots] };
+  });
+}
+
 /** The two reach the same agents as far as this person can tell: the same kind, and the same tasks and bots they can open. */
 export function sameAppliesTo(a: AppliesTo, b: AppliesTo): boolean {
   if (a.kind !== "only" || b.kind !== "only") return a.kind === b.kind;
@@ -107,38 +131,50 @@ export function placesOf(appliesTo: AppliesTo): SkillInUse["places"] {
   }
 }
 
-/** A row of the places search as a task or bot; null for an environment's row. */
+/**
+ * A row of the places search as a task or bot; null for an environment's row.
+ * The search does not say which tasks are factories, so each is drawn as a task.
+ */
 export function taskOrBotOf(pick: SkillsPick): TaskOrBotPlace | null {
   switch (pick.kind) {
     case "environment":
       return null;
     case "task":
-      return { kind: "factory", taskId: pick.taskId, name: pick.name };
-    case "bot":
       return {
-        kind: "bot",
-        chatId: pick.chatId,
+        kind: "factory",
         taskId: pick.taskId,
         name: pick.name,
-        appearance: pick.appearance,
+        taskKind: "task",
+        appearance: null,
       };
+    case "bot":
+      return botPlaceOf(pick);
   }
 }
 
-/** Where a skill added for this pick starts out applying: all of the picked environment, or only the picked task or bot. */
-export function appliesToPick(pick: SkillsPick): AppliesTo {
-  const place = taskOrBotOf(pick);
-  return place === null
-    ? { kind: "environment" }
-    : { kind: "only", places: [place] };
+export function botPlaceOf(
+  pick: BotPick,
+): Extract<TaskOrBotPlace, { kind: "bot" }> {
+  return {
+    kind: "bot",
+    chatId: pick.chatId,
+    taskId: pick.taskId,
+    taskName: pick.taskName,
+    taskKind: "task",
+    taskAppearance: null,
+    name: pick.name,
+    appearance: pick.appearance,
+  };
 }
 
+/** A task or bot this person cannot open keeps the skill, unless it goes wider. */
 export function isTicked(
   selection: AppliesTo | null,
   box: AppliesToBox,
 ): boolean {
   if (box.kind === "environment" || box.kind === "all_users")
     return selection?.kind === box.kind;
+  if (!isOpenable(box)) return selection === null || selection.kind === "only";
   return (
     selection?.kind === "only" &&
     selection.places.some((place) => samePlace(place, box))

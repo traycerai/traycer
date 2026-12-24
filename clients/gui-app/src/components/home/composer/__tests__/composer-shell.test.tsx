@@ -14,9 +14,16 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { use, useCallback, useState, type ReactNode } from "react";
+import {
+  use,
+  useCallback,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
+import { isMac } from "@/lib/keybindings/platform";
 import type { ComposerExpansion } from "@/components/home/composer/composer-shell";
 import { ComposerShell } from "../composer-shell";
 import { ComposerFocusLayoutContext } from "../composer-focus-layout-context";
@@ -749,5 +756,317 @@ describe("ComposerShell top join", () => {
     const el = renderWithTopJoin("frame", makeExpansion(true));
     expect(el.hasAttribute("data-composer-expanded")).toBe(true);
     expect(classTokens(el)).not.toContain("rounded-t-none");
+  });
+});
+
+function ScrollableEditor(props: {
+  readonly scrollHeight: number;
+  readonly clientHeight: number;
+  readonly initialScrollTop: number;
+}): ReactNode {
+  const { scrollHeight, clientHeight, initialScrollTop } = props;
+  const ref = useCallback(
+    (element: HTMLTextAreaElement | null) => {
+      if (element === null) return;
+      Object.defineProperty(element, "scrollHeight", {
+        value: scrollHeight,
+        configurable: true,
+      });
+      Object.defineProperty(element, "clientHeight", {
+        value: clientHeight,
+        configurable: true,
+      });
+      element.scrollTop = initialScrollTop;
+    },
+    [scrollHeight, clientHeight, initialScrollTop],
+  );
+  return (
+    <textarea
+      ref={ref}
+      aria-label="Message"
+      data-testid="composer-editor"
+      data-composer-editor=""
+    />
+  );
+}
+
+describe("ComposerShell desktop expansion and scroll fades", () => {
+  beforeEach(() => {
+    viewportMock.phone = false;
+  });
+
+  it("shows no expand chrome or scroll fade while a desktop draft fits", () => {
+    renderShellWithEditor(makeExpansion(false), FITTING_EDITOR);
+
+    expect(grabber()).toBeNull();
+    expect(screen.queryByRole("button", { name: /composer/i })).toBeNull();
+    const frame = screen
+      .getByTestId("composer-editor")
+      .closest("[data-composer-editor-frame]");
+    expect(frame?.hasAttribute("data-scroll-fade")).toBe(false);
+    expect(classTokens(frame)).not.toContain("pr-10");
+  });
+
+  it("reveals the desktop expand button on overflow, preserves focus on press, and updates scroll fades on scroll", () => {
+    const expansion = makeExpansion(false);
+    renderShellWithEditor(
+      expansion,
+      <ScrollableEditor
+        scrollHeight={300}
+        clientHeight={120}
+        initialScrollTop={0}
+      />,
+    );
+
+    const editor = screen.getByTestId("composer-editor");
+    const frame = editor.closest("[data-composer-editor-frame]");
+    const button = screen.getByRole("button", { name: "Expand composer" });
+
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(classTokens(frame)).toContain("pr-10");
+    expect(frame?.getAttribute("data-scroll-fade")).toBe("bottom");
+
+    editor.scrollTop = 60;
+    fireEvent.scroll(editor);
+    expect(frame?.getAttribute("data-scroll-fade")).toBe("both");
+
+    editor.scrollTop = 180;
+    fireEvent.scroll(editor);
+    expect(frame?.getAttribute("data-scroll-fade")).toBe("top");
+
+    const notCancelled = fireEvent.mouseDown(button);
+    expect(notCancelled).toBe(false);
+    fireEvent.click(button);
+    expect(expansion.onExpandedChange).toHaveBeenCalledWith(true);
+  });
+
+  it("toggles desktop expansion via Mod+Shift+E only when focus is inside an overflowing or expanded shell", async () => {
+    const fittingExpansion = makeExpansion(false);
+    const view = render(shellWith(fittingExpansion, FITTING_EDITOR));
+    const fittingEditor = screen.getByTestId("composer-editor");
+    fittingEditor.setAttribute("tabindex", "0");
+    fittingEditor.focus();
+
+    const mod = isMac();
+    fireEvent.keyDown(window, {
+      key: "e",
+      code: "KeyE",
+      metaKey: mod,
+      ctrlKey: !mod,
+      shiftKey: true,
+    });
+    expect(fittingExpansion.onExpandedChange).not.toHaveBeenCalled();
+
+    const overflowExpansion = makeExpansion(false);
+    view.rerender(
+      shellWith(
+        overflowExpansion,
+        <ScrollableEditor
+          scrollHeight={300}
+          clientHeight={120}
+          initialScrollTop={0}
+        />,
+      ),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Expand composer" }),
+      ).not.toBeNull();
+    });
+    const overflowingEditor = screen.getByTestId("composer-editor");
+    overflowingEditor.focus();
+
+    // Matches the physical KeyE position even when the active layout emits a
+    // non-Latin character.
+    fireEvent.keyDown(window, {
+      key: "у",
+      code: "KeyE",
+      metaKey: mod,
+      ctrlKey: !mod,
+      shiftKey: true,
+    });
+    expect(overflowExpansion.onExpandedChange).toHaveBeenCalledTimes(1);
+    expect(overflowExpansion.onExpandedChange).toHaveBeenCalledWith(true);
+  });
+
+  it("renders the desktop sheet header, drops scroll fades, and collapses via header button, backdrop press, or Escape", () => {
+    const expansion = makeExpansion(true);
+    renderShellWithEditor(
+      expansion,
+      <ScrollableEditor
+        scrollHeight={300}
+        clientHeight={120}
+        initialScrollTop={60}
+      />,
+    );
+
+    const editor = screen.getByTestId("composer-editor");
+    const shell = editor.closest("[data-composer-shell]");
+    const frame = editor.closest("[data-composer-editor-frame]");
+    const backdrop = document.querySelector("[data-composer-sheet-backdrop]");
+    const slot = document.querySelector("[data-composer-sheet-slot]");
+    const collapseButton = screen.getByRole("button", {
+      name: "Collapse composer",
+    });
+
+    expect(shell?.hasAttribute("data-composer-expanded")).toBe(true);
+    expect(
+      document.querySelector("[data-composer-sheet-header]"),
+    ).not.toBeNull();
+    expect(frame?.hasAttribute("data-scroll-fade")).toBe(false);
+    expect(classTokens(slot)).toContain("max-w-4xl");
+    expect(collapseButton.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(collapseButton);
+    expect(expansion.onExpandedChange).toHaveBeenNthCalledWith(1, false);
+
+    if (backdrop === null) throw new Error("backdrop missing");
+    fireEvent.pointerDown(backdrop);
+    expect(expansion.onExpandedChange).toHaveBeenNthCalledWith(2, false);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(expansion.onExpandedChange).toHaveBeenNthCalledWith(3, false);
+  });
+
+  it("defers Escape to an open composer picker or floating popover before collapsing the desktop sheet", () => {
+    const pickerStore = createComposerPickerStore();
+    pickerStore.setState({ open: true });
+    const expansion = makeExpansion(true);
+    render(
+      <ComposerShell
+        pickerStore={pickerStore}
+        onDragOver={() => undefined}
+        onDrop={() => undefined}
+        onDragEnter={() => undefined}
+        onDragLeave={() => undefined}
+        dragOverlayVariant={null}
+        utilityRail={null}
+        attachmentsStrip={null}
+        editor={FITTING_EDITOR}
+        toolbar={<div />}
+        expansion={expansion}
+      />,
+    );
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(expansion.onExpandedChange).not.toHaveBeenCalled();
+
+    pickerStore.setState({ open: false });
+    const popper = document.createElement("div");
+    popper.setAttribute("data-radix-popper-content-wrapper", "");
+    const content = document.createElement("div");
+    content.setAttribute("data-state", "open");
+    popper.append(content);
+    document.body.append(popper);
+    try {
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(expansion.onExpandedChange).not.toHaveBeenCalled();
+    } finally {
+      popper.remove();
+    }
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(expansion.onExpandedChange).toHaveBeenCalledWith(false);
+  });
+
+  it("collapses only the focused expanded desktop composer when two are open", () => {
+    const first = makeExpansion(true);
+    const second = makeExpansion(true);
+    render(
+      <>
+        {shellWith(
+          first,
+          <textarea
+            aria-label="First draft"
+            data-testid="first-editor"
+            data-composer-editor=""
+          />,
+        )}
+        {shellWith(
+          second,
+          <textarea
+            aria-label="Second draft"
+            data-testid="second-editor"
+            data-composer-editor=""
+          />,
+        )}
+      </>,
+    );
+
+    screen.getByTestId("second-editor").focus();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    expect(first.onExpandedChange).not.toHaveBeenCalled();
+    expect(second.onExpandedChange).toHaveBeenCalledTimes(1);
+    expect(second.onExpandedChange).toHaveBeenCalledWith(false);
+  });
+
+  it("skips a hidden tab's expanded composer on Escape and collapses the visible one", () => {
+    const hiddenExpansion = makeExpansion(true);
+    const visibleExpansion = makeExpansion(true);
+    render(
+      <>
+        <div aria-hidden="true" data-visible="false">
+          {shellWith(hiddenExpansion, FITTING_EDITOR)}
+        </div>
+        <div data-visible="true">
+          {shellWith(visibleExpansion, FITTING_EDITOR)}
+        </div>
+      </>,
+    );
+
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    expect(hiddenExpansion.onExpandedChange).not.toHaveBeenCalled();
+    expect(visibleExpansion.onExpandedChange).toHaveBeenCalledTimes(1);
+    expect(visibleExpansion.onExpandedChange).toHaveBeenCalledWith(false);
+  });
+
+  it("collapses on Escape from an editor inside the sheet that calls preventDefault, while ignoring composing events and outside preventDefault", () => {
+    const expansion = makeExpansion(true);
+    const outsidePrevent = vi.fn((event: KeyboardEvent) => {
+      event.preventDefault();
+    });
+    render(
+      <div>
+        <button
+          type="button"
+          data-testid="outside-control"
+          onKeyDown={outsidePrevent}
+        >
+          Outside
+        </button>
+        {shellWith(
+          expansion,
+          <div
+            data-testid="prosemirror-like-editor"
+            data-composer-editor=""
+            contentEditable
+            suppressContentEditableWarning
+            role="textbox"
+            aria-label="Message"
+            tabIndex={0}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") event.preventDefault();
+            }}
+          />,
+        )}
+      </div>,
+    );
+
+    const outside = screen.getByTestId("outside-control");
+    outside.focus();
+    fireEvent.keyDown(outside, { key: "Escape" });
+    expect(outsidePrevent).toHaveBeenCalledTimes(1);
+    expect(expansion.onExpandedChange).not.toHaveBeenCalled();
+
+    const editor = screen.getByTestId("prosemirror-like-editor");
+    editor.focus();
+    fireEvent.keyDown(editor, { key: "Escape", isComposing: true });
+    expect(expansion.onExpandedChange).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(editor, { key: "Escape" });
+    expect(expansion.onExpandedChange).toHaveBeenCalledTimes(1);
+    expect(expansion.onExpandedChange).toHaveBeenCalledWith(false);
   });
 });

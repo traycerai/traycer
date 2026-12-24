@@ -158,15 +158,16 @@ describe("a markdown entry's head keeps the revision's seq and scalars", () => {
     ).toBe(false);
   });
 
+  it("keeps a ticket's scalars that name no assignee as they are", () => {
+    const entry = ticketEntry(
+      "ticket",
+      headWithScalars({ kind: "ticket", title: TITLE, status: 2 }),
+    );
+
+    expect(ticketArtifactSchema.parse(entry).head).toStrictEqual(entry.head);
+  });
+
   it.each([
-    {
-      label: "a ticket's scalars missing assignee",
-      schema: ticketArtifactSchema,
-      entry: ticketEntry(
-        "ticket",
-        headWithScalars({ kind: "ticket", title: TITLE, status: 2 }),
-      ),
-    },
     {
       label: "a ticket's scalars with an extra key",
       schema: ticketArtifactSchema,

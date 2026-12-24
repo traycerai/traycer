@@ -1,8 +1,4 @@
-import {
-  chatDraftKey,
-  type ChatDraftAddress,
-} from "@/lib/drafts/chat-draft-address";
-import { occupyComposerDraft } from "@/lib/persist/draft-take-source";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   useCallback,
   useEffect,
@@ -38,6 +34,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import {
   EMPTY_COMPOSER_DRAFT,
+  recordComposerAuthoredEdit,
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -434,6 +431,8 @@ export interface ChatQueueActionsInput {
    * dispatch by the tile's `refusingPersonWrites`.)
    */
   readonly personWriteRefusal: () => string | null;
+  /** Why the chat's agent can't start a run yet, while it is being installed. */
+  readonly agentInstallRefusal: () => string | null;
 }
 
 export interface ChatQueueActionsResult {
@@ -499,6 +498,7 @@ export function useChatQueueActions(
     persistChatRunSettings,
     onEditedRowLeftQueue,
     personWriteRefusal,
+    agentInstallRefusal,
   } = input;
   // The draft row is this chat's in this task.
   const draftAddress = useMemo(
@@ -657,6 +657,9 @@ export function useChatQueueActions(
       // Nothing to transfer custody TO - the draft is being discarded - so the
       // clear and the release are simply ordered, not paired.
       clearDraftContent(draftAddress);
+      // The queued text stands announced in the desktop's main process, whose
+      // next record would put it back over a clear it was not told of.
+      recordComposerAuthoredEdit(draftAddress);
       dropQueuedEditSnapshot();
       return;
     }
@@ -733,10 +736,6 @@ export function useChatQueueActions(
         queuedEditRestoreDraftRef.current = { ...current, loaded };
       }
       inheritQueuedItemImageCustody(item.message.content);
-      occupyComposerDraft({
-        kind: "chat-composer",
-        key: chatDraftKey(draftAddress),
-      });
       replaceDraftContent(draftAddress, loaded.content, null);
       dispatchUi({
         type: "beginQueueEdit",
@@ -872,6 +871,13 @@ export function useChatQueueActions(
 
   const steerQueuedItemNow = useCallback(
     (item: OpenChatQueuedItem): void => {
+      // It can end the running turn to run the picked agent, so it waits for
+      // that agent as Send does.
+      const installing = agentInstallRefusal();
+      if (installing !== null) {
+        toast(installing);
+        return;
+      }
       // Read the live turn at call time instead of closing over `state.activeTurn`
       // (the store assigns a fresh object every snapshot, so depending on it would
       // re-create this callback every streamed token → lowerQueue → composerModel
@@ -940,7 +946,13 @@ export function useChatQueueActions(
         agentSwitch: decision.agentSwitch,
       });
     },
-    [chatActions, nextStepSettings, handle.store, tileInstanceId],
+    [
+      agentInstallRefusal,
+      chatActions,
+      nextStepSettings,
+      handle.store,
+      tileInstanceId,
+    ],
   );
 
   // With asking turned off, the host's refusal of a Send now is confirmed
@@ -1122,9 +1134,10 @@ export function useChatQueueActions(
 
   const confirmSteerRestart = useCallback((): void => {
     if (steerRestartPrompt === null) return;
-    // Labelled an agent's chat while the dialog was open: nothing is sent,
-    // the question stays, and the person is told why.
-    const refusal = personWriteRefusal();
+    // Labelled an agent's chat, or its agent being installed again, while the
+    // dialog was open: nothing is sent, the question stays, and the person is
+    // told why.
+    const refusal = personWriteRefusal() ?? agentInstallRefusal();
     if (refusal !== null) {
       toast(refusal);
       return;
@@ -1147,6 +1160,7 @@ export function useChatQueueActions(
     if (actionId === null) return;
     settleSteerRestart({ clientActionId: actionId, intent: "steer" });
   }, [
+    agentInstallRefusal,
     chatActions,
     handle.store,
     personWriteRefusal,

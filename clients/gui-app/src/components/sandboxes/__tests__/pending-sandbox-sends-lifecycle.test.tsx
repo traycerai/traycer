@@ -2256,6 +2256,32 @@ describe("a rested send this window cannot give back", () => {
     },
   );
 
+  it("holds a message for an awake sandbox with no client yet, then sends it once the client is there", async () => {
+    seed({
+      ...SEEDED,
+      target: RESUME_TARGET,
+      send: { request: { kind: "chat", parentId: null, placement: null } },
+    });
+    mocks.nullClientHosts.add(SANDBOX_HOST);
+    mocks.listReadAt = FRESH;
+    mocks.sandboxes = [rowIn("awake")];
+    mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+    await settleAsyncWork();
+
+    expect(createChatCalls()).toEqual([]);
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBeDefined();
+    expect(readStagedSandbox(SURFACE)?.failure).toBeNull();
+
+    mocks.nullClientHosts.clear();
+    answerSandboxRows([rowIn("awake")], FRESH + 1);
+
+    await waitForCreateChats(1);
+    expect(createChatCalls()[0]?.clientHostId).toBe(SANDBOX_HOST);
+    expect(mocks.wake).not.toHaveBeenCalled();
+  });
+
   it("offers a pending terminal send's Retry alone, with no pending message to name", async () => {
     expect(navigator.locks).toBeUndefined();
     seed({

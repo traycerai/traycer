@@ -3,6 +3,7 @@
    need CSP `script-src` widening for `file://`); migrating to AudioWorklet is a
    follow-up. */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { remoteCodeForLog } from "@traycer/protocol/framework/remote-code-for-log";
 import { SPEECH_INPUT_SAMPLE_RATE } from "@traycer/protocol/host/speech/schemas";
 import { SpeechStreamClient } from "@traycer-clients/shared/host-transport/speech-stream-client";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -227,9 +228,9 @@ export function useVoiceDictation(
   const { language, onText, draftIdentity } = args;
   // The person's selected host, never the surface's: an Epic tab's ambient
   // stream names the Epic's host, and audio must never leave the person's own
-  // machines (`selected-host` in the routing table). A selected host that is
-  // not one of them (a sandbox) gets no stream, so dictation reports itself
-  // not connected rather than streaming the microphone to it.
+  // hosts (`selected-host` in the routing table). The pool gets no stream, so
+  // dictation reports itself not connected rather than streaming the
+  // microphone to it.
   const selectedHostId = useEffectiveHostId();
   const selectedHostEntry = useHostDirectoryEntry(selectedHostId);
   const selectedStream = useSurfaceHostStreamBinding(selectedHostId);
@@ -822,7 +823,7 @@ export function useVoiceDictation(
                 // DICTATION_FAILED.
                 fail(
                   "host_error_frame",
-                  { hostErrorCode: frame.code },
+                  { hostErrorCode: remoteCodeForLog(frame.code) },
                   frame.message,
                   frame,
                 );

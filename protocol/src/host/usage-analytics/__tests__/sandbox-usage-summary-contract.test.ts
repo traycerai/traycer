@@ -10,6 +10,8 @@ const request = {
   timezone: "UTC",
   windowDays: 7,
   window: "epic",
+  page: { limit: 100, cursor: null },
+  sandboxId: null,
 } as const;
 
 describe("host.usage.sandboxSummary@1.0", () => {
@@ -31,6 +33,8 @@ describe("host.usage.sandboxSummary@1.0", () => {
     const response = {
       window: { fromAtMs: 1000, toAtMs: 2000 },
       coverage: "partial",
+      totals: null,
+      nextCursor: null,
       sandboxes: [
         {
           sandboxId: "sandbox-1",
@@ -57,5 +61,31 @@ describe("host.usage.sandboxSummary@1.0", () => {
         sandboxes: [{ ...response.sandboxes[0], awakeMinutes: -1 }],
       }).success,
     ).toBe(false);
+  });
+
+  it("carries a page or one sandbox, within the page bounds", () => {
+    const paged = { ...request, page: { limit: 1, cursor: "next" } };
+    const one = { ...request, page: null, sandboxId: "sandbox-1" };
+    expect(contract.requestSchema.parse(paged)).toEqual(paged);
+    expect(contract.requestSchema.parse(one)).toEqual(one);
+    const { page, ...withoutPage } = request;
+    for (const refused of [
+      { ...request, page: { ...page, limit: 0 } },
+      { ...request, page: { ...page, limit: 101 } },
+      { ...request, page: { ...page, offset: 1 } },
+      withoutPage,
+    ])
+      expect(contract.requestSchema.safeParse(refused).success).toBe(false);
+  });
+
+  it("carries a page's totals and next cursor", () => {
+    const response = {
+      window: { fromAtMs: 1000, toAtMs: 2000 },
+      coverage: "complete",
+      totals: { settledAmountMc: -4, sandboxCount: 501 },
+      nextCursor: "next",
+      sandboxes: [],
+    };
+    expect(contract.responseSchema.parse(response)).toEqual(response);
   });
 });

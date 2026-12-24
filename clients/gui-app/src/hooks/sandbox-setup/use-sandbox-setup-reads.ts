@@ -200,11 +200,13 @@ export interface SandboxSetupAnswer {
 }
 
 /**
+ * `unread` is no answer yet, and `idle` an answer with no setup to show.
  * `error` is a failed check after an answer said setup is on. It carries the
  * last answer (`last`), so a surface already showing it keeps it, with the
  * error beside it, until a later check answers.
  */
 export type SandboxSetupData =
+  | { readonly kind: "unread" }
   | { readonly kind: "idle" }
   | { readonly kind: "error"; readonly last: SandboxSetupAnswer | null }
   | ({ readonly kind: "active" } & SandboxSetupAnswer);
@@ -230,16 +232,13 @@ export function useSandboxSetupData(
     // Setup appears, and its read failures show, only once an answer said it
     // is on: a failure with no answer yet, or after "no such route" or "off",
     // cannot tell a person without setup from one with it.
-    if (
-      target === null ||
-      settings === undefined ||
-      settings === null ||
-      !isSandboxSetupOn(settings)
-    )
+    if (target === null || settings === undefined) return { kind: "unread" };
+    if (settings === null || !isSandboxSetupOn(settings))
       return { kind: "idle" };
     const last = Array.isArray(builds) ? { target, settings, builds } : null;
     if (settingsFailed || buildsFailed) return { kind: "error", last };
-    if (last === null) return { kind: "idle" };
+    if (last === null)
+      return { kind: builds === undefined ? "unread" : "idle" };
     return { kind: "active", ...last };
   }, [builds, buildsFailed, settings, settingsFailed, target]);
 }
@@ -247,6 +246,30 @@ export function useSandboxSetupData(
 export function useSandboxSetupVersion(
   environmentId: string,
   versionId: string | null,
+) {
+  return useVersionRead(environmentId, versionId, null);
+}
+
+/**
+ * Whether a version's answer is at the setup generation (`turnOnCount`) of the
+ * Settings answer shown with it. While it is not, the version is read again on
+ * the interval whatever its state, since a version nobody waits for is not
+ * read again by itself. `null`, for Settings that are off, never agrees and
+ * asks for no read.
+ */
+export function useSandboxSetupVersionAgrees(
+  environmentId: string,
+  versionId: string,
+  turnOnCount: number | null,
+): boolean {
+  const { data } = useVersionRead(environmentId, versionId, turnOnCount);
+  return data?.setup.turnOnCount === turnOnCount;
+}
+
+function useVersionRead(
+  environmentId: string,
+  versionId: string | null,
+  settingsTurnOnCount: number | null,
 ) {
   const { auth, userId, reads } = useSandboxSetupIdentity();
   return useQuery(
@@ -268,11 +291,14 @@ export function useSandboxSetupVersion(
             ),
       enabled: reads && auth !== null && userId !== null && versionId !== null,
       // While on, an answer is read again on the interval only while the
-      // version is still waiting (`ready` or `sent`).
+      // version is still waiting (`ready` or `sent`) or is behind Settings.
       refetchInterval: (query) =>
         sandboxSetupReadInterval(query, (read) =>
-          switchStanding(read, ({ version }) =>
-            version.state === "ready" || version.state === "sent"
+          switchStanding(read, ({ setup, version }) =>
+            version.state === "ready" ||
+            version.state === "sent" ||
+            (settingsTurnOnCount !== null &&
+              setup.turnOnCount !== settingsTurnOnCount)
               ? "poll"
               : "settled",
           ),

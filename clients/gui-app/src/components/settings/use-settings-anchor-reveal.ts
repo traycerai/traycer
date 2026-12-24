@@ -325,6 +325,22 @@ function scrollPaneToCenter(target: Element): void {
 }
 
 /**
+ * Scrolls that same pane back up to where `target` starts: a paged list whose
+ * pager, at its foot, was just pressed. One whose top is in view stays put.
+ */
+export function scrollPaneUpTo(target: Element | null): void {
+  const pane = target === null ? null : nearestScrollingAncestor(target);
+  if (target === null || pane === null) return;
+  const above =
+    pane.getBoundingClientRect().top - target.getBoundingClientRect().top;
+  if (above <= 0) return;
+  pane.scrollTo({
+    top: pane.scrollTop - above,
+    behavior: prefersReducedMotion() ? "auto" : "smooth",
+  });
+}
+
+/**
  * Whether the element is rendered where a user could see it: not inside a
  * `display: none` subtree (an `<Activity mode="hidden">` scope gate, a
  * `hidden` attribute). `checkVisibility` where the engine has it; otherwise

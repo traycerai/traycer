@@ -1,3 +1,4 @@
+import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { create } from "zustand";
 import {
@@ -33,10 +34,6 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
-import type {
-  EpicArtifactKind,
-  TicketStatus,
-} from "@traycer/protocol/common/registry";
 import { panelVisibilityOverridesFromValues } from "@/lib/layout/rail";
 import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
 import { retainLegacyLayoutFields } from "@/lib/layout/legacy-layout-records";
@@ -60,10 +57,7 @@ import {
   type SortField,
   type SortMode,
 } from "@/lib/epic-sort";
-import {
-  preferenceStorage,
-  withPreferenceOperation,
-} from "@/lib/persist/preference-storage";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { migrateOnRead } from "@/lib/persist/migrate-on-read";
 
 // The two panels that own a root-create affordance and a reparent drop target
@@ -72,44 +66,6 @@ import { migrateOnRead } from "@/lib/persist/migrate-on-read";
 // target without re-listing the slugs.
 export const ROOT_CREATE_PANEL_IDS = ["chats", "artifacts"] as const;
 export type RootCreatePanelId = (typeof ROOT_CREATE_PANEL_IDS)[number];
-
-export const ARTIFACT_READ = {
-  All: "all",
-  Read: "read",
-  Unread: "unread",
-} as const;
-export type ArtifactReadFilter =
-  (typeof ARTIFACT_READ)[keyof typeof ARTIFACT_READ];
-
-export const ARTIFACT_STATUS = {
-  Todo: 0,
-  InProgress: 1,
-  Done: 2,
-} as const;
-export type ArtifactStatusFilter =
-  (typeof ARTIFACT_STATUS)[keyof typeof ARTIFACT_STATUS];
-
-/** The statuses `filters` matches: Done also matches cancelled, a closed one. */
-export function artifactStatusesMatching(
-  filters: readonly ArtifactStatusFilter[],
-): readonly TicketStatus[] {
-  return filters.flatMap((status): readonly TicketStatus[] =>
-    status === ARTIFACT_STATUS.Done ? [status, 3] : [status],
-  );
-}
-
-export interface ArtifactFilter {
-  /** Allowed status codes (0=Todo, 1=In Progress, 2=Done). Empty = all. */
-  readonly statuses: readonly ArtifactStatusFilter[];
-  /** Allowed artifact kinds. Empty = all. */
-  readonly kinds: readonly EpicArtifactKind[];
-  readonly read: ArtifactReadFilter;
-}
-export const EMPTY_ARTIFACT_FILTER: ArtifactFilter = Object.freeze({
-  statuses: Object.freeze([]),
-  kinds: Object.freeze([]),
-  read: ARTIFACT_READ.All,
-});
 
 export function chatFilterCount(filter: ChatFilter): number {
   return filter.ownership === CHAT_OWNERSHIP.All ? 0 : 1;
@@ -123,26 +79,11 @@ export function matchesChatOwnershipFilter(
   return ownership === CHAT_OWNERSHIP.Mine ? isOwnedByViewer : !isOwnedByViewer;
 }
 
-export function isArtifactFilterActive(filter: ArtifactFilter): boolean {
-  return (
-    filter.statuses.length > 0 ||
-    filter.kinds.length > 0 ||
-    filter.read !== ARTIFACT_READ.All
-  );
-}
-
-export function artifactFilterCount(filter: ArtifactFilter): number {
-  return (
-    filter.statuses.length +
-    filter.kinds.length +
-    (filter.read === ARTIFACT_READ.All ? 0 : 1)
-  );
-}
-
-// Sort is per-epic per-panel, like the filters above. Only non-default modes
+// Sort is per task and panel. Only non-default modes
 // persist; a default ("Last updated", descending) restores as the shared
 // DEFAULT_SORT_MODE so a reload shows the projector's canonical order.
 export const EMPTY_CHAT_SORT: SortMode = DEFAULT_SORT_MODE;
+const NO_ARTIFACT_KINDS: readonly EpicArtifactKind[] = [];
 export const EMPTY_ARTIFACT_SORT: SortMode = DEFAULT_SORT_MODE;
 
 export function isSortModeActive(mode: SortMode): boolean {
@@ -153,12 +94,6 @@ function flipDirection(direction: SortDirection): SortDirection {
   return direction === SORT_DIRECTION.Asc
     ? SORT_DIRECTION.Desc
     : SORT_DIRECTION.Asc;
-}
-
-function toggleMembership<T>(list: readonly T[], value: T): readonly T[] {
-  return list.includes(value)
-    ? list.filter((entry) => entry !== value)
-    : [...list, value];
 }
 
 function getFilterOrEmpty<T>(
@@ -232,12 +167,12 @@ interface LeftPanelStore {
   readonly mainCollapsedByTabId: Readonly<Record<string, boolean>>;
   readonly sidebarWidthPx: number;
   /**
-   * Per-section collapse, for a panel that is one of a STACKED PAIR and only
-   * then (L-166). A collapsed section hands its space to its partner, so the
-   * sidebar body is never empty because of it - which is the defect
-   * found when the body drew one section and still read this flag. A panel
-   * standing alone is never collapsible and draws no chevron; "collapse the
-   * sidebar" has one owner in {@link LeftPanelStore.mainCollapsedByTabId}.
+   * Per-section collapse, for Bots and for a panel that is one of a STACKED
+   * PAIR (L-166). A stacked section hands its space to its partner; Bots alone
+   * leaves the body empty under its header, whose chevron opens it again. Any
+   * other panel standing alone is never collapsible and draws no chevron;
+   * "collapse the sidebar" has one owner in
+   * {@link LeftPanelStore.mainCollapsedByTabId}.
    */
   readonly panelSectionCollapsedByPanelId: PanelSectionCollapsedByPanelId;
   /**
@@ -263,8 +198,11 @@ interface LeftPanelStore {
   readonly chatArchiveVisibilityByEpicId: Readonly<
     Record<string, ChatArchiveVisibility>
   >;
-  readonly artifactFilterByEpicId: Readonly<Record<string, ArtifactFilter>>;
   readonly chatSortByEpicId: Readonly<Record<string, SortMode>>;
+  // Type narrows the current session's results. Only the tree order persists.
+  readonly artifactKindsByEpicId: Readonly<
+    Record<string, readonly EpicArtifactKind[]>
+  >;
   readonly artifactSortByEpicId: Readonly<Record<string, SortMode>>;
 
   readonly getActivePanelId: (tabId: string) => RailPanelId;
@@ -324,18 +262,13 @@ interface LeftPanelStore {
     epicId: string,
     visibility: ChatArchiveVisibility,
   ) => void;
-  readonly toggleArtifactStatus: (
-    epicId: string,
-    status: ArtifactStatusFilter,
-  ) => void;
-  readonly toggleArtifactKind: (epicId: string, kind: EpicArtifactKind) => void;
-  readonly setArtifactRead: (epicId: string, read: ArtifactReadFilter) => void;
-  readonly clearArtifactFilter: (epicId: string) => void;
   readonly setChatSortField: (epicId: string, field: SortField) => void;
   readonly toggleChatSortDirection: (epicId: string) => void;
   readonly resetChatView: (epicId: string) => void;
   readonly setArtifactSortField: (epicId: string, field: SortField) => void;
   readonly toggleArtifactSortDirection: (epicId: string) => void;
+  readonly toggleArtifactKind: (epicId: string, kind: EpicArtifactKind) => void;
+  readonly clearArtifactTypeFilter: (epicId: string) => void;
   readonly resetArtifactView: (epicId: string) => void;
 }
 
@@ -385,6 +318,7 @@ function mergeLeftPanelPersistedState(
   const merged: LeftPanelStore = { ...currentState, ...persistedState };
   return {
     ...merged,
+    artifactKindsByEpicId: currentState.artifactKindsByEpicId,
     activePanelIdByTabId: storedActivePanelIds(merged.activePanelIdByTabId),
     panelSectionCollapsedByPanelId: retiredThreadsOpen(
       merged.activePanelIdByTabId,
@@ -574,9 +508,9 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       acknowledgedRootCreatePendingByEpicPanel: {},
       chatFilterByEpicId: {},
       chatArchiveVisibilityByEpicId: {},
-      artifactFilterByEpicId: {},
       chatSortByEpicId: {},
       artifactSortByEpicId: {},
+      artifactKindsByEpicId: {},
 
       getActivePanelId: (tabId) => activePanel(get(), tabId),
 
@@ -919,97 +853,6 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
         });
       },
 
-      toggleArtifactStatus: (epicId, status) => {
-        const filters = get().artifactFilterByEpicId;
-        const current = getFilterOrEmpty(
-          filters,
-          epicId,
-          EMPTY_ARTIFACT_FILTER,
-        );
-        const statuses = toggleMembership(current.statuses, status);
-        withPreferenceOperation(
-          {
-            kind: "artifact-filter",
-            epicId,
-            change: {
-              field: "statuses",
-              item: status,
-              included: statuses.includes(status),
-            },
-          },
-          () =>
-            set({
-              artifactFilterByEpicId: {
-                ...filters,
-                [epicId]: { ...current, statuses },
-              },
-            }),
-        );
-      },
-
-      toggleArtifactKind: (epicId, kind) => {
-        const filters = get().artifactFilterByEpicId;
-        const current = getFilterOrEmpty(
-          filters,
-          epicId,
-          EMPTY_ARTIFACT_FILTER,
-        );
-        const kinds = toggleMembership(current.kinds, kind);
-        withPreferenceOperation(
-          {
-            kind: "artifact-filter",
-            epicId,
-            change: {
-              field: "kinds",
-              item: kind,
-              included: kinds.includes(kind),
-            },
-          },
-          () =>
-            set({
-              artifactFilterByEpicId: {
-                ...filters,
-                [epicId]: { ...current, kinds },
-              },
-            }),
-        );
-      },
-
-      setArtifactRead: (epicId, read) => {
-        const filters = get().artifactFilterByEpicId;
-        const current = getFilterOrEmpty(
-          filters,
-          epicId,
-          EMPTY_ARTIFACT_FILTER,
-        );
-        if (current.read === read) return;
-        withPreferenceOperation(
-          { kind: "artifact-filter", epicId, change: { field: "read", read } },
-          () =>
-            set({
-              artifactFilterByEpicId: {
-                ...filters,
-                [epicId]: { ...current, read },
-              },
-            }),
-        );
-      },
-
-      clearArtifactFilter: (epicId) => {
-        const filters = get().artifactFilterByEpicId;
-        if (!Object.hasOwn(filters, epicId)) return;
-        const next = { ...filters };
-        delete next[epicId];
-        withPreferenceOperation(
-          {
-            kind: "artifact-filter",
-            epicId,
-            change: { field: "clear", resetSort: false },
-          },
-          () => set({ artifactFilterByEpicId: next }),
-        );
-      },
-
       setChatSortField: (epicId, field) => {
         set((state) => {
           const current = getFilterOrEmpty(
@@ -1108,31 +951,49 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
         });
       },
 
-      resetArtifactView: (epicId) => {
-        withPreferenceOperation(
-          {
-            kind: "artifact-filter",
+      toggleArtifactKind: (epicId, kind) => {
+        set((state) => {
+          const current = getFilterOrEmpty(
+            state.artifactKindsByEpicId,
             epicId,
-            change: { field: "clear", resetSort: true },
-          },
-          () =>
-            set((state) => {
-              const hasFilter = Object.hasOwn(
-                state.artifactFilterByEpicId,
-                epicId,
-              );
-              const hasSort = Object.hasOwn(state.artifactSortByEpicId, epicId);
-              if (!hasFilter && !hasSort) return state;
+            NO_ARTIFACT_KINDS,
+          );
+          // The index accepts a strictly ascending set of kinds.
+          const kinds = current.includes(kind)
+            ? current.filter((value) => value !== kind)
+            : [...current, kind].sort();
+          const artifactKindsByEpicId = {
+            ...state.artifactKindsByEpicId,
+            [epicId]: kinds,
+          };
+          if (kinds.length === 0) delete artifactKindsByEpicId[epicId];
+          return { artifactKindsByEpicId };
+        });
+      },
 
-              const artifactFilterByEpicId = {
-                ...state.artifactFilterByEpicId,
-              };
-              const artifactSortByEpicId = { ...state.artifactSortByEpicId };
-              delete artifactFilterByEpicId[epicId];
-              delete artifactSortByEpicId[epicId];
-              return { artifactFilterByEpicId, artifactSortByEpicId };
-            }),
-        );
+      clearArtifactTypeFilter: (epicId) => {
+        set((state) => {
+          if (!Object.hasOwn(state.artifactKindsByEpicId, epicId)) return state;
+          const artifactKindsByEpicId = { ...state.artifactKindsByEpicId };
+          delete artifactKindsByEpicId[epicId];
+          return { artifactKindsByEpicId };
+        });
+      },
+
+      resetArtifactView: (epicId) => {
+        set((state) => {
+          if (
+            !Object.hasOwn(state.artifactSortByEpicId, epicId) &&
+            !Object.hasOwn(state.artifactKindsByEpicId, epicId)
+          )
+            return state;
+
+          const artifactSortByEpicId = { ...state.artifactSortByEpicId };
+          delete artifactSortByEpicId[epicId];
+          const artifactKindsByEpicId = { ...state.artifactKindsByEpicId };
+          delete artifactKindsByEpicId[epicId];
+          return { artifactSortByEpicId, artifactKindsByEpicId };
+        });
       },
     }),
     {
@@ -1160,10 +1021,6 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
         chatArchiveVisibilityByEpicId: filterActiveByEpic(
           state.chatArchiveVisibilityByEpicId,
           (visibility) => visibility !== DEFAULT_CHAT_ARCHIVE_VISIBILITY,
-        ),
-        artifactFilterByEpicId: filterActiveByEpic(
-          state.artifactFilterByEpicId,
-          isArtifactFilterActive,
         ),
         chatSortByEpicId: filterActiveByEpic(
           state.chatSortByEpicId,
@@ -1207,15 +1064,17 @@ export function useChatArchiveVisibility(
   });
 }
 
-export function useArtifactFilter(epicId: string): ArtifactFilter {
-  return useLeftPanelStore((s) =>
-    getFilterOrEmpty(s.artifactFilterByEpicId, epicId, EMPTY_ARTIFACT_FILTER),
-  );
-}
-
 export function useChatSort(epicId: string): SortMode {
   return useLeftPanelStore((s) =>
     getFilterOrEmpty(s.chatSortByEpicId, epicId, EMPTY_CHAT_SORT),
+  );
+}
+
+export function useArtifactTypeFilter(
+  epicId: string,
+): readonly EpicArtifactKind[] {
+  return useLeftPanelStore((s) =>
+    getFilterOrEmpty(s.artifactKindsByEpicId, epicId, NO_ARTIFACT_KINDS),
   );
 }
 

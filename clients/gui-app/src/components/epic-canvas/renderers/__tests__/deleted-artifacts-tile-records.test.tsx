@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -8,6 +9,7 @@ import {
   waitFor,
   waitForElementToBeRemoved,
   within,
+  type RenderResult,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -29,6 +31,10 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { HostRpcRegistry } from "@/lib/host";
 import { makeDeletedArtifactsTileRef } from "@/stores/epics/canvas/tile-schema/deleted-artifacts-tile";
+import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { connectedIndexSession } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
 
 /*
  * The Deleted tile against a host that answers from records (2.0). The real
@@ -42,6 +48,9 @@ type Entry = {
   readonly kind: string;
 };
 
+/** The host the tab is on; a case moves it to read as another computer's tab. */
+const host = vi.hoisted(() => ({ current: "host-a" }));
+
 const state = vi.hoisted(() => ({
   /** The records page answered for each cursor. */
   pages: new Map<
@@ -53,6 +62,8 @@ const state = vi.hoisted(() => ({
   failingCursors: new Set<string | null>(),
   holdPage: null as Promise<void> | null,
   holdFirstPage: null as Promise<void> | null,
+  /** While set, a list read answers with the pages as they stand when it is sent, not when it is released. */
+  answerAtCall: false,
   revives: [] as unknown[],
   /** Every method the tile sent the host, in order. */
   methods: [] as string[],
@@ -84,14 +95,20 @@ const hostClient = vi.hoisted(() => {
       state.listCursors.push(cursor);
       if (state.failingCursors.has(cursor))
         return Promise.reject(listFailure());
+      const sentWith = state.answerAtCall
+        ? { source: "records", ...state.pages.get(cursor) }
+        : null;
       return (
         cursor === null
           ? (state.holdFirstPage ?? Promise.resolve())
           : (state.holdPage ?? Promise.resolve())
-      ).then(() => ({
-        source: "records",
-        ...state.pages.get(cursor),
-      }));
+      ).then(
+        () =>
+          sentWith ?? {
+            source: "records",
+            ...state.pages.get(cursor),
+          },
+      );
     }
     if (method === "epic.deletedArtifacts.read") {
       state.previewReads.push(params);
@@ -114,7 +131,7 @@ const hostClient = vi.hoisted(() => {
     return Promise.resolve({ kind: "unavailable", reason: "unsupported_kind" });
   };
   return {
-    getActiveHostId: () => "host-a",
+    getActiveHostId: () => host.current,
     getRequestContextUserId: () => "user-a",
     request: send,
     requestWithSignal: send,
@@ -127,7 +144,7 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => hostClient,
 }));
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
-  useTabHostId: () => "host-a",
+  useTabHostId: () => host.current,
 }));
 vi.mock("@/hooks/epic/use-deleted-artifacts-available", () => ({
   useDeletedArtifactsAvailable: () => true,
@@ -163,10 +180,17 @@ type OpenTask = {
   readonly deleted: (gone: Entry) => Promise<void>;
   /** A records restore: the journal rotates and the new snapshot lacks the row. */
   readonly restored: (back: Entry) => Promise<void>;
+  /**
+   * A records restore delivered outside `act`, so React commits what it
+   * renders on its own schedule, apart from the delivery.
+   */
+  readonly restoredUnbatched: (back: Entry) => Promise<void>;
   /** The journal rotates with the same tombstones. */
   readonly replaced: () => Promise<void>;
   /** A commit that changes only the task's title. */
   readonly retitled: (title: string) => Promise<void>;
+  /** The task's first snapshot, when the case opened it without one. */
+  readonly loadSnapshot: () => Promise<void>;
 };
 
 /**
@@ -200,6 +224,11 @@ async function openTask(deleted: readonly Entry[]): Promise<OpenTask> {
     [...tombstones.values()]
       .map((gone) => [gone.artifactId, new Date(gone.deletedAt).toISOString()])
       .sort();
+  const deliverUnbatched = async (frames: () => void): Promise<void> => {
+    frames();
+    await settle();
+    expect(held()).toEqual(expected());
+  };
   const deliver = async (frames: () => void): Promise<void> => {
     await act(async () => {
       frames();
@@ -226,9 +255,10 @@ async function openTask(deleted: readonly Entry[]): Promise<OpenTask> {
     rig.deliverStateDelta(`epoch-${String(epoch)}`, seq, changes);
   };
   rig.openLaneSockets();
-  await deliver(() => snapshot("cold"));
+  if (!deferSnapshot) await deliver(() => snapshot("cold"));
   return {
     handle: rig.handle,
+    loadSnapshot: () => deliver(() => snapshot("cold")),
     deleted: (gone) =>
       deliver(() => {
         tombstones.set(gone.artifactId, gone);
@@ -237,6 +267,11 @@ async function openTask(deleted: readonly Entry[]): Promise<OpenTask> {
       }),
     restored: (back) =>
       deliver(() => {
+        tombstones.delete(back.artifactId);
+        rotate();
+      }),
+    restoredUnbatched: (back) =>
+      deliverUnbatched(() => {
         tombstones.delete(back.artifactId);
         rotate();
       }),
@@ -256,6 +291,11 @@ async function openTask(deleted: readonly Entry[]): Promise<OpenTask> {
 
 let queryClient = createAppQueryClient();
 let task: OpenTask;
+/** The task's index session while it is read through the lane; `null` reads the projection. */
+let indexSession: ArtifactIndexSession | null = null;
+/** Whether the next task opens before its first snapshot arrives. */
+let deferSnapshot = false;
+const indexSessions: ArtifactIndexSession[] = [];
 
 beforeEach(() => {
   toast.mockReset();
@@ -265,6 +305,7 @@ beforeEach(() => {
   state.failingCursors = new Set();
   state.holdPage = null;
   state.holdFirstPage = null;
+  state.answerAtCall = false;
   state.revives = [];
   state.methods = [];
   state.previews = new Map();
@@ -279,34 +320,50 @@ beforeEach(() => {
     queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
   });
   resetNegotiatedManifests();
-  recordNegotiatedHostManifest("host-a", {
-    "epic.deletedArtifacts.list": { major: 2, minor: 0 },
-    "epic.deletedArtifacts.read": { major: 1, minor: 0 },
-    "epic.deletedArtifacts.revive": { major: 2, minor: 0 },
-  });
+  host.current = "host-a";
+  for (const hostId of ["host-a", "host-b"])
+    recordNegotiatedHostManifest(hostId, {
+      "epic.deletedArtifacts.list": { major: 2, minor: 0 },
+      "epic.deletedArtifacts.read": { major: 1, minor: 0 },
+      "epic.deletedArtifacts.revive": { major: 2, minor: 0 },
+    });
 });
 
 afterEach(() => {
   cleanup();
+  indexSession = null;
+  deferSnapshot = false;
+  for (const session of indexSessions.splice(0)) session.dispose();
   task.handle.dispose();
   queryClient.clear();
   resetNegotiatedManifests();
 });
 
-async function renderTile(deleted: readonly Entry[]): Promise<void> {
+async function renderTile(deleted: readonly Entry[]): Promise<RenderResult> {
   task = await openTask(deleted);
-  render(
-    <EpicSessionContext value={task.handle}>
-      <QueryClientProvider client={queryClient}>
-        <PaneVisibilityContext value>
-          <TabBodySelectedContext value>
-            <DeletedArtifactsTile
-              node={makeDeletedArtifactsTileRef("epic-a", "host-a")}
-            />
-          </TabBodySelectedContext>
-        </PaneVisibilityContext>
-      </QueryClientProvider>
-    </EpicSessionContext>,
+  return mountTile();
+}
+
+/** The open task's tile, drawn again from what the query cache holds. */
+function mountTile(): RenderResult {
+  return render(tileElement());
+}
+
+function tileElement(): ReactNode {
+  return (
+    <ArtifactIndexSessionContext value={indexSession}>
+      <EpicSessionContext value={task.handle}>
+        <QueryClientProvider client={queryClient}>
+          <PaneVisibilityContext value>
+            <TabBodySelectedContext value>
+              <DeletedArtifactsTile
+                node={makeDeletedArtifactsTileRef("epic-a", "host-a")}
+              />
+            </TabBodySelectedContext>
+          </PaneVisibilityContext>
+        </QueryClientProvider>
+      </EpicSessionContext>
+    </ArtifactIndexSessionContext>
   );
 }
 
@@ -331,6 +388,22 @@ const restoreIn = (element: HTMLElement): HTMLElement =>
 
 const loadMore = (): HTMLElement | null =>
   screen.queryByRole("button", { name: "Load more" });
+
+const loadMoreButton = (): HTMLElement => {
+  const button = loadMore();
+  if (button === null) throw new Error("no Load more button");
+  return button;
+};
+
+/** The task's work runs out: every delivery and read it has made has landed. */
+const idle = async (): Promise<void> => {
+  await act(async () => {
+    await task.handle.flush();
+  });
+  await act(async () => {
+    await task.handle.flush();
+  });
+};
 
 describe("the Deleted tile on records", () => {
   it("shows progress while retrying a failed refresh of a preview", async () => {
@@ -950,5 +1023,379 @@ describe("the Deleted tile on records", () => {
     const planRow = await row("Plan");
     expect(restoreIn(planRow).hasAttribute("disabled")).toBe(false);
     expect(within(planRow).queryByText(/restoring…/i)).toBeNull();
+  });
+});
+
+describe("the Deleted tile on records, off the index lane", () => {
+  it("reads a later page again after a projection change, though its first read resolves between the invalidation and the cursor reset", async () => {
+    const [newest, gone, stale, fresh] = [
+      entry("Newest", 1, "spec"),
+      entry("Gone", 2, "spec"),
+      entry("Stale", 3, "spec"),
+      entry("Fresh", 4, "spec"),
+    ];
+    state.answerAtCall = true;
+    state.pages.set(null, { entries: [newest], nextCursor: "after-newest" });
+    state.pages.set("after-newest", { entries: [stale], nextCursor: null });
+    await renderTile([gone]);
+    await find("Newest");
+    const release = Promise.withResolvers<void>();
+    state.holdPage = release.promise;
+    fireEvent.click(loadMoreButton());
+    await waitFor(() =>
+      expect(state.listCursors).toEqual([null, "after-newest"]),
+    );
+
+    // The page's answer arrives right after the tile invalidates, while
+    // React has yet to commit the reset of the cursors: the window the
+    // tile's own cancel of that read has to cover.
+    const invalidate = queryClient.invalidateQueries.bind(queryClient);
+    vi.spyOn(queryClient, "invalidateQueries").mockImplementation(
+      (filters, options) => {
+        const invalidated = invalidate(filters, options);
+        release.resolve();
+        return invalidated;
+      },
+    );
+    state.holdPage = null;
+    state.pages.set("after-newest", { entries: [fresh], nextCursor: null });
+    const actEnvironment: unknown = Reflect.get(
+      globalThis,
+      "IS_REACT_ACT_ENVIRONMENT",
+    );
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", false);
+    try {
+      await task.restoredUnbatched(gone);
+      await waitFor(() =>
+        expect(state.listCursors).toEqual([null, "after-newest", null]),
+      );
+    } finally {
+      Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", actEnvironment);
+    }
+    await waitFor(() =>
+      expect(loadMoreButton().hasAttribute("disabled")).toBe(false),
+    );
+    fireEvent.click(loadMoreButton());
+    await find("Fresh");
+
+    expect(listedTitles()).toEqual(["Newest", "Fresh"]);
+    expect(state.listCursors).toEqual([
+      null,
+      "after-newest",
+      null,
+      "after-newest",
+    ]);
+  });
+
+  it("refuses Load more while a projection change reads the first page again, then sends the cursor the new page names", async () => {
+    const [newest, older, oldest] = [
+      entry("Newest", 1, "spec"),
+      entry("Older", 2, "spec"),
+      entry("Oldest", 3, "spec"),
+    ];
+    state.pages.set(null, { entries: [newest, older], nextCursor: "after-1" });
+    await renderTile([newest, older]);
+    await find("Older");
+
+    state.pages.set(null, { entries: [newest], nextCursor: "after-2" });
+    state.pages.set("after-2", { entries: [oldest], nextCursor: null });
+    state.listCursors = [];
+    const release = Promise.withResolvers<void>();
+    state.holdFirstPage = release.promise;
+    await task.restored(older);
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+
+    expect(loadMoreButton().hasAttribute("disabled")).toBe(true);
+    fireEvent.click(loadMoreButton());
+    await idle();
+    expect(state.listCursors).toEqual([null]);
+
+    state.holdFirstPage = null;
+    release.resolve();
+    await waitFor(() =>
+      expect(loadMoreButton().hasAttribute("disabled")).toBe(false),
+    );
+    expect(listedTitles()).toEqual(["Newest"]);
+    fireEvent.click(loadMoreButton());
+    await find("Oldest");
+    expect(state.listCursors).toEqual([null, "after-2"]);
+  });
+});
+
+describe("the Deleted tile on a task whose deletions the index lane reports", () => {
+  async function openOnLane() {
+    const open = await connectedIndexSession("epic-a");
+    indexSession = open.session;
+    indexSessions.push(open.session);
+    return open;
+  }
+
+  it("lists the first page again once for each deletions cue after mount, and the projection's deleted set does not change", async () => {
+    const { lane } = await openOnLane();
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    await renderTile([]);
+    await find("Plan");
+    expect(state.listCursors).toEqual([null]);
+    const deletedBefore = task.handle.store.getState().deletedArtifacts;
+    state.listCursors = [];
+
+    act(() => lane.touchDeletions());
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+    await idle();
+    expect(state.listCursors).toEqual([null]);
+
+    act(() => lane.touchDeletions());
+    await waitFor(() => expect(state.listCursors).toEqual([null, null]));
+    await idle();
+    expect(state.listCursors).toEqual([null, null]);
+    expect(task.handle.store.getState().deletedArtifacts).toBe(deletedBefore);
+  });
+
+  it("lists nothing again for a cue already above 0 at mount, nor for an index update that leaves the cue where it is", async () => {
+    const { lane, session } = await openOnLane();
+    lane.upsert([entryOf("other", {}), entryOf("other-two", {})]);
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    await renderTile([]);
+    await find("Plan");
+    await idle();
+    expect(state.listCursors).toEqual([null]);
+
+    const cueBefore = session.store.getState().deletionsCue;
+    act(() => {
+      session.acquirePin("other", "row");
+    });
+    await waitFor(() =>
+      expect(session.store.getState().pins["other"]).toBeDefined(),
+    );
+    await idle();
+    expect(session.store.getState().deletionsCue).toBe(cueBefore);
+    expect(state.listCursors).toEqual([null]);
+
+    act(() => lane.touchDeletions());
+    await waitFor(() => expect(state.listCursors).toEqual([null, null]));
+    act(() => {
+      session.acquirePin("other-two", "row");
+    });
+    await waitFor(() =>
+      expect(session.store.getState().pins["other-two"]).toBeDefined(),
+    );
+    await idle();
+    expect(state.listCursors).toEqual([null, null]);
+  });
+
+  it("shows only the read made after a cue that came before the first page answered: the first read's answer is never shown", async () => {
+    const { lane } = await openOnLane();
+    const stale = entry("Stale", 1, "spec");
+    const fresh = entry("Fresh", 2, "spec");
+    state.answerAtCall = true;
+    state.pages.set(null, { entries: [stale], nextCursor: null });
+    const release = Promise.withResolvers<void>();
+    state.holdFirstPage = release.promise;
+    await renderTile([]);
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+
+    state.holdFirstPage = null;
+    state.pages.set(null, { entries: [fresh], nextCursor: null });
+    act(() => lane.touchDeletions());
+    await waitFor(() => expect(state.listCursors).toEqual([null, null]));
+    await find("Fresh");
+
+    release.resolve();
+    await idle();
+    expect(listedTitles()).toEqual(["Fresh"]);
+    expect(state.listCursors).toEqual([null, null]);
+  });
+
+  it("lists nothing again when the projection's snapshot first loads", async () => {
+    await openOnLane();
+    deferSnapshot = true;
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    await renderTile([]);
+    await find("Plan");
+    expect(state.listCursors).toEqual([null]);
+
+    await task.loadSnapshot();
+    await idle();
+
+    expect(state.listCursors).toEqual([null]);
+    expect(listedTitles()).toEqual(["Plan"]);
+  });
+
+  it("lists nothing when the projection's deleted set changes while the task is read through the lane", async () => {
+    await openOnLane();
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    await renderTile([]);
+    await find("Plan");
+    expect(state.listCursors).toEqual([null]);
+
+    await task.deleted(entry("Gone", 2, "spec"));
+    await idle();
+
+    expect(state.listCursors).toEqual([null]);
+    expect(listedTitles()).toEqual(["Plan"]);
+  });
+
+  describe("reopened after a cue the lane stated while it was closed", () => {
+    it("reads a new first page and shows its entries", async () => {
+      const { lane } = await openOnLane();
+      state.pages.set(null, {
+        entries: [entry("Plan", 1, "spec")],
+        nextCursor: null,
+      });
+      const view = await renderTile([]);
+      await find("Plan");
+      view.unmount();
+
+      state.pages.set(null, {
+        entries: [entry("Fresh", 2, "spec")],
+        nextCursor: null,
+      });
+      state.listCursors = [];
+      act(() => lane.touchDeletions());
+      mountTile();
+
+      await find("Fresh");
+      expect(listedTitles()).toEqual(["Fresh"]);
+      expect(state.listCursors).toEqual([null]);
+    });
+
+    it("reads nothing and shows the cached entries when the cue has not moved", async () => {
+      await openOnLane();
+      state.pages.set(null, {
+        entries: [entry("Plan", 1, "spec")],
+        nextCursor: null,
+      });
+      const view = await renderTile([]);
+      await find("Plan");
+      view.unmount();
+      state.listCursors = [];
+
+      mountTile();
+
+      await find("Plan");
+      await idle();
+      expect(state.listCursors).toEqual([]);
+    });
+  });
+
+  describe("Load more over a first page being read again", () => {
+    const [newest, older, fresh] = [
+      entry("Newest", 1, "spec"),
+      entry("Older", 2, "spec"),
+      entry("Fresh", 3, "spec"),
+    ];
+
+    async function openWithNextPage() {
+      const { lane } = await openOnLane();
+      state.pages.set(null, { entries: [newest], nextCursor: "after-newest" });
+      state.pages.set("after-newest", { entries: [older], nextCursor: null });
+      await renderTile([]);
+      await find("Newest");
+      state.listCursors = [];
+      return lane;
+    }
+
+    it("keeps the old entries, refuses Load more until the new first page answers, and then sends that page's cursor", async () => {
+      const lane = await openWithNextPage();
+      state.pages.set(null, { entries: [fresh], nextCursor: "after-fresh" });
+      state.pages.set("after-fresh", { entries: [older], nextCursor: null });
+      const release = Promise.withResolvers<void>();
+      state.holdFirstPage = release.promise;
+      act(() => lane.touchDeletions());
+      await waitFor(() => expect(state.listCursors).toEqual([null]));
+
+      expect(listedTitles()).toEqual(["Newest"]);
+      expect(loadMoreButton().hasAttribute("disabled")).toBe(true);
+      fireEvent.click(loadMoreButton());
+      await idle();
+      expect(state.listCursors).toEqual([null]);
+
+      state.holdFirstPage = null;
+      release.resolve();
+      await find("Fresh");
+      await waitFor(() =>
+        expect(loadMoreButton().hasAttribute("disabled")).toBe(false),
+      );
+      fireEvent.click(loadMoreButton());
+      await find("Older");
+      expect(state.listCursors).toEqual([null, "after-fresh"]);
+    });
+
+    it("keeps the old page, says it couldn't refresh and offers Retry, with Load more disabled and no read of the old cursor, when the new first page fails", async () => {
+      const lane = await openWithNextPage();
+      state.failingCursors.add(null);
+      act(() => lane.touchDeletions());
+
+      await screen.findByText("Couldn't refresh deleted artifacts.");
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(listedTitles()).toEqual(["Newest"]);
+      expect(loadMoreButton().hasAttribute("disabled")).toBe(true);
+      fireEvent.click(loadMoreButton());
+      await idle();
+      expect(state.listCursors).not.toContain("after-newest");
+
+      state.failingCursors.clear();
+      state.pages.set(null, { entries: [fresh], nextCursor: "after-fresh" });
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await find("Fresh");
+      expect(listedTitles()).toEqual(["Fresh"]);
+      await waitFor(() =>
+        expect(loadMoreButton().hasAttribute("disabled")).toBe(false),
+      );
+    });
+
+    it("drops a later page of an earlier generation, and lists only the new first page until Load more", async () => {
+      const lane = await openWithNextPage();
+      fireEvent.click(loadMoreButton());
+      await find("Older");
+      expect(listedTitles()).toEqual(["Newest", "Older"]);
+      expect(state.listCursors).toEqual(["after-newest"]);
+
+      state.pages.set(null, { entries: [fresh], nextCursor: "after-newest" });
+      state.listCursors = [];
+      act(() => lane.touchDeletions());
+      await find("Fresh");
+      await idle();
+
+      expect(listedTitles()).toEqual(["Fresh"]);
+      expect(state.listCursors).toEqual([null]);
+      fireEvent.click(loadMoreButton());
+      await find("Older");
+      expect(listedTitles()).toEqual(["Fresh", "Older"]);
+      expect(state.listCursors).toEqual([null, "after-newest"]);
+    });
+  });
+});
+
+describe("the Deleted tile when a read of the first page fails with nothing to keep", () => {
+  it("shows the error view, not a records layout, when the first read of the tile fails", async () => {
+    state.failingCursors.add(null);
+    await renderTile([]);
+
+    await screen.findByText("Couldn't load deleted artifacts.");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(
+      screen.queryByText("Couldn't refresh deleted artifacts."),
+    ).toBeNull();
+  });
+
+  it("does not show another host's page when the read on this host fails", async () => {
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    const view = await renderTile([]);
+    await find("Plan");
+
+    host.current = "host-b";
+    state.failingCursors.add(null);
+    view.rerender(tileElement());
+
+    await screen.findByText("Couldn't load deleted artifacts.");
+    expect(
+      screen.queryByRole("button", { name: "Preview deleted artifact Plan" }),
+    ).toBeNull();
   });
 });

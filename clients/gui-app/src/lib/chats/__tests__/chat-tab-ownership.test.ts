@@ -36,6 +36,11 @@ import {
   useAppLocalNotificationsStore,
 } from "@/stores/notifications/app-local-notifications-store";
 import { cloudRowOwnedBy } from "./cloud-row-fixtures";
+import {
+  SAVED_BOT_MARK,
+  savedMarkOf,
+  tileSavedWithMark,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 
 const EPIC_ID = "epic-moved-owner";
 const CHAT_ID = "chat-moved-owner";
@@ -465,6 +470,30 @@ describe("replaceMovedChatTabsInEpic", () => {
       });
     },
   );
+
+  it("keeps the remembered mark on the tab that replaces a moved bot's", () => {
+    const tab = openTaskTab(
+      [tileSavedWithMark(chatTab("inst-source", OLD_HOST), SAVED_BOT_MARK)],
+      "inst-source",
+    );
+
+    replaceMovedChatTabsInEpic({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      ownerHostId: NEW_HOST,
+      sourceHostId: OLD_HOST,
+      ownerUserId: undefined,
+      name: undefined,
+    });
+
+    const [swapped] = tab.pane().tabInstanceIds;
+    const tiles = Object.values(
+      useEpicCanvasStore.getState().canvasByTabId,
+    ).flatMap((canvas) => Object.values(canvas?.tilesByInstanceId ?? {}));
+    expect(
+      savedMarkOf(tiles.find((tile) => tile?.instanceId === swapped)),
+    ).toMatchObject({ kind: "bot" });
+  });
 
   function moveTabsBackTo(ownerHostId: string): void {
     replaceMovedChatTabsInEpic({

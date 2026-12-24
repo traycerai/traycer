@@ -41,6 +41,8 @@ interface FactoryDashboardProps {
   /** `null` while the task's configuration is unread or unreadable. */
   readonly config: FactoryDashboardConfig | null;
   readonly widgets: readonly DashboardWidgetConfig[];
+  /** The button that toggles widget selection, drawn beside the filter. */
+  readonly requestTool: ReactNode;
   readonly itemsSupported: boolean;
   /** `host.work.items.read`: work rows open into their history. */
   readonly readSupported: boolean;
@@ -84,40 +86,47 @@ export function FactoryDashboard(props: FactoryDashboardProps): ReactNode {
   };
   return (
     <div className="flex flex-col gap-3" data-testid="factory-dashboard">
-      {target !== null ? (
+      <div className="flex flex-wrap items-center gap-2">
+        {target !== null ? (
+          <div
+            className={
+              target.selecting
+                ? "flex min-w-0 flex-1 flex-wrap items-center gap-2"
+                : "hidden"
+            }
+          >
+            <span role="status" className="flex-1 text-ui-sm text-primary">
+              Select a widget or the whole dashboard.
+            </span>
+            <DashboardRequest widget={null} />
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={target.cancelSelection}
+            >
+              Cancel
+            </Button>
+          </div>
+        ) : null}
         <div
           className={
-            target.selecting ? "flex flex-wrap items-center gap-2" : "hidden"
+            target?.selecting
+              ? "hidden"
+              : "flex min-w-0 flex-1 flex-wrap items-center gap-2"
           }
         >
-          <span role="status" className="flex-1 text-ui-sm text-primary">
-            Select a widget or the whole dashboard.
-          </span>
-          <DashboardRequest widget={null} />
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={target.cancelSelection}
-          >
-            Cancel
-          </Button>
+          <FactoryLabelFilter labels={labelFilter} onChange={setLabelFilter} />
+          <FreshnessNote
+            note={freshnessNote(factoryFreshness(answered.results.values()))}
+          />
+          <RestoreDefaults
+            client={props.client}
+            config={props.config}
+            hostId={props.hostId}
+          />
         </div>
-      ) : null}
-      <div
-        className={
-          target?.selecting ? "hidden" : "flex flex-wrap items-center gap-2"
-        }
-      >
-        <FactoryLabelFilter labels={labelFilter} onChange={setLabelFilter} />
-        <FreshnessNote
-          note={freshnessNote(factoryFreshness(answered.results.values()))}
-        />
-        <RestoreDefaults
-          client={props.client}
-          config={props.config}
-          hostId={props.hostId}
-        />
+        {props.requestTool}
       </div>
       {widgets.length === 0 ? (
         <p className="text-muted-foreground">
@@ -205,6 +214,7 @@ function DashboardWidget(
           window={props.metricsWindow}
           failed={props.metricsFailed}
           tooManyLabels={plan.tooManyLabels.has(widget.widgetId)}
+          hiddenByLabels={plan.hiddenByLabels.has(widget.widgetId)}
           labelFilterActive={labelFilterActive}
         />
       );

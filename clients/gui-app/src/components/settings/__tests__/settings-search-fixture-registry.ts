@@ -365,6 +365,20 @@ export const SETTINGS_SEARCH_FIXTURES = [
       },
     ],
   },
+  // All three of Sandboxes' tab triggers render in every state of the page's
+  // reads, so one shell is enough, and they land with no usable host. The page
+  // reads the runner host for the team's usage link, hence the one it is
+  // mounted with.
+  {
+    section: "sandboxes",
+    hostScope: "connecting",
+    shells: [
+      {
+        name: "a host still connecting",
+        context: { ...NO_BRIDGES, runnerHost: createFakeRunnerHost({}) },
+      },
+    ],
+  },
 ] as const satisfies ReadonlyArray<SettingsSearchFixture>;
 
 /** The sections the executor must know how to mount. */

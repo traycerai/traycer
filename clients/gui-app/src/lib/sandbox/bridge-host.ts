@@ -5,10 +5,6 @@ import {
   type CanvasZoomGesture,
 } from "./canvas-bridge";
 import {
-  parseCanvasSiblingLayout,
-  type CanvasSiblingLayout,
-} from "./canvas-layout-bridge";
-import {
   canvasRecord,
   parseCanvasBox,
   parseCanvasElement,
@@ -173,7 +169,10 @@ export interface SandboxBridgeEvents {
   readonly onPageError?: (error: CanvasPageError) => void;
   readonly onRelativeLink?: (href: string) => void;
   /** Only from the proven page of a served plain-html artifact. */
-  readonly onArtifactLink?: (link: SandboxArtifactLink) => void;
+  readonly onArtifactLink?: (
+    link: SandboxArtifactLink,
+    documentSignal: AbortSignal,
+  ) => void;
   /** A video in the proven page took the floating picture-in-picture window. */
   readonly onPictureInPictureEntered?: () => void;
   /**
@@ -529,6 +528,7 @@ export class SandboxBridgeHost {
   private readies = 0;
   /** Documents begun so far; also tells one page's ping from the next's. */
   private documents = 1;
+  private artifactLinkLifetime = new AbortController();
   private canvasDocumentUrl: string | null = null;
   private canvasReload: {
     readonly url: string;
@@ -543,6 +543,7 @@ export class SandboxBridgeHost {
   /** This frame's claim on {@link linkConfirmOwner}. */
   private readonly linkConfirmKey = {};
   private loadWatchdog: number | null = null;
+  private waitingOffScreen = false;
   private pageHandshakeTimer: number | null = null;
   private readonly queuedNotifications: { method: string; params: unknown }[] =
     [];
@@ -666,6 +667,31 @@ export class SandboxBridgeHost {
     );
   }
 
+  /** Takes back a stamped tid that its source never got. */
+  unstampTid(params: { readonly tid: string }): Promise<boolean> {
+    return this.canvasRequest("unstamp-tid", params).then(
+      (result) => result?.unstamped === true,
+    );
+  }
+
+  /**
+   * Has the page take in a text its file has by now: one of the element's own
+   * text nodes, while it reads `before`, the element's id and the shifts of all
+   * that comes after. Null `marker` finds the element by the id.
+   */
+  setText(params: {
+    readonly marker: number | null;
+    readonly tid: string;
+    readonly index: number;
+    readonly before: string;
+    readonly after: string;
+    readonly shifts: readonly { readonly at: number; readonly delta: number }[];
+  }): Promise<boolean> {
+    return this.canvasRequest("set-text", params).then(
+      (result) => result?.changed === true,
+    );
+  }
+
   /** Moves live source markers past an adopted splice by its length delta. */
   shiftMarkers(params: {
     readonly at: number;
@@ -673,14 +699,6 @@ export class SandboxBridgeHost {
   }): Promise<boolean> {
     return this.canvasRequest("shift-markers", params).then(
       (result) => result?.shifted === true,
-    );
-  }
-
-  siblingLayout(
-    locator: CanvasElementLocator,
-  ): Promise<CanvasSiblingLayout | null> {
-    return this.canvasRequest("sibling-layout", locator).then((result) =>
-      parseCanvasSiblingLayout(result?.layout),
     );
   }
 
@@ -887,6 +905,7 @@ export class SandboxBridgeHost {
    */
   private armLoadWatchdog(): void {
     this.clearTimer(this.loadWatchdog);
+    if (this.waitingOffScreen) return;
     const timer = window.setTimeout(() => {
       this.timers.delete(timer);
       this.loadWatchdog = null;
@@ -917,6 +936,8 @@ export class SandboxBridgeHost {
   private beginPage(): void {
     this.documents += 1;
     this.phase = "delivered";
+    this.cancelArtifactLinkReads();
+    this.artifactLinkLifetime = new AbortController();
     this.earlyError = false;
     this.initialized = false;
     this.crashed = false;
@@ -1054,6 +1075,35 @@ export class SandboxBridgeHost {
     return true;
   }
 
+  /** Retires link clicks as soon as the frame starts leaving this document. */
+  cancelArtifactLinkReads(): void {
+    this.artifactLinkLifetime.abort();
+  }
+
+  /**
+   * A page loading out of sight behind the one it replaces may take as long as
+   * it needs: only a page the reader is looking at is called crashed for never
+   * finishing its load or not answering, so its health is asked once it is on
+   * screen.
+   */
+  setWaitingOffScreen(waiting: boolean): void {
+    this.waitingOffScreen = waiting;
+    if (waiting) this.clearTimer(this.loadWatchdog);
+    else if (this.status === "ready") this.checkHealth();
+  }
+
+  /**
+   * The served document proved itself, its frame finished loading it, and no
+   * query navigation is about to load another in its place.
+   */
+  documentSettled(): boolean {
+    return (
+      this.status === "ready" &&
+      this.canvasReload === null &&
+      this.loads >= this.documents
+    );
+  }
+
   /** Stable for in-place edits, invalidated by a new page or teardown. */
   servedDocumentGeneration(): number | null {
     return this.phase === "disposed" ? null : this.documents;
@@ -1177,6 +1227,7 @@ export class SandboxBridgeHost {
   dispose(): void {
     if (this.phase === "disposed") return;
     this.phase = "disposed";
+    this.cancelArtifactLinkReads();
     for (const timer of this.timers) window.clearTimeout(timer);
     this.timers.clear();
     this.dropPageActivity();
@@ -1319,11 +1370,14 @@ export class SandboxBridgeHost {
     }
     const page = parseArtifactAddress(params.page);
     if (page === null) return;
-    this.options.events.onArtifactLink?.({
-      href: params.href,
-      pagePath: page.path,
-      pageUrl: params.page,
-    });
+    this.options.events.onArtifactLink?.(
+      {
+        href: params.href,
+        pagePath: page.path,
+        pageUrl: params.page,
+      },
+      this.artifactLinkLifetime.signal,
+    );
   }
 
   /** Only the page that proved itself with the armed nonce reports these. */
@@ -1571,6 +1625,10 @@ export class SandboxBridgeHost {
         params: missed,
       });
     }
+    if (!this.waitingOffScreen) this.checkHealth();
+  }
+
+  private checkHealth(): void {
     const pinged = this.documents;
     this.request("ping", {}, PING_TIMEOUT_MS, (answered) => {
       // The reader may have moved on: the next page is not the one that hung.
@@ -1589,6 +1647,7 @@ export class SandboxBridgeHost {
   private markCrashed(): void {
     if (this.crashed || this.phase === "disposed") return;
     this.crashed = true;
+    this.cancelArtifactLinkReads();
     this.options.events.onStatus("crashed");
   }
 

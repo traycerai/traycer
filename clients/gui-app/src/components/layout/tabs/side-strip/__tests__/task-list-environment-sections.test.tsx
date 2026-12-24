@@ -1,5 +1,6 @@
 import { StrictMode, type ReactNode } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -64,6 +65,12 @@ vi.mock(
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => ({ getActiveHostId: () => null }),
+}));
+// The task hover card reads its host's client through this module. The real
+// `@/lib/host` index imports it too, so whether it sees the mock above depends
+// on which module loads `@/lib/host` first; mocking it directly does not.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
 }));
 vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
   const actual =
@@ -132,19 +139,52 @@ afterEach(() => {
 });
 
 describe("grouped by Task / Factory", () => {
-  it("draws a lone Tasks section as collapsible and hides its rows when collapsed", async () => {
-    openTabs(
-      [epicTab("a"), epicTab("t1"), epicTab("s")],
-      [mine("a"), inTeam("t1"), sharedWithMe("s")],
-      "a",
-    );
-    useSideTabStripStore.setState({ foldedSectionKeys: ["tasks"] });
-    await renderList();
+  it.each([
+    { title: "Tasks", key: "tasks", listed: mine("a") },
+    { title: "Factories", key: "factories", listed: mineFactory("a") },
+  ])(
+    "draws a lone $title section under its own heading, which folds it",
+    async ({ title, key, listed }) => {
+      openTabs([epicTab("a")], [listed], "a");
+      await renderList();
 
-    expect(sectionKeys()).toEqual(["tasks"]);
-    const toggle = screen.getByRole("button", { name: "Tasks, 3" });
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(rowsOf("tasks")).toEqual([]);
+      expect(screen.getByTestId("task-list-header").textContent).toBe("Tabs1");
+      const toggle = screen.getByRole("button", { name: `${title}, 1` });
+      expect(rowsOf(key)).toEqual([[key, "tab-epic-a"]]);
+
+      fireEvent.click(toggle);
+      expect(rowsOf(key)).toEqual([]);
+    },
+  );
+
+  it("keeps a focused row's node as the second kind comes and goes", async () => {
+    openTabs([epicTab("t1")], [mine("t1")], "t1");
+    const { rerender } = render(<Mount />);
+    await screen.findByRole("tablist", { name: "Open tabs" });
+    const row = screen.getByTestId("tab-epic-t1");
+    act(() => row.focus());
+
+    act(() => {
+      openTabs(
+        [epicTab("t1"), epicTab("f1")],
+        [mine("t1"), mineFactory("f1")],
+        "t1",
+      );
+    });
+    rerender(<Mount />);
+
+    expect(toggleOf("Factories")).toBeTruthy();
+    expect(toggleOf("Tasks")).toBeTruthy();
+    expect(screen.getByTestId("tab-epic-t1")).toBe(row);
+    expect(document.activeElement).toBe(row);
+
+    act(() => {
+      openTabs([epicTab("t1")], [mine("t1")], "t1");
+    });
+    rerender(<Mount />);
+
+    expect(screen.getByTestId("tab-epic-t1")).toBe(row);
+    expect(document.activeElement).toBe(row);
   });
 
   it("stacks Factories and Tasks with a split resize handle and allows collapsing one or all sections", async () => {

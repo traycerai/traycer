@@ -1,4 +1,6 @@
+import { useState } from "react";
 import {
+  keepPreviousData,
   queryOptions,
   useQuery,
   useQueryClient,
@@ -10,13 +12,18 @@ import {
   readGitlabProjectChoices,
   readGitlabProjects,
   saveGitlabProjects,
+  searchGitlabProjects,
 } from "@traycer-clients/shared/environment/configuration-gitlab-projects";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
-import type {
-  GitlabProjectChoicesResponse,
-  GitlabProjectsResponse,
-  GitlabProjectsSaveBody,
+import {
+  gitlabProjectSearchTextSchema,
+  type GitlabFoundProject,
+  type GitlabProjectChoicesResponse,
+  type GitlabProjectsResponse,
+  type GitlabProjectsSaveBody,
+  type GitlabProjectsSaveResponse,
 } from "@traycer/protocol/environment/gitlab-projects";
+import { refreshGitlabProjectReads } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
 import {
@@ -25,6 +32,7 @@ import {
   useEnvironmentCloud,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
+import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { environmentQueryKeys } from "@/lib/query-keys";
@@ -34,6 +42,9 @@ import {
 } from "@/stores/auth/auth-store";
 
 export const GITLAB_PROJECTS_SAVE_FAILED = "Couldn't save. Try again.";
+/** How long typing rests before GitLab is asked. */
+const SEARCH_PAUSE_MS = 300;
+const NONE_FOUND: readonly GitlabFoundProject[] = [];
 
 /** Under the connector list's key, so whatever reads that list again reads this too. */
 function gitlabProjectsKey(environmentId: string, viewerId: string) {
@@ -124,6 +135,62 @@ export function useGitlabProjectChoicesQuery(
   );
 }
 
+/**
+ * What GitLab has beyond an open list for the text in its search box. Empty
+ * while nothing is known, so a list that can't be searched stays as it is. The
+ * server decides what matches. Until it has answered this text, the last answer
+ * stands for the projects whose path contains the text.
+ */
+export function useFoundGitlabProjects(
+  environmentId: string,
+  list: Pick<GitlabProjectChoicesResponse, "handle" | "more">,
+  text: string,
+): readonly GitlabFoundProject[] {
+  const source = useEnvironmentCloud();
+  const viewerId = useCloudChatViewerId();
+  const allowed = useCloudReadAllowed();
+  const { handle } = list;
+  const search = useDebouncedValue(text, SEARCH_PAUSE_MS);
+  const [searchable, setSearchable] = useState(list.more);
+  const found = useQuery(
+    // `source` is the sign-in of the viewer the key already names.
+    // eslint-disable-next-line @tanstack/query/exhaustive-deps
+    queryOptions({
+      queryKey: [
+        ...environmentQueryKeys.gitlabProjectChoices(environmentId, viewerId),
+        handle,
+        search,
+      ],
+      meta: signInReadMeta(viewerId, null),
+      retry: false,
+      staleTime: Infinity,
+      gcTime: 0,
+      placeholderData: keepPreviousData,
+      enabled:
+        source !== null &&
+        allowed &&
+        searchable &&
+        gitlabProjectSearchTextSchema.safeParse(search).success,
+      queryFn: ({ signal }) => {
+        if (source === null)
+          throw new EnvironmentCloudError("no_response", "No sign-in");
+        return searchGitlabProjects(
+          source(),
+          environmentId,
+          { handle, search },
+          signal,
+        );
+      },
+    }),
+  );
+  if (searchable && found.data === null) setSearchable(false);
+  const projects = found.data ?? NONE_FOUND;
+  // The box is ahead of the question while someone types.
+  return search === text && !found.isPlaceholderData
+    ? projects
+    : projects.filter(({ name }) => name.toLowerCase().includes(text));
+}
+
 interface GitlabProjectsSave {
   readonly environmentId: string;
   readonly body: GitlabProjectsSaveBody;
@@ -132,12 +199,12 @@ interface GitlabProjectsSave {
 /** `mayWrite` is asked again just before the request leaves. */
 export function useGitlabProjectsSave(
   mayWrite: () => boolean,
-): UseMutationResult<GitlabProjectsResponse, Error, GitlabProjectsSave> {
+): UseMutationResult<GitlabProjectsSaveResponse, Error, GitlabProjectsSave> {
   const queries = useQueryClient();
   const press = useCloudSavePress();
   const viewerId = useCloudChatViewerId();
   return usePressCapturedMutation<
-    GitlabProjectsResponse,
+    GitlabProjectsSaveResponse,
     Error,
     GitlabProjectsSave,
     PressedCloudSave
@@ -157,6 +224,7 @@ export function useGitlabProjectsSave(
         },
       ),
     onSuccess: async (answer, save) => {
+      if ("inUse" in answer) return;
       const key = gitlabProjectsKey(save.environmentId, viewerId);
       // A count read sent before the save would put the old number back.
       await queries.cancelQueries({ queryKey: key });
@@ -170,6 +238,10 @@ export function useGitlabProjectsSave(
           ? connectorServicesScopeKey(save.environmentId, viewerId)
           : gitlabProjectsKey(save.environmentId, viewerId),
       });
+    },
+    onSettled: (answer) => {
+      if (answer === undefined || !("inUse" in answer))
+        void refreshGitlabProjectReads(queries);
     },
   });
 }

@@ -3,8 +3,8 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  byAgent,
   SkillStoreShell,
-  byBot,
   findListRow,
   historyVersion,
   listedSkill,
@@ -81,8 +81,7 @@ describe("the marks beside an opened skill's name", () => {
     ).toBeTruthy();
     await user.click(pill);
 
-    const source = await screen.findByRole("dialog", { name: "base-skill" });
-    expect(within(source).getByText("What base-skill does.")).toBeTruthy();
+    await screen.findByRole("dialog", { name: "base-skill" });
     expect(screen.queryByRole("dialog", { name: "the-copy" })).toBeNull();
   });
 
@@ -102,6 +101,37 @@ describe("the marks beside an opened skill's name", () => {
     ).toBeNull();
   });
 
+  it("names the team first on its skill in Personal, as the list's Source does, and not on the team's own page", async () => {
+    const imported = skill("imported", {
+      inUse: {
+        version: "imported-v1",
+        name: "imported",
+        description: null,
+        places: [{ kind: "all_users" }],
+        changedAt: Date.now() - 600_000,
+      },
+      source: { kind: "repo", label: "acme/skills", customized: false },
+    });
+    mountSkillsPage(shellOf(imported), "personal", "admin");
+    const user = userEvent.setup();
+    await user.click(await findListRow("imported"));
+    const inPersonal = await screen.findByRole("dialog", { name: "imported" });
+
+    const team = within(inPersonal).getByText("Acme");
+    expect(
+      team.compareDocumentPosition(
+        within(inPersonal).getByText("From acme/skills"),
+      ),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    unmountSkillsPage();
+    mountSkillsPage(shellOf(imported), "team", "admin");
+    await user.click(await findListRow("imported"));
+    const inTeam = await screen.findByRole("dialog", { name: "imported" });
+    expect(within(inTeam).getByText("From acme/skills")).toBeTruthy();
+    expect(within(inTeam).queryByText("Acme")).toBeNull();
+  });
+
   it("shows no mark on a skill that is not a copy and is not a built-in", async () => {
     mountSkillsPage(shellOf(skill("plain", {})), "team", "admin");
     const user = userEvent.setup();
@@ -115,7 +145,7 @@ describe("the marks beside an opened skill's name", () => {
   });
 });
 
-describe("the line under an opened skill's description when a change waits", () => {
+describe("the line under an opened skill's name when a change waits", () => {
   function withWaitingChange(reviewer: boolean): SkillStoreShell {
     const shell = shellOf(
       skill("notes", {
@@ -125,7 +155,8 @@ describe("the line under an opened skill's description when a change waits", () 
           waitingChange({
             version: "w1",
             name: "notes",
-            by: byBot("Scribe"),
+            // A worker of Scribe's, shown as Scribe.
+            by: byAgent({}),
           }),
         ],
       }),

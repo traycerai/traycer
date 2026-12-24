@@ -15,6 +15,7 @@ import {
   HostReportedSessionsList,
   SandboxSessionPillBadge,
 } from "@/components/hosts/sandbox-reported-sessions";
+import { SandboxPeriodInput } from "@/components/hosts/sandbox-period-input";
 import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -29,13 +30,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
@@ -52,7 +46,11 @@ import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import { useSandboxSessionReport } from "@/hooks/sandboxes/use-sandbox-session-report";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
-import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import {
+  suspendAnywayTarget,
+  suspendTarget,
+  useSandboxOperation,
+} from "@/hooks/sandboxes/use-sandbox-operation";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
   SANDBOX_SESSIONS_CAPTION,
@@ -66,24 +64,24 @@ import { useSampledNow } from "@/lib/relative-time";
 import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   SANDBOX_DEFAULT_RESTING_MINUTES,
+  SANDBOX_PERIOD_LABEL,
   configurationCopy,
   formatSandboxDate,
-  sandboxIdleRefusal,
   sandboxPeriodDraft,
   sandboxPeriodMinutes,
-  sandboxRestingRefusal,
+  sandboxPeriodRefusal,
   sandboxRetentionIsWithdrawn,
   sandboxSessionPills,
   sandboxSessionsLine,
   sandboxVisibleName,
   type SandboxPageConfiguration,
-  type SandboxPeriodDraft,
-  type SandboxPeriodUnit,
   type SandboxSessionReport,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
+import { suspendAskedSessions } from "@/lib/sandboxes/suspend-asked-sessions";
 import {
   KEEP_THIS_SANDBOX,
+  WAKE_STRING_MEMORY,
   alreadyDestroyedLine,
   configurationLabel,
   keepPreviewLine,
@@ -212,6 +210,8 @@ const VERB_SESSIONS_CAPTION =
 function VerbConfirmDialog(
   props: SandboxNamedDialogProps & {
     readonly verb: "suspend" | "stop" | "force-suspend";
+    /** The open sessions a Suspend asks about, when it names them all. */
+    readonly askedSessions?: readonly string[];
     readonly title: string;
     readonly outcome: string;
     readonly caption: string;
@@ -267,10 +267,14 @@ function VerbConfirmDialog(
               const action = props.verb;
               if (action !== "force-suspend") {
                 props.onOpenChange(false);
-                verb.mutate(action, {
-                  onSuccess: (outcome) =>
-                    toastSandboxVerbOutcome(action, outcome, props.name),
-                });
+                const { askedSessions } = props;
+                verb.mutate(
+                  askedSessions === undefined ? action : { askedSessions },
+                  {
+                    onSuccess: (outcome) =>
+                      toastSandboxVerbOutcome(action, outcome, props.name),
+                  },
+                );
                 return;
               }
               const release = slot.take("submit");
@@ -308,30 +312,18 @@ export function SuspendAnywayAction(props: {
 }): ReactNode {
   const { sandbox } = props;
   const list = useSandboxList(false);
-  const listed = list.data?.sandboxes.find((row) => row.id === sandbox.id);
-  if (
-    list.isError ||
-    listed?.state !== "awake" ||
-    listed.hostId !== sandbox.hostId ||
-    listed.environmentId !== sandbox.environmentId ||
-    listed.lastTransitionAt !== sandbox.lastTransitionAt ||
-    listed.frozen ||
-    listed.updating ||
-    listed.os !== "linux" ||
-    listed.kind === "automation"
-  )
-    return null;
-  return (
-    <ConfirmBusySuspend
-      key={JSON.stringify([
-        listed.id,
-        listed.hostId,
-        listed.environmentId,
-        listed.lastTransitionAt,
-      ])}
-      sandbox={listed}
-    />
+  const targetOf = (summary: SandboxSummary | undefined) =>
+    suspendAnywayTarget({
+      summary,
+      offered: true,
+      listFailed: list.isError,
+    });
+  const listed = targetOf(
+    list.data?.sandboxes.find((row) => row.id === sandbox.id),
   );
+  // The list may have moved on from what the surface shows.
+  if (listed === null || listed.key !== targetOf(sandbox)?.key) return null;
+  return <ConfirmBusySuspend key={listed.key} sandbox={listed.sandbox} />;
 }
 
 function ConfirmBusySuspend({
@@ -340,40 +332,97 @@ function ConfirmBusySuspend({
   readonly sandbox: SandboxSummary;
 }): ReactNode {
   const [open, setOpen] = useState(false);
-  const storage = storageCredits(useDialogConfiguration(sandbox));
   return (
     <>
-      <Button
-        type="button"
-        variant="link"
-        size="inline-xs"
-        onClick={() => setOpen(true)}
-      >
-        Suspend anyway
-      </Button>
-      <VerbConfirmDialog
+      <SuspendAnywayButton onClick={() => setOpen(true)} />
+      <SandboxSuspendAnywayDialog
         sandbox={sandbox}
-        name={sandbox.displayName}
         open={open}
         onOpenChange={setOpen}
-        verb="force-suspend"
-        title={`Suspend ${sandbox.displayName} anyway?`}
-        outcome="This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost."
-        caption={
-          storage === null
-            ? "Storage charges continue while suspended."
-            : `Storage uses ${storage} while suspended.`
-        }
-        actionLabel="Suspend anyway"
       />
     </>
   );
+}
+
+export function SuspendAnywayButton(props: {
+  readonly onClick: () => void;
+}): ReactNode {
+  return (
+    <Button
+      type="button"
+      variant="link"
+      size="inline-xs"
+      onClick={props.onClick}
+    >
+      Suspend anyway
+    </Button>
+  );
+}
+
+function suspendAnywayCopy(
+  sandbox: SandboxSummary,
+  storage: string | null,
+  wake: string | null,
+) {
+  return {
+    title: `Suspend ${sandbox.displayName} anyway?`,
+    // Sessions carry on only where a Suspend keeps their memory.
+    outcome:
+      wake === WAKE_STRING_MEMORY
+        ? "Agents and terminals pause and carry on after Resume. If their memory can't be restored, they stop and unsaved work is lost."
+        : "This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost.",
+    caption:
+      storage === null
+        ? "Storage charges continue while suspended."
+        : `Storage uses ${storage} while suspended.`,
+    actionLabel: "Suspend anyway",
+  };
+}
+
+export function SandboxSuspendAnywayDialog(
+  props: SandboxDialogProps,
+): ReactNode {
+  const { sandbox } = props;
+  const wake = useSandboxWakeString(sandbox);
+  const storage = storageCredits(useDialogConfiguration(sandbox));
+  return (
+    <VerbConfirmDialog
+      {...props}
+      name={sandbox.displayName}
+      verb="force-suspend"
+      {...suspendAnywayCopy(sandbox, storage, wake)}
+    />
+  );
+}
+
+/** The sessions this Suspend can ask about by name; `null` when it can't. */
+function useAskedSessions(
+  sandbox: SandboxSummary,
+  open: boolean,
+): readonly string[] | null {
+  const report = useDialogSessions(sandbox, open);
+  if (report.kind !== "live" || suspendTarget(sandbox, true) === null)
+    return null;
+  const asked = suspendAskedSessions(report.sessions, report.shells);
+  return asked === null || asked.length === 0 ? null : asked;
 }
 
 export function SandboxSuspendDialog(props: SandboxDialogProps): ReactNode {
   const configuration = useDialogConfiguration(props.sandbox);
   const wake = useSandboxWakeString(props.sandbox);
   const storage = storageCredits(configuration);
+  const askedSessions = useAskedSessions(props.sandbox, props.open);
+  if (askedSessions !== null) {
+    return (
+      <VerbConfirmDialog
+        {...props}
+        name={props.sandbox.displayName}
+        verb="suspend"
+        askedSessions={askedSessions}
+        {...suspendAnywayCopy(props.sandbox, storage, wake)}
+      />
+    );
+  }
   const outcome = [
     wake === null ? null : `${wake}.`,
     "Finish or stop running agent turns and shells before suspending.",
@@ -858,76 +907,6 @@ function RenameForm(props: {
   );
 }
 
-const UNIT_LABEL: Record<SandboxPeriodUnit, string> = {
-  minutes: "minutes",
-  hours: "hours",
-  days: "days",
-};
-
-/** A number and a unit, the way every period on these pages is entered. */
-export function SandboxPeriodField(props: {
-  readonly label: string;
-  readonly draft: SandboxPeriodDraft;
-  readonly placeholder: string;
-  readonly disabled: boolean;
-  readonly refusal: string | null;
-  readonly testId: string;
-  readonly onChange: (draft: SandboxPeriodDraft) => void;
-}): ReactNode {
-  const inputId = useId();
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={inputId}>{props.label}</Label>
-      <div className="flex min-w-0 gap-2">
-        <Input
-          id={inputId}
-          inputMode="numeric"
-          value={props.draft.value}
-          placeholder={props.placeholder}
-          disabled={props.disabled}
-          aria-invalid={props.refusal !== null}
-          data-testid={`${props.testId}-value`}
-          onChange={(event) =>
-            props.onChange({ ...props.draft, value: event.target.value })
-          }
-        />
-        <Select
-          value={props.draft.unit}
-          disabled={props.disabled}
-          onValueChange={(unit) => {
-            if (unit === "minutes" || unit === "hours" || unit === "days") {
-              props.onChange({ ...props.draft, unit });
-            }
-          }}
-        >
-          <SelectTrigger
-            className="w-32 shrink-0"
-            aria-label={`${props.label} unit`}
-            data-testid={`${props.testId}-unit`}
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {(Object.keys(UNIT_LABEL) as SandboxPeriodUnit[]).map((unit) => (
-              <SelectItem key={unit} value={unit}>
-                {UNIT_LABEL[unit]}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-      {props.refusal === null ? null : (
-        <p
-          className="text-ui-xs text-destructive"
-          data-testid={`${props.testId}-refusal`}
-        >
-          {props.refusal}
-        </p>
-      )}
-    </div>
-  );
-}
-
 export function SandboxIdleSettingsDialog(
   props: SandboxDialogProps,
 ): ReactNode {
@@ -968,6 +947,7 @@ function IdleSettingsForm(props: {
     readonly destroyAfterRestingMinutes: number | null;
   }) => void;
 }): ReactNode {
+  const ids = useId();
   const now = useSampledNow();
   const [idle, setIdle] = useState(() =>
     sandboxPeriodDraft(
@@ -979,18 +959,19 @@ function IdleSettingsForm(props: {
   );
   const idleMinutes = sandboxPeriodMinutes(idle);
   const restingMinutes = sandboxPeriodMinutes(resting);
-  const idleRefusal = sandboxIdleRefusal(idleMinutes);
-  const restingRefusal = sandboxRestingRefusal(restingMinutes);
   const restingChanged =
     restingMinutes !== props.sandbox.destroyAfterRestingMinutes;
   return (
     <PatchForm
       testId="sandbox-idle-settings"
       pending={props.pending}
-      saveDisabled={idleRefusal !== null || restingRefusal !== null}
+      saveDisabled={
+        sandboxPeriodRefusal("idle", idle) !== null ||
+        sandboxPeriodRefusal("resting", resting) !== null
+      }
       onCancel={props.onCancel}
       onSave={() => {
-        if (idleMinutes === null || Number.isNaN(idleMinutes)) return;
+        if (idleMinutes === null) return;
         props.onSave({
           idleMinutes,
           // `0` is never; `null` leaves the period (and its clock) as it is.
@@ -1000,29 +981,33 @@ function IdleSettingsForm(props: {
         });
       }}
     >
-      <SandboxPeriodField
-        label="Suspend when idle for (at least 2 minutes)"
-        draft={idle}
-        placeholder={String(SANDBOX_DEFAULT_IDLE_MINUTES)}
-        disabled={props.pending}
-        refusal={idleRefusal}
-        testId="sandbox-idle-settings-idle"
-        onChange={setIdle}
-      />
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={`${ids}-idle`}>{SANDBOX_PERIOD_LABEL.idle}</Label>
+        <SandboxPeriodInput
+          id={`${ids}-idle`}
+          kind="idle"
+          draft={idle}
+          disabled={props.pending}
+          testId="sandbox-idle-settings-idle-value"
+          onChange={setIdle}
+        />
+      </div>
       <p className="text-ui-xs text-muted-foreground">
         Idle means no agent turn in progress, no command at work, no forwarded
         port in use and no browser tab on screen. A command that prints nothing
         and hardly computes for 15 minutes no longer counts.
       </p>
-      <SandboxPeriodField
-        label="Destroy after suspended or stopped for (empty: never)"
-        draft={resting}
-        placeholder="never"
-        disabled={props.pending}
-        refusal={restingRefusal}
-        testId="sandbox-idle-settings-resting"
-        onChange={setResting}
-      />
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={`${ids}-resting`}>{SANDBOX_PERIOD_LABEL.resting}</Label>
+        <SandboxPeriodInput
+          id={`${ids}-resting`}
+          kind="resting"
+          draft={resting}
+          disabled={props.pending}
+          testId="sandbox-idle-settings-resting-value"
+          onChange={setResting}
+        />
+      </div>
       {/* No preview for a withdrawn row: every reading of it names a resting
           outcome the withdrawal has suspended, `Kept until you destroy it`
           most wrongly of all. The setting still saves; what it cannot do is

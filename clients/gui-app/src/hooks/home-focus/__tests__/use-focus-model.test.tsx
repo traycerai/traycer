@@ -188,6 +188,7 @@ const authStoreMock = vi.hoisted(() => {
   const listeners = new Set<Listener>();
   return {
     state,
+    getState: () => state,
     subscribe: (listener: Listener) => {
       listeners.add(listener);
       return () => {
@@ -204,7 +205,7 @@ vi.mock("@/stores/auth/auth-store", () => ({
     ): T {
       return selector(authStoreMock.state);
     },
-    { subscribe: authStoreMock.subscribe },
+    { getState: authStoreMock.getState, subscribe: authStoreMock.subscribe },
   ),
   // The title batch's cloud-spend gate. A `signed-in` session authorizes it,
   // which is the state every case here runs in.

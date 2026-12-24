@@ -442,6 +442,7 @@ function useAccountSandboxReport(props: AccountSandboxUsageProps) {
   const query = useSandboxUsageSummary({
     client: props.client,
     epicId: null,
+    sandboxId: null,
     owner: props.owner,
     windowDays: props.windowDays,
     enabled: enabled && (!pool || support === true),

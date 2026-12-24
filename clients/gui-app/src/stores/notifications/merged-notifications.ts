@@ -109,6 +109,10 @@ import {
 } from "@/lib/notifications/notification-feed-mode";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import {
+  sandboxSetupBuildAnchor,
+  sandboxSetupReviewAnchor,
+} from "@/stores/sandboxes/sandboxes-page-store";
+import {
   EVERY_SEVERITY_COUNTED,
   type CountedNotificationSeverities,
 } from "@/lib/notifications/notification-count-gate";
@@ -120,14 +124,14 @@ import {
   type HostNotificationChatSender,
   type HostOperationCommonPayload,
   type HostNotificationChatStoppedPayload,
-  type HostNotificationCloudEntryV213,
+  type HostNotificationCloudEntryV214,
   type HostNotificationKnownPayload,
   type HostNotificationOutcome,
   type HostNotificationPresentation,
   type HostNotificationSeverity,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
-  type HostNotificationsCloudFeedRowV113,
+  type HostNotificationsCloudFeedRowV114,
   type HostNotificationsCloudFeedEntryRequest,
   type HostNotificationsEntityRef,
   HOST_NOTIFICATIONS_HOME_ORDER,
@@ -864,7 +868,7 @@ function otherOriginsContribution(
 
 function rowFromCloudFeedId(input: {
   readonly feedMode: "local" | "cloud" | "upgrade-required";
-  readonly cloudRow: HostNotificationsCloudFeedRowV113 | undefined;
+  readonly cloudRow: HostNotificationsCloudFeedRowV114 | undefined;
 }): MergedNotificationRow | null {
   if (
     input.feedMode !== "cloud" ||
@@ -2920,7 +2924,7 @@ export function rowFromHostEntry(
  * preview; strip only the preview so agent names and status prefixes stay verbatim.
  */
 function formatHostNotificationRowPresentation(
-  entry: HostNotificationCloudEntryV213,
+  entry: HostNotificationCloudEntryV214,
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
   common: HostOperationCommonPayload | null,
@@ -3040,7 +3044,7 @@ export const rowFromAppLocalEntry = weakMapMemoize(
 );
 
 export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
-  row: HostNotificationsCloudFeedRowV113,
+  row: HostNotificationsCloudFeedRowV114,
 ): MergedNotificationRow {
   const { known, sender, chatSender, common } = validatedFeedPayload(row.entry);
   const fallback = formatHostNotificationRowPresentation(
@@ -3345,14 +3349,21 @@ function navigationPayloadFromKnown(
     return navigationPayloadForTaskMoveRow(known, epicId);
   }
   if (isCollabRowPayload(known)) return navigationPayloadForCollabRow(known);
-  if (isA2aReviewRowPayload(known)) {
-    return navigationPayloadForA2aReviewRow(known);
+  if (isCloudNoticePayload(known)) {
+    return navigationPayloadForCloudNotice(known);
   }
   switch (known.kind) {
     case "chat":
       return navigationPayloadForChatStopped(known, readAt);
-    case "agent_stalled":
     case "agent_request":
+      return {
+        kind: "chat",
+        epicId: known.epicId,
+        chatId: known.chatId,
+        requestId: known.requestId,
+        requestBlockId: known.blockId,
+      };
+    case "agent_stalled":
     case "workspace_operation_failed":
     case "managed_command_delivery_parked":
       return { kind: "chat", epicId: known.epicId, chatId: known.chatId };
@@ -3432,24 +3443,27 @@ function navigationPayloadForTaskMoveRow(
     : { kind: "epic", epicId };
 }
 
-const A2A_REVIEW_ROW_PAYLOAD_KINDS = [
+/** Notices the cloud writes whose payload says itself what they open. */
+const CLOUD_NOTICE_PAYLOAD_KINDS = [
   "a2a_review_decided",
   "a2a_review_pending",
+  "setup_image_failed",
+  "setup_proposal_sent",
 ] as const satisfies readonly HostNotificationKnownPayload["kind"][];
 
-type A2aReviewRowPayload = Extract<
+type CloudNoticePayload = Extract<
   HostNotificationKnownPayload,
-  { readonly kind: (typeof A2A_REVIEW_ROW_PAYLOAD_KINDS)[number] }
+  { readonly kind: (typeof CLOUD_NOTICE_PAYLOAD_KINDS)[number] }
 >;
 
-const A2A_REVIEW_ROW_PAYLOAD_KIND_SET: ReadonlySet<
+const CLOUD_NOTICE_PAYLOAD_KIND_SET: ReadonlySet<
   HostNotificationKnownPayload["kind"]
-> = new Set(A2A_REVIEW_ROW_PAYLOAD_KINDS);
+> = new Set(CLOUD_NOTICE_PAYLOAD_KINDS);
 
-function isA2aReviewRowPayload(
+function isCloudNoticePayload(
   known: HostNotificationKnownPayload,
-): known is A2aReviewRowPayload {
-  return A2A_REVIEW_ROW_PAYLOAD_KIND_SET.has(known.kind);
+): known is CloudNoticePayload {
+  return CLOUD_NOTICE_PAYLOAD_KIND_SET.has(known.kind);
 }
 
 /**
@@ -3462,9 +3476,13 @@ function isA2aReviewRowPayload(
  * A team's waiting count opens the team's review queue. The cloud row names
  * no host, so the queue opens on the window's own, and it rechecks the
  * reader's admin rights.
+ *
+ * A failed setup image opens the chat the setup was proposed in, as a review
+ * decision opens its sender, or the setup itself when the row names no chat.
+ * A setup sent to the reader opens its review.
  */
-function navigationPayloadForA2aReviewRow(
-  known: A2aReviewRowPayload,
+function navigationPayloadForCloudNotice(
+  known: CloudNoticePayload,
 ): NotificationPayload {
   switch (known.kind) {
     case "a2a_review_decided":
@@ -3477,6 +3495,20 @@ function navigationPayloadForA2aReviewRow(
       };
     case "a2a_review_pending":
       return { kind: "a2aReviewQueue", environmentId: known.environmentId };
+    case "setup_image_failed":
+      return known.origin === null
+        ? {
+            kind: "sandboxSetup",
+            environmentId: known.environmentId,
+            anchor: sandboxSetupBuildAnchor(known.os),
+          }
+        : { kind: "chat", ...known.origin };
+    case "setup_proposal_sent":
+      return {
+        kind: "sandboxSetup",
+        environmentId: known.environmentId,
+        anchor: sandboxSetupReviewAnchor(known.versionId),
+      };
   }
 }
 

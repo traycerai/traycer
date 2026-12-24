@@ -2,6 +2,7 @@ import {
   areNestedFocusTargetsEqual,
   type NestedFocusTarget,
 } from "@/lib/epic-nested-focus-route";
+import type { EpicFocusSearch } from "@/routes/epic-route-search";
 
 interface PendingNestedFocusNavigation {
   readonly target: NestedFocusTarget;
@@ -145,8 +146,8 @@ const explicitIntentListeners = new Set<() => void>();
  *
  * They are separate stamps rather than one tagged value because a consumer
  * samples them through `useSyncExternalStore`, which needs a snapshot that is
- * referentially stable between renders - two numbers are, a fresh object is
- * not.
+ * referentially stable between renders - it reads each as a number, and
+ * numbers are, a fresh object is not.
  *
  * Why the return needs a stamp of its own, rather than being the ABSENCE of a
  * choice: an absent stamp is already what a dropped one looks like, and
@@ -160,11 +161,46 @@ interface TabFocusSignals {
   /** The person chose a tile in this tab. Retires a waiting request. */
   readonly choseTileSeq: number;
   /**
-   * The person navigated back to a waiting request's own entry. Reverses a
-   * retirement, so the artifact they asked for is not permanently cancelled by
-   * their own Back.
+   * The person navigated back to a waiting request's own entry, by request
+   * ({@link nestedFocusRequestIdentity}), most recent last. Reverses that
+   * request's retirement, so the artifact they asked for is not permanently
+   * cancelled by their own Back.
+   *
+   * Kept per request because the stamp is taken before the router commits the
+   * destination: the route the person is leaving reads it too, and a return
+   * to another request must neither restore its request nor clear its
+   * retirement.
    */
-  readonly returnedToRequestSeq: number;
+  readonly returnedToRequestSeqs: ReadonlyMap<string, number>;
+}
+
+/**
+ * How many requests' returns a tab keeps, most recently returned to last. An
+ * evicted return reads as `0`, safe for the reason {@link MAX_TRACKED_TABS}
+ * gives: it costs a restoration only for a request that has sat through this
+ * many returns to other requests in its tab.
+ */
+const MAX_RETURNED_REQUESTS_PER_TAB = 16;
+
+/**
+ * Names the request a route carries: the bare id, which wins when both are
+ * present, or the agent's public id, with the click's `focusedAt`. `null` for a
+ * route that carries no request.
+ */
+export function nestedFocusRequestIdentity(
+  request: Pick<
+    EpicFocusSearch,
+    "focusArtifactId" | "focusAgentPublicId" | "focusedAt"
+  >,
+): string | null {
+  const focusedAt = String(request.focusedAt ?? "");
+  if (request.focusArtifactId !== undefined) {
+    return `artifact:${request.focusArtifactId}|${focusedAt}`;
+  }
+  if (request.focusAgentPublicId !== undefined) {
+    return `agent:${request.focusAgentPublicId}|${focusedAt}`;
+  }
+  return null;
 }
 
 /**
@@ -219,13 +255,14 @@ export function markExplicitNestedFocusIntent(
 ): void {
   stampTabSignal(epicId, tabId, (seq, previous) => ({
     choseTileSeq: seq,
-    returnedToRequestSeq: previous?.returnedToRequestSeq ?? 0,
+    returnedToRequestSeqs:
+      previous?.returnedToRequestSeqs ?? new Map<string, number>(),
   }));
 }
 
 /**
  * Record that a traversal landed back on a waiting request's OWN entry - the
- * request's `focusArtifactId` with no tile named.
+ * request (`request`, {@link nestedFocusRequestIdentity}) with no tile named.
  *
  * Only `observeNestedFocusTraversals` calls this, because only a committed
  * history destination proves it: the person moved, and where they moved to is
@@ -235,11 +272,21 @@ export function markExplicitNestedFocusIntent(
 export function markReturnedToNestedFocusRequest(
   epicId: string,
   tabId: string,
+  request: string,
 ): void {
-  stampTabSignal(epicId, tabId, (seq, previous) => ({
-    choseTileSeq: previous?.choseTileSeq ?? 0,
-    returnedToRequestSeq: seq,
-  }));
+  stampTabSignal(epicId, tabId, (seq, previous) => {
+    const returns = new Map(previous?.returnedToRequestSeqs);
+    returns.delete(request);
+    returns.set(request, seq);
+    for (const oldest of returns.keys()) {
+      if (returns.size <= MAX_RETURNED_REQUESTS_PER_TAB) break;
+      returns.delete(oldest);
+    }
+    return {
+      choseTileSeq: previous?.choseTileSeq ?? 0,
+      returnedToRequestSeqs: returns,
+    };
+  });
 }
 
 function stampTabSignal(
@@ -284,17 +331,20 @@ export function lastExplicitNestedFocusIntentSeq(
 }
 
 /**
- * Where this tab's most recent return to a waiting request sits in the same
- * sequence. Compared against {@link lastExplicitNestedFocusIntentSeq} to order
- * the two against each other, and against a baseline with `>` for the same
- * reason that one is.
+ * Where this tab's most recent return to `request`
+ * ({@link nestedFocusRequestIdentity}) sits in the same sequence. Compared
+ * against {@link lastExplicitNestedFocusIntentSeq} to order the two against
+ * each other, and against a baseline with `>` for the same reason that one is.
  */
 export function lastReturnedToNestedFocusRequestSeq(
   epicId: string,
   tabId: string,
+  request: string,
 ): number {
   return (
-    tabSignalsByTab.get(pendingKey(epicId, tabId))?.returnedToRequestSeq ?? 0
+    tabSignalsByTab
+      .get(pendingKey(epicId, tabId))
+      ?.returnedToRequestSeqs.get(request) ?? 0
   );
 }
 

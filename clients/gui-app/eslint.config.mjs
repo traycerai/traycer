@@ -1496,19 +1496,23 @@ const restyleExemptions = [
     // A script editor: a code well that fills its row, with its own gutter and
     // a focus ring drawn INSIDE the box because the box is flush with the
     // dialog's edge.
-    //
-    // And the FRAME around it: one box per OS, with the tab strip as that
-    // box's header. The frame, its fill and the header's rule belong to the
-    // panel being drawn rather than to the tabs, which is why they are on the
-    // root and the list rather than reachable by a variant;
-    // `focus-within:border-ring` lights the whole frame when the editor inside
-    // it takes focus.
     files: ["src/components/workspaces/repo-scripts-fields.tsx"],
     contracts: [
       {
         pattern: "^Textarea$",
         allow: ["color", "spacing", "effects", "focus-visible:ring-inset"],
       },
+    ],
+  },
+  {
+    // The FRAME around a script editor: one box per script, with the platform
+    // tab strip as that box's header. The frame, its fill and the header's
+    // rule belong to the panel being drawn rather than to the tabs, which is
+    // why they are on the root and the list rather than reachable by a
+    // variant; `focus-within:border-ring` lights the whole frame when the
+    // editor inside it takes focus.
+    files: ["src/components/workspaces/script-os-tabs.tsx"],
+    contracts: [
       {
         pattern: "^Tabs$|^TabsContent$",
         allow: ["color", "shape", "focus-within:border-ring"],

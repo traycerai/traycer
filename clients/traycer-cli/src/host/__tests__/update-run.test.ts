@@ -23,6 +23,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { __setBootIdForTest } from "@traycer/protocol/config/boot-id";
 import { HOST_STORE_FORMAT_REFUSAL_MESSAGE } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
 import { config } from "../../config";
 import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
@@ -11510,4 +11511,50 @@ describe("forced host update verifies a registry archive before apply", () => {
       await Promise.all(servers.map(closeFaultServer));
     }
   });
+});
+
+// The stage a cut-off update left is checked by its executable only, so a new
+// boot costs it: the next try transfers again.
+describe("runHostUpdate - over an update cut off in preparing", () => {
+  afterEach(() => {
+    __setBootIdForTest(undefined);
+  });
+
+  /** A 2.0.0 stage on disk under a `preparing` record old enough to be dead. */
+  async function cutOffInPreparing(recordBootId: string): Promise<void> {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    mocks.applyHostWithAttempt.mockRejectedValueOnce(busyError());
+    await expect(runUpdate({})).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+    await editRecordOnDisk((parsed) => {
+      parsed.phase = "preparing";
+      parsed.execution = "active";
+      parsed.continuation = null;
+      parsed.updatedAt = "2026-01-01T00:00:00.000Z";
+      parsed.bootId = recordBootId;
+    });
+    mocks.downloadAndStageHostInSegment.mockClear();
+    mocks.transferStageIds.length = 0;
+    __setBootIdForTest("boot-b");
+  }
+
+  it.each([
+    ["another boot", "boot-a", 1],
+    ["this boot", "boot-b", 0],
+  ])(
+    "completes over a record of %s (%s) with %i transfer(s)",
+    async (_label, recordBootId, transfers) => {
+      await cutOffInPreparing(recordBootId);
+
+      const outcome = await runUpdate({});
+
+      expect(outcome.legacy.version).toBe("2.0.0");
+      expect((await requireRecord()).phase).toBe("complete");
+      expect(mocks.downloadAndStageHostInSegment).toHaveBeenCalledTimes(
+        transfers,
+      );
+    },
+  );
 });

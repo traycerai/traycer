@@ -120,7 +120,11 @@ function mountFrame(options: {
   /** Whether the Epic session the tree is read through is around the frame. */
   readonly epicSession: boolean;
 }): (link: SandboxArtifactLink) => void {
-  const opener: { current: ((link: SandboxArtifactLink) => void) | null } = {
+  const opener: {
+    current:
+      | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
+      | null;
+  } = {
     current: null,
   };
   function Frame(): ReactNode {
@@ -130,14 +134,23 @@ function mountFrame(options: {
   render(
     <TabHostContext value={options.tileHost}>
       <EpicSessionContext value={options.epicSession ? openEpic : null}>
-        <HtmlArtifactLinks epicId="epic-1" viewTabId={options.viewTabId}>
+        <HtmlArtifactLinks
+          epicId="epic-1"
+          viewTabId={options.viewTabId}
+          pagePlacement={null}
+        >
           <Frame />
         </HtmlArtifactLinks>
       </EpicSessionContext>
     </TabHostContext>,
   );
-  if (opener.current === null) throw new Error("the frame never rendered");
-  return opener.current;
+  const open = opener.current;
+  if (open === null) throw new Error("the frame never rendered");
+  // The legacy arm never reads it: the page's document stays live throughout.
+  const documentSignal = new AbortController().signal;
+  return (link) => {
+    open(link, documentSignal);
+  };
 }
 
 /** A frame in an Epic's tab, with a tile host and the Epic session around it. */

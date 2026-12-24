@@ -15,6 +15,11 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { useMobileSwitcherStore } from "@/stores/epics/mobile-switcher-store";
 import { isMobileApp } from "@/lib/mobile-app";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import {
+  readNavDrawerOpenDrag,
+  type NavDrawerOpenDrag,
+} from "@/components/layout/shell/nav-drawer-open-drag";
+import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 
 /**
@@ -39,6 +44,10 @@ export function useMobileHistorySwipes(): ReactElement | null {
     return () =>
       document.removeEventListener("pointerdown", captureTarget, true);
   }, []);
+  // The drawer the running swipe is pulling out, held for that swipe alone.
+  const drawerDrag = useRef<NavDrawerOpenDrag | null>(null);
+  // Docked, the sidebar is already on screen and only its button moves it.
+  const sidebarDocked = useMobileStripForm() === "expanded";
   const navigate = useCallback(
     (direction: EdgeNavDirection): void => {
       if (direction === "back") {
@@ -69,7 +78,7 @@ export function useMobileHistorySwipes(): ReactElement | null {
     canStart: (direction) => {
       if (useSettingsStore.getState().mobileSwipeHistory)
         return transition.canStart(direction);
-      if (direction === "back") return true;
+      if (direction === "back") return !sidebarDocked;
       const focused = selectHostFocusedRef(useTabsStore.getState());
       return (
         focused?.kind === "epic" &&
@@ -81,11 +90,24 @@ export function useMobileHistorySwipes(): ReactElement | null {
       if (useSettingsStore.getState().mobileSwipeHistory) {
         return transition.beginDrag(direction);
       }
-      if (direction === "back") return "instant";
+      if (direction === "back") {
+        drawerDrag.current = readNavDrawerOpenDrag();
+        if (drawerDrag.current === null) return "instant";
+        drawerDrag.current.begin();
+        return "follow";
+      }
       return swipeTarget.current === undefined ? "pass" : "instant";
     },
-    onDragMove: transition.updateDrag,
-    onDragEnd: transition.endDrag,
+    onDragMove: (travelPx) => {
+      if (drawerDrag.current === null) transition.updateDrag(travelPx);
+      else drawerDrag.current.move(travelPx);
+    },
+    onDragEnd: (release) => {
+      const drawer = drawerDrag.current;
+      drawerDrag.current = null;
+      if (drawer === null) transition.endDrag(release);
+      else drawer.end(release);
+    },
     onNavigate: (direction) => {
       if (useSettingsStore.getState().mobileSwipeHistory) {
         navigate(direction);

@@ -2,7 +2,7 @@ import {
   SettingsDefaultHost,
   useOpenSettingsHost,
 } from "@/components/settings/settings-default-host";
-import { use, useRef, type ReactNode } from "react";
+import { use, useLayoutEffect, useRef, type ReactNode } from "react";
 import { ArtifactProofRoute } from "@/routes/settings-dev-artifact-proof-route-components";
 import { CanvasProofRoute } from "@/routes/settings-dev-canvas-proof-route-components";
 import { GettingStartedSettingsPanel } from "./panels/getting-started-settings-panel";
@@ -53,6 +53,7 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { useApplyRequestedSandboxesConfiguration } from "@/hooks/sandboxes/use-apply-requested-sandboxes-configuration";
 import { useAdoptRetiredLayout } from "@/components/settings/appearance/use-adopt-retired-layout";
 import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
+import { revealSandboxesSetup } from "@/lib/settings-search/reveal-sandboxes-setup";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
 import { SettingsRetiredHostTabContext } from "@/components/settings/panels/host-overview-tab-state";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
@@ -106,8 +107,10 @@ export function SettingsModalContent(
           className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
         >
           <SettingsPaneContext value={paneRef}>
+            {/* The id asked for, not the page it resolves to: a retired one
+                also names the tab to open there. */}
             <SettingsPanelForSection
-              section={section === "host" ? requested : section}
+              section={section === shown ? requested : section}
             />
           </SettingsPaneContext>
         </div>
@@ -178,6 +181,11 @@ export function SettingsPanelForSection(props: {
   // tab render their panel THROUGH this function, so one watcher covers both
   // and there is no arrangement of surfaces that gets two of them.
   useSettingsAnchorReveal(section, use(SettingsPaneContext));
+  const retiredSetup = props.section === "machine-setup";
+  // Before paint, so the page never shows its list first.
+  useLayoutEffect(() => {
+    if (retiredSetup) revealSandboxesSetup();
+  }, [retiredSetup]);
   const Panel = SETTINGS_PANELS[section];
   const pendingSandboxRequest = useSandboxesPageStore(
     (state) => section === "sandboxes" && state.requestedConfiguration !== null,

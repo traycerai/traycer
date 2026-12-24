@@ -1,3 +1,8 @@
+import { HIDDEN_FLUSH_INTERVAL_MS } from "@/stores/chats/stream-flush-coordinator";
+import { resetPendingHydrationRestoreForTesting } from "@/stores/chats/chat-tab-pending-hydration-restore";
+import { resetReadingPositionServiceForTests } from "@/lib/reading-position";
+import { REVEAL_PAINT_HOLD_CAP_MS } from "@/components/epic-canvas/renderers/chat-tile-reveal-paint-hold";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import * as courierChatModule from "@/components/courier/use-courier-chat";
 import * as chatCloneModule from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
@@ -5,6 +10,8 @@ import * as chatMessagesModule from "@/components/chat/chat-messages";
 import { toast } from "sonner";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
+import { sandboxSetupProposalStamp } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
+import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import type { EnvironmentHostRead } from "@/hooks/environment/use-environment-host-read-query";
 import { createReferenceHostClient } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { AgentFocusRequestEffects } from "@/components/epic-canvas/hooks/use-agent-focus-request";
@@ -104,6 +111,7 @@ import {
   within,
 } from "@testing-library/react";
 import {
+  advanceLegendListFrames,
   advanceLegendListTime,
   installLegendListTestClock,
   installLegendListViewportMetrics,
@@ -112,6 +120,7 @@ import {
   setLegendListScrollContainerScrollHeightOverride,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { modLabel } from "@/lib/keybindings/platform";
+import { appLogger } from "@/lib/logger";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
@@ -739,6 +748,29 @@ vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-subscription", () => ({
     _enabled: boolean,
   ) => ({ lastEvent: null }),
 }));
+/** What the chat answered the setup card's ask. */
+const setupAsk = vi.hoisted(() => ({
+  answer: undefined as boolean | Promise<boolean> | undefined,
+}));
+// The setup card's own cases cover the card; here it only asks its chat to send.
+vi.mock("@/components/sandbox-setup/stamped-sandbox-setup-proposal", () => ({
+  StampedSandboxSetupProposal: (props: {
+    readonly nextStepActions: NextStepActionHandler | null;
+  }) => (
+    <button
+      type="button"
+      onClick={() => {
+        setupAsk.answer = props.nextStepActions?.onSend({
+          id: "fix",
+          prompt: "Fix the setup.",
+          file: SETUP_BUILD_LOG,
+        });
+      }}
+    >
+      Ask with a file
+    </button>
+  ),
+}));
 vi.mock("@/hooks/epic/use-task-sandbox-end", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/hooks/epic/use-task-sandbox-end")>();
@@ -1361,7 +1393,10 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
 });
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  PaneSurfaceActivityContext,
+  PaneVisibilityContext,
+} from "@/components/epic-tabs/pane-visibility-context";
 import { isAppFullscreenBlocked } from "@/lib/sandbox/overlay-owner";
 import {
   choiceField,
@@ -1415,7 +1450,10 @@ import {
   legacyProfile,
   providerState,
 } from "@/components/providers/__tests__/profile-pin-fixtures";
-import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import type {
+  ProviderCliState,
+  ProviderManagedInstallState,
+} from "@traycer/protocol/host/provider-schemas";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
 import {
@@ -1425,6 +1463,7 @@ import {
   type ChatTranscriptJumpRequest,
 } from "@/stores/chats/chat-transcript-jump-store";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
+import { useSubagentOpenStore } from "@/stores/chats/subagent-open-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -1452,7 +1491,6 @@ import {
   censusOf,
   classifiableChat,
   classifyTaskChat,
-  taskArtifactIds,
 } from "@/lib/bots-in-tasks/classify-task-chat";
 import {
   __getChatSessionRegistryForTests,
@@ -1555,6 +1593,7 @@ import {
   resetNegotiatedStreamVersions,
 } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import {
@@ -1600,8 +1639,10 @@ import {
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
+  isTileSurfacePaintHeld,
   publishTileSurfaceEnvironment,
   resetTileSurfaceEnvironmentRegistryForTesting,
+  subscribeTileSurfacePaintHold,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
@@ -2960,6 +3001,36 @@ function sendToPersonAssistantMessage(): Message {
   };
 }
 
+const SETUP_BUILD_LOG = {
+  id: "setup-build-log",
+  hash: "a".repeat(64),
+  fileName: "build-log.txt",
+  mediaType: "text/plain",
+  size: 129,
+  uploadState: null,
+};
+
+/** A finished turn that proposed a sandbox setup. */
+function setupProposalAssistantMessage(): Message {
+  const base = nextStepsAssistantMessage();
+  if (base.role !== "assistant") throw new Error("expected an assistant row");
+  return {
+    ...base,
+    blocks: [
+      toolCallBlockSchema.parse({
+        type: "tool_call",
+        blockId: "propose-block",
+        status: "completed",
+        timestamp: 2,
+        startedAt: 1,
+        toolName: "Propose",
+        error: null,
+        sandboxSetupProposal: sandboxSetupProposalStamp,
+      }),
+    ],
+  };
+}
+
 const AGENT_PROSE = "Let me look at the repo before I answer.";
 
 /** A finished turn whose only output is the agent's own prose. */
@@ -4144,6 +4215,14 @@ function getButtonContainingText(text: string): HTMLButtonElement {
   return button;
 }
 
+function toastTexts(): string[] {
+  return toast
+    .getToasts()
+    .flatMap((entry) =>
+      "title" in entry && typeof entry.title === "string" ? [entry.title] : [],
+    );
+}
+
 /**
  * The toolbar's left group (`ComposerToolbarLeft`) has no test id of its own,
  * so this locates it structurally: the smallest ancestor containing both the
@@ -4948,6 +5027,8 @@ describe("<ChatTile />", () => {
 
   afterEach(() => {
     cleanup();
+    resetReadingPositionServiceForTests();
+    resetPendingHydrationRestoreForTesting();
     __resetChatOpenExpectationsForTests();
     reportChatTileComposing(CHAT_ARTIFACT.instanceId, false);
     dockChat.forced = false;
@@ -13956,10 +14037,12 @@ describe("<ChatTile />", () => {
         chatId: BOT_ID,
         title: "The bot",
         chatKind: "bot",
+        parentKind: "none",
       };
       const child: KindedRecord = {
         ...chatStarterRecord(null),
         parentChatId: BOT_ID,
+        parentKind: "chat",
         revision,
         ...(chatKind === null ? {} : { chatKind }),
       };
@@ -13994,7 +14077,6 @@ describe("<ChatTile />", () => {
         classifiableChat(row),
         censusOf({
           chatIds: Object.keys(state.chats.byId),
-          artifactIds: taskArtifactIds(state),
           uncheckedChatIds: [],
         }),
       );
@@ -14028,16 +14110,6 @@ describe("<ChatTile />", () => {
       // The same tile, not one opened anew.
       expect(screen.getByTestId("chat-tile")).toBe(tile);
     });
-
-    function toastTexts(): string[] {
-      return toast
-        .getToasts()
-        .flatMap((entry) =>
-          "title" in entry && typeof entry.title === "string"
-            ? [entry.title]
-            : [],
-        );
-    }
 
     it.each([
       ["a next-step suggestion", "/implementation-validation all"],
@@ -15043,6 +15115,127 @@ describe("<ChatTile />", () => {
             },
             { type: "text", text: " all" },
           ],
+        },
+      ],
+    });
+  });
+
+  /** What the tab's computer says about installing the chat's Claude Code. */
+  function publishClaudeInstall(pack: ProviderManagedInstallState): void {
+    act(() =>
+      composerProvidersTestState.publish([providerRow("claude-code", pack)]),
+    );
+  }
+
+  it.each([
+    ["a next-step suggestion", "/implementation-validation all"],
+    ["Implement", "Implement"],
+  ] as const)(
+    "holds %s until the chat's agent is installed",
+    async (_name, label) => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      renderChatTile();
+      await waitForChatTileLoaded();
+      publishClaudeInstall({ status: "downloading", percent: 40 });
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: SESSION_SETTINGS,
+          messages: [
+            hostUserMessage(),
+            label === "Implement"
+              ? planAssistantMessage()
+              : nextStepsAssistantMessage(),
+          ],
+          activeTurn: null,
+        });
+      });
+      const button = (): HTMLButtonElement =>
+        label === "Implement"
+          ? screen.getByRole<HTMLButtonElement>("button", { name: "Implement" })
+          : getButtonContainingText(label);
+
+      expect(button().disabled).toBe(true);
+      fireEvent.click(button());
+      expect(chatHarness.sent).toHaveLength(0);
+
+      publishClaudeInstall({ status: "installed" });
+
+      expect(button().disabled).toBe(false);
+      fireEvent.click(button());
+      expect(chatHarness.sent).toHaveLength(1);
+    },
+  );
+
+  it("sends nothing from a folder dialog once the chat's agent starts installing, and says why", async () => {
+    stageChatWorktreeDraft("/wt/a");
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    publishClaudeInstall({ status: "installed" });
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        activeTurn: null,
+        managedCommands: [runningShellOnProject()],
+      });
+    });
+    fireEvent.click(getButtonContainingText("/implementation-validation all"));
+    expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
+
+    publishClaudeInstall({ status: "downloading", percent: 40 });
+    const toastsBefore = toastTexts().length;
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+    expect(chatHarness.sent).toHaveLength(0);
+    expect(screen.getByTestId("teardown-commit-dialog")).toBeTruthy();
+    expect(toastTexts().slice(toastsBefore)).toContain(
+      "Preparing Claude Code… 40%",
+    );
+
+    publishClaudeInstall({ status: "installed" });
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+    expect(chatHarness.sent.map((frame) => frame.kind)).toEqual(["send"]);
+  });
+
+  it("sends the file a step carries after its prompt", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), setupProposalAssistantMessage()],
+        activeTurn: null,
+      });
+    });
+
+    fireEvent.click(getButtonContainingText("Ask with a file"));
+
+    expect(setupAsk.answer).toBe(true);
+    expect(chatHarness.sent).toHaveLength(1);
+    const frame = chatHarness.sent[0];
+    if (frame.kind !== "send") throw new Error("expected send frame");
+    expect(frame.content).toEqual({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Fix the setup." }],
+        },
+        {
+          type: "paragraph",
+          content: [{ type: "fileAttachment", attrs: SETUP_BUILD_LOG }],
         },
       ],
     });
@@ -17189,13 +17382,56 @@ describe("<ChatTile />", () => {
       ).toBeNull();
     }
 
-    it("keeps a paused message in the queue and does not say Sending for it", async () => {
+    it("shows a held human message in the conversation", async () => {
       await openWith([waitingPrompt("paused", { status: "paused" })]);
 
-      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
-      expectHeldQueueRow();
-      expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
+      expectNoQueueBlock("held message");
+      expect(waitingBars()).toHaveLength(0);
+      expect(
+        screen.getByText("Held", { selector: '[aria-hidden="true"]' }),
+      ).toBeTruthy();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Cancel held message" }),
+      );
+      expect(chatHarness.sent.at(-1)).toMatchObject({
+        kind: "queueCancel",
+        queueItemId: "queue-paused",
+      });
     });
+
+    it.each(["owner", "viewer"] as const)(
+      "shows a held send once on its saved row for the %s",
+      async (access) => {
+        await openWith([]);
+        const saved = hostUserMessage();
+        act(() =>
+          emitChatSnapshotWithMessages({
+            callbacks: chatHarness.callbacks(),
+            access,
+            queueItems: [
+              waitingPrompt("saved", {
+                status: "paused",
+                messageId: saved.messageId,
+              }),
+            ],
+            settings: QUEUED_SETTINGS,
+            messages: [saved],
+            activeTurn: null,
+          }),
+        );
+        await settleLegendList();
+        expectNoQueueBlock("saved held send");
+        expect(
+          screen.getAllByText("Held", { selector: '[aria-hidden="true"]' }),
+        ).toHaveLength(1);
+        expect(screen.getAllByText("Host chat content").length).toBeGreaterThan(
+          0,
+        );
+        expect(
+          screen.queryAllByRole("button", { name: "Cancel held message" }),
+        ).toHaveLength(access === "owner" ? 1 : 0);
+      },
+    );
 
     it("offers legacy Resume only when the complete transcript index excludes the queued prompt", async () => {
       const messageId = "persisted-legacy-prompt";
@@ -17206,6 +17442,7 @@ describe("<ChatTile />", () => {
         targetTurnId: null,
       });
       await openWith([]);
+      act(() => setCourierDetailedView(CHAT_ARTIFACT.id, true));
       const frame = poolWindowedSnapshot({ canAct: true });
       act(() => {
         chatHarness.callbacks().onWindowedSnapshot({
@@ -17304,31 +17541,25 @@ describe("<ChatTile />", () => {
       expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
     });
 
-    it("keeps an agent's paused message in the queue and does not say Sending for it", async () => {
+    it("hides a paused agent message in the conversation", async () => {
       await openWith([{ ...AGENT_PROMPT, status: "paused" }]);
 
-      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
-      expectHeldQueueRow();
+      expectNoQueueBlock("held agent message");
       expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
     });
 
-    it("splits a mixed queue: the person's waiting messages are sent messages, the person's paused message stays a row, an agent's waiting message is drawn nowhere", async () => {
+    it("keeps all three human sends in the conversation and hides the agent row", async () => {
       await openWith([
         ...TWO_WAITING,
         AGENT_PROMPT,
         waitingPrompt("paused", { status: "paused", createdAt: 5 }),
       ]);
 
-      const rows = screen.getAllByTestId("queued-message-row");
-      expect(rows).toHaveLength(1);
-      // The one row is the person's paused message: it names no sender, as an
-      // agent's message does.
-      expect(
-        within(rows[0]).queryByTestId("queued-message-sender-badge"),
-      ).toBeNull();
-      expect(within(rows[0]).queryByText("Reviewer")).toBeNull();
-      expectHeldQueueRow();
+      expectNoQueueBlock("mixed queue");
       expect(waitingBars()).toHaveLength(2);
+      expect(
+        screen.getAllByRole("button", { name: "Cancel held message" }),
+      ).toHaveLength(1);
     });
 
     function shellOutput(
@@ -17403,7 +17634,7 @@ describe("<ChatTile />", () => {
       }
     });
 
-    it("keeps shell output in a paused queue as a paused row", async () => {
+    it("shows paused shell output only in Detailed view", async () => {
       await openWith([shellOutput("shell-a", {})]);
       act(() => {
         chatHarness.callbacks().onQueueChanged({
@@ -17419,6 +17650,9 @@ describe("<ChatTile />", () => {
         });
       });
 
+      await settleLegendList();
+      expectNoQueueBlock("paused shell output");
+      act(() => setCourierDetailedView(CHAT_ARTIFACT.id, true));
       await waitFor(() => {
         expect(screen.getByTestId("queued-message-rows")).toBeTruthy();
       });
@@ -17528,7 +17762,28 @@ describe("<ChatTile />", () => {
       expect(screen.queryAllByText("Queued prompt").length).toBeGreaterThan(0);
     });
 
-    it("draws a paused person send as a row and lets go of it the moment the host pops it", async () => {
+    it("shows a pending send as held only while the whole queue is paused", async () => {
+      await openWith([]);
+      const items = [NEXT_TURN_WAITING];
+      emitQueue({ status: "paused", pausedReason: "user", items });
+      await settleLegendList();
+
+      expectNoQueueBlock("whole queue paused");
+      expect(waitingBars()).toHaveLength(0);
+      expect(
+        screen.getByRole("button", { name: "Cancel held message" }),
+      ).toBeTruthy();
+
+      emitQueue({ status: "running", items });
+      await settleLegendList();
+
+      expect(
+        screen.queryByRole("button", { name: "Cancel held message" }),
+      ).toBeNull();
+      expect(waitingBars()).toHaveLength(1);
+    });
+
+    it("keeps a held person send in the transcript through queue handoff", async () => {
       await openWith([]);
       emitQueue({
         status: "paused",
@@ -17537,12 +17792,19 @@ describe("<ChatTile />", () => {
       });
       await settleLegendList();
 
-      expect(screen.getByTestId("queued-message-rows")).toBeTruthy();
-      expectHeldQueueRow();
+      expectNoQueueBlock("paused send");
+      expect(
+        screen.getByRole("button", { name: "Cancel held message" }),
+      ).toBeTruthy();
 
       emitQueue({ status: "idle", items: [] });
 
+      await settleLegendList();
       expectNoQueueBlock("popped while paused");
+      expect(
+        screen.queryByRole("button", { name: "Cancel held message" }),
+      ).toBeNull();
+      expect(waitingBars()).toHaveLength(1);
     });
 
     it("still draws the person's waiting message in the conversation while shell output waiting beside it draws no queue block", async () => {
@@ -18275,6 +18537,148 @@ describe("<ChatTile />", () => {
         chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id)
       ],
     ).toBeUndefined();
+  });
+
+  it("lands a request jump on the card of the open request it names", async () => {
+    useToolOpenStore.getState().reset(CHAT_ARTIFACT.instanceId);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
+
+    act(() => {
+      useChatTranscriptJumpStore
+        .getState()
+        .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+          kind: "request",
+          requestId: "request-1",
+        });
+    });
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        activeTurn: null,
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // The card's row is here, but nothing says yet that it is the request's.
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[key],
+    ).not.toBeUndefined();
+
+    act(() => {
+      chatHarness.callbacks().onRequestFrame({
+        kind: "requestOpened",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        request: {
+          kind: "secret",
+          id: "request-1",
+          blockId: "next-steps-block",
+          responders: "owner",
+          settlement: null,
+          payload: { name: "API_TOKEN" },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        useToolOpenStore
+          .getState()
+          .openIds.has(
+            scopedChatOpenId(CHAT_ARTIFACT.instanceId, "next-steps-block"),
+          ),
+      ).toBe(true);
+    });
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[key],
+    ).toBeUndefined();
+  });
+
+  it("opens the closed subagents around a request it lands on", async () => {
+    useSubagentOpenStore.getState().reset(CHAT_ARTIFACT.instanceId);
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    const base = subagentAssistantMessage();
+    if (base.role !== "assistant") throw new Error("expected an assistant row");
+    const card = base.blocks[0];
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [
+          hostUserMessage(),
+          {
+            ...base,
+            blocks: [
+              card,
+              {
+                ...card,
+                blockId: "nested-subagent",
+                parentBlockId: SUBAGENT_BLOCK_ID,
+              },
+              toolCallBlockSchema.parse({
+                type: "tool_call",
+                blockId: "nested-request-block",
+                parentBlockId: "nested-subagent",
+                status: "completed",
+                timestamp: 3,
+                startedAt: 3,
+                toolName: "Bash",
+                error: null,
+                agentMessageSend: null,
+                agentMessageReceipt: null,
+              }),
+            ],
+          },
+        ],
+        activeTurn: null,
+      });
+    });
+    await settleLegendList();
+    const requestCard = () =>
+      document.querySelector('[data-block-id="nested-request-block"]');
+    expect(
+      document.querySelector("[data-subagent-open-as-chat]"),
+    ).not.toBeNull();
+    expect(requestCard()).toBeNull();
+
+    act(() => {
+      chatHarness.callbacks().onRequestFrame({
+        kind: "requestOpened",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        request: {
+          kind: "secret",
+          id: "request-1",
+          blockId: "nested-request-block",
+          responders: "owner",
+          settlement: null,
+          payload: { name: "API_TOKEN" },
+        },
+      });
+      useChatTranscriptJumpStore
+        .getState()
+        .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+          kind: "request",
+          requestId: "request-1",
+        });
+    });
+
+    await waitFor(() => {
+      expect(requestCard()).not.toBeNull();
+    });
   });
 
   it("routes a cold block jump through the pool and scrolls when its row arrives", async () => {
@@ -19806,6 +20210,34 @@ describe("<ChatTile />", () => {
     expect(chatHarness.sent).toHaveLength(0);
   });
 
+  it("answers a setup card's ask once the person has confirmed the send", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    stageChatWorktreeDraft("/wt/a");
+    renderChatTile();
+    await waitForChatTileLoaded();
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), setupProposalAssistantMessage()],
+        activeTurn: null,
+        managedCommands: [runningShellOnProject()],
+      });
+    });
+
+    fireEvent.click(getButtonContainingText("Ask with a file"));
+
+    expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
+    expect(chatHarness.sent).toHaveLength(0);
+    expect(setupAsk.answer).toBeInstanceOf(Promise);
+
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+    await expect(setupAsk.answer).resolves.toBe(true);
+    expect(chatHarness.sent).toHaveLength(1);
+  });
+
   it("re-discloses the next send while the draft stays staged after a deferral", async () => {
     stageChatWorktreeDraft("/wt/a");
     await loadChatWithDroppedShell();
@@ -20560,6 +20992,201 @@ describe("<ChatTile />", () => {
       });
       return tile;
     }
+
+    it("catches up a frozen streaming transcript on reveal, holds paint through layout, and skips the hold when current", async () => {
+      advanceElapsedTimeWithListClock();
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const tile = await mountHiddenStreamingTile();
+      emitStreamingSnapshot({
+        messages: [hostUserMessage(), streamingAssistantMessage()],
+        pendingInterviews: [],
+        queueItems: [],
+      });
+      await screen.findByText("Weighing the options.", { exact: false });
+      const instanceId = CHAT_ARTIFACT.instanceId;
+      const holds: boolean[] = [];
+      onTestFinished(
+        subscribeTileSurfacePaintHold(instanceId, () => {
+          holds.push(isTileSurfacePaintHeld(instanceId));
+        }),
+      );
+      const handle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        CHAT_ARTIFACT.id,
+        HOST_ID,
+      );
+      if (!handle) throw new Error("missing streaming session");
+      const visibility = vi.spyOn(handle, "setSurfaceVisibility");
+      const body = vi.spyOn(courierChatModule, "useDrawnOldHistory");
+      const debug = vi.spyOn(appLogger, "debug");
+      tile.setPaneVisible(false);
+      expect(
+        body.mock.invocationCallOrder.filter(
+          (call) => call < visibility.mock.invocationCallOrder[0],
+        ),
+      ).toHaveLength(1);
+      deliverBlockEvent({
+        type: "reasoning.delta",
+        blockId: "think-live",
+        timestamp: 4,
+        delta: " Comparing costs.",
+      });
+      await advanceLegendListTime(HIDDEN_FLUSH_INTERVAL_MS);
+      expect(
+        screen.queryByText("Comparing costs.", { exact: false }),
+      ).toBeNull();
+      expect(
+        screen.getByText("Weighing the options.", { exact: false }),
+      ).toBeTruthy();
+      visibility.mockClear();
+      body.mockClear();
+      tile.setPaneVisible(true);
+      expect(
+        body.mock.invocationCallOrder.filter(
+          (call) => call < visibility.mock.invocationCallOrder[0],
+        ),
+      ).toHaveLength(1);
+      expect(holds).toEqual([true]);
+      await screen.findByText("Comparing costs.", { exact: false });
+      let heldMs = 0;
+      while (isTileSurfacePaintHeld(instanceId)) {
+        if (heldMs >= REVEAL_PAINT_HOLD_CAP_MS) {
+          throw new Error("the hold was never released by the transcript");
+        }
+        await advanceLegendListFrames(1);
+        heldMs += 16;
+      }
+      expect(heldMs).toBeLessThan(REVEAL_PAINT_HOLD_CAP_MS / 2);
+      // The wait above can outlast the cap before `heldMs` starts counting.
+      expect(debug).not.toHaveBeenCalledWith(
+        "[chat-tile] revealed transcript painted before laid out",
+        expect.anything(),
+      );
+      expect(holds).toEqual([true, false]);
+      // Unchanged hide + reveal takes no paint hold.
+      tile.setPaneVisible(false);
+      tile.setPaneVisible(true);
+      expect(holds).toEqual([true, false]);
+      // Streaming delta followed by turn end catches up at idle, so a later
+      // reveal is already current and takes no paint hold.
+      tile.setPaneVisible(false);
+      deliverBlockEvent({
+        type: "reasoning.delta",
+        blockId: "think-live",
+        timestamp: 5,
+        delta: " Settled at rest.",
+      });
+      await advanceLegendListTime(HIDDEN_FLUSH_INTERVAL_MS);
+      expect(
+        screen.queryByText("Settled at rest.", { exact: false }),
+      ).toBeNull();
+      act(() => {
+        chatHarness.callbacks().onTurnStateChanged({
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          runStatus: "idle",
+          activeTurn: null,
+        });
+      });
+      await waitFor(() => {
+        expect(
+          screen.getByText("Settled at rest.", { exact: false }),
+        ).toBeTruthy();
+      });
+      await settleLegendList();
+      tile.setPaneVisible(true);
+      expect(holds).toEqual([true, false]);
+    });
+
+    it("keeps a visible unfocused split partner following live rows while a hidden tab on the same handle stays frozen", async () => {
+      advanceElapsedTimeWithListClock();
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const twin = { ...CHAT_ARTIFACT, instanceId: "inst-split-partner" };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      onTestFinished(() => queryClient.clear());
+      const splitTree = (secondSelected: boolean) =>
+        chatTileProviders(
+          queryClient,
+          <>
+            <div data-testid="visible-unfocused-partner">
+              <PaneSurfaceActivityContext
+                value={{ visible: true, focused: false }}
+              >
+                <TabBodySelectedContext value>
+                  <ChatTile
+                    node={CHAT_ARTIFACT}
+                    viewTabId="tab-split-visible"
+                    tileId="pane-visible"
+                    isActive={false}
+                  />
+                </TabBodySelectedContext>
+              </PaneSurfaceActivityContext>
+            </div>
+            <div data-testid="hidden-background-partner">
+              <PaneSurfaceActivityContext
+                value={{ visible: true, focused: false }}
+              >
+                <TabBodySelectedContext value={secondSelected}>
+                  <ChatTile
+                    node={twin}
+                    viewTabId="tab-split-hidden"
+                    tileId="pane-hidden"
+                    isActive={false}
+                  />
+                </TabBodySelectedContext>
+              </PaneSurfaceActivityContext>
+            </div>
+          </>,
+          HOST_ID,
+        );
+      const mounted = render(splitTree(true));
+      onTestFinished(() => mounted.unmount());
+      await waitFor(() => {
+        expect(
+          screen.queryAllByTestId("chat-tile-pre-content-chat-1"),
+        ).toHaveLength(0);
+      });
+      await settleLegendList();
+      emitStreamingSnapshot({
+        messages: [hostUserMessage(), streamingAssistantMessage()],
+        pendingInterviews: [],
+        queueItems: [],
+      });
+      const visiblePartner = screen.getByTestId("visible-unfocused-partner");
+      const hiddenPartner = screen.getByTestId("hidden-background-partner");
+      await within(visiblePartner).findByText("Weighing the options.", {
+        exact: false,
+      });
+      await within(hiddenPartner).findByText("Weighing the options.", {
+        exact: false,
+      });
+      // Hide only the second view on the shared handle, then stream.
+      mounted.rerender(splitTree(false));
+      deliverBlockEvent({
+        type: "reasoning.delta",
+        blockId: "think-live",
+        timestamp: 4,
+        delta: " Unfocused split keeps up.",
+      });
+      await within(visiblePartner).findByText("Unfocused split keeps up.", {
+        exact: false,
+      });
+      await advanceLegendListTime(HIDDEN_FLUSH_INTERVAL_MS);
+      expect(
+        within(hiddenPartner).getByText("Weighing the options.", {
+          exact: false,
+        }),
+      ).toBeTruthy();
+      expect(
+        within(hiddenPartner).queryByText("Unfocused split keeps up.", {
+          exact: false,
+        }),
+      ).toBeNull();
+    });
 
     it("B1 - an approval answered elsewhere releases the fullscreen blocker while hidden", async () => {
       const tile = await mountHiddenStreamingTile();

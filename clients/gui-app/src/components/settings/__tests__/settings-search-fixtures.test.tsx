@@ -23,6 +23,7 @@ import { LAYOUT_REGION_ENTRIES } from "@/components/layout-editor/layout-search.
 import { LAYOUT_REGION_LIST } from "@/components/layout-editor/regions/region-facts";
 import { OpeningBehaviorPanel } from "@/components/settings/panels/opening-behavior-panel";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
+import { SandboxesSettingsPanel } from "@/components/settings/environment/sandboxes-page-slot";
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import type { RecordingSaveChannel } from "@/lib/soundtrack/recording";
 import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
@@ -53,7 +54,11 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => ({ tasks: [] }),
 }));
 
-vi.mock("@/hooks/auth/use-auth-user-query", () => ({
+// The query options stay real: Sandboxes observes the signed-in user with them.
+vi.mock("@/hooks/auth/use-auth-user-query", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/auth/use-auth-user-query")
+  >()),
   useAuthUser: () => ({ data: null }),
 }));
 
@@ -197,6 +202,7 @@ const MOUNTS: {
   "app-notifications": <AppNotificationsSettingsPanel />,
   "app-diagnostics": <AppDiagnosticsSettingsPanel />,
   host: <HostsPage />,
+  sandboxes: <SandboxesSettingsPanel />,
 };
 
 const executed = new Set<string>();
@@ -230,7 +236,7 @@ describe("settings search fixtures", () => {
           (context) => {
             mounted = context;
           },
-          fixture.section === "permissions",
+          fixture.section === "permissions" || fixture.section === "sandboxes",
         );
 
         // The context the contract is judged by must be the shell the panel

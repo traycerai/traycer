@@ -108,6 +108,7 @@ const SAMPLE_DIFF_OPENER: ChatSnapshotDiffOpener = {
   cumulative: () => SAMPLE_DIFF_ROW,
   cumulativeBundle: () => SAMPLE_DIFF_ROW,
   hash: () => SAMPLE_DIFF_ROW,
+  text: () => SAMPLE_DIFF_ROW,
 };
 
 export function SampleWorkspaceBody() {

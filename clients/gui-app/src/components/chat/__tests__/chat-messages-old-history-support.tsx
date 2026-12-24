@@ -13,6 +13,10 @@ import {
   CourierOldHistoryContext,
   CourierSkinContext,
 } from "@/components/courier/courier-skin-context";
+import {
+  TileFindContext,
+  type TileFindContextValue,
+} from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -53,6 +57,8 @@ export interface SceneProps {
   readonly getMessageActions:
     | ((message: ChatMessage) => ChatMessageActions | null)
     | null;
+  /** The tile find the list registers its search with; `null` offers none. */
+  readonly tileFind: TileFindContextValue | null;
   /** The viewport report the list makes, as the tile hands it to the session store. */
   readonly onVisibleOrdinalRangeChange: (range: OrdinalRange | null) => void;
 }
@@ -134,7 +140,9 @@ export function SceneProviders(props: SceneProvidersProps): ReactElement {
       <TooltipProvider>
         <EpicSessionContext value={props.handle}>
           <TabHostContext value={props.scene.hostId}>
-            <Scene {...props.scene} />
+            <TileFindContext value={props.scene.tileFind}>
+              <Scene {...props.scene} />
+            </TileFindContext>
           </TabHostContext>
         </EpicSessionContext>
       </TooltipProvider>

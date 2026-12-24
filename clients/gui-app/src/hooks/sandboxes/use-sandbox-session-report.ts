@@ -1,4 +1,3 @@
-import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useState } from "react";
 import { useHostOverviewStatusQuery } from "@/components/settings/panels/host-overview-rpc";
@@ -10,7 +9,7 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  sandboxPublicState,
+  sandboxRowAwake,
   sandboxSessionKinds,
   type SandboxSessionReport,
 } from "@/lib/sandboxes/sandbox-row-lines";
@@ -56,9 +55,7 @@ export function useSandboxRowSessionReport(summary: SandboxSummary): {
   });
   let fence = observeResumeFence(summary, operation, userId, observed);
   let resume = fence.resume;
-  const awake =
-    sandboxPublicState(summary) === "awake" &&
-    sandboxCapacityWait(summary) === null;
+  const awake = sandboxRowAwake(summary);
   const observation = useSessionObservation(
     summary.hostId,
     awake,
@@ -168,18 +165,33 @@ function observeListedResume(
   return observed;
 }
 
+/**
+ * Keys a host's answers by when the sandbox's last operation started, so a wake
+ * never reads what the host said before it.
+ */
+export function sandboxWakeIdentity(
+  summary: SandboxSummary,
+): readonly ["sandbox-wake", "list", number] {
+  return [
+    "sandbox-wake",
+    "list",
+    summary.operation?.at ?? summary.lastTransitionAt,
+  ];
+}
+
 /** A listed resuming state starts a wake, or acknowledges the Resume we sent. */
 function observeResumingRow(
   summary: SandboxSummary,
   observed: ObservedResume | null,
 ): ObservedResume {
-  const at = summary.operation?.at ?? summary.lastTransitionAt;
+  const identity = sandboxWakeIdentity(summary);
+  const at = identity[2];
   if (observed?.awaitingOperation) {
     return { ...observed, operationAt: at, awaitingOperation: false };
   }
   if (observed === null || observed.operationAt !== at) {
     return {
-      identity: ["sandbox-wake", "list", at],
+      identity,
       operationAt: at,
       awaitingOperation: false,
       hasReported: false,
@@ -234,7 +246,14 @@ function useSessionObservation(
   });
   if (data !== null && sessions !== null && kinds !== null && live !== null) {
     return {
-      report: { kind: "live", count: live, busy: data.busy, kinds, sessions },
+      report: {
+        kind: "live",
+        count: live,
+        busy: data.busy,
+        kinds,
+        shells: data.busyBreakdown?.shells ?? null,
+        sessions,
+      },
       failed: false,
       hasReported,
     };

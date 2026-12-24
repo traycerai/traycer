@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { Fragment, useId, type ReactNode } from "react";
 import {
   ContextMenuItem,
   ContextMenuSeparator,
@@ -184,6 +184,11 @@ interface SidebarRowMenuSeparatorEntry {
 }
 
 export type SidebarRowMenuEntry =
+  | {
+      readonly kind: "submenu";
+      readonly id: string;
+      readonly render: (surface: "dropdown" | "context") => ReactNode;
+    }
   | SidebarRowMenuItemEntry
   | SidebarRowMenuSeparatorEntry;
 
@@ -195,6 +200,8 @@ export function SidebarDropdownMenuItems(props: {
     if (entry.kind === "separator") {
       return <DropdownMenuSeparator key={entry.id} />;
     }
+    if (entry.kind === "submenu")
+      return <Fragment key={entry.id}>{entry.render("dropdown")}</Fragment>;
     const state = softDisabledProps(entry, reasonIdPrefix);
     return (
       <SidebarRowMenuItemTooltip key={entry.id} tooltip={entry.disabledTooltip}>
@@ -225,6 +232,8 @@ export function SidebarContextMenuItems(props: {
     if (entry.kind === "separator") {
       return <ContextMenuSeparator key={entry.id} />;
     }
+    if (entry.kind === "submenu")
+      return <Fragment key={entry.id}>{entry.render("context")}</Fragment>;
     const state = softDisabledProps(entry, reasonIdPrefix);
     return (
       <SidebarRowMenuItemTooltip key={entry.id} tooltip={entry.disabledTooltip}>

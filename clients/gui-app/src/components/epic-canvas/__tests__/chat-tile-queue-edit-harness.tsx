@@ -1,7 +1,8 @@
 /** The chat tile mounted on one queued message, for the `chat-tile-queue-edit-*` suites. */
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
-import { expect, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
   act,
   cleanup,
@@ -69,16 +70,7 @@ import {
   tileSlashLookups,
 } from "./chat-tile-queue-edit-captures";
 
-/**
- * Whether the tile answers that its chat is not a bot's or a thread's: only
- * there does a person's waiting message stay a row of the queue panel, with
- * Edit and Steer. A bot's or a thread's chat draws it as a sent message in
- * the transcript; the one row of its queue a person can edit is a parked one.
- * A person rarely writes in a chat that is neither, so the cases run there
- * mostly guard the paths both kinds share (the chat actions, their write
- * refusal, a queued message's save); the cases in a bot's chat pin what a
- * person can reach there.
- */
+/** Classic chats always expose the queue. Bot chats expose it in Detailed view. */
 const classicChat = vi.hoisted(() => ({ forced: false }));
 
 vi.mock("@/components/courier/use-courier-chat", async (importOriginal) => {
@@ -761,17 +753,15 @@ export async function renderRow(
   await waitForChatTileLoaded();
 }
 
-/**
- * The tile loaded on a bot's chat, whose one queued message is her own,
- * parked by the host (Stop, a sign-out or a restart): the one row of a bot's
- * chat a person can still edit. Its Steer is off.
- */
+/** A held message can be edited from the queue in Detailed view. */
 export async function renderPausedRowInBotChat(
   bound: BoundFolder,
   rowChoice: WorktreeIntent | null,
   shells: ReadonlyArray<ManagedCommand>,
 ): Promise<void> {
   chatIsClassic(false);
+  setCourierDetailedView(CHAT_ARTIFACT.id, true);
+  onTestFinished(() => setCourierDetailedView(CHAT_ARTIFACT.id, false));
   noteChatCreatedHere(CHAT_ARTIFACT.id);
   hostState.boundFolder = bound;
   hostState.shells = shells;

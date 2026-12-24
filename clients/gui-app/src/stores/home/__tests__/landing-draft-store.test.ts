@@ -3,6 +3,7 @@ import { setMobileApp } from "@/lib/mobile-app";
 import {
   adoptLandingDraft,
   applyLandingDraftDesktopProjection,
+  collectLandingDirtyWrites,
   collectUnadoptedLandingDrafts,
   emptyLandingDraftWorkspaceSnapshot,
   EMPTY_LANDING_DRAFT_CONTENT,
@@ -520,12 +521,12 @@ describe("useLandingDraftStore", () => {
     },
   );
 
-  describe("a New task or New factory draft stays on this device", () => {
+  describe("a New task or New factory draft keeps its marker on this device", () => {
     const INTRO: LandingDraftIntro = {
       kind: "task",
       badgeColor: null,
       openedAt: 5,
-      accountId: "user-1",
+      accountId: BROWSER_OWNER,
       hostId: HOST_A,
     };
     const TYPED: JsonContent = {
@@ -671,7 +672,7 @@ describe("useLandingDraftStore", () => {
       await useLandingDraftStore.persist.rehydrate();
     }
 
-    it("is persisted under a key of its own, which an older build never reads, and never adopted by the mirror", () => {
+    it("is persisted under a key of its own, which an older build never reads, and offered to the mirror", () => {
       const marked = useLandingDraftStore.getState().createDraft(null);
       useLandingDraftStore.getState().setDraftContent(marked, TYPED, null);
       useLandingDraftStore.getState().setDraftIntro(marked, INTRO);
@@ -696,7 +697,32 @@ describe("useLandingDraftStore", () => {
         (draft) => draft.id,
       );
       expect(unadopted).toContain(plain);
+      expect(unadopted).toContain(marked);
+    });
+
+    it("of another account is never offered to the mirror, adopted or not", () => {
+      const marked = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(marked, TYPED, null);
+      useLandingDraftStore
+        .getState()
+        .setDraftIntro(marked, { ...INTRO, accountId: "another-account" });
+      const plain = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(plain, TYPED, null);
+
+      const unadopted = collectUnadoptedLandingDrafts().map(
+        (draft) => draft.id,
+      );
+      expect(unadopted).toContain(plain);
       expect(unadopted).not.toContain(marked);
+
+      adoptLandingDraft(marked, HOST_A);
+      adoptLandingDraft(plain, HOST_A);
+
+      const dirty = collectLandingDirtyWrites(HOST_A).map(
+        ({ draft }) => draft.id,
+      );
+      expect(dirty).toContain(plain);
+      expect(dirty).not.toContain(marked);
     });
 
     it("preserves the marker through close and desktop reload", async () => {
@@ -796,7 +822,7 @@ describe("useLandingDraftStore", () => {
       expect(contentOf(id)).toEqual(TYPED);
     });
 
-    it("when the drafts' key cannot be written after its own was, reads back from its own key and is never offered to the mirror", async () => {
+    it("when the drafts' key cannot be written after its own was, reads back from its own key, marked", async () => {
       const id = useLandingDraftStore.getState().createDraft(null);
       useLandingDraftStore.getState().setDraftContent(id, TYPED, null);
       expect(storedIds(LANDING_DRAFT_PERSIST_KEY)).toContain(id);
@@ -821,12 +847,9 @@ describe("useLandingDraftStore", () => {
           .drafts.filter((draft) => draft.id === id),
       ).toHaveLength(1);
       expect(introOf(id)).toEqual(INTRO);
-      expect(
-        collectUnadoptedLandingDrafts().map((draft) => draft.id),
-      ).not.toContain(id);
     });
 
-    it("when its own key cannot be removed as its marker clears, reads back from that key, marked, and is never offered to the mirror", async () => {
+    it("when its own key cannot be removed as its marker clears, reads back from that key, marked", async () => {
       const id = useLandingDraftStore.getState().createDraft(null);
       useLandingDraftStore.getState().setDraftIntro(id, INTRO);
       useLandingDraftStore.getState().setDraftContent(id, TYPED, null);
@@ -851,9 +874,6 @@ describe("useLandingDraftStore", () => {
       ).toHaveLength(1);
       expect(introOf(id)).toEqual(INTRO);
       expect(contentOf(id)).toEqual(TYPED);
-      expect(
-        collectUnadoptedLandingDrafts().map((draft) => draft.id),
-      ).not.toContain(id);
     });
 
     it("read from both keys, is the copy in its own key, whatever the drafts' key says", async () => {
@@ -893,9 +913,6 @@ describe("useLandingDraftStore", () => {
       expect(read).toHaveLength(1);
       expect(read.at(0)?.intro).toEqual(INTRO);
       expect(read.at(0)?.content).toEqual(TYPED);
-      expect(
-        collectUnadoptedLandingDrafts().map((draft) => draft.id),
-      ).not.toContain("both");
     });
 
     it("a draft saved as a New factory comes back after a reload as a New task, the rest kept", async () => {

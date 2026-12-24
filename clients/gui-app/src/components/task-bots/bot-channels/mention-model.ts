@@ -57,16 +57,13 @@ export interface MentionService {
   readonly workspaces: readonly MentionWorkspace[];
   /** The connected GitLab projects. */
   readonly projects: readonly ConnectorGitlabConnected[];
-  /** Whether this bot can connect a project of its own. */
-  readonly connectsProjects: boolean;
-  /** The project the next save connects. */
-  readonly connecting: MentionScope | null;
+  /** Whether `projects` is all of them, so that a missing one is off. */
+  readonly listsProjects: boolean;
 }
 export interface MentionDraft {
   readonly identity: string;
   readonly state: ConnectorMentionChoice["state"];
   readonly scopes: readonly MentionScope[];
-  readonly connecting: MentionScope | null;
   readonly installKey: string;
 }
 
@@ -129,6 +126,31 @@ function connectedProjects(
   );
 }
 
+/** Beside a project that the bot's settings name and the Connectors list lacks. */
+export const PROJECT_OFF_NOTE = "Not connected";
+
+/** Whether a GitLab project is off the Connectors list. */
+export function isProjectOff(
+  { projects, listsProjects }: MentionService,
+  scope: MentionScope,
+): boolean {
+  return (
+    listsProjects &&
+    scope.scopeKey !== "all" &&
+    !projects.some((project) => sameScope(project, scope))
+  );
+}
+
+/** Whether a place takes mentions. For a GitLab project the connected ones say
+ * so, because the list of places can be older than they are. */
+export function takesMentions(
+  { projects, listsProjects }: MentionService,
+  scope: MentionScope,
+): boolean {
+  const project = projects.find((item) => sameScope(item, scope));
+  return project ? project.state === "ready" : !listsProjects;
+}
+
 function isOn(choice: MentionChoice | null): boolean {
   return choice !== null && choice.state !== "removed";
 }
@@ -173,9 +195,7 @@ export function mentionServices(
       workspaces,
       where: { allLabel: scope.label, optionsKind },
       projects: provider === "gitlab" ? connectedProjects(listing) : [],
-      connectsProjects:
-        provider === "gitlab" && listing.gitlabProjects !== null,
-      connecting: null,
+      listsProjects: provider === "gitlab" && listing.gitlabConnected !== null,
     });
     byProvider.delete(provider);
   }
@@ -201,8 +221,7 @@ function withChats(
       workspaces,
       where: null,
       projects: [],
-      connectsProjects: false,
-      connecting: null,
+      listsProjects: false,
     });
   }
   return rows;
@@ -264,7 +283,6 @@ export function sameChoice(
   draft: MentionDraft,
 ): boolean {
   return (
-    draft.connecting === null &&
     choice.state === draft.state &&
     choice.scopes.length === draft.scopes.length &&
     draft.scopes.every((scope) =>
@@ -285,13 +303,7 @@ export function mentionWrite(
 ): ConnectorMentionUpdate | null {
   const input = { ...bot, provider, installKey: draft.installKey };
   if (draft.state === "removed") return { ...input, scopeKeys: [] };
-  if (draft.state === "everywhere")
-    return {
-      ...input,
-      scopeKeys: draft.connecting
-        ? ["all", draft.connecting.scopeKey]
-        : ["all"],
-    };
+  if (draft.state === "everywhere") return { ...input, scopeKeys: ["all"] };
   const grouped = new Map<string, string[]>();
   for (const scope of draft.scopes) {
     const keys = grouped.get(scope.installKey) ?? [];

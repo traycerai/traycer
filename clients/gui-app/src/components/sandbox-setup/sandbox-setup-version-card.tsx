@@ -1,55 +1,33 @@
-import { useMemo, type ReactNode } from "react";
-import { createTwoFilesPatch } from "diff";
+import type { ReactNode } from "react";
+import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
 import { Badge } from "@/components/ui/badge";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { DiffContentPrimitive } from "@/components/diff/diff-content-primitive";
+import { useSandboxSetupEnvironment } from "@/hooks/sandbox-setup/use-sandbox-setup-environment";
 import { cn } from "@/lib/utils";
-import type { SandboxSetupVersionIntent } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
 import type {
   SandboxSetupRepository,
   SandboxSetupVersion,
 } from "./sandbox-setup-account";
+import {
+  sandboxSetupAbout,
+  sandboxSetupFailingLabel,
+  sandboxSetupNotRunLabel,
+  sandboxSetupRepositoryWords,
+  sandboxSetupVersionName,
+} from "./sandbox-setup-card-model";
+import { SandboxSetupChecksRow } from "./sandbox-setup-checks-row";
+import { SandboxSetupInstallsRow } from "./sandbox-setup-installs-row";
+import { SandboxSetupScriptRow } from "./sandbox-setup-script-row";
 
 const pills = {
-  waiting: {
-    label: "Waiting for an editor",
-    variant: "warning",
-    dot: "bg-warning",
-  },
-  changed: {
-    label: "The setup changed",
-    variant: "warning",
-    dot: "bg-warning",
-  },
-  discarded: {
-    label: "Discarded",
-    variant: "secondary",
-    dot: "bg-muted-foreground",
-  },
-  replaced: {
-    label: "Replaced",
-    variant: "secondary",
-    dot: "bg-muted-foreground",
-  },
-  building: {
-    label: "Building",
-    variant: "secondary",
-    dot: "bg-muted-foreground",
-  },
-  built: { label: "Image ready", variant: "success", dot: "bg-success" },
-  failed: {
-    label: "Build failed",
-    variant: "destructive",
-    dot: "bg-destructive",
-  },
+  decide: { label: "Needs your decision", variant: "warning" },
+  sendable: { label: "Needs someone who can save", variant: "warning" },
+  waiting: { label: "Waiting for an editor", variant: "warning" },
+  changed: { label: "Setup changed", variant: "warning" },
+  replaced: { label: "Replaced", variant: "secondary" },
+  saved: { label: "Saved", variant: "success" },
+  unused: { label: "Saved, not in use", variant: "secondary" },
+  failed: { label: "Image did not build", variant: "destructive" },
 } as const;
 
 export type SandboxSetupVersionPill = keyof typeof pills;
@@ -59,6 +37,18 @@ export function SandboxSetupVersionBadge(props: {
 }) {
   const { label, variant } = pills[props.pill];
   return <Badge variant={variant}>{label}</Badge>;
+}
+
+export function SandboxSetupFailingBadge(props: { readonly count: number }) {
+  return (
+    <Badge variant="destructive">{sandboxSetupFailingLabel(props.count)}</Badge>
+  );
+}
+
+export function SandboxSetupNotRunBadge(props: { readonly count: number }) {
+  return (
+    <Badge variant="warning">{sandboxSetupNotRunLabel(props.count)}</Badge>
+  );
 }
 
 export function SandboxSetupWorking() {
@@ -71,214 +61,84 @@ export function SandboxSetupWorking() {
   );
 }
 
-interface VersionCardProps {
+/**
+ * A setup in the chat's own bubble: what it is for, then what it installs, how
+ * its checks went and its script, each a row that opens in place.
+ */
+export function SandboxSetupVersionCard(props: {
+  readonly environmentId: string;
   readonly repositories: readonly SandboxSetupRepository[];
+  /** `null` where the viewer cannot read what the setup holds. */
   readonly version: SandboxSetupVersion | null;
-  readonly pill: SandboxSetupVersionPill | null;
-  readonly actions: VersionCardActionProps | null;
-  readonly buildControls?: ReactNode;
-}
-
-interface VersionCardActionProps {
-  readonly pending: boolean;
-  readonly pendingAction: SandboxSetupVersionIntent | undefined;
-  readonly onSave: (() => void) | undefined;
-  readonly onSend: (() => void) | undefined;
-  readonly onUpdate: (() => void) | undefined;
-  readonly onDiscard: (() => void) | undefined;
-}
-
-export function SandboxSetupVersionCard(props: VersionCardProps) {
-  const { repositories, version, pill, actions } = props;
+  /** Absent for a proposal written before versions were counted. */
+  readonly versionNumber: number | undefined;
+  readonly badge: ReactNode;
+  /** Said in place of the setup's own summary; empty to say neither. */
+  readonly note: string | null;
+  /** A paragraph of its own, above the rows. */
+  readonly message: string | null;
+  /** It can no longer be decided, so nothing in it calls for attention. */
+  readonly past: boolean;
+  /** Drawn under the setup's own rows. */
+  readonly lastRow: ReactNode;
+  readonly footer: ReactNode;
+}) {
+  const { version, message, lastRow } = props;
+  const name = sandboxSetupVersionName(props.versionNumber);
+  const environment = useSandboxSetupEnvironment(props.environmentId);
+  const title = `Setup for ${sandboxSetupRepositoryWords(props.repositories, version)}`;
+  const about = [
+    environment.name,
+    props.note ?? (version === null ? null : sandboxSetupAbout(version)),
+  ].filter((part) => part !== null && part !== "");
   return (
-    <Card size="sm">
-      <CardHeader>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="me-auto flex min-w-0 items-center gap-2">
-            {pill === null && version === null ? null : (
-              <span
-                aria-hidden
-                className={cn(
-                  "size-2 shrink-0 rounded-full",
-                  pill === null ? "bg-success" : pills[pill].dot,
-                )}
-              />
-            )}
-            <CardTitle className="wrap-anywhere">
-              Setup for{" "}
-              {repositories
-                .map(({ owner, repo }) => `${owner}/${repo}`)
-                .join(", ")}
-            </CardTitle>
-          </div>
-          {pill === null ? null : <SandboxSetupVersionBadge pill={pill} />}
-        </div>
-      </CardHeader>
-      {version === null ? null : <VersionEvidenceContent version={version} />}
-      {actions === null ? null : <VersionCardActions {...actions} />}
-      {props.buildControls === undefined ? null : (
-        <CardFooter>
-          <div className="flex w-full flex-wrap items-center gap-2">
-            {props.buildControls}
-          </div>
-        </CardFooter>
+    <section
+      aria-label={title}
+      // Not `Card`, whose clipped overflow would hold the Script row's header
+      // and the footer still while the transcript scrolls.
+      className={cn(
+        "@container flex w-full min-w-0 scroll-mb-12 flex-col gap-1.5 bg-background text-ui-sm text-foreground",
+        COURIER_BOT_BUBBLE,
       )}
-    </Card>
-  );
-}
-
-function VersionEvidenceContent(props: {
-  readonly version: SandboxSetupVersion;
-}) {
-  const { version } = props;
-  const baseScript = version.baseScript ?? "";
-  const { script } = version.content;
-  const patch = useMemo(
-    () =>
-      baseScript === script
-        ? null
-        : createTwoFilesPatch("setup", "setup", baseScript, script, "", "", {
-            context: 0,
-          }),
-    [baseScript, script],
-  );
-  return (
-    <CardContent>
-      <div className="flex min-w-0 flex-col gap-2">
-        <ReadyVersionEvidence card={version.content.card} />
-        {patch === null ? null : (
-          <DiffContentPrimitive
-            cacheScope={version.versionId}
-            patch={patch}
-            mode="unified"
-            wordWrap
-            backgrounds={false}
-            lineNumbers={false}
-            indicatorStyle="classic"
-            fileHeaders={false}
-            isEmptyFile={false}
-          />
-        )}
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="me-auto min-w-0 font-medium wrap-anywhere">{title}</div>
+        {name === null ? null : <Badge variant="outline">{name}</Badge>}
+        {props.badge}
       </div>
-    </CardContent>
-  );
-}
-
-function ReadyVersionEvidence(props: {
-  readonly card: SandboxSetupVersion["content"]["card"];
-}) {
-  const { installed, checks, toCommit, updates } = props.card;
-  return (
-    <dl className="divide-y">
-      <VersionEvidence label="Installed">
-        {installed.map(({ tool, version }) => `${tool} ${version}`).join(", ")}
-      </VersionEvidence>
-      <VersionEvidence label="Checked">
-        <VersionChecks checks={checks} />
-      </VersionEvidence>
-      {toCommit.length > 0 ? (
-        <VersionEvidence label="To commit">
-          {toCommit.map((path) => (
-            <code key={path} className="block wrap-anywhere">
-              {path}
-            </code>
-          ))}
-        </VersionEvidence>
-      ) : null}
-      {updates.length > 0 ? (
-        <VersionEvidence label="Updates">{updates.join(" ")}</VersionEvidence>
-      ) : null}
-    </dl>
-  );
-}
-
-function VersionCardActions(props: VersionCardActionProps) {
-  const { pending, pendingAction, onUpdate, onSave, onSend, onDiscard } = props;
-  if (
-    onUpdate === undefined &&
-    onSave === undefined &&
-    onSend === undefined &&
-    onDiscard === undefined
-  )
-    return null;
-  return (
-    <CardFooter>
-      <div className="flex w-full flex-wrap items-center gap-2">
-        {props.onUpdate === undefined ? null : (
-          <Button
-            type="button"
-            size="sm"
-            onClick={props.onUpdate}
-            disabled={pending}
-          >
-            Update
-          </Button>
-        )}
-        {props.onSave === undefined ? null : (
-          <Button
-            type="button"
-            size="sm"
-            onClick={props.onSave}
-            disabled={pending}
-            aria-busy={pendingAction === "approve"}
-          >
-            Save
-            {pendingAction === "approve" ? <SandboxSetupWorking /> : null}
-          </Button>
-        )}
-        {onSend === undefined ? null : (
-          <Button
-            type="button"
-            size="sm"
-            onClick={onSend}
-            disabled={pending}
-            aria-busy={pendingAction === "send"}
-          >
-            Send
-            {pendingAction === "send" ? <SandboxSetupWorking /> : null}
-          </Button>
-        )}
-        {props.onDiscard === undefined ? null : (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className="ms-auto"
-            onClick={props.onDiscard}
-            disabled={pending}
-            aria-busy={pendingAction === "discard"}
-          >
-            Discard
-            {pendingAction === "discard" ? <SandboxSetupWorking /> : null}
-          </Button>
-        )}
-      </div>
-    </CardFooter>
-  );
-}
-
-function VersionEvidence(props: {
-  readonly label: string;
-  readonly children: ReactNode;
-}) {
-  return (
-    <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-3 py-1.5">
-      <dt className="text-muted-foreground">{props.label}</dt>
-      <dd>{props.children}</dd>
-    </div>
-  );
-}
-
-function VersionChecks(props: {
-  readonly checks: SandboxSetupVersion["content"]["card"]["checks"];
-}) {
-  return (
-    <ul>
-      {props.checks.map(({ name, outcome }) => (
-        <li key={name}>
-          <code className="wrap-anywhere">{name}</code> {outcome}
-        </li>
-      ))}
-    </ul>
+      {about.length === 0 ? null : (
+        <p
+          className={cn(
+            "text-ui-xs text-muted-foreground wrap-anywhere",
+            // A note can hold what a person wrote, in their own lines.
+            props.note !== null && "whitespace-pre-line",
+          )}
+        >
+          {about.join(" · ")}
+        </p>
+      )}
+      {message === null ? null : <p className="wrap-anywhere">{message}</p>}
+      {version === null && lastRow === null ? null : (
+        // The chevron says a row opens, so it shows at rest: a finger has no
+        // hover to bring it up.
+        <div className="-mx-1 flex min-w-0 flex-col [&_[data-row-caret]]:translate-x-0 [&_[data-row-caret]]:opacity-100">
+          {version === null ? null : (
+            <>
+              <SandboxSetupInstallsRow
+                environmentId={props.environmentId}
+                version={version}
+              />
+              <SandboxSetupChecksRow
+                content={version.content}
+                past={props.past}
+              />
+              <SandboxSetupScriptRow version={version} />
+            </>
+          )}
+          {lastRow}
+        </div>
+      )}
+      {props.footer}
+    </section>
   );
 }

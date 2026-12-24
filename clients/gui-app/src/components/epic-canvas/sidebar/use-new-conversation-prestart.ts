@@ -4,7 +4,6 @@ import { useShallow } from "zustand/react/shallow";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { LatestConversationWorkspaceSeed } from "@/hooks/worktree/use-latest-conversation-workspace-seed";
-import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import {
   useNewChatPrestart,
   useNewChatPrestartSlot,
@@ -14,7 +13,10 @@ import { effectiveWorktreeIntent } from "@/lib/worktree/effective-worktree-inten
 import { orderFoldersPrimaryFirst } from "@/lib/worktree/resolve-primary-path";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
-import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import {
+  earlyStartSettings,
+  type ComposerToolbarStore,
+} from "@/stores/composer/composer-toolbar-store";
 import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 
 /** The early-agent draft key of a task's new-conversation modal. */
@@ -79,7 +81,7 @@ export function useNewConversationPrestart(input: {
   const active = prestart.edited && eligible;
   const settings = useStore(
     toolbarStore,
-    useShallow((state) => (active ? buildChatRunSettings(state) : null)),
+    useShallow((state) => (active ? earlyStartSettings(state) : null)),
   );
   // Only while Send would go ahead: `submitPreparedDraft` refuses an empty
   // model.

@@ -11,6 +11,8 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import { sentBoxText } from "@/lib/bots-in-tasks/sent-draft-box";
+import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import type { ThreadFork } from "@/lib/bots-in-tasks/start-thread";
 import type { LocalDraftFile } from "@/lib/composer/file-attachment-upload";
 import type { AnnotationImageAtom } from "@/lib/composer/annotation-image-atoms";
@@ -24,6 +26,11 @@ import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent
 
 interface DraftBody {
   content: JsonContent;
+  /**
+   * What was typed after Send, for the box of the chat the draft creates, and
+   * back under the message if the send fails.
+   */
+  later?: JsonContent | null;
   selection: DraftSelection | null;
   browserAnnotations: BrowserAnnotationRecord[];
   crops: AnnotationImageAtom[];
@@ -52,6 +59,11 @@ interface DraftTarget {
    * that cannot read it. `undefined` in a draft saved by an earlier build.
    */
   anchorText: string | null | undefined;
+  /**
+   * The message the thread is started on, shown over its box. `undefined` in
+   * a draft saved by an earlier build.
+   */
+  startMessage: ThreadStartMessage | null | undefined;
 }
 
 export interface ChatDraft extends DraftTarget, DraftBody {
@@ -71,6 +83,8 @@ export interface ChatDraft extends DraftTarget, DraftBody {
   submission: {
     request: CreateChatRequestV18;
     revision: number;
+    /** The box as it was sent. `undefined` in a draft an earlier build sent. */
+    typed?: JsonContent;
     files: LocalDraftFile[];
   } | null;
   destination: string | null;
@@ -184,7 +198,14 @@ export async function editChatDraft(
   draft: ChatDraft,
   patch: Partial<DraftBody>,
 ): Promise<void> {
-  await changeChatDraft(draft, (current) => ({
+  await changeChatDraft(draft, (current) => editedDraft(current, patch));
+}
+
+export function editedDraft(
+  current: ChatDraft,
+  patch: Partial<DraftBody>,
+): ChatDraft {
+  return {
     ...current,
     ...patch,
     issue:
@@ -196,7 +217,7 @@ export async function editChatDraft(
           }
         : current.issue,
     revision: current.revision + 1,
-  }));
+  };
 }
 
 export async function recordDraftPick(
@@ -205,10 +226,10 @@ export async function recordDraftPick(
   settings: ChatRunSettings,
 ): Promise<void> {
   await changeChatDraft(draft, (current) => {
+    if (current.submission !== null || current.destination !== null) {
+      return current;
+    }
     if (!current.thread) {
-      if (current.submission !== null || current.destination !== null) {
-        return current;
-      }
       return { ...current, revision: current.revision + 1, settings };
     }
     const overrideMask = { ...current.overrideMask };
@@ -293,6 +314,29 @@ export async function setChatDraftHost(
   });
 }
 
+/** Saves what was typed after Send, as `read` gives it when the write is made. */
+export async function saveChatDraftLater(
+  draft: Pick<ChatDraft, "userId" | "id">,
+  read: () => JsonContent | null,
+): Promise<void> {
+  await changeChatDraft(draft, (current) => {
+    const later = read();
+    return (current.later ?? null) === later ? current : { ...current, later };
+  });
+}
+
+/** Names the chat a Send is about to create, before anything is sent for it. */
+export async function setChatDraftChatId(
+  draft: Pick<ChatDraft, "userId" | "id">,
+  chatId: string,
+): Promise<ChatDraft | undefined> {
+  return changeChatDraft(draft, (current) =>
+    current.submission !== null || current.chatId === chatId
+      ? current
+      : { ...current, chatId },
+  );
+}
+
 export async function setChatDraftWorkspace(
   draft: Pick<ChatDraft, "userId" | "id">,
   hostId: string,
@@ -315,10 +359,11 @@ export async function setChatDraftWorkspace(
   });
 }
 
+/** Returns the draft when it is kept. */
 export async function closeChatDraft(
   userId: string,
   id: string,
-): Promise<void> {
+): Promise<ChatDraft | undefined> {
   const deleted: { draft: ChatDraft | null } = { draft: null };
   const remaining = await changeChatDraft({ userId, id }, (current) => {
     if (keepClosedDraft(current)) return current;
@@ -331,6 +376,7 @@ export async function closeChatDraft(
       clearDraftWorkspaceStaging(deleted.draft);
     }
   }
+  return remaining;
 }
 
 function clearDraftWorkspaceStaging(draft: ChatDraft): void {
@@ -348,17 +394,27 @@ function clearDraftWorkspaceStaging(draft: ChatDraft): void {
 
 /** A lost answer, retry or an edit waiting for its destination still owns its bytes. */
 export function keepClosedDraft(draft: ChatDraft): boolean {
-  if (draft.transfer) return true;
-  if (draft.destination !== null) return draft.issue?.code === "unsent";
+  // A press whose send is not in the draft yet has only its box.
+  if (draft.transfer || sentBoxText(draft.id) !== null) return true;
+  if (draft.destination !== null)
+    return draft.issue?.code === "unsent" || (draft.later ?? null) !== null;
   return draft.submission !== null && draft.issue?.retryable !== false;
 }
 
+/** Whether the chat the draft created has its message, and is owed at most what was typed since. */
+export function awaitsHandOver(draft: ChatDraft): boolean {
+  return draft.destination === draft.chatId && draft.issue === null;
+}
+
 /** Reconcile only the account and window whose layout just finished loading.
- * A task transferred to a sibling window can still carry this window's id. */
+ * A task transferred to a sibling window can still carry this window's id.
+ * `openIds` answers `null` once that layout is no longer the one read: every
+ * draft not judged yet is then kept.
+ * Returns the closed drafts whose later text their chats are still owed. */
 export async function sweepClosedChatDrafts(
   userId: string,
-  openIds: ReadonlySet<string> | (() => ReadonlySet<string>),
-): Promise<void> {
+  openIds: ReadonlySet<string> | (() => ReadonlySet<string> | null),
+): Promise<ReadonlyArray<ChatDraft>> {
   const desktop = getDesktopEpicOwnershipBridge();
   const windowId = desktop?.windowId ?? browserTabId();
   const openedDuringSweep = new Set<string>();
@@ -370,6 +426,7 @@ export async function sweepClosedChatDrafts(
         .map((entry) => entry.epicId),
     );
     const removed: ChatDraft[] = [];
+    const owed: ChatDraft[] = [];
     await storage()("readwrite", (store) => {
       const cursor = store.openCursor(
         IDBKeyRange.bound([userId], [userId, []]),
@@ -379,15 +436,19 @@ export async function sweepClosedChatDrafts(
         if (!entry) return;
         const draft = entry.value as ChatDraft;
         const liveOpenIds = typeof openIds === "function" ? openIds() : openIds;
+        if (liveOpenIds === null) return;
         if (liveOpenIds.has(draft.id) || openedDuringSweep.has(draft.id)) {
           if (draft.windowId !== windowId) entry.update({ ...draft, windowId });
         } else if (
           draft.windowId === windowId &&
-          !elsewhere.has(draft.epicId) &&
-          !keepClosedDraft(draft)
+          !elsewhere.has(draft.epicId)
         ) {
-          entry.delete();
-          removed.push(draft);
+          if (!keepClosedDraft(draft)) {
+            entry.delete();
+            removed.push(draft);
+          } else if (awaitsHandOver(draft)) {
+            owed.push(draft);
+          }
         }
         entry.continue();
       };
@@ -397,6 +458,7 @@ export async function sweepClosedChatDrafts(
       publish(draft.id, undefined);
       clearDraftWorkspaceStaging(draft);
     }
+    return owed;
   } finally {
     activeSweeps.delete(openedDuringSweep);
   }

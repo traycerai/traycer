@@ -4,6 +4,8 @@ import { cn } from "@/lib/utils";
 export interface SettingsSegmentedOption<Value extends string> {
   readonly value: Value;
   readonly label: string;
+  /** How many items this option holds, drawn after its label. */
+  readonly count?: number;
   readonly disabled?: boolean;
 }
 
@@ -66,6 +68,7 @@ export function SettingsSegmentedControl<Value extends string>(
             className={cn(
               "inline-flex items-center rounded-sm py-1 text-ui-sm transition-colors",
               fill === true ? "flex-1 justify-center px-2" : "px-3",
+              option.count === undefined ? null : "gap-1.5",
               "focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
               active
                 ? "bg-foreground/8 text-foreground dark:bg-foreground/15"
@@ -73,6 +76,11 @@ export function SettingsSegmentedControl<Value extends string>(
             )}
           >
             {option.label}
+            {option.count === undefined ? null : (
+              // In the segment's own ink: muted ink is too faint on the picked
+              // one's fill.
+              <span className="tabular-nums">{option.count}</span>
+            )}
           </button>
         );
       })}

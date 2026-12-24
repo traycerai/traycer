@@ -502,9 +502,10 @@ export function sandboxWaitingForCapacity(
  * - `personal`: the user's own machines, the list's first group.
  * - `team-computer`: a physical computer under its owning team.
  * - `sandbox`: a personal or team sandbox a person can start work on.
- * - `agent-sandbox`: a burst sandbox an agent created for one task. Shown ONLY
- *   by the host list, in a collapsed sub-group; never offered by a picker,
- *   where starting work on it would outlive the task it was made for.
+ * - `agent-sandbox`: a burst sandbox an agent created for one task. The host
+ *   list shows it in a collapsed sub-group. A picker lists it after every
+ *   other host, and a picker with a short list keeps it out of that list:
+ *   work started on it ends when the sandbox does.
  * - `hidden`: left out of this list.
  *
  * The Automations host (`kind: "automation"`) runs shells and refuses
@@ -512,10 +513,13 @@ export function sandboxWaitingForCapacity(
  * no list offers it: it is reached by its `automation` alias and listed on
  * the configuration's Sandboxes page.
  *
- * `listsAgentSandboxes` is the host list (Settings), every other surface is a
- * picker. A picker fails CLOSED on a sandbox whose control-plane row has not
- * answered (`summary === null`): until `GET /api/sandboxes` says it is not
- * burst, it might be, and a burst sandbox offered once is the leak.
+ * A sandbox building a setup image (`setupBuild`) stays out of every picker:
+ * the server removes it when the build ends.
+ *
+ * `forHostList` is the host list (Settings), every other surface is a
+ * picker. A picker fails CLOSED on a sandbox no host row stands for yet, and
+ * on one whose control-plane row has not answered (`summary === null`): until
+ * `GET /api/sandboxes` says it is not the Automations host, it might be.
  *
  * The server pool (`kind: "pool"`) is hidden from every list: it serves the
  * cloud's own read paths and is not a machine anyone picks or manages.
@@ -529,7 +533,7 @@ export type HostPickerGroup =
 
 export function hostOptionPickerGroup(
   host: HostScopeOption,
-  listsAgentSandboxes: boolean,
+  forHostList: boolean,
 ): HostPickerGroup {
   if (isHostEnded(host) || host.entry?.kind === "pool") return "hidden";
   if (host.sandbox === null) {
@@ -537,12 +541,12 @@ export function hostOptionPickerGroup(
   }
   // A sandbox no host row stands for yet: never offered as a
   // host. The host list groups it by the rules below, like any sandbox.
-  if (!listsAgentSandboxes && isUnenrolledSandboxOption(host)) return "hidden";
+  if (!forHostList && isUnenrolledSandboxOption(host)) return "hidden";
   const summary = host.sandbox.summary;
-  if (summary === null) return listsAgentSandboxes ? "sandbox" : "hidden";
+  if (summary === null) return forHostList ? "sandbox" : "hidden";
   if (summary.kind === "automation") return "hidden";
-  if (summary.burst) return listsAgentSandboxes ? "agent-sandbox" : "hidden";
-  return "sandbox";
+  if (!forHostList && summary.setupBuild === true) return "hidden";
+  return summary.burst ? "agent-sandbox" : "sandbox";
 }
 
 /**
@@ -596,7 +600,7 @@ interface MutableTeamGroup {
  */
 export function groupHostOptions(
   hosts: readonly HostScopeOption[],
-  listsAgentSandboxes: boolean,
+  forHostList: boolean,
   keepHostId: string | null,
 ): HostPickerGroups {
   const personal: HostScopeOption[] = [];
@@ -604,7 +608,7 @@ export function groupHostOptions(
   const agentSandboxes: HostScopeOption[] = [];
   const teams = new Map<string, MutableTeamGroup>();
   for (const host of hosts) {
-    const group = hostOptionPickerGroup(host, listsAgentSandboxes);
+    const group = hostOptionPickerGroup(host, forHostList);
     const owner = hostOptionTeamOwner(host);
     let target = { computers: personal, sandboxes, agentSandboxes };
     if (owner !== null) {
@@ -647,7 +651,7 @@ export function groupHostOptions(
 /**
  * {@link groupHostOptions} flattened for a surface that draws one flat list
  * (the browser sidebar, a sweep): personal hosts first, then the person's own
- * pickable sandboxes, then each team's in team order, never a burst one.
+ * sandboxes, then each team's in team order, then agent-created sandboxes.
  */
 export function pickableHostOptions(
   hosts: readonly HostScopeOption[],
@@ -658,5 +662,7 @@ export function pickableHostOptions(
     ...groups.personal,
     ...groups.sandboxes,
     ...groups.teams.flatMap((team) => [...team.computers, ...team.sandboxes]),
+    ...groups.agentSandboxes,
+    ...groups.teams.flatMap((team) => team.agentSandboxes),
   ];
 }

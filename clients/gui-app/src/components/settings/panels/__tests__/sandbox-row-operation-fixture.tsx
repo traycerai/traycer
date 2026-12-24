@@ -16,6 +16,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
+import { create } from "zustand";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxLifecycleVerbFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -29,10 +30,18 @@ import {
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSampledNow } from "@/lib/relative-time";
-import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
+import type {
+  SandboxPageConfiguration,
+  SandboxSessionReport,
+} from "@/lib/sandboxes/sandbox-row-lines";
+import type {
+  HostBusyBreakdownV2,
+  HostStatusSessions,
+} from "@traycer/protocol/host/status/contracts";
 import type { SandboxRowVerb } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { closeSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { createSandboxRowFactsStore } from "@/stores/sandboxes/sandbox-row-facts-store";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { resetHostDirectoryRows } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import {
@@ -46,6 +55,12 @@ import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runne
 import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
 import { HostRuntimeContext } from "@/lib/host";
 
+export interface NamedHostStatus {
+  readonly busySessionCount: number;
+  readonly sessions: HostStatusSessions;
+  readonly busyBreakdown: HostBusyBreakdownV2;
+}
+
 const mocks = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
   entry: null as RemoteHostDirectoryEntry | null,
@@ -53,8 +68,19 @@ const mocks = vi.hoisted(() => ({
   environmentRole: "admin" as "admin" | "editor" | "viewer" | null,
   environmentListLoading: false,
   environmentListFailed: false,
+  report: { kind: "unknown" } as SandboxSessionReport,
+  /** `host.status` as a named host answers it; `null` keeps the real client. */
+  hostStatus: null as ((hostId: string) => Promise<NamedHostStatus>) | null,
 }));
 export { mocks };
+/**
+ * Whether the rows draw their controls, as a row on another page does not, and
+ * what they publish for the list around them.
+ */
+export const useRowDrawingStore = create(() => ({
+  drawn: true,
+  facts: createSandboxRowFactsStore(),
+}));
 const environmentListClientHosts: number[] = [];
 export let billingBinding: HostRuntimeBinding<HostRpcRegistry> | null = null;
 vi.mock("@/lib/host/fleet-refresh", () => ({ requestFleetRefresh: vi.fn() }));
@@ -64,6 +90,9 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 vi.mock("@/lib/auth-error-toast", () => ({ toastFromAuthError: vi.fn() }));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => ({ openTile: vi.fn() }),
+}));
 vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
   useComposerSurfaceHostKey: () => "landing:row-operation",
 }));
@@ -76,15 +105,30 @@ vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
   useSandboxSessionReport: () => ({
-    report: { kind: "unknown" },
+    report: mocks.report,
     failed: false,
   }),
   useSandboxRowSessionReport: () => ({
-    report: { kind: "unknown" },
+    report: mocks.report,
     failed: false,
     resumePending: false,
   }),
 }));
+vi.mock("@/lib/host/binding-host-client", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/host/binding-host-client")>();
+  return {
+    ...actual,
+    resolveNamedHostClient: (
+      ...args: Parameters<typeof actual.resolveNamedHostClient>
+    ) => {
+      const hostStatus = mocks.hostStatus;
+      return hostStatus === null
+        ? actual.resolveNamedHostClient(...args)
+        : { request: () => hostStatus(args[1]) };
+    },
+  };
+});
 vi.mock("@/components/host/host-restart-sessions", () => ({
   KnownHostSessionsList: () => null,
 }));
@@ -175,11 +219,17 @@ beforeEach(() => {
   billingBinding = null;
   mocks.binding = createFakeSandboxBinding();
   mocks.entry = null;
+  useRowDrawingStore.setState({
+    drawn: true,
+    facts: createSandboxRowFactsStore(),
+  });
   useStoppedSandboxSendReceiptStore.setState({ receipts: {}, strips: {} });
   mocks.configuration = { kind: "personal" };
   mocks.environmentRole = "admin";
   mocks.environmentListLoading = false;
   mocks.environmentListFailed = false;
+  mocks.report = { kind: "unknown" };
+  mocks.hostStatus = null;
   useAuthStore.setState({
     status: "signed-in",
     profile: { userId: "u1", userName: "Ada", email: "ada@example.test" },
@@ -266,6 +316,8 @@ export const LISTED_UNDER: SandboxPageConfiguration = { kind: "personal" };
 function Rows(): ReactNode {
   const list = useSandboxList();
   const now = useSampledNow();
+  const facts = useRowDrawingStore((state) => state.facts);
+  const drawn = useRowDrawingStore((state) => state.drawn);
   return list.data?.sandboxes.map((summary) => (
     <section key={summary.id} aria-label={summary.displayName}>
       <SandboxRowActions
@@ -277,7 +329,11 @@ function Rows(): ReactNode {
         frozenOffersAddCredits={false}
         now={now}
         settingsFailed={false}
-      />
+        listFailed={list.isError}
+        facts={facts}
+      >
+        {(controls) => (drawn ? controls : null)}
+      </SandboxRowActions>
     </section>
   ));
 }

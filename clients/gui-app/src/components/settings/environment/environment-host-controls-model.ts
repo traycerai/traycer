@@ -347,6 +347,11 @@ export function connectorDifferencesByServer(
   return differences;
 }
 
+/** A trailing status after a host's name, never its name. */
+export function thisComputerLabel(mac: boolean): string {
+  return mac ? "This Mac" : "This computer";
+}
+
 function hostStatusLabel(args: {
   readonly os: HostOs | null;
   readonly isThisComputer: boolean;
@@ -355,7 +360,7 @@ function hostStatusLabel(args: {
   readonly sandboxState: string | null;
 }): string {
   if (args.isThisComputer) {
-    return args.os === "macos" ? "This Mac" : "This computer";
+    return thisComputerLabel(args.os === "macos");
   }
   if (args.kind === "sandbox") {
     if (args.sandboxState === null || args.sandboxState === "awake") return "";

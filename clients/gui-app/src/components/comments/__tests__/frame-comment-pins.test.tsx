@@ -13,6 +13,7 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HtmlSource } from "@traycer/html-source";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import { FrameCommentPins } from "@/components/comments/frame-comment-pins";
@@ -22,7 +23,9 @@ import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store"
 
 const EPIC_ID = "epic-1";
 const ARTIFACT_ID = "html-1";
-const SOURCE = `<p data-tid="open-tid">one</p><p data-tid="resolved-tid">two</p>`;
+const SOURCE = new HtmlSource(
+  `<p data-tid="open-tid">one</p><p data-tid="resolved-tid">two</p>`,
+);
 
 vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
   useFrameCommentThreads: () => [openThread, resolvedThread],
@@ -100,6 +103,7 @@ function pins(onActivate: (threadId: string) => void, box: CanvasBox | null) {
       source={SOURCE}
       bridge={createBridge(box)}
       frame={document.createElement("iframe")}
+      locateWithoutId={() => null}
       onActivate={onActivate}
     />
   );
@@ -234,6 +238,7 @@ describe("<FrameCommentPins />", () => {
         source={SOURCE}
         bridge={bridge}
         frame={document.createElement("iframe")}
+        locateWithoutId={() => null}
         onActivate={() => undefined}
       />,
     );

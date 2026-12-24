@@ -12,6 +12,9 @@
       #root {
         width: 100%;
         margin: 0;
+        /* As the phone app sets it: an edge swipe the app leaves alone must not
+           become the browser's own step back, off this page. */
+        overscroll-behavior: none;
       }
     </style>
   </head>

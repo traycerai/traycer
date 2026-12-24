@@ -1,9 +1,5 @@
 import { CANVAS_STYLE_PROPERTIES } from "./canvas-bridge";
 import type {
-  CanvasLayoutNode,
-  CanvasSiblingLayout,
-} from "./canvas-layout-bridge";
-import type {
   CanvasBox,
   CanvasElement,
   CanvasMode,
@@ -122,7 +118,6 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
         .slice(0, 30)
         .map((name) => name.slice(0, 120)),
       textPreview: normalize(element.textContent).slice(0, 200),
-      inlineStyle: (element.getAttribute("style") ?? "").slice(0, 16_000),
       ariaRole: roleOf(element),
       accessibleName: name ? normalize(name).slice(0, 300) : null,
       box: boxOf(element.getBoundingClientRect()),
@@ -146,136 +141,6 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     } else return null;
     const elements = document.querySelectorAll(selector);
     return elements.length === 1 ? elements.item(0) : null;
-  };
-  const px = (value: string): number | null =>
-    /^-?(?:\d+\.?\d*|\.\d+)px$/.test(value) ? Number.parseFloat(value) : null;
-  const transformed = (element: Element): boolean => {
-    for (
-      let node: Element | null = element;
-      node !== null;
-      node = node.parentElement
-    ) {
-      const style = getComputedStyle(node);
-      if (style.transform !== "none" && style.transform !== "") return true;
-      if (
-        [style.translate, style.rotate, style.scale].some(
-          (value) => value !== "none" && value !== "",
-        )
-      )
-        return true;
-      if (style.zoom !== "1" && style.zoom !== "normal" && style.zoom !== "")
-        return true;
-    }
-    return false;
-  };
-  const insetOffset = (
-    style: CSSStyleDeclaration,
-    start: string,
-    end: string,
-  ): number | null =>
-    px(style.getPropertyValue(start)) ??
-    (style.position === "relative"
-      ? -(px(style.getPropertyValue(end)) ?? 0)
-      : null);
-  const layoutOffsets = (
-    element: Element,
-    style: CSSStyleDeclaration,
-  ): { left: number | null; top: number | null } => {
-    // Resolved pixel sizes hide auto sizing: changing an inset can stretch the
-    // box. Typed computed values retain that distinction before layout.
-    const computed =
-      typeof element.computedStyleMap === "function"
-        ? element.computedStyleMap()
-        : null;
-    const fixedSize = (property: string): boolean => {
-      const value = computed?.get(property)?.toString();
-      return (
-        value !== undefined &&
-        value !== "auto" &&
-        value !== "stretch" &&
-        !value.startsWith("fit-content")
-      );
-    };
-    const absolute = style.position === "absolute";
-    const containingBlock =
-      element instanceof HTMLElement ? element.offsetParent : null;
-    const direction = absolute
-      ? getComputedStyle(containingBlock ?? document.documentElement).direction
-      : style.direction;
-    // An RTL containing block can make right win when writing left. Auto
-    // margins redistribute the free space instead of moving by the inset delta.
-    const rightControls =
-      direction === "rtl" && computed?.get("right")?.toString() !== "auto";
-    const fixedMargins = (start: string, end: string): boolean =>
-      [start, end].every((property) => {
-        const value = computed?.get(property)?.toString();
-        return value !== undefined && value !== "auto";
-      });
-    const horizontal =
-      !rightControls &&
-      (!absolute ||
-        (fixedSize("width") && fixedMargins("margin-left", "margin-right")));
-    const vertical =
-      !absolute ||
-      (fixedSize("height") && fixedMargins("margin-top", "margin-bottom"));
-    return {
-      left: horizontal ? insetOffset(style, "left", "right") : null,
-      top: vertical ? insetOffset(style, "top", "bottom") : null,
-    };
-  };
-  const layoutNode = (element: Element): CanvasLayoutNode => {
-    const raw = element.getAttribute("data-traycer-pos");
-    const marker = raw !== null && /^\d+$/.test(raw) ? Number(raw) : NaN;
-    const style = getComputedStyle(element);
-    return {
-      marker: Number.isSafeInteger(marker) ? marker : null,
-      tid: element.getAttribute("data-tid")?.slice(0, 300) ?? null,
-      tagName: element.tagName.toLowerCase().slice(0, 40),
-      box: boxOf(element.getBoundingClientRect()),
-      position: style.position,
-      ...layoutOffsets(element, style),
-      cssWidth: px(style.width),
-      cssHeight: px(style.height),
-      transformed: transformed(element),
-      order: Number(style.order),
-      gridPlacement: [
-        style.gridRowStart,
-        style.gridRowEnd,
-        style.gridColumnStart,
-        style.gridColumnEnd,
-      ].some((value) => value !== "auto"),
-    };
-  };
-  const siblingLayout = (
-    params: Record<string, unknown>,
-  ): CanvasSiblingLayout | null => {
-    const element = locate(params);
-    const parent = element?.parentElement;
-    if (parent === null || parent === undefined) return null;
-    const style = getComputedStyle(parent);
-    const row =
-      style.display.includes("flex") && style.flexDirection.startsWith("row");
-    const nodes = Array.from(parent.children).slice(0, 256).map(layoutNode);
-    const first = nodes.at(0)?.box;
-    const second = nodes.at(1)?.box;
-    const gridRow =
-      style.display.includes("grid") &&
-      first !== undefined &&
-      second !== undefined &&
-      Math.abs(second.x - first.x) > Math.abs(second.y - first.y);
-    const horizontal = row || gridRow;
-    const layout: CanvasSiblingLayout = {
-      parent: layoutNode(parent),
-      siblings: nodes,
-      axis: horizontal ? "x" : "y",
-      reverse:
-        style.flexDirection.endsWith("reverse") !==
-        (horizontal && style.direction === "rtl"),
-      truncated: parent.children.length > 256,
-    };
-    return new TextEncoder().encode(JSON.stringify(layout)).length <= 240_000
-      ? layout
-      : null;
   };
   const textSnapshot = (element: Element): CanvasTextSnapshot | null => {
     const content = element.textContent;
@@ -417,17 +282,8 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   ): { element: CanvasElement | null } => {
     const element = locate(params);
     if (element === null) return { element: null };
-    const html = element.outerHTML;
     return {
-      element: {
-        ...capture(element),
-        textSnapshot: textSnapshot(element),
-        outerHtml:
-          html.length <= 65_536 &&
-          new TextEncoder().encode(html).length <= 65_536
-            ? html
-            : null,
-      },
+      element: { ...capture(element), textSnapshot: textSnapshot(element) },
     };
   };
   const retypeTarget = (target: Element | null): Element | null => {
@@ -564,6 +420,43 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     element.setAttribute("data-tid", params.tid);
     return { stamped: true };
   };
+  /** Changes one of an element's own texts as its file has it by now, with the
+   * element's id and the place of everything after it. */
+  const setText = (params: Record<string, unknown>) => {
+    const { index, before, after, tid, shifts } = params;
+    const element = locate(params);
+    // An emptied element gets its text back in a node of its own.
+    const isEmptied = before === "" && element?.childNodes.length === 0;
+    const node = isEmptied
+      ? document.createTextNode("")
+      : Array.from(element?.childNodes ?? [])
+          .filter((child) => child.nodeType === Node.TEXT_NODE)
+          .find((_child, place) => place === index);
+    if (
+      node === undefined ||
+      node.textContent !== before ||
+      typeof after !== "string" ||
+      typeof tid !== "string" ||
+      !Array.isArray(shifts)
+    )
+      return { changed: false };
+    // The file has no text node where there is no text.
+    if (after === "") node.remove();
+    else node.textContent = after;
+    if (isEmptied) element.append(node);
+    element?.setAttribute("data-tid", tid);
+    shifts.filter(record).forEach(shiftMarkers);
+    return { changed: true };
+  };
+  // The page's script can have copied the element since, with its id.
+  const unstampTid = (params: Record<string, unknown>) => {
+    if (typeof params.tid !== "string") return { unstamped: false };
+    for (const element of document.querySelectorAll(
+      `[data-tid="${CSS.escape(params.tid)}"]`,
+    ))
+      element.removeAttribute("data-tid");
+    return { unstamped: true };
+  };
   const navigate = (
     params: Record<string, unknown>,
   ): Record<string, unknown> | null => {
@@ -594,9 +487,6 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     string,
     (params: Record<string, unknown>) => Record<string, unknown> | null
   > = {
-    "traycer/canvas/sibling-layout": (params) => ({
-      layout: siblingLayout(params),
-    }),
     "traycer/canvas/hit-test": hitTest,
     "traycer/canvas/select-text-range": (params) => {
       selectTextRange(params);
@@ -615,6 +505,8 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     },
     "traycer/canvas/reveal-element": revealElement,
     "traycer/canvas/stamp-tid": stampTid,
+    "traycer/canvas/unstamp-tid": unstampTid,
+    "traycer/canvas/set-text": setText,
     "traycer/canvas/shift-markers": shiftMarkers,
     "traycer/canvas/navigate": navigate,
     "traycer/canvas/set-mode": (params) => {

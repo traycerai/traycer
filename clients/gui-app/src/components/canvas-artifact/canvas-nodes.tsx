@@ -22,6 +22,8 @@ import { focusCanvasAround } from "@/lib/canvas-page";
 import { cn } from "@/lib/utils";
 import { CANVAS_UNSTRETCH_CLASS } from "./canvas-wheel";
 import { CanvasBoardFrame } from "./canvas-frame";
+import { isArtifactPath } from "@/lib/sandbox/artifact-serving/artifact-address";
+import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { CanvasNoteContent } from "./canvas-note-content";
 import { CanvasNoteToolbar } from "./canvas-note-toolbar";
 import {
@@ -29,8 +31,31 @@ import {
   type CanvasFlowNode,
   type CanvasNodeActions,
 } from "./canvas-node-context";
-import { BOARD_HEADER_HEIGHT, boardFrame, boardName } from "./canvas-model";
+import {
+  BOARD_HEADER_HEIGHT,
+  boardFrame,
+  boardName,
+  isInkNote,
+} from "./canvas-model";
 
+/** How wide the band over a mark's line that takes the pointer is, on screen. */
+const INK_GRAB_SCREEN_WIDTH = 12;
+
+/**
+ * `source` where a frame can open it: `null` for a board whose address under
+ * the canvas's folder is longer than the sandbox serves, so the board draws
+ * its placeholder rather than a frame that can never load. An image note
+ * reads its bytes by object and keeps its source.
+ */
+function frameSource(source: SandboxSource | null): SandboxSource | null {
+  if (source?.kind !== "artifact") return source;
+  const { treePath, entryPath } = source;
+  return isArtifactPath(
+    treePath === "" ? entryPath : `${treePath}/${entryPath}`,
+  )
+    ? source
+    : null;
+}
 function useResizeEnd(
   id: string,
   resize: CanvasNodeActions["resize"],
@@ -131,13 +156,6 @@ function CanvasPlayPins(props: {
   return props.actions.frameEvents?.renderOverlay?.(props.path, false);
 }
 
-function CanvasBoardSaving(props: {
-  readonly path: string;
-  readonly actions: CanvasNodeActions;
-}) {
-  return props.actions.frameEvents?.renderSavingPreview?.(props.path);
-}
-
 function CanvasBoardButtons({
   path,
   title,
@@ -149,8 +167,11 @@ function CanvasBoardButtons({
 }) {
   return (
     <div className="touch-auto flex items-center gap-0.5">
+      {/* Keyed so React removes the Play button rather than reusing it as Stop:
+          a playing board takes the keyboard only when no control holds it. */}
       {actions.playingBoard === path ? (
         <TooltipWrapper
+          key="stop"
           label="Stop · Esc"
           side="bottom"
           sideOffset={undefined}
@@ -168,6 +189,7 @@ function CanvasBoardButtons({
         </TooltipWrapper>
       ) : (
         <TooltipWrapper
+          key="play"
           label="Play"
           side="bottom"
           sideOffset={undefined}
@@ -327,7 +349,7 @@ export const CanvasBoardNode = memo(function CanvasBoardNode({
   const [error, setError] = useState<CanvasPageError | null>(null);
   const board = data.board;
   const source = useMemo(
-    () => (data.live ? sourceForBoard(data.path) : null),
+    () => (data.live ? frameSource(sourceForBoard(data.path)) : null),
     [sourceForBoard, data.path, data.live],
   );
   if (board === null) return null;
@@ -406,9 +428,6 @@ export const CanvasBoardNode = memo(function CanvasBoardNode({
           interactive={interactive}
           actions={actions}
         />
-        {interactive ? null : (
-          <CanvasBoardSaving actions={actions} path={data.path} />
-        )}
       </div>
     </div>
   );
@@ -423,6 +442,10 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
   const onResizeEnd = useResizeEnd(id, actions.resize);
   const { sourceForBoard } = actions;
   const note = data.note;
+  // Only an ink mark's band is sized against the zoom, so only it follows it.
+  const zoom = useStore((state) =>
+    note !== null && isInkNote(note) ? state.transform[2] : 1,
+  );
   const imagePath = note?.type === "image" ? note.src : undefined;
   const imageSource = useMemo(
     () => (imagePath ? sourceForBoard(imagePath) : null),
@@ -432,6 +455,10 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
   const type = note.type ?? "sticky";
   const readOnly = actions.viewOnly;
   const editing = !readOnly && actions.editingNote === data.path;
+  // An armed drawing tool lays its layer over the bar, where a press on a
+  // swatch would draw instead.
+  const barVisible =
+    actions.selectionEnabled && !readOnly && (selected || editing);
   return (
     <div
       className={cn(
@@ -447,13 +474,12 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
         } as CSSProperties
       }
     >
-      <CanvasNoteToolbar
-        id={data.path}
-        note={note}
-        visible={!readOnly && (selected || editing)}
-      />
+      <CanvasNoteToolbar id={data.path} note={note} visible={barVisible} />
       <NodeResizer
-        handleClassName="z-10"
+        // An ink mark's box lets the pointer through. Its corners take it
+        // back; its edges do not, as they lie on a rectangle's own line,
+        // and a press on that line moves it.
+        handleClassName="pointer-events-auto z-10"
         lineClassName="z-10"
         isVisible={!actions.viewOnly && selected}
         minWidth={12}
@@ -463,11 +489,21 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
       <CanvasNoteContent
         note={note}
         imageSource={imageSource}
+        // The select tool picks a mark; no other press does anything to it.
+        inkGrabWidth={
+          actions.selectionEnabled && !actions.commentMode
+            ? INK_GRAB_SCREEN_WIDTH / zoom
+            : null
+        }
         viewOnly={readOnly}
         editing={editing}
         onEdit={() => actions.setEditingNote(data.path)}
         onCommit={(text) => {
-          if (text !== null) actions.setNoteText(data.path, text);
+          // A text label is its text and nothing else: left empty it would
+          // stay on the canvas as a placeholder nobody wrote.
+          if (type === "title" && (text ?? note.text ?? "").trim() === "")
+            actions.removeNote(data.path);
+          else if (text !== null) actions.setNoteText(data.path, text);
           actions.setEditingNote(null);
         }}
         onGrow={(height) => {

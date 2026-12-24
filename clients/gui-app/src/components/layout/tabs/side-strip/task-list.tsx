@@ -73,7 +73,7 @@ import { TaskListSectionHeading } from "./task-list-section-heading";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { cn } from "@/lib/utils";
-import { useEpicsWorkingCounts } from "@/stores/agent-activity-store";
+import { useAnyEpicWorking } from "@/stores/agent-activity-store";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -132,6 +132,7 @@ import {
   shownInPanel,
   useOpenTaskAncestries,
   useTaskNeedsYouCounts,
+  type TaskAncestries,
 } from "./task-needs-you-counts";
 import { useTaskListEnvironmentsRead } from "./use-task-list-environments";
 import {
@@ -158,7 +159,8 @@ interface RowContext {
   readonly handlers: SideStripHandlers;
   readonly groupBy: TaskListGroupBy;
   readonly needsYouByEpic: ReadonlyMap<string, number>;
-  readonly workingById: ReadonlyMap<string, number>;
+  readonly openEpicIds: ReadonlyArray<string>;
+  readonly ancestries: TaskAncestries;
   /** Tabs drawn before each item, for its Alt-digit badge. */
   readonly memberOffsets: ReadonlyMap<string, number>;
   /** The computer the list was read from, which serves a task it opens. */
@@ -329,16 +331,6 @@ export function TaskList(props: {
   const activeEpicId = useActiveEpicId();
   const ancestries = useOpenTaskAncestries(openEpicIds);
   const needsYouByEpic = useTaskNeedsYouCounts(ancestries);
-  const workingCounts = useEpicsWorkingCounts(openEpicIds, (epicId, agentId) =>
-    shownInPanel(agentId, ancestries.get(epicId)),
-  );
-  const workingById = useMemo(() => {
-    const map = new Map<string, number>();
-    openEpicIds.forEach((id, index) => {
-      map.set(id, workingCounts[index] ?? 0);
-    });
-    return map;
-  }, [openEpicIds, workingCounts]);
   const drawn = useMemo(
     () => drawnSections(model.sections, foldedSectionKeys),
     [foldedSectionKeys, model.sections],
@@ -477,7 +469,8 @@ export function TaskList(props: {
     handlers,
     groupBy,
     needsYouByEpic,
-    workingById,
+    openEpicIds,
+    ancestries,
     memberOffsets: offsets,
     listHostId: facts.listHostId,
     pinnedPeerId,
@@ -611,8 +604,7 @@ function drawnSections(
   foldedKeys: readonly string[],
 ): readonly DrawnSection[] {
   return sections.map((section) => {
-    const isHeaded = section.heading !== null;
-    const folded = isHeaded && foldedKeys.includes(section.key);
+    const folded = section.heading !== null && foldedKeys.includes(section.key);
     const hidden = folded
       ? [...section.pinnedEntries.map((entry) => entry.row), ...section.rows]
       : [];
@@ -1022,6 +1014,9 @@ function visiblePinLaneRect(container: HTMLElement): PinLaneBounds | null {
   return { left, right, top, bottom };
 }
 
+// Held here: options made in a render give every row below new drag context.
+const PIN_DRAG_SENSOR_OPTIONS = { activationConstraint: { distance: 4 } };
+
 /**
  * Pinned entries at the top of a single section. Mounts an isolated `@dnd-kit`
  * `DndContext` only when `>= 2` confirmed cloud pins exist in this section,
@@ -1040,9 +1035,7 @@ function SectionPinnedSlice(props: {
   const [anyDragging, setAnyDragging] = useState(false);
   const sortableContainerRef = useRef<HTMLDivElement | null>(null);
   const dragSnapshotRef = useRef<PinDragSnapshot | null>(null);
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-  );
+  const sensors = useSensors(useSensor(PointerSensor, PIN_DRAG_SENSOR_OPTIONS));
   const sortableEntries = entries.filter((entry) => entry.draggable);
   const fixedEntries = entries.filter((entry) => !entry.draggable);
   const sortableIds = useMemo(
@@ -1614,8 +1607,9 @@ function TaskListSectionBlock(props: {
 }): ReactNode {
   const { section, stacked, context } = props;
   const dropIndicator = context.sectionDrag.dropIndicator;
+  const dropEdge =
+    dropIndicator?.targetKey === section.key ? dropIndicator.edge : null;
   const isDraggingSection = context.sectionDrag.draggingKey === section.key;
-  const hasVisiblePinned = section.pinnedEntries.length > 0;
   const isHeaded = section.heading !== null;
   const showBody = !section.folded;
 
@@ -1628,18 +1622,7 @@ function TaskListSectionBlock(props: {
           !props.first && "border-t border-border/60",
         )}
       >
-        {hasVisiblePinned ? (
-          <SectionPinnedSlice
-            sectionKey={section.key}
-            entries={section.pinnedEntries}
-            context={context}
-          />
-        ) : null}
-        <TaskListLaneRows
-          rows={section.rows}
-          lane={section.key}
-          context={context}
-        />
+        <SectionRows section={section} context={context} />
       </div>
     );
   }
@@ -1660,11 +1643,7 @@ function TaskListSectionBlock(props: {
       <SectionDropIndicatorLine
         sectionKey={section.key}
         edge="before"
-        visible={
-          dropIndicator !== null &&
-          dropIndicator.targetKey === section.key &&
-          dropIndicator.edge === "before"
-        }
+        visible={dropEdge === "before"}
       />
       <TaskListSectionHeader
         section={{
@@ -1686,30 +1665,39 @@ function TaskListSectionBlock(props: {
               "no-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-y-contain",
           )}
         >
-          {hasVisiblePinned ? (
-            <SectionPinnedSlice
-              sectionKey={section.key}
-              entries={section.pinnedEntries}
-              context={context}
-            />
-          ) : null}
-          <TaskListLaneRows
-            rows={section.rows}
-            lane={section.key}
-            context={context}
-          />
+          <SectionRows section={section} context={context} />
         </div>
       ) : null}
       <SectionDropIndicatorLine
         sectionKey={section.key}
         edge="after"
-        visible={
-          dropIndicator !== null &&
-          dropIndicator.targetKey === section.key &&
-          dropIndicator.edge === "after"
-        }
+        visible={dropEdge === "after"}
       />
     </section>
+  );
+}
+
+/** A section's pinned rows, then its unpinned ones. */
+function SectionRows(props: {
+  readonly section: DrawnSection;
+  readonly context: RowContext;
+}): ReactNode {
+  const { section, context } = props;
+  return (
+    <>
+      {section.pinnedEntries.length > 0 ? (
+        <SectionPinnedSlice
+          sectionKey={section.key}
+          entries={section.pinnedEntries}
+          context={context}
+        />
+      ) : null}
+      <TaskListLaneRows
+        rows={section.rows}
+        lane={section.key}
+        context={context}
+      />
+    </>
   );
 }
 
@@ -1827,8 +1815,11 @@ function TaskListSectionHeader(props: {
   const needsYou = section.hidden.some(
     (row) => (context.needsYouByEpic.get(row.id) ?? 0) > 0,
   );
-  const working = section.hidden.some(
-    (row) => (context.workingById.get(row.id) ?? 0) > 0,
+  const working = useAnyEpicWorking(
+    section.hidden
+      .map((row) => row.id)
+      .filter((id) => context.openEpicIds.includes(id)),
+    (epicId, agentId) => shownInPanel(agentId, context.ancestries.get(epicId)),
   );
   const markId = useId();
   const marked = needsYou || working;

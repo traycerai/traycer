@@ -27,6 +27,7 @@ import {
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { CreateChatRequestV18 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type { ProviderManagedInstallState } from "@traycer/protocol/host/provider-schemas";
 import type {
   WorktreeFolderIntent,
   WorktreeGetBindingResponse,
@@ -36,6 +37,7 @@ import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimu
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { untilClockless } from "@/__tests__/until-clockless";
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import type * as HostWorkspaceSelector from "@/components/home/host-workspace-selector/host-workspace-selector";
@@ -44,8 +46,14 @@ import {
   legacyProfile,
   providerState,
 } from "@/components/providers/__tests__/profile-pin-fixtures";
+import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { CHECKING_WORKSPACE_FOLDER_HINT } from "@/lib/composer/workspace-composer-availability";
+import {
+  listedComputerEntry,
+  stoppedSandboxEntry,
+} from "@/lib/host/test-support/listed-computer-entries";
+import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 import { commitSelection } from "@/stores/composer/commit-selection";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
@@ -63,6 +71,7 @@ import {
   editChatDraft,
   readChatDraft,
   recordDraftPick,
+  setChatDraftHost,
   useChatDrafts,
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
@@ -102,6 +111,14 @@ const HOST_C = "host-draft-tile-c";
 function remoteHost(hostId: string): HostDirectoryEntry {
   return { ...mockRemoteHostEntry, hostId, version: MINIMUM_HOST_VERSION };
 }
+
+/** A computer whose last reported Traycer this app no longer talks to. */
+function outdatedHost(hostId: string): HostDirectoryEntry {
+  return { ...remoteHost(hostId), label: "Old Mac", version: "1.5.4" };
+}
+
+const OLD_MAC_NOTICE =
+  "Old Mac runs an older Traycer. Update Traycer there to use it from here.";
 
 // What the composer picks when nothing carried over names an offered model.
 const CATALOG_DEFAULT_MODEL = "catalog-default-model";
@@ -424,6 +441,185 @@ describe("ChatDraftTile New bot draft", () => {
     expect(
       composerBody().toolbarStore.getState().values.selection.profileId,
     ).toBeNull();
+  });
+
+  it("lists a computer that needs an update as such before any connection to it, and not a sleeping sandbox", async () => {
+    await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [
+        stoppedSandboxEntry(listedComputerEntry(HOST_B, "Sandbox", "offline")),
+        outdatedHost(HOST_C),
+      ],
+      rows: [],
+      prepareDraft: () => Promise.resolve(),
+      handlers: claudeCatalog([CATALOG_DEFAULT_MODEL], []),
+    });
+
+    await untilClockless(() => {
+      const scope = controls().hostScope;
+      return scope.kind === "selected" && scope.refusalByHostId.size > 0;
+    });
+
+    expect(controls().hostScope).toMatchObject({
+      refusalByHostId: new Map([[HOST_C, "needs update"]]),
+    });
+    expect(screen.queryByText(OLD_MAC_NOTICE)).toBeNull();
+  });
+
+  it("names the task's own computer too when it needs an update, since another one can be picked", async () => {
+    await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [remoteHost(HOST_B)],
+      rows: [],
+      prepareDraft: () => Promise.resolve(),
+      handlers: claudeCatalog([CATALOG_DEFAULT_MODEL], []),
+    });
+
+    act(() => {
+      recordNegotiatedHostMethods(HOST, BASE_COMPUTER_METHODS);
+    });
+
+    expect(
+      await screen.findByText(
+        /runs an older Traycer\. Update Traycer there to use it from here\.$/,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says that the draft's computer needs an update and holds Send, until another one is picked", async () => {
+    await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [outdatedHost(HOST_B)],
+      rows: [],
+      prepareDraft: async (created) => {
+        await editChatDraft(created, { content: doc("build it") });
+        await setChatDraftHost({ userId: USER, id: created.id }, HOST_B);
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+      },
+      handlers: claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+    });
+
+    expect(await screen.findByText(OLD_MAC_NOTICE)).toBeTruthy();
+    expect(composerBody().canSubmit).toBe(false);
+
+    switchComputer(HOST);
+    await untilClockless(() => composerBody().canSubmit);
+    expect(screen.queryByText(OLD_MAC_NOTICE)).toBeNull();
+  });
+
+  it("holds Send while the picked agent downloads on the draft's computer, and sends once it is installed", async () => {
+    let claudePack: ProviderManagedInstallState = {
+      status: "downloading",
+      percent: 40,
+    };
+    const { messenger, queryClient } = await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [],
+      rows: [],
+      prepareDraft: async (created) => {
+        await editChatDraft(created, { content: doc("build it") });
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+      },
+      handlers: {
+        ...claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+        "providers.list": () => ({
+          providers: [providerRow("claude-code", claudePack)],
+          native: null,
+        }),
+        "epic.createChat": (request) => ({
+          chatId: request.chatId,
+          resolution: "created",
+        }),
+      },
+    });
+    const creates = () =>
+      messenger.calls.filter((call) => call.method === "epic.createChat");
+
+    await untilClockless(
+      () =>
+        runSettings().model === "model-a" &&
+        (composerBody().workspaceDisabledHint?.startsWith("Preparing") ??
+          false),
+    );
+    expect(composerBody().canSubmit).toBe(false);
+    // The editor's Enter calls this whether or not the button is enabled.
+    act(() => {
+      composerBody().onSubmit();
+    });
+    // A Send that starts shows the turn as starting at once.
+    expect(composerBody().turnStarting).toBe(false);
+    expect(creates()).toHaveLength(0);
+
+    claudePack = { status: "installed" };
+    await act(() => queryClient.invalidateQueries());
+    await untilClockless(() => composerBody().canSubmit);
+    expect(composerBody().workspaceDisabledHint).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await untilClockless(
+      () => creates().length > 0 && (locks?.heldNames().length ?? 0) === 0,
+    );
+    expect(creates()).toHaveLength(1);
+  });
+
+  it("sends a message that already went out again from Retry while its agent downloads", async () => {
+    let claudePack: ProviderManagedInstallState = { status: "installed" };
+    const requests: CreateChatRequestV18[] = [];
+    const { queryClient } = await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [],
+      rows: [],
+      prepareDraft: async (created) => {
+        await editChatDraft(created, { content: doc("build it") });
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+      },
+      handlers: {
+        ...claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+        "providers.list": () => ({
+          providers: [providerRow("claude-code", claudePack)],
+          native: null,
+        }),
+        "epic.createChat": (request) => {
+          requests.push(request);
+          if (requests.length === 1) {
+            return Promise.reject(new Error("the connection was lost"));
+          }
+          return { chatId: request.chatId, resolution: "created" };
+        },
+      },
+    });
+    const retry = () =>
+      screen.queryByRole<HTMLButtonElement>("button", { name: "Retry" });
+
+    await untilClockless(
+      () => runSettings().model === "model-a" && composerBody().canSubmit,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await untilClockless(
+      () => retry() !== null && (locks?.heldNames().length ?? 0) === 0,
+    );
+    expect(requests).toHaveLength(1);
+
+    claudePack = { status: "downloading", percent: 40 };
+    await act(() => queryClient.invalidateQueries());
+    await untilClockless(
+      () =>
+        composerBody().workspaceDisabledHint?.startsWith("Preparing") ?? false,
+    );
+    expect(retry()?.disabled).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await untilClockless(
+      () => requests.length === 2 && (locks?.heldNames().length ?? 0) === 0,
+    );
+    expect(requests[1].chatId).toBe(requests[0].chatId);
+    expect(requests[1].initialMessage).toEqual(requests[0].initialMessage);
   });
 
   it("switches a New bot with no other bot to another computer in place, and its first Send runs there", async () => {

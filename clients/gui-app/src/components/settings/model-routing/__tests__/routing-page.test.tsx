@@ -1047,6 +1047,9 @@ describe("tiers", () => {
 
     await user.click(button("Delete tier"));
     expect(focused()).toBe(tierRow(/^light/));
+    // The toaster draws a changed toast a tick later: until then this Undo is
+    // still the one for the removed model.
+    await screen.findByText("Standard deleted");
     await user.click(button("Undo"));
     expect(focused()).toBe(tierRow(/^Standard/));
 

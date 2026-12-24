@@ -136,6 +136,7 @@ function taskChat(
     id,
     title,
     parentId: threadOf,
+    parentKind: threadOf === null ? "none" : "chat",
     threadOf,
     chatKind: threadOf === null ? "bot" : "thread",
     appearance: undefined,
@@ -272,11 +273,7 @@ const TEAMMATE_ROW: CloudChatSummaryV13 = {
   isOwnedByViewer: false,
   chatKind: "bot",
 };
-const TEAMMATES = teammateTaskBots(
-  [TEAMMATE_ROW],
-  { artifactIds: [] },
-  new Set(),
-);
+const TEAMMATES = teammateTaskBots([TEAMMATE_ROW], new Set());
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,

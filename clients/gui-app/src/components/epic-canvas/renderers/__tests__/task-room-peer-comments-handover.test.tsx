@@ -125,7 +125,7 @@ function commentPeer(hostId: string) {
           ],
           data: { createdByUserId: "synthetic-user", quotedText },
         });
-        return { threadId };
+        return { threadId, commentId: "first-comment" };
       },
       "epic.listCollaborators": () => ({
         collaborators: [],

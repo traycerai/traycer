@@ -420,6 +420,8 @@ interface ArtifactPagesFrameProps {
   readonly sourceEquivalent:
     | ((previous: SandboxSource, next: SandboxSource) => boolean)
     | undefined;
+  /** Loads the page again from its file when it changes. */
+  readonly remountKey?: string;
   /** Controls shown in the floating chip, after zoom. */
   readonly toolbarControls?: ReactNode;
   /** Rows for the chip's "More actions" menu, after Actual size. */
@@ -690,6 +692,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
           onArtifactLink={openArtifactLink}
           pageNavigation={pageNavigation}
           sourceEquivalent={sourceEquivalent}
+          remountKey={props.remountKey}
           ref={attachFrame}
         />
         {overlay}

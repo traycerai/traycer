@@ -32,6 +32,10 @@ import {
   sandboxSummaryFixture,
   terminalSessionFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  WAKE_STRING_DISK,
+  WAKE_STRING_MEMORY,
+} from "@/lib/sandboxes/sandbox-strings";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
@@ -40,11 +44,13 @@ const mocks = vi.hoisted(() => ({
   report: { kind: "unknown" } as SandboxSessionReport,
   configuration: { kind: "personal" } as SandboxPageConfiguration | null,
   focusModel: null as FocusModel | null,
+  wake: null as string | null,
   handles: [] as TerminalSessionStoreHandle[],
   handleHosts: new WeakMap<TerminalSessionStoreHandle, string>(),
   openTile: vi.fn<(intent: TileOpenIntent) => NestedFocusTarget | null>(),
   routeNotification: vi.fn<(navigate: unknown, target: unknown) => boolean>(),
   destroyMutate: vi.fn<(variables: undefined, options: object) => void>(),
+  patchMutate: vi.fn<(variables: object, options: object) => void>(),
   batch: {
     isPending: false,
     mutate: vi.fn<
@@ -92,7 +98,7 @@ vi.mock(
         personalEnvironmentId:
           mocks.configuration?.kind === "personal" ? "env-personal" : null,
       }),
-      useSandboxWakeString: () => null,
+      useSandboxWakeString: () => mocks.wake,
     };
   },
 );
@@ -103,7 +109,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-keep-mutation", () => ({
   useSandboxKeep: () => ({ isPending: false, mutate: vi.fn() }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-patch-mutation", () => ({
-  useSandboxPatch: () => ({ isPending: false, mutate: vi.fn() }),
+  useSandboxPatch: () => ({ isPending: false, mutate: mocks.patchMutate }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-destroy-batch-mutation", () => ({
   useSandboxDestroyBatch: () => mocks.batch,
@@ -141,6 +147,7 @@ import {
   SandboxIdleSettingsDialog,
   SandboxKeepDialog,
   SandboxStopDialog,
+  SandboxSuspendAnywayDialog,
   SandboxSuspendDialog,
 } from "@/components/hosts/sandbox-confirm-dialogs";
 
@@ -167,6 +174,13 @@ function render(element: ReactElement) {
   });
 }
 
+function pickRestingNever(): void {
+  fireEvent.click(
+    screen.getByRole("combobox", { name: "Destroy when asleep for unit" }),
+  );
+  fireEvent.click(screen.getByRole("option", { name: "never" }));
+}
+
 function sessionsLine(): string {
   return screen.getByTestId("sandbox-confirm-sessions-line").textContent;
 }
@@ -176,11 +190,13 @@ describe("sandbox confirm dialogs", () => {
     mocks.report = { kind: "unknown" };
     mocks.configuration = { kind: "personal" };
     mocks.focusModel = EMPTY_FOCUS_MODEL;
+    mocks.wake = null;
     mocks.handles = [];
     mocks.handleHosts = new WeakMap();
     mocks.openTile.mockReset();
     mocks.routeNotification.mockReset();
     mocks.destroyMutate.mockReset();
+    mocks.patchMutate.mockReset();
     mocks.batch.mutate.mockReset();
     mocks.batch.mutateAsync.mockReset();
   });
@@ -191,16 +207,20 @@ describe("sandbox confirm dialogs", () => {
   });
 
   it("says how many sessions are running, with the caption", () => {
-    mocks.report = liveSessionReport(
-      {
-        agents: [agentSessionFixture({})],
-        terminals: [
-          terminalSessionFixture({ sessionId: "t1", name: "build" }),
-          terminalSessionFixture({ sessionId: "t2", name: "tests" }),
-        ],
-      },
-      true,
-    );
+    // A shell the list leaves out keeps Suspend's plain question.
+    mocks.report = {
+      ...liveSessionReport(
+        {
+          agents: [agentSessionFixture({})],
+          terminals: [
+            terminalSessionFixture({ sessionId: "t1", name: "build" }),
+            terminalSessionFixture({ sessionId: "t2", name: "tests" }),
+          ],
+        },
+        true,
+      ),
+      shells: 1,
+    };
     render(
       <SandboxSuspendDialog sandbox={SANDBOX} open onOpenChange={vi.fn()} />,
     );
@@ -234,6 +254,123 @@ describe("sandbox confirm dialogs", () => {
       expect(copy).not.toContain("ends every process");
     },
   );
+
+  const ONE_TERMINAL = {
+    agents: [],
+    terminals: [terminalSessionFixture({})],
+  };
+
+  function renderSuspendQuestion(sandbox: SandboxSummary): void {
+    render(
+      <SandboxSuspendDialog sandbox={sandbox} open onOpenChange={vi.fn()} />,
+    );
+  }
+
+  it("asks Suspend anyway at once when the list names every open session", () => {
+    mocks.report = liveSessionReport(ONE_TERMINAL, true);
+
+    renderSuspendQuestion(SANDBOX);
+
+    expect(
+      screen.getByRole("heading", { name: `Suspend ${NAME} anyway?` }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Suspend anyway" })).toBeTruthy();
+  });
+
+  const SESSIONS_CARRY_ON =
+    "Agents and terminals pause and carry on after Resume. If their memory can't be restored, they stop and unsaved work is lost.";
+  const SESSIONS_MAY_STOP =
+    "This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost.";
+
+  it.each([
+    ["keeps memory", WAKE_STRING_MEMORY, SESSIONS_CARRY_ON, SESSIONS_MAY_STOP],
+    [
+      "keeps only the disk",
+      WAKE_STRING_DISK,
+      SESSIONS_MAY_STOP,
+      SESSIONS_CARRY_ON,
+    ],
+    [
+      "keeps something the app does not know",
+      null,
+      SESSIONS_MAY_STOP,
+      SESSIONS_CARRY_ON,
+    ],
+  ])(
+    "says what happens to open sessions in both Suspend anyway questions when a Suspend %s",
+    (_label, wake, shown, hidden) => {
+      mocks.wake = wake;
+      mocks.report = liveSessionReport(ONE_TERMINAL, true);
+
+      for (const Dialog of [SandboxSuspendDialog, SandboxSuspendAnywayDialog]) {
+        render(<Dialog sandbox={SANDBOX} open onOpenChange={vi.fn()} />);
+
+        expect(screen.getByText(shown)).toBeTruthy();
+        expect(screen.queryByText(hidden)).toBeNull();
+        cleanup();
+      }
+    },
+  );
+
+  it.each<readonly [string, SandboxSessionReport, SandboxSummary]>([
+    [
+      "no session is open",
+      liveSessionReport({ agents: [], terminals: [] }, false),
+      SANDBOX,
+    ],
+    [
+      "a session is another member's",
+      liveSessionReport(
+        {
+          agents: [],
+          terminals: [terminalSessionFixture({ taskId: null, name: null })],
+        },
+        true,
+      ),
+      SANDBOX,
+    ],
+    [
+      "a background shell runs",
+      { ...liveSessionReport(ONE_TERMINAL, true), shells: 1 },
+      SANDBOX,
+    ],
+    [
+      "the host does not count shells",
+      { ...liveSessionReport(ONE_TERMINAL, true), shells: null },
+      SANDBOX,
+    ],
+    [
+      "the sandbox runs Windows",
+      liveSessionReport(ONE_TERMINAL, true),
+      { ...SANDBOX, os: "windows" },
+    ],
+    [
+      "a chat of one's own has no name yet",
+      liveSessionReport(
+        { agents: [agentSessionFixture({ name: null })], terminals: [] },
+        true,
+      ),
+      SANDBOX,
+    ],
+    [
+      "a terminal of one's own has no name",
+      liveSessionReport(
+        { agents: [], terminals: [terminalSessionFixture({ name: null })] },
+        true,
+      ),
+      SANDBOX,
+    ],
+    ["the report is not live", { kind: "stale", count: 1, at: 1_000 }, SANDBOX],
+  ])("asks the plain Suspend question when %s", (_label, report, sandbox) => {
+    mocks.report = report;
+
+    renderSuspendQuestion(sandbox);
+
+    expect(
+      screen.getByRole("heading", { name: `Suspend ${NAME}?` }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Suspend" })).toBeTruthy();
+  });
 
   describe("the named sessions", () => {
     const HOST_ID = SANDBOX.hostId;
@@ -290,8 +427,15 @@ describe("sandbox confirm dialogs", () => {
         },
         canvasByTabId: {
           "tab-1": {
-            root: null,
-            activePaneId: null,
+            root: {
+              kind: "pane",
+              id: "pane-1",
+              tabInstanceIds: ["inst-1"],
+              activeTabId: "inst-1",
+              previewTabId: null,
+              activationHistory: ["inst-1"],
+            },
+            activePaneId: "pane-1",
             sizesByGroupId: {},
             tilesByInstanceId: {
               "inst-1": {
@@ -383,24 +527,28 @@ describe("sandbox confirm dialogs", () => {
       }
 
       it("lists only the named sessions, a terminal agent not renamed as Terminal agent", () => {
-        mocks.report = liveSessionReport(
-          {
-            agents: [
-              agentSessionFixture({ sessionId: "c1", name: "Planner" }),
-              agentSessionFixture({ sessionId: "c2", name: null }),
-              agentSessionFixture({
-                kind: "terminal-agent",
-                sessionId: "ta1",
-                name: null,
-              }),
-            ],
-            terminals: [
-              terminalSessionFixture({ sessionId: "t1", name: "make watch" }),
-              terminalSessionFixture({ sessionId: "t2", name: null }),
-            ],
-          },
-          true,
-        );
+        // A shell the list leaves out keeps Suspend's plain question.
+        mocks.report = {
+          ...liveSessionReport(
+            {
+              agents: [
+                agentSessionFixture({ sessionId: "c1", name: "Planner" }),
+                agentSessionFixture({ sessionId: "c2", name: null }),
+                agentSessionFixture({
+                  kind: "terminal-agent",
+                  sessionId: "ta1",
+                  name: null,
+                }),
+              ],
+              terminals: [
+                terminalSessionFixture({ sessionId: "t1", name: "make watch" }),
+                terminalSessionFixture({ sessionId: "t2", name: null }),
+              ],
+            },
+            true,
+          ),
+          shells: 1,
+        };
         renderSuspend();
 
         expect(screen.getByTestId("known-host-sessions").textContent).toBe(
@@ -450,7 +598,7 @@ describe("sandbox confirm dialogs", () => {
         expect(onOpenChange).toHaveBeenCalledWith(false);
       });
 
-      it("opens the tile of a terminal that has one, and lists one without a tile as plain text", () => {
+      it("routes to the tile of a terminal that has one, and lists one without a tile as plain text", () => {
         openTerminal("make watch", SANDBOX.hostId);
         mocks.report = liveSessionReport(
           {
@@ -482,11 +630,37 @@ describe("sandbox confirm dialogs", () => {
           within(list).getByRole("button", { name: "make watch" }),
         );
 
-        expect(mocks.openTile).toHaveBeenCalledTimes(1);
-        expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
-          node: { type: "terminal", id: "term-1" },
-          target: { epicId: "epic-1" },
+        expect(mocks.routeNotification).toHaveBeenCalledTimes(1);
+        expect(mocks.routeNotification.mock.calls[0]?.[1]).toEqual({
+          kind: "terminal",
+          epicId: "epic-1",
+          terminalId: "term-1",
+          tabId: "tab-1",
+          paneId: "pane-1",
+          tileInstanceId: "inst-1",
         });
+      });
+
+      it("links no terminal to a tile on another host", () => {
+        openTerminal("make watch", "other-host");
+        mocks.report = liveSessionReport(
+          {
+            agents: [],
+            terminals: [
+              terminalSessionFixture({
+                sessionId: "term-1",
+                taskId: "epic-1",
+                name: "make watch",
+              }),
+            ],
+          },
+          false,
+        );
+        renderSuspend();
+
+        const list = screen.getByTestId("known-host-sessions");
+        expect(within(list).getByText("make watch")).toBeDefined();
+        expect(within(list).queryByRole("button")).toBeNull();
       });
 
       it("falls back to what this window knows when the report is not live", () => {
@@ -522,10 +696,14 @@ describe("sandbox confirm dialogs", () => {
           teamName: "acme",
           environmentId: TEAM_ENVIRONMENT_ID,
         };
-        mocks.report = liveSessionReport(
-          { agents: [agentSessionFixture({})], terminals: [] },
-          true,
-        );
+        // A shell the list leaves out keeps Suspend's plain question.
+        mocks.report = {
+          ...liveSessionReport(
+            { agents: [agentSessionFixture({})], terminals: [] },
+            true,
+          ),
+          shells: 1,
+        };
         render(
           <Dialog
             sandbox={TEAM_SANDBOX}
@@ -998,12 +1176,10 @@ describe("sandbox confirm dialogs", () => {
         />,
       );
       expect(
-        screen.getByText(
-          "Destroy after suspended or stopped for (empty: never)",
-        ),
+        screen.getByRole("textbox", { name: "Suspend when idle for" }),
       ).toBeDefined();
       fireEvent.change(
-        screen.getByTestId("sandbox-idle-settings-resting-value"),
+        screen.getByRole("textbox", { name: "Destroy when asleep for" }),
         { target: { value: "2" } },
       );
 
@@ -1042,7 +1218,31 @@ describe("sandbox confirm dialogs", () => {
     });
   });
 
-  it("previews an idle period of Never as three whole sentences", () => {
+  it("previews an idle period of Never as three whole sentences and saves it as 0", () => {
+    render(
+      <SandboxIdleSettingsDialog
+        sandbox={sandboxSummaryFixture({
+          displayName: NAME,
+          idleMinutes: 30,
+          destroyAfterRestingMinutes: 10_080,
+        })}
+        open
+        onOpenChange={vi.fn()}
+      />,
+    );
+    pickRestingNever();
+    expect(
+      screen.getByTestId("sandbox-idle-settings-preview").textContent,
+    ).toBe(
+      "Kept until you destroy it. Never applies to idle cleanup. Out-of-credit sandboxes are deleted after 30 days.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(mocks.patchMutate.mock.calls.map(([request]) => request)).toEqual([
+      { displayName: null, idleMinutes: 30, destroyAfterRestingMinutes: 0 },
+    ]);
+  });
+
+  it("refuses an emptied resting number with a time unit at its field, sending nothing", () => {
     render(
       <SandboxIdleSettingsDialog
         sandbox={sandboxSummaryFixture({
@@ -1053,17 +1253,24 @@ describe("sandbox confirm dialogs", () => {
         onOpenChange={vi.fn()}
       />,
     );
-    fireEvent.change(
-      screen.getByTestId("sandbox-idle-settings-resting-value"),
-      {
-        target: { value: "" },
-      },
-    );
+    const resting = screen.getByRole("textbox", {
+      name: "Destroy when asleep for",
+    });
+    fireEvent.change(resting, { target: { value: "" } });
+
+    expect(screen.getByRole("alert").textContent).toBe("Enter a whole number.");
     expect(
-      screen.getByTestId("sandbox-idle-settings-preview").textContent,
-    ).toBe(
-      "Kept until you destroy it. Never applies to idle cleanup. Out-of-credit sandboxes are deleted after 30 days.",
+      screen.getByRole("textbox", {
+        name: "Destroy when asleep for",
+        description: "Enter a whole number.",
+      }),
+    ).toBe(resting);
+    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
+      "disabled",
+      true,
     );
+    fireEvent.submit(resting);
+    expect(mocks.patchMutate).not.toHaveBeenCalled();
   });
 
   it("gives a withdrawn row's idle settings form no resting preview at all, even once the resting value is changed", () => {
@@ -1078,12 +1285,7 @@ describe("sandbox confirm dialogs", () => {
         onOpenChange={vi.fn()}
       />,
     );
-    fireEvent.change(
-      screen.getByTestId("sandbox-idle-settings-resting-value"),
-      {
-        target: { value: "" },
-      },
-    );
+    pickRestingNever();
     expect(screen.queryByTestId("sandbox-idle-settings-preview")).toBeNull();
   });
 

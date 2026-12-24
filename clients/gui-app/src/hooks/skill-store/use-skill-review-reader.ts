@@ -35,15 +35,13 @@ import {
   type SkillReviewRequest,
 } from "@/stores/notifications/skill-review-requests-store";
 import {
+  SKILL_STORE_ROUND_MS,
   skillActivitySeenQueryOptions,
   skillListQueryOptions,
   useSkillStoreViewer,
   type SkillActivityAnswer,
   type SkillListAnswer,
 } from "./use-skill-store-reads";
-
-/** How long a round stays current, and how often one runs while the person is at the window. */
-const REVIEW_ROUND_MS = 3 * 60 * 1000;
 
 /** Configurations read at once in a round, so a person in many teams does not ask for every one together. */
 const CONFIGURATIONS_READ_AT_ONCE = 4;
@@ -165,8 +163,8 @@ export function useSkillReviewReader(): void {
       // A round that left a list unsent is due again as soon as the person is
       // back, not three minutes later.
       staleTime: (query) =>
-        query.state.data === "every" ? REVIEW_ROUND_MS : 0,
-      refetchInterval: REVIEW_ROUND_MS,
+        query.state.data === "every" ? SKILL_STORE_ROUND_MS : 0,
+      refetchInterval: SKILL_STORE_ROUND_MS,
     }),
   );
   // What the rounds and the Skills page last read; nothing is read from here.
@@ -244,7 +242,7 @@ function useReviewConfigurations(
       staleTime: Number.POSITIVE_INFINITY,
       retry: false,
       refetchInterval: (query) =>
-        query.state.status === "error" ? REVIEW_ROUND_MS : false,
+        query.state.status === "error" ? SKILL_STORE_ROUND_MS : false,
     }),
   );
   return useMemo(

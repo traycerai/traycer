@@ -244,7 +244,12 @@ function TappableBubble(): ReactNode {
             <CourierBubbleActions
               scope={SCOPE}
               author="You"
-              anchor={{ messageId: "m-1", at: null, text: "hello" }}
+              anchor={{
+                messageId: "m-1",
+                at: null,
+                text: "hello",
+                from: "bot",
+              }}
               rowId="m-1"
               quoted={{ kind: "message", messageId: "m-1" }}
               details={null}

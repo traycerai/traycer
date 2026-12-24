@@ -6,17 +6,20 @@ import {
   LISTED_UNDER,
   mocks,
   press,
+  type NamedHostStatus,
   renderWithRunnerHost,
   setup,
   STOP_CASE,
   SUSPEND_CASE,
+  useRowDrawingStore,
 } from "./sandbox-row-operation-fixture";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
+import type { HostStatusTerminalSession } from "@traycer/protocol/host/status/contracts";
 import type {
   SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
@@ -24,9 +27,13 @@ import type {
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import { SandboxHeaderActions } from "@/components/hosts/sandbox-card";
 import { SandboxTileStateFrame } from "@/components/hosts/sandbox-tile-state-frame";
-import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-actions";
+import { DrawnSandboxRowActions } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  liveSessionReport,
+  sandboxSummaryFixture,
+  terminalSessionFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
@@ -377,7 +384,7 @@ describe("sandbox row operations", () => {
     const { answer, client, main } = setup(testCase, null);
     await renderWithRunnerHost(
       <section aria-label="Another view">
-        <SandboxRowActions
+        <DrawnSandboxRowActions
           pod={null}
           summary={main}
           configuration={LISTED_UNDER}
@@ -586,6 +593,194 @@ describe("sandbox row operations", () => {
     ).toBe(false);
   });
 
+  describe("a Suspend whose question named the open terminal", () => {
+    const ASKED = terminalSessionFixture({ sessionId: "term-1" });
+    const BUSY = {
+      ...refusal(409, "sandbox_busy"),
+      forceSuspendSupported: true,
+    } as const;
+
+    function statusOf(
+      terminals: readonly HostStatusTerminalSession[],
+      busySessionCount: number,
+      shells: number,
+    ): NamedHostStatus {
+      return {
+        busySessionCount,
+        sessions: { agents: [], terminals: [...terminals] },
+        busyBreakdown: {
+          workingAgents: 0,
+          activeTerminalAgents: 0,
+          busyTerminals: busySessionCount,
+          shells,
+          scheduledWakes: 0,
+        },
+      };
+    }
+
+    async function suspendAnyway(
+      hostStatus: NonNullable<typeof mocks.hostStatus>,
+    ) {
+      mocks.report = liveSessionReport(
+        { agents: [], terminals: [ASKED] },
+        true,
+      );
+      mocks.hostStatus = hostStatus;
+      const view = setup(SUSPEND_CASE, null);
+      const row = await screen.findByRole("region", { name: "build-box" });
+      await userEvent.click(
+        within(row).getByRole("button", { name: "Suspend" }),
+      );
+      await userEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: "Suspend anyway",
+        }),
+      );
+      return { ...view, row };
+    }
+
+    async function answerWith(
+      answer: PromiseWithResolvers<SandboxLifecycleVerbFetchResult>,
+      result: SandboxLifecycleVerbFetchResult,
+    ): Promise<void> {
+      await act(async () => {
+        answer.resolve(result);
+        await answer.promise;
+      });
+    }
+
+    it("confirms by itself when the host still lists only that terminal", async () => {
+      const hostStatus = vi.fn<NonNullable<typeof mocks.hostStatus>>(() =>
+        Promise.resolve(statusOf([ASKED], 1, 0)),
+      );
+      const { answer, binding, main, other, row } =
+        await suspendAnyway(hostStatus);
+      binding.auth.runSandboxVerb.mockImplementation(() => {
+        binding.auth.listSandboxes.mockResolvedValue({
+          kind: "ok",
+          response: { sandboxes: [{ ...main, state: "suspended" }, other] },
+        });
+        return Promise.resolve({
+          kind: "ok",
+          settled: true,
+          state: "suspended",
+        });
+      });
+      await answerWith(answer, BUSY);
+
+      expect(
+        await within(row).findByRole("button", { name: "Resume" }),
+      ).toBeTruthy();
+      expect(hostStatus).toHaveBeenCalledExactlyOnceWith(main.hostId);
+      expect(binding.auth.runSandboxVerb.mock.calls).toEqual([
+        [
+          main.id,
+          "suspend",
+          { gesture: null, answerOnceRecorded: true },
+          expect.any(Number),
+        ],
+        [
+          main.id,
+          "suspend",
+          { gesture: null, answerOnceRecorded: true, force: true },
+          expect.any(Number),
+        ],
+      ]);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(within(row).queryByRole("alert")).toBeNull();
+    });
+
+    it.each([
+      {
+        label: "lists a second terminal the question did not name",
+        read: () =>
+          Promise.resolve(
+            statusOf(
+              [ASKED, terminalSessionFixture({ sessionId: "term-2" })],
+              2,
+              0,
+            ),
+          ),
+      },
+      {
+        label: "has a background shell",
+        read: () => Promise.resolve(statusOf([ASKED], 1, 1)),
+      },
+      {
+        label: "counts nothing busy",
+        read: () => Promise.resolve(statusOf([ASKED], 0, 0)),
+      },
+      {
+        label: "cannot be read",
+        read: () => Promise.reject(new Error("host.status failed")),
+      },
+    ])("keeps the refusal when the host $label", async ({ read }) => {
+      const { answer, binding, row } = await suspendAnyway(read);
+      await answerWith(answer, BUSY);
+
+      const failure = await within(row).findByRole("alert");
+      expect(
+        within(failure).getByRole("button", { name: "Suspend anyway" }),
+      ).toBeTruthy();
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps a refusal the server offers no confirmation for, reading no host status", async () => {
+      const hostStatus = vi.fn(() => Promise.resolve(statusOf([ASKED], 1, 0)));
+      const { answer, binding, row } = await suspendAnyway(hostStatus);
+      await answerWith(answer, refusal(409, "sandbox_busy"));
+
+      const failure = await within(row).findByRole("alert");
+      expect(
+        within(failure).queryByRole("button", { name: "Suspend anyway" }),
+      ).toBeNull();
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+      expect(hostStatus).not.toHaveBeenCalled();
+    });
+
+    it("sends the plain Suspend only, reading no host status, when the server accepts it", async () => {
+      const hostStatus = vi.fn(() => Promise.resolve(statusOf([ASKED], 1, 0)));
+      const { answer, binding, client, main } = await suspendAnyway(hostStatus);
+      await answerWith(answer, {
+        kind: "ok",
+        settled: true,
+        state: "suspended",
+      });
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
+        main.id,
+        "suspend",
+        { gesture: null, answerOnceRecorded: true },
+        expect.any(Number),
+      );
+      expect(hostStatus).not.toHaveBeenCalled();
+    });
+
+    it("sends no confirmed Suspend once the sign-in ended during the host status read", async () => {
+      const read = Promise.withResolvers<NamedHostStatus>();
+      const hostStatus = vi.fn(() => read.promise);
+      const { answer, binding, client } = await suspendAnyway(hostStatus);
+      await answerWith(answer, BUSY);
+      await waitFor(() => expect(hostStatus).toHaveBeenCalledTimes(1));
+
+      const runtimeBinding = billingBinding;
+      if (runtimeBinding === null) {
+        throw new Error("Expected the signed-in runtime binding");
+      }
+      await act(async () => {
+        await runtimeBinding.auth.signOut();
+      });
+      await act(async () => {
+        read.resolve(statusOf([ASKED], 1, 0));
+        await read.promise;
+      });
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("offers a confirmed force suspend only after an ordinary suspend is busy", async () => {
     const { answer, binding, main, other } = setup(SUSPEND_CASE, null);
     const row = await press(SUSPEND_CASE);
@@ -723,6 +918,119 @@ describe("sandbox row operations", () => {
     expect(
       within(freshFailure).getByRole("button", { name: "Suspend anyway" }),
     ).toBeTruthy();
+  });
+
+  it("keeps the force confirmation open and working while its row is not drawn", async () => {
+    const { answer, binding, main } = setup(SUSPEND_CASE, null);
+    const row = await press(SUSPEND_CASE);
+    await act(async () => {
+      answer.resolve({
+        ...refusal(409, "sandbox_busy"),
+        forceSuspendSupported: true,
+      });
+      await answer.promise;
+    });
+    const failure = await within(row).findByRole("alert");
+    await userEvent.click(
+      within(failure).getByRole("button", { name: "Suspend anyway" }),
+    );
+
+    act(() => useRowDrawingStore.setState({ drawn: false }));
+    expect(failure.isConnected).toBe(false);
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Suspend anyway",
+      }),
+    );
+
+    expect(binding.auth.runSandboxVerb).toHaveBeenNthCalledWith(
+      2,
+      main.id,
+      "suspend",
+      { gesture: null, answerOnceRecorded: true, force: true },
+      expect.any(Number),
+    );
+  });
+
+  it("keeps a capacity wait's Cancel pending, then failed, across its row not being drawn", async () => {
+    const operationId = "2eb2c9b3-c253-4df7-8758-ae43392a8447";
+    const cancellation = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+    setup(SUSPEND_CASE, {
+      state: "starting",
+      capacityWait: { operationId, since: 1_791_000_020_000 },
+      wakeOperationId: operationId,
+      capacityWaitSupported: true,
+    });
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("Expected the signed-in binding");
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    binding.auth.cancelSandboxWake.mockReturnValue(cancellation.promise);
+    const row = await screen.findByRole("region", { name: "build-box" });
+    await userEvent.click(
+      await within(row).findByRole("button", { name: "Cancel" }),
+    );
+    const setDrawn = (drawn: boolean): void =>
+      act(() => useRowDrawingStore.setState({ drawn }));
+
+    setDrawn(false);
+    expect(within(row).queryByRole("button", { name: "Cancel" })).toBeNull();
+    setDrawn(true);
+    expect(
+      within(row)
+        .getByRole("button", { name: /Cancel/ })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    setDrawn(false);
+    await act(async () => {
+      cancellation.resolve(refusal(503, "provider_unavailable"));
+      await cancellation.promise;
+    });
+    setDrawn(true);
+
+    expect((await within(row).findByRole("alert")).textContent).toBe(
+      "Couldn't cancel the wait. Try again.",
+    );
+  });
+
+  it("keeps a row held while its capacity wait's Cancel is unanswered, though the list no longer has the wait", async () => {
+    const operationId = "2eb2c9b3-c253-4df7-8758-ae43392a8447";
+    const cancellation = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+    const { client, main, other } = setup(SUSPEND_CASE, {
+      state: "starting",
+      capacityWait: { operationId, since: 1_791_000_020_000 },
+      wakeOperationId: operationId,
+      capacityWaitSupported: true,
+    });
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("Expected the signed-in binding");
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    binding.auth.cancelSandboxWake.mockReturnValue(cancellation.promise);
+    const inFlight = (): boolean | undefined =>
+      useRowDrawingStore.getState().facts.getState().get(main.id)?.inFlight;
+    const row = await screen.findByRole("region", { name: "build-box" });
+    await userEvent.click(
+      await within(row).findByRole("button", { name: "Cancel" }),
+    );
+
+    const { capacityWait: _capacityWait, ...activeWake } = main;
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [activeWake, other] },
+    });
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await waitFor(() =>
+      expect(within(row).queryByText("Waiting for room")).toBeNull(),
+    );
+    expect(inFlight()).toBe(true);
+
+    await act(async () => {
+      cancellation.resolve(refusal(503, "provider_unavailable"));
+      await cancellation.promise;
+    });
+    await waitFor(() => expect(inFlight()).toBe(false));
   });
 
   it("closes force confirmation when a list refresh no longer offers Suspend", async () => {
@@ -967,7 +1275,7 @@ describe("sandbox row operations", () => {
     await renderWithRunnerHost(
       <>
         <section aria-label="Settings pod row">
-          <SandboxRowActions
+          <DrawnSandboxRowActions
             pod={{ name: "build-box (Pod 1)", lifecycle: true }}
             summary={main}
             configuration={LISTED_UNDER}

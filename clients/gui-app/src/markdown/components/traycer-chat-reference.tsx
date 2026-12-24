@@ -34,6 +34,7 @@ export function TraycerChatReference(props: TraycerChatReferenceProps) {
     epicId,
     nodeId: chatId,
     requiresNode: true,
+    nodeIsArtifact: false,
   });
   const defaultIcon = <MessageSquare className="size-3.5" aria-hidden />;
   const icon =

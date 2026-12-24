@@ -55,6 +55,9 @@
 [data-composer-shell] {
   background-color: var(--canvas);
 }
+[data-composer-shell][data-composer-expanded] {
+  background-color: var(--card);
+}
 [data-composer-editor] {
   font-family: var(--traycer-font-prompt, var(--traycer-font-ui));
   font-size: var(--prompt-font-size, inherit);

@@ -1,9 +1,5 @@
 import { create } from "zustand";
-import type { CanvasSiblingLayout } from "@/lib/sandbox/canvas-layout-bridge";
-import {
-  CANVAS_SIBLING_NOTE,
-  sameLayoutElement,
-} from "./canvas-structure-identity";
+import { followInsertedIds } from "@/lib/comments/board-file-order";
 import type {
   CanvasElement,
   CanvasTextSelection,
@@ -33,9 +29,6 @@ export function isCanvasBoardRoot(element: CanvasElement | null): boolean {
 
 interface CanvasSelectionState {
   readonly selection: CanvasSelection | null;
-  /** The primary selection owns board/revision metadata for all added elements. */
-  readonly additionalElements: readonly CanvasElement[];
-  readonly selectionMessage: string | null;
   readonly selectionOwner: symbol | null;
   readonly generation: number;
   readonly pendingPick: {
@@ -46,8 +39,8 @@ interface CanvasSelectionState {
   /**
    * A window screenshot of the selection is being taken. The crop is cut from
    * the app window itself, so everything the overlay paints over the board
-   * (outline, handles, action bar, structure handles) would end up in it;
-   * while this is set, the overlay paints none of it.
+   * (outline, action bar) would end up in it; while this is set, the overlay
+   * paints none of it.
    */
   readonly capturing: boolean;
   readonly setCapturing: (capturing: boolean) => void;
@@ -61,14 +54,10 @@ interface CanvasSelectionState {
     generation: number,
     selection: CanvasSelection | null,
   ) => void;
-  readonly completeAdditivePick: (
-    owner: symbol,
-    generation: number,
-    selection: CanvasSelection | null,
-    layout: CanvasSiblingLayout | null,
-  ) => void;
   readonly retire: (owner: symbol, boardPath: string | null) => void;
   readonly select: (selection: CanvasSelection) => void;
+  /** The same pick, on a newer revision. Does nothing once it has changed. */
+  readonly replace: (selection: CanvasSelection, next: CanvasSelection) => void;
   readonly clear: () => void;
   readonly setTextRange: (
     artifactId: string,
@@ -87,14 +76,14 @@ interface CanvasSelectionState {
     marker: number | null,
     tid: string,
   ) => void;
+  /** Takes an id the file never got off the selected element. */
+  readonly dropTid: (tid: string) => void;
 }
 
 /** Window-local selection, never written to the artifact or sent to an agent. */
 export const useCanvasSelectionStore = create<CanvasSelectionState>(
   (set, get) => ({
     selection: null,
-    additionalElements: [],
-    selectionMessage: null,
     selectionOwner: null,
     generation: 0,
     pendingPick: null,
@@ -105,7 +94,6 @@ export const useCanvasSelectionStore = create<CanvasSelectionState>(
       set({
         generation,
         pendingPick: { owner, artifactId, boardPath },
-        selectionMessage: null,
       });
       return generation;
     },
@@ -118,60 +106,7 @@ export const useCanvasSelectionStore = create<CanvasSelectionState>(
           return state;
         return {
           selection,
-          additionalElements: [],
           selectionOwner: selection === null ? null : owner,
-          pendingPick: null,
-        };
-      }),
-    completeAdditivePick: (owner, generation, selection, layout) =>
-      set((state) => {
-        if (
-          state.generation !== generation ||
-          state.pendingPick?.owner !== owner
-        )
-          return state;
-        if (selection === null) return { pendingPick: null };
-        const current = state.selection;
-        if (
-          state.selectionOwner !== owner ||
-          current === null ||
-          current.artifactId !== selection.artifactId ||
-          current.boardPath !== selection.boardPath ||
-          current.servedSha256 !== selection.servedSha256
-        )
-          return {
-            selection,
-            additionalElements: [],
-            selectionOwner: owner,
-            pendingPick: null,
-          };
-        if (sameCanvasElement(current.element, selection.element))
-          return { pendingPick: null };
-        if (
-          layout === null ||
-          layout.truncated ||
-          [
-            current.element,
-            ...state.additionalElements,
-            selection.element,
-          ].some(
-            (element) =>
-              element.generated ||
-              layout.siblings.filter((node) => sameLayoutElement(node, element))
-                .length !== 1,
-          )
-        )
-          return { pendingPick: null, selectionMessage: CANVAS_SIBLING_NOTE };
-        if (
-          state.additionalElements.some((element) =>
-            sameCanvasElement(element, selection.element),
-          ) ||
-          state.additionalElements.length >= 255
-        )
-          return { pendingPick: null };
-        return {
-          selection: { ...current, textRange: null },
-          additionalElements: [...state.additionalElements, selection.element],
           pendingPick: null,
         };
       }),
@@ -188,15 +123,12 @@ export const useCanvasSelectionStore = create<CanvasSelectionState>(
           generation: retiresPick ? state.generation + 1 : state.generation,
           pendingPick: retiresPick ? null : state.pendingPick,
           selection: retiresSelection ? null : state.selection,
-          additionalElements: retiresSelection ? [] : state.additionalElements,
           selectionOwner: retiresSelection ? null : state.selectionOwner,
         };
       }),
     select: (selection) =>
       set((state) => ({
         selection,
-        additionalElements: [],
-        selectionMessage: null,
         selectionOwner:
           state.selection?.artifactId === selection.artifactId &&
           state.selection.boardPath === selection.boardPath
@@ -205,11 +137,13 @@ export const useCanvasSelectionStore = create<CanvasSelectionState>(
         generation: state.generation + 1,
         pendingPick: null,
       })),
+    replace: (selection, next) =>
+      set((state) =>
+        state.selection === selection ? { selection: next } : state,
+      ),
     clear: () =>
       set((state) => ({
         selection: null,
-        additionalElements: [],
-        selectionMessage: null,
         selectionOwner: null,
         pendingPick: null,
         generation: state.generation + 1,
@@ -221,7 +155,6 @@ export const useCanvasSelectionStore = create<CanvasSelectionState>(
           current === null ||
           current.artifactId !== artifactId ||
           current.boardPath !== boardPath ||
-          state.additionalElements.length > 0 ||
           (range !== null && !sameCanvasElement(current.element, range.element))
         )
           return state;
@@ -261,5 +194,25 @@ export const useCanvasSelectionStore = create<CanvasSelectionState>(
           selection: { ...current, element: { ...current.element, tid } },
         };
       }),
+    dropTid: (tid) =>
+      set((state) => {
+        const current = state.selection;
+        if (current?.element.tid !== tid) return state;
+        return {
+          selection: { ...current, element: { ...current.element, tid: null } },
+        };
+      }),
   }),
 );
+
+/** Whether `target` is still what is selected, also where an id moved it. */
+export function isSelectedOnCanvas(target: CanvasSelection): boolean {
+  const { selection } = useCanvasSelectionStore.getState();
+  if (
+    selection?.artifactId !== target.artifactId ||
+    selection.boardPath !== target.boardPath
+  )
+    return false;
+  const moved = followInsertedIds(target, selection.servedSha256);
+  return moved !== null && sameCanvasElement(selection.element, moved.element);
+}

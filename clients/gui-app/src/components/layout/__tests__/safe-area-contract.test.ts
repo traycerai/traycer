@@ -118,11 +118,17 @@ const ANCHORED_PRIMITIVES = [
  * that would keep the surface inside the viewport, so a wide anchored menu
  * leaves the screen on a phone with nothing to catch it.
  *
- * Every entry here is a sidebar-header menu that opens sideways into the
+ * Every epic-canvas entry is a sidebar-header menu that opens sideways into the
  * canvas, and `EpicSurface` drops the desktop sidebar below `md` - so none of
- * them mounts at a width where the clamp would matter. That is the whole
- * justification, and it is why the list is closed: a new one is either a
- * desktop-only surface (extend this list, with the reason) or a phone escape.
+ * them mounts at a width where the clamp would matter.
+ *
+ * `theme-gallery.tsx` does mount on a phone. Its list may never flip up over the
+ * picture it changes, and Radix ties the flip to this prop. It caps its own
+ * width and height at Radix's available width and height instead, which are
+ * still measured with the inset-aware padding when collisions are off.
+ *
+ * The list is closed: a new entry needs one of those two reasons, or it is a
+ * phone escape.
  *
  * A placement-gated expression is NOT this prop and needs no entry -
  * `add-node-dropdown.tsx` disables collisions only for its header placement
@@ -131,9 +137,10 @@ const ANCHORED_PRIMITIVES = [
  */
 const AVOID_COLLISIONS_ALLOWLIST = [
   "components/epic-canvas/sidebar/epic-sidebar.tsx",
-  "components/epic-canvas/sidebar/epic-sidebar-filter-menu.tsx",
+  "components/epic-canvas/sidebar/epic-sidebar-sort-menu.tsx",
   "components/epic-canvas/sidebar/epic-browser-sidebar-header.tsx",
   "components/epic-canvas/git-diff/git-diff-panel-actions.tsx",
+  "components/settings/themes/theme-gallery.tsx",
 ];
 
 /**
@@ -251,7 +258,7 @@ describe("safe-area token contract", () => {
     ).toEqual([]);
   });
 
-  it("keeps avoidCollisions={false} to the allowlisted desktop-only sidebar menus", () => {
+  it("keeps avoidCollisions={false} to the allowlisted surfaces", () => {
     const offenders = productionSourceEntries()
       .filter(([filePath]) => filePath.endsWith(".tsx"))
       .filter(

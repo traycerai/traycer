@@ -85,6 +85,7 @@ vi.mock("@/providers/use-runner-host", async (original) => ({
 }));
 vi.mock("@/hooks/epic/use-epic-html-artifact-version", () => ({
   useEpicHtmlArtifactVersion: () => ({ selectedVersion: null }),
+  projectedHtmlArtifactSelection: () => null,
 }));
 vi.mock("@/hooks/epic/use-epic-file-artifact-version", () => ({
   useEpicFileArtifactVersion: () => ({ object: null }),
@@ -263,6 +264,7 @@ describe("an unanswered Canvas pin after the tile remounts", () => {
         }),
         "epic.createCommentThread": keyed("epic.createCommentThread", () => ({
           threadId: `thread-${++threads}`,
+          commentId: "comment-1",
         })),
       }));
       onTestFinished(() => host.dispose());

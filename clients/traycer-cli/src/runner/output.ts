@@ -1,4 +1,5 @@
 import { format } from "node:util";
+import type { ILogger } from "../logger";
 import type { CliErrorCode } from "./errors";
 import type { RuntimeContext } from "./runtime";
 import { writeStderr, writeStdout } from "./std-write";
@@ -142,6 +143,22 @@ export function keepConsoleOffStdout(): void {
   console.log = toStderr;
   console.info = toStderr;
   console.debug = toStderr;
+}
+
+/**
+ * For a command left running in a shell an agent watches, where every line on
+ * stdout or stderr reaches the agent: the transport's `console` lines go to the
+ * CLI log instead.
+ */
+export function keepConsoleInLog(logger: ILogger): void {
+  const toLog = (...args: unknown[]): void => {
+    logger.debug(format(...args), {});
+  };
+  console.log = toLog;
+  console.info = toLog;
+  console.debug = toLog;
+  console.warn = toLog;
+  console.error = toLog;
 }
 
 // Renders a single-line progress bar for a percent-bearing tick, e.g.

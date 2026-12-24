@@ -320,6 +320,7 @@ export interface DesktopPreloadBridge {
   listSandboxSetupBuilds: SandboxSetupBuildCalls["listSandboxSetupBuilds"];
   readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"];
   rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
+  cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"];
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
   listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
@@ -1529,6 +1530,12 @@ export class DesktopRunnerHost implements IRunnerHost {
     environmentId,
     approval,
   ) => this.bridge.rebuildSandboxSetup(bearer, environmentId, approval);
+
+  cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"] = (
+    bearer,
+    environmentId,
+    approval,
+  ) => this.bridge.cancelSandboxSetupBuild(bearer, environmentId, approval);
 
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"] = (
     bearer,

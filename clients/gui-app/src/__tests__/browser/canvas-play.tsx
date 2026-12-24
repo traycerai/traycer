@@ -34,6 +34,7 @@ import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canv
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { answerTextEdit } from "@/components/canvas-artifact/__tests__/canvas-host-edit-test-support";
 import {
   HostRuntimeProvider,
   hostRpcRegistry,
@@ -49,6 +50,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { DEFAULT_UI_FONT_SIZE } from "@/stores/settings/settings-store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
@@ -158,6 +160,11 @@ interface PlayProbe {
   readonly releaseBoardReloadRead: () => void;
   /** True once a reloaded board read has returned its bytes from `readSpan`. */
   readonly isBoardReloadReadComplete: () => boolean;
+  /**
+   * Reports a changed stylesheet the boards can read, with every board still at
+   * the version reported last, as an agent's write of one does.
+   */
+  readonly changeStylesheet: () => void;
   /** Publishes the stamped board A file into the artifact head, as the host does later. */
   readonly publishStampedBoardA: () => boolean;
 }
@@ -225,6 +232,13 @@ const artifact: ArtifactProjection = {
   head: { files, capturedAt: 0 },
 };
 
+// `?rowTitle` puts a title over the row of boards where an agent puts one, 150
+// canvas pixels above them, and sizes text as the app does: the tools bar it
+// has to open clear of is sized in rem.
+const rowTitle = new URLSearchParams(window.location.search).has("rowTitle");
+if (rowTitle)
+  document.documentElement.style.fontSize = `${String(DEFAULT_UI_FONT_SIZE)}px`;
+
 const canvasStore = openProofCanvas(ARTIFACT_ID, {
   v: 1,
   title: "Play",
@@ -249,7 +263,9 @@ const canvasStore = openProofCanvas(ARTIFACT_ID, {
       pos: "1",
     },
   },
-  notes: {},
+  notes: rowTitle
+    ? { "row-title": { type: "title", x: 0, y: -150, text: "Sign-up flow" } }
+    : {},
   order: [BOARD_A_PATH, BOARD_B_PATH],
   extra: {},
 });
@@ -308,10 +324,10 @@ const THREAD_A_SECOND: CommentThreadWire = {
 // Pinned on empty canvas. It sits before the board threads in the page but is
 // created after them, so it is added by `addPointThread` only for the test
 // that needs it, not seeded. At the
-// initial viewport (60, 100, 0.6) its pin sits at the stage's right and bottom
+// initial viewport (60, 150, 0.6) its pin sits at the stage's right and bottom
 // edges, where a zoom-out would cut it off if its container clipped.
 const POINT_THREAD_X = 2200;
-const POINT_THREAD_Y = 1270;
+const POINT_THREAD_Y = 1187;
 const THREAD_POINT: CommentThreadWire = {
   threadId: "thread-point",
   resolved: false,
@@ -513,6 +529,26 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
             };
       },
       "epic.editArtboard": async (request: EpicEditArtboardRequest) => {
+        if (request.edit.kind === "set-text-node") {
+          const saved = bytesBySha.get(request.servedSha256);
+          const { board, response } = await answerTextEdit(
+            {
+              text: new TextDecoder().decode(saved),
+              sha256: request.servedSha256,
+            },
+            request,
+            "retyped-1",
+          );
+          const bytes = new TextEncoder().encode(board.text);
+          bytesBySha.set(board.sha256, bytes);
+          // Reported later, as an id written for a comment is.
+          pendingStamp = {
+            path: request.boardPath,
+            sha256: board.sha256,
+            bytes,
+          };
+          return response;
+        }
         if (request.edit.kind !== "insert-tid-only") {
           return {
             ok: true as const,
@@ -606,7 +642,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
             },
           });
         }
-        return { threadId };
+        return { threadId, commentId: `${threadId}-c1` };
       },
     },
   });
@@ -729,6 +765,32 @@ probeWindow.__playProbe = {
     releaseHeldRead?.();
   },
   isBoardReloadReadComplete: () => completedBoardReloadReads > 0,
+  changeStylesheet: () => {
+    const current =
+      epicHandle.store.getState().artifacts.byId[ARTIFACT_ID] ?? artifact;
+    epicHandle.store.setState({
+      artifacts: {
+        byId: {
+          [ARTIFACT_ID]: {
+            ...current,
+            head: {
+              files: {
+                ...(current.head?.files ?? files),
+                "style.css": {
+                  sha256: "e".repeat(64),
+                  byteLength: 1,
+                  mediaType: "text/css",
+                  status: "local-only",
+                },
+              },
+              capturedAt: (current.head?.capturedAt ?? 0) + 1,
+            },
+          },
+        },
+        allIds: [ARTIFACT_ID],
+      },
+    });
+  },
   publishStampedBoardA: () => {
     if (pendingStamp === null) return false;
     const stamped = pendingStamp;
@@ -800,7 +862,11 @@ function RailCommentsSidebar(): ReactNode {
       aria-label="Comments sidebar"
       style={{ width: "min(340px, 30vw)", flexShrink: 0, overflow: "auto" }}
     >
-      <CommentSidebarPanel epicId={EPIC_ID} activeArtifactId={ARTIFACT_ID} />
+      <CommentSidebarPanel
+        epicId={EPIC_ID}
+        activeArtifactId={ARTIFACT_ID}
+        activeArtifactType="canvas"
+      />
     </aside>
   );
 }

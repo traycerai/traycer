@@ -172,6 +172,7 @@ function ScopedRateLimitIconButton({
         type="button"
         {...usageButtonLook(form)}
         aria-label={readings ? undefined : "Usage limits"}
+        data-usage-glyph={form === "glyph" ? "" : undefined}
         data-testid="rate-limit-header-button"
       >
         {scopedToOwnHost ? (
@@ -455,6 +456,7 @@ function UsageGlyphParts({
       </span>
       {limited && showReset && countdown !== null ? (
         <span
+          data-usage-reset=""
           data-testid="rate-limit-glyph-reset"
           className="text-ui-xs text-destructive"
         >

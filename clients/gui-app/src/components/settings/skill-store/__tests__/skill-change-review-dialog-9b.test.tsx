@@ -28,6 +28,7 @@ import {
   waitingChange,
   type ListedSkill,
   type WaitingChange,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
@@ -212,7 +213,7 @@ async function openReview(
   user: UserEvent,
   skillId: string,
 ): Promise<HTMLElement> {
-  const strip = await screen.findByRole("region", { name: "Needs approval" });
+  const strip = await openNeedsApproval();
   await user.click(needsApprovalRowButton(strip, skillId, false));
   return screen.findByRole("dialog");
 }
@@ -597,10 +598,10 @@ describe("a repository's update to a skill edited here", () => {
     });
     expect(merge.getAttribute("aria-disabled")).toBe("true");
     expect(merge.getAttribute("aria-description")).toBe(
-      "Connect one of your own computers to review with an agent.",
+      "Connect one of your own hosts to review with an agent.",
     );
     expect(await tooltipOf(merge)).toBe(
-      "Connect one of your own computers to review with an agent.",
+      "Connect one of your own hosts to review with an agent.",
     );
     await user.click(merge);
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
@@ -698,7 +699,7 @@ describe("a repository's update to a skill edited here", () => {
     });
     expect(merge.getAttribute("aria-disabled")).toBe("true");
     expect(merge.getAttribute("aria-description")).toBe(
-      "Connect one of your own computers to review with an agent.",
+      "Connect one of your own hosts to review with an agent.",
     );
     await user.click(merge);
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
@@ -786,10 +787,7 @@ describe("declining a new skill that only waits", () => {
     await user.click(decline);
 
     await waitFor(() => {
-      expect(
-        screen.queryByRole("region", { name: "Needs approval" }),
-      ).toBeNull();
-      expect(screen.getByText("Nothing here yet.")).toBeTruthy();
+      expect(screen.getByText("Nothing waits.")).toBeTruthy();
     });
     releaseList();
   });
@@ -892,7 +890,7 @@ describe("accepting an agent or member change on a skill that follows its source
     async ({ change, reviewer, role }) => {
       mountSkillsPage(following(change, { reviewer }), "team", role);
       const review = await openReview(userEvent.setup(), "review-rules");
-      await within(review).findByText(/Change from Scribe/);
+      await within(review).findByText(/(Change|Removal) from Scribe/);
 
       expect(within(review).queryByText(TEAM_NOTICE)).toBeNull();
       expect(within(review).queryByText(PERSONAL_NOTICE)).toBeNull();

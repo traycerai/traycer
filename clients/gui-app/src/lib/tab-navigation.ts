@@ -92,6 +92,7 @@ import {
 } from "@/lib/history-search-admission";
 import { parseHistoryScope } from "@/lib/history-scope";
 import { armHistoryModalScope } from "@/lib/history-scope-handoff";
+import { revealSandboxesSetup } from "@/lib/settings-search/reveal-sandboxes-setup";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { openRetiredLayout } from "@/stores/settings/appearance-page-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
@@ -761,6 +762,25 @@ export function prepareSystemPageModal(
   return "settings";
 }
 
+/**
+ * Selects the tab a retired settings page became. Both the phone page and the
+ * wide-window modal start at its committed redirect. Internal activations
+ * spread the previous entry's state, so neither those nor a history step should
+ * replay its one-shot tab hint.
+ */
+function applyRetiredSectionHint(location: TabNavigationLocation): void {
+  const { pathname, state } = location;
+  if (!isRecord(state) || HISTORY_ENVELOPE_KEY in state) return;
+  if (pathname === "/settings/sandboxes" && state.retiredMachineSetup === true)
+    revealSandboxesSetup();
+  if (pathname !== "/settings/host") return;
+  const tab = state.retiredHostTab;
+  if (tab !== "diagnostics" && tab !== "worktrees") return;
+  const hosts = useHostsPageStore.getState();
+  hosts.selectTab(tab);
+  if (isMobileViewport()) hosts.openMobileDetail();
+}
+
 /** The system modal `search` has open, if any. */
 function openSystemModal(
   search: Readonly<Record<string, unknown>> | undefined,
@@ -831,19 +851,6 @@ export function openOrFocusEpicIntent(input: {
   readonly focus: EpicRouteFocus | undefined;
 }): Extract<TabActivationIntent, { kind: "open-epic" }> {
   return openEpicTabIntent(input);
-}
-
-/** Opens Hosts on the tab a retired page's route redirected to. */
-function takeRetiredHostTab(
-  pathname: string,
-  state: Readonly<Record<string, unknown>>,
-): void {
-  if (pathname !== "/settings/host") return;
-  const tab = state.retiredHostTab;
-  if (tab !== "diagnostics" && tab !== "worktrees") return;
-  const hosts = useHostsPageStore.getState();
-  hosts.selectTab(tab);
-  if (isMobileViewport()) hosts.openMobileDetail();
 }
 
 export class TabNavigationController {
@@ -1938,28 +1945,9 @@ export class TabNavigationController {
       return;
     }
     const ref = routed.ref;
-    // Both the phone page and the wide-window modal start at a retired page's
-    // committed redirect. Internal activations spread the previous entry's
-    // state, so neither those nor a history step should replay its one-shot
-    // hint.
-    if (
-      !historyStep &&
-      isRecord(location.state) &&
-      !(HISTORY_ENVELOPE_KEY in location.state)
-    ) {
-      if (
-        location.pathname === "/settings/appearance" &&
-        location.state.retiredLayout === true
-      ) {
-        openRetiredLayout();
-        // A Settings tab that still remembers the retired page would follow it
-        // again once another tab has the route.
-        useTabsStore
-          .getState()
-          .rememberSystemTabPath("settings", location.pathname);
-        this.dropLayoutHint(location.state, navigate);
-      }
-      takeRetiredHostTab(location.pathname, location.state);
+    if (!historyStep) {
+      applyRetiredSectionHint(location);
+      this.takeLayoutHint(location, navigate);
     }
     if (preserveStartupFocus && activeEmptyFocusKeepsBackingRef(ref)) {
       const intent = intentForRef(ref, location.pathname, location.search);
@@ -1970,6 +1958,25 @@ export class TabNavigationController {
       return;
     }
     this.resolveExternalRoutedRef(location, routed, navigate);
+  }
+
+  /**
+   * {@link applyRetiredSectionHint} for the retired Layout page, whose hint is
+   * taken out of the entry as it is applied.
+   */
+  private takeLayoutHint(
+    location: TabNavigationLocation,
+    navigate: NavigateFn,
+  ): void {
+    const { pathname, state } = location;
+    if (pathname !== "/settings/appearance") return;
+    if (!isRecord(state) || HISTORY_ENVELOPE_KEY in state) return;
+    if (state.retiredLayout !== true) return;
+    openRetiredLayout();
+    // A Settings tab that still remembers the retired page would follow it
+    // again once another tab has the route.
+    useTabsStore.getState().rememberSystemTabPath("settings", pathname);
+    this.dropLayoutHint(state, navigate);
   }
 
   /**

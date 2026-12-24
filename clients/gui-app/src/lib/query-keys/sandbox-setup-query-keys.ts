@@ -57,7 +57,14 @@ export const sandboxSetupQueryKeys = {
       "offer",
       input,
     ] as const,
-  action: (environmentId: string, action: string) =>
+  /** Outside `environment`: a setup write does not read GitHub again. */
+  githubRepositories: (
+    auth: object | null,
+    userId: string | null,
+    environmentId: string,
+  ) =>
+    ["sandbox-setup-github-repositories", userId, environmentId, auth] as const,
+  action: (environmentId: string | null, action: string) =>
     ["mutation", "sandbox-setup", environmentId, action] as const,
   recordTaskStarted: () =>
     ["mutation", "sandbox-setup", "record-task-started"] as const,

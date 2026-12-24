@@ -35,6 +35,7 @@ import {
   rowPaintsNothing,
   singleSpecialSegment,
 } from "@/components/chat/chat-special-segment";
+import { isCourierLine } from "@/components/courier/courier-lines";
 import { assistantTurnPartIndexes } from "@/components/chat/chat-turn-parts";
 import {
   assistantTurnPartCuts,
@@ -146,6 +147,12 @@ interface ChatFindRendering {
    * in the message.
    */
   readonly drawnReplyQuote: DrawnReplyQuoteReader | null;
+  /**
+   * Whether a message is drawn as a bot conversation draws it. An answered
+   * question there is a request card (`CourierAnsweredQuestionCard`), which is
+   * `data-find-skip`.
+   */
+  readonly isBotConversationRow: (message: ChatMessageModel) => boolean;
 }
 
 const NO_PART_CUTS: readonly string[] = [];
@@ -316,6 +323,8 @@ function chatFindUnitsForMessage(
   promotedToolBlockIds: ReadonlySet<string>,
   rendering: ChatFindRendering,
 ): ReadonlyArray<ChatFindUnit> {
+  // A message a bot or a thread sent this chat, drawn as a line naming it.
+  if (isCourierLine(message)) return [];
   if (message.role === "assistant") {
     const turnState = message.runState === null ? "complete" : "active";
     const settled = settledCardSegmentIds(message);
@@ -330,12 +339,21 @@ function chatFindUnitsForMessage(
       promotedToolBlockIds,
       hideReasoning: rendering.hideReasoning,
     });
+    const botConversation = rendering.isBotConversationRow(message);
     const unitsOf = (
       item: ChatActivityTimelineItem,
-    ): ReadonlyArray<ChatFindUnit> =>
-      settled !== null && item.kind === "segment"
+    ): ReadonlyArray<ChatFindUnit> => {
+      if (
+        botConversation &&
+        item.kind === "segment" &&
+        item.segment.kind === "interview"
+      ) {
+        return NO_UNITS;
+      }
+      return settled !== null && item.kind === "segment"
         ? settledCardSearchUnits(item.segment, settled, tileInstanceId)
         : timelineItemSearchUnits(item, tileInstanceId);
+    };
     const cuts = rendering.splitLongTurns
       ? assistantTurnPartCuts(message.segments)
       : NO_PART_CUTS;
@@ -352,7 +370,7 @@ function chatFindUnitsForMessage(
 
   // Every message Traycer sends the agent draws as a line that is
   // `data-find-skip`: a person's answer as the request's settled line, any
-  // other as "Told the agent".
+  // other in `TraycerNotices`.
   if (
     message.role === "user" &&
     message.agentSenderInfo?.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID
@@ -598,6 +616,8 @@ function segmentSearchUnits(
   tileInstanceId: string,
   parentChain: ReadonlyArray<ChatCollapsibleKey>,
 ): ReadonlyArray<ChatFindUnit> {
+  // The line names chats, documents or a skill, not what was sent or written.
+  if (isCourierLine(segment)) return [];
   if (segment.kind === "interview") {
     return interviewSearchUnits(segment, tileInstanceId);
   }

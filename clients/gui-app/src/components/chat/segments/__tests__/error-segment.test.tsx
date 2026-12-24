@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import {
   installHostDirectoryRows,
   plainHostEntry,
@@ -110,6 +111,38 @@ describe("<ErrorSegment />", () => {
     expect(screen.getByText("Error")).toBeDefined();
     expect(screen.getByText("Something failed")).toBeDefined();
   });
+
+  it.each([
+    { chat: "a plain chat", courierSkin: false },
+    { chat: "a bot's conversation", courierSkin: true },
+  ])(
+    "names a full disk in words, with no code, in $chat",
+    ({ courierSkin }) => {
+      render(
+        <CourierSkinContext value={courierSkin}>
+          <ErrorSegment
+            hostTimestamp={null}
+            reportTurnId={null}
+            turnId={null}
+            message="Traycer stopped this turn because this device is out of disk space. Free some space, then retry."
+            code="LOCAL_STORAGE_FULL"
+            recoverable={false}
+            findUnitId={null}
+            harnessId={null}
+            failure={null}
+            settledNotice={null}
+            settledNoticeFindUnitId={null}
+          />
+        </CourierSkinContext>,
+      );
+
+      expect(
+        screen.getByText("The computer is out of disk space"),
+      ).toBeDefined();
+      expect(screen.queryByText("LOCAL_STORAGE_FULL")).toBeNull();
+      expect(screen.queryByText("The bot couldn't reply.")).toBeNull();
+    },
+  );
 
   it("does not copy a hostile transcript code into public report context", () => {
     useDesktopDialogStore.setState({ reportIssueAvailable: true });

@@ -5,6 +5,15 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
+import {
+  forgetSentText,
+  laterEdit,
+  laterTextReader,
+  laterTextToSave,
+  noteSavedText,
+  takeSentText,
+  writeLaterText,
+} from "@/lib/bots-in-tasks/sent-draft-box";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import type { ChatDraft } from "@/stores/task-bots/chat-draft-store";
 import {
@@ -199,6 +208,39 @@ describe("the first Send of a thread draft", () => {
 
     expect(dispatch).not.toHaveBeenCalled();
     expect((await stored(r, draft)).submission).toBeNull();
+  });
+
+  it("keeps the message it starts from for the account that sent it, not one signed in since", async () => {
+    const r = await rig();
+    const { useKeptThreadStartMessage } =
+      await import("@/stores/courier/thread-start-message-store");
+    const { act, renderHook } = await import("@testing-library/react");
+    const startMessage = { from: "bot", text: "The plan is ready" } as const;
+    const draft = await r.store.createChatDraft(
+      {
+        ...THREAD_TARGET,
+        thread: { botChatId: BOT, anchorMessageId: "anchor-1", anchorAt: 1 },
+        startMessage,
+      },
+      null,
+    );
+    await r.store.editChatDraft(draft, { content: doc("hello") });
+    const { dispatch, started, answer } = held();
+    const sending = sendOf(r, await stored(r, draft), dispatch);
+    await started;
+    const sender = r.auth.useAuthStore.getState().profile;
+    if (sender === null) throw new Error("nobody is signed in");
+
+    r.auth.useAuthStore.setState({ profile: { ...sender, userId: "other" } });
+    answer({ chatId: draft.chatId, resolution: "created" });
+    await sending;
+
+    const { result } = renderHook(() =>
+      useKeptThreadStartMessage(EPIC, draft.chatId),
+    );
+    expect(result.current).toBeNull();
+    act(() => r.auth.useAuthStore.setState({ profile: sender }));
+    expect(result.current).toEqual(startMessage);
   });
 
   it("sends only the settings the person set, and the mask that says which", async () => {
@@ -549,6 +591,34 @@ describe("Retry", () => {
       destination: draft.chatId,
       issue: null,
     });
+  });
+
+  it("hands the chat what was typed right after the press, saved before the draft was read", async () => {
+    const r = await rig();
+    const { draft } = await failedOnce(r, "hello");
+    const refused = await stored(r, draft);
+    takeSentText(refused, refused.content);
+    writeLaterText(draft.id, doc("typed after"));
+
+    noteSavedText({ ...refused, later: laterTextToSave(draft.id) });
+
+    expect(laterTextReader(draft.id)?.()).toEqual(doc("typed after"));
+    forgetSentText(draft.id);
+  });
+
+  it("keeps what another window typed after a press that window never finished", async () => {
+    const r = await rig();
+    const { draft } = await failedOnce(r, "hello");
+    const refused = await stored(r, draft);
+    takeSentText(refused, refused.content);
+
+    noteSavedText({ ...refused, later: doc("typed elsewhere") });
+
+    expect(laterTextReader(draft.id)).toBeUndefined();
+    expect(laterEdit(refused, refused, draft.chatId)?.content).toEqual(
+      doc("typed elsewhere"),
+    );
+    forgetSentText(draft.id);
   });
 
   it("sends the first request, not a later edit, and keeps the edit for the person", async () => {

@@ -11,13 +11,15 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import { toast } from "sonner";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
-import { useHostBinding, type HostDirectoryService } from "@/lib/host";
+import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { authQueryKeys, sandboxMutationKeys } from "@/lib/query-keys";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
 import {
   settledForStartingAccount,
   signedInUserId,
 } from "@/lib/sandboxes/sandbox-account-fence";
+import { followPressedWake } from "@/lib/sandboxes/sandbox-wake";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
@@ -30,7 +32,7 @@ export interface SandboxAutomationOpened {
 }
 
 interface SandboxAutomationOpenContext {
-  readonly directory: HostDirectoryService | null;
+  readonly binding: HostRuntimeBinding<HostRpcRegistry> | null;
   /** The account signed in when the open started. */
   readonly userId: string | null;
 }
@@ -42,7 +44,8 @@ interface SandboxAutomationOpenContext {
  * the row, `settled` once it is awake (`200`) and not while it is still
  * creating or starting (`202`). Settled either way, the row has moved, so the Automations
  * read, the sandbox list and the host list (one prefix covers all three, see
- * `sandboxQueryKeys.automation`) and the directory are refreshed.
+ * `sandboxQueryKeys.automation`) and the directory are refreshed. After an
+ * open they are read until they show the host awake: see `followPressedWake`.
  */
 export function useSandboxAutomationOpen(
   feedback: "toast" | "inline",
@@ -65,7 +68,7 @@ export function useSandboxAutomationOpen(
   >(press, {
     mutationKey: sandboxMutationKeys.automationOpen(userId),
     onMutate: (): SandboxAutomationOpenContext => ({
-      directory: binding === null ? null : binding.directory,
+      binding,
       userId: signedInUserId(),
     }),
     mutationFn: (target, write) =>
@@ -86,9 +89,18 @@ export function useSandboxAutomationOpen(
           throw new SandboxOperationError(result);
         },
       ),
-    onSettled: (_data, _error, _variables, context) => {
+    onSettled: (opened, _error, _variables, context) => {
       if (!settledForStartingAccount(context)) return;
-      void context.directory?.refresh();
+      const readsHostLists =
+        opened !== undefined &&
+        context.binding !== null &&
+        followPressedWake({
+          client: queryClient,
+          binding: context.binding,
+          row: opened.sandbox,
+        });
+      if (readsHostLists) return;
+      void context.binding?.directory.refresh();
       void queryClient.invalidateQueries({
         queryKey: authQueryKeys.registeredHostsAll(),
       });

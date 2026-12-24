@@ -67,7 +67,10 @@ vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   },
 }));
 
-vi.mock("@/lib/registries/epic-session-registry", () => ({
+vi.mock("@/lib/registries/epic-session-registry", async () => ({
+  ...(
+    await import("@/lib/registries/test-support/session-controller-load-stubs")
+  ).EPIC_SESSION_REGISTRY_LOAD_STUBS,
   getOpenEpicRegistry: () => ({
     subscribe: () => () => undefined,
     peek: () =>

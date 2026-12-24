@@ -39,19 +39,44 @@ type ServedCopy = CopyFacts &
 /** A body an answer served whole at `tag`, and its size. */
 export type HeldCopy = ServedCopy & { readonly bytes: number };
 
+type PinnedCopy = Pick<HeldCopy, "kind" | "id" | "record" | "bytes">;
+
+/** Records something other than the cache keeps in memory. */
+export interface PinnedRecords {
+  readonly copies: ReadonlyMap<string, PinnedCopy>;
+}
+
 /**
  * The exact copy of each record a request declared, by {@link heldRecordKey}.
- * It ends with the request's ledger entry and the budget never drops a copy,
- * so what is held past the budget is at most the ledger's eight requests'
- * declarations of at most 2,048 copies each, released as each entry ends.
+ * It ends when its answer arrives or its read is forgotten, and the budget
+ * never drops a copy. What is held past the budget is at most the declarations
+ * of the ledger's eight reads and of eight retired ones, 2,048 copies each.
  */
-export interface RangeDeclaration {
+export interface RangeDeclaration extends PinnedRecords {
   readonly line: number;
   readonly copies: ReadonlyMap<string, HeldCopy>;
 }
 
 export function heldRecordKey(kind: RecordKind, id: string): string {
   return `${kind}:${id}`;
+}
+
+/** Every record a complete answer carries, tagged or not. */
+export function pinnedRecordsOf(range: OpenChatRangeResponse): PinnedRecords {
+  const messages = range.messages.map(
+    (record) => ({ kind: "message", id: record.messageId, record }) as const,
+  );
+  const events = range.events.map(
+    (record) => ({ kind: "event", id: record.eventId, record }) as const,
+  );
+  return {
+    copies: new Map(
+      [...messages, ...events].map((copy) => [
+        heldRecordKey(copy.kind, copy.id),
+        { ...copy, bytes: recordByteLength(copy.record) },
+      ]),
+    ),
+  };
 }
 
 /** The window's entry for a record: its body and what the window charges. */
@@ -95,30 +120,30 @@ function retainedSize(bytes: number, bodies: number): RetainedValueSize {
 
 /**
  * Records `chat.subscribe@1.60` answers served whole at a tag, so a later ask
- * can declare them. It charges each body it or a live declaration holds that
- * the window does not, once.
+ * can declare them. It charges each body it or a pin holds that the window
+ * does not, once.
  */
 export function createRangeRecordCache(
   maxBytes: number,
-  declarations: () => readonly RangeDeclaration[],
+  pinned: () => readonly PinnedRecords[],
 ) {
   const entries = new Map<string, HeldCopy>();
   let line: number | null = null;
   let charged: {
     readonly bytes: number;
     readonly bodies: number;
-    readonly pins: readonly RangeDeclaration[];
+    readonly pins: readonly PinnedRecords[];
   } | null = null;
 
   /**
    * Charge what is held, and drop the oldest entries past the budget.
-   * Declared copies are counted and never dropped.
+   * Pinned copies are counted and never dropped.
    */
   function settle(window: RecordLedger): RetainedValueSize {
-    const pins = declarations();
+    const pins = pinned();
     const retained = new Set<Body>();
     let bytes = 0;
-    function retain(copy: HeldCopy, droppable: boolean): boolean {
+    function retain(copy: PinnedCopy, droppable: boolean): boolean {
       const { kind, id, record } = copy;
       if (retained.has(record) || inWindow(window, kind, id)?.record === record)
         return true;
@@ -138,14 +163,14 @@ export function createRangeRecordCache(
 
   /**
    * The charge once the window replaced only the records of `messageIds`
-   * since the last settle; settles when a counted declaration has ended.
+   * since the last settle; settles when a counted pin has ended.
    */
   function recharge(
     messageIds: ReadonlySet<string>,
     before: RecordLedger,
     after: RecordLedger,
   ): RetainedValueSize {
-    const pins = declarations();
+    const pins = pinned();
     if (charged === null || charged.pins.some((pin) => !pins.includes(pin)))
       return settle(after);
     let { bytes, bodies } = charged;

@@ -31,6 +31,7 @@ import {
   type TaskRepoIdentifier,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { WorktreeBindingSelectorRowV12 } from "@traycer/protocol/host/worktree-schemas";
+import { SANDBOX_DISK_FULL_LINE } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { RunHistoryOverride } from "@/stores/composer/composer-toolbar-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -240,6 +241,7 @@ import {
   markEpicCreateSeedPending,
 } from "@/lib/worktree/pending-epic-create-seeds";
 import { shouldDeferWorktreeProvisioning } from "@/lib/worktree/defer-worktree-provisioning";
+import { buildOptimisticWorkspaceBindingRows } from "@/lib/worktree/optimistic-binding-rows";
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   refuseCreateWithoutCloudVerdict,
@@ -274,6 +276,7 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { toast } from "sonner";
+import { isSandboxHostId } from "@/lib/sandboxes/sandbox-host-directory";
 import { returnedSandboxMessageLine } from "@/lib/sandboxes/sandbox-strings";
 import {
   readLandingWorkspaceContext,
@@ -2531,7 +2534,11 @@ export function useLandingComposerActions(
                   return;
                 }
                 if (error instanceof HostRpcError && !createLeftNoAnswer(error))
-                  runtime.pendingTask.refused(attempt, error.code, null);
+                  runtime.pendingTask.refused(
+                    attempt,
+                    error.code,
+                    fullDiskLine(error, activeHostId),
+                  );
                 if (
                   args.stagedIssueCurrent !== undefined &&
                   error instanceof HostRpcError &&
@@ -4056,6 +4063,17 @@ export function useLandingComposerActions(
 }
 
 /**
+ * What the notice on an unsent task says when the host's disk is full, or
+ * `null` for any other refusal. The toast that says it too is soon gone.
+ */
+function fullDiskLine(error: HostRpcError, hostId: string): string | null {
+  if (error.code !== "E_HOST_STORAGE_FULL") return null;
+  if (isSandboxHostId(hostId)) return SANDBOX_DISK_FULL_LINE;
+  const refusal = classifySendRefusal(error);
+  return refusal.kind === "actionable" ? refusal.message : null;
+}
+
+/**
  * What a landing Send refused at its attachment says, given where its message
  * went (`returned`), or `null` to say nothing. Saved in Drafts, `giveBack`'s
  * own line says so. With nothing returned, no line may claim the message is
@@ -4758,52 +4776,6 @@ function buildWorkspaceAssociations(
       ? [{ workspacePath }]
       : [],
   );
-}
-
-// Minimal binding rows from the picked folders for the optimistic chip. Git
-// details are unknown here and are filled in by the host's
-// `worktree.listBindingsForEpic` response, which supersedes this seed.
-function buildOptimisticWorkspaceBindingRows(
-  workspaceFolders: ReadonlyArray<string>,
-  workspaceFolderInfoByPath: Readonly<
-    Record<string, { readonly repoIdentifier: TaskRepoIdentifier | null }>
-  >,
-  hostId: string | null,
-): WorktreeBindingSelectorRowV12[] {
-  if (hostId === null) return [];
-  let addedRowCount = 0;
-  return workspaceFolders.flatMap((workspacePath) => {
-    if (!Object.hasOwn(workspaceFolderInfoByPath, workspacePath)) {
-      return [];
-    }
-    const repoIdentifier =
-      workspaceFolderInfoByPath[workspacePath].repoIdentifier;
-    const isPrimary = addedRowCount === 0;
-    addedRowCount += 1;
-    return [
-      {
-        hostId,
-        runningDir: workspacePath,
-        workspacePath,
-        worktreePath: null,
-        mode: "local",
-        isGitRepo: repoIdentifier !== null,
-        repoIdentifier,
-        branch: null,
-        isPrimary,
-        isImported: false,
-        setupState: "not_required",
-        disabledReason: null,
-        sources: [],
-        // The seed's git facts are a client-side guess (cloud association ≠
-        // a git probe). A folder we could not associate to a repo is
-        // git-unverified, so it renders as "checking" until the host's real
-        // listing supersedes this seed; an associated (git) folder is shown
-        // as-is.
-        isGitResolvePending: repoIdentifier === null,
-      },
-    ];
-  });
 }
 
 function buildRepoIdentifiers(
