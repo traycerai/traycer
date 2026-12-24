@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
+import { RowsNearScreen } from "./rows-near-screen";
 import { SkillColumnFilter } from "./skill-column-filter";
 import type { ListRow } from "./skill-list-model";
 import type {
@@ -62,20 +63,25 @@ export function SkillTable(props: {
   const firstAdded = rows.find(
     ({ skill }) => skill !== null && justAdded.has(skill.skillId),
   );
-  const row = (listed: ListRow, heading: string | null) => (
-    <SkillTableRow
-      key={listed.key}
-      columns={COLUMNS}
-      environment={table.environment}
-      row={listed}
-      under={
-        groupBy === null || heading === null
-          ? null
-          : { column: groupBy, key: heading }
-      }
-      added={listed === firstAdded}
-      overrides={props.rowOverrides}
-      onOpen={() => props.onOpen(listed.opens)}
+  const drawn = (listed: readonly ListRow[], heading: string | null) => (
+    <RowsNearScreen
+      always={listed.findIndex((row) => row === firstAdded)}
+      rows={listed.map((row) => (
+        <SkillTableRow
+          key={row.key}
+          columns={COLUMNS}
+          environment={table.environment}
+          row={row}
+          under={
+            groupBy === null || heading === null
+              ? null
+              : { column: groupBy, key: heading }
+          }
+          added={row === firstAdded}
+          overrides={props.rowOverrides}
+          onOpen={() => props.onOpen(row.opens)}
+        />
+      ))}
     />
   );
   const filter = (column: ValueColumn) => (
@@ -84,8 +90,11 @@ export function SkillTable(props: {
       column={column}
       ticked={ticks[column]}
       counted={matchingRows(table, search, ticks, column)}
-      onTicked={(ticked) =>
-        onView((set) => ({ ...set, ticks: { ...set.ticks, [column]: ticked } }))
+      onTicks={(change) =>
+        onView((set) => ({
+          ...set,
+          ticks: { ...set.ticks, [column]: change(set.ticks[column]) },
+        }))
       }
     />
   );
@@ -116,14 +125,11 @@ export function SkillTable(props: {
       </TableHeads>
       {rows.length === 0 ? (
         <TableSpan columns={COLUMNS} className="px-3 py-6">
-          <NoRows
-            anySkill={table.rows.length > 0}
-            onClear={props.onClear}
-          />
+          <NoRows anySkill={table.rows.length > 0} onClear={props.onClear} />
         </TableSpan>
       ) : null}
       {groupBy === null
-        ? rows.map((listed) => row(listed, null))
+        ? drawn(rows, null)
         : groupedRows(table, rows, groupBy).map((group) => {
             const folded = isFolded(group, view);
             return (
@@ -138,9 +144,7 @@ export function SkillTable(props: {
                     }))
                   }
                 />
-                {folded
-                  ? null
-                  : group.rows.map((listed) => row(listed, group.value.key))}
+                {folded ? null : drawn(group.rows, group.value.key)}
               </div>
             );
           })}

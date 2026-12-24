@@ -1,4 +1,4 @@
-import { useDeferredValue, useRef, type ReactNode, type Ref } from "react";
+import { useRef, type ReactNode, type Ref } from "react";
 import { Search } from "lucide-react";
 import { useEnvironmentOverrideHosts } from "@/components/settings/environment/environment-host-controls-model";
 import { ClearFiltersButton } from "@/components/home/toolbar/clear-filters-button";
@@ -53,11 +53,8 @@ function SkillList(
   props: SkillListTabProps & { readonly rows: readonly ListRow[] },
 ): ReactNode {
   const { environment, onView } = props;
-  // The table follows a moment later, so the search stays quick to type in
-  // over thousands of skills.
-  const shown = useDeferredValue(props.view);
-  const table = tableContents(environment, props.rows, shown.offered);
-  const view = { ...shown, ticks: ticksInTable(table, shown.ticks) };
+  const table = tableContents(environment, props.rows, props.view.offered);
+  const view = { ...props.view, ticks: ticksInTable(table, props.view.ticks) };
   const searchField = useRef<HTMLInputElement>(null);
   // "Clear" goes with what it cleared, so the keyboard goes on from the
   // search. On a touch screen that would open the keyboard over the list.
@@ -77,11 +74,11 @@ function SkillList(
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <SkillSearch
           field={searchField}
-          value={props.view.search}
+          value={view.search}
           onChange={(search) => onView((set) => ({ ...set, search }))}
         />
         <SkillGroupByMenu
-          groupBy={props.view.groupBy}
+          groupBy={view.groupBy}
           onGroupBy={(groupBy) =>
             onView((set) => ({ ...set, groupBy, folding: AS_GROUPED }))
           }
@@ -119,16 +116,17 @@ function SkillSearch(props: {
   readonly value: string;
   readonly onChange: (value: string) => void;
 }): ReactNode {
+  const { field, value, onChange } = props;
   return (
     <InputGroup className="h-8 w-full sm:max-w-60">
       <InputGroupAddon align="inline-start">
         <Search className="size-3.5" aria-hidden />
       </InputGroupAddon>
       <InputGroupInput
-        ref={props.field}
+        ref={field}
         type="search"
-        value={props.value}
-        onChange={(event) => props.onChange(event.target.value)}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
         placeholder="Search skills"
         aria-label="Search skills"
         autoComplete="off"
