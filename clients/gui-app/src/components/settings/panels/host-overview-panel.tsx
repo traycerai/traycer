@@ -1715,6 +1715,7 @@ export function HostOverviewPanel(props: {
   // offered only when no stage waits; see the card's `onForceRestart`.
   const parkForceRestart =
     statusLive &&
+    canEdit &&
     policyWritable &&
     capabilityRestartDegrade === null &&
     !anyPending &&
