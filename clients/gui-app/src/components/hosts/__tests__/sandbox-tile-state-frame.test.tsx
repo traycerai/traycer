@@ -1490,6 +1490,7 @@ describe("<SandboxTileStateFrame /> while the host lists catch up with a wake", 
     state: HostSandboxState,
     frozen: boolean,
     rowState: HostSandboxState,
+    rowFrozen: boolean,
   ): void {
     setSandboxEntry(state, frozen);
     mocks.list = {
@@ -1498,7 +1499,7 @@ describe("<SandboxTileStateFrame /> while the host lists catch up with a wake", 
           id: "sbx_1",
           hostId: HOST_ID,
           state: rowState,
-          frozen,
+          frozen: rowFrozen,
         }),
       ],
     };
@@ -1526,7 +1527,7 @@ describe("<SandboxTileStateFrame /> while the host lists catch up with a wake", 
   it.each(["resuming", "suspended"] as const)(
     "draws no cover over an awake row while the directory still says %s",
     async (state) => {
-      setRowAheadOfDirectory(state, false, "awake");
+      setRowAheadOfDirectory(state, false, "awake", false);
       await renderCatchingUp(HOST_ID);
 
       await waitFor(() =>
@@ -1537,7 +1538,7 @@ describe("<SandboxTileStateFrame /> while the host lists catch up with a wake", 
   );
 
   it("keeps the cover over an awake row when no wake is being caught up", () => {
-    setRowAheadOfDirectory("resuming", false, "awake");
+    setRowAheadOfDirectory("resuming", false, "awake", false);
     renderFrame(null);
 
     expect(overlayKind()).toBe("moving");
@@ -1545,21 +1546,28 @@ describe("<SandboxTileStateFrame /> while the host lists catch up with a wake", 
   });
 
   it("keeps the frozen cover during a catch-up", async () => {
-    setRowAheadOfDirectory("suspended", true, "awake");
+    setRowAheadOfDirectory("suspended", true, "awake", true);
+    await renderCatchingUp(HOST_ID);
+
+    expect(overlayKind()).toBe("frozen");
+  });
+
+  it("shows the frozen cover during a catch-up when only the sandbox's own row says frozen", async () => {
+    setRowAheadOfDirectory("resuming", false, "awake", true);
     await renderCatchingUp(HOST_ID);
 
     expect(overlayKind()).toBe("frozen");
   });
 
   it("keeps the cover during a catch-up when the sandbox's own row is not awake", async () => {
-    setRowAheadOfDirectory("suspended", false, "suspended");
+    setRowAheadOfDirectory("suspended", false, "suspended", false);
     await renderCatchingUp(HOST_ID);
 
     expect(overlayKind()).toBe("asleep");
   });
 
   it("keeps the cover while only another computer's wake is being caught up", async () => {
-    setRowAheadOfDirectory("resuming", false, "awake");
+    setRowAheadOfDirectory("resuming", false, "awake", false);
     await renderCatchingUp("host-sbx-2");
 
     expect(overlayKind()).toBe("moving");

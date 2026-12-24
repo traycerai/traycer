@@ -742,6 +742,61 @@ describe("readyTaskSandbox", () => {
       expect(signal?.aborted).toBe(true);
     });
 
+    it("keeps a later list row read while the answer was under way", async () => {
+      const row = summary({
+        state: "suspended",
+        capacityWaitSupported: true,
+      });
+      const laterAt = answeredAt + 1;
+      const secondPauseEntered = Promise.withResolvers<void>();
+      vi.mocked(sleep)
+        .mockImplementationOnce(async () => undefined)
+        .mockImplementationOnce(
+          (_ms, _value, options) =>
+            new Promise((_resolve, reject) => {
+              const signal = options?.signal;
+              signal?.addEventListener("abort", () => reject(signal.reason));
+              secondPauseEntered.resolve();
+            }),
+        );
+      const reply = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+      verbMock.mockReturnValue(reply.promise);
+      listMock
+        .mockResolvedValueOnce({
+          kind: "ok",
+          response: {
+            sandboxes: [
+              summary({ state: "resuming", lastTransitionAt: laterAt }),
+            ],
+          },
+        })
+        .mockResolvedValue({
+          kind: "ok",
+          response: {
+            sandboxes: [
+              summary({
+                state: "awake",
+                guestConfigured: true,
+                lastTransitionAt: answeredAt,
+              }),
+            ],
+          },
+        });
+
+      const pending = readyTaskSandbox(
+        taskCloud(TASK_CLOUD_EMAIL),
+        row.hostId,
+        row,
+        null,
+      );
+      const refused = rejection(() => pending);
+      await secondPauseEntered.promise;
+      reply.resolve(awakeAnswer(true));
+
+      expect((await refused).code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+      expect(listMock).toHaveBeenCalledTimes(2);
+    });
+
     it("remembers the setup report the answer carried", async () => {
       answerAwake(true);
       listRow(

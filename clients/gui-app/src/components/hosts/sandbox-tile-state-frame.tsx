@@ -160,7 +160,8 @@ function listedTileOverlay(
   summary: SandboxSummary | null,
   catchingUp: boolean,
 ): SandboxTileOverlay | null {
-  if (catchingUp && !facts.frozen && summary?.state === "awake") return null;
+  if (catchingUp && summary?.state === "awake")
+    return sandboxTileOverlay(summary.state, facts.frozen || summary.frozen);
   if (summary !== null && sandboxCapacityWait(summary) !== null)
     return sandboxTileOverlay(summary.state, false);
   return sandboxTileOverlay(facts.state, facts.frozen);

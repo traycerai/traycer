@@ -436,7 +436,8 @@ export async function readyTaskSandbox(
         return result;
       },
       onAnsweredAwake: async (row) => {
-        last = row;
+        // The list may have shown a later row while the answer was under way.
+        if (row.lastTransitionAt >= last.lastTransitionAt) last = row;
         setupReported ||= row.guestConfigured !== null;
       },
       readFacts: async () => {
