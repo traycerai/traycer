@@ -4402,10 +4402,25 @@ describe("<EpicsListPanel />", () => {
     );
     renderPanel("page", "/");
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Select history items" }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    // A phone starts selecting by holding a row.
+    const card = await screen.findByTestId("epics-list-row-card");
+    const touch = { pointerId: 1, pointerType: "touch", isPrimary: true };
+    vi.useFakeTimers();
+    fireEvent.pointerDown(card, touch);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(460);
+    });
+    vi.useRealTimers();
+    fireEvent.pointerUp(card, touch);
+    // Each gets its own press: a bare click after a hold is the hold's, and is
+    // ignored. The held row is unticked, so only Select all could tick it.
+    for (const control of [
+      screen.getByTestId("epics-list-row-select"),
+      screen.getByRole("button", { name: "Select all" }),
+    ]) {
+      fireEvent.pointerDown(control, touch);
+      fireEvent.click(control);
+    }
     await waitFor(() =>
       expect(testState.fetchAllItems).toHaveBeenCalledTimes(1),
     );

@@ -56,7 +56,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Phone History Pin",
         source: "src/components/epics/mobile/mobile-history-row.tsx",
-        evidence: "args.onSetPinned(item.epicId, !item.isPinned)",
+        evidence: "onSetPinned(item.epicId, !item.isPinned);",
       },
       {
         name: "Home Current tasks Pin",
@@ -84,7 +84,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Phone History row Delete",
         source: "src/components/epics/mobile/mobile-history-row.tsx",
-        evidence: "args.onRequestDelete([item.epicId])",
+        evidence: "onRequestDelete([item.epicId]);",
       },
     ],
   },

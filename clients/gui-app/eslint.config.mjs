@@ -3314,6 +3314,17 @@ export default tseslint.config(
     },
   },
   {
+    // The phone's History is all touch targets, and each is a REAL 44px at
+    // every root font size: at the default 15px, `min-h-11` measures 41.25px.
+    files: ["src/components/epics/mobile/*.tsx"],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        { allow: [...sanctionedArbitraryValues, "*-[44px]", "*-[44px]!"] },
+      ],
+    },
+  },
+  {
     // History's whole-list rows are 44px under a finger at every root font
     // size, and the list's height is counted in the same 44px: with
     // `min-h-11` (41.25px at the default 15px root) the two would differ and

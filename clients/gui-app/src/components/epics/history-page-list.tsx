@@ -4,6 +4,7 @@ import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { groupHistoryRows } from "@/components/epics/history-date-groups";
 import type { EpicsListBodyProps } from "@/components/epics/history-list-body";
 import { HistoryPageRow } from "@/components/epics/history-page-row";
+import { historyPinnedFoldLabel } from "@/components/epics/history-pinned-fold";
 import { Button } from "@/components/ui/button";
 import { clearableHistoryFilterCount } from "@/lib/history-search";
 import { useSampledNow } from "@/lib/relative-time";
@@ -67,11 +68,6 @@ export function HistoryPageList(props: {
   const rows = [...preservedItems, ...groups.flatMap((group) => group.shown)];
   const tabStopId =
     rows.find((item) => item.id === focusedId)?.id ?? rows.at(0)?.id;
-  // More pinned tasks may follow until a task that is not pinned has loaded.
-  const pinnedCount =
-    list.hasNextPage && ordinaryItems.every((item) => item.isPinned)
-      ? null
-      : ordinaryItems.filter((item) => item.isPinned).length;
 
   const row = (item: HistoryItem): ReactNode => (
     <HistoryPageRow
@@ -136,7 +132,11 @@ export function HistoryPageList(props: {
                       setKeptId(null);
                     }}
                   >
-                    {pinnedFoldLabel(unfolded, pinnedCount)}
+                    {historyPinnedFoldLabel({
+                      unfolded,
+                      items: ordinaryItems,
+                      hasNextPage: list.hasNextPage,
+                    })}
                   </Button>
                 ) : null}
               </li>,
@@ -147,9 +147,4 @@ export function HistoryPageList(props: {
       )}
     </div>
   );
-}
-
-function pinnedFoldLabel(unfolded: boolean, count: number | null): string {
-  if (unfolded) return "Show fewer";
-  return count === null ? "Show all" : `Show all ${count}`;
 }

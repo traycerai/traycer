@@ -25,7 +25,6 @@ import {
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
-import type { WorktreeHostEntryV16 } from "@traycer/protocol/host/worktree-schemas";
 import type {
   CloudListTasksRequest,
   LabelDefinition,
@@ -56,6 +55,7 @@ import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { organizationViewSource } from "@/__tests__/organization-view-source";
 import { customTaskLabel } from "@/__tests__/organization-label-fixtures";
+import { historyWorktree } from "./history-worktree";
 import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
 import { createPageQueryClient } from "./page-query-client";
 import "@/lib/theme-applier";
@@ -307,47 +307,6 @@ function historyPage(request: CloudListTasksRequest) {
   };
 }
 
-/** In turn: nothing to lose, uncommitted files, commits only here, not checked. */
-function worktreeOf(task: FixtureTask, index: number): WorktreeHostEntryV16 {
-  const slug = task.title.toLowerCase().replaceAll(" ", "-");
-  const branchStatuses = [
-    { ahead: 0, behind: 0, mergedIntoDefault: true },
-    { ahead: 0, behind: 0, mergedIntoDefault: true },
-    { ahead: 3, behind: 1, mergedIntoDefault: false },
-    null,
-  ];
-  return {
-    worktreePath: `/Users/sample/.traycer/worktrees/${slug}`,
-    repoLabel: `traycerai/${task.repo}`,
-    repoIdentifier: { owner: "traycerai", repo: task.repo },
-    branch: slug,
-    inUse: false,
-    uncommittedCount: index % 4 === 1 ? index + 1 : 0,
-    gitRemovable: true,
-    scripts: null,
-    lastActivityAt: NOW,
-    owners: [
-      {
-        epicId: taskId(task),
-        ownerKind: "chat",
-        ownerId: `fixture-owner-${index}`,
-        updatedAt: NOW,
-      },
-    ],
-    branchStatus: branchStatuses[index % 4],
-    createdAt: NOW,
-    prState: null,
-    prNumber: null,
-    prUrl: null,
-    mergedHeadShaMatches: false,
-    submodules: [],
-    atBaseCommit: false,
-    resolvedAt: NOW,
-    presence: "present",
-    gitUnreadable: false,
-  };
-}
-
 function deleteTasks(ids: ReadonlyArray<string>) {
   const keptFrom = ids.length - Number(params.get("refuse") ?? "0");
   return {
@@ -463,6 +422,13 @@ const runnerHost = new MockRunnerHost({
 const queryClient = createPageQueryClient();
 
 let requestCounter = 0;
+
+function worktreeOf(task: FixtureTask, index: number) {
+  return historyWorktree(
+    { epicId: taskId(task), title: task.title, repo: task.repo },
+    index,
+  );
+}
 
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({

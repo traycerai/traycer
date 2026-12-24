@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Trash2 } from "lucide-react";
+import { historySelectAllAction } from "@/components/epics/history-select-all-action";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 
@@ -85,20 +86,10 @@ export function HistorySelectionBar(
  * Stop.
  */
 function SelectAllControl(props: HistorySelectionBarProps): ReactNode {
-  const { allSelected, isSelectAllPending: pending } = props;
-  const incomplete = !pending && props.isSelectAllIncomplete;
-  let label = allSelected ? "Deselect all" : "Select all";
-  let onPress = allSelected ? props.onDeselectAll : props.onSelectAll;
-  if (pending) {
-    label = "Stop";
-    onPress = props.onStopSelectAll;
-  } else if (incomplete) {
-    label = "Try again";
-    onPress = props.onSelectAll;
-  }
+  const { kind, label, disabled, onPress } = historySelectAllAction(props);
   return (
     <>
-      {pending ? (
+      {kind === "stop" ? (
         <span className="flex items-center gap-1.5 text-ui-sm text-muted-foreground">
           <AgentSpinningDots
             variant="dots"
@@ -109,16 +100,16 @@ function SelectAllControl(props: HistorySelectionBarProps): ReactNode {
           Selecting all
         </span>
       ) : null}
-      {incomplete ? (
+      {kind === "retry" ? (
         <span className="text-ui-sm text-muted-foreground" role="status">
           Some tasks couldn&apos;t be loaded
         </span>
       ) : null}
       <Button
         type="button"
-        variant={incomplete ? "outline" : "ghost"}
+        variant={kind === "retry" ? "outline" : "ghost"}
         size="sm"
-        disabled={!pending && !props.canSelect}
+        disabled={disabled}
         onClick={onPress}
       >
         {label}

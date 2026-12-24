@@ -4,9 +4,9 @@ import type { HistoryMatchMode } from "@/components/home/data/home-page.data";
 import { HistoryBrowseMenu } from "@/components/epics/history-browse-menu";
 import type {
   HistoryFilterGroup,
-  HistoryFilterOption,
   HistoryFilterSection,
 } from "@/components/epics/history-filter-sections";
+import { historyFilterShortSet } from "@/components/epics/history-filter-short-set";
 import { OverflowButtonTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { Button } from "@/components/ui/button";
 import { StartTruncatedText } from "@/components/ui/start-truncated-text";
@@ -72,7 +72,7 @@ function FilterListSection(props: {
   const { mode, onModeChange, options, selected } = section;
   const headingId = useId();
   const root = useRef<HTMLElement>(null);
-  const short = shortSet(options, SHORT_SET[section.group]);
+  const short = historyFilterShortSet(options, SHORT_SET[section.group]);
   return (
     <section
       ref={root}
@@ -193,19 +193,6 @@ function BrowseAll(props: {
         />
       )}
     </>
-  );
-}
-
-/** What a section lists before anything is on: a removed computer is not in it. */
-function shortSet(
-  options: ReadonlyArray<HistoryFilterOption>,
-  limit: number,
-): ReadonlySet<string> {
-  return new Set(
-    options
-      .filter(({ host }) => host === null || !host.removed)
-      .slice(0, limit)
-      .map(({ value }) => value),
   );
 }
 

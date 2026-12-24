@@ -70,6 +70,7 @@ export function HistoryKindSegments(props: {
           type="button"
           variant="muted"
           size="sm"
+          className="pointer-coarse:min-w-12"
           aria-pressed={view.value === value}
           disabled={kindDisabled(view, value)}
           onClick={() => view.onSelect(value)}

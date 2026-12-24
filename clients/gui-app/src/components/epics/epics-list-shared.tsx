@@ -371,7 +371,7 @@ export function EpicsListReducedCoverage(): ReactNode {
   );
   if (remedies === null) return line;
   return (
-    <div className="mb-2 flex flex-wrap items-center gap-2">
+    <div className="mb-2 flex flex-wrap items-center gap-2 pointer-coarse:min-h-12">
       {line}
       {remedies.onRetry === null ? null : (
         <Button

@@ -99,7 +99,7 @@ export function HistoryRowMenuItems(props: {
 }
 
 /** An item's name, with why it is off beneath: a disabled item has no tooltip. */
-function MenuItemText(props: {
+export function MenuItemText(props: {
   readonly reason: string | null;
   readonly children: ReactNode;
 }): ReactNode {

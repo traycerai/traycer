@@ -3,6 +3,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 import type { EpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
+import type { HostNotificationsIndicatorState } from "@traycer/protocol/host/notifications/contracts";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import {
   findFactoryBadge,
@@ -77,17 +78,21 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
+import {
+  historyRightActionsKey,
+  useMobileHeaderStore,
+} from "@/stores/layout/mobile-header-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   DEFAULT_HISTORY_SEARCH,
   patchHistorySearch,
+  type HistorySearchState,
 } from "@/lib/history-search";
 import {
   __resetTabNavigationControllerForTesting,
   openPhaseMigrationIntent,
 } from "@/lib/tab-navigation";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
-import type { TaskOrganization } from "@traycer/protocol/host/organization/schemas";
 import type { OrganizationDialog } from "@/components/organization/organization-dialogs";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -159,6 +164,13 @@ const testState = vi.hoisted(() => ({
   setPinnedMutate: vi.fn<(variables: SetEpicPinnedVariables) => void>(),
   refetch: vi.fn<() => Promise<void>>(),
   fetchNextPage: vi.fn<() => void>(),
+  /** No cloud verdict, and a computer that cannot list on its own. */
+  hostRequiresCloudToList: false,
+  /** Whether the list has pages it has not loaded. */
+  hasUnloadedItems: false,
+  /** Select all's walk through those pages; `null` when one failed. */
+  fetchAllItems:
+    vi.fn<(signal: AbortSignal) => Promise<readonly HistoryItem[] | null>>(),
   /** Epics an agent is working on right now, per the agent-activity store. */
   workingEpicIds: new Set<string>() as ReadonlySet<string>,
   /** Live agent activity status per epic id for leading-icon tests. */
@@ -177,6 +189,12 @@ const testState = vi.hoisted(() => ({
   organization: null as StagedOrganization | null,
   /** What a row's organization chip opens, so a case reads the `canEdit` it asked for. */
   openOrganizationDialog: vi.fn<(dialog: OrganizationDialog) => void>(),
+  /** The repositories the listed history names, which Filters offers. */
+  repos: [] as ReadonlyArray<string>,
+  /** The label names the whole history carries. */
+  labelNames: [] as ReadonlyArray<string>,
+  /** The search the list was last read with. */
+  listedSearch: null as HistorySearchState | null,
 }));
 
 vi.mock("@/hooks/organization/organization-context", async (importOriginal) => {
@@ -205,32 +223,69 @@ vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => ({
   useHostDirectoryEntry: () => null,
 }));
 
-vi.mock("@/hooks/home/use-history-query", () => ({
-  useHistoryQuery: (params: UseHistoryQueryParams) => ({
-    data: {
-      items: testState.items,
-      availableRepos: [],
-      availableWorkspaces: [],
-      totalCount: testState.items.length,
-      facets: { repos: [], workspaces: [], ownershipScopes: [] },
-      worktreesByEpicId: new Map<string, readonly WorktreeHostEntryV12[]>(),
-      completeness: testState.completeness,
-      filterUnsupported: testState.filterUnsupported,
-    },
-    sort: params.search.sort,
-    createdSortAvailable: true,
-    isPending: false,
-    isFetching: false,
-    error: null,
-    hostId: testState.titleClient === null ? "host-test" : POOL_HOST_ID,
-    refetch: testState.refetch,
-    fetchNextPage: testState.fetchNextPage,
-    hasNextPage: false,
-    isFetchingNextPage: false,
-    cloudPagePending: testState.cloudPagePending,
-    currentUserId:
-      testState.titleClient === null ? "user-test" : TITLE_TEST_USER_ID,
+// The one computer a filter names.
+vi.mock(
+  "@/hooks/host/use-host-directory-list-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/host/use-host-directory-list-query")
+    >()),
+    useHostDirectoryList: () => ({
+      data: [
+        {
+          hostId: "host-laptop",
+          label: "Work laptop",
+          kind: "local",
+          websocketUrl: null,
+          version: null,
+          transportDialability: "dialable",
+        },
+      ],
+    }),
   }),
+);
+
+vi.mock("@/hooks/organization/use-organization-history-facets-query", () => ({
+  useOrganizationHistoryFacetsQuery: () => ({
+    data: { organizationFacets: { labelNames: testState.labelNames } },
+    isPending: false,
+    isError: false,
+  }),
+}));
+
+vi.mock("@/hooks/home/use-history-query", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/home/use-history-query")>()),
+  useHistoryQuery: (params: UseHistoryQueryParams) => {
+    testState.listedSearch = params.search;
+    return {
+      data: {
+        items: testState.items,
+        availableRepos: testState.repos,
+        availableWorkspaces: [],
+        totalCount: testState.items.length,
+        facets: { repos: [], workspaces: [], ownershipScopes: [] },
+        worktreesByEpicId: new Map<string, readonly WorktreeHostEntryV12[]>(),
+        completeness: testState.completeness,
+        filterUnsupported: testState.filterUnsupported,
+        hostRequiresCloudToList: testState.hostRequiresCloudToList,
+      },
+      sort: params.search.sort,
+      createdSortAvailable: true,
+      isPending: false,
+      isFetching: false,
+      error: null,
+      hostId: testState.titleClient === null ? "host-test" : POOL_HOST_ID,
+      refetch: testState.refetch,
+      fetchNextPage: testState.fetchNextPage,
+      fetchAllItems: testState.fetchAllItems,
+      hasNextPage: testState.hasUnloadedItems,
+      hasUnloadedItems: testState.hasUnloadedItems,
+      isFetchingNextPage: false,
+      cloudPagePending: testState.cloudPagePending,
+      currentUserId:
+        testState.titleClient === null ? "user-test" : TITLE_TEST_USER_ID,
+    };
+  },
 }));
 
 // The in-progress lift's two inputs, mocked at their own boundaries so the
@@ -330,6 +385,24 @@ vi.mock("@/lib/host", async (importOriginal) => {
   return { ...actual, useHostClient: () => stubHostClient };
 });
 
+// The row menu's Type is the real one. The computer it reads a task's kind from
+// is not stood up here; its own cases are with the menu.
+vi.mock("@/components/task-bots/listed-task", () => ({
+  useListedTask: () => ({
+    row: null,
+    reading: false,
+    failed: false,
+    hostId: null,
+  }),
+  useNextFactoryBadgeColor: () => "blue",
+}));
+vi.mock("@/hooks/host/use-host-supports-method", () => ({
+  useHostSupportsMethod: () => false,
+}));
+vi.mock("@/hooks/epic/use-epic-set-task-kind-mutation", () => ({
+  useEpicSetTaskKind: () => ({ mutateAsync: () => Promise.resolve() }),
+}));
+
 /**
  * `useEpicPinLocalHomeSupported` reads `useHostClient()`, which throws
  * outside a `<HostRuntimeProvider>` - absent in this file. Fixed at `false`:
@@ -396,15 +469,6 @@ function supportedOrganization(
     }),
     subscribeView: () => () => undefined,
     openDialog: testState.openOrganizationDialog,
-  };
-}
-
-/** A task with a label, so its row draws an organization chip. */
-function labeledOrganization(taskId: string): TaskOrganization {
-  return {
-    labels: [LABEL],
-    appearance: { taskId, version: "0", color: null, icon: null },
-    group: null,
   };
 }
 
@@ -487,9 +551,17 @@ function RootOutlet(): ReactNode {
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
+        <HeaderActions />
         <Outlet />
       </TooltipProvider>
     </QueryClientProvider>
+  );
+}
+
+/** Where the app's phone header draws History's actions. */
+function HeaderActions(): ReactNode {
+  return useMobileHeaderStore((state) =>
+    state.rightActionEntries.get(historyRightActionsKey("page")),
   );
 }
 
@@ -532,9 +604,9 @@ function firePointerUp(el: Element, clientX: number, clientY: number): void {
 }
 
 /**
- * Drags a row card 80px left in one motion, well past the half-tray commit
- * distance for the default three-action tray (pin/rename/delete, 44px each -
- * 132px total, so a 66px commit threshold), and releases. A single move is
+ * Drags a row card 80px left in one motion, past the half-tray commit
+ * distance for the two-action tray (More and Delete, 68px each - 136px total,
+ * so a 68px commit threshold), and releases. A single move is
  * enough: the classifier and the commit rule both key off cumulative travel
  * from the gesture's start, not the number of intermediate samples.
  */
@@ -542,6 +614,44 @@ function openTrayByDrag(card: Element): void {
   firePointerDown(card, 300, 100);
   firePointerMove(card, 220, 100);
   firePointerUp(card, 220, 100);
+}
+
+/**
+ * A whole tap. A click with no press before it is what a finished hold leaves
+ * behind, which History swallows.
+ */
+function tap(element: Element): void {
+  firePointerDown(element, 300, 100);
+  firePointerUp(element, 300, 100);
+  fireEvent.click(element);
+}
+
+/** Holds a row still until it starts selecting, then lifts. */
+async function holdRow(card: Element): Promise<void> {
+  vi.useFakeTimers();
+  firePointerDown(card, 300, 100);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(460);
+  });
+  vi.useRealTimers();
+  firePointerUp(card, 300, 100);
+}
+
+/** The row's menu, opened without a swipe. */
+async function openRowMenu(title: string): Promise<HTMLElement> {
+  fireEvent.click(
+    await screen.findByRole("button", { name: `Actions for ${title}` }),
+  );
+  return screen.getByRole("menu");
+}
+
+/** The sheet that asks before the one task named is deleted. */
+function deleteSheet(title: string): Promise<HTMLElement> {
+  return screen.findByRole("alertdialog", { name: `Delete "${title}"?` });
+}
+
+function chooseFromRowMenu(name: string): void {
+  fireEvent.click(screen.getByRole("menuitem", { name }));
 }
 
 /**
@@ -616,6 +726,9 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
     testState.titleClient = null;
     testState.setPinnedMutate.mockReset();
     testState.fetchNextPage.mockReset();
+    testState.hostRequiresCloudToList = false;
+    testState.hasUnloadedItems = false;
+    testState.fetchAllItems.mockReset();
     testState.refetch.mockReset();
     testState.refetch.mockResolvedValue(undefined);
     testState.workingEpicIds = new Set<string>();
@@ -625,6 +738,9 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
     testState.backfillIdCalls = [];
     testState.organization = null;
     testState.openOrganizationDialog.mockReset();
+    testState.repos = [];
+    testState.labelNames = [];
+    testState.listedSearch = null;
     tabNavigationMocks.activateTabIntent.mockReset();
     __resetTabNavigationControllerForTesting();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -640,7 +756,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
     cleanup();
     if (testState.titleClient !== null) resetTitleRequesterFixture();
     // Module-scope store: a staged status outlives this file in the worker.
-    useAuthStore.setState({ status: "signed-out" });
+    useAuthStore.setState({ status: "signed-out", shareableTeams: [] });
     vi.useRealTimers();
     setViewportWidth(ORIGINAL_INNER_WIDTH);
     document.body.innerHTML = "";
@@ -837,7 +953,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
 
     // Once the tray is open the recognizer's forward direction flips to
     // rightward, so putting the tray away is a second, independent drag - not
-    // the leftward one reversing. 80px clears half the 132px tray by distance
+    // the leftward one reversing. 80px clears half the 136px tray by distance
     // alone, the same margin `openTrayByDrag` uses for the leftward case, so
     // this needs no control over event timing. The origin, `clientX: 220`, is
     // deliberate: it sits outside the nav-drawer's edge strip (the strip is
@@ -948,20 +1064,91 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
     });
   });
 
-  describe("tray actions", () => {
-    it("opens the shared confirm dialog on delete, without deleting immediately", async () => {
+  describe("row actions", () => {
+    it("asks before deleting from the tray's Delete", async () => {
       renderPanel("page", "/");
+      openTrayByDrag(await screen.findByTestId("epics-list-row-card"));
 
-      fireEvent.click(await screen.findByTestId("epics-list-row-tray-delete"));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Delete Open from landing" }),
+      );
 
-      expect(await screen.findByTestId("delete-tasks-dialog")).not.toBeNull();
+      expect(await deleteSheet("Open from landing")).not.toBeNull();
       expect(testState.mutate).not.toHaveBeenCalled();
     });
 
-    it("calls the set-pinned mutation with the flipped pin state", async () => {
+    it("opens the row's menu from the tray's More, without a second Delete", async () => {
+      renderPanel("page", "/");
+      openTrayByDrag(await screen.findByTestId("epics-list-row-card"));
+
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "More actions for Open from landing",
+        }),
+      );
+
+      expect(screen.getByRole("menuitem", { name: "Rename" })).not.toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
+    });
+
+    it("asks before deleting from the menu, without a swipe", async () => {
+      renderPanel("page", "/");
+      await openRowMenu("Open from landing");
+
+      chooseFromRowMenu("Delete");
+
+      expect(await deleteSheet("Open from landing")).not.toBeNull();
+      expect(testState.mutate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        "a delete from its menu is cancelled",
+        async () => {
+          await openRowMenu("Open from landing");
+          chooseFromRowMenu("Delete");
+          await deleteSheet("Open from landing");
+          fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        },
+      ],
+      [
+        "a delete from its tray is cancelled",
+        async () => {
+          openTrayByDrag(await screen.findByTestId("epics-list-row-card"));
+          fireEvent.click(
+            screen.getByRole("button", { name: "Delete Open from landing" }),
+          );
+          await deleteSheet("Open from landing");
+          fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        },
+      ],
+      [
+        "its new title is given up",
+        async () => {
+          await openRowMenu("Open from landing");
+          chooseFromRowMenu("Rename");
+          fireEvent.keyDown(screen.getByTestId("epics-list-row-title-input"), {
+            key: "Escape",
+          });
+        },
+      ],
+    ] as const)("has focus again after %s", async (_title, cancelIt) => {
       renderPanel("page", "/");
 
-      fireEvent.click(await screen.findByTestId("epics-list-row-tray-pin"));
+      await cancelIt();
+
+      await waitFor(() => {
+        expect(document.activeElement).toBe(
+          screen.getByRole("link", { name: "Open task Open from landing" }),
+        );
+      });
+    });
+
+    it("pins from the menu, without a swipe", async () => {
+      renderPanel("page", "/");
+      await openRowMenu("Open from landing");
+
+      chooseFromRowMenu("Pin");
 
       expect(testState.setPinnedMutate).toHaveBeenCalledWith({
         epicId: "epic-from-history",
@@ -971,64 +1158,19 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       });
     });
 
-    it("keeps the local-home pin action unavailable and does not mutate", async () => {
-      testState.items = [
-        historyItem({
-          title: "Local only epic",
-          isLocalHome: true,
-        }),
-      ];
-      renderPanel("page", "/");
-
-      const pin = await screen.findByRole("button", {
-        name: "Pinning Local only epic needs a newer Traycer host",
-      });
-      expect(pin.getAttribute("aria-disabled")).toBe("true");
-
-      fireEvent.click(pin);
-
-      expect(testState.setPinnedMutate).not.toHaveBeenCalled();
-    });
-
-    it("keeps the preserved-orphan pin action unavailable and does not mutate", async () => {
-      testState.items = [
-        historyItem({
-          title: "Orphaned epic",
-          isPreservedOrphan: true,
-        }),
-      ];
-      renderPanel("page", "/");
-
-      const pin = await screen.findByRole("button", {
-        name: "Pinning Orphaned epic is unavailable; the task was deleted and only its unsynced edits remain",
-      });
-      expect(pin.getAttribute("aria-disabled")).toBe("true");
-
-      fireEvent.click(pin);
-
-      expect(testState.setPinnedMutate).not.toHaveBeenCalled();
-    });
-
-    it("reveals the inline title input on rename", async () => {
-      renderPanel("page", "/");
-
-      fireEvent.click(await screen.findByTestId("epics-list-row-tray-rename"));
-
-      expect(
-        await screen.findByTestId("epics-list-row-title-input"),
-      ).not.toBeNull();
-    });
-
-    it("submits an inline rename from the mobile History row", async () => {
+    it("renames from the menu, without a swipe", async () => {
       const { client, messenger } = createTitleRequesterFixture();
       testState.titleClient = client;
       testState.items = [historyItem({ listedByPeerId: POOL_HOST_ID })];
       signInTaskTitleTestUser();
       mountPoolServingWithHomeOffline();
       renderPanel("page", "/");
+      await openRowMenu("Open from landing");
 
-      fireEvent.click(await screen.findByTestId("epics-list-row-tray-rename"));
-      const input = await screen.findByTestId("epics-list-row-title-input");
+      chooseFromRowMenu("Rename");
+      const input = await screen.findByRole("textbox", {
+        name: "Rename Open from landing",
+      });
       fireEvent.change(input, {
         target: { value: "Edited on mobile History" },
       });
@@ -1044,9 +1186,256 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
         ]);
       });
     });
+
+    it.each([
+      [
+        "a local-home",
+        { isLocalHome: true },
+        /^Pin.*needs a newer Traycer host/,
+      ],
+      [
+        "a preserved-orphan",
+        { isPreservedOrphan: true },
+        /^Pin.*it can't be pinned/,
+      ],
+    ] as const)(
+      "keeps %s row's pin unavailable, saying why",
+      async (_title, overrides, name) => {
+        testState.items = [historyItem(overrides)];
+        renderPanel("page", "/");
+        await openRowMenu("Open from landing");
+
+        const pin = screen.getByRole("menuitem", { name });
+        expect(pin.getAttribute("aria-disabled")).toBe("true");
+        fireEvent.click(pin);
+
+        expect(testState.setPinnedMutate).not.toHaveBeenCalled();
+      },
+    );
+
+    it("offers no Delete beside More for a task the person may not delete, and says why in the menu", async () => {
+      testState.items = [historyItem({ permissionRole: null })];
+      renderPanel("page", "/");
+      openTrayByDrag(await screen.findByTestId("epics-list-row-card"));
+      expect(
+        screen.queryByRole("button", { name: "Delete Open from landing" }),
+      ).toBeNull();
+
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "More actions for Open from landing",
+        }),
+      );
+
+      const off = screen
+        .getAllByRole("menuitem")
+        .filter((choice) => choice.getAttribute("aria-disabled") === "true")
+        .map((choice) => choice.textContent);
+      expect(off).toEqual([
+        "Rename",
+        "Select",
+        "DeleteYou don't have permission to delete this task.",
+      ]);
+    });
+
+    it("starts selecting from the menu with that row picked", async () => {
+      renderPanel("page", "/");
+      await openRowMenu("Open from landing");
+
+      chooseFromRowMenu("Select");
+
+      expect(
+        screen
+          .getByRole("checkbox", { name: "Select Open from landing" })
+          .getAttribute("aria-checked"),
+      ).toBe("true");
+    });
+
+    it("offers labels, type and Move to… for a task the account holds", async () => {
+      testState.organization = supportedOrganization([]);
+      renderPanel("page", "/");
+      await openRowMenu("Open from landing");
+
+      expect(
+        screen.getByRole("menuitemradio", { name: "Task" }),
+      ).not.toBeNull();
+      expect(
+        screen.getByRole("menuitemradio", { name: /^Factory/ }),
+      ).not.toBeNull();
+      expect(screen.getByRole("menuitem", { name: "Move to…" })).not.toBeNull();
+      expect(
+        screen.queryByRole("menuitem", { name: "Manage labels…" }),
+      ).toBeNull();
+      chooseFromRowMenu("Labels");
+
+      expect(testState.openOrganizationDialog).toHaveBeenCalledWith({
+        kind: "task-labels-sheet",
+        taskId: "epic-from-history",
+        title: "Open from landing",
+        rights: { kind: "row", canEdit: true },
+      });
+    });
+
+    it("says to update the computer where it cannot organize tasks", async () => {
+      testState.organization = {
+        ...supportedOrganization([]),
+        hostSupport: false,
+        readView: () => undefined,
+      };
+      renderPanel("page", "/");
+      await openRowMenu("Open from landing");
+
+      expect(
+        screen
+          .getByRole("menuitem", {
+            name: "Update this device to organize tasks",
+          })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
+    });
+
+    it("still offers Move to… without organization data", async () => {
+      renderPanel("page", "/");
+      await openRowMenu("Open from landing");
+
+      expect(screen.getByRole("menuitem", { name: "Move to…" })).not.toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "Labels" })).toBeNull();
+    });
+  });
+
+  describe("pinned tasks", () => {
+    const pinned = [1, 2, 3].map((nth) =>
+      historyItem({
+        id: `pinned-${String(nth)}`,
+        epicId: `pinned-${String(nth)}`,
+        title: `Pinned ${String(nth)}`,
+        isPinned: true,
+      }),
+    );
+
+    it("shows two until asked, and all of them in a search", async () => {
+      testState.items = [...pinned, historyItem({})];
+      testState.hasUnloadedItems = true;
+      renderPanel("page", "/");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Show all 3" }),
+      );
+      expect(screen.getByText("Pinned 3")).not.toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+      expect(screen.queryByText("Pinned 3")).toBeNull();
+
+      act(() => {
+        useHistorySearchStore.setState({
+          search: { ...DEFAULT_HISTORY_SEARCH, query: "pinned" },
+        });
+      });
+
+      expect(
+        screen.getAllByRole("link", { name: /^Open task Pinned/ }),
+      ).toHaveLength(3);
+      expect(screen.queryByRole("button", { name: /^Show all/ })).toBeNull();
+    });
+
+    it("keeps the one whose tray is open when others move above it, until folded", async () => {
+      testState.items = pinned;
+      renderPanel("page", "/");
+      const [, second] = await screen.findAllByTestId("epics-list-row-card");
+      openTrayByDrag(second);
+
+      testState.items = [pinned[0], pinned[2], pinned[1]];
+      act(() => {
+        useHistorySearchStore.setState((state) => ({
+          search: { ...state.search },
+        }));
+      });
+
+      const openTrays = () =>
+        screen
+          .getAllByTestId("epics-list-row")
+          .filter((row) => row.getAttribute("data-tray-open") === "true")
+          .map((row) => within(row).getByRole("link").ariaLabel);
+      expect(openTrays()).toEqual(["Open task Pinned 2"]);
+
+      fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+      expect(screen.queryByText("Pinned 2")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Show all 3" }));
+      expect(screen.getByText("Pinned 2")).not.toBeNull();
+      expect(openTrays()).toEqual([]);
+    });
+
+    it("gives no number while more of them may follow", async () => {
+      testState.items = pinned;
+      testState.hasUnloadedItems = true;
+      renderPanel("page", "/");
+
+      expect(
+        await screen.findByRole("button", { name: "Show all" }),
+      ).not.toBeNull();
+    });
+  });
+
+  // Each heading's tasks change as agents work, and a row that moved keeps what
+  // the person was doing in it.
+  describe("a title being typed", () => {
+    const daysOld = (epicId: string, days: number, isPinned: boolean) =>
+      historyItem({
+        id: epicId,
+        epicId,
+        title: epicId,
+        isPinned,
+        updatedAtMs: Date.now() - days * 86_400_000,
+      });
+
+    it.each([
+      ["another date", false],
+      ["behind Show all", true],
+    ] as const)(
+      "is kept when its task moves to %s",
+      async (_title, isPinned) => {
+        const [first, second, typed] = [
+          daysOld("first", 1, isPinned),
+          daysOld("second", 2, isPinned),
+          daysOld("typed", 3, isPinned),
+        ];
+        testState.items = isPinned
+          ? [first, typed, second]
+          : [first, second, typed];
+        renderPanel("page", "/");
+        await openRowMenu("typed");
+        chooseFromRowMenu("Rename");
+        fireEvent.change(screen.getByTestId("epics-list-row-title-input"), {
+          target: { value: "A new name" },
+        });
+
+        testState.items = isPinned
+          ? [second, first, typed]
+          : [{ ...typed, updatedAtMs: Date.now() }, first, second];
+        act(() => {
+          useHistorySearchStore.setState((state) => ({
+            search: { ...state.search },
+          }));
+        });
+
+        expect(screen.getByDisplayValue("A new name")).not.toBeNull();
+      },
+    );
   });
 
   describe("unavailable and pending cloud page", () => {
+    it("offers no Retry where reading again cannot bring the missing tasks", async () => {
+      testState.completeness = {
+        cloudPage: "settled",
+        facets: "server",
+        localRows: "suppressed-unprovable-filter",
+        sort: "server",
+      };
+      renderPanel("page", "/");
+
+      await screen.findByTestId("epics-list-reduced-coverage");
+
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    });
+
     it("does not declare the account empty when the cloud page is unavailable", async () => {
       testState.items = [];
       testState.completeness = {
@@ -1105,10 +1494,9 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       // document: unrelated chrome (a filter chip label, for example) could
       // otherwise fail this assertion for a reason that has nothing to do
       // with the row or empty-state copy under test.
-      const listBody = rows.closest("section");
-      expect(listBody).not.toBeNull();
-      expect(listBody?.textContent ?? "").not.toMatch(/cloud/i);
-      expect(listBody?.textContent ?? "").not.toMatch(/device/i);
+      const listBody = screen.getByTestId("mobile-history-scroller");
+      expect(listBody.textContent).not.toMatch(/cloud/i);
+      expect(listBody.textContent).not.toMatch(/device/i);
     });
 
     it("does not call a filtered result empty when the listing was unavailable", async () => {
@@ -1317,47 +1705,37 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(tabNavigationMocks.activateTabIntent).not.toHaveBeenCalled();
     });
 
-    it("does not mount the action tray, and a swipe reveals nothing", async () => {
-      holdEpicBatchDelete(queryClient, ["epic-from-history"]);
-      renderPanel("page", "/");
-      const card = await screen.findByTestId("epics-list-row-card");
-
-      expect(screen.queryByTestId("epics-list-row-tray-delete")).toBeNull();
-      expect(screen.queryByTestId("epics-list-row-tray-pin")).toBeNull();
-      expect(screen.queryByTestId("epics-list-row-tray-rename")).toBeNull();
-
-      openTrayByDrag(card);
-
-      expect(
-        screen.getByTestId("epics-list-row").getAttribute("data-tray-open"),
-      ).toBeNull();
-    });
-
-    it("offers no organization dropdown, and keeps the other rows' controls", async () => {
+    it("offers no actions, and a swipe reveals nothing", async () => {
       seedDeletingAndLiveRows();
-      testState.organization = supportedOrganization([]);
       holdEpicBatchDelete(queryClient, ["epic-from-history"]);
       renderPanel("page", "/");
       await screen.findAllByTestId("epics-list-row-card");
-
       const deleting = cardTitled("Open from landing");
-      const live = cardTitled("Second history item");
+
+      openTrayByDrag(deleting);
 
       expect(
-        within(live).queryByRole("button", {
-          name: "Organize Second history item",
+        screen.queryByRole("button", {
+          name: "Actions for Open from landing",
+        }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Delete Open from landing" }),
+      ).toBeNull();
+      expect(
+        screen
+          .getAllByTestId("epics-list-row")[0]
+          .getAttribute("data-tray-open"),
+      ).toBeNull();
+      // The neighbour has both, so this is the row's own decision.
+      expect(
+        screen.getByRole("button", {
+          name: "Actions for Second history item",
         }),
       ).not.toBeNull();
       expect(
-        within(deleting).queryByRole("button", {
-          name: "Organize Open from landing",
-        }),
-      ).toBeNull();
-      // The neighbour's tray is mounted, so the deleting row's absence of one
-      // is the row's own decision rather than a page that has no trays.
-      expect(screen.getAllByTestId("epics-list-row-tray-delete")).toHaveLength(
-        1,
-      );
+        screen.getByRole("button", { name: "Delete Second history item" }),
+      ).not.toBeNull();
     });
 
     it("takes the destination off its open link, so the browser has nothing to open or drag", async () => {
@@ -1399,58 +1777,6 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(settledLink.hasAttribute("tabindex")).toBe(false);
     });
 
-    it("opens its organization chip read-only, and a live row's editable, until the delete settles", async () => {
-      testState.organization = supportedOrganization([
-        "epic-from-history",
-        "epic-two",
-      ]);
-      testState.items = [
-        historyItem({ organization: labeledOrganization("epic-from-history") }),
-        historyItem({
-          id: "history-epic-2",
-          epicId: "epic-two",
-          title: "Second history item",
-          organization: labeledOrganization("epic-two"),
-        }),
-      ];
-      const held = holdEpicBatchDelete(queryClient, ["epic-from-history"]);
-      renderPanel("page", "/");
-      await screen.findAllByTestId("epics-list-row-card");
-      const chipOf = (title: string): HTMLElement =>
-        within(cardTitled(title)).getByRole("button", {
-          name: /^Task organization/,
-        });
-
-      fireEvent.click(chipOf("Second history item"));
-      expect(testState.openOrganizationDialog).toHaveBeenLastCalledWith({
-        kind: "labels",
-        taskId: "epic-two",
-        canEdit: true,
-      });
-
-      fireEvent.click(chipOf("Open from landing"));
-      expect(testState.openOrganizationDialog).toHaveBeenLastCalledWith({
-        kind: "labels",
-        taskId: "epic-from-history",
-        canEdit: false,
-      });
-      expect(testState.openOrganizationDialog).toHaveBeenCalledTimes(2);
-
-      await act(async () => {
-        await held.settle();
-      });
-
-      await waitFor(() => {
-        expect(screen.queryByTestId("epics-list-row-deleting")).toBeNull();
-      });
-      fireEvent.click(chipOf("Open from landing"));
-      expect(testState.openOrganizationDialog).toHaveBeenLastCalledWith({
-        kind: "labels",
-        taskId: "epic-from-history",
-        canEdit: true,
-      });
-    });
-
     it("does not enter selection mode on a long press", async () => {
       holdEpicBatchDelete(queryClient, ["epic-from-history"]);
       renderPanel("page", "/");
@@ -1483,7 +1809,9 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(
         screen.getByTestId("epics-list-row-card").getAttribute("data-deleting"),
       ).toBeNull();
-      expect(screen.getByTestId("epics-list-row-tray-delete")).not.toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Actions for Open from landing" }),
+      ).not.toBeNull();
       fireEvent.click(
         screen.getByRole("link", { name: "Open task Open from landing" }),
       );
@@ -1526,7 +1854,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       });
       expect(checkbox.getAttribute("aria-checked")).toBe("false");
 
-      fireEvent.click(checkbox);
+      tap(checkbox);
 
       expect(checkbox.getAttribute("aria-checked")).toBe("true");
       // The checkbox and the card's overlay are disjoint subtrees, so a click
@@ -1569,22 +1897,16 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       });
       expect(viewerCheckbox.getAttribute("aria-disabled")).toBe("true");
 
-      fireEvent.click(viewerCheckbox);
+      tap(viewerCheckbox);
 
       expect(viewerCheckbox.getAttribute("aria-checked")).toBe("false");
     });
   });
 
   describe("selection mode versus the swipe tray", () => {
-    // The tray is a sibling parked behind the row card, concealed only by the
-    // card's own opaque background - so anything that makes the card
-    // translucent shows the tray through it, with no drag involved at all. A
-    // long press enters selection mode with the pressed row already checked,
-    // and a checked row's card carries its own tint, which makes this the one
-    // path into the mode where that could happen. A few px of drift is
-    // included because a hold rarely lands perfectly still, and it stays
-    // under the hold's own 6px slop so the press still completes.
-    it("enters selection mode from a long-press with slight drift, with the tray absent and the card untranslated", async () => {
+    // A few px of drift is included because a hold rarely lands perfectly
+    // still, and it stays under the hold's own 6px slop.
+    it("enters selection mode from a long-press with slight drift, with the tray absent", async () => {
       renderPanel("page", "/");
       const card = await screen.findByTestId("epics-list-row-card");
 
@@ -1604,9 +1926,6 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
           .getByTestId("epics-list-row-select")
           .getAttribute("aria-checked"),
       ).toBe("true");
-      expect(screen.getByTestId("epics-list-row-card").style.transform).toBe(
-        "translate3d(-0px, 0, 0)",
-      );
     });
 
     it("hides an already-open tray when a long-press on the same row enters selection mode", async () => {
@@ -1673,7 +1992,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       ).toBe("true");
     });
 
-    it("does not open the tray on a leftward drag past the commit distance while in selection mode, and leaves the card untranslated", async () => {
+    it("does not open the tray on a leftward drag past the commit distance while in selection mode", async () => {
       renderPanel("page", "/");
       const card = await screen.findByTestId("epics-list-row-card");
 
@@ -1694,9 +2013,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
 
       const row = screen.getByTestId("epics-list-row");
       expect(within(row).queryByTestId("epics-list-row-tray")).toBeNull();
-      expect(screen.getByTestId("epics-list-row-card").style.transform).toBe(
-        "translate3d(-0px, 0, 0)",
-      );
+      expect(row.getAttribute("data-tray-open")).toBeNull();
     });
 
     it("restores the swipe once selection mode is cancelled", async () => {
@@ -1716,7 +2033,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
           .getAttribute("aria-checked"),
       ).toBe("true");
 
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      tap(screen.getByRole("button", { name: "Cancel" }));
       expect(screen.queryByTestId("epics-list-row-select")).toBeNull();
 
       openTrayByDrag(screen.getByTestId("epics-list-row-card"));
@@ -1770,7 +2087,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
           .getAttribute("aria-checked"),
       ).toBe("true");
 
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      tap(screen.getByRole("button", { name: "Cancel" }));
       expect(screen.queryByTestId("epics-list-row-select")).toBeNull();
 
       // The same pointer id now moves on the first row's card, travelling far
@@ -1787,6 +2104,353 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       // every other swipe case in this file asserts against.
       const rows = screen.getAllByTestId("epics-list-row");
       expect(rows[0].getAttribute("data-tray-open")).toBeNull();
+    });
+  });
+
+  describe("filter chips", () => {
+    function chips(): HTMLElement[] {
+      return within(
+        screen.getByRole("group", { name: "Filters" }),
+      ).getAllByRole("button");
+    }
+
+    function chipNames(): string[] {
+      return chips().map((chip) => chip.textContent);
+    }
+
+    it("puts every filter that is on first, turns one off with a tap, and keeps only those while selecting", async () => {
+      testState.repos = ["acme/web", "acme/api"];
+      testState.labelNames = ["Design", "Ops"];
+      useHistorySearchStore.setState({
+        search: patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+          labelNames: ["Ops"],
+          ownershipScopes: ["shared"],
+          chatHosts: ["host-laptop"],
+          repos: ["acme/web"],
+        }),
+      });
+      renderPanel("page", "/");
+      await screen.findByRole("button", { name: "Filters, 4 on" });
+
+      expect(chipNames()).toEqual([
+        "Ops",
+        "Shared with me",
+        "Work laptop",
+        "web",
+        "Design",
+      ]);
+      expect(chips().map((chip) => chip.getAttribute("aria-pressed"))).toEqual([
+        "true",
+        "true",
+        "true",
+        "true",
+        "false",
+      ]);
+
+      tap(screen.getByRole("button", { name: "web" }));
+
+      expect(testState.listedSearch?.repos).toEqual([]);
+      expect(
+        screen.getByRole("button", { name: "Filters, 3 on" }),
+      ).not.toBeNull();
+      await holdRow(screen.getByTestId("epics-list-row-card"));
+      expect(chipNames()).toEqual(["Ops", "Shared with me", "Work laptop"]);
+    });
+  });
+
+  describe("Filters sheet", () => {
+    async function openFilters(): Promise<HTMLElement> {
+      fireEvent.click(await screen.findByRole("button", { name: /^Filters/ }));
+      return screen.getByRole("dialog", { name: "Filters" });
+    }
+
+    function sectionOf(sheet: HTMLElement, name: string): HTMLElement {
+      return within(sheet).getByRole("region", { name });
+    }
+
+    function pressEscape(): void {
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
+      });
+    }
+
+    it("changes the search with each tap, and offers Any / All from two picked", async () => {
+      testState.repos = ["acme/web", "acme/api"];
+      renderPanel("page", "/");
+      const repositories = sectionOf(await openFilters(), "Repositories");
+      const web = within(repositories).getByRole("button", { name: "web" });
+      const matching = () =>
+        within(repositories).queryByRole("group", {
+          name: "Repositories to match",
+        });
+
+      fireEvent.click(web);
+
+      expect(testState.listedSearch?.repos).toEqual(["acme/web"]);
+      expect(web.getAttribute("aria-pressed")).toBe("true");
+      expect(matching()).toBeNull();
+
+      fireEvent.click(
+        within(repositories).getByRole("button", { name: "api" }),
+      );
+      fireEvent.click(
+        within(repositories).getByRole("button", { name: "All" }),
+      );
+
+      expect(matching()).not.toBeNull();
+      expect(testState.listedSearch?.repoMode).toBe("all");
+    });
+
+    it("opens Sort over the sheet, and Escape steps back before it closes", async () => {
+      renderPanel("page", "/");
+      const sheet = await openFilters();
+      const sort = within(sheet).getByRole("button", { name: /^Sort/ });
+
+      fireEvent.click(sort);
+      expect(document.activeElement).toBe(
+        within(sheet).getByRole("button", { name: "Back" }),
+      );
+      fireEvent.click(
+        within(sheet).getByRole("button", { name: "Title A → Z" }),
+      );
+      expect(testState.listedSearch?.sort).toBe("title-asc");
+
+      pressEscape();
+
+      expect(within(sheet).queryByRole("button", { name: "Back" })).toBeNull();
+      expect(document.activeElement).toBe(sort);
+
+      pressEscape();
+
+      expect(screen.queryByRole("dialog", { name: "Filters" })).toBeNull();
+    });
+
+    it("opens Browse all over the sheet, and Escape returns to what opened it", async () => {
+      testState.repos = ["acme/a", "acme/b", "acme/c", "acme/d"];
+      renderPanel("page", "/");
+      const sheet = await openFilters();
+      const browse = within(sectionOf(sheet, "Repositories")).getByRole(
+        "button",
+        { name: "Browse all" },
+      );
+
+      fireEvent.click(browse);
+      // Now every repository is listed, and the button is still there.
+      const search = within(sheet).getByRole("combobox");
+      fireEvent.change(search, { target: { value: "acme/d" } });
+      fireEvent.keyDown(search, { key: "Enter" });
+      expect(testState.listedSearch?.repos).toEqual(["acme/d"]);
+
+      pressEscape();
+
+      expect(within(sheet).queryByRole("listbox")).toBeNull();
+      expect(document.activeElement).toBe(browse);
+    });
+
+    it.each([
+      ["a task", [historyItem({})], "Show tasks"],
+      ["nothing", [], "No matching tasks"],
+    ] as const)(
+      "names its closing button for a list holding %s",
+      async (_title, items, name) => {
+        testState.items = [...items];
+        renderPanel("page", "/");
+        const sheet = await openFilters();
+
+        fireEvent.click(within(sheet).getByRole("button", { name }));
+
+        expect(screen.queryByRole("dialog", { name: "Filters" })).toBeNull();
+      },
+    );
+
+    // With no computer that combines them, a Type filter blocks adding labels.
+    it.each<readonly [string, () => void]>([
+      [
+        "a filter could not be applied",
+        () => {
+          testState.filterUnsupported = "environment";
+        },
+      ],
+      [
+        "the cloud did not answer",
+        () => {
+          testState.completeness = {
+            cloudPage: "unavailable",
+            facets: "server",
+            localRows: "none",
+            sort: "server",
+          };
+        },
+      ],
+      [
+        "there is more to load",
+        () => {
+          testState.hasUnloadedItems = true;
+        },
+      ],
+      [
+        "nothing was asked for",
+        () => {
+          testState.hostRequiresCloudToList = true;
+        },
+      ],
+      [
+        "the cloud page is loading",
+        () => {
+          testState.cloudPagePending = true;
+        },
+      ],
+    ])("does not say nothing matches when %s", async (_title, stage) => {
+      testState.items = [];
+      stage();
+      renderPanel("page", "/");
+
+      const sheet = await openFilters();
+
+      expect(
+        within(sheet).getByRole("button", { name: "Show tasks" }),
+      ).not.toBeNull();
+    });
+
+    it("disables what cannot be added, says why, and still turns off what is on", async () => {
+      testState.labelNames = ["Design", "Ops"];
+      useHistorySearchStore.setState({
+        search: patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+          taskKinds: ["task"],
+          labelNames: ["Ops"],
+        }),
+      });
+      renderPanel("page", "/");
+      const labels = sectionOf(await openFilters(), "Labels");
+      const off = within(labels).getByRole("button", { name: "Design" });
+
+      expect(off.hasAttribute("disabled")).toBe(true);
+      expect(
+        within(labels).getByText("Update to combine Type and Labels."),
+      ).not.toBeNull();
+      fireEvent.click(within(labels).getByRole("button", { name: "Ops" }));
+
+      expect(testState.listedSearch?.labelNames ?? []).toEqual([]);
+    });
+  });
+
+  describe("Select all", () => {
+    it("counts pages as they load, stops, tries again after one fails, and then offers Deselect all", async () => {
+      testState.items = [
+        historyItem({}),
+        historyItem({ id: "second", epicId: "second", title: "Second" }),
+      ];
+      testState.hasUnloadedItems = true;
+      let answer: (items: readonly HistoryItem[] | null) => void = () =>
+        undefined;
+      testState.fetchAllItems.mockImplementation(
+        (signal) =>
+          new Promise((resolve) => {
+            answer = resolve;
+            signal.addEventListener("abort", () => resolve(null));
+          }),
+      );
+      const tapButton = (name: string): void =>
+        tap(screen.getByRole("button", { name }));
+      const isOff = (name: string): boolean =>
+        screen.getByRole("button", { name }).hasAttribute("disabled");
+      const walks = (count: number): Promise<void> =>
+        waitFor(() =>
+          expect(testState.fetchAllItems).toHaveBeenCalledTimes(count),
+        );
+      const status = (): string | null =>
+        screen.getByRole("status").textContent;
+      renderPanel("page", "/");
+      const [first] = await screen.findAllByTestId("epics-list-row-card");
+      await holdRow(first);
+      expect(status()).toBe("1 selected");
+
+      tapButton("Select all");
+      await walks(1);
+      expect(status()).toContain("2 selected");
+      expect(isOff("Delete")).toBe(true);
+
+      tapButton("Stop");
+      await waitFor(() => expect(isOff("Select all")).toBe(false));
+      expect(status()).toBe("2 selected");
+      expect(isOff("Delete")).toBe(false);
+
+      tapButton("Select all");
+      await walks(2);
+      await act(async () => {
+        answer(null);
+        await Promise.resolve();
+      });
+      expect(status()).toBe("2 selectedSome tasks couldn't be loaded");
+
+      tapButton("Try again");
+      await walks(3);
+      testState.hasUnloadedItems = false;
+      await act(async () => {
+        answer(testState.items);
+        await Promise.resolve();
+      });
+      tapButton("Deselect all");
+      expect(status()).toBe("0 selected");
+    });
+  });
+
+  // A hold that starts selecting moves the list under the finger, so the click
+  // that follows can land on something that was not there when it went down.
+  describe("the click that follows a hold", () => {
+    function selectedCount(): string | null {
+      return screen.getByRole("status").textContent;
+    }
+
+    async function holdFirstOfTwo(): Promise<void> {
+      testState.items = [
+        historyItem({}),
+        historyItem({ id: "second", epicId: "second", title: "Second" }),
+      ];
+      renderPanel("page", "/");
+      const cards = await screen.findAllByTestId("epics-list-row-card");
+      await holdRow(cards[0]);
+    }
+
+    it.each([
+      ["checkbox", "checkbox", "Select Second"],
+      ["row", "button", "Toggle selection for Second"],
+    ] as const)(
+      "does not pick another row by its %s",
+      async (_title, role, name) => {
+        await holdFirstOfTwo();
+
+        fireEvent.click(screen.getByRole(role, { name }));
+
+        expect(selectedCount()).toBe("1 selected");
+        // The same control answers a press of its own.
+        tap(screen.getByRole(role, { name }));
+        expect(selectedCount()).toBe("2 selected");
+      },
+    );
+
+    it("does not unpick the held row by its own checkbox", async () => {
+      await holdFirstOfTwo();
+      const checkbox = screen.getByRole("checkbox", {
+        name: "Select Open from landing",
+      });
+
+      fireEvent.click(checkbox);
+
+      expect(selectedCount()).toBe("1 selected");
+      tap(checkbox);
+      expect(selectedCount()).toBe("0 selected");
+    });
+
+    it("does not delete from the bottom bar", async () => {
+      await holdFirstOfTwo();
+      const remove = screen.getByRole("button", { name: "Delete" });
+
+      fireEvent.click(remove);
+
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      tap(remove);
+      expect(await deleteSheet("Open from landing")).not.toBeNull();
     });
   });
 
@@ -1924,66 +2588,29 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       ).not.toBeNull();
     });
 
-    it("renders the local-only provenance label as text after the timestamp for a local-home row", async () => {
-      testState.items = [
-        historyItem({
-          title: "Local only epic",
-          isLocalHome: true,
-        }),
-      ];
-      renderPanel("page", "/");
+    it.each([
+      ["local-only", { isLocalHome: true }, "Not synced"],
+      ["preserved-orphan", { isPreservedOrphan: true }, "Deleted, edits kept"],
+    ] as const)(
+      "spells out the %s provenance on the second line, never cut short",
+      async (provenance, overrides, text) => {
+        testState.items = [historyItem(overrides)];
+        renderPanel("page", "/");
 
-      const label = await screen.findByTestId(
-        "epics-list-row-provenance-label-local-only",
-      );
-      expect(label.textContent).toBe("· Not synced");
-      expect(label.className).toMatch(/\bshrink-0\b/);
-      expect(label.closest(".truncate")).toBeNull();
-
-      const metadataLine = label.parentElement;
-      if (metadataLine === null) {
-        throw new Error("expected the provenance label to have a parent");
-      }
-      expect(metadataLine.className).toMatch(/\bflex\b/);
-
-      const timestamp = label.previousElementSibling;
-      if (timestamp === null) {
-        throw new Error("expected a preceding timestamp sibling span");
-      }
-      expect(timestamp.className).toMatch(/\btruncate\b/);
-      expect(timestamp.textContent).toMatch(/^activity/);
-    });
-
-    it("renders the preserved-orphan provenance label with a destructive tint", async () => {
-      testState.items = [
-        historyItem({
-          title: "Orphaned epic",
-          isPreservedOrphan: true,
-        }),
-      ];
-      renderPanel("page", "/");
-
-      const label = await screen.findByTestId(
-        "epics-list-row-provenance-label-preserved-orphan",
-      );
-      expect(label.textContent).toBe("· Deleted, edits kept");
-      expect(label.className).toMatch(/text-destructive/);
-      expect(label.className).toMatch(/\bshrink-0\b/);
-      expect(label.closest(".truncate")).toBeNull();
-
-      const metadataLine = label.parentElement;
-      if (metadataLine === null) {
-        throw new Error("expected the provenance label to have a parent");
-      }
-      expect(metadataLine.className).toMatch(/\bflex\b/);
-
-      const timestamp = label.previousElementSibling;
-      if (timestamp === null) {
-        throw new Error("expected a preceding timestamp sibling span");
-      }
-      expect(timestamp.className).toMatch(/\btruncate\b/);
-      expect(timestamp.textContent).toMatch(/^activity/);
-    });
+        const label = await screen.findByTestId(
+          `epics-list-row-provenance-label-${provenance}`,
+        );
+        expect(label.textContent).toBe(text);
+        expect(label.className).toMatch(/\bshrink-0\b/);
+        expect(label.closest(".truncate")).toBeNull();
+        expect(label.parentElement).toBe(
+          screen.getByTestId("epics-list-row-details"),
+        );
+        expect(label.classList.contains("text-destructive")).toBe(
+          provenance === "preserved-orphan",
+        );
+      },
+    );
 
     it("renders neither provenance label for an ordinary row carrying no marker", async () => {
       renderPanel("page", "/");
@@ -2001,26 +2628,28 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
   });
 
   describe("scope bar stays desktop-only", () => {
-    it("shows no scope control and keeps the top chrome and task-only search on a phone", async () => {
-      setViewportWidth(MOBILE_VIEWPORT_WIDTH);
+    it("shows no scope control and keeps search, Filters and the header menu on a phone", async () => {
       renderPanel("page", "/");
 
-      const input = await screen.findByRole("searchbox", {
-        name: "Search tasks",
-      });
-      expect(input).not.toBeNull();
+      expect(
+        await screen.findByRole("searchbox", {
+          name: "Search tasks and messages",
+        }),
+      ).not.toBeNull();
+      expect(screen.getByRole("button", { name: "Filters" })).not.toBeNull();
       expect(screen.queryByRole("tablist")).toBeNull();
       expect(screen.queryByRole("tab")).toBeNull();
       expect(
         screen.queryByRole("region", { name: /^Agent matches/ }),
       ).toBeNull();
-      const chrome = screen.getByTestId("panel-chrome-bar");
-      expect(
-        within(chrome).getByRole("button", { name: "Refresh tasks" }),
-      ).not.toBeNull();
-      expect(
-        within(chrome).getByRole("button", { name: "Select history items" }),
-      ).not.toBeNull();
+      fireEvent.keyDown(
+        screen.getByRole("button", { name: "History actions" }),
+        { key: "Enter" },
+      );
+      expect(screen.getByRole("menuitem", { name: "Refresh" })).not.toBeNull();
+      chooseFromRowMenu("Select tasks");
+
+      expect(screen.getByRole("status").textContent).toBe("0 selected");
     });
   });
 
@@ -2036,43 +2665,43 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
   });
 
   describe("oldest sort timestamp", () => {
-    it.each([
-      ["phone", MOBILE_VIEWPORT_WIDTH],
-      ["desktop", DESKTOP_VIEWPORT_WIDTH],
-    ] as const)(
-      "shows the updated timestamp on %s rows",
-      async (_label, width) => {
-        setViewportWidth(width);
-        testState.items = [
-          historyItem({
-            recentAtMs: 1_700_000_100_000,
-            recentLabel: "just now",
-            updatedLabel: "about 2 hours ago",
-          }),
-        ];
-        useHistorySearchStore.setState({
-          search: { ...DEFAULT_HISTORY_SEARCH, sort: "oldest" },
-        });
+    const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
 
-        renderPanel("page", "/");
+    function seedOldest(updatedAtMs: number): void {
+      testState.items = [
+        historyItem({
+          updatedAtMs,
+          recentAtMs: updatedAtMs + TWO_HOURS_MS,
+          recentLabel: "just now",
+          updatedLabel: "about 2 hours ago",
+        }),
+      ];
+      useHistorySearchStore.setState({
+        search: { ...DEFAULT_HISTORY_SEARCH, sort: "oldest" },
+      });
+    }
 
-        // Desktop rows state the time compactly, in a `time` element.
-        if (width === DESKTOP_VIEWPORT_WIDTH) {
-          const row = await screen.findByTestId("epics-list-row");
-          expect(row.querySelector("time")?.getAttribute("datetime")).toBe(
-            new Date(1_700_000_000_000).toISOString(),
-          );
-          return;
-        }
-        expect(
-          await screen.findByText("updated about 2 hours ago"),
-        ).not.toBeNull();
-        expect(screen.queryByText("activity just now")).toBeNull();
-      },
-    );
+    it("shows the updated time, short, on phone rows", async () => {
+      const updatedAtMs = Date.now() - TWO_HOURS_MS;
+      seedOldest(updatedAtMs);
+      renderPanel("page", "/");
+
+      const time = await screen.findByText("2h");
+      expect(time.getAttribute("datetime")).toBe(
+        new Date(updatedAtMs).toISOString(),
+      );
+    });
+
+    it("shows the updated timestamp on desktop rows", async () => {
+      setViewportWidth(DESKTOP_VIEWPORT_WIDTH);
+      seedOldest(Date.now() - TWO_HOURS_MS);
+      renderPanel("page", "/");
+
+      expect(await screen.findByText("2h")).not.toBeNull();
+    });
   });
 
-  describe("factory badge leading icon", () => {
+  describe("a row's icon and marks", () => {
     function rowForTitle(title: string): HTMLElement {
       const row = screen
         .getAllByTestId("epics-list-row")
@@ -2113,103 +2742,119 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(unsetRow.querySelector('[role="status"]')).toBeNull();
     });
 
-    it("renders status indicator and FactoryBadge together before the title on active factories", async () => {
+    const QUIET: HostNotificationsIndicatorState = {
+      unreadFailure: false,
+      pendingFork: false,
+      pendingApproval: false,
+      pendingInterview: false,
+      unreadDone: false,
+      unreadCount: 0,
+    };
+
+    it.each([
+      {
+        what: "a working factory",
+        item: { kind: "factory", badgeColor: "amber" },
+        activity: "turn",
+        indicators: QUIET,
+        name: "Task activity in progress",
+        words: "",
+      },
+      {
+        what: "a task waiting for the person",
+        item: {},
+        activity: "idle",
+        indicators: { ...QUIET, pendingInterview: true },
+        name: "Task waiting for your interview response",
+        words: "Needs you",
+      },
+      {
+        what: "a failed task",
+        item: {},
+        activity: "idle",
+        indicators: { ...QUIET, unreadFailure: true, unreadCount: 1 },
+        name: "Task needs attention",
+        words: "Failed",
+      },
+      {
+        what: "a finished task nobody has looked at",
+        item: {},
+        activity: "idle",
+        indicators: { ...QUIET, unreadDone: true, unreadCount: 1 },
+        name: "Unread",
+        words: "",
+      },
+    ] as const)(
+      "keeps the icon of $what and gives its status after the title",
+      async ({ item, activity, indicators, name, words }) => {
+        testState.items = [historyItem(item)];
+        testState.activityByEpicId.set("epic-from-history", activity);
+        testState.notificationIndicatorsByEpicId = {
+          "epic-from-history": indicators,
+        };
+        renderPanel("page", "/");
+
+        const row = await screen.findByTestId("epics-list-row");
+        const icon =
+          findFactoryBadge(row)?.svg ?? row.querySelector("svg.lucide-layers");
+        const status = within(row).getByRole("status", { name });
+        const [first, title, last] = [
+          icon,
+          screen.getByText("Open from landing"),
+          status,
+        ];
+        expect(first?.compareDocumentPosition(title)).toBe(
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        );
+        expect(title.compareDocumentPosition(last)).toBe(
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        );
+        expect(status.textContent).toBe(words);
+        const describedBy = screen
+          .getByRole("link", { name: "Open task Open from landing" })
+          .getAttribute("aria-describedby");
+        expect(
+          document.getElementById(describedBy ?? "")?.contains(status),
+        ).toBe(true);
+      },
+    );
+
+    it("says that a task is open, and whose it is", async () => {
       testState.items = [
+        historyItem({ ownership: "shared" }),
         historyItem({
-          id: "history-factory-running",
-          epicId: "factory-running",
-          title: "Running Bot",
-          kind: "factory",
-          badgeColor: "amber",
-        }),
-        historyItem({
-          id: "history-factory-failed",
-          epicId: "factory-failed",
-          title: "Failed Bot",
-          kind: "factory",
-          badgeColor: "blue",
+          id: "of-a-team",
+          epicId: "of-a-team",
+          title: "Of a team",
+          teamId: "team-design",
         }),
       ];
-      testState.activityByEpicId.set("factory-running", "turn");
-      testState.notificationIndicatorsByEpicId = {
-        "factory-failed": {
-          unreadFailure: true,
-          pendingFork: false,
-          pendingApproval: false,
-          pendingInterview: false,
-          unreadDone: false,
-          unreadCount: 1,
+      useAuthStore.setState({
+        shareableTeams: [
+          { teamId: "team-design", slug: "design", avatarUrl: null },
+        ],
+      });
+      useEpicCanvasStore.setState({
+        openTabOrder: ["tab-1"],
+        tabsById: {
+          "tab-1": {
+            tabId: "tab-1",
+            epicId: "epic-from-history",
+            name: "Open from landing",
+          },
         },
-      };
+      });
       renderPanel("page", "/");
 
-      const runningTitle = await screen.findByText("Running Bot");
-      const runningRow = rowForTitle("Running Bot");
-      const runningStatus = within(runningRow).getByTestId(
-        "epics-list-row-activity-factory-running",
-      );
-      const runningBadge = requireFactoryBadge(runningRow);
-      expect(runningBadge.fill).toBe("#e0873f");
-      expect(runningRow.querySelector("svg.lucide-layers")).toBeNull();
-      expect(
-        runningStatus.compareDocumentPosition(runningBadge.svg) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(
-        runningBadge.svg.compareDocumentPosition(runningTitle) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-
-      const failedTitle = screen.getByText("Failed Bot");
-      const failedRow = rowForTitle("Failed Bot");
-      const failedStatus = within(failedRow).getByTestId(
-        "epics-list-row-failure-factory-failed",
-      );
-      const failedBadge = requireFactoryBadge(failedRow);
-      expect(failedBadge.fill).toBe("#3f82e0");
-      expect(failedRow.querySelector("svg.lucide-layers")).toBeNull();
-      expect(
-        failedStatus.compareDocumentPosition(failedBadge.svg) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(
-        failedBadge.svg.compareDocumentPosition(failedTitle) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-    });
-
-    it("keeps ordinary tasks unchanged on mobile History", async () => {
-      testState.items = [
-        historyItem({
-          id: "history-idle-task",
-          epicId: "idle-task",
-          title: "Plain idle",
-          kind: "task",
-          badgeColor: null,
-        }),
-        historyItem({
-          id: "history-busy-task",
-          epicId: "busy-task",
-          title: "Plain busy",
-          kind: "task",
-          badgeColor: null,
-        }),
+      const rows = await screen.findAllByTestId("epics-list-row");
+      const lines = (row: HTMLElement) => [
+        within(row).getByTestId("epics-list-row-marks").textContent,
+        within(row).getByTestId("epics-list-row-details").textContent,
       ];
-      testState.activityByEpicId.set("busy-task", "turn");
-      renderPanel("page", "/");
-
-      await screen.findByText("Plain idle");
-      const idleRow = rowForTitle("Plain idle");
-      const busyRow = rowForTitle("Plain busy");
-
-      expect(idleRow.querySelector("svg.lucide-layers")).not.toBeNull();
-      expect(findFactoryBadge(idleRow)).toBeNull();
-
-      expect(
-        within(busyRow).getByTestId("epics-list-row-activity-busy-task"),
-      ).toBeTruthy();
-      expect(busyRow.querySelector("svg.lucide-layers")).toBeNull();
-      expect(findFactoryBadge(busyRow)).toBeNull();
+      expect(rows.map(lines)).toEqual([
+        ["Open", "Shared"],
+        ["", "design"],
+      ]);
     });
   });
 
