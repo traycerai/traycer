@@ -130,5 +130,9 @@ export function useRegisteredHostsPollLiveness(): void {
   // The hook stays rather than collapsing into `useRegisteredHosts`: it is
   // still the declaration that a surface RENDERS liveness, and `refetchOnWindowFocus`
   // (the thing that actually keeps the list feeling live) is what it turns on.
-  useQuery(registeredHostsQueryOptions(auth, userId, signedIn, false));
+  useQuery({
+    ...registeredHostsQueryOptions(auth, userId, signedIn, false),
+    // Nothing here reads the result, so no change of it renders the caller.
+    notifyOnChangeProps: [],
+  });
 }

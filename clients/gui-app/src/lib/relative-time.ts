@@ -1,5 +1,6 @@
 import { useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
+import { startOfLocalDay } from "@/lib/notifications/notification-temporal-group";
 
 const SECOND_MS = 1_000;
 const MINUTE_MS = 60_000;
@@ -299,6 +300,13 @@ export function useRelativeTimestamp(createdAt: number): string {
 
 export function useSampledNow(): number {
   return useSampledNowForDisplay(true);
+}
+
+const sampledTodayOf = (): number => startOfLocalDay(sampledNowOf());
+
+/** The start of the sampled day: a reader of the date renders once a day. */
+export function useSampledToday(): number {
+  return useSyncExternalStore(subscribe, sampledTodayOf, sampledTodayOf);
 }
 
 const noDisplayedTime = (): number => 0;

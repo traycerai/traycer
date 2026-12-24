@@ -255,7 +255,9 @@ function useThreadStartReasks(input: {
     };
   }, [active, asked, attended, entry, fetching, refused]);
   return () => {
-    setEpisode({ entry, asked: 0 });
+    setEpisode((held) =>
+      held.entry === entry && held.asked === 0 ? held : { entry, asked: 0 },
+    );
   };
 }
 

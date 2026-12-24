@@ -6,7 +6,7 @@ import {
 } from "@/components/courier/courier-thread-context";
 import { courierThreadMarks } from "@/components/courier/courier-thread-marks";
 import { useCourierUnseenOnShow } from "@/components/courier/use-courier-chat";
-import { useSampledNow } from "@/lib/relative-time";
+import { useSampledToday } from "@/lib/relative-time";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -24,8 +24,7 @@ export function CourierThreadProvider(props: {
   readonly children: ReactNode;
 }) {
   const { rows, chatId } = props;
-  const now = useSampledNow();
-  const today = new Date(now).setHours(0, 0, 0, 0);
+  const today = useSampledToday();
   const unseen = useCourierUnseenOnShow(chatId);
   // The day of the fixed greeting drawn above the conversation, if one is.
   const greetedAt = use(DrawnGreetingAtContext);
