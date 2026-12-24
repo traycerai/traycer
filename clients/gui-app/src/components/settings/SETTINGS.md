@@ -262,12 +262,7 @@ predicates; it never imports the assembled index or the search consumer.
   and Data migration progress, the host-named File edit snapshots and Remove
   from account copy, the saving state of Save website sessions, the start
   page's wallpaper name — have `description: null` and pass the whole
-  sentence as `status`. Its label-line twin is `labelStatus`: a live badge the
-  row renders after the definition's label, in the same label element and
-  behind the row's own " · " separator, selected by `!== undefined` with
-  `null` / `false` / `""` rendering the bare label. The theme slots pass
-  `"Active"` there ("Light theme · Active"); the definition's label stays the
-  searchable copy.
+  sentence as `status`.
 - **`details` is the row's full-width tail.** Options a row's control
   governs go in `details`, drawn on a line of their own under the label and
   the control, across the row's whole width; `null` / `false` draw nothing,

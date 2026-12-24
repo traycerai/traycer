@@ -22,14 +22,6 @@ interface SettingsRowProps {
    * suppression.
    */
   readonly status?: ReactNode;
-  /**
-   * A live badge beside the definition's static label — the label-line twin of
-   * `status`. The row renders it after `row.label`, in the same label element,
-   * behind its own " · " separator ("Light theme · Active"). Selected by
-   * `!== undefined` like `status`; `null`, `false` or `""` render the bare
-   * label. The definition's `label` stays the searchable copy.
-   */
-  readonly labelStatus?: ReactNode;
   hint?: ReactNode;
   readonly control: ReactNode;
   /**
@@ -64,7 +56,7 @@ interface SettingsRowProps {
 }
 
 export function SettingsRow(props: SettingsRowProps) {
-  const { row, status, labelStatus, hint, control, controlSpansLine } = props;
+  const { row, status, hint, control, controlSpansLine } = props;
   const { details, onRevert, wideControl } = props;
   const compact = useSettingsDensity() === "compact";
   const descriptionId = useId();
@@ -91,11 +83,7 @@ export function SettingsRow(props: SettingsRowProps) {
           SETTINGS_ROW_STACK.label,
         )}
       >
-        <SettingsRowName
-          label={row.label}
-          labelStatus={labelStatus}
-          onRevert={onRevert}
-        />
+        <SettingsRowName label={row.label} onRevert={onRevert} />
         {described && showsStatus ? (
           // A `div`, not a `p`: a status is arbitrary content.
           <div id={descriptionId} className={descriptionClassName}>
@@ -135,34 +123,22 @@ export function SettingsRow(props: SettingsRowProps) {
   );
 }
 
-/** The label line: the name with its live badge, then the arrow, if any. */
+/** The label line: the name, then the arrow, if any. */
 function SettingsRowName(props: {
   readonly label: string;
-  readonly labelStatus: ReactNode;
   readonly onRevert: (() => void) | undefined;
 }): ReactNode {
-  const { label, labelStatus, onRevert } = props;
-  const name = (
-    <>
-      {label}
-      {rendersContent(labelStatus) ? (
-        <>
-          {" · "}
-          {labelStatus}
-        </>
-      ) : null}
-    </>
-  );
+  const { label, onRevert } = props;
   return (
     <div className="font-medium break-words text-foreground">
       {onRevert === undefined ? (
-        name
+        label
       ) : (
         <>
           {/* The name keeps the arrow's room on its last line, and the arrow
             takes no width of its own: so it follows the last word, and no line
             starts with it. As tall as a line, so it makes none taller. */}
-          <span className="pr-7">{name}</span>
+          <span className="pr-7">{label}</span>
           <span className="-ml-6 inline-flex h-lh items-center align-top">
             <RevertButton onRevert={onRevert} label={`Revert ${label}`} />
           </span>

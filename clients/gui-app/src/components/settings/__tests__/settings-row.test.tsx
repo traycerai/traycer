@@ -359,43 +359,6 @@ describe("SettingsRow", () => {
     expect(anchored[0]?.textContent).toContain("Color icons by type");
   });
 
-  it("badges the label line with a label status, behind its own separator", () => {
-    render(
-      <SettingsRow
-        row={ROWS.definitions.openLinks}
-        labelStatus="Active"
-        control={<span>control</span>}
-      />,
-    );
-
-    // One label element carries both: the definition's label, then the badge.
-    expect(screen.getByText("Open links · Active").className).toContain(
-      "font-medium",
-    );
-  });
-
-  // Like `status`: omitted and `undefined` show the bare label, and `null`,
-  // `false` and `""` are a deliberate "no badge" — never a dangling separator.
-  for (const [name, labelStatus] of [
-    ["undefined", undefined],
-    ["null", null],
-    ["false", false],
-    ["an empty string", ""],
-  ] as const) {
-    it(`renders the bare label for a ${name} label status`, () => {
-      render(
-        <SettingsRow
-          row={ROWS.definitions.openLinks}
-          labelStatus={labelStatus}
-          control={<span>control</span>}
-        />,
-      );
-
-      const label = screen.getByText("Open links");
-      expect(label.textContent).toBe("Open links");
-    });
-  }
-
   it("draws a revert button named from the label and calls it once", () => {
     const onRevert = vi.fn();
     const view = render(
