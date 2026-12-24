@@ -1831,9 +1831,9 @@ export function WorktreesList(props: {
          * it - the "no inserted top bar" product rule holds regardless of
          * selection state.
          */}
-        {/* The Hosts card sizes to its contents. The absolute scroller
-            contributes no height, so give its wrapper a starting height
-            that can still grow or shrink in a bounded panel. */}
+        {/* The absolute scroller contributes no height. This starting height
+            is what the list keeps where nothing above it sets one: a phone's
+            scrolling page, or a window too short for the whole tab. */}
         <div className="relative h-[40svh] min-h-0 grow">
           <div
             ref={scrollParentRef}

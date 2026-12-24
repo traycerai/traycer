@@ -215,10 +215,12 @@ const PHONE_FORM: MobileStripForm | null =
     : null;
 
 /**
- * `?duo=1`: the app column as the shell composes it, with the phone header, on a
- * screen that reports the open iPhone Duo's landscape insets.
+ * `?shell=touch`: the app column as the installed app's shell composes it, with
+ * the phone header. `?shell=duo` is that on a screen that reports the open
+ * iPhone Duo's landscape insets.
  */
-const DUO = new URLSearchParams(window.location.search).get("duo") === "1";
+const SHELL = new URLSearchParams(window.location.search).get("shell");
+const TOUCH_SHELL = SHELL === "touch" || SHELL === "duo";
 
 /** `?viewer=1`: a signed-in person, whose list marks a team's or shared tasks with the people icon. */
 const VIEWER =
@@ -241,7 +243,7 @@ const DRAFT_TABS =
 const HOME_ROW =
   new URLSearchParams(window.location.search).get("home") === "1";
 
-function DuoShell(): ReactNode {
+function TouchShell(): ReactNode {
   const { chrome, strip, drawer } = useShellStrip();
   const historySwipes = useMobileHistorySwipes();
   return (
@@ -301,10 +303,11 @@ function setSecondTile(open: boolean): void {
 }
 
 /** Before the first render, as the installed app's boot does. */
-function bootDuo(): void {
+function bootTouchShell(): void {
   setMobileApp(true);
   setMobileAppPlatform("ios");
   setPhoneLayoutOnly(true);
+  if (SHELL !== "duo") return;
   document.documentElement.style.setProperty("--safe-area-inset-right", "84px");
   window.dispatchEvent(new Event("resize"));
 }
@@ -480,13 +483,13 @@ export function StripFixture(): ReactNode {
   const content = (
     <main data-fixture-content className="min-w-0 flex-1 bg-background" />
   );
-  const shell = DUO ? (
+  const shell = TOUCH_SHELL ? (
     <MobileStripFormScope>
       <TabNavigationRouteBridge />
       <FixtureOrganizationContext>
         <ThemeProvider>
           <RootDndProvider>
-            <DuoShell />
+            <TouchShell />
           </RootDndProvider>
         </ThemeProvider>
       </FixtureOrganizationContext>
@@ -529,7 +532,7 @@ export function Providers(props: { readonly children: ReactNode }): ReactNode {
           remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
           fallback={<div data-fixture-runtime-fallback />}
         >
-          <LazyMotion features={DUO ? domMax : domAnimation}>
+          <LazyMotion features={TOUCH_SHELL ? domMax : domAnimation}>
             <TooltipProvider>{props.children}</TooltipProvider>
           </LazyMotion>
         </HostRuntimeProvider>
@@ -594,7 +597,7 @@ function buildRouter() {
 }
 
 if (DARK) useSettingsStore.getState().setTheme("dark");
-if (DUO) bootDuo();
+if (TOUCH_SHELL) bootTouchShell();
 installTabSyncCoordinator({ readyPromise: Promise.resolve() });
 useSideTabStripStore.getState().resetWidth();
 useSideTabStripStore.getState().setCollapsed(RAIL);

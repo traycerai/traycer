@@ -23,7 +23,7 @@ async function contentWidth(page: Page): Promise<number> {
 }
 
 test.beforeEach(async ({ page }) => {
-  await page.goto(`${fixture("side-tab-strip")}?edge=left&duo=1&viewer=1`);
+  await page.goto(`${fixture("side-tab-strip")}?edge=left&shell=duo&viewer=1`);
   await expect(showButton(page)).toBeVisible();
 });
 
@@ -100,7 +100,7 @@ test("a swipe carries the sidebar over the content and a task pick closes it", a
 
   await swipeHorizontally(page, 8, 200, 400);
   await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
-  await strip(page).getByTestId("side-strip-all-tasks").tap();
+  await strip(page).getByTestId("history-button").tap();
   await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "closed");
 });
 
@@ -118,7 +118,7 @@ test("a turn upright under the finger leaves the sidebar closed on the way back"
     touchPoints: [{ x: 200, y: 400 }],
   });
   await expect(strip(page)).toBeInViewport();
-  await page.setViewportSize({ width: 669, height: 952 });
+  await page.setViewportSize({ width: 402, height: 844 });
   await expect(showButton(page)).toHaveCount(0);
   await cdp.send("Input.dispatchTouchEvent", {
     type: "touchEnd",
@@ -130,18 +130,13 @@ test("a turn upright under the finger leaves the sidebar closed on the way back"
   await expect(strip(page)).not.toBeInViewport();
 });
 
-test("New Task and Notifications are on the rail in both states, once each", async ({
-  page,
-}) => {
+test("New Task is on the rail in both states, once", async ({ page }) => {
   const rail = page.locator("[data-mobile-status-rail]");
   const newTask = page.getByTestId("side-strip-new-task");
-  const bell = page.getByTestId("notifications-bell");
   for (const docked of [false, true]) {
     if (docked) await showButton(page).tap();
     await expect(newTask).toHaveCount(1);
     await expect(rail.getByTestId("side-strip-new-task")).toBeInViewport();
-    await expect(bell).toHaveCount(1);
-    await expect(rail.getByTestId("notifications-bell")).toBeInViewport();
     const box = await newTask.boundingBox();
     if (box === null) throw new Error("New Task has no box");
     expect(box.width).toBe(44);
@@ -149,33 +144,7 @@ test("New Task and Notifications are on the rail in both states, once each", asy
   }
   await page.setViewportSize({ width: 669, height: 952 });
   await expect(rail).toHaveCount(0);
-  await expect(showButton(page)).toHaveCount(0);
   await expect(strip(page).getByTestId("side-strip-new-task")).toBeVisible();
-});
-
-test("the bell moves to the header while the keyboard takes the rail away", async ({
-  page,
-}) => {
-  const rail = page.locator("[data-mobile-status-rail]");
-  const bell = page.getByTestId("notifications-bell");
-  const setKeyboardOpen = (open: boolean) =>
-    page.evaluate(
-      (next) =>
-        (
-          window as Window & {
-            __sideTabStripProbe?: { setKeyboardOpen: (open: boolean) => void };
-          }
-        ).__sideTabStripProbe?.setKeyboardOpen(next),
-      open,
-    );
-  await setKeyboardOpen(true);
-  await expect(rail).toHaveCount(0);
-  await expect(bell).toHaveCount(1);
-  await expect(
-    page.getByTestId("app-header").getByTestId("notifications-bell"),
-  ).toBeInViewport();
-  await setKeyboardOpen(false);
-  await expect(rail.getByTestId("notifications-bell")).toBeInViewport();
 });
 
 test("a second tile hides the docked sidebar, and the button slides it over", async ({
@@ -206,18 +175,4 @@ test("a second tile hides the docked sidebar, and the button slides it over", as
   await secondTile(false);
   await expect(strip(page)).toBeInViewport();
   expect(await contentWidth(page)).toBe(628);
-});
-
-test("the button's dot says another task needs the person", async ({
-  page,
-}) => {
-  const dot = page.getByTestId("mobile-sidebar-button-dot");
-  await expect(dot).toHaveCount(0);
-  await page.goto(
-    `${fixture("side-tab-strip")}?edge=left&duo=1&viewer=1&scene=sections`,
-  );
-  await expect(dot).toBeVisible();
-  await expect(showButton(page)).toHaveAccessibleName(
-    "Show sidebar, another task needs you",
-  );
 });

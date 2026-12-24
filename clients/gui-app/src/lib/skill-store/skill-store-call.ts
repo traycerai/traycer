@@ -187,7 +187,6 @@ export async function readSkillStore<T>(
     | "repository/import"
     | "repository/check"
     | "repository/follow"
-    | "repository/change"
     | "repository/stop"
   >,
   fields: object,

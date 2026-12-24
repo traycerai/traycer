@@ -818,7 +818,6 @@ export class SkillStoreShell {
       return answered({ repositories: this.repositories });
     if (
       route === "repository/follow" ||
-      route === "repository/change" ||
       route === "repository/stop"
     )
       throw new Error(`No screen sends ${route}.`);
