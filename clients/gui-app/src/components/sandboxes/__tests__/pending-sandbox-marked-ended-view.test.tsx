@@ -73,6 +73,7 @@ import {
   readOpeningSend,
   recordOpeningSend,
 } from "@/stores/sandboxes/opening-send-store";
+import { pendingSandboxRecoveryDraftId } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 
 // Main's records of the New bot draft, which this harness does not serve: it
 // takes each restore, and each durable write of one.
@@ -178,6 +179,11 @@ function newBotText(): string {
     useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
       ?.content,
   );
+}
+
+/** The Start-page draft of its own that what was typed goes to. */
+function typedDraftId(row: MarkedRow): string {
+  return pendingSandboxRecoveryDraftId(`${row.id}:typed`);
 }
 
 function startPageDraft(row: MarkedRow) {
@@ -736,7 +742,7 @@ describe("a desktop return that main records before this window reads it", () =>
 });
 
 describe("a desktop send whose text is elsewhere already", () => {
-  it("closes the tile when a later send took its draft, and keeps no copy of the typed text", async () => {
+  it("closes the tile when a later send took its draft, and keeps the typed text in a draft of its own", async () => {
     const row = await seedUnconfirmedMarked();
     const later = await seedMarkedClaim("sending", false);
     main.retiredSources.add(later.id);
@@ -751,10 +757,14 @@ describe("a desktop send whose text is elsewhere already", () => {
     });
     expect(tileIds("tab-1")).toEqual([SPEC_A.instanceId]);
     expect(startPageDraft(row)).toBeUndefined();
+    const { drafts } = useLandingDraftStore.getState();
+    expect(drafts.map(({ id }) => id)).toEqual([typedDraftId(row)]);
+    expect(drafts.map(({ closed }) => closed)).toEqual([true]);
+    expect(drafts.map((draft) => textOf(draft.content))).toEqual([TYPED]);
     expect(newBotText()).toBe("");
   });
 
-  it("closes the tile when its own draft is still there, and adds nothing to it", async () => {
+  it("closes the tile when its own draft is still there, leaves it as it is, and keeps the typed text in a draft of its own", async () => {
     const row = await seedUnconfirmedMarked();
     publishAccountBinding();
     endLanding(row);
@@ -778,11 +788,13 @@ describe("a desktop send whose text is elsewhere already", () => {
       expect(readOpeningSend(chatId)).toBeNull();
     });
     expect(tileIds("tab-1")).toEqual([SPEC_A.instanceId]);
-    expect(
-      useLandingDraftStore
-        .getState()
-        .drafts.map((draft) => textOf(draft.content)),
-    ).toEqual(["fix the login bug"]);
+    const { drafts } = useLandingDraftStore.getState();
+    expect(drafts.map(({ id }) => id)).toEqual(["draft-1", typedDraftId(row)]);
+    expect(drafts.map((draft) => textOf(draft.content))).toEqual([
+      "fix the login bug",
+      TYPED,
+    ]);
+    expect(drafts.map(({ closed }) => closed).at(-1)).toBe(true);
     expect(newBotText()).toBe("");
   });
 });
