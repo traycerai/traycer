@@ -66,18 +66,6 @@ function CapacityWait(props: {
   );
 }
 
-/** A wait whose Cancel its surface holds, so it outlives this line. */
-export function SandboxHeldCapacityWait(props: {
-  /** `null` where the viewer has none to press. */
-  readonly cancel: CapacityWaitCancel | null;
-}): ReactNode {
-  return (
-    <CapacityWaitLine actionOnly={false}>
-      {props.cancel === null ? null : <CancelWakeButton {...props.cancel} />}
-    </CapacityWaitLine>
-  );
-}
-
 function CapacityWaitLine(props: {
   readonly actionOnly: boolean;
   readonly children: ReactNode;
