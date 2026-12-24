@@ -215,10 +215,12 @@ function parsePersistedTiles(
 }
 
 function mayHaveNullSlot(ref: EpicCanvasTileRef): boolean {
-  return (
-    ref.type === "browser-session" ||
-    (ref.type === "snapshot-diff" && ref.diff.kind === "snapshot-text")
-  );
+  return ref.type === "browser-session" || isTextDiffTile(ref);
+}
+
+/** A tab that carries its content, so nothing may write it to disk. */
+export function isTextDiffTile(ref: EpicCanvasTileRef): boolean {
+  return ref.type === "snapshot-diff" && ref.diff.kind === "snapshot-text";
 }
 
 function parsePersistedSizes(

@@ -82,8 +82,15 @@ export function sandboxSetupCheckCounts(
 
 export const setupUpdatePrompt = "The setup changed. Update this proposal.";
 
+/** A check's name is the bot's text: its first line, marked as quoted. */
+function quotedCheckName({ name }: SandboxSetupCheck): string {
+  const [line] = name.trim().split(/[\n\r\u2028\u2029]/, 1);
+  return `“${line.trim()}”`;
+}
+
+/** Goes out as the person's own message. */
 export function setupFixPrompt(failing: readonly SandboxSetupCheck[]): string {
-  const names = listWords(failing.map(({ name }) => name));
+  const names = listWords(failing.map(quotedCheckName));
   return failing.length === 1
     ? `This check is failing: ${names}. Fix it and propose the setup again.`
     : `These checks are failing: ${names}. Fix them and propose the setup again.`;

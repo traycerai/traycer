@@ -114,7 +114,7 @@ export function OpenFullTextDiffControl(props: {
 }) {
   const { textId, filePath, beforeContent, afterContent, title } = props;
   const opener = useChatSnapshotDiffOpener();
-  const target = useMemo<DiffRowTarget | null>(
+  const target = useMemo(
     () =>
       opener === null
         ? null
@@ -127,17 +127,13 @@ export function OpenFullTextDiffControl(props: {
           }),
     [opener, textId, filePath, beforeContent, afterContent, title],
   );
-  const { setNodeRef, listeners } = useTileDragSource(
-    target === null ? null : target.dragData,
-  );
   if (target === null) return null;
   return (
     <Button
-      ref={setNodeRef}
-      {...listeners}
       type="button"
       size="xs"
       variant="muted"
+      className="@max-md:min-h-11"
       aria-label={`Full diff: ${title}`}
       onClick={target.onClick}
       onDoubleClick={target.onDoubleClick}

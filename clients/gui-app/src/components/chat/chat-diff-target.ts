@@ -71,8 +71,13 @@ export interface ChatSnapshotDiffOpener {
    * `index.md` edits, which have no `file_change` block to resolve from).
    */
   readonly hash: (request: ChatSnapshotHashDiffRequest) => DiffRowTarget;
-  /** Open a diff of two texts the caller holds. */
-  readonly text: (request: ChatSnapshotTextDiffRequest) => DiffRowTarget;
+  /**
+   * Open a diff of two texts the caller holds. Click only: a dragged tile is
+   * read back as data, and this one would have to carry both texts.
+   */
+  readonly text: (
+    request: ChatSnapshotTextDiffRequest,
+  ) => Omit<DiffRowTarget, "dragData">;
 }
 
 export const ChatDiffTargetContext =

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as idbKeyval from "idb-keyval";
 import { createStore, get as idbGet, set } from "idb-keyval";
 import type { UseStore } from "idb-keyval";
+import { makeSnapshotTextDiffTile } from "@/lib/chat/snapshot-diff-tile";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import type { EpicCanvasState, EpicViewTab } from "@/stores/epics/canvas/types";
 import {
@@ -326,6 +327,72 @@ describe("tab recovery history", () => {
       items: [{ ...two, index: 1 }],
     });
   });
+
+  it.each([
+    { how: "on its own", batched: false },
+    { how: "with others", batched: true },
+  ])(
+    "writes no text diff to the journal for a task tab closed $how",
+    async ({ batched }) => {
+      const textTile = makeSnapshotTextDiffTile({
+        hostId: "host-1",
+        chatId: "chat-1",
+        textId: "setup-script",
+        filePath: "setup.sh",
+        beforeContent: "echo held-before-text",
+        afterContent: "echo held-after-text",
+        title: "Setup script",
+      });
+      const tab = epicTab("epic-text", "tab-epic-text");
+      const close = (): void =>
+        recordClosedHeaderTab({
+          kind: "epic",
+          tab,
+          canvas: {
+            root: pane("p1", [SPEC_A.instanceId, textTile.instanceId]),
+            activePaneId: "p1",
+            tilesByInstanceId: {
+              [SPEC_A.instanceId]: SPEC_A,
+              [textTile.instanceId]: textTile,
+            },
+            sizesByGroupId: {},
+          },
+          index: 0,
+        });
+      if (batched) {
+        batchHeaderTabRecovery(
+          close,
+          layoutForRefs([{ kind: "epic", id: tab.tabId }]),
+        );
+      } else {
+        close();
+      }
+      await flushTabRecoveryHistory();
+
+      const store = createStore(persistKey("tab-recovery"), "history");
+      const written = await idbGet<unknown>(
+        tabRecoveryKey(ACCOUNT_ONE, WINDOW_ONE),
+        store,
+      );
+      expect(JSON.stringify(written)).not.toContain("held-before-text");
+      expect(JSON.stringify(written)).not.toContain("held-after-text");
+      expect(written).toMatchObject({
+        entries: [
+          {
+            items: [
+              {
+                tab,
+                canvas: {
+                  root: { tabInstanceIds: [SPEC_A.instanceId] },
+                  tilesByInstanceId: { [SPEC_A.instanceId]: SPEC_A },
+                },
+              },
+            ],
+          },
+        ],
+      });
+    },
+  );
 
   it("prunes deleted epics from mixed header entries", () => {
     const draftItem = draft("draft-survivor");

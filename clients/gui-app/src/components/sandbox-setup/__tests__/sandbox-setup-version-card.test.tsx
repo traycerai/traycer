@@ -209,6 +209,7 @@ describe("sandbox setup version card", () => {
       name: "Full diff: Setup script",
     });
     expect(row.contains(fullDiff)).toBe(false);
+    expect(fullDiff.classList).toContain("@max-md:min-h-11");
     fireEvent.click(fullDiff);
 
     expect(onClick).toHaveBeenCalledTimes(1);

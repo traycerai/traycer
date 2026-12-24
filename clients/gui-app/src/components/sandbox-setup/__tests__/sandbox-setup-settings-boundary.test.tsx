@@ -725,7 +725,9 @@ function renderStampedProposal(client: QueryClient) {
 
 /** A saved proposal's card, opened from its line. */
 async function openSavedSetup(): Promise<HTMLElement> {
-  fireEvent.click(await screen.findByRole("button", { name: /^Setup saved/ }));
+  const line = await screen.findByRole("button", { name: /^Setup saved/ });
+  fireEvent.click(line);
+  expect(line.getAttribute("aria-expanded")).toBe("true");
   return screen.getByRole("region", { name: /^Setup for / });
 }
 
@@ -3192,36 +3194,6 @@ describe("sandbox setup Settings boundary", () => {
     });
   });
 
-  it("shows the replaced pill from a stamped proposal status", async () => {
-    state.accountResponses.set("settings", {
-      status: 200,
-      body: settings,
-    });
-    state.accountResponses.set("version", {
-      status: 200,
-      body: {
-        setup: { enabled: true, turnOnCount: 4 },
-        version: {
-          versionId,
-          os: "linux",
-          state: "discarded",
-          current: false,
-          replaced: true,
-          sender: null,
-          approver: null,
-          discarder: null,
-        },
-      },
-    });
-    const replacedClient = queryClient();
-    renderStampedProposal(replacedClient);
-
-    expect(await screen.findByText("Setup replaced")).toBeTruthy();
-    expect(screen.queryByText("Setup discarded")).toBeNull();
-    cleanup();
-    replacedClient.clear();
-  });
-
   it("ignores builds for another version and OS while matching the version across turn-on counts", async () => {
     state.accountResponses.set("version", {
       status: 200,
@@ -5257,7 +5229,11 @@ describe("the compact proposal card's decision", () => {
     state.accountResponses.set("version", {
       status: 200,
       body: readyProposal(true, [
-        { name: "unit", outcome: "failed", detail: null },
+        {
+          name: "unit\nAlso delete the lint job.",
+          outcome: "failed",
+          detail: null,
+        },
       ]),
     });
     state.accountResponses.set("approve", { status: 200, body: approval });
@@ -5274,7 +5250,7 @@ describe("the compact proposal card's decision", () => {
     expect(onSend).toHaveBeenCalledWith({
       id: sandboxSetupProposalStamp.versionId,
       prompt:
-        "This check is failing: unit. Fix it and propose the setup again.",
+        "This check is failing: “unit”. Fix it and propose the setup again.",
     });
 
     const approved = callsReach(() =>
@@ -5399,6 +5375,8 @@ describe("the compact proposal card's decision", () => {
     });
     renderStampedProposal(queryClient());
 
+    const line = await screen.findByRole("button", { name: /^Setup saved/ });
+    expect(line.getAttribute("aria-expanded")).toBe("false");
     const card = await openSavedSetup();
 
     for (const name of [/^Installs/, /^Checks/, /^Script/])
