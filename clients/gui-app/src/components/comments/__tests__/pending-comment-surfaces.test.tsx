@@ -293,6 +293,7 @@ describe("the canvas pins", () => {
             bridge={bridge}
             frame={document.createElement("iframe")}
             locateWithoutId={() => null}
+            onUnplaced={() => undefined}
             onActivate={() => undefined}
           />,
         );
