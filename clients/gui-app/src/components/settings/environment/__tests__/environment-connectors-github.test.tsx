@@ -137,46 +137,94 @@ describe("GitHub accounts on the Connectors page", () => {
     {
       status: "connected",
       statusReason: null,
+      account: {},
+      note: "",
       actions: ["Disconnect octo-1"],
     },
     {
       status: "awaiting_approval",
       statusReason: "github_install_requested",
+      account: {},
+      note: "",
       actions: ["Cancel request for octo-1"],
     },
     {
       status: "awaiting_approval",
       statusReason: "github_install_approved",
+      account: {},
+      note: "",
       actions: ["Connect", "Cancel request for octo-1"],
     },
     {
       status: "disconnected",
       statusReason: "github_installation_suspended",
+      account: {},
+      note: "",
+      actions: ["Reconnect", "Disconnect octo-1"],
+    },
+    {
+      status: "disconnected",
+      statusReason: "github_installation_suspended",
+      account: { manageUrl: null },
+      note: "with no page on GitHub",
       actions: ["Disconnect octo-1"],
     },
     {
       status: "disconnected",
       statusReason: "github_unavailable",
+      account: {},
+      note: "",
       actions: ["Disconnect octo-1"],
     },
     {
       status: "disconnected",
       statusReason: "github_reproving",
+      account: {},
+      note: "",
       actions: ["Reconnect", "Disconnect octo-1"],
     },
+    {
+      status: "disconnected",
+      statusReason: "github_reproving",
+      account: { viewerCanFinish: false },
+      note: "which this person can't finish",
+      actions: ["Disconnect octo-1"],
+    },
     // Any other pair offers nothing: an unknown reason, a missing reason and a known reason on the wrong status.
-    { status: "connected", statusReason: "github_new_reason", actions: [] },
-    { status: "awaiting_approval", statusReason: null, actions: [] },
-    { status: "disconnected", statusReason: null, actions: [] },
+    {
+      status: "connected",
+      statusReason: "github_new_reason",
+      account: {},
+      note: "",
+      actions: [],
+    },
+    {
+      status: "awaiting_approval",
+      statusReason: null,
+      account: {},
+      note: "",
+      actions: [],
+    },
+    {
+      status: "disconnected",
+      statusReason: null,
+      account: {},
+      note: "",
+      actions: [],
+    },
     {
       status: "awaiting_approval",
       statusReason: "github_reproving",
+      account: {},
+      note: "",
       actions: [],
     },
   ] as const)(
-    "offers $actions on an account that is $status for $statusReason",
-    async ({ status, statusReason, actions }) => {
-      const world = newWorld([githubAccount(1, { status, statusReason })]);
+    "offers $actions on an account that is $status for $statusReason $note",
+    async ({ status, statusReason, account, actions }) => {
+      const world = newWorld([
+        githubAccount(1, { status, statusReason, ...account }),
+      ]);
       renderPage(mountGithub(world, "editor", [], []));
       const github = await githubItem();
 

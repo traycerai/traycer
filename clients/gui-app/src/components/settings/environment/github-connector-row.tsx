@@ -8,6 +8,7 @@ import {
 import {
   GITHUB_ACCOUNT_COPY as COPY,
   githubAccountActions,
+  githubAccountStart,
   githubStandsConnected,
   type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
@@ -243,6 +244,7 @@ function AccountRow({
   const loginId = useId();
   const login = account.accountLogin ?? COPY.account;
   const actions = githubAccountActions(account.status, account.statusReason);
+  const start = githubAccountStart(account);
   const manageUrl = repositoriesUrl(account);
   return (
     <li className="flex min-w-0 flex-wrap items-center justify-end gap-2">
@@ -255,14 +257,19 @@ function AccountRow({
           describedBy={loginId}
         />
       ) : null}
-      {canEdit && actions.connect && !needsOwner(account) ? (
+      {canEdit && start !== null ? (
         <Button
           type="button"
           variant="outline"
           size="sm"
-          disabled={connection.busy}
+          // Opening the account's page on GitHub takes no write slot.
+          disabled={start.kind === "start" && connection.busy}
           aria-describedby={loginId}
-          onClick={onConnect}
+          onClick={
+            start.kind === "start"
+              ? onConnect
+              : () => void open(start.url, "account", null)
+          }
         >
           {pending === "connect" ? <MutedAgentSpinner /> : null}
           {/* An approved request is finished; an account that was connected comes back. */}
@@ -436,7 +443,7 @@ export function GithubConnectorRow({
                 }
                 onConnect={() => {
                   setPressed({ kind: "connect", linkId: account.linkId });
-                  connection.connect(null);
+                  connection.connect(account);
                 }}
                 onDisconnect={pressDisconnect}
                 canEdit={canEdit ? !focused : false}
