@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
 import {
   useHoldsDashboardChat,
+  useOpenChatOfOtherTask,
   useOpenDashboardChat,
   useOpenDashboardMessage,
 } from "@/components/factory-dashboard/use-open-dashboard-chat";
@@ -103,12 +104,24 @@ function OpenReport(props: {
   const agentId = reporter?.epicId === epicId ? reporter.agentId : null;
   const holdsChat = useHoldsDashboardChat(agentId);
   const openChat = useOpenDashboardChat();
-  if (agentId === null || !holdsChat) return null;
+  const openOtherChat = useOpenChatOfOtherTask();
+  if (agentId !== null) {
+    return holdsChat ? (
+      <OpenReportButton onOpen={() => openChat(agentId)} />
+    ) : null;
+  }
+  // A reporter the viewer may not know of comes blank.
+  if (!reporter?.epicId || !reporter.agentId) return null;
+  const { epicId: taskId, agentId: chatId } = reporter;
+  return <OpenReportButton onOpen={() => openOtherChat(taskId, chatId)} />;
+}
+
+function OpenReportButton(props: { readonly onOpen: () => void }): ReactNode {
   return (
     <ActionButton
       label="Open the report in chat"
       testId="factory-open-report"
-      onClick={() => openChat(agentId)}
+      onClick={props.onOpen}
     />
   );
 }

@@ -1,11 +1,12 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useState,
   type ReactNode,
   type RefObject,
 } from "react";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import type {
   FactoryItemsWidgetColumn,
   WorkItemSummary,
@@ -45,6 +46,10 @@ export function DashboardAllWorkRows(props: {
   const { items, scroller, onNearEnd } = props;
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(NONE_EXPANDED);
   const [tableRef, top] = useTopWithin(scroller);
+  // The row that holds focus stays drawn, however far it scrolls away.
+  const [focused, setFocused] = useState<string | null>(null);
+  const focusedIndex =
+    focused === null ? -1 : items.findIndex((item) => item.itemId === focused);
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
     count: items.length,
@@ -54,6 +59,11 @@ export function DashboardAllWorkRows(props: {
     overscan: ROWS_BEYOND_THE_EDGE,
     scrollMargin: top,
     initialRect: { width: 736, height: 640 },
+    rangeExtractor: (range) => {
+      const drawn = defaultRangeExtractor(range);
+      if (focusedIndex < 0 || drawn.includes(focusedIndex)) return drawn;
+      return [...drawn, focusedIndex].sort((a, b) => a - b);
+    },
   });
   const rows = virtualizer.getVirtualItems();
   const first = rows.at(0);
@@ -70,19 +80,31 @@ export function DashboardAllWorkRows(props: {
       ref={tableRef}
     >
       <Rest height={first === undefined ? 0 : first.start - top} />
-      {rows.map(({ index }) => {
+      {rows.map(({ index, start }, at) => {
         const item = items[index];
+        const before = at === 0 ? start : rows[at - 1].end;
         return (
-          <WorkItemRow
-            key={item.itemId}
-            columns={COLUMNS}
-            item={item}
-            expanded={expanded.has(item.itemId)}
-            onExpandedChange={(open) =>
-              setExpanded((current) => withExpanded(current, item.itemId, open))
-            }
-            placed={{ index, ref: virtualizer.measureElement }}
-          />
+          <Fragment key={item.itemId}>
+            <Rest height={start - before} />
+            <WorkItemRow
+              columns={COLUMNS}
+              item={item}
+              expanded={expanded.has(item.itemId)}
+              onExpandedChange={(open) =>
+                setExpanded((current) =>
+                  withExpanded(current, item.itemId, open),
+                )
+              }
+              placed={{ index, ref: virtualizer.measureElement }}
+              onFocusChange={(within) => {
+                if (within) setFocused(item.itemId);
+                else
+                  setFocused((current) =>
+                    current === item.itemId ? null : current,
+                  );
+              }}
+            />
+          </Fragment>
         );
       })}
       <Rest

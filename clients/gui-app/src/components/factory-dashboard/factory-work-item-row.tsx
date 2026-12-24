@@ -6,7 +6,10 @@ import type {
 } from "@traycer/protocol/host/factory-dashboard";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { DashboardAgentName } from "@/components/factory-dashboard/dashboard-agent-name";
+import {
+  DashboardAgentLabel,
+  TaskAgentName,
+} from "@/components/factory-dashboard/dashboard-agent-name";
 import {
   LIST_CELL,
   LIST_HEAD,
@@ -117,8 +120,11 @@ export function WorkItemRow(props: {
     readonly index: number;
     readonly ref: Ref<HTMLTableSectionElement>;
   } | null;
+  /** Whether focus is inside the row; `null` where nobody asks. */
+  readonly onFocusChange: ((within: boolean) => void) | null;
 }): ReactNode {
-  const { columns, item, expanded, onExpandedChange, placed } = props;
+  const { columns, item, expanded, onExpandedChange, placed, onFocusChange } =
+    props;
   const { hostId } = useDashboardTabScope();
   const readable = useHostSupportsMethod(hostId, "host.work.items.read");
   const regionId = useId();
@@ -127,6 +133,15 @@ export function WorkItemRow(props: {
     <tbody
       ref={placed?.ref}
       data-index={placed?.index}
+      onFocus={onFocusChange === null ? undefined : () => onFocusChange(true)}
+      onBlur={
+        onFocusChange === null
+          ? undefined
+          : (event) => {
+              if (!event.currentTarget.contains(event.relatedTarget))
+                onFocusChange(false);
+            }
+      }
       className="block border-b border-border last:border-b-0 @min-[36rem]:table-row-group"
     >
       <tr
@@ -187,7 +202,8 @@ export function WorkItemRow(props: {
   );
 }
 
-const CAPTION = "min-w-0 text-ui-xs text-muted-foreground";
+/** Never wider than its cell, which lays out its lines by their own width. */
+const CAPTION = "min-w-0 max-w-full text-ui-xs text-muted-foreground";
 
 /** The item's kind and its labels, each of which filters the tab by itself. */
 function ItemCaption(props: { readonly item: WorkItemSummary }): ReactNode {
@@ -222,6 +238,8 @@ function ItemCaption(props: { readonly item: WorkItemSummary }): ReactNode {
                 size="inline-xs"
                 className="min-w-0 shrink"
                 data-testid="factory-work-item-label"
+                // The title is right above, inside a finger's usual area.
+                data-own-hit-area=""
                 onClick={() => onAddLabel(label)}
               >
                 <span className="truncate">{workLabelDisplay(label)}</span>
@@ -234,20 +252,33 @@ function ItemCaption(props: { readonly item: WorkItemSummary }): ReactNode {
   );
 }
 
-/** `Pull request by Canvas comments, 3 revisions`, where columns do not fit. */
+/**
+ * `Pull request by Canvas comments, 3 revisions`, where columns do not fit. The
+ * agent is words alone: on a phone a link's touch area would cover the title.
+ */
 function NarrowItemCaption(props: {
   readonly item: WorkItemSummary;
   readonly columns: readonly FactoryItemsWidgetColumn[];
 }): ReactNode {
   const { item, columns } = props;
-  const revisions = item.iterationCount;
+  const { epicId } = useDashboardTabScope();
+  const { producer, iterationCount: revisions } = item;
+  const kindOfAgent = producerFallback(item, epicId);
   return (
     <span className={cn(CAPTION, LIST_ONLY_NARROW)}>
       {workItemSubtitle(item)}
       {columns.includes("agent") ? (
         <>
           {" by "}
-          <ItemAgent item={item} size="inline-xs" />
+          {producer.agentId === null ? (
+            kindOfAgent
+          ) : (
+            <DashboardAgentLabel
+              epicId={producer.epicId}
+              agentId={producer.agentId}
+              fallback={kindOfAgent}
+            />
+          )}
         </>
       ) : null}
       {columns.includes("revisions") && revisions > 0
@@ -257,17 +288,19 @@ function NarrowItemCaption(props: {
   );
 }
 
-function ItemAgent(props: {
-  readonly item: WorkItemSummary;
-  readonly size: "inline" | "inline-xs";
-}): ReactNode {
-  const { item, size } = props;
+function ItemAgent(props: { readonly item: WorkItemSummary }): ReactNode {
+  const { item } = props;
   const { epicId } = useDashboardTabScope();
   const { agentId, epicId: producerEpicId } = item.producer;
   const fallback = producerFallback(item, epicId);
-  if (agentId === null || producerEpicId !== epicId) return fallback;
+  if (agentId === null) return fallback;
   return (
-    <DashboardAgentName agentId={agentId} fallback={fallback} size={size} />
+    <TaskAgentName
+      epicId={producerEpicId}
+      agentId={agentId}
+      fallback={fallback}
+      size="inline"
+    />
   );
 }
 
@@ -290,7 +323,7 @@ function ItemCell(props: {
   const { column, item } = props;
   switch (column) {
     case "agent":
-      return <ItemAgent item={item} size="inline" />;
+      return <ItemAgent item={item} />;
     case "revisions":
       return <Count value={item.iterationCount} />;
     case "openDefects":

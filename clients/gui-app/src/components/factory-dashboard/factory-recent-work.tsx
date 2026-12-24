@@ -122,10 +122,19 @@ export function FactoryItemsWidget(props: {
   );
 }
 
-/** What the list of all work must be opened on to hold a widget's items. */
+/**
+ * What the list of all work must be opened on to hold a widget's items. It
+ * goes by first delivery whatever the widget sorts by, as the tiles count.
+ */
 function workRequestOf(widget: ItemsWidget): DashboardWorkRequest {
-  const { sortBy, state, kinds, labels } = widget.query;
-  return { basis: sortBy, state, kinds, labels };
+  const { state, kinds, labels } = widget.query;
+  const whole = kinds === null && labels === null;
+  return {
+    title: whole ? null : factoryWidgetTitle(widget, "all"),
+    state,
+    kinds,
+    labels,
+  };
 }
 
 /** The ways on from a list that shows the newest few. */
@@ -290,6 +299,7 @@ function RecentWork(props: {
             setExpanded((current) => withExpanded(current, item.itemId, open))
           }
           placed={null}
+          onFocusChange={null}
         />
       ))}
     </WorkItemsTable>

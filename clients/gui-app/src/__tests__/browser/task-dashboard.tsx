@@ -15,9 +15,13 @@ import { extractPlainTextFromComposerJSONContent } from "@traycer/protocol/commo
 import { dashboardRequestIdsInContent } from "@traycer/protocol/common/dashboard-request-mention";
 import {
   defaultFactoryDashboardTab,
+  FACTORY_ITEMS_WIDGET_LIMIT_MAX,
   type FactoryBuiltInTabId,
   type FactoryDashboardTab,
   type FactoryWidgetV2,
+  type HostWorkItemsListRequestV20,
+  type HostWorkItemsListResponseV20,
+  type WorkItemSummary,
 } from "@traycer/protocol/host/factory-dashboard";
 import { ChatUsageDialog } from "@/components/chat/chat-usage-dialog";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -33,6 +37,8 @@ import {
   usageAnswer,
   usageFigures,
   windowOf,
+  workItemAnswer,
+  workItemsAnswer,
 } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
 import {
   customDefinition,
@@ -48,7 +54,9 @@ import {
   DASHBOARD_HOST_ID,
   DASHBOARD_METHODS,
   negotiateDashboardHost,
+  negotiateOlderDashboardHost,
   negotiateReleasedHost,
+  OLDER_WORK_ANSWERS,
   ownTab,
 } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
 import { DashboardDraftedRequests } from "@/components/factory-dashboard/changes/dashboard-drafted-requests";
@@ -99,13 +107,18 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *
  * - `?tabs=own` a task with only its own tabs; `many` six tabs; `long` twelve
  *   with long titles; `empty` one tab with no charts; `reported` one tab of
- *   figures agents report, of which nobody reported one yet.
+ *   figures agents report, of which nobody reported one yet; `metrics` one tab
+ *   of agents' own metrics alone.
  * - `?surface=tile` draws the tile; its width is the page's. `two` draws it
  *   for two people side by side, each with an app of their own.
  * - `?role=viewer` a person who may only look.
  * - `?answers=loading` nothing is answered; `new` a task with no work yet;
- *   `failed` the work figures never arrive; `lagging` they are behind.
- * - `?computer=old` a computer from before tabs and per-agent figures.
+ *   `failed` the work figures never arrive; `lagging` they are behind;
+ *   `long` 500 more items were delivered today; `longReason` every report is
+ *   ten thousand characters, some of them one word; `longWords` the newest
+ *   item's title and label are each one long word.
+ * - `?computer=old` a computer from before tabs and per-agent figures; `older`
+ *   one that cannot count work or tell a report either.
  *
  * `window.__taskDashboard` changes the tabs as an agent would. A request goes
  * through the draft of its agent's chat, which it reads and sends.
@@ -207,6 +220,23 @@ const REPORTED = ownTab("support", "Support", [
     layout: { order: 1, span: 2, hidden: false },
   }),
 ]);
+const METRICS = ownTab("metrics", "Metrics", [
+  customWidget({
+    widgetId: "firstRun",
+    title: "Checks passed on first run",
+    query: {
+      name: "first_run_checks",
+      version: 1,
+      bucket: "total",
+      labels: null,
+    },
+    layout: { order: 0, span: 2, hidden: false },
+  }),
+  customWidget({
+    title: "Time to first triage",
+    layout: { order: 1, span: 2, hidden: false },
+  }),
+]);
 
 function tabsShown(): readonly FactoryDashboardTab[] {
   switch (PARAMS.get("tabs")) {
@@ -229,6 +259,8 @@ function tabsShown(): readonly FactoryDashboardTab[] {
       return [EMPTY];
     case "reported":
       return [...BUILT_IN_TABS, REPORTED];
+    case "metrics":
+      return [METRICS];
     default:
       return BUILT_IN_TABS;
   }
@@ -306,6 +338,42 @@ const NEW_TASK_ANSWERS: MockHandlerMap<HostRpcRegistry> = {
   }),
 };
 
+const LONG_LIST: readonly WorkItemSummary[] = Array.from(
+  { length: 500 },
+  (_, index) => ({
+    ...workItemAnswer("item-1").item,
+    itemId: `long-${String(index + 1)}`,
+    title: `Delivery ${String(index + 1)} of a long day`,
+  }),
+);
+
+function longListAnswer(
+  request: HostWorkItemsListRequestV20,
+): HostWorkItemsListResponseV20 {
+  const { items, counts } = workItemsAnswer({
+    ...request,
+    cursor: null,
+    limit: FACTORY_ITEMS_WIDGET_LIMIT_MAX,
+  });
+  const all =
+    request.state === null && request.search === null
+      ? [...items, ...LONG_LIST]
+      : items;
+  const start = request.cursor === null ? 0 : Number(request.cursor);
+  const end = start + request.limit;
+  return {
+    items: all.slice(start, end),
+    nextCursor: end < all.length ? String(end) : null,
+    counts:
+      counts === null
+        ? null
+        : {
+            ...counts,
+            all: counts.all + (request.search === null ? LONG_LIST.length : 0),
+          },
+  };
+}
+
 function never(): Promise<never> {
   return new Promise(() => undefined);
 }
@@ -326,6 +394,38 @@ function answers(): MockHandlerMap<HostRpcRegistry> {
       return {
         "host.factory.metrics": () => {
           throw new Error("the figures did not arrive");
+        },
+      };
+    case "long":
+      return { "host.work.items.list": longListAnswer };
+    case "longReason":
+      return {
+        "host.work.items.read": ({ itemId }) => {
+          const answer = workItemAnswer(itemId);
+          const reason = `${"o".repeat(1_000)} ${"It broke again. ".repeat(562)}`;
+          return {
+            ...answer,
+            reports:
+              answer.reports?.map((report) => ({ ...report, reason })) ?? null,
+          };
+        },
+      };
+    case "longWords":
+      return {
+        "host.work.items.list": (request) => {
+          const answer = workItemsAnswer(request);
+          return {
+            ...answer,
+            items: answer.items.map((item, index) =>
+              index === 0
+                ? {
+                    ...item,
+                    title: "Canvas".repeat(40),
+                    labels: [{ key: "area", value: "x".repeat(128) }],
+                  }
+                : item,
+            ),
+          };
         },
       };
     case "lagging":
@@ -353,35 +453,62 @@ function answers(): MockHandlerMap<HostRpcRegistry> {
   }
 }
 
-const reportedAnswer: MockHandlerMap<HostRpcRegistry>["host.factory.metrics.custom"] =
-  (request) => {
-    const reported = request.query.name === "triage";
-    return customResponse({
-      definition: customDefinition({
-        name: request.query.name,
-        version: 1,
-        description: reported ? "Time to first triage." : "",
-      }),
-      points: reported
-        ? [38, 35, 22, 17].map((value, index) => ({
-            dayIndex: request.windowDays - 4 + index,
+/** Agents reported the triage time and the first runs, and no other metric. */
+const customAnswer: MockHandlerMap<HostRpcRegistry>["host.factory.metrics.custom"] =
+  ({ query, windowDays }) => {
+    const window = windowOf(windowDays);
+    switch (query.name) {
+      case "triage":
+        return customResponse({
+          definition: customDefinition({
+            name: query.name,
+            version: 1,
+            description: "Time to first triage.",
+          }),
+          points: [38, 35, 22, 17].map((value, index) => ({
+            dayIndex: windowDays - 4 + index,
             value,
             samples: 6,
             denominator: null,
-          }))
-        : [],
-      lastObservedAt: reported ? DASHBOARD_NOW : null,
-      window: windowOf(request.windowDays),
-    });
+          })),
+          lastObservedAt: DASHBOARD_NOW,
+          window,
+        });
+      case "first_run_checks":
+        return customResponse({
+          definition: customDefinition({
+            name: query.name,
+            version: 1,
+            description: "Share of pull requests whose first run passed.",
+            unit: undefined,
+            kind: "ratio",
+            dimensions: [],
+            target: { direction: "at_least", value: 0.8 },
+          }),
+          points: [{ dayIndex: 0, value: 0.74, samples: 50, denominator: 50 }],
+          lastObservedAt: DASHBOARD_NOW,
+          window,
+        });
+      default:
+        return customResponse({
+          points: [{ dayIndex: 0, value: null, samples: 0, denominator: null }],
+          window,
+        });
+    }
   };
 
+const COMPUTER = PARAMS.get("computer");
 const TASK = createDashboardChangesHost({
   tabs: tabsShown(),
-  overrides: { "host.factory.metrics.custom": reportedAnswer, ...answers() },
+  overrides: {
+    "host.factory.metrics.custom": customAnswer,
+    ...answers(),
+    ...(COMPUTER === "older" ? OLDER_WORK_ANSWERS : {}),
+  },
 });
-if (PARAMS.get("computer") === "old") negotiateReleasedHost();
-else
-  negotiateDashboardHost([...DASHBOARD_METHODS, "host.factory.metrics.custom"]);
+if (COMPUTER === "older") negotiateOlderDashboardHost();
+else if (COMPUTER === "old") negotiateReleasedHost();
+else negotiateDashboardHost(DASHBOARD_METHODS);
 
 const CONTEXT = emptyWorkspaceContext({
   epicId: DASHBOARD_EPIC_ID,

@@ -1,0 +1,251 @@
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import type {
+  HostWorkItemsReadResponseV11,
+  WorkItemReport,
+} from "@traycer/protocol/host/factory-dashboard";
+import { workItemAnswer } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
+import {
+  BUILT_IN_TABS,
+  OLDER_WORK_ANSWERS,
+} from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  OTHER_TASK_ID,
+  READABLE_ELSEWHERE,
+  titlesByTask,
+  UNANSWERED_ELSEWHERE,
+} from "./work-answers";
+import {
+  renderWorkDashboard,
+  setWorkingAgents,
+} from "./work-dashboard-harness";
+
+/** The shared task, its history answers changed as `change` says. */
+function renderHistory(
+  change: (
+    answer: HostWorkItemsReadResponseV11,
+  ) => HostWorkItemsReadResponseV11,
+  onAskTitle: (taskId: string) => void,
+) {
+  return renderWorkDashboard({
+    age: "current",
+    tabs: BUILT_IN_TABS,
+    overrides: {
+      ...titlesByTask(onAskTitle),
+      "host.work.items.read": ({ itemId }) => change(workItemAnswer(itemId)),
+    },
+  });
+}
+
+function renderShared() {
+  return renderHistory(
+    (answer) => answer,
+    () => undefined,
+  );
+}
+
+function renderReport(
+  report: Partial<WorkItemReport>,
+  onAskTitle: (taskId: string) => void,
+) {
+  return renderHistory(
+    (answer) => ({
+      ...answer,
+      reports: (answer.reports ?? []).map((entry) => ({ ...entry, ...report })),
+    }),
+    onAskTitle,
+  );
+}
+
+async function openByDefects(): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByRole("button", { name: "1 open" }));
+  return history();
+}
+
+async function history(): Promise<HTMLElement> {
+  const region = await screen.findByTestId("factory-work-item-history");
+  await within(region).findByRole("list");
+  return region;
+}
+
+function steps(region: HTMLElement): string[] {
+  return within(region)
+    .getAllByTestId("factory-work-item-step")
+    .map((step) => step.textContent);
+}
+
+describe("a work item's history", () => {
+  it("opens from the open count with who reported what, and that it is not fixed", async () => {
+    renderShared();
+    const region = await openByDefects();
+
+    await waitFor(() =>
+      expect(steps(region)).toEqual([
+        expect.stringContaining("Delivered by Sandbox settings"),
+        expect.stringContaining("Revised 3 times"),
+        expect.stringContaining("Defect reported by Reviews"),
+      ]),
+    );
+    expect(
+      within(region).getByTestId("factory-work-item-reason").textContent,
+    ).toBe(
+      "After a restart, the picker forgets the computer you chose and shows the sandbox instead.",
+    );
+    expect(
+      within(region).getByTestId("factory-work-item-now").textContent,
+    ).toContain("Not fixed yet.");
+  });
+
+  it("says in which revision a defect was fixed", async () => {
+    renderShared();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Rename a sandbox in place" }),
+    );
+    const region = await history();
+
+    expect(steps(region).at(-1)).toContain("in revision 1");
+    expect(steps(region).at(-1)).toContain("Fixed");
+  });
+
+  it.each([
+    ["markup", "<b>bold</b> **stars** [link](https://example.com)"],
+    ["10,000 characters", "x".repeat(10_000)],
+  ])("shows a reason of %s letter for letter", async (_name, reason) => {
+    renderReport({ reason }, () => undefined);
+    const region = await openByDefects();
+    const shown = within(region).getByTestId("factory-work-item-reason");
+
+    expect(shown.textContent).toBe(reason);
+    expect(shown.children).toHaveLength(0);
+  });
+
+  it("names another task's reporter that can be read, and opens its chat there", async () => {
+    const { answered, navigate, onOpenChange } = renderReport(
+      {
+        reporter: {
+          epicId: OTHER_TASK_ID,
+          agentId: READABLE_ELSEWHERE.agentId,
+          kind: "bot",
+        },
+      },
+      () => undefined,
+    );
+    const region = await openByDefects();
+    await answered();
+    expect(steps(region).at(-1)).toContain(
+      `Defect reported by ${READABLE_ELSEWHERE.title}`,
+    );
+
+    fireEvent.click(
+      within(region).getByRole("button", { name: "Open the report in chat" }),
+    );
+
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(navigate.mock.calls).toMatchObject([
+      [
+        {
+          params: { epicId: OTHER_TASK_ID },
+          search: { focusArtifactId: READABLE_ELSEWHERE.agentId },
+        },
+      ],
+    ]);
+  });
+
+  it.each([
+    ["may not be read", "agent-private"],
+    ["is still on its way", UNANSWERED_ELSEWHERE],
+  ])(
+    "opens the report of another task's agent whose title %s",
+    async (_name, agentId) => {
+      const asked: string[] = [];
+      const { navigate } = renderReport(
+        { reporter: { epicId: OTHER_TASK_ID, agentId, kind: "bot" } },
+        (taskId) => asked.push(taskId),
+      );
+      const region = await openByDefects();
+      await waitFor(() => expect(asked).toContain(OTHER_TASK_ID));
+
+      expect(steps(region).at(-1)).toContain("Defect reported by another task");
+      fireEvent.click(
+        within(region).getByRole("button", { name: "Open the report in chat" }),
+      );
+      expect(navigate.mock.calls).toMatchObject([
+        [
+          {
+            params: { epicId: OTHER_TASK_ID },
+            search: { focusArtifactId: agentId },
+          },
+        ],
+      ]);
+    },
+  );
+
+  it("has no way to the chat of a reporter it is not told", async () => {
+    const { answered } = renderReport(
+      { reporter: { epicId: null, agentId: null, kind: "bot" } },
+      () => undefined,
+    );
+    const region = await openByDefects();
+    await answered();
+
+    expect(steps(region).at(-1)).toContain("Defect reported by another task");
+    expect(within(region).queryByTestId("factory-open-report")).toBeNull();
+  });
+
+  it("opens the chat of this task's agent that reported", async () => {
+    const { viewTabId, onOpenChange } = renderShared();
+    const region = await openByDefects();
+
+    fireEvent.click(
+      within(region).getByRole("button", { name: "Open the report in chat" }),
+    );
+
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
+    expect(Object.values(canvas?.tilesByInstanceId ?? {})).toContainEqual(
+      expect.objectContaining({ type: "chat", id: "agent-reviews" }),
+    );
+  });
+
+  it("says the agent is working only while it is", async () => {
+    renderHistory(
+      (answer) => ({
+        ...answer,
+        item: { ...answer.item, status: "revising" },
+      }),
+      () => undefined,
+    );
+    const region = await openByDefects();
+    expect(
+      within(region).queryByTestId("factory-work-item-at-work"),
+    ).toBeNull();
+
+    act(() => setWorkingAgents(["agent-settings"]));
+
+    await waitFor(() =>
+      expect(
+        within(region).getByTestId("factory-work-item-at-work").textContent,
+      ).toBe(" Sandbox settings is working on it."),
+    );
+  });
+
+  it("shows the history without reasons on an older computer", async () => {
+    renderWorkDashboard({
+      age: "older",
+      tabs: BUILT_IN_TABS,
+      overrides: OLDER_WORK_ANSWERS,
+    });
+    const region = await openByDefects();
+
+    expect(steps(region).at(-1)).toContain("Defect reported");
+    expect(within(region).queryByTestId("factory-work-item-reason")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
