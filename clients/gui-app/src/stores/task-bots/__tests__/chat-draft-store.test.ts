@@ -608,7 +608,9 @@ function asClosedTabsAreRead(run: () => void): void {
     .mockImplementationOnce(function (this: IDBObjectStore, ...args) {
       spy.mockRestore();
       const read = this.getAll(...args);
-      run();
+      if (this.transaction.db.name === persistKey("tab-recovery")) run();
+      // Another part of the app read its own database first.
+      else asClosedTabsAreRead(run);
       return read;
     });
 }

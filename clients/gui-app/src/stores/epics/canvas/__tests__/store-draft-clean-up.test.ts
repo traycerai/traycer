@@ -156,6 +156,35 @@ describe("unsent new chats when a browser loads its saved tabs", () => {
     expect(reconcileLocalChatDrafts(PREVIOUS_USER, () => true)).toBe(false);
   });
 
+  it("keeps the open one when another account takes over as the clean-up starts", async () => {
+    const open = await unsentChat();
+    const closed = await unsentChat();
+    saveLayout(USER, [{ draftId: open, tileId: "tile-open" }]);
+    saveLayout(PREVIOUS_USER, []);
+
+    await useEpicCanvasStore.persist.rehydrate();
+    expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(1);
+    useAuthStore.setState({
+      profile: {
+        userId: PREVIOUS_USER,
+        userName: PREVIOUS_USER,
+        email: "user-0@example.test",
+      },
+      contextMetadata: { userId: PREVIOUS_USER, username: PREVIOUS_USER },
+    });
+    useEpicCanvasStore.persist.setOptions({
+      name: epicCanvasKey(PREVIOUS_USER),
+    });
+    await useEpicCanvasStore.persist.rehydrate();
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+
+    // Takes the steps of a clean-up the load began, so that one is done first.
+    await sweepClosedChatDrafts(USER, new Set([open]));
+
+    expect(await readChatDraft(USER, closed)).toBeUndefined();
+    expect(await readChatDraft(USER, open)).toBeDefined();
+  });
+
   it("keeps the open one when the tabs loaded are those of the account before", async () => {
     const open = await unsentChat();
     const closed = await unsentChat();
