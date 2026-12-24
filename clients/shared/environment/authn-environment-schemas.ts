@@ -177,6 +177,8 @@ export const authnSecretRowSchema = lazySchema(() =>
     currentVersionId: z.string().min(1),
     updatedAt: z.number(),
     variables: z.array(z.object({ name: z.string().min(1) })).default([]),
+    /** Only to `include=version_dates`, from an authn that has it. */
+    currentVersionCreatedAt: z.number().optional(),
   }),
 );
 export type AuthnSecretRow = z.infer<typeof authnSecretRowSchema>;
@@ -202,7 +204,16 @@ export const authnSecretsListSchema = lazySchema(() =>
   }),
 );
 
-export const SECRETS_LIST_INCLUDES = ["cleanup_failure"] as const;
+/**
+ * What the app's list asks for beyond the plain answer, and what it leaves
+ * out: who holds each secret, and each removal's per-host progress. An older
+ * authn ignores a name it doesn't know and answers in full.
+ */
+export const SECRETS_LIST_INCLUDES = [
+  "cleanup_failure",
+  "version_dates",
+] as const;
+export const SECRETS_LIST_OMITS = ["holders", "removal_targets"] as const;
 
 const authnHarnessConnectionSchema = lazySchema(() =>
   z.object({

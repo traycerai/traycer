@@ -2,8 +2,9 @@
  * `epic.index.deleteSubtree@1.0` - delete an artifact and exactly the subtree
  * the person confirmed, or nothing.
  *
- * The app shows the counts from `epic.index.summarizeSubtrees`
- * (`index-questions.ts`) and, once the person confirms, sends one delete per
+ * On a peer that serves checked delete, the app shows the counts from
+ * `epic.index.summarizeSubtrees` (`index-questions.ts`) and, once the person
+ * confirms, sends one delete per
  * outermost subtree with its `subtreeToken`. The serving computer
  * compares the live subtree with the token in the same write that deletes it,
  * under that write's lock, and answers `deleted` only once that write has
@@ -14,10 +15,14 @@
  *
  * `epic.deleteArtifact` deletes with no precondition, and a field added to it
  * would be dropped by a peer that predates the field, which would then delete
- * unchecked. A peer without this method answers `E_HOST_UNSUPPORTED` instead;
- * a peer that serves `epic.index.subscribe` serves it (`index-subscribe.ts`,
- * "Pairing"). A delete the person confirmed against a summary is never sent
- * through `epic.deleteArtifact`.
+ * unchecked. Checked delete is separately negotiated. When the task's peer
+ * serves the index lane without checked delete, the app confirms the
+ * selection from `epic.index.summarizeSubtrees`, then calls
+ * `epic.deleteArtifact` for each summarized outermost root under the same
+ * confirmed task authority. The app passes no token to that write. It uses
+ * the method's ordinary unchecked semantics: the writer deletes the
+ * subtree it finds under that id. A checked attempt is never retried
+ * through the unchecked method.
  *
  * ## One action, one answer
  *
@@ -61,7 +66,8 @@
  * ## Bulk
  *
  * Deleting several selected artifacts is one request per summarized subtree
- * whose `within` is `null`, each with its own token and `actionId`. The
+ * in the summary, each with its own token and `actionId` on the checked
+ * path. The
  * requests are not one transaction: some can be `deleted` while others are
  * refused, and the app reports each.
  */

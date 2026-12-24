@@ -174,7 +174,8 @@ function SkillFolderRows<T extends { readonly path: string }>(props: {
   );
 }
 
-function SkillFileText(props: {
+/** One file of a version, as text. */
+export function SkillFileText(props: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly version: string;

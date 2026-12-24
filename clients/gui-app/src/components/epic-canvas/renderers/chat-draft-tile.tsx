@@ -84,6 +84,7 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useHostDirectoryListQuery } from "@/hooks/host/use-host-directory-list-query";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
+import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
 import { useSignedOutTerminalDefaultAccount } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -193,7 +194,10 @@ import {
   useComposerRunSettingsStore,
 } from "@/stores/composer/composer-run-settings-store";
 import {
+  launchSettingsPending,
+  showsAnotherPick,
   withoutDefaultAccount,
+  type ComposerToolbarStore,
   type ComposerToolbarStoreState,
 } from "@/stores/composer/composer-toolbar-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -243,6 +247,7 @@ import {
 const EMPTY_STRINGS: ReadonlyArray<string> = [];
 const THREAD_FOLDERS_NEED_UPDATE_HINT =
   "Update Traycer on this computer to start a thread in other folders than its bot's.";
+const LOADING_MODELS_HINT = "Loading models…";
 /** What a thread's picker holds until its bot's folders are read. */
 const UNREAD_BOT_WORKSPACE = emptyLandingDraftWorkspaceSnapshot();
 const EMPTY_WORKSPACE_SOURCE: WorkspaceFoldersSource = {
@@ -1900,16 +1905,45 @@ function useDraftToolbar(input: {
     toolbarStore.setState({
       onExplicitPick: (pick: Partial<ChatRunSettings>) => {
         pickSettings(pick);
+        // The person's own pick, never the agent shown in its place.
+        const toolbar = toolbarStore.getState();
         void recordDraftPick(
           initial,
           pick,
-          buildChatRunSettings(toolbarStore.getState()),
+          withoutDefaultAccount(buildChatRunSettings(toolbar), toolbar),
         ).catch(saveFailed);
       },
     });
     return () => toolbarStore.setState({ onExplicitPick: undefined });
   }, [initial, isTopLevelBot, pickSettings, saveFailed, toolbarStore]);
   return { toolbarStore, bot, settingsPending, carriedSettingsPending };
+}
+
+/** What of the agent shown holds Send, and the reason to say. */
+function useShownAgentGate(input: {
+  readonly draft: ChatDraft;
+  readonly toolbarStore: ComposerToolbarStore;
+  readonly hostClient: HostClient<HostRpcRegistry> | null;
+  readonly settingsPending: boolean;
+  readonly active: boolean;
+}) {
+  const { draft, toolbarStore, hostClient, settingsPending, active } = input;
+  const harnessId = useStore(toolbarStore, (s) => s.selection.harnessId);
+  const listPending = useStore(toolbarStore, (s) =>
+    launchSettingsPending(s, !settingsPending),
+  );
+  // A message that already went out is sent again as it was.
+  const modelsPending = listPending && draft.submission === null;
+  const packGate = useProviderPackGateForClient(
+    hostClient,
+    settingsPending ? null : harnessId,
+    active,
+  );
+  return {
+    modelsPending,
+    packBlocked: packGate.blocked,
+    hint: packGate.hint ?? (modelsPending ? LOADING_MODELS_HINT : null),
+  };
 }
 
 interface PreparedWorkspaceSend {
@@ -2128,7 +2162,13 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     readPendingEdit: local.readPendingEdit,
   });
   const selection = useStore(toolbarStore, (s) => s.selection);
-  const picking = useStore(toolbarStore, (s) => s.pendingSettingsEmit);
+  const agentGate = useShownAgentGate({
+    draft,
+    toolbarStore,
+    hostClient,
+    settingsPending,
+    active,
+  });
   useComposerPickerItems({
     pickerStore,
     hostClient,
@@ -2182,19 +2222,26 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     [expanded, setExpanded],
   );
   useSentBox(draft.id, sent, editorRef, local);
-  const canSubmit = readyToSend(draft, local.content, held || pending, problem);
   // What Send would start the chat with is known, and may start it.
   const launchReady = [
-    !picking,
+    !agentGate.modelsPending,
     !carriedSettingsPending,
     !poolUnavailable,
     workspaceCanStart,
   ].every(Boolean);
-  const canSendOpening =
-    canSubmit &&
-    launchReady &&
-    draft.submission === null &&
-    !(place.away && settingsPending);
+  const mayLaunch = [
+    launchReady,
+    !agentGate.packBlocked,
+    !(place.away && settingsPending),
+  ].every(Boolean);
+  const canSubmit = readyToSend({
+    draft,
+    content: local.content,
+    held: held || pending,
+    problem,
+    mayLaunch,
+  });
+  const canSendOpening = canSubmit && draft.submission === null;
   const prestart = useChatDraftPrestart({
     draft,
     hostId: activeHostId,
@@ -2328,6 +2375,8 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
           pickerStore.getState().knownSlashCommands,
         ),
         settings,
+        // Until the bot's settings are read, the agent shown is a default's.
+        showsAnotherPick: !settingsPending && showsAnotherPick(toolbarState),
         threadIsAway: place.away,
         workspaceMode: sendWorkspaceMode,
         worktreeIntent: sendWorktreeIntent,
@@ -2409,6 +2458,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       draft={draft}
       problem={problem}
       retry={submit}
+      canRetry={canSubmit}
       pending={pending}
       retryMove={draft.transfer !== null ? transferRecovery.move : null}
       moving={transferRecovery.holder !== null}
@@ -2448,7 +2498,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         settingsPending={settingsPending}
         editorReadOnly={false}
         attachmentPending={held}
-        workspaceDisabledHint={workspaceDisabledHint}
+        workspaceDisabledHint={workspaceDisabledHint ?? agentGate.hint}
         placeholder={thread === null ? BOT_PLACEHOLDER : THREAD_PLACEHOLDER}
         turnStarting={sent}
         // A retry sends the first press's message again, as it was set then.
@@ -2676,13 +2726,24 @@ function BotFoldersNotice(props: { readonly retry: (() => void) | null }) {
   );
 }
 
-function readyToSend(
-  draft: ChatDraft,
-  content: JsonContent,
-  held: boolean,
-  problem: string | null,
-): boolean {
+/** Whether the message may go out, from Send or from Retry. */
+function readyToSend({
+  draft,
+  content,
+  held,
+  problem,
+  mayLaunch,
+}: {
+  draft: ChatDraft;
+  content: JsonContent;
+  held: boolean;
+  problem: string | null;
+  mayLaunch: boolean;
+}): boolean {
   if (held || problem) return false;
+  // One that already went out is sent again as it was, so what the box would
+  // start a chat with doesn't hold it.
+  if (draft.submission === null && !mayLaunch) return false;
   if (draft.issue) return draft.issue.retryable;
   return contentIsSubmittable(content) || draft.browserAnnotations.length > 0;
 }
@@ -2749,6 +2810,7 @@ function DraftNotice({
   draft,
   problem,
   retry,
+  canRetry,
   pending,
   retrySave,
   retryMove,
@@ -2757,6 +2819,7 @@ function DraftNotice({
   draft: ChatDraft;
   problem: string | null;
   retry: () => void;
+  canRetry: boolean;
   pending: boolean;
   retrySave: () => void;
   retryMove: (() => void) | null;
@@ -2773,7 +2836,9 @@ function DraftNotice({
   let issueAction = null;
   if (issue) {
     issueAction = issue.retryable ? (
-      <Button onClick={retry}>Retry</Button>
+      <Button disabled={!canRetry} onClick={retry}>
+        Retry
+      </Button>
     ) : (
       <Button
         onClick={() =>

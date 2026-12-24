@@ -8,7 +8,7 @@ import {
 } from "./sandbox-setup-image-status";
 import type { SavedSetupActions } from "./use-saved-setup-actions";
 
-interface ImageActionProps {
+export interface ImageActionProps {
   /** The saved setup, as a sentence names it: "v4" or "this setup". */
   readonly name: string;
   readonly image: SandboxSetupImageStatus["kind"];
@@ -16,18 +16,17 @@ interface ImageActionProps {
   readonly inUse: boolean;
   readonly usual: SandboxSetupBuildRun | null;
   readonly narrow: boolean;
+  readonly actions: SavedSetupActions;
 }
 
 /** The Image row's buttons: the build's log, and what an editor can do next. */
-export function SandboxSetupBuildControls(
-  props: ImageActionProps & {
-    /** `null` for a build that has no log. */
-    readonly onOpenLog: (() => void) | null;
-    /** `null` for a viewer who can only read the log. */
-    readonly actions: SavedSetupActions | null;
-  },
-) {
-  const { onOpenLog, actions } = props;
+export function SandboxSetupBuildControls(props: {
+  /** `null` for a build that has no log. */
+  readonly onOpenLog: (() => void) | null;
+  /** `null` where the log is all there is to offer. */
+  readonly edit: ImageActionProps | null;
+}) {
+  const { onOpenLog, edit } = props;
   return (
     <>
       {onOpenLog === null ? null : (
@@ -37,19 +36,18 @@ export function SandboxSetupBuildControls(
             onPress: onOpenLog,
             working: false,
             disabled: false,
+            offReason: null,
           }}
           variant="outline"
           className={undefined}
         />
       )}
-      {actions === null ? null : <ImageAction {...props} actions={actions} />}
+      {edit === null ? null : <ImageAction {...edit} />}
     </>
   );
 }
 
-function ImageAction(
-  props: ImageActionProps & { readonly actions: SavedSetupActions },
-) {
+function ImageAction(props: ImageActionProps) {
   const { image, actions, usual, narrow } = props;
   switch (image) {
     case "queued":
@@ -62,6 +60,7 @@ function ImageAction(
               onPress: actions.cancel,
               working: actions.sending === "cancel",
               disabled: actions.sending !== null,
+              offReason: null,
             }}
             variant="ghost"
             className={undefined}
@@ -85,6 +84,7 @@ function ImageAction(
               onPress: actions.build,
               working: actions.sending === "build",
               disabled: actions.sending !== null,
+              offReason: null,
             }}
             variant="outline"
             className={undefined}

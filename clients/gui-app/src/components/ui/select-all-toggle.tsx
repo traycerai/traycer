@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { KeyboardEventHandler, ReactNode } from "react";
 import { Check, Minus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -17,6 +17,8 @@ export function SelectAllToggle(props: {
    * swaps to "Deselect all" when the bulk scope is fully selected.
    */
   readonly actionLabel?: string;
+  /** Settings › Secrets hands focus here while Enter may still be held. */
+  readonly onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
   /** Optional keyboard hint shown after the label (Sweep: `A`). */
   readonly shortcut?: string;
 }): ReactNode {
@@ -49,6 +51,7 @@ export function SelectAllToggle(props: {
           data-testid={props.testId}
           disabled={props.disabled || props.selectableCount === 0}
           onClick={props.onToggle}
+          onKeyDown={props.onKeyDown}
           // The checked fill (`mixed` included) is `outline`'s own
           // `aria-checked:` state, keyed off the attribute already set above.
           className="h-7"

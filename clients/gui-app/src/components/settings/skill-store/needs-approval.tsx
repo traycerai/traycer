@@ -37,7 +37,7 @@ import {
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
-  NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW,
+  NO_OWN_HOST_FOR_AGENT_REVIEW,
   authorName,
   competingChangePhrase,
   formatNaturalList,
@@ -505,7 +505,7 @@ function AdminNeedsApprovalHeader(props: {
     : "Select all waiting changes";
   const noComputerReason =
     !props.bulkBusy && !props.agentAvailable
-      ? NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW
+      ? NO_OWN_HOST_FOR_AGENT_REVIEW
       : null;
   const agentTooltip =
     noComputerReason ?? (props.bulkBusy ? null : "Review with an agent");
@@ -821,7 +821,7 @@ function BulkSettleConfirmDialog(props: {
   const spec = bulkConfirmSpec(props.kind, props.rows);
   const noComputerReason =
     !props.pending && !props.agentAvailable
-      ? NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW
+      ? NO_OWN_HOST_FOR_AGENT_REVIEW
       : null;
   const focusAfterClose = useFocusAfterClose();
 

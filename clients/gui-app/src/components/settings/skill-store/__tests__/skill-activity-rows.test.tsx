@@ -6,6 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { SINCE_SEEN } from "@/lib/skill-store/skill-activity";
+import {
+  OWN_LOOK,
+  mascotMarkup,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { TEAM_PICK } from "./skill-list-world";
 import {
   ENVIRONMENT_ID,
@@ -16,11 +20,14 @@ import {
   activitySkill,
   byBot,
   byBotChat,
+  byWorkerOf,
   byPerson,
   bySource,
   diffLines,
   mountSkillsPageForPick,
+  pullRequestEvent,
   skillDecision,
+  spriteIn,
   unmountSkillsPage,
   whenQueryState,
 } from "./skill-store-test-support";
@@ -123,6 +130,69 @@ describe("Activity's runs of saves", () => {
       ["notes", "Edited 3 times", "Scribe"],
       ["between", "Edited", "Scribe"],
       ["checks", "Created and edited", "Dana"],
+    ]);
+  });
+
+  it("joins a bot's own saves with its workers' into one run, and the saves of workers with no known bot by their task", async () => {
+    const workerOfScribe = (chatId: string) => byWorkerOf(scribe, { chatId });
+    // The two tasks share a title, and are still two tasks.
+    const underNoBot = (taskId: string, chatId: string) =>
+      byAgent({
+        botChatId: null,
+        botName: null,
+        taskName: "Release 2.1",
+        taskId,
+        chatId,
+      });
+    const table = await openSeenActivity(new SkillStoreShell(), {
+      skills: [
+        activitySkill({
+          skillId: "notes",
+          changes: [
+            activityChange({ at: today(11, 30), by: workerOfScribe("chat-a") }),
+            activityChange({ at: today(11, 20), by: scribe }),
+            activityChange({ at: today(11, 10), by: workerOfScribe("chat-b") }),
+          ],
+        }),
+        activitySkill({
+          skillId: "guide",
+          changes: [
+            activityChange({
+              at: today(10, 50),
+              by: underNoBot("task-1", "chat-a"),
+            }),
+            activityChange({
+              at: today(10, 40),
+              by: underNoBot("task-1", "chat-b"),
+            }),
+          ],
+        }),
+        activitySkill({
+          skillId: "checks",
+          changes: [
+            activityChange({
+              at: today(10, 30),
+              by: underNoBot("task-1", "chat-a"),
+            }),
+            activityChange({
+              at: today(10, 20),
+              by: underNoBot("task-2", "chat-b"),
+            }),
+          ],
+        }),
+      ],
+      decisions: [],
+    });
+
+    expect(
+      rowsOf(table)
+        .map(readRow)
+        .map(({ name, happened, who }) => [name, happened, who]),
+    ).toEqual([
+      ["notes", "Edited 3 times", "Scribe"],
+      ["guide", "Edited 2 times", "Release 2.1"],
+      ["checks", "Edited", "Release 2.1"],
+      ["checks", "Edited", "Release 2.1"],
     ]);
   });
 
@@ -311,8 +381,13 @@ describe("Activity's runs of saves", () => {
       says: "Edited",
     },
     {
-      what: "the saves of a worker the reader can't open",
-      by: byAgent({ chatId: "chat-hidden", name: null }),
+      what: "the saves of a worker whose bot the reader can't open",
+      by: byAgent({ botName: null }),
+      says: "Edited",
+    },
+    {
+      what: "the saves of a worker with no known bot in a task the reader can't open",
+      by: byAgent({ botChatId: null, botName: null, taskName: null }),
       says: "Edited",
     },
   ])("never joins $what", async ({ by, says }) => {
@@ -366,6 +441,82 @@ describe("Activity's runs of saves", () => {
         (happened) => happened !== "Change declined from Scout",
       ),
     ).toEqual(saves);
+  });
+});
+
+describe("who Activity says made a thread's or a worker's change", () => {
+  it("names its bot, or its task where no bot is known, in Who with that sign, after what an admin decided, and on a pull request", async () => {
+    const releaseBot = byBotChat("chat-release", "Release bot", OWN_LOOK);
+    const scribeWorker = byAgent({});
+    const shell = new SkillStoreShell();
+    answerPeriod(shell, {
+      readAt: Date.now(),
+      seenUpTo: Date.now(),
+      skills: [
+        activitySkill({
+          skillId: "by-worker",
+          changes: [
+            activityChange({
+              at: today(11, 30),
+              by: byWorkerOf(releaseBot, {}),
+            }),
+          ],
+        }),
+        activitySkill({
+          skillId: "by-loose-worker",
+          changes: [
+            activityChange({
+              at: today(11, 20),
+              by: byAgent({
+                botChatId: null,
+                botName: null,
+                taskName: "Release 2.1",
+              }),
+            }),
+          ],
+        }),
+      ],
+      decisions: [
+        skillDecision({
+          at: today(11, 10),
+          kind: "change",
+          outcome: "accepted",
+          skillId: "decided",
+          askedBy: scribeWorker,
+        }),
+      ],
+      pullRequests: [
+        pullRequestEvent({
+          at: today(11, 0),
+          kind: "raised",
+          number: 7,
+          skillId: null,
+          name: "proposed",
+          by: scribeWorker,
+        }),
+      ],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+
+    const table = await openActivity(userEvent.setup());
+
+    const rows = rowsOf(table);
+    expect(
+      rows.map(readRow).map(({ name, happened, who }) => [name, happened, who]),
+    ).toEqual([
+      ["by-worker", "Edited", "Release bot"],
+      ["by-loose-worker", "Edited", "Release 2.1"],
+      ["decided", "Change accepted from Scribe", "Ada"],
+      ["proposed", "Pull request #7 raised", "Proposed by Scribe"],
+    ]);
+    const [worker, loose] = rows.map(
+      (each) => within(each).getAllByRole("cell")[2],
+    );
+    expect(spriteIn(worker, "chat-release")).toBe(
+      mascotMarkup("chat-release", OWN_LOOK, "xs"),
+    );
+    expect(loose.querySelector(".lucide-layers")).not.toBeNull();
+    expect(loose.querySelector(".lucide-bot")).toBeNull();
   });
 });
 

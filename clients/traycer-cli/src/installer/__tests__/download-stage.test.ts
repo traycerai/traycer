@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -7,15 +8,20 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { platform as osPlatform } from "node:os";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { c as tarCreate } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DataRootResolution } from "@traycer/protocol/config/data-root";
 import type { AttemptRecoveryEvidenceObservation } from "../../host/update-recovery-evidence";
@@ -91,7 +97,17 @@ vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => {
 
 // What reached the disk and what moved, in order: a `sync:<path>` once a
 // flush returned, a `rename:<from>><to>` once a rename did.
-const disk = vi.hoisted(() => ({ events: [] as string[] }));
+// `freeBytes` is what the volume says is free, `null` for the real answer;
+// `askedAt` lists where it was asked. A flush of a path that ends in
+// `fullAt` finds the disk full.
+const disk = vi.hoisted(() => ({
+  events: [] as string[],
+  freeBytes: null as number | null,
+  askedAt: [] as string[],
+  fullAt: null as string | null,
+  // While this folder exists, nothing is free.
+  takenUpBy: null as string | null,
+}));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -100,10 +116,24 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       const handle = await actual.open(...args);
       const sync = handle.sync.bind(handle);
       handle.sync = async () => {
+        const path = String(args[0]);
+        if (disk.fullAt !== null && path.endsWith(disk.fullAt)) {
+          disk.askedAt.push(path);
+          disk.takenUpBy = dirname(path);
+          throw Object.assign(new Error("ENOSPC: simulated"), {
+            code: "ENOSPC",
+          });
+        }
         await sync();
         disk.events.push(`sync:${String(args[0])}`);
       };
       return handle;
+    },
+    statfs: async (path: string) => {
+      if (disk.freeBytes === null) return actual.statfs(path);
+      disk.askedAt.push(path);
+      const takenUp = disk.takenUpBy !== null && existsSync(disk.takenUpBy);
+      return { bavail: takenUp ? 0 : disk.freeBytes, bsize: 1 };
     },
     rename: async (...args: Parameters<typeof actual.rename>) => {
       await actual.rename(...args);
@@ -553,12 +583,186 @@ describe("downloadAndStageHost", () => {
     // make a "the slot was released" check succeed without a release.
     lastFakeArchivePath = "";
     disk.events = [];
+    disk.freeBytes = null;
+    disk.askedAt = [];
+    disk.fullAt = null;
+    disk.takenUpBy = null;
   });
 
   afterEach(() => {
     rmSync(sandboxRoot, { recursive: true, force: true });
     rmSync(archiveTmpDir, { recursive: true, force: true });
     recoveryEvidenceMock.observe.mockReset();
+  });
+
+  // The fake's archive is a bare executable, which needs no unpacking room.
+  // This one hands over a compressed archive of it.
+  function compressedArchiveClient(version: string): RegistryClient {
+    const base = fakeRegistryClient({
+      latest: version,
+      versions: [{ version, yanked: false }],
+      downloadGate: null,
+      onDownloadStart: null,
+    });
+    return {
+      ...base,
+      async downloadAndVerify(entry, asset, onProgress) {
+        const downloaded = await base.downloadAndVerify(
+          entry,
+          asset,
+          onProgress,
+        );
+        const dir = dirname(downloaded.archivePath);
+        const archivePath = join(dir, "host.tar.gz");
+        await tarCreate({ file: archivePath, cwd: dir, gzip: true }, [
+          executableBasename(),
+        ]);
+        renameSync(`${downloaded.archivePath}.owner`, `${archivePath}.owner`);
+        rmSync(downloaded.archivePath);
+        lastFakeArchivePath = archivePath;
+        return { ...downloaded, archivePath };
+      },
+    };
+  }
+
+  it.each([
+    {
+      when: "there is no room to unpack the download",
+      fill: (): void => {
+        disk.freeBytes = 7;
+      },
+      client: (): RegistryClient => compressedArchiveClient("1.5.0"),
+    },
+    {
+      when: "the disk fills while the unpacked files are flushed",
+      fill: (): void => {
+        disk.freeBytes = 7;
+        disk.fullAt = executableBasename();
+      },
+      client: (): RegistryClient =>
+        fakeRegistryClient({
+          latest: "1.5.0",
+          versions: [{ version: "1.5.0", yanked: false }],
+          downloadGate: null,
+          onDownloadStart: null,
+        }),
+    },
+  ])(
+    "stages nothing and keeps nothing of the download when $when",
+    async ({ fill, client }) => {
+      await writeInstall("1.0.0", {});
+      const installed = snapshotTree(installDirFor(ENV));
+      fill();
+
+      await expect(
+        downloadAndStageHost({
+          environment: ENV,
+          versionRequest: null,
+          automatic: false,
+          onProgress: noopProgress,
+          registryClient: client(),
+          onWillDownload: null,
+          beforeExtract: async () => {},
+          ownAttempt: null,
+        }),
+      ).rejects.toMatchObject({
+        code: "E_HOST_DISK_FULL",
+        // What is free once the refused try has gone, not while it is there.
+        details: { freeBytes: 7 },
+      });
+
+      expect(existsSync(stagedDirFor(ENV))).toBe(false);
+      // The first place asked, or the file flushed, is in the temp folder.
+      const asked = disk.askedAt[0];
+      const tempDir = disk.fullAt === null ? asked : dirname(asked);
+      expect(tempDir).not.toBe(hostHomeFor(ENV));
+      expect(existsSync(tempDir)).toBe(false);
+      expect(existsSync(lastFakeArchivePath)).toBe(false);
+      expect(snapshotTree(installDirFor(ENV))).toEqual(installed);
+    },
+  );
+
+  it.each([
+    {
+      damage: "cut short",
+      apply: (program: string) => truncateSync(program, 1),
+      message: "(1 of ",
+    },
+    {
+      damage: "changed without a change of its length",
+      apply: (program: string) =>
+        writeFileSync(program, readFileSync(program).fill("#", 0, 1)),
+      message: "is not the one in the archive",
+    },
+  ])(
+    "stages nothing when the unpacked program is $damage before its checksum is taken",
+    async ({ apply, message }) => {
+      await writeInstall("1.0.0", {});
+      const realOpen = fsPromises.open;
+      let damaged = false;
+      const open = vi
+        .spyOn(fsPromises, "open")
+        .mockImplementation(async (path, flags, mode) => {
+          const handle = await realOpen(path, flags, mode);
+          if (!damaged && basename(String(path)) === executableBasename()) {
+            damaged = true;
+            const close = handle.close.bind(handle);
+            handle.close = async () => {
+              await close();
+              apply(String(path));
+            };
+          }
+          return handle;
+        });
+
+      try {
+        await expect(
+          downloadAndStageHost({
+            environment: ENV,
+            versionRequest: null,
+            automatic: false,
+            onProgress: noopProgress,
+            registryClient: compressedArchiveClient("1.5.0"),
+            onWillDownload: null,
+            // From here on, the next file opened is the one being unpacked. The
+            // library imports `open` by name; this hands it the stand-in.
+            beforeExtract: async () => syncBuiltinESMExports(),
+            ownAttempt: null,
+          }),
+        ).rejects.toMatchObject({
+          code: "E_HOST_INSTALL_FAILED",
+          message: expect.stringContaining(message),
+        });
+      } finally {
+        open.mockRestore();
+        syncBuiltinESMExports();
+      }
+
+      expect(damaged).toBe(true);
+      expect(existsSync(stagedDirFor(ENV))).toBe(false);
+    },
+  );
+
+  it("stages a compressed download with the checksum of its program", async () => {
+    await writeInstall("1.0.0", {});
+
+    await downloadAndStageHost({
+      environment: ENV,
+      versionRequest: null,
+      automatic: false,
+      onProgress: noopProgress,
+      registryClient: compressedArchiveClient("1.5.0"),
+      onWillDownload: null,
+      beforeExtract: async () => {},
+      ownAttempt: null,
+    });
+
+    expect(await readHostStagedRecordAt(stagedDirFor(ENV))).toMatchObject({
+      version: "1.5.0",
+      executableSha256: createHash("sha256")
+        .update(readFileSync(join(stagedDirFor(ENV), executableBasename())))
+        .digest("hex"),
+    });
   });
 
   it("throws E_HOST_NOT_INSTALLED when no host is installed", async () => {

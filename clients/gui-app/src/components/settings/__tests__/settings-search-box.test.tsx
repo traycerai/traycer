@@ -2,16 +2,10 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { publishSettingsSurface } from "@/components/settings/__tests__/settings-surface-fixture";
 import { SettingsSearch } from "@/components/settings/settings-search-box";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
-
-const navigateToSettingsSectionMock = vi.hoisted(() => vi.fn());
-
-// The navigator reaches for the modal bridge or the router; which one is not
-// this suite's concern — only that a selection asks for the right section.
-vi.mock("@/lib/settings-navigation", () => ({
-  navigateToSettingsSection: navigateToSettingsSectionMock,
-}));
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 
 /** The box with its query owned by a parent, as the rail owns it. */
 function Harness(): ReactNode {
@@ -39,7 +33,12 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  navigateToSettingsSectionMock.mockClear();
+  setSystemTabModalApi(null);
+  useSettingsSearchStore.setState({
+    query: "",
+    pendingReveal: null,
+    handoffPending: false,
+  });
   Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
@@ -104,12 +103,17 @@ describe("<SettingsSearch /> keyboard exposure", () => {
 describe("<SettingsSearch /> focus under the pointer", () => {
   it("keeps focus on the combobox after a result is clicked", async () => {
     const user = userEvent.setup();
+    const setSection = vi.fn();
+    publishSettingsSurface(setSection);
     render(<Harness />);
     await user.type(combobox(), "theme");
 
     await user.click(screen.getAllByRole("option")[0]);
 
-    expect(navigateToSettingsSectionMock).toHaveBeenCalled();
+    expect(setSection).toHaveBeenCalled();
+    expect(useSettingsSearchStore.getState().pendingReveal?.section).toBe(
+      setSection.mock.calls[0]?.[0],
+    );
     expect(document.activeElement).toBe(combobox());
     // ...so the keyboard still drives the list.
     await user.keyboard("{ArrowDown}");
@@ -196,6 +200,8 @@ describe("<SettingsSearch /> selection", () => {
   it("arms a page-top reveal for a page result, not just a navigation", () => {
     // Navigating to the section already on screen moves nothing, so a page
     // result needs a request of its own.
+    const setSection = vi.fn();
+    publishSettingsSurface(setSection);
     render(<Harness />);
     type("keybindings");
     expect(screen.getAllByRole("option")[0].textContent).toContain(
@@ -204,22 +210,27 @@ describe("<SettingsSearch /> selection", () => {
 
     fireEvent.keyDown(combobox(), { key: "Enter" });
 
-    expect(navigateToSettingsSectionMock).toHaveBeenCalledWith("keybindings");
+    expect(setSection).toHaveBeenCalledExactlyOnceWith("keybindings");
     expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
       section: "keybindings",
       anchor: null,
+      place: null,
     });
   });
 
   it("arms an anchored reveal for a row result", () => {
+    const setSection = vi.fn();
+    publishSettingsSurface(setSection);
     render(<Harness />);
     type("panel animations");
 
     fireEvent.keyDown(combobox(), { key: "Enter" });
 
+    expect(setSection).toHaveBeenCalledExactlyOnceWith("appearance");
     expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
       section: "appearance",
       anchor: "appearance-panel-animations",
+      place: null,
     });
   });
 });

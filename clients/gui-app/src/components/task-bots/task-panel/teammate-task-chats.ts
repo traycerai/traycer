@@ -1,4 +1,3 @@
-import type { ChatParentKind } from "@traycer/protocol/host/epic/chat-records";
 import type {
   CloudChatSummaryV13,
   CloudChatSummaryV14,
@@ -115,16 +114,14 @@ function knownUnwritten(chat: CloudChatSummaryV14): boolean {
  */
 export function teammateTaskBots(
   rows: ReadonlyArray<CloudChatSummaryV14>,
-  task: {
-    /** See `cloudChatRoles`. */
-    readonly heldParentKind: (
-      chat: CloudChatSummaryV13,
-    ) => ChatParentKind | null;
-  },
   /** The task's records, by {@link cloudChatRowKey} and {@link chatOnHostKey}. */
   recorded: ReadonlySet<string>,
 ): ReadonlyArray<TeammateTaskBot> {
-  const roles = cloudChatRoles({ rows, ...task, ownChatIds: [] });
+  const roles = cloudChatRoles({
+    rows,
+    heldParentKind: () => null,
+    ownChatIds: [],
+  });
   const threadsByBot = cloudThreadsByBot(
     rows.filter((chat) => !chat.isArchived),
   );

@@ -183,18 +183,6 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => ({
   getImageBytes: imageStore.getImageBytes,
 }));
 
-// The gates' own reads are covered by their hook tests; here the modal's use
-// of their answers is what is under test.
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({
-    blocked: testState.agentGateNotice !== null,
-    hint:
-      testState.agentGateNotice === null
-        ? null
-        : testState.agentGateNotice.message,
-    notice: testState.agentGateNotice,
-  }),
-}));
 vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => {
   // One object across renders, as the compiled hook returns on unchanged inputs.
   const signInCheck = {
@@ -234,8 +222,6 @@ type StagedHandoffInput = Parameters<typeof useStagedSandboxHandoff>[0];
 const testState = vi.hoisted(() => ({
   /** What the modal hands its workspace controls to stage a sandbox with. */
   sandboxStaging: null as SandboxStagingSurface | null,
-  /** What a sandbox host's agent gate says about the agent picked. */
-  agentGateNotice: null as ComposerHostNoticeState | null,
   /** What the staged send's catalogue check says: `null` lets it through. */
   stagedNotice: null as ComposerHostNoticeState | null,
   beforeStagedSend: vi.fn<() => Promise<ComposerHostNoticeState | null>>(),
@@ -1101,7 +1087,6 @@ afterEach(() => {
   testState.workspaceReady = true;
   testState.stagedSendInput = null;
   testState.stagedHandoffInput = null;
-  testState.agentGateNotice = null;
   testState.stagedNotice = null;
   testState.sandboxStaging = null;
   testState.bodyMounts = 0;
@@ -1178,42 +1163,8 @@ function deferred<T>(): {
   return { promise, resolve, reject };
 }
 
-describe("new-conversation modal refusals at Send", () => {
-  const SENTENCE =
-    "Traycer Inference setup failed - not enough disk space. Free some space, then retry.";
-
-  function refusal(onAction: () => void, message: string, label: string) {
-    return {
-      kind: "refused" as const,
-      message,
-      action: { label, onAction },
-    };
-  }
-
-  it("refuses an agent that cannot run on the sandbox host with the Providers link, creating nothing and keeping the draft", () => {
-    const openProviders = vi.fn();
-    testState.agentGateNotice = refusal(
-      openProviders,
-      SENTENCE,
-      "Open Personal's Providers",
-    );
-    renderModal(null);
-
-    act(() => {
-      testState.bodySubmit?.();
-    });
-
-    const notice = screen.getByTestId("composer-host-notice");
-    expect(notice.textContent).toContain(SENTENCE);
-    expect(testState.createChat).not.toHaveBeenCalled();
-    expect(draftSurvived()).toBe(true);
-    expect(testState.onSubmitted).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByTestId("composer-host-notice-action"));
-    expect(openProviders).toHaveBeenCalledTimes(1);
-  });
-
-  it("hands the same staged send over when the agent is signed in", async () => {
+describe("new-conversation modal send to a staged sandbox", () => {
+  it("hands a staged send over with no refusal", async () => {
     renderModal(null);
     act(() => {
       useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);

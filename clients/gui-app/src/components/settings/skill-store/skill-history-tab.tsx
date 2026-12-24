@@ -38,10 +38,13 @@ import {
   type SavedByAgent,
   type SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
-import { authorName } from "@/lib/skill-store/skill-store-words";
+import {
+  authorName,
+  ownerEnvironmentName,
+} from "@/lib/skill-store/skill-store-words";
 import { AuthorPicture } from "./author-picture";
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
-import { useComparedChange } from "./skill-version-change";
+import { shiftLine, useComparedChange } from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
 import { unavailableAria } from "./unavailable-aria";
 import { useViewerLock } from "./viewer-lock";
@@ -297,9 +300,8 @@ function OpenInChat(props: { readonly agent: SavedByAgent }): ReactNode {
 }
 
 /**
- * What History says of the chosen entry: a removal or a restore, which it
- * was; a version, what it changed, with "Restore this version" beside it
- * where `restore` allows.
+ * What the chosen entry did to the skill, with "Restore this version" beside
+ * it where `restore` allows.
  */
 function ChosenEntry(props: {
   readonly environmentId: string;
@@ -309,12 +311,6 @@ function ChosenEntry(props: {
   readonly restore: RestoreTarget | null;
 }): ReactNode {
   const { entry } = props;
-  if (entry.event !== null)
-    return (
-      <p className="text-muted-foreground">
-        {HISTORY_EVENTS[entry.event].said}
-      </p>
-    );
   const confirmStopsFollowing =
     props.restore !== null &&
     props.restore.confirmStopsFollowing &&
@@ -324,8 +320,7 @@ function ChosenEntry(props: {
       environmentId={props.environmentId}
       skillId={props.skillId}
       owner={props.owner}
-      beforeVersion={entry.beforeVersion}
-      version={entry.version}
+      entry={entry}
       action={
         props.restore === null ? null : (
           <RestoreThisVersion
@@ -342,38 +337,54 @@ function ChosenEntry(props: {
   );
 }
 
-/** What the chosen entry changed against its preceding shared version. */
+/**
+ * The chosen entry beside the shared version before it, under a line that says
+ * what it did besides its files. A removal takes the whole text away and a
+ * restore brings one, so a removed version counts as empty on either side.
+ */
 function EntryComparison(props: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly owner: SkillOwner;
-  readonly beforeVersion: string | null;
-  readonly version: string;
+  readonly entry: HistoryEntry;
   readonly action: ReactNode;
 }): ReactNode {
+  const { entry } = props;
   const compared = useComparedChange({
     environmentId: props.environmentId,
     skillId: props.skillId,
-    beforeVersion: props.beforeVersion,
-    afterVersion: props.version,
+    beforeVersion: entry.beforeVersion,
+    afterVersion: entry.version,
     keepPlaces: false,
   });
+  const shift =
+    compared.kind === "read"
+      ? shiftLine(compared.change, ownerEnvironmentName(props.owner))
+      : null;
+  const said = entry.event === null ? shift : HISTORY_EVENTS[entry.event].said;
   return (
-    <SkillVersionComparison
-      environmentId={props.environmentId}
-      skill={{ skillId: props.skillId, owner: props.owner }}
-      compared={compared}
-      headings={HISTORY_DIFF_HEADINGS}
-      movedAs="sentence"
-      readFailed={READ_SKILL_FAILED}
-      // A server from before History marked removals draws one as a version,
-      // and a removal is never one to go back to.
-      action={
-        compared.kind === "read" && !compared.change.gone ? props.action : null
-      }
-      entryFileWhole
-      onDrawn={undefined}
-    />
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      {said === null ? null : (
+        <p className="shrink-0 text-muted-foreground">{said}</p>
+      )}
+      <SkillVersionComparison
+        environmentId={props.environmentId}
+        skill={{ skillId: props.skillId, owner: props.owner }}
+        compared={compared}
+        headings={HISTORY_DIFF_HEADINGS}
+        movedAs={null}
+        readFailed={READ_SKILL_FAILED}
+        // A server from before History marked removals draws one as a version,
+        // and a removal is never one to go back to.
+        action={
+          compared.kind === "read" && !compared.change.gone
+            ? props.action
+            : null
+        }
+        entryFileWhole
+        onDrawn={undefined}
+      />
+    </div>
   );
 }
 

@@ -295,7 +295,7 @@ it resolved exactly what `useHostClient()` resolves.)
 SCOPED one, not the app-wide one. A binding re-provided by a host-scoped panel
 names its host (`HostRuntimeBinding.hostId`), and every consumer below it —
 `useHostClient()`, `useAddressableHostId()`, the wrappers above — resolves to
-that host. Twelve surfaces re-provide — ten through `useScopedHostBinding`,
+that host. Thirteen surfaces re-provide — eleven through `useScopedHostBinding`,
 plus the two governed exceptions it lists. Resolve a binding through
 `lib/host/binding-host-client.ts` and never inline
 `hostClient.createRequesterForHostId(...)` beside a separately-read host id:
@@ -340,7 +340,7 @@ segment and both must move with it.
 
 **Deliberate exception — dictation.** `useDictationAvailability` and
 `useVoiceDictation` use the computer serving the app, even in a composer
-pinned elsewhere. They refuse a sandbox. The routing table's `selected-host` route
+pinned elsewhere. The routing table's `selected-host` route
 (`clients/shared/host-client/host-rpc-routing.ts`) enforces the unary half
 for every requester. They describe the person at the keyboard, not the run:
 `speech.dictate` streams live microphone audio and `speech.ensureModel`

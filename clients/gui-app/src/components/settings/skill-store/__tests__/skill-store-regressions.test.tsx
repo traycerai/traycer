@@ -462,7 +462,13 @@ function restoringProposal(fields: Partial<ListedSkill>): SkillStoreShell {
       ...fields,
     }),
   ];
-  goneVersion(shell, "v-gone");
+  // A removal keeps the files it removed, and a review still shows all of a
+  // bring-back as added.
+  shell.addVersion(
+    "v-gone",
+    { "SKILL.md": "brought back\n" },
+    { name: "notes", gone: true },
+  );
   shell.addVersion(
     "w-back",
     { "SKILL.md": "brought back\n" },

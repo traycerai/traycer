@@ -23,10 +23,8 @@ const captured = vi.hoisted(() => ({
   toolbarStore: null as ComposerToolbarStore | null,
 }));
 
-// A chat composer on a sandbox host refuses an unrunnable agent at Send;
-// nothing in this suite sits on one, nor on a resting sandbox's chat.
+// A resting sandbox's chat can be refused at Send; nothing here is one.
 vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
   useRestingSandboxAgentGate: () => ({
     blocked: false,
     hint: null,

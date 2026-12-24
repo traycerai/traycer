@@ -48,6 +48,7 @@ function boardActions(store: CanvasLayoutStorePort): CanvasNodeActions {
     navigation: {},
     resize: ignore,
     setNoteText: ignore,
+    removeNote: ignore,
     updateNote: ignore,
     growNoteHeight: ignore,
     editingNote: null,

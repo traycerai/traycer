@@ -98,6 +98,7 @@ import {
   completeLandingDraftDelete,
   isLandingDraftRetirementKey,
   landingDraftIsRetired,
+  landingDraftIsRetiredByList,
   landingDraftMayRestore,
   landingDraftPresentation,
   listedDraftsAllowedToRestore,
@@ -5798,10 +5799,17 @@ function filterOmittedDrafts(
 /**
  * Remove the visible rows of drafts a receipt retired, without acknowledging
  * a pending host delete: the owner receipt still routes reconnect retries.
+ * `mainRetiredIds` is the complete list main sent, or `null` for a caller
+ * without one, which asks about each draft.
  */
-export function dropRetiredLandingDrafts(): void {
+export function dropRetiredLandingDrafts(
+  mainRetiredIds: ReadonlySet<string> | null,
+): void {
   const removable = (id: string): boolean =>
-    !confirmingDrafts.has(id) && landingDraftIsRetired(id);
+    !confirmingDrafts.has(id) &&
+    (mainRetiredIds === null
+      ? landingDraftIsRetired(id)
+      : landingDraftIsRetiredByList(id, mainRetiredIds));
   const state = useLandingDraftStore.getState();
   const retired = state.drafts.filter((draft) => removable(draft.id));
   const omittedDrafts = filterOmittedDrafts(
@@ -5810,8 +5818,8 @@ export function dropRetiredLandingDrafts(): void {
   );
   if (retired.length === 0 && omittedDrafts === state.omittedDrafts) return;
   for (const draft of retired) {
-    if (desktopLandingDraftIsDelivered(draft.id))
-      draftRuntimeRegistry.flush(draft.id);
+    // On the desktop a retired draft is one main holds as delivered.
+    if (desktopLandingSends()) draftRuntimeRegistry.flush(draft.id);
     pruneRecoveryDraft(draft.id);
     draftRuntimeRegistry.close(draft.id);
   }
@@ -5830,6 +5838,6 @@ if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (!isLandingDraftRetirementKey(event.key) || event.newValue === null)
       return;
-    dropRetiredLandingDrafts();
+    dropRetiredLandingDrafts(null);
   });
 }
