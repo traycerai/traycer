@@ -61,7 +61,11 @@ const EMBED_SCROLL_SOURCE = `(() => {
   };
   watch(globalThis);
   addEventListener("touchstart", (event) => {
-    if (!event.isTrusted || event.touches.length !== 1) return;
+    if (!event.isTrusted) return;
+    if (event.touches.length > 1) {
+      report("joined");
+      return;
+    }
     const { clientX, clientY } = event.touches[0];
     const places = new Map();
     for (const node of event.composedPath()) {
@@ -126,6 +130,9 @@ export class EmbedScroll {
   private sessionId: string | undefined;
   /** How far the page has told of the gesture, in this order. */
   private told: "nothing" | "landed" | "taken" | "scrolling" = "nothing";
+  /** How many fingers the page has told of. */
+  private landed = 0;
+  private isPairTaken = false;
   /** By number, the last place each finger was told at truly. */
   private origins: ReadonlyMap<number, DesktopTouchPoint> = new Map();
   private clock: { readonly at: number; readonly told: number } | null = null;
@@ -175,14 +182,38 @@ export class EmbedScroll {
   begin(sessionId: string | undefined): void {
     this.sessionId = sessionId;
     this.told = "nothing";
+    this.landed = 0;
+    this.isPairTaken = false;
     this.origins = new Map();
     this.clock = null;
+  }
+
+  /** The same page is about to hear the gesture's fingers land once more. */
+  landAnew(): void {
+    this.begin(this.sessionId);
+  }
+
+  /** Whether Chromium took the gesture's fingers from their page. */
+  hasTaken(): boolean {
+    return this.told === "taken" || this.told === "scrolling";
+  }
+
+  /**
+   * Whether it took two together, which it does only if the page, and every
+   * one around it, leaves a pinch to the browser.
+   */
+  hasTakenPair(): boolean {
+    return this.isPairTaken;
   }
 
   bindingCalled(sessionId: string, params: Record<string, unknown>): void {
     if (params["name"] !== EMBED_SCROLL_BINDING || sessionId !== this.sessionId)
       return;
     const { payload } = params;
+    if (payload === "landed" || payload === "joined") {
+      this.landed += 1;
+      this.isPairTaken = false;
+    } else if (payload === "taken") this.isPairTaken = this.landed > 1;
     // A busy page can still be telling of the gesture before this one.
     if (payload === "landed") this.told = "landed";
     else if (payload === "taken" && this.told === "landed") this.told = "taken";

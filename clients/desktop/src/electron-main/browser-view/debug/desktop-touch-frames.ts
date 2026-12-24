@@ -341,6 +341,11 @@ export class DesktopTouchFrames {
     }
   }
 
+  /** Whether the embedded page under both fingers leaves a pinch to the tab. */
+  isEmbedPinchFree(): boolean {
+    return this.embedScroll.hasTakenPair();
+  }
+
   /** What to send, in order, for a step whose `points` are the page's own. */
   takeStep(
     type: DesktopTouchEventType,
@@ -349,20 +354,23 @@ export class DesktopTouchFrames {
     seconds: number | null,
     density: number,
   ): readonly DesktopTouchStep[] {
-    const told = this.embedScroll.tell(
-      type,
-      points.map((point) => ({
-        ...point,
-        id: numbers.get(point.id) ?? point.id,
-      })),
-      seconds,
-      density,
+    const numbered = points.map((point) => ({
+      ...point,
+      id: numbers.get(point.id) ?? point.id,
+    }));
+    // Once Chromium scrolls, it asks the page nothing about a second finger.
+    const isAnew =
+      type === "touchStart" &&
+      numbered.length === 2 &&
+      this.embedScroll.hasTaken();
+    if (isAnew) this.embedScroll.landAnew();
+    const told = this.embedScroll.tell(type, numbered, seconds, density);
+    const steps = isAnew
+      ? this.fingers.landAnew(told.points)
+      : this.fingers.take(type, told.points);
+    return steps.map((step) =>
+      told.seconds === null ? step : { ...step, timestamp: told.seconds },
     );
-    return this.fingers
-      .take(type, told.points)
-      .map((step) =>
-        told.seconds === null ? step : { ...step, timestamp: told.seconds },
-      );
   }
 
   async plan(input: DesktopTouchInput): Promise<DesktopTouchPlan> {
