@@ -124,6 +124,8 @@ const state = vi.hoisted(() => ({
   builds: [] as SandboxSetupBuild[],
   logPages: new Map<string | null, SandboxSetupBuildLogPage>(),
   logReads: [] as Array<string | null>,
+  /** Non-null: a log read answers only once the returned promise resolves. */
+  logReadGate: null as (() => Promise<void>) | null,
   approved: null as SandboxSetupSettings["approved"],
   windowsSettings: null as SandboxSetupSettings | null,
   running: null as SandboxSetupSettings["running"],
@@ -511,11 +513,13 @@ function makeSetupAuth() {
     ) => {
       state.logReads.push(before);
       const value = state.logPages.get(before);
-      return Promise.resolve(
+      const reply =
         value === undefined
           ? { kind: "unavailable" as const }
-          : { kind: "ok" as const, value },
-      );
+          : { kind: "ok" as const, value };
+      return state.logReadGate === null
+        ? Promise.resolve(reply)
+        : state.logReadGate().then(() => reply);
     },
   };
 }
@@ -619,6 +623,7 @@ beforeEach(() => {
   state.history = [];
   state.logPages.clear();
   state.logReads.length = 0;
+  state.logReadGate = null;
   state.taskRows.clear();
   for (const [
     index,
@@ -791,7 +796,7 @@ function renderSettingsWithFailedApproval(
       </QueryClientProvider>
     </TestRouterProvider>,
   );
-  return { approvedFailure, environmentId };
+  return { approvedFailure, environmentId, client };
 }
 
 function openMenu(trigger: HTMLElement): HTMLElement {
@@ -905,6 +910,57 @@ describe("sandbox setup build failure in Settings", () => {
       kind: "new",
       configuration: { kind: "personal" },
       shape: { os: "linux" },
+    });
+  });
+
+  it("opens the fix draft when the build leaves the shown rows before its log is read", async () => {
+    state.logPages.set(null, {
+      text: "system step failed\n",
+      before: null,
+      detail: null,
+    });
+    const readStarted = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    state.logReadGate = () => {
+      readStarted.resolve();
+      return answer.promise;
+    };
+    const { approvedFailure, environmentId, client } =
+      renderSettingsWithFailedApproval("script", null, null);
+    const [fixedMenu] = await findBuildMenus("Linux");
+    fireEvent.click(
+      within(openMenu(fixedMenu)).getByRole("menuitem", {
+        name: "Fix with an agent",
+      }),
+    );
+    await readStarted.promise;
+
+    state.builds = [
+      ...[11, 10, 9, 8, 7].map((at) => ({
+        ...approvedFailure,
+        buildId: `newer-${at}`,
+        startedAt: at,
+        endedAt: at,
+      })),
+      ...state.builds,
+    ];
+    await refetchAndRender(client, {
+      queryKey: sandboxSetupQueryKeys.environment(
+        "viewer-creator",
+        environmentId,
+      ),
+    });
+    expect(fixedMenu.isConnected).toBe(false);
+
+    const draftOpened = nextActiveDraft();
+    answer.resolve();
+    await draftOpened;
+    expect(state.logReads).toEqual([null]);
+    const { drafts } = useLandingDraftStore.getState();
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0].sandboxSetupFixFile).toMatchObject({
+      versionId: approvedFailure.versionId,
+      buildId: approvedFailure.buildId,
     });
   });
 

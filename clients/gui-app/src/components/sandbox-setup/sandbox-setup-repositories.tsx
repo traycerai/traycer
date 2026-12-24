@@ -50,7 +50,7 @@ export function SandboxSetupRepositories(props: {
       place(platform.settings.approved?.repositories ?? [], "Build failed");
   if (rows.size === 0) return null;
   return (
-    <SandboxSetupRows title="Repositories">
+    <SandboxSetupRows title="Repositories" columns={null}>
       {[...rows.entries()]
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([key, { name, state }]) => (
@@ -63,7 +63,7 @@ export function SandboxSetupRepositories(props: {
               {name}
             </span>
             <span className="flex shrink-0 items-center gap-2">
-              <SandboxSetupDot tone={repositoryTones[state]} />
+              <SandboxSetupDot tone={repositoryTones[state]} label={null} />
               {state}
             </span>
           </li>

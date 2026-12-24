@@ -12,23 +12,25 @@ import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys
 
 const fixPrompt = "The build of this environment's setup failed. Fix it.";
 
+interface SandboxSetupFix {
+  /** The press that fixes a build; null while no task can be opened for it. */
+  readonly fixFor: (build: SandboxSetupBuild) => (() => void) | null;
+  readonly pendingBuildId: string | null;
+  readonly failedBuildId: string | null;
+}
+
 /**
  * Opens a new task that fixes a failed build, with the build's log attached.
- * `fix` is null while no task can be opened for the build's platform.
+ * The task opens only if the caller is still mounted once the log is ready. A
+ * caller runs one fix at a time: a second press drops the first one's task.
  */
 export function useFixSandboxSetup(input: {
   readonly environmentId: string;
-  readonly build: SandboxSetupBuild;
   readonly beforeFixOpen: (() => void) | null;
-}): {
-  readonly fix: (() => void) | null;
-  readonly isPending: boolean;
-  readonly isError: boolean;
-} {
-  const { environmentId, build, beforeFixOpen } = input;
+}): SandboxSetupFix {
+  const { environmentId, beforeFixOpen } = input;
   const { auth } = useSandboxSetupIdentity();
   const openFor = useOpenSandboxSetupDraft(environmentId, beforeFixOpen);
-  const open = openFor(build.os);
   const fix = usePressCapturedMutation(
     () => {
       if (auth === null) throw new Error("Could not load setup.");
@@ -36,7 +38,7 @@ export function useFixSandboxSetup(input: {
     },
     {
       mutationKey: sandboxSetupQueryKeys.action(environmentId, "fix"),
-      mutationFn: async (_input: void, auth) => {
+      mutationFn: async (build: SandboxSetupBuild, auth) => {
         const cloud = auth.environmentCloud();
         const source = {
           environmentId,
@@ -62,14 +64,15 @@ export function useFixSandboxSetup(input: {
     },
   );
   return {
-    fix:
-      open === null
-        ? null
-        : () =>
-            fix.mutate(undefined, {
-              onSuccess: (attachment) => open(fixPrompt, null, attachment),
-            }),
-    isPending: fix.isPending,
-    isError: fix.isError,
+    fixFor: (build) => {
+      const open = openFor(build.os);
+      if (open === null) return null;
+      return () =>
+        fix.mutate(build, {
+          onSuccess: (attachment) => open(fixPrompt, null, attachment),
+        });
+    },
+    pendingBuildId: fix.isPending ? fix.variables.buildId : null,
+    failedBuildId: fix.isError ? fix.variables.buildId : null,
   };
 }

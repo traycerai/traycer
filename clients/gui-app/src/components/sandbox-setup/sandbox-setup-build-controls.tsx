@@ -40,8 +40,10 @@ function FixSandboxSetup(props: {
   readonly build: SandboxSetupBuild;
   readonly beforeFixOpen: (() => void) | null;
 }) {
-  const { fix, isPending, isError } = useFixSandboxSetup(props);
+  const { fixFor, pendingBuildId, failedBuildId } = useFixSandboxSetup(props);
+  const fix = fixFor(props.build);
   if (fix === null) return null;
+  const isPending = pendingBuildId !== null;
   return (
     <>
       <Button
@@ -54,7 +56,7 @@ function FixSandboxSetup(props: {
         Fix with an agent
         {isPending ? <SandboxSetupWorking /> : null}
       </Button>
-      {isError ? <SandboxSetupError operation="load" /> : null}
+      {failedBuildId === null ? null : <SandboxSetupError operation="load" />}
     </>
   );
 }

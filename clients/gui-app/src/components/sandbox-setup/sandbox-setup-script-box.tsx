@@ -125,7 +125,7 @@ function ImageStatus(props: {
       data-testid="sandbox-setup-image-status"
       className="order-last flex min-h-8 min-w-0 basis-full items-center gap-2 px-3 text-ui-sm @min-[40rem]/setup:order-none @min-[40rem]/setup:basis-auto"
     >
-      {tone === null ? null : <SandboxSetupDot tone={tone} />}
+      {tone === null ? null : <SandboxSetupDot tone={tone} label={null} />}
       <span
         className={cn(
           tone === null && "text-muted-foreground",

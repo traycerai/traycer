@@ -27,7 +27,16 @@ import {
 import { SandboxSetupDot, SandboxSetupRows } from "./sandbox-setup-rows";
 import { SandboxSetupWorking } from "./sandbox-setup-version-card";
 
-const shownAtFirst = 5;
+/** How many builds show at first, and how many each "Show older" adds. */
+const shownAtOnce = 5;
+
+/*
+ * The list owns the columns, so every row's time, status and cost sit on the
+ * same lines whatever their lengths: dot, time, system, status, cost, menu.
+ * Narrow, the system and the cost drop under the time and the status.
+ */
+const listColumns =
+  "grid grid-cols-[auto_minmax(0,1fr)_auto_auto] gap-x-3 @min-[40rem]/setup:grid-cols-[auto_minmax(max-content,1fr)_minmax(0,5fr)_auto_auto_auto]";
 
 export interface UseSetupBuildInput {
   readonly buildId: string;
@@ -49,18 +58,21 @@ export function SandboxSetupBuilds(props: {
   readonly beforeFixOpen: (() => void) | null;
 }) {
   const { useBuild } = props;
-  const [showOlder, setShowOlder] = useState(false);
+  const [shownCount, setShownCount] = useState(shownAtOnce);
   const { userId } = useSandboxSetupIdentity();
+  // Held here, not in a row: the build being fixed can leave the shown rows
+  // before its log is ready, and its task still opens.
+  const { fixFor, pendingBuildId, failedBuildId } = useFixSandboxSetup(props);
   const builds = props.platforms
     .flatMap((platform) =>
       platform.builds.map((build) => ({ build, platform })),
     )
     .sort((a, b) => buildTime(b.build) - buildTime(a.build));
   if (builds.length === 0) return null;
-  const shown = showOlder ? builds : builds.slice(0, shownAtFirst);
+  const shown = builds.slice(0, shownCount);
   return (
     <>
-      <SandboxSetupRows title="Builds">
+      <SandboxSetupRows title="Builds" columns={listColumns}>
         {shown.map(({ build, platform }) => {
           const { settings, runningBuild } = platform;
           const inUse = build.buildId === runningBuild?.buildId;
@@ -76,8 +88,9 @@ export function SandboxSetupBuilds(props: {
               now={props.now}
               approver={approverName(settings.history, build, userId)}
               inUse={inUse}
-              canFix={canFix}
-              beforeFixOpen={props.beforeFixOpen}
+              onFix={canFix ? fixFor(build) : null}
+              pendingFixId={pendingBuildId}
+              fixFailed={failedBuildId === build.buildId}
               onUse={
                 settings.canEdit && build.state === "built" && !inUse
                   ? () =>
@@ -92,18 +105,22 @@ export function SandboxSetupBuilds(props: {
           );
         })}
         {shown.length < builds.length ? (
-          <li className="flex justify-center p-2">
+          <li className="col-span-full flex justify-center p-2">
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() => setShowOlder(true)}
+              onClick={() => setShownCount((count) => count + shownAtOnce)}
             >
               Show older
             </Button>
           </li>
         ) : null}
       </SandboxSetupRows>
+      {failedBuildId === null ||
+      shown.some(({ build }) => build.buildId === failedBuildId) ? null : (
+        <SandboxSetupError operation="load" />
+      )}
       {useBuild.failed ? <SandboxSetupError operation="save" /> : null}
     </>
   );
@@ -132,16 +149,18 @@ const outcomes: Readonly<
     SetupBuildOutcome,
     {
       readonly tone: "success" | "destructive" | "quiet";
-      readonly tag: string | null;
+      readonly name: string;
+      /** The row shows the name; without it, only a screen reader hears it. */
+      readonly tagged: boolean;
     }
   >
 > = {
-  queued: { tone: "quiet", tag: null },
-  building: { tone: "quiet", tag: "Building" },
-  built: { tone: "success", tag: null },
-  failed: { tone: "destructive", tag: "Failed" },
-  replaced: { tone: "quiet", tag: "Replaced" },
-  stopped: { tone: "quiet", tag: null },
+  queued: { tone: "quiet", name: "Queued", tagged: false },
+  building: { tone: "quiet", name: "Building", tagged: true },
+  built: { tone: "success", name: "Built", tagged: false },
+  failed: { tone: "destructive", name: "Failed", tagged: true },
+  replaced: { tone: "quiet", name: "Replaced", tagged: true },
+  stopped: { tone: "quiet", name: "Stopped", tagged: false },
 };
 
 interface BuildRowProps {
@@ -150,8 +169,9 @@ interface BuildRowProps {
   readonly now: number;
   readonly approver: string | null;
   readonly inUse: boolean;
-  readonly canFix: boolean;
-  readonly beforeFixOpen: (() => void) | null;
+  readonly onFix: (() => void) | null;
+  readonly pendingFixId: string | null;
+  readonly fixFailed: boolean;
   readonly onUse: (() => void) | null;
   readonly pendingUseId: string | null;
 }
@@ -160,57 +180,43 @@ function BuildRow(props: BuildRowProps) {
   const { build, now } = props;
   const [logOpen, setLogOpen] = useState(false);
   const outcome = setupBuildOutcome(build);
-  const { tone, tag } = outcomes[outcome];
+  const { tone, name, tagged } = outcomes[outcome];
   const os = platformName(build.os);
   const at = build.endedAt ?? build.startedAt;
-  const time = at === null ? null : formatRelativeTimestamp(at, now);
-  const queued = outcome === "queued";
-  const menu = {
-    label:
-      at === null
-        ? `Actions for the ${os} build`
-        : `Actions for the ${os} build from ${relativeTimeInSentence(at, now)}`,
-    onUse: props.onUse,
-    pendingUseId: props.pendingUseId,
-    using: props.pendingUseId === build.buildId,
-    onOpenLog: () => setLogOpen(true),
-  };
+  const waiting = outcome === "queued" && at === null;
   return (
-    <li className="grid min-h-12 grid-cols-[1rem_minmax(0,1fr)_auto_1.75rem] items-center gap-x-3 py-2 ps-4 pe-2.5 @min-[40rem]/setup:grid-cols-[1rem_7.5rem_minmax(0,1fr)_auto_6rem_1.75rem]">
-      <span className="flex justify-self-center">
-        <SandboxSetupDot tone={tone} />
+    <li className="col-span-full grid min-h-12 grid-cols-subgrid items-center py-2 ps-4 pe-2.5">
+      <span className="flex size-4 items-center justify-center">
+        <SandboxSetupDot tone={tone} label={tagged || waiting ? null : name} />
       </span>
       <span className="truncate font-medium">
-        {time ?? (queued ? "Queued" : null)}
+        {at === null ? null : formatRelativeTimestamp(at, now)}
+        {waiting ? name : null}
       </span>
       <span className="col-start-2 row-start-2 truncate text-ui-xs text-muted-foreground @min-[40rem]/setup:col-start-3 @min-[40rem]/setup:row-start-1 @min-[40rem]/setup:text-ui-sm">
         {os}
         {props.approver === null ? null : ` · by ${props.approver}`}
       </span>
-      <span
-        className={cn(
-          "col-start-3 row-start-1 justify-self-end text-ui-xs font-medium @min-[40rem]/setup:col-start-4",
-          props.inUse && "text-success-foreground",
-          tone === "destructive" && "text-destructive",
-        )}
-      >
-        {props.inUse ? "In use" : tag}
-      </span>
+      <BuildStatus outcome={outcome} inUse={props.inUse} />
       <span className="col-start-3 row-start-2 text-end text-ui-xs text-muted-foreground tabular-nums @min-[40rem]/setup:col-start-5 @min-[40rem]/setup:row-start-1 @min-[40rem]/setup:text-ui-sm">
-        {queued || outcome === "building"
+        {outcome === "queued" || outcome === "building"
           ? "—"
           : `${formatCredits(build.costMillicredits)} credits`}
       </span>
-      {props.canFix ? (
-        <FixableBuildMenu
-          environmentId={props.environmentId}
-          build={build}
-          beforeFixOpen={props.beforeFixOpen}
-          menu={menu}
-        />
-      ) : (
-        <BuildMenu {...menu} fix={null} fixing={false} />
-      )}
+      <BuildMenu
+        label={menuName(os, at, now)}
+        buildId={build.buildId}
+        onFix={props.onFix}
+        pendingFixId={props.pendingFixId}
+        onUse={props.onUse}
+        pendingUseId={props.pendingUseId}
+        onOpenLog={() => setLogOpen(true)}
+      />
+      {props.fixFailed ? (
+        <div className="col-span-full ps-7">
+          <SandboxSetupError operation="load" />
+        </div>
+      ) : null}
       {logOpen ? (
         <SandboxSetupLogDialog
           environmentId={props.environmentId}
@@ -222,42 +228,42 @@ function BuildRow(props: BuildRowProps) {
   );
 }
 
-interface BuildMenuActions {
-  readonly label: string;
-  readonly onUse: (() => void) | null;
-  readonly pendingUseId: string | null;
-  readonly using: boolean;
-  readonly onOpenLog: () => void;
-}
-
-/** The menu of the one failed build a fix can start from. */
-function FixableBuildMenu(props: {
-  readonly environmentId: string;
-  readonly build: SandboxSetupBuild;
-  readonly beforeFixOpen: (() => void) | null;
-  readonly menu: BuildMenuActions;
+/** The outcome worth a word in the row, or that the build's image is in use. */
+function BuildStatus(props: {
+  readonly outcome: SetupBuildOutcome;
+  readonly inUse: boolean;
 }) {
-  const { fix, isPending, isError } = useFixSandboxSetup(props);
+  const { tone, name, tagged } = outcomes[props.outcome];
   return (
-    <>
-      <BuildMenu {...props.menu} fix={fix} fixing={isPending} />
-      {isError ? (
-        <div className="col-span-full ps-7">
-          <SandboxSetupError operation="load" />
-        </div>
-      ) : null}
-    </>
+    <span
+      className={cn(
+        "col-start-3 row-start-1 justify-self-end text-ui-xs font-medium @min-[40rem]/setup:col-start-4",
+        props.inUse && "text-success-foreground",
+        tone === "destructive" && "text-destructive",
+      )}
+    >
+      {props.inUse ? "In use" : null}
+      {tagged ? name : null}
+    </span>
   );
 }
 
-function BuildMenu(
-  props: BuildMenuActions & {
-    readonly fix: (() => void) | null;
-    readonly fixing: boolean;
-  },
-) {
-  const { fix, onUse } = props;
-  const working = props.using || props.fixing;
+function menuName(os: string, at: number | null, now: number): string {
+  const name = `Actions for the ${os} build`;
+  return at === null ? name : `${name} from ${relativeTimeInSentence(at, now)}`;
+}
+
+function BuildMenu(props: {
+  readonly label: string;
+  readonly buildId: string;
+  readonly onFix: (() => void) | null;
+  readonly pendingFixId: string | null;
+  readonly onUse: (() => void) | null;
+  readonly pendingUseId: string | null;
+  readonly onOpenLog: () => void;
+}) {
+  const { buildId, onFix, pendingFixId, onUse, pendingUseId } = props;
+  const working = pendingUseId === buildId || pendingFixId === buildId;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -273,17 +279,14 @@ function BuildMenu(
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-auto">
-        {fix === null ? null : (
-          <DropdownMenuItem disabled={props.fixing} onSelect={fix}>
+        {onFix === null ? null : (
+          <DropdownMenuItem disabled={pendingFixId !== null} onSelect={onFix}>
             <Bot aria-hidden />
             Fix with an agent
           </DropdownMenuItem>
         )}
         {onUse === null ? null : (
-          <DropdownMenuItem
-            disabled={props.pendingUseId !== null}
-            onSelect={onUse}
-          >
+          <DropdownMenuItem disabled={pendingUseId !== null} onSelect={onUse}>
             <Undo2 aria-hidden />
             Use this
           </DropdownMenuItem>

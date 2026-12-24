@@ -220,7 +220,7 @@ function SettingsWaiting(props: {
   );
   if (rows.length === 0) return null;
   return (
-    <SandboxSetupRows title="Waiting for you">
+    <SandboxSetupRows title="Waiting for you" columns={null}>
       {rows.map(({ entry, target, turnOnCount }) => (
         <SettingsWaitingRow
           key={entry.versionId}

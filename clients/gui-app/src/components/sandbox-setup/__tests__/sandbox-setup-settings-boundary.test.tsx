@@ -43,6 +43,7 @@ import type { ToolSegment } from "@/stores/composer/chat-store";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 import { createAppQueryClient } from "@/lib/query-client";
+import { formatCredits } from "@/lib/sandboxes/sandbox-pricing";
 import { StampedSandboxSetupProposal } from "../stamped-sandbox-setup-proposal";
 import { SandboxSetupOffer } from "../sandbox-setup-offer";
 import { SandboxSetupSettingsSection } from "../sandbox-setup-settings";
@@ -1173,6 +1174,70 @@ describe("sandbox setup Settings boundary", () => {
         build.failureKind === "replaced",
       );
     }
+  });
+
+  it("shows five builds, then five more for each press of Show older until none are left", async () => {
+    // Listed oldest first, so the order on screen is the list's own.
+    state.builds = Array.from({ length: 12 }, (_, index) => ({
+      ...proposalBuild({
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "built",
+        failureKind: null,
+      }),
+      buildId: `build-${index}`,
+      endedAt: index + 1,
+      costMillicredits: (index + 1) * 1000,
+    }));
+    renderSettings(queryClient());
+    const builds = within(
+      await screen.findByRole("region", { name: "Builds" }),
+    );
+    const rowMenus = () =>
+      builds.getAllByRole("button", { name: /^Actions for the / });
+    expect(rowMenus()).toHaveLength(5);
+
+    fireEvent.click(builds.getByRole("button", { name: "Show older" }));
+    expect(
+      builds.getAllByText(/ credits$/).map((cost) => cost.textContent),
+    ).toEqual(
+      [12, 11, 10, 9, 8, 7, 6, 5, 4, 3].map(
+        (credits) => `${formatCredits(credits * 1000)} credits`,
+      ),
+    );
+
+    fireEvent.click(builds.getByRole("button", { name: "Show older" }));
+    expect(rowMenus()).toHaveLength(12);
+    expect(builds.queryByRole("button", { name: "Show older" })).toBeNull();
+  });
+
+  it("announces a build outcome from its dot only when the row does not show it as text", async () => {
+    state.builds = (
+      [
+        { state: "failed", failureKind: "script", endedAt: 3 },
+        { state: "built", failureKind: null, endedAt: 2 },
+        { state: "failed", failureKind: "stopped", endedAt: 1 },
+      ] as const
+    ).map(({ endedAt, ...outcome }) => ({
+      ...proposalBuild({
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        ...outcome,
+      }),
+      endedAt,
+    }));
+    renderSettings(queryClient());
+    await screen.findByRole("region", { name: "Builds" });
+    const [failed, built, stopped] = buildRows();
+
+    expect(within(built).getByRole("img", { name: "Built" })).toBeTruthy();
+    expect(within(built).queryByText("Built")).toBeNull();
+    expect(within(stopped).getByRole("img", { name: "Stopped" })).toBeTruthy();
+    expect(within(stopped).queryByText("Stopped")).toBeNull();
+    expect(within(failed).getByText("Failed")).toBeTruthy();
+    expect(within(failed).queryByRole("img")).toBeNull();
   });
 
   it("uses the newest build across the Builds list and the stamped card", async () => {
