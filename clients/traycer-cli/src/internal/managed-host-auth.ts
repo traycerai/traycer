@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   readCliAuthModeSync,
@@ -142,6 +142,27 @@ async function readStoredHostAuth(
     }
   }
   return expired ?? (wrongHost ? "wrong-host" : null);
+}
+
+/**
+ * Whether the host's own credential files say a team owns this machine. A
+ * team's computer keeps its team file until it leaves the team, whatever the
+ * file holds, and the personal credential of whoever gave it to the team may
+ * still lie beside it, so that file is looked for first.
+ */
+export async function hostCredentialNamesTeam(): Promise<boolean> {
+  const teamFile = join(
+    hostHomeDir(config.environment),
+    "identity",
+    "team-credential.json",
+  );
+  const kept = await access(teamFile).then(
+    () => true,
+    () => false,
+  );
+  if (kept) return true;
+  const stored = await readStoredHostAuth(null, "stored-identity");
+  return stored?.identity.kind === "team";
 }
 
 /**
@@ -436,13 +457,18 @@ async function readManagedAccount(local: boolean): Promise<ManagedAccount> {
   }
 }
 
+/** `label` with anything that could move or end the printed line replaced. */
+export function printableLabel(label: string): string {
+  return label.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ");
+}
+
 function accountLine(account: ManagedAccount): string {
   if (account.status === "waiting") return MANAGED_CLI_WAITING;
   if (account.status === "stopped") return STOPPED;
   if (account.status === "unreachable") return MANAGED_CLI_RETRY;
   if (!("identity" in account)) return MANAGED_ACCOUNT_UNCONFIRMED;
   const { identity } = account;
-  const label = identity.label.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ");
+  const label = printableLabel(identity.label);
   const display = identity.kind === "team" ? `team ${label}` : label;
   return account.status === "stored-managed"
     ? `Stored Traycer account: ${display} (unverified).`
