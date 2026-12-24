@@ -171,6 +171,14 @@ describe("Add skill from a bot's table", () => {
     expect((await findListRow("deploy-notes")).className).toContain(
       "skill-row-added",
     );
+    expect(shell.writes()).toMatchObject([
+      {
+        kind: "create",
+        places: [
+          { kind: "bot", taskId: RELEASE_TASK_ID, chatId: "chat-release" },
+        ],
+      },
+    ]);
     expect(wholeListLink("Acme")?.parentElement?.textContent).toBe(
       "Skills in AcmeRelease bot",
     );
