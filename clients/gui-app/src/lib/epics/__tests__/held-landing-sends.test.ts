@@ -6,6 +6,7 @@ import {
   readdir,
   readFile,
   rename,
+  rm,
   rmdir,
   writeFile,
 } from "node:fs/promises";
@@ -1083,6 +1084,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     await writeFile(windowFile, beforeDelivery);
     const sendsFile = join(main.directory, "landing-sends.json");
     await rename(sendsFile, `${sendsFile}.saved`);
+    await rm(join(main.directory, "landing-sends-copy.json"));
     await mkdir(sendsFile);
     const relaunched = await startMain(main.directory);
     const preload = relaunched.openWindow("w1");
@@ -2513,6 +2515,7 @@ describe("desktop landing receipts and imported handoffs", () => {
 
     const sendsFile = join(initial.directory, "landing-sends.json");
     await rename(sendsFile, `${sendsFile}.saved`);
+    await rm(join(initial.directory, "landing-sends-copy.json"));
     await mkdir(sendsFile);
     const main = await startMain(initial.directory);
     const unsent = "host-only-unsent";
@@ -2543,6 +2546,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     mains.splice(mains.indexOf(first), 1);
     const path = join(first.directory, "landing-sends.json");
     await rename(path, `${path}.saved`);
+    await rm(join(first.directory, "landing-sends-copy.json"));
     await mkdir(path);
     const main = await startMain(first.directory);
     const reopened = await openWindow(main, { id: "w1", userId: ALICE, host });

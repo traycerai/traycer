@@ -9,6 +9,7 @@ import {
   readFileSync,
   renameSync,
   unlinkSync,
+  writeFileSync,
   writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -77,6 +78,8 @@ export interface UndeliveredSendsFs {
   readFile(path: string): string;
   /** Create, write and fsync. */
   writeFile(path: string, data: string): void;
+  /** Create and write, without fsync. */
+  writeUnforced(path: string, data: string): void;
   rename(from: string, to: string): void;
   syncDirectory(path: string): void;
   unlink(path: string): void;
@@ -97,6 +100,7 @@ export const nodeUndeliveredSendsFs: UndeliveredSendsFs = {
       closeSync(fd);
     }
   },
+  writeUnforced: (path, data) => writeFileSync(path, data, { mode: 0o600 }),
   rename: (from, to) => renameSync(from, to),
   syncDirectory: (path) => {
     // Windows cannot open a directory to sync it; its rename is already durable.

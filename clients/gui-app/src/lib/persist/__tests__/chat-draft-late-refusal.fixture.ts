@@ -20,7 +20,7 @@ import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-
 import { z } from "zod";
 import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import type { DesktopPerWindowSnapshot } from "@/lib/windows/types";
-import { mkdir, readFile, rename, rmdir } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
@@ -29,7 +29,10 @@ import {
   DesktopStateTestAuthSession,
   DesktopStateTestMain,
 } from "./desktop-state-test-bridge";
-import { LandingSendsTestMain } from "./landing-sends-test-main";
+import {
+  isLandingSendsFile,
+  LandingSendsTestMain,
+} from "./landing-sends-test-main";
 import { ManualSendsClock } from "./undelivered-sends-test-main";
 import {
   MESSAGE_CONTENT,
@@ -878,7 +881,7 @@ async function confirmWithUnreadSendLedger({
   const unavailable = vi
     .spyOn(ledger.fs, "readFile")
     .mockImplementation((path) => {
-      if (path === join(main.directory, "landing-sends.json"))
+      if (isLandingSendsFile(path))
         throw Object.assign(new Error("send ledger is unreadable"), {
           code: "EACCES",
         });
@@ -1845,6 +1848,7 @@ async function checkDisplacedClose({
   const parked = join(main.directory, "landing-sends-parked-on-close.json");
   if (scenario === "unread on close") {
     await rename(file, parked);
+    await rm(join(main.directory, "landing-sends-copy.json"));
     await mkdir(file);
     ledger.store.load();
     expect(
@@ -2086,6 +2090,7 @@ export function testLateRefusals(
       const parked = join(main.directory, "landing-sends-parked.json");
       if (scenario === "late ledger") {
         await rename(file, parked);
+        await rm(join(main.directory, "landing-sends-copy.json"));
         await mkdir(file);
       }
       const reopened = await LandingSendsTestMain.attachWithDraftAccount(

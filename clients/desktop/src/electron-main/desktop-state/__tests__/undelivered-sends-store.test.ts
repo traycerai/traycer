@@ -85,6 +85,10 @@ class FailingFs implements UndeliveredSendsFs {
     nodeUndeliveredSendsFs.writeFile(path, data);
   }
 
+  writeUnforced(path: string, data: string): void {
+    nodeUndeliveredSendsFs.writeUnforced(path, data);
+  }
+
   rename(from: string, to: string): void {
     if (this.failRenames) throw ioError("EIO");
     nodeUndeliveredSendsFs.rename(from, to);

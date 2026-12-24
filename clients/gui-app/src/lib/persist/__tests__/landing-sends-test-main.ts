@@ -45,6 +45,11 @@ const quietLogger: DesktopStateLogger = {
   error: () => undefined,
 };
 
+/** Whether main reads the landing sends from `path`: their file, or its copy. */
+export function isLandingSendsFile(path: string): boolean {
+  return /\/landing-sends(-copy)?\.json$/.test(path);
+}
+
 /** The landing sends' file work, failing whichever step a test names. */
 export class FaultyLandingSendsFs implements UndeliveredSendsFs {
   /** Writes the next calls fail, by step. */
@@ -60,6 +65,10 @@ export class FaultyLandingSendsFs implements UndeliveredSendsFs {
       throw new Error("disk full");
     }
     nodeUndeliveredSendsFs.writeFile(path, data);
+  }
+
+  writeUnforced(path: string, data: string): void {
+    nodeUndeliveredSendsFs.writeUnforced(path, data);
   }
 
   rename(from: string, to: string): void {

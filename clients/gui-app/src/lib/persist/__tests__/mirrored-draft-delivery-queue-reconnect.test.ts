@@ -8,7 +8,10 @@ import {
   reconnectWithQueue,
 } from "./mirrored-draft-delivery.fixture";
 import { expect, it, vi } from "vitest";
-import { FaultyLandingSendsFs } from "./landing-sends-test-main";
+import {
+  FaultyLandingSendsFs,
+  isLandingSendsFile,
+} from "./landing-sends-test-main";
 import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { address, base, target } from "./mirrored-draft-delivery-test-support";
 
@@ -51,7 +54,7 @@ it.each([
       ? vi
           .spyOn(FaultyLandingSendsFs.prototype, "readFile")
           .mockImplementation((path) => {
-            if (path.endsWith("/landing-sends.json"))
+            if (isLandingSendsFile(path))
               throw Object.assign(new Error("unreadable send ledger"), {
                 code: "EACCES",
               });

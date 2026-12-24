@@ -67,6 +67,10 @@ class DeniedReadFs implements UndeliveredSendsFs {
     nodeUndeliveredSendsFs.writeFile(path, data);
   }
 
+  writeUnforced(path: string, data: string): void {
+    nodeUndeliveredSendsFs.writeUnforced(path, data);
+  }
+
   rename(from: string, to: string): void {
     nodeUndeliveredSendsFs.rename(from, to);
   }

@@ -46,13 +46,16 @@ export function* replaceFile(file: CopiedFile, from: string): FileSteps {
   try {
     yield { kind: "rename", from, to: file.path };
   } catch (error) {
-    if (!file.copyOnly) {
-      const kept = yield* tried({ kind: "read", path: file.path });
-      if (kept !== null) yield* writeCopy(file, kept);
-    }
+    if (!file.copyOnly) yield* copyAgain(file);
     throw error;
   }
   file.copyOnly = false;
+}
+
+/** Copies the file as it stands on the disk. One that can't be read gets no copy. */
+export function* copyAgain(file: CopiedFile): FileSteps {
+  const text = yield* tried({ kind: "read", path: file.path });
+  if (text !== null) yield* writeCopy(file, text);
 }
 
 /** Writes the file's text to its copy. One that fails leaves no copy. */
@@ -69,6 +72,24 @@ export function* deleteFile(file: CopiedFile): FileSteps {
   yield { kind: "unlink", path: file.copyPath };
   yield { kind: "unlink", path: file.path };
   file.copyOnly = false;
+}
+
+/** Carries the steps out with file functions that return when they are done. */
+export function carryOutNow(
+  steps: FileSteps,
+  perform: (step: FileStep) => string | null,
+): void {
+  let next = steps.next(null);
+  while (next.done !== true) {
+    let text: string | null;
+    try {
+      text = perform(next.value);
+    } catch (error) {
+      next = steps.throw(error);
+      continue;
+    }
+    next = steps.next(text);
+  }
 }
 
 /** Carries the steps out, each once the one before it has ended. */

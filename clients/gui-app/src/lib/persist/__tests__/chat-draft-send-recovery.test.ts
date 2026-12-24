@@ -8,6 +8,7 @@ import {
 import { launchDesktopDraftWindow } from "./desktop-draft-window";
 import {
   FaultyLandingSendsFs,
+  isLandingSendsFile,
   LandingSendsTestMain,
 } from "./landing-sends-test-main";
 import { ManualSendsClock } from "./undelivered-sends-test-main";
@@ -77,7 +78,7 @@ it.each(["index read", "ledger read", "ledger write", "all writes"] as const)(
 
     const readFile = ledger.fs.readFile.bind(ledger.fs);
     const read = vi.spyOn(ledger.fs, "readFile").mockImplementation((path) => {
-      if (fault === "ledger read" && path.endsWith("/landing-sends.json"))
+      if (fault === "ledger read" && isLandingSendsFile(path))
         throw Object.assign(new Error("unreadable"), { code: "EACCES" });
       return readFile(path);
     });
@@ -143,7 +144,7 @@ it("replays one-time host delivery after the send ledger becomes readable", asyn
   const read = vi
     .spyOn(FaultyLandingSendsFs.prototype, "readFile")
     .mockImplementation((path) => {
-      if (path.endsWith("/landing-sends.json")) {
+      if (isLandingSendsFile(path)) {
         throw Object.assign(new Error("unreadable send ledger"), {
           code: "EACCES",
         });
@@ -201,7 +202,7 @@ it("keeps Send eligible for a restored draft that main served before a later sen
   expect(sends.store.retiredState(draftId)).toBe("live");
   const readFile = sends.fs.readFile.bind(sends.fs);
   const read = vi.spyOn(sends.fs, "readFile").mockImplementation((path) => {
-    if (path.endsWith("/landing-sends.json"))
+    if (isLandingSendsFile(path))
       throw Object.assign(new Error("unreadable"), { code: "EACCES" });
     return readFile(path);
   });

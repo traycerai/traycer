@@ -6,7 +6,7 @@ import {
   editedContent,
 } from "./mirrored-draft-delivery.fixture";
 import { expect, it } from "vitest";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { LandingSendsTestMain } from "./landing-sends-test-main";
 import { ManualSendsClock } from "./undelivered-sends-test-main";
@@ -296,7 +296,10 @@ it.each(["readable", "unread"])(
     await ledger.close();
     const path = join(main.directory, "landing-sends.json");
     const saved = await readFile(path, "utf8");
-    if (ledgerStatus === "unread") await writeFile(path, "{");
+    if (ledgerStatus === "unread") {
+      await writeFile(path, "{");
+      await rm(join(main.directory, "landing-sends-copy.json"));
+    }
     const clock = new ManualSendsClock();
     const restarted = await LandingSendsTestMain.attach(
       main.service,

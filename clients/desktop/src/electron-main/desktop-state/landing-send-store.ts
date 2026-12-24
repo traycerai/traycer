@@ -8,7 +8,7 @@ import type { LandingRecoveryUpgrade } from "@traycer-clients/shared/landing-dra
 import { z } from "zod";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { createHash, randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { hexHashesIn } from "../draft-images/draft-image-store";
 import {
   chatDraftRestoreClaimSchema,
@@ -73,18 +73,28 @@ import {
   type LandingDraftRetiredState,
   type LandingDraftRetirements,
 } from "./landing-draft-retirements";
+import {
+  carryOutNow,
+  copyAgain,
+  replaceFile,
+  writeCopy,
+  type CopiedFile,
+  type FileSteps,
+} from "./second-copy";
 import type {
   UndeliveredSendsClearFence,
   UndeliveredSendsFs,
 } from "./undelivered-sends-store";
 
 export const LANDING_SENDS_FILE_NAME = "landing-sends.json";
+const COPY_FILE_NAME = "landing-sends-copy.json";
 const TMP_FILE_NAME = `${LANDING_SENDS_FILE_NAME}.tmp`;
 /**
  * Files a Clear leaves to this store so delivery evidence survives it.
  */
 export const LANDING_SENDS_CLEARED_BY_STORE: ReadonlySet<string> = new Set([
   LANDING_SENDS_FILE_NAME,
+  COPY_FILE_NAME,
   TMP_FILE_NAME,
 ]);
 /** The record envelope `DesktopStateService` writes. */
@@ -101,7 +111,8 @@ type LandingSendWrite =
   | "resolve-delete-target"
   | "confirm-delete"
   | "prune"
-  | "clear";
+  | "clear"
+  | "restore-file";
 
 /** A retired draft and its outstanding host delete. */
 interface StoredDelivery {
@@ -300,7 +311,7 @@ const EMPTY_STATE: LandingSendsState = {
 
 /** Durable chat takes, draft retirements, and outstanding host deletes. */
 export class LandingSendStore {
-  private readonly path: string;
+  private readonly file: CopiedFile;
   private readonly tmpPath: string;
   private status: StoreStatus = { kind: "unread" };
   private readonly changeListeners = new Set<() => void>();
@@ -424,7 +435,11 @@ export class LandingSendStore {
   ) {
     this.resumedRecoveryReadyAt =
       options.clock.now() + HELD_LANDING_SEND_DEADLINE_MS;
-    this.path = join(options.directory, LANDING_SENDS_FILE_NAME);
+    this.file = {
+      path: join(options.directory, LANDING_SENDS_FILE_NAME),
+      copyPath: join(options.directory, COPY_FILE_NAME),
+      copyOnly: false,
+    };
     this.tmpPath = join(options.directory, TMP_FILE_NAME);
     this.stopLedger = options.ledger.onChange((change) => {
       if (change.kind === "cleared") this.acceptClear();
@@ -448,17 +463,11 @@ export class LandingSendStore {
     publish: boolean,
   ): void {
     if (this.pendingDirectorySync && !this.syncDirectory()) return;
-    let text: string | null;
-    try {
-      text = this.options.fs.readFile(this.path);
-    } catch (error) {
-      if (!isMissing(error)) {
-        this.hold("could not read the file", error);
-        return;
-      }
-      text = null;
+    const parsed = this.readList();
+    if (parsed.kind === "error") {
+      this.hold("could not read the file", parsed.error);
+      return;
     }
-    const parsed = parseFile(text, this.options.clock.now());
     if (parsed.kind === "newer") {
       this.hold("a newer build wrote this file", null);
       return;
@@ -519,6 +528,7 @@ export class LandingSendStore {
     this.settleLandingRecoveryWrites();
     this.settleReturnedChatDrafts();
     this.displacedDraftRevision++;
+    this.restoreFile();
     if (publish) {
       this.prune();
       this.emitRetirementChange();
@@ -526,11 +536,97 @@ export class LandingSendStore {
     }
   }
 
+  /** The list in the file, or in its copy when the file gives none. */
+  private readList(): ListRead {
+    const now = this.options.clock.now();
+    const text = this.readText(this.file.path);
+    const list = parseRead(text, now);
+    if (list.kind === "newer") return list;
+    const copyText = this.readText(this.file.copyPath);
+    if (list.kind === "ok" && text.kind === "text") {
+      this.file.copyOnly = false;
+      if (copyText.kind !== "text" || copyText.text !== text.text)
+        this.carryOut(writeCopy(this.file, text.text));
+      return list;
+    }
+    const copy = parseRead(copyText, now);
+    switch (copy.kind) {
+      case "missing":
+      case "unreadable":
+        return list.kind === "missing"
+          ? { kind: "ok", state: EMPTY_STATE, generation: 0 }
+          : list;
+      case "ok":
+        if (!this.file.copyOnly)
+          this.options.logger.warn(
+            "[landing-sends] could not use the file; using its copy",
+            { file: list.kind },
+          );
+        this.file.copyOnly = true;
+        return copy;
+      // One that can't be opened may hold the list.
+      case "error":
+      case "newer":
+        return copy;
+    }
+  }
+
+  private readText(path: string): TextRead {
+    try {
+      return { kind: "text", text: this.options.fs.readFile(path) };
+    } catch (error) {
+      return isMissing(error) ? { kind: "missing" } : { kind: "error", error };
+    }
+  }
+
+  /**
+   * Give the file the list its copy had. `false` while the copy is still the
+   * only good text.
+   */
+  private restoreFile(): boolean {
+    if (!this.file.copyOnly) return true;
+    return (
+      this.status.kind === "ready" &&
+      this.commitAtGeneration(
+        this.status.state,
+        "restore-file",
+        this.fileGeneration,
+      )
+    );
+  }
+
+  private carryOut(steps: FileSteps): void {
+    const fs = this.options.fs;
+    carryOutNow(steps, (step) => {
+      switch (step.kind) {
+        case "read":
+          return fs.readFile(step.path);
+        case "write":
+          fs.writeUnforced(step.path, step.data);
+          return null;
+        case "rename":
+          fs.rename(step.from, step.to);
+          return null;
+        case "unlink":
+          this.unlinkIfPresent(step.path);
+          return null;
+      }
+    });
+  }
+
+  private unlinkIfPresent(path: string): void {
+    try {
+      this.options.fs.unlink(path);
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
+  }
+
   /** Remove the account's sends while retaining outstanding delete receipts. */
   retireAccount(hash: string, fence: UndeliveredSendsClearFence): void {
     this.retiredAccounts.add(hash);
     if (this.status.kind !== "ready") this.loadWithFence(fence, false);
-    if (!this.removeRetiredSends(fence))
+    if (!this.removeRetiredSends(fence) || !this.restoreFile())
       throw new Error("landing send retirement is held");
     for (const [name, row] of this.heldChatSends) {
       if (
@@ -541,14 +637,13 @@ export class LandingSendStore {
         this.heldChatSends.delete(name);
       }
     }
-    // A failed write before rename can leave an older copy in the temp file.
-    try {
-      this.options.fs.unlink(this.tmpPath);
-    } catch (error) {
-      if (!isMissing(error)) throw error;
-    }
+    // A failed write before rename can leave an older list in the temp file,
+    // and a copy that could not be deleted then still holds the account's sends.
+    this.unlinkIfPresent(this.tmpPath);
+    this.unlinkIfPresent(this.file.copyPath);
     if (!this.syncDirectory())
       throw new Error("landing send retirement is not durable");
+    this.carryOut(copyAgain(this.file));
     this.emitRetirementChange();
     this.emit();
   }
@@ -3518,9 +3613,10 @@ export class LandingSendStore {
       what === "prune"
         ? scrubbed
         : boundRetirements(scrubbed, this.options.clock.now());
+    const text = fileText(next, generation);
     try {
-      this.options.fs.writeFile(this.tmpPath, fileText(next, generation));
-      this.options.fs.rename(this.tmpPath, this.path);
+      this.options.fs.writeFile(this.tmpPath, text);
+      this.carryOut(replaceFile(this.file, this.tmpPath));
     } catch (error) {
       const retries = this.writeFailures.get(what);
       if (retries === undefined) {
@@ -3539,6 +3635,7 @@ export class LandingSendStore {
       return false;
     }
     if (!this.syncDirectory()) return false;
+    this.carryOut(writeCopy(this.file, text));
     if (this.writeFailures.delete(what))
       this.options.logger.info("[landing-sends] saved again", { what });
     const previous = this.status.kind === "ready" ? this.status.state : null;
@@ -3579,7 +3676,7 @@ export class LandingSendStore {
 
   private syncDirectory(): boolean {
     try {
-      this.options.fs.syncDirectory(dirname(this.path));
+      this.options.fs.syncDirectory(this.options.directory);
       this.pendingDirectorySync = false;
       return true;
     } catch (error) {
@@ -3894,8 +3991,23 @@ type ParsedFile =
   | { readonly kind: "newer" }
   | { readonly kind: "unreadable"; readonly reason: string };
 
-function parseFile(text: string | null, now: number): ParsedFile {
-  if (text === null) return { kind: "ok", state: EMPTY_STATE, generation: 0 };
+type FailedRead = { readonly kind: "error"; readonly error: unknown };
+
+type TextRead =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "missing" }
+  | FailedRead;
+
+type ListRead = ParsedFile | FailedRead;
+
+function parseRead(
+  read: TextRead,
+  now: number,
+): ListRead | { readonly kind: "missing" } {
+  return read.kind === "text" ? parseFile(read.text, now) : read;
+}
+
+function parseFile(text: string, now: number): ParsedFile {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);

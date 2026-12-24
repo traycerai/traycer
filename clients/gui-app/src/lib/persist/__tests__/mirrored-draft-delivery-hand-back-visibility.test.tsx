@@ -1,9 +1,9 @@
-import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { LandingSendsRequest } from "@traycer-clients/shared/landing-send-operations";
 import type { ChatRestoreDraftTarget } from "@/hooks/chats/use-chat-restore-draft-target";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import { isLandingSendsFile } from "./landing-sends-test-main";
 import {
   harness,
   mirroredDraft,
@@ -187,12 +187,11 @@ it("held while the send ledger is unreadable: stays pending and unstated, then r
   await main.flush();
   const { act } = await import("@testing-library/react");
   await mountHandoffDriver(renderer, showing(address));
-  const ledgerFile = join(main.directory, "landing-sends.json");
   const read = ledger.fs.readFile.bind(ledger.fs);
   const unreadable = vi
     .spyOn(ledger.fs, "readFile")
     .mockImplementation((path) => {
-      if (path === ledgerFile)
+      if (isLandingSendsFile(path))
         throw Object.assign(new Error("send ledger is unreadable"), {
           code: "EACCES",
         });
