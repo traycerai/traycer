@@ -92,12 +92,13 @@ export function noteSavedText(saved: ChatDraft | undefined): void {
     boxes.set(saved.id, { ...box, taken: saved.content });
     return;
   }
-  const held = openedText(saved);
-  if (jsonValuesEqual(held, box.pressed)) return;
+  const { content, submission } = saved;
+  // The box showed all of it. A saved `later` is this window's own text.
+  if (textAfter(box.pressed, content) !== null) return;
   const unseen =
-    textAfter(held, box.pressed) ??
-    textAfter(held, saved.submission.typed ?? box.pressed) ??
-    held;
+    textAfter(content, box.pressed) ??
+    textAfter(content, submission.typed ?? box.pressed) ??
+    content;
   boxes.set(saved.id, { ...box, unseen });
 }
 
