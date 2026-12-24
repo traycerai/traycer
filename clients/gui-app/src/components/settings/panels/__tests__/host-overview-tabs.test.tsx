@@ -903,13 +903,9 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
         recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
         hostBindingMock.current = bindingWith(fixture.client);
         scopeOverrides.current = scopeFrom("host-a", fixture);
-        useSettingsSearchStore.setState({
-          pendingReveal: {
-            section: "host",
-            anchor: `host-overview-tab-${tab}`,
-            requestedAt: 1,
-          },
-        });
+        useSettingsSearchStore
+          .getState()
+          .requestReveal("host", `host-overview-tab-${tab}`);
         renderPanel();
 
         expect(activeTabTestId()).toBe(`host-overview-tab-${tab}`);
@@ -925,9 +921,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
         "host-overview-tab-secrets",
         "host-overview-tab-costs",
       ]) {
-        useSettingsSearchStore.setState({
-          pendingReveal: { section: "host", anchor, requestedAt: 1 },
-        });
+        useSettingsSearchStore.getState().requestReveal("host", anchor);
         const view = renderPanel();
         expect(activeTabTestId()).toBe("host-overview-tab-overview");
         view.unmount();
@@ -955,13 +949,9 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
         }),
       };
       for (const tab of ["secrets", "costs"] as const) {
-        useSettingsSearchStore.setState({
-          pendingReveal: {
-            section: "host",
-            anchor: `host-overview-tab-${tab}`,
-            requestedAt: 2,
-          },
-        });
+        useSettingsSearchStore
+          .getState()
+          .requestReveal("host", `host-overview-tab-${tab}`);
         const view = renderPanel();
         expect(activeTabTestId()).toBe("host-overview-tab-overview");
         expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
@@ -976,13 +966,9 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
     hostBindingMock.current = bindingWith(fixture.client);
     scopeOverrides.current = scopeFrom("host-a", fixture);
-    useSettingsSearchStore.setState({
-      pendingReveal: {
-        section: "host",
-        anchor: "host-overview-tab-data",
-        requestedAt: 1,
-      },
-    });
+    useSettingsSearchStore
+      .getState()
+      .requestReveal("host", "host-overview-tab-data");
     renderPanel();
 
     const snapshots = screen.getByTestId("host-file-edit-snapshots");

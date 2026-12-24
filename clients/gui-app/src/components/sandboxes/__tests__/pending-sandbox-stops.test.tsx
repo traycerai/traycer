@@ -106,6 +106,10 @@ import {
 } from "../pending-sandbox-sends";
 
 import { StoppedSandboxSendReceiptStrip } from "../stopped-sandbox-send-receipts";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 
 describe("choosing Stop on an unclaimed send", () => {
   const FRESH = Date.now() + 60_000;
@@ -119,6 +123,7 @@ describe("choosing Stop on an unclaimed send", () => {
   });
   afterEach(() => {
     restoreLocks();
+    clearSandboxPageRequest();
   });
 
   async function chooseStop(): Promise<void> {
@@ -424,6 +429,12 @@ describe("choosing Stop on an unclaimed send", () => {
         .getAllByRole("button")
         .map((button) => button.textContent),
     ).toEqual(["Retry", "Details"]);
+    fireEvent.click(within(line).getByRole("button", { name: "Details" }));
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: SANDBOX_ID,
+      created: null,
+      returnTo: null,
+    });
     expect(mocks.stopSandbox).toHaveBeenCalledTimes(1);
   });
 

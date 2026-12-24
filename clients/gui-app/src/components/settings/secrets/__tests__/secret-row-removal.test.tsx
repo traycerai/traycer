@@ -54,6 +54,7 @@ import type {
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import {
+  authnAnswer,
   mountTeamPage,
   mountTeamPageNegotiating,
   poolSource,
@@ -1218,6 +1219,37 @@ describe("Retry on a removal still waiting for a host", () => {
     );
     expect(destroyCalls(harness)).toHaveLength(1);
     expect(toastCall).not.toHaveBeenCalled();
+  });
+
+  const VERSIONS_PATH = "/api/v3/environments/env-a/secrets/sec-1/versions";
+  const unavailable = () =>
+    authnAnswer(503, { code: "unavailable", error: "Unavailable" });
+
+  it("says a destroy authn answered with a 503 is unconfirmed", async () => {
+    const harness = mountRow(freshHost({ removal: waitingOn("e2e-sbx-t1") }));
+    harness.cloudResponses.set(
+      `POST ${VERSIONS_PATH}/ver-2/destroy`,
+      unavailable,
+    );
+
+    await retry();
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Couldn't confirm this change. Try again.",
+    );
+  });
+
+  it("sends no destroy and says authn is unavailable when the first versions read is answered by a 503", async () => {
+    const harness = mountRow(freshHost({ removal: waitingOn("e2e-sbx-t1") }));
+    await screen.findByTestId("secret-removal-status");
+    harness.cloudResponses.set(`GET ${VERSIONS_PATH}`, unavailable);
+
+    await retry();
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Cloud service is temporarily unavailable. Please try again shortly.",
+    );
+    expect(destroyRequests(harness, 0)).toEqual([]);
   });
 
   it("re-reads the secret after a destroy even when the follow-up versions read fails, with no error for a destroy that went through", async () => {
