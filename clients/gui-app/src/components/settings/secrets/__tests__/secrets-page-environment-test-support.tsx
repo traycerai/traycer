@@ -46,12 +46,13 @@ import { notifyManager, onlineManager } from "@tanstack/react-query";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import type {
   EnvironmentSecretV12,
@@ -83,7 +84,10 @@ import {
   resetTeamPageHarness,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { openLimitsEditor } from "@/components/settings/secrets/__tests__/secret-row-test-support";
+import {
+  openLimitsEditor,
+  openRowMenuAction,
+} from "@/components/settings/secrets/__tests__/secret-row-test-support";
 import {
   PERSONAL_HOST_ID,
   PageUnderTest,
@@ -942,5 +946,180 @@ export const DESTROYED_REMOVAL: EnvironmentSecretRemovalV12 = {
   destroyedAt: ADDED_AT,
   targets: [],
 };
+
+export const DESTROY = `POST /${SECRET_1_ID}/versions/${VERSION_1_ID}/destroy`;
+export const REQUEST_LIMIT_MS = 15_000;
+
+/** Every request the page sent for secrets, as method, path under them, query. */
+export function secretRequests(harness: TeamPageHarness): string[] {
+  return harness.cloudRequests.flatMap((request) => {
+    const url = new URL(request.url);
+    return url.pathname.startsWith(BASE_PATH)
+      ? [
+          `${request.method} ${url.pathname.slice(BASE_PATH.length)}${url.search}`,
+        ]
+      : [];
+  });
+}
+
+export function host(
+  name: string,
+  state: "requested" | "confirmed",
+  failed: boolean,
+): EnvironmentSecretRemovalV12["targets"][number] {
+  return {
+    target: "host",
+    hostId: `id-${name}`,
+    hostName: name,
+    state,
+    at: ADDED_AT,
+    failedAt: failed ? ADDED_AT : null,
+  };
+}
+
+export function removedKey(
+  id: string,
+  name: string,
+  targets: EnvironmentSecretRemovalV12["targets"],
+): EnvironmentSecretsListResponseV12["removed"][number] {
+  return {
+    id,
+    name,
+    removal: {
+      outcome: "cleanup_requested",
+      revokedAt: ADDED_AT,
+      destroyedAt: null,
+      targets,
+    },
+  };
+}
+
+export function removedRow(name: string): HTMLElement {
+  const row = screen
+    .getAllByTestId("removed-secret-row")
+    .find((entry) => entry.getAttribute("data-secret-name") === name);
+  if (row === undefined) throw new Error(`No removed row for ${name}`);
+  return row;
+}
+
+export async function openRemovedGroup(user: UserEvent): Promise<void> {
+  await user.click(await screen.findByTestId("secrets-removed-toggle"));
+}
+
+export async function toggleRemovedRow(
+  user: UserEvent,
+  name: string,
+): Promise<HTMLElement> {
+  const row = removedRow(name);
+  await user.click(within(row).getByTestId("removed-secret-row-name"));
+  return row;
+}
+
+export async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+/** From here on, the app's timers move only as the test advances them. */
+export function holdClock(): void {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+  });
+}
+
+/** authn applies `change` and its answer never arrives. */
+export function loseAnswer(
+  harness: TeamPageHarness,
+  key: string,
+  change: () => void,
+): void {
+  harness.cloudResponses.set(key, () => {
+    change();
+    return new Promise<never>(() => undefined);
+  });
+}
+
+/**
+ * Draws the page with STRIPE_KEY and confirms its Remove on a held clock;
+ * authn applies `change`, its answer is lost and the list is asked once.
+ */
+export async function loseRemove(
+  change: (state: HarnessState) => void,
+): Promise<MountedPage> {
+  const user = userEvent.setup();
+  const mounted = mountSecretsPage({
+    source: personalPoolSource(),
+    secrets: [makeSecret({ name: "STRIPE_KEY" })],
+  });
+  const { harness, state } = mounted;
+  await openRowMenuAction(
+    user,
+    await environmentRow("STRIPE_KEY"),
+    "secret-row-remove",
+  );
+  const confirm = await screen.findByTestId("secret-remove-confirm");
+  await settled(harness);
+  loseAnswer(harness, DESTROY.replace("POST ", `POST ${BASE_PATH}`), () => {
+    change(state);
+  });
+
+  holdClock();
+  fireEvent.click(confirm);
+  await advance(REQUEST_LIMIT_MS);
+  await advance(0);
+  return mounted;
+}
+
+/**
+ * Draws the page with `listedBefore` and saves FRESH_KEY on a held clock;
+ * authn applies `change`, its answer is lost and the list is asked once.
+ */
+export async function loseAdd(
+  listedBefore: HarnessState["secrets"],
+  change: (state: HarnessState) => void,
+): Promise<MountedPage> {
+  const user = userEvent.setup();
+  const mounted = mountSecretsPage({
+    source: personalPoolSource(),
+    secrets: listedBefore,
+  });
+  const { harness, state } = mounted;
+  await settled(harness);
+  if (listedBefore.length > 0) {
+    await user.click(await screen.findByTestId("secrets-add"));
+  }
+  const editor = await screen.findByTestId("secrets-inline-add");
+  await typeNameAndValue(user, editor, "FRESH_KEY");
+  await settled(harness);
+  loseAnswer(harness, CREATE_KEY, () => {
+    change(state);
+  });
+
+  holdClock();
+  fireEvent.click(within(editor).getByTestId("secret-editor-submit"));
+  await advance(REQUEST_LIMIT_MS);
+  await advance(0);
+  return mounted;
+}
+
+/**
+ * From here on, each page list read answers with what the server held when the
+ * read arrived, once the test releases it. The access read is left alone.
+ */
+export function holdLists(harness: TeamPageHarness): Array<() => void> {
+  const answer = harness.cloudResponses.get(LIST_KEY);
+  if (answer === undefined) throw new Error(`No handler for ${LIST_KEY}`);
+  const held: Array<() => void> = [];
+  harness.cloudResponses.set(LIST_KEY, async (request) => {
+    if (asksForAccess(request)) return answer(request);
+    const asArrived = answer(request);
+    const gate = openGate();
+    held.push(gate.resolve);
+    await gate.promise;
+    return asArrived;
+  });
+  return held;
+}
 
 export { servingComputer };

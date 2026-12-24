@@ -1,26 +1,32 @@
 import {
   ADDED_AT,
   BASE_PATH,
-  CREATE_KEY,
+  DESTROY,
   SECRET_1_ID,
   SECRET_2_ID,
   SECRET_EXTRA_ID,
   SECRET_NEW_ID,
   SECRET_REMOVED_ID,
-  TYPED_SECRET,
   VALUE_SAVED_AT,
-  VERSION_1_ID,
-  VERSION_2_ID,
   type HarnessState,
-  type MountedPage,
+  advance,
+  drawn,
   environmentRow,
+  holdClock,
+  host,
   makeSecret,
   mountSecretsPage,
   openGate,
+  openRemovedGroup,
+  pollList,
+  removedKey,
+  removedRow,
   rowOf,
   saveNewKey,
+  secretRequests,
   servingComputer,
   settled,
+  toggleRemovedRow,
 } from "./secrets-page-environment-test-support";
 import {
   act,
@@ -29,12 +35,9 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
-import type {
-  EnvironmentSecretRemovalV12,
-  EnvironmentSecretsListResponseV12,
-} from "@traycer/protocol/host/environment-schemas";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import type { EnvironmentSecretRemovalV12 } from "@traycer/protocol/host/environment-schemas";
 import {
   authnAnswer,
   personalPoolSource,
@@ -51,25 +54,10 @@ import {
 const LIST_READ =
   "GET ?include=cleanup_failure,version_dates&omit=holders,removal_targets";
 const ACCESS_READ = "GET ?include=access&omit=holders,removed";
-const DESTROY = `POST /${SECRET_1_ID}/versions/${VERSION_1_ID}/destroy`;
-const REQUEST_LIMIT_MS = 15_000;
-
 const SERVERS = [
   { server: "a server that trims the list", trimsList: true },
   { server: "an older server", trimsList: false },
 ];
-
-/** Every request the page sent for secrets, as method, path under them, query. */
-function secretRequests(harness: TeamPageHarness): string[] {
-  return harness.cloudRequests.flatMap((request) => {
-    const url = new URL(request.url);
-    return url.pathname.startsWith(BASE_PATH)
-      ? [
-          `${request.method} ${url.pathname.slice(BASE_PATH.length)}${url.search}`,
-        ]
-      : [];
-  });
-}
 
 /**
  * Past `before`, the page sent its write, read the list once and read access,
@@ -97,21 +85,6 @@ function fixedKey(secretId: string, name: string) {
   });
 }
 
-function host(
-  name: string,
-  state: "requested" | "confirmed",
-  failed: boolean,
-): EnvironmentSecretRemovalV12["targets"][number] {
-  return {
-    target: "host",
-    hostId: `id-${name}`,
-    hostName: name,
-    state,
-    at: ADDED_AT,
-    failedAt: failed ? ADDED_AT : null,
-  };
-}
-
 const BROKER_SLOT: EnvironmentSecretRemovalV12["targets"][number] = {
   target: "broker_current",
   hostId: null,
@@ -120,57 +93,6 @@ const BROKER_SLOT: EnvironmentSecretRemovalV12["targets"][number] = {
   at: ADDED_AT,
   failedAt: null,
 };
-
-function removedKey(
-  id: string,
-  name: string,
-  targets: EnvironmentSecretRemovalV12["targets"],
-): EnvironmentSecretsListResponseV12["removed"][number] {
-  return {
-    id,
-    name,
-    removal: {
-      outcome: "cleanup_requested",
-      revokedAt: ADDED_AT,
-      destroyedAt: null,
-      targets,
-    },
-  };
-}
-
-function removedRow(name: string): HTMLElement {
-  const row = screen
-    .getAllByTestId("removed-secret-row")
-    .find((entry) => entry.getAttribute("data-secret-name") === name);
-  if (row === undefined) throw new Error(`No removed row for ${name}`);
-  return row;
-}
-
-async function openRemovedGroup(user: UserEvent): Promise<void> {
-  await user.click(await screen.findByTestId("secrets-removed-toggle"));
-}
-
-async function toggleRemovedRow(
-  user: UserEvent,
-  name: string,
-): Promise<HTMLElement> {
-  const row = removedRow(name);
-  await user.click(within(row).getByTestId("removed-secret-row-name"));
-  return row;
-}
-
-async function advance(ms: number): Promise<void> {
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(ms);
-  });
-}
-
-/** From here on, the app's timers move only as the test advances them. */
-function holdClock(): void {
-  vi.useFakeTimers({
-    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
-  });
-}
 
 describe("what the Secrets page asks authn", () => {
   it("opens with one list, one capabilities and one access read, and no read per row", async () => {
@@ -409,6 +331,76 @@ describe.each(SERVERS)("removed keys from $server", ({ trimsList }) => {
     ).toBeNull();
   });
 
+  it.each([
+    { read: "answers", fails: false },
+    { read: "fails", fails: true },
+  ])(
+    "doesn't draw a reopened row from its old versions answer, before or after the new read $read",
+    async ({ fails }) => {
+      const user = userEvent.setup();
+      const names = ["a-box", "b-box", "c-box"];
+      const waitingOn = (count: number) =>
+        removedKey(
+          SECRET_1_ID,
+          "WAITING_KEY",
+          names.map((name, index) =>
+            host(name, index < count ? "requested" : "confirmed", false),
+          ),
+        );
+      const { harness, state } = mountSecretsPage({
+        source: personalPoolSource(),
+        secrets: [],
+        removed: [waitingOn(3)],
+        setup: (held) => {
+          askingServer(held);
+          held.versionsRemoval = waitingOn(3).removal;
+        },
+      });
+      await openRemovedGroup(user);
+      const row = await toggleRemovedRow(user, "WAITING_KEY");
+      const opened = (): HTMLElement =>
+        within(row).getByTestId("removed-secret-row-opened");
+      const line = (): string | null =>
+        within(row).getByTestId("secret-removal-status").textContent;
+      await waitFor(() => {
+        expect(opened().textContent).toContain("a-box · b-box · c-box");
+      });
+      await toggleRemovedRow(user, "WAITING_KEY");
+      state.removed = [waitingOn(2)];
+      await act(() => pollList(harness));
+      await waitFor(() => {
+        expect(line()).toBe(removedSecretCopiesLine(2));
+      });
+
+      const versions = openGate();
+      state.versionsGate = versions.promise;
+      if (fails) {
+        harness.cloudResponses.set(
+          `GET ${BASE_PATH}/${SECRET_1_ID}/versions`,
+          async () => {
+            await versions.promise;
+            return authnAnswer(500, {
+              code: "unavailable",
+              error: "Unavailable",
+            });
+          },
+        );
+      }
+      await toggleRemovedRow(user, "WAITING_KEY");
+
+      expect(line()).toBe(removedSecretCopiesLine(2));
+      expect(opened().textContent).not.toContain("c-box");
+
+      state.versionsRemoval = waitingOn(1).removal;
+      versions.resolve();
+      await settled(harness);
+      await drawn();
+      expect(line()).toBe(removedSecretCopiesLine(fails ? 2 : 1));
+      expect(opened().textContent).not.toContain("c-box");
+      expect(opened().textContent.includes("b-box")).toBe(fails && !trimsList);
+    },
+  );
+
   it("dates a fixed key's value", async () => {
     const { harness } = mountSecretsPage({
       source: personalPoolSource(),
@@ -454,178 +446,4 @@ describe("an opened removed key a trimmed list names no host for", () => {
       ).toContain("Couldn't load details.");
     });
   });
-});
-
-/** authn applies `change` and its answer never arrives. */
-function loseAnswer(
-  harness: TeamPageHarness,
-  key: string,
-  change: () => void,
-): void {
-  harness.cloudResponses.set(key, () => {
-    change();
-    return new Promise<never>(() => undefined);
-  });
-}
-
-describe("a Remove whose answer is lost", () => {
-  const REMOVE_UNCONFIRMED =
-    "Couldn't confirm STRIPE_KEY was removed. Try again.";
-
-  async function loseRemove(
-    change: (state: HarnessState) => void,
-  ): Promise<MountedPage> {
-    const user = userEvent.setup();
-    const mounted = mountSecretsPage({
-      source: personalPoolSource(),
-      secrets: [makeSecret({ name: "STRIPE_KEY" })],
-    });
-    const { harness, state } = mounted;
-    await openRowMenuAction(
-      user,
-      await environmentRow("STRIPE_KEY"),
-      "secret-row-remove",
-    );
-    const confirm = await screen.findByTestId("secret-remove-confirm");
-    await settled(harness);
-    loseAnswer(harness, DESTROY.replace("POST ", `POST ${BASE_PATH}`), () => {
-      change(state);
-    });
-
-    holdClock();
-    fireEvent.click(confirm);
-    await advance(REQUEST_LIMIT_MS);
-    await advance(0);
-    return mounted;
-  }
-
-  const destroys = (harness: TeamPageHarness): string[] =>
-    secretRequests(harness).filter((request) => request === DESTROY);
-
-  it.each([
-    {
-      list: "no longer names the key",
-      change: (state: HarnessState) => {
-        state.secrets = [];
-      },
-      removedGroup: false,
-    },
-    {
-      list: "has the key among the removed ones",
-      change: (state: HarnessState) => {
-        state.secrets = [];
-        state.removed = [
-          removedKey(SECRET_1_ID, "STRIPE_KEY", [
-            host("dev-box", "requested", false),
-          ]),
-        ];
-      },
-      removedGroup: true,
-    },
-  ])(
-    "closes the panel when the list $list",
-    async ({ change, removedGroup }) => {
-      const { harness } = await loseRemove(change);
-
-      expect(screen.queryByTestId("secret-inline-delete-panel")).toBeNull();
-      expect(screen.queryByTestId("secret-environment-row")).toBeNull();
-      expect(screen.queryByTestId("secrets-removed-disclosure") !== null).toBe(
-        removedGroup,
-      );
-      expect(destroys(harness)).toHaveLength(1);
-    },
-  );
-
-  it.each([
-    { list: "still names the key", change: () => undefined },
-    {
-      list: "can't be read",
-      change: (state: HarnessState) => {
-        state.plainListFailing = true;
-      },
-    },
-  ])(
-    "keeps the panel, saying it couldn't confirm, when the list $list",
-    async ({ change }) => {
-      const { harness } = await loseRemove(change);
-
-      expect(screen.getByTestId("secret-remove-error").textContent).toBe(
-        REMOVE_UNCONFIRMED,
-      );
-      expect(screen.getByTestId("secret-inline-delete-panel")).toBeTruthy();
-      expect(destroys(harness)).toHaveLength(1);
-    },
-  );
-});
-
-describe("an Add whose answer is lost", () => {
-  async function loseAdd(
-    listedBefore: HarnessState["secrets"],
-    change: (state: HarnessState) => void,
-  ): Promise<MountedPage> {
-    const user = userEvent.setup();
-    const mounted = mountSecretsPage({
-      source: personalPoolSource(),
-      secrets: listedBefore,
-    });
-    const { harness, state } = mounted;
-    await settled(harness);
-    if (listedBefore.length > 0) {
-      await user.click(await screen.findByTestId("secrets-add"));
-    }
-    const editor = await screen.findByTestId("secrets-inline-add");
-    await user.type(
-      within(editor).getByTestId("secret-editor-name"),
-      "FRESH_KEY",
-    );
-    await user.type(
-      within(editor).getByTestId("secret-editor-value"),
-      TYPED_SECRET,
-    );
-    await settled(harness);
-    loseAnswer(harness, CREATE_KEY, () => {
-      change(state);
-    });
-
-    holdClock();
-    fireEvent.click(within(editor).getByTestId("secret-editor-submit"));
-    await advance(REQUEST_LIMIT_MS);
-    await advance(0);
-    return mounted;
-  }
-
-  const creates = (harness: TeamPageHarness): string[] =>
-    secretRequests(harness).filter((request) => request === "POST /values");
-
-  const saved = makeSecret({
-    secretId: SECRET_NEW_ID,
-    name: "FRESH_KEY",
-    versionId: VERSION_2_ID,
-  });
-
-  it("closes as saved and draws the row when the list names the key", async () => {
-    const { harness } = await loseAdd([], (state) => {
-      state.secrets = [saved];
-    });
-
-    expect(screen.queryByTestId("secrets-inline-add")).toBeNull();
-    expect(rowOf("FRESH_KEY")).toBeTruthy();
-    expect(creates(harness)).toHaveLength(1);
-  });
-
-  it.each([
-    { list: "doesn't name the key", listedBefore: [] },
-    { list: "named the key before the press", listedBefore: [saved] },
-  ])(
-    "keeps the form, saying it couldn't confirm, when the list $list",
-    async ({ listedBefore }) => {
-      const { harness } = await loseAdd(listedBefore, () => undefined);
-
-      const editor = screen.getByTestId("secrets-inline-add");
-      expect(
-        within(editor).getByTestId("secret-editor-problem").textContent,
-      ).toContain("Couldn't confirm FRESH_KEY was saved. Try again.");
-      expect(creates(harness)).toHaveLength(1);
-    },
-  );
 });

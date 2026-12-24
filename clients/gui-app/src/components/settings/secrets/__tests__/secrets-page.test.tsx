@@ -882,6 +882,36 @@ describe("a released form's write whose answer is lost", () => {
     ).toBe("STRIPE_KEY");
   });
 
+  it("keeps the dialog when an edited value's answer is lost and the first one lands", async () => {
+    const host = buildSecretsHost({ secrets: [] });
+    renderPage(host);
+    await openApiKeyForm();
+    fillApiKeyForm();
+    loseAnswer(host, `POST ${SECRETS_PATH}`, () => undefined);
+    fireEvent.click(buttonOf("secret-form-continue"));
+    fireEvent.click(await screen.findByTestId("secret-save"));
+    await screen.findByTestId("secret-save-note");
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    fireEvent.change(screen.getByTestId("secret-form-value"), {
+      target: { value: "sk_live_SECOND_VALUE" },
+    });
+    loseAnswer(host, `POST ${SECRETS_PATH}`, () => {
+      host.state.secrets = [secretFixture({ secretId: "sec-new" })];
+    });
+    fireEvent.click(buttonOf("secret-form-continue"));
+    fireEvent.click(await screen.findByTestId("secret-save"));
+
+    // The row is drawn once the settling read is in.
+    await screen.findByTestId("secret-row");
+    await waitFor(() => {
+      expect(screen.getByTestId("secret-save-note").textContent).toBe(
+        "Couldn't confirm this change. Try again.",
+      );
+    });
+    expect(screen.getByTestId("add-secret-dialog")).toBeTruthy();
+  });
+
   it("closes Remove's dialog and drops the row once the list no longer names the key", async () => {
     const host = buildSecretsHost({ secrets: [secretFixture({})] });
     renderPage(host);
