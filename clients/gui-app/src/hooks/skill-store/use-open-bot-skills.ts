@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { openBotSkills } from "@/components/settings/skill-store/open-skills-page";
@@ -46,14 +47,16 @@ export function useOpenBotSkills(): {
       throw new Error();
     },
   });
-  return {
-    open: (bot) =>
+  // The same function every time: a new one would redraw every row of the bots list.
+  const open = useCallback<OpenBotSkills>(
+    (bot) =>
       mutate(bot, {
         onSuccess: openBotSkills,
         onError: () => {
           toast.error("Couldn't open this bot's skills.");
         },
       }),
-    opening: isPending,
-  };
+    [mutate],
+  );
+  return { open, opening: isPending };
 }
