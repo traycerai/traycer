@@ -102,6 +102,7 @@
   "browser-tests/composer-queue-dock.spec.ts": 55.2,
   "browser-tests/composer-user-input.spec.ts": 9,
   "browser-tests/connector-focus.spec.ts": 22.2,
+  "browser-tests/connector-list.spec.ts": 38,
   "browser-tests/courier-bot-exchange-line.spec.ts": 120.9,
   "browser-tests/courier-bubble-capsule-edge.spec.ts": 12.7,
   "browser-tests/courier-bubble-line-room.spec.ts": 382.1,

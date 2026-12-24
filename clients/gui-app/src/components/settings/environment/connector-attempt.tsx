@@ -2,7 +2,6 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Check, X } from "lucide-react";
 import {
   CONNECTOR_LIST_COPY as COPY,
-  connectorFailureLine,
   connectorShortName,
 } from "@traycer/protocol/environment/connector-list";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -15,6 +14,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { attemptFailure } from "./connector-list-model";
 import {
   ConnectorLine,
   ConnectorRowHead,
@@ -96,6 +96,8 @@ function attemptStatus(
 /** Copies what the person can send to whoever has to act. */
 export function CopyMessageButton(props: {
   readonly message: string;
+  /** Names the account, where several lines have this button. */
+  readonly describedBy: string | undefined;
 }): ReactNode {
   const { copied, copy } = useClipboardCopy({
     resetMs: 2_000,
@@ -103,7 +105,12 @@ export function CopyMessageButton(props: {
     onError: null,
   });
   return (
-    <Button type="button" variant="outline" onClick={() => copy(props.message)}>
+    <Button
+      type="button"
+      variant="outline"
+      aria-describedby={props.describedBy}
+      onClick={() => copy(props.message)}
+    >
       {copied ? <Check aria-hidden /> : null}
       {copied ? COPY.copied : COPY.copyMessage}
     </Button>
@@ -417,18 +424,14 @@ export function ConnectorAttempt(props: AttemptProps): ReactNode {
 }
 
 /** A connector's row after connecting it failed. */
-export function ConnectorAttemptFailed(
-  props: AttemptProps & {
-    /** What else its row still offers, null for nothing. */
-    readonly menu: ReactNode;
-  },
-): ReactNode {
+export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
   const { view, title, catalogueId } = props;
   const environment = useKnownConfigurationName();
-  const failure = connectorFailureLine(
-    view.failure ?? { code: "unknown", reason: null, approvalUrl: null },
-    { catalogueId, name: title, environment },
-  );
+  const failure = attemptFailure(view, {
+    catalogueId,
+    name: title,
+    environment,
+  });
   return (
     <ConnectorRowHead
       name={title}
@@ -446,14 +449,16 @@ export function ConnectorAttemptFailed(
       actions={
         <>
           {failure.message === null ? null : (
-            <CopyMessageButton message={failure.message} />
+            <CopyMessageButton
+              message={failure.message}
+              describedBy={undefined}
+            />
           )}
           {failure.retry ? (
             <Button type="button" onClick={returnActions(view).again}>
               {COPY.tryAgain}
             </Button>
           ) : null}
-          {props.menu}
           <Button
             type="button"
             variant="muted"

@@ -8,6 +8,7 @@ import {
 } from "@traycer/protocol/environment/connector-installs";
 import {
   CONNECTOR_LIST_COPY as LIST_COPY,
+  connectorAddress,
   githubFinishMessage,
   githubOwnerMessage,
 } from "@traycer/protocol/environment/connector-list";
@@ -31,7 +32,6 @@ import {
   connectorSwitchedOff,
   hasGithubTools,
   repositoriesOn,
-  serverAddress,
 } from "./connector-list-model";
 import {
   ConnectorActions,
@@ -49,6 +49,7 @@ import { DiffersOnLink } from "./environment-host-controls";
 import { dropSecondPress } from "./drop-second-press";
 import { useConfigurationName } from "./mcp-servers-model";
 import { disconnectReach, disconnectTitle } from "./mcp-skills-copy";
+import { useRowPanel } from "./use-row-panel";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
 
 interface GithubRowProps {
@@ -141,46 +142,17 @@ function GithubHead(
     readonly legacy: readonly ConfigurationConnectorServer[];
   },
 ): ReactNode {
-  const { connection } = props;
-  const attempts = [connection.install, connection.person].filter(
-    (view) => view !== null,
-  );
-  const open = attempts.find((view) => view.state.kind !== "failed");
-  if (open !== undefined)
-    return <ConnectorAttempt view={open} title="GitHub" catalogueId="github" />;
-  const failed = attempts.at(0);
-  if (failed === undefined) return <GithubSettledHead {...props} />;
-  return (
+  const { attempt } = props.connection;
+  if (attempt === null) return <GithubSettledHead {...props} />;
+  return attempt.state.kind === "failed" ? (
     <ConnectorAttemptFailed
-      view={failed}
+      view={attempt}
       title="GitHub"
       catalogueId="github"
-      menu={
-        <ConnectorMenu
-          name="GitHub"
-          items={failed.relink ? linkItems(connection) : []}
-          pending={false}
-          // The failed Connect refreshes the services read; a person link
-          // admitted against the read it replaces would be refused.
-          held={connection.busy || connection.isFetching}
-        />
-      }
     />
+  ) : (
+    <ConnectorAttempt view={attempt} title="GitHub" catalogueId="github" />
   );
-}
-
-/** Linking takes no right to change connectors: it is the person's own account. */
-function linkItems(connection: GithubConnection): readonly ConnectorMenuItem[] {
-  return connection.row?.github.personLinked === false
-    ? [
-        {
-          label: COPY.link,
-          opensPanel: false,
-          destructive: false,
-          onSelect: connection.link,
-        },
-      ]
-    : [];
 }
 
 function GithubSettledHead(
@@ -189,20 +161,12 @@ function GithubSettledHead(
   },
 ): ReactNode {
   const { page, connection, legacy } = props;
-  const [botsOpen, setBotsOpen] = useState(false);
   const bots = connectorBots(connection.row, page.usage);
+  const [open, setOpen] = useRowPanel(bots);
   const github = connection.row?.github;
   const connected = (github?.accounts ?? []).filter(
     (account) => account.status === "connected",
   );
-  const items = connected.length > 0 ? [...linkItems(connection)] : [];
-  if (page.canEdit && github !== undefined)
-    items.push({
-      label: COPY.add,
-      opensPanel: false,
-      destructive: false,
-      onSelect: () => connection.connect(null),
-    });
   return (
     <>
       <ConnectorRowHead
@@ -226,19 +190,30 @@ function GithubSettledHead(
           <>
             <ConnectorBotsButton
               bots={bots}
-              expanded={botsOpen}
-              onToggle={() => setBotsOpen(!botsOpen)}
+              expanded={open === "bots"}
+              onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
             <ConnectorMenu
               name="GitHub"
-              items={items}
+              items={
+                page.canEdit && github !== undefined
+                  ? [
+                      {
+                        label: COPY.add,
+                        opensPanel: false,
+                        destructive: false,
+                        onSelect: () => connection.connect(null),
+                      },
+                    ]
+                  : []
+              }
               pending={false}
               held={connection.busy}
             />
           </>
         }
       />
-      {botsOpen && Array.isArray(bots) ? (
+      {open === "bots" && Array.isArray(bots) ? (
         <ConnectorRowPanel>
           <ConnectorBotList bots={bots} catalogueId="github" />
         </ConnectorRowPanel>
@@ -387,7 +362,9 @@ function AccountActions(
   const message = ownerMessage(account);
   return (
     <>
-      {message === null ? null : <CopyMessageButton message={message} />}
+      {message === null ? null : (
+        <CopyMessageButton message={message} describedBy={nameId} />
+      )}
       {start === null ? null : (
         <Button
           type="button"
@@ -436,6 +413,7 @@ function HandAddedLine(props: {
   const { removing, removeServer } = useServerRemoval(writes);
   const [opener, setOpener] = useState<HTMLElement | null>(null);
   const off = connectorSwitchedOff(server);
+  const address = connectorAddress(server);
   const difference = page.differences.get(server.serverId);
   return (
     <GithubLine
@@ -444,7 +422,7 @@ function HandAddedLine(props: {
       name={server.name}
       status={
         <ConnectorLine tone="plain">
-          {off ? LIST_COPY.off(serverAddress(server)) : serverAddress(server)}
+          {off ? LIST_COPY.off(address) : address}
         </ConnectorLine>
       }
       page={page}

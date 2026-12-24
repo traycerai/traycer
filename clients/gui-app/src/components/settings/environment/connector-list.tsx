@@ -182,7 +182,7 @@ export function ConnectorsToAdd(props: {
           </div>
         )}
       </div>
-      <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,210px),1fr))] gap-2 @max-[560px]:grid-cols-2 @max-[560px]:gap-1.75 @max-[285px]:grid-cols-1">
+      <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,210px),1fr))] gap-2 @max-[560px]:grid-cols-2 @max-[560px]:gap-1.75 @max-[300px]:grid-cols-1">
         {props.children}
       </ul>
     </div>

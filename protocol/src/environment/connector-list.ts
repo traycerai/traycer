@@ -7,6 +7,7 @@ import {
   githubAccountRefusalLine,
   type GithubRefusalLogins,
 } from "./connector-installs";
+import { commandLine, hideSecrets } from "./custom-connector-paste";
 
 /**
  * The words of the Connectors list. The app and the dashboard draw the same
@@ -123,6 +124,36 @@ export function connectorShortName(
 ): string {
   if (catalogueId === "atlassian") return "Jira";
   return catalogueId === null ? name : connectorNameParts(name).name;
+}
+
+/**
+ * Where a connector is, safe for everyone who sees the list: the host it
+ * answers at, or the command that runs it, with each key and id in it hidden.
+ * A search reads this one too, so nobody can try a key out in it.
+ */
+export function connectorAddress(server: {
+  readonly transport: string;
+  readonly url: string | null;
+  readonly command: string | null;
+  readonly args: readonly string[];
+}): string {
+  if (server.transport !== "http") {
+    const command = server.command ? [server.command] : [];
+    return hideSecrets(commandLine([...command, ...server.args]), false).text;
+  }
+  const url = server.url ?? "";
+  try {
+    return new URL(url).host.split(".").map(shownHostPart).join(".");
+  } catch {
+    return hideSecrets(url, false).text;
+  }
+}
+
+const HOST_START = "https://";
+
+/** Some services give each person a host of their own, named by a key or an id. */
+function shownHostPart(part: string): string {
+  return hideSecrets(HOST_START + part, false).text.slice(HOST_START.length);
 }
 
 /** What a service calls the place a connector is connected to. */

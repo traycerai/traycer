@@ -33,15 +33,11 @@ export function GithubFeedback({
         opener.focus();
     };
   }, [connection.waiting, connection.opener]);
-  if (!connection.install && !connection.person && !connection.message)
-    return null;
+  if (!connection.attempt && !connection.message) return null;
   return (
     <div ref={controls} tabIndex={-1} className="flex flex-col gap-2">
-      {connection.install ? (
-        <ConnectorReturnControls view={connection.install} />
-      ) : null}
-      {connection.person ? (
-        <ConnectorReturnControls view={connection.person} />
+      {connection.attempt ? (
+        <ConnectorReturnControls view={connection.attempt} />
       ) : null}
       {connection.message ? (
         <p role="status" className="text-ui-xs text-muted-foreground">
