@@ -849,15 +849,21 @@ rows go. A listed sandbox defaults to Personal while it runs Personal, without
 a Local status read. The stored default belongs to the window host it was derived for;
 a host change makes readers unresolved immediately, before upkeep runs.
 An explicit choice still takes precedence.
-A pending Settings host entry waits for a reachable computer's failed status
-read before asking for bindings. A completed handshake that explicitly lacks
-`environment.status` keeps the legacy entry path, without a status retry; an
-unnegotiated method still waits. It keeps “Finding your hosts…” with “Try again” after a
-failed attempt; that action retries the target status. An error holds the entry
-through a retry with cached data. An offline target keeps the existing
-binding path and offers no status retry; its observer reads again when the
-route returns. Unresolved picks ignore Personal membership results, including
-cached hosts.
+A pending Settings host entry opens on the account's word when that settles
+where the host belongs: the binding names a configuration, and that
+configuration's own host list has the host by the rule the Hosts page lists it
+by. A host that does not answer then opens as it does from that page. When the
+two do not place it, the entry waits for a reachable host's own status, which
+alone can say that it runs its own settings; a host that has said so is never
+placed by the account. A build without a pool has no such answer from the
+account and asks for bindings only after the status. A completed handshake that
+explicitly lacks `environment.status` keeps the legacy entry path, without a
+status retry; an unnegotiated method still waits. It keeps “Finding your hosts…”
+with “Try again” after a failed attempt; that action retries the target status
+and reads the account's answers again. An error holds the entry through a retry
+with cached data. An offline target keeps the existing binding path and offers
+no status retry; its observer reads again when the route returns. Unresolved
+picks ignore Personal membership results, including cached hosts.
 
 The Environment dropdown uses `useEnvironmentPick()`, and `PersonalPageFrame`
 decides each Environment page's source, one rule per pick. A team and
@@ -1085,22 +1091,25 @@ Sandboxes (`sandboxes`) has three tabs. The page opens on the list, **Your
 sandboxes** or **{team}'s sandboxes**, whose badge counts every listed row. A
 link to a row, or a search result on a tab, selects its tab first
 (`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
-**Setup**. A notification about a setup with no chat to open opens **Setup**,
-at the newest build of the system that failed or at the proposal's **Review**,
-and one about a setup the person no longer has opens the list
+**Setup**. A notification about a setup with no chat to open opens **Setup**, at
+the newest build of the system that failed or at the proposal's **Review**, and
+one about a setup the person no longer has opens the list
 (`hooks/sandboxes/use-apply-requested-sandboxes-configuration.ts`). Every tab
 stays mounted, so a row's result and an unsaved edit survive a look at another
 tab; picking another configuration or leaving the page drops them. The tab, the
-segment, the filter and the search are kept for the session, each
-configuration's its own (`stores/sandboxes/sandboxes-page-store.ts`). So is the
-page, until the list no longer reaches it: the last page then takes its place
-for good. **Nothing running** can therefore reopen on page 1, since its rows
-match only once their hosts have answered. A host picker's **Manage sandboxes in
-Settings** opens the list whichever tab was last used, with the rest kept. A dot
-on **Setup** says a script there is unsaved. On **Defaults**, editors see the
-**Size**, **Suspend when idle for** and **Destroy when asleep for** rows with
-**Save defaults**; viewers see the same rows read-only. Viewers see the named
-editors and admins, with loading, failure and retry states, plus **Members**.
+segment, the filter, the search, the open row and the ticked rows are kept for
+the session, each configuration's its own
+(`stores/sandboxes/sandboxes-page-store.ts`). So is the page, until the list no
+longer reaches it: the last page then takes its place for good. **Nothing
+running** can therefore reopen on page 1, since its rows match only once their
+hosts have answered; until then the open row and the ticks wait. A row left open
+takes the person to the page it is on now, or is folded in where it no longer
+matches. A host picker's **Manage sandboxes in Settings** opens the list
+whichever tab was last used, with the rest kept. A dot on **Setup** says a
+script there is unsaved. On **Defaults**, editors see the **Size**, **Suspend
+when idle for** and **Destroy when asleep for** rows with **Save defaults**;
+viewers see the same rows read-only. Viewers see the named editors and admins,
+with loading, failure and retry states, plus **Members**.
 
 Above the list, a strip answers what is awake and what it costs (an empty
 Personal list that cost nothing today has none): **Awake now**; **Costing**, the
@@ -1114,72 +1123,130 @@ strip, the **Awake** segment and the order all use it, and **Asleep** is every
 other row. The counts cover the whole list whatever the filter hides, so a
 hidden row still reads its host and publishes what it found
 (`stores/sandboxes/sandbox-row-facts-store.ts`). Kind and Started by are behind
-the Filter button. **Destroy all idle** is offered on **Asleep** and takes the
-suspended and stopped sandboxes shown, on every page.
+the Filter button.
 
 The list is paged in tens (`panels/sandboxes-list-page.ts`), with the pager
 drawn once there is a second page. Every row of the configuration stays mounted
 whatever the page and the filter: one that is not shown draws nothing, and keeps
-its host read, its unfinished action, its failure and its open dialog. A row
-the person is acting on (a dialog open, or an action not settled) keeps its
-place, and stays even when that action ends its match with the filter; the
-others sort and filter around it (`lib/sandboxes/sandbox-row-placement.ts`). It
-takes its sorted place once the action settles, and the person's own change of
-filter lets go of it at once. A new segment, filter or search opens page 1;
-picking the current one again changes nothing. A page that empties gives way to
-the last one for good, under every filter, so a row that joins later does not
-move the person on. Changing page with the pager brings the top of the list
-into view. A link to a row clears the segment, the filter and the search, then
-opens the row's page. An Automations row that has not started yet is first on
-page 1.
+its host read, its unfinished action, its failure and its open dialog. A row the
+person is acting on (folded out, its menu or a dialog open, or an action not
+settled) keeps its place, and stays even when that action ends its match with
+the filter; the others sort and filter around it
+(`lib/sandboxes/sandbox-row-placement.ts`). It takes its sorted place once it is
+folded in and the action settles, and the person's own change of filter lets go
+of it at once. A new segment, filter or search opens page 1 with no row open,
+and so does going to another page; picking the current one again changes
+nothing. A page that empties gives way to the last one for good, under every
+filter, so a row that joins later does not move the person on. Changing page
+with the pager brings the top of the list into view. A link to a row clears the
+segment, the filter and the search, then goes to the row's page and folds it
+out. An Automations row that has not started yet is first on page 1.
 
-Each row gives the full name its own wrapping line, then starter and keeper. The
-next line is **{Linux|Windows} · {n} vCPU · {memory}**, then **{rate} an hour
-while awake** when a price is known, and **created by {agent}** or
-**created by {agent} for {task}** on an agent sandbox. A personal Automations
-row ends with its rate and **uses your credits** when it has a price, **no
-charge** when the server gives it none, and no cost before its first shell
-starts it. A resting clock appends
-**storage uses your credits** on Personal, or **storage uses {team}'s
-credits** on a team: the team's credits pay for a team sandbox whoever wakes
-it. A frozen team row says **{team}'s credits ran out.**, and its primary is
-**Add credits** for the team's Admin and **Resume** for everyone else.
-**Give it another {period}** is offered on a resting row inside its warning
-lead and precedes the primary action. **Details** stays inline. Setup failures
-show **Retry applying** (or **Repair setup** on an older host), applicable
-**Open terminal** and **Stop** controls, **Choose another host**, and
-**Details** once; remaining secondary actions stay in **More**. Rows show
-starter and keeper, agent/task purpose, session counts and names, and setup
-evidence with support references. **Details** retains lifecycle status, settings
-diagnostics, history and export. Keep states who pays while it is awake (you,
-or the team) once. A team
-pod's row reads **{name} (Pod {n})**, numbered from the environment's pod list;
-when that label is another row's too, or the pod list does not name the pod,
-the end of its sandbox ID tells colliding labels apart across the whole list.
-Search matches the label shown, and the row, **More**, Stop and Destroy use it,
-the typed confirmation included. A member the team read confirms gets **Stop**
-on an awake pod, **Start** on a released one and **Destroy** where the host
-card offers it, after **Rename** in **More**; the server still checks each. A
-pod's Stop asks first, in Settings and on its host card: running shells stop,
+Whoever's role can edit the configuration, whatever computer the window is on,
+has a tick box on every row whose menu offers **Destroy**, awake ones included;
+Automations rows and a row that is resuming, starting or waiting for a machine
+have none (`panels/sandboxes-selection.ts`). The box beside the search takes the
+current page only, and ticks on other pages stay. A tick goes once its row is on
+no page or cannot be ticked, so none is ever hidden. A tick and an open row do
+not touch each other: the box never folds its row, and the row never ticks its
+box. While any row is ticked, a bar at the foot of the list counts them and holds
+**Destroy {n}** and **Clear**, which hands the focus to the box beside the
+search. A row that is scrolled to stops above the bar.
+
+**Destroy {n}** opens one confirmation for all of them
+(`components/hosts/sandbox-destroy-selected-dialog.tsx`), listing each with what
+it is doing now. While sessions run on any of them, it says how many end and
+asks for the word **destroy** once; where it cannot tell, it asks and states no
+number. Sessions kept in a suspended sandbox are not running, so nothing is
+asked for one. A sandbox is destroyed awake only if the confirmation showed it
+awake at the press, **Retry** included: one that was suspended, stopped or failed
+when it opened, or is at the press, is destroyed only if it still rests, and one
+shown out of credits only if it still is. Any other is left as it is and listed
+as skipped, with the reason. The list is read again while a long batch runs, so
+no sandbox goes on an old answer. One that has left the list is not sent, and
+counts as gone. **Retry** sends the failed ones again. The confirmation closes
+once every one is gone, and stays while any was skipped or failed, with the
+first of those scrolled into view as the batch ends.
+
+Every row is one line on the list's shared subgrid (`panels/sandbox-row-layout.tsx`):
+its tick box where the list has them, a state dot, the name over what the
+sandbox is for, what it is doing over what happens next (a capped share of the
+row), its cost (sized to its content across the rows with a cap), and **⋯**.
+What it is for is the task's title, else **Created by {agent}**; a team's row
+leads with who started it. An awake row says how many sessions run and when it
+suspends, a sleeping one how it rests and when it is removed, and a row that
+needs the person names the problem, with a failure's support reference below it
+(`sandboxRowStatus` in `lib/sandboxes/sandbox-row-lines.ts`). The cost is the
+hourly price while awake and today's cost otherwise. Below the list width where
+a 20-character name, idle rule and cost range fit on one line, what it is for
+has a line of its own under the name, and the two status lines become one under
+that.
+
+Pressing a row folds it out in place, one row at a time
+(`panels/sandbox-row-quick-look.tsx`), unless the press selects text on it; its
+name is the button for the keyboard and assistive technology. A row that needs
+the person says why in one sentence (`lib/sandboxes/sandbox-row-need.ts`), for a
+failed action the reason the server gave where the app has words for it, over the
+first item of its **⋯** menu, where that item is the fix. Any other row lists the
+sessions on it, three at first, with **Show all {n}**: the named ones, then each
+one without a name by its kind. **More in Hosts** is on the right of
+every fold-out: it opens the sandbox's page, **Hosts › Overview**, for its
+status, settings diagnostics, history and export, or says why there is none, and
+**Sandboxes** there leads back to the same open row. That page opens at its top,
+and coming back from it scrolls once, just enough to show the row, whose name
+takes the focus unless something else has it. Any other way to either page
+leaves the scrolling as it is. An Automations row that has not started yet does
+not fold out.
+
+A row's actions are in the **⋯** menu (`panels/sandbox-row-menu.tsx`), the
+state's main one first and **Destroy** last. **Give it another {period}** leads
+on a resting row inside its warning lead, **Retry applying** (or **Repair
+setup** on an older host) after a failed setup, with **Choose another host**
+after **Stop**, and **Add credits** on a frozen row for whoever can add them,
+**Resume** for everyone else. A row waiting for a machine offers only
+**Cancel**. While an action is in flight the row names it and **⋯** opens
+nothing. One that failed reads **Couldn't {verb}**, and **Retry {verb}** leads
+the menu, while the sandbox rests in the state it was pressed from, or was
+headed for when it was pressed on the way; while the sandbox is moving the row
+shows the movement instead, and once it comes to rest in any other state, or a
+later action goes through, the row drops the failure for good. Each failure is
+judged on its own, so an older one that still holds shows again, in the row and
+its fold-out alike. The chat, the Hosts card and the composer keep theirs. Where
+the action was refused for credits this person can add, **Add credits** leads
+until it is pressed for that refusal, and then follows the Retry; where the
+refusal is over their seat's payment, it follows from the start. A dialog opened
+from a row's menu returns focus to that row's **⋯** when it closes without the
+row leaving, one opened by the fix in its fold-out returns it to the row, and
+the one from **More in Hosts** returns it to that link. A state with nothing to
+offer has no **⋯**. Keep states who pays while it is awake (you, or the team)
+once.
+
+A team pod's row reads **{name} (Pod {n})**, numbered from the environment's pod
+list; when that label is another row's too, or the pod list does not name the
+pod, the end of its sandbox ID tells colliding labels apart across the whole
+list. Search matches the label shown, and the row, its menu, Stop and Destroy
+use it, the typed confirmation included. A member the team read confirms gets
+**Stop** on an awake pod, **Start** on a released one and **Destroy** where the
+host card offers it, after **Rename** in the menu; the server still checks each.
+A pod's Stop asks first, in Settings and on its host card: running shells stop,
 files are kept, and the next shell starts it again. Its Destroy says running
-shells end while its row or its host reports it awake, starting or resuming,
-or while its host has no answer; it says nothing is running only when both
-report it at rest. A pod's failed Stop or
-Destroy shows only where that action is offered now, and its **Retry** asks
-for the confirmation again. The host card's confirmations close once it no
-longer offers them. A size option carries its hourly rate
-(`from` unless the catalogue prices that shape exactly), and the sheet states
-the suspended and stopped rates beside the selection. The defaults size
-control is the operating system, the resources and that rate. Each of its
+shells end while its row or its host reports it awake, starting or resuming, or
+while its host has no answer; it says nothing is running only when both report
+it at rest. A pod's failed Stop or Destroy shows only where that action is
+offered now, and its **Retry** asks for the confirmation again. The host card's
+confirmations close once it no longer offers them. A size option carries its
+hourly rate (`from` unless the catalogue prices that shape exactly), and the
+sheet states the suspended and stopped rates beside the selection. The defaults
+size control is the operating system, the resources and that rate. Each of its
 options has what the size grows to under it. **never** is a unit of **Destroy
 when asleep for**, here and in a row's **Idle settings…**; an empty number is
-refused. The out-of-credits chat
-footer keeps the lifecycle state beside **Out of credits**, then the list's
-whose-credits sentence and a dated **Will be removed on** line above **Resume** or **Add
-credits**. Blocking lifecycle overlays on other tiles hide the underlying body
-without unmounting it, so its status and buttons do not show through and
-terminal history returns on wake. Their frozen state also keeps the lifecycle
-word beside **Out of credits** and gives a future removal date.
+refused. The out-of-credits chat footer keeps the lifecycle state beside **Out
+of credits**, then the list's whose-credits sentence and a dated **Will be
+removed on** line above **Resume** or **Add credits**. Blocking lifecycle
+overlays on other tiles hide the underlying body without unmounting it, so its
+status and buttons do not show through and terminal history returns on wake.
+Their frozen state also keeps the lifecycle word beside **Out of credits** and
+gives a future removal date.
 
 The composer's expanded sandbox settings failure shows each applicable remedy
 inline: Retry applying, Repair setup, Open terminal, Stop, the host choice,
@@ -1273,10 +1340,13 @@ its button. A bot's **Browse** in its settings and **Skills** in its row's menu
 (`hooks/skill-store/use-open-bot-skills.ts`) open the bot's own table in place
 of the list: the same table with only what reaches the bot, "Inherited from"
 for "Who gets it", and the way back to the whole list above it, which is then
-as the person left it (`useSkillTables`). Add skill pressed there starts on the
-bot and comes back to its table. The page follows the environment picked in the
-sidebar and reads its lists again every three minutes while it is on screen,
-when the window gets the focus, and when a skill is opened.
+as the person left it (`useSkillTables`). The page is that of the environment
+the bot runs in. Where that is Personal though its task is a team's, a line
+above the table says that the bot runs on the person's own computer or sandbox
+(`RunsOnLine`). Add skill pressed there starts on the bot and comes back to its
+table. The page follows the environment picked in the sidebar and reads its
+lists again every three minutes while it is on screen, when the window gets the
+focus, and when a skill is opened.
 
 A team's viewer reads all of it and changes nothing by hand. What every other
 member may use is off for them (`skill-store/viewer-lock.ts`), by their seat in
@@ -1774,7 +1844,7 @@ of the person's access leave the selection as it is (`EnvironmentPickUpkeep`,
 selection the account's host lists no longer name is dropped on every
 configuration.
 Named entry points share `carryViewedHostIntoSettingsScope`: hold the target
-pending, resolve its Local row or confirm Personal/team membership, then set
+pending, confirm Personal/team membership or resolve its Local row, then set
 the environment pick and its host selection.
 Membership, discovery and Personal's computer lists use the unscoped
 `useHostScopeFor(WINDOW_HOST_SELECTION)` beneath that selection.
@@ -1875,9 +1945,9 @@ buttons, "Start a sandbox" and "Connect a computer"
   listed;
 - the tour's "Choose your agents" shows them in place of its status line.
 
-Here "Start a sandbox" starts a Personal sandbox and opens its Details
-drawer when ready. In a message box, a Personal or team sandbox is placed
-on the requesting surface instead.
+Here "Start a sandbox" starts a Personal sandbox and opens its Overview
+when ready, except in the tour, where Settings cannot open. In a message box,
+a Personal or team sandbox is placed on the requesting surface instead.
 "Back to {name}" is drawn only while a computer serves the app. With none,
 `returnToActive` lands on the first listed computer, which is the card
 already shown. The status bar's, the usage popover's and the resource
@@ -6223,9 +6293,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
     plus a tri-state toolbar select-all toggle (`WorktreeSelectAllToggle`,
     scoped to currently-visible selectable rows) instead of a permanent
     header row. Selecting rows never inserts chrome above the list; a
-    contextual selection bar (`WorktreeSelectionActionBar`) floats over the
-    bottom of the list, out of flow, so entering or leaving selection never
-    shifts rows under the cursor. If any selected row is still `Checking`,
+    contextual selection bar (`controls/selection-action-bar.tsx`, shared with
+    Sandboxes) floats over the bottom of the list, out of flow, so entering or
+    leaving selection never shifts rows under the cursor. If any selected row is still `Checking`,
     bulk delete is disabled with a count of how many are still pending. The
     bulk confirmation (`WorktreeBulkDeleteDialog` /
     `summarizeBulkWorktreeDelete`) aggregates the selected rows by class
@@ -6331,8 +6401,10 @@ set-state-in-effect` forbids the effect form, and an effect would also
   included: the ones named to this viewer, three at first. It reads the page's
   own `host.status`. Then a sandbox's **Activity**: its last operation if that
   failed, with its support reference, and its history, newest first, four at
-  first. While the account's host list shows a sandbox offline, as it does once
-  suspended, its Overview reads only the cloud and sends its host nothing. The
+  first. On every host the environment, **Settings for {host}** and the rest
+  follow these; only this computer's upgrade card stays above them. While the
+  account's host list shows a sandbox offline, as it does once suspended, its
+  Overview reads only the cloud and sends its host nothing. The
   page asks no other host the account lists as offline for a previous account's
   settings either, so that notice waits until the list shows the host reachable.
   Neither holds for a host this app is connected to, expects back from a restart
@@ -6341,6 +6413,16 @@ set-state-in-effect` forbids the effect form, and an effect would also
   it, and this computer is always asked. A sandbox's More menu adds **Keep this
   sandbox** on an agent's sandbox and **Copy diagnostics** on every one, a
   sandbox waiting for capacity included.
+  **More in Hosts** on a Sandboxes row, and every **Details** of a sandbox in a
+  chat, the composer or an agent's hover card, ask for this page
+  (`requestSandboxPage`), and only the row's leaves a way back.
+  `SandboxPageRequestHost`, at the app root, asks the resolver a named entry uses
+  (`useHostEntryResolution`), so what it opens the page never abandons. What the
+  account answered before the press may miss a sandbox that has just joined its
+  configuration, so it is read again before it decides anything. While there is
+  no page to open, a dialog says so: the sandbox is being looked up, still
+  starting (the page opens by itself), being destroyed, gone, failed before it
+  had a page, or could not be read.
   On a sandbox, Secrets keeps grants, readiness and network
   events, and **Manage** opens that environment's Secrets page.
   Overview mounts a computer's inventory on open, so the names read starts

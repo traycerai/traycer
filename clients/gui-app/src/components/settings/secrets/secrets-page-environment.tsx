@@ -47,6 +47,8 @@ import {
   type InlineReplaceAnswer,
 } from "@/components/settings/secrets/use-inline-secret-replace";
 import { ignoreHeldEnter } from "@/components/settings/secrets/use-secret-value-draft";
+import { useSecretsEnvironment } from "@/hooks/environment/use-environment-secrets-calls";
+import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { failedWriteLine } from "@/lib/environment/environment-cloud-calls";
@@ -363,11 +365,14 @@ export function EnvironmentSecretsPage(props: {
   }, [props.readOnly]);
 
   const submittedValue = useSubmittedSecretInput<string>(SUBMITTED_VALUE_GONE);
+  const { environmentId } = useSecretsEnvironment(
+    usePoolTierHostClient(props.client),
+  );
   const valueCreate = useEnvironmentSecretValueCreateMutation(
-    props.client,
+    environmentId,
     submittedValue.read,
   );
-  const replace = useInlineSecretReplace(props.client);
+  const replace = useInlineSecretReplace(environmentId);
   const selection = useSecretsSelection({
     client: props.client,
     secrets: props.secrets,

@@ -50,7 +50,7 @@ import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
 import {
   adoptedFrameText,
-  type CanvasCommentView,
+  boardPinsShown,
   type CanvasFrameRegistry,
 } from "./canvas-frame-registry";
 import { useCanvasBoardDocument } from "./use-canvas-board-document";
@@ -118,18 +118,6 @@ export function CanvasCommentAction(
       )}
     </>
   );
-}
-
-/**
- * A board being tried out keeps its pins for comment mode; every other board
- * shows them whatever the mode, since a pin is the only sign feedback is there.
- * A played document covers the whole surface, so there no other board shows
- * any.
- */
-function boardPinsShown(view: CanvasCommentView | null, path: string): boolean {
-  if (view === null) return true;
-  if (view.play) return view.commenting && view.playedBoard === path;
-  return view.commenting || view.playedBoard !== path;
 }
 
 /**
@@ -249,6 +237,11 @@ export function CanvasCommentPins(props: {
     },
     [registry, boardPath, epicId],
   );
+  const noteUnplaced = useCallback(
+    (threadIds: readonly string[]): void =>
+      registry.setUnplacedComments(boardPath, threadIds),
+    [registry, boardPath],
+  );
   // An opened thread brings its element into view wherever its pin shows.
   // Comment mode also selects the element, which it draws as an outline;
   // outside comment mode a selection would raise the edit bar over the board,
@@ -318,6 +311,7 @@ export function CanvasCommentPins(props: {
       bridge={entry.bridge}
       frame={entry.frame}
       locateWithoutId={locateWithoutId}
+      onUnplaced={noteUnplaced}
       onActivate={activate}
     />
   );

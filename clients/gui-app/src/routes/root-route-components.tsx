@@ -7,7 +7,7 @@ import { HostUnresponsivePrompt } from "@/components/layout/bridges/host-unrespo
 import { HostLifecycleAnalyticsBridge } from "@/components/layout/bridges/host-lifecycle-analytics-bridge";
 import { HostQuitDecisionBridge } from "@/components/layout/bridges/host-quit-decision-bridge";
 import { DesktopDialogHost } from "@/components/layout/dialogs/desktop-dialog-host";
-import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
+import { SandboxPageRequestHost } from "@/components/hosts/sandbox-page-request-host";
 import { HostReadyGate } from "@/components/layout/host-ready-gate";
 import { GATE_BYPASS_PATH_PREFIX } from "@/lib/host/gate-bypass-path";
 import { HostScopeReady } from "@/components/layout/host-readiness-controller";
@@ -120,7 +120,7 @@ export function RootComponent() {
           keeps closed. */}
       <HostUnresponsivePrompt />
       <DesktopDialogHost />
-      <SandboxDetailsDrawerHost />
+      <SandboxPageRequestHost />
       {/* The host quit modal: on every route, signed in or not, so a quit is
           always answered in-window rather than by main's native prompt. */}
       <HostQuitDecisionBridge />

@@ -547,11 +547,14 @@ describe("composer fallback order when saved harness is unavailable", () => {
   });
 });
 
-describe("a pick made while another agent is shown in place of the person's", () => {
+describe("a pick made while another agent or model is shown in place of the person's", () => {
   beforeEach(resetMemory);
 
-  /** Codex picked, with `codexAvailable` saying whether the host can run it. */
-  function codexPick(codexAvailable: boolean) {
+  /**
+   * Codex's gpt-5 picked. `codexAvailable` says whether the host can run Codex,
+   * and `codexModel` is the one model Codex then lists.
+   */
+  function codexPick(codexAvailable: boolean, codexModel: string) {
     const store = createComposerToolbarStore({
       purpose: "run",
       reasoningFallback: "model-default",
@@ -579,7 +582,7 @@ describe("a pick made while another agent is shown in place of the person's", ()
         // An agent shown in place of the pick is shown with no account.
         codexAvailable ? "profile-a" : null,
         codexAvailable
-          ? [model("codex", "gpt-5")]
+          ? [model("codex", codexModel)]
           : [model("claude", "opus-4"), model("claude", "sonnet-4.5")],
       ),
       harnesses: [
@@ -594,7 +597,7 @@ describe("a pick made while another agent is shown in place of the person's", ()
   }
 
   it("reports the shown agent with a model picked on it", () => {
-    const { store, picks } = codexPick(false);
+    const { store, picks } = codexPick(false, "gpt-5");
 
     commitSelection(store, "claude", "sonnet-4.5", null);
 
@@ -604,7 +607,7 @@ describe("a pick made while another agent is shown in place of the person's", ()
   });
 
   it("reports the shown agent and its model with an account picked on it", () => {
-    const { store, picks } = codexPick(false);
+    const { store, picks } = codexPick(false, "gpt-5");
 
     commitProfileSelection(store, "profile-b");
 
@@ -618,10 +621,18 @@ describe("a pick made while another agent is shown in place of the person's", ()
   });
 
   it("reports only the account when the person's own agent is shown", () => {
-    const { store, picks } = codexPick(true);
+    const { store, picks } = codexPick(true, "gpt-5");
 
     commitProfileSelection(store, "profile-b");
 
     expect(picks).toEqual([{ profileId: "profile-b" }]);
+  });
+
+  it("reports the model standing in for a retired one with an account picked on it", () => {
+    const { store, picks } = codexPick(true, "gpt-6");
+
+    commitProfileSelection(store, "profile-b");
+
+    expect(picks).toEqual([{ model: "gpt-6", profileId: "profile-b" }]);
   });
 });

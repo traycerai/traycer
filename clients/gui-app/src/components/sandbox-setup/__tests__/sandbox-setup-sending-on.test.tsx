@@ -447,7 +447,7 @@ describe("an ask the chat confirms first", () => {
           repositories={repositories}
           source={{
             kind: "transcript",
-            askFor: () => ({ chatHostId: "chat-host", send }),
+            askFor: () => ({ chatHostId: "chat-host", offReason: null, send }),
           }}
         />,
       );

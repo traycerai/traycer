@@ -295,6 +295,39 @@ for (const viewport of [
       ).toHaveLength(1);
     });
 
+    if (viewport.kind === "dialog") {
+      test("keeps the submenu open when Enter checks a new name, and Escape returns to its row", async ({
+        page,
+      }) => {
+        const dialog = await openSettings(page, "linear");
+        await dialog.getByRole("tab", { name: "Channels" }).click();
+        const row = dialog.getByRole("button", {
+          name: "Linear",
+          exact: true,
+        });
+        await row.click();
+        const submenu = page.getByRole("dialog", { name: "Linear" });
+        await submenu
+          .getByRole("button", { name: "Edit mention name" })
+          .click();
+        const input = submenu.getByRole("textbox", { name: "Mention name" });
+        await input.fill("Release helper 3");
+        await input.press("Enter");
+
+        // The input makes way for the new name once the check has answered.
+        await expect(input).toHaveCount(0);
+        await nextFrames(page, 2);
+        await expect(submenu).toHaveAttribute("data-state", "open");
+        await expect(submenu.getByText("Release helper 3")).toBeVisible();
+
+        await page.keyboard.press("Escape");
+
+        await expect(submenu).toHaveCount(0);
+        await expect(dialog).toBeVisible();
+        await expect(row).toBeFocused();
+      });
+    }
+
     test("keeps a taken workspace name open when Save checks the active editor", async ({
       page,
     }) => {
