@@ -9,15 +9,18 @@ import {
 export class ImageSourceNotReadyError extends Error {}
 
 /**
- * Whether a failed fetch says nothing about the image itself. A computer that
- * refuses the connection hasn't said anything about it either, and the app
- * forgets that refusal after 30 seconds and connects again.
+ * Whether a failed fetch leaves open if there is an image for this person. A
+ * computer that hasn't got it answers `missing`, and it says so when they may
+ * not read it. Any other error means that it couldn't tell, or that nobody
+ * could ask it. A refused connection is one of those: the app forgets the
+ * refusal after 30 seconds and connects again.
  */
 export function canImageStillCome(error: unknown): boolean {
+  if (error instanceof HostRpcError)
+    return error.code !== "FORBIDDEN" || hostRefusalOf(error) !== null;
   return (
     error instanceof ImageSourceNotReadyError ||
     error instanceof HostAuthoritySupersededError ||
-    hostAnswerMissing(error) ||
-    (error instanceof HostRpcError && hostRefusalOf(error) !== null)
+    hostAnswerMissing(error)
   );
 }
