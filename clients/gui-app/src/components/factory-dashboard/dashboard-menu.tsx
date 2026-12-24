@@ -46,7 +46,7 @@ interface DashboardMenuProps {
   /** `null` in the tile. */
   readonly onOpenAsTile: (() => void) | null;
   readonly onAccountUsage: () => void;
-  /** Finds the field a choice opened, which takes the focus. */
+  /** Finds the field a choice opened, else the open tab, to take the focus. */
   readonly fieldFor: () => HTMLElement | null;
 }
 
@@ -57,7 +57,7 @@ interface MenuGroup {
 
 /** Everything about the dashboard that is not on a chart. */
 export function DashboardMenu(props: DashboardMenuProps): ReactNode {
-  const openedField = useRef(false);
+  const movesFocus = useRef(false);
   const {
     trigger,
     fieldFor,
@@ -82,7 +82,7 @@ export function DashboardMenu(props: DashboardMenuProps): ReactNode {
           <DropdownMenuItem
             key="filter"
             onSelect={() => {
-              openedField.current = true;
+              movesFocus.current = true;
               onFilter();
             }}
           >
@@ -100,14 +100,18 @@ export function DashboardMenu(props: DashboardMenuProps): ReactNode {
               <DropdownMenuItem
                 key="rename"
                 onSelect={() => {
-                  openedField.current = true;
+                  movesFocus.current = true;
                   tab.onRename();
                 }}
               >
                 Rename tab
               </DropdownMenuItem>,
               <MoveTab key="move" tab={tab} />,
-              <RemoveTab key="remove" onRemove={tab.onRemove} />,
+              <RemoveTab
+                key="remove"
+                movesFocusRef={movesFocus}
+                onRemove={tab.onRemove}
+              />,
             ],
     },
     {
@@ -139,7 +143,7 @@ export function DashboardMenu(props: DashboardMenuProps): ReactNode {
   return (
     <DropdownMenu
       onOpenChange={(open) => {
-        if (open) openedField.current = false;
+        if (open) movesFocus.current = false;
       }}
     >
       <DropdownMenuTrigger asChild>
@@ -158,8 +162,9 @@ export function DashboardMenu(props: DashboardMenuProps): ReactNode {
         align="end"
         className="w-auto min-w-56"
         onCloseAutoFocus={(event) => {
-          // The closing menu takes back the focus the field took as it opened.
-          if (!openedField.current) return;
+          // The closing menu takes the focus back to its button, from a field a
+          // choice opened and after a removed tab alike.
+          if (!movesFocus.current) return;
           const field = fieldFor();
           if (field === null) return;
           event.preventDefault();
@@ -217,9 +222,10 @@ function MoveTab(props: { readonly tab: DashboardTabMenuActions }): ReactNode {
  * menu's content's own, so closing the menu forgets the first press.
  */
 function RemoveTab(props: {
+  readonly movesFocusRef: RefObject<boolean>;
   readonly onRemove: (() => void) | null;
 }): ReactNode {
-  const { onRemove } = props;
+  const { movesFocusRef, onRemove } = props;
   const [armed, setArmed] = useState(false);
   return (
     <>
@@ -237,6 +243,7 @@ function RemoveTab(props: {
         onBlur={() => setArmed(false)}
         onSelect={(event) => {
           if (armed) {
+            movesFocusRef.current = true;
             onRemove?.();
             return;
           }

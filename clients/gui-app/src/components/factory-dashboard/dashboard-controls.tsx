@@ -3,6 +3,7 @@ import type { FactoryDashboardTab } from "@traycer/protocol/host/factory-dashboa
 import { DashboardMenu } from "@/components/factory-dashboard/dashboard-menu";
 import { DashboardPeriodMenu } from "@/components/factory-dashboard/dashboard-period-menu";
 import { DashboardResetDialog } from "@/components/factory-dashboard/dashboard-reset-dialog";
+import { OPEN_TAB_SELECTOR } from "@/components/factory-dashboard/use-keep-focus";
 import { Button } from "@/components/ui/button";
 import type { DashboardEdits } from "@/hooks/factory-dashboard/use-dashboard-edits";
 import {
@@ -118,7 +119,9 @@ export function DashboardControls(props: DashboardControlsProps): ReactNode {
         fieldFor={() =>
           root.current?.querySelector<HTMLElement>(
             "[data-dashboard-menu-focus]",
-          ) ?? null
+          ) ??
+          root.current?.querySelector<HTMLElement>(OPEN_TAB_SELECTOR) ??
+          null
         }
       />
       {edits === null ? null : (
