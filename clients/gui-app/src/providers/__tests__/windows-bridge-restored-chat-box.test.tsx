@@ -4,13 +4,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RestoredCanvasGeometry } from "@/components/epic-canvas/canvas/tile-canvas";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
-  createRestoredWindow,
+  createRestoredChatWindow,
   openTasks,
   PROMPT_ANSWERS,
   RESTORED_EPIC,
   RESTORED_HOST,
   signIn,
-  type RestoredWindow,
+  type RestoredChatWindow,
 } from "@/providers/__tests__/restored-chat-test-support";
 
 // A native input stands for the editor: its host stack is not under test.
@@ -18,14 +18,14 @@ vi.mock("@/components/chat/composer/chat-composer", () => ({
   ChatComposer: () => <textarea aria-label="Message box" />,
 }));
 
-let restored: RestoredWindow;
+let restored: RestoredChatWindow;
 
 beforeEach(async () => {
   // jsdom lays nothing out, and a chat waits for a pane with an area.
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
     new DOMRect(0, 0, 800, 600),
   );
-  restored = await createRestoredWindow();
+  restored = await createRestoredChatWindow();
 });
 
 afterEach(async () => {
