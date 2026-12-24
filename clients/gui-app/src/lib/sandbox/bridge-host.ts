@@ -608,6 +608,13 @@ export class SandboxBridgeHost {
     );
   }
 
+  /** Lets go of the text selected in the page, as a press in it would. */
+  clearTextSelection(): Promise<boolean> {
+    return this.canvasRequest("clear-text-selection", {}).then(
+      (result) => result !== null,
+    );
+  }
+
   retypeAt(point: {
     readonly x: number;
     readonly y: number;

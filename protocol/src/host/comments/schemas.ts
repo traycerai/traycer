@@ -8,6 +8,7 @@ import {
   commentThreadWireSchema,
   commentThreadWireSchemaPreAnchor,
   commentThreadWireSchemaPreCanvasPoint,
+  commentThreadWireSchemaPreNoteId,
 } from "../epic/unary-schemas";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
@@ -48,6 +49,12 @@ export const commentsListThreadSchemaPreCanvasPoint = lazySchema(() =>
   }),
 );
 /** 1.3 adds the canvas-point anchor kind; 1.2 keeps its frozen enum. */
+export const commentsListThreadSchemaPreNoteId = lazySchema(() =>
+  commentsListThreadSchemaPreAnchor.extend({
+    thread: commentThreadWireSchemaPreNoteId,
+  }),
+);
+/** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
 export const commentsListThreadSchema = lazySchema(() =>
   commentsListThreadSchemaPreAnchor.extend({ thread: commentThreadWireSchema }),
 );
@@ -74,6 +81,12 @@ export const commentsListArtifactSchemaPreCanvasPoint = lazySchema(() =>
   }),
 );
 /** 1.3 adds the canvas-point anchor kind; 1.2 keeps its frozen enum. */
+export const commentsListArtifactSchemaPreNoteId = lazySchema(() =>
+  commentsListArtifactSchemaPreAnchor.extend({
+    threads: z.array(commentsListThreadSchemaPreNoteId),
+  }),
+);
+/** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
 export const commentsListArtifactSchema = lazySchema(() =>
   commentsListArtifactSchemaPreAnchor.extend({
     threads: z.array(commentsListThreadSchema),
@@ -98,6 +111,12 @@ export const commentsListThreadsResponseSchemaPreCanvasPoint = lazySchema(() =>
   }),
 );
 /** 1.3 adds the canvas-point anchor kind; 1.2 keeps its frozen enum. */
+export const commentsListThreadsResponseSchemaPreNoteId = lazySchema(() =>
+  commentsListThreadsResponseSchemaPreAnchor.extend({
+    artifacts: z.array(commentsListArtifactSchemaPreNoteId),
+  }),
+);
+/** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
 export const commentsListThreadsResponseSchema = lazySchema(() =>
   commentsListThreadsResponseSchemaPreAnchor.extend({
     artifacts: z.array(commentsListArtifactSchema),

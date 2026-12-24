@@ -345,11 +345,7 @@ for (const device of DEVICES) {
         await themeColor(page, before.classes),
       );
       await show(page, "short");
-      await page.evaluate(
-        (size) => window.__switchProbe.chooseLook("dark", size),
-        CHOSEN_TEXT_SIZE,
-      );
-      await nextFrames(page, 3);
+      await chooseLook(page, "dark", CHOSEN_TEXT_SIZE);
       const color = await themeColor(page, before.classes);
       expect(color, "the theme changed").not.toBe(before.color);
       const size = (before.size * CHOSEN_TEXT_SIZE) / before.appSize;
@@ -391,6 +387,38 @@ for (const device of DEVICES) {
       expectAtTheEnd(frames);
     });
   });
+}
+
+/**
+ * Chooses a look, and resolves when the thread has taken it on, hidden or not.
+ * That takes time: the copy button of a code block grows to a new text size
+ * over a transition, and the list follows its row a frame later. A box outside
+ * every chat with the button's size and transition tells when it is over. The
+ * hidden chat is not asked, since the question makes the browser style what it
+ * may leave alone while hidden.
+ */
+async function chooseLook(
+  page: Page,
+  theme: "light" | "dark",
+  textSize: number,
+): Promise<void> {
+  await page.evaluate(
+    async ({ theme: chosen, textSize: size }) => {
+      const box = document.createElement("div");
+      box.className = "invisible fixed size-6 transition-all";
+      document.body.append(box);
+      // The transition needs a size to start from.
+      box.getBoundingClientRect();
+      const grown = new Promise((resolve) => {
+        box.addEventListener("transitionend", resolve, { once: true });
+      });
+      window.__switchProbe.chooseLook(chosen, size);
+      await grown;
+      box.remove();
+    },
+    { theme, textSize },
+  );
+  await nextFrames(page, 3);
 }
 
 /**

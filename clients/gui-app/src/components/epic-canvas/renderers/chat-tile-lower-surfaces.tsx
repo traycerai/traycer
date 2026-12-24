@@ -497,6 +497,9 @@ export interface ChatLowerComposerState {
   ) => boolean | Promise<boolean>;
   readonly onClone: () => void;
   readonly onSettingsChange: ChatComposerProps["onSettingsChange"];
+  readonly keptPicks?: ChatComposerProps["keptPicks"];
+  /** An Auto picked for this chat is not in force yet; the box shows its mode. */
+  readonly keptAutoLate?: boolean;
   /** The Location / Mode+branch / Environment chip cluster (+ context usage). */
   readonly workspaceControls: ReactNode;
   readonly workspaceAvailability: WorkspaceComposerAvailability;
@@ -2647,6 +2650,7 @@ function LiveChatComposer(props: {
   const accessPending = model.access.accessPending;
   const onRetryAccess = model.access.onRetryAccess;
   const isLiveMoving = sendState.isLiveMoving;
+  const keptAutoLate = model.composer.keptAutoLate === true;
   const topSlot = useMemo(
     () => (
       <>
@@ -2676,6 +2680,14 @@ function LiveChatComposer(props: {
             )}
           </div>
         ) : null}
+        {keptAutoLate ? (
+          <div
+            role="status"
+            className="px-3 py-1.5 text-xs text-warning-foreground"
+          >
+            Auto isn’t on yet. This chat may still run with Full access.
+          </div>
+        ) : null}
         <ChatLiveMoveComposerNotice
           banner={liveMoveBanner}
           epicId={model.composer.currentEpicId}
@@ -2694,6 +2706,7 @@ function LiveChatComposer(props: {
       chatId,
       focusLayout,
       isLiveMoving,
+      keptAutoLate,
       liveMoveBanner,
       model.access.ownerUserId,
       model.viewTabId,
@@ -2727,6 +2740,11 @@ function LiveChatComposer(props: {
       onSideChat={sendState.locked ? null : model.composer.onSideChat}
       onSettingsChange={
         sendState.locked ? null : model.composer.onSettingsChange
+      }
+      keptPicks={
+        sendState.locked || editingQueuedMessage
+          ? undefined
+          : model.composer.keptPicks
       }
       activeTurnStatus={model.turn.activeTurnStatus}
       steerCapable={model.turn.steerCapable}

@@ -493,6 +493,18 @@ import {
   type ChatCloneOnHostSwitch,
 } from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
 import { enqueuePersistChatRunSettings } from "@/lib/chats/chat-run-settings-write-queue";
+import { useKeptAutoGate } from "@/hooks/chats/use-settle-kept-picks";
+import { useSandboxHostListed } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  useChatTileKeptPicks,
+  useKeepExplicitPick,
+  useKeptPicksSettingsChange,
+} from "@/components/epic-canvas/renderers/use-chat-tile-kept-picks";
+import {
+  readKeptPicks,
+  withPick,
+  type KeptPick,
+} from "@/stores/composer/kept-picks-store";
 import {
   NO_LOCAL_SLASH_COMMANDS,
   useSlashCommands,
@@ -834,6 +846,10 @@ interface ChatTileSessionViewProps {
    * becoming a live session or gaining authority on its serving host.
    */
   readonly isLiveSession: boolean;
+  /** A kept Auto is not in force in time: the chat is shown on its own mode. */
+  readonly keptAutoLate?: boolean;
+  /** Whether the chat's own host is a sandbox, which can go to sleep. */
+  readonly onSandbox?: boolean;
   /**
    * True while a live move (`chat.continueHere` or live-host transfer catchup)
    * is keeping this conversation mounted in place and locking only the composer.
@@ -1710,7 +1726,7 @@ function LiveChatTile(props: ChatTileProps) {
     };
   }, [node.instanceId, composition.composing]);
   const {
-    handle,
+    handle: sessionHandle,
     address,
     servingHostId,
     retryAcquisition,
@@ -1718,7 +1734,7 @@ function LiveChatTile(props: ChatTileProps) {
     retryOwnerProbe,
     routingOwnerUserId,
     eviction,
-    snapshotLoaded,
+    snapshotLoaded: sessionLoaded,
     identityMismatch,
     snapshotOwnerUserId,
     connectionStatus,
@@ -1727,6 +1743,16 @@ function LiveChatTile(props: ChatTileProps) {
     parked,
     composing: composition.composing,
   });
+  const {
+    handle,
+    snapshotLoaded,
+    late: keptAutoLate,
+  } = useKeptAutoGate({
+    chat: { epicId, chatId: node.id, hostId: tabHostId },
+    handle: sessionHandle,
+    snapshotLoaded: sessionLoaded,
+  });
+  const onSandbox = useSandboxHostListed(tabHostId);
   // The session this tile acquired, for the transcript's own readers of it.
   const tileSession = useMemo<ChatTileSessionValue | null>(
     () => (address === null ? null : { epicId, address, hostId: tabHostId }),
@@ -2011,6 +2037,8 @@ function LiveChatTile(props: ChatTileProps) {
                           evictedSend={evictedSend}
                           readOnlyNotice={readOnlyNotice}
                           isLiveSession
+                          keptAutoLate={keptAutoLate}
+                          onSandbox={onSandbox}
                           liveMoveInPlace={liveMoveActiveHere}
                           carriedMoveTranscript={carriedMoveTranscript}
                           preContent={preContentFrame}
@@ -5644,7 +5672,7 @@ function useChatTileSessionViewModel(
   // `steerQueuedItemNow` (→ lowerQueue → composerModel), so an unstable identity
   // defeats the `ChatComposerRegion` memo and re-renders the whole composer on
   // every streamed token. Inputs are stream-stable. See RENDER_PERF_INVARIANTS.md.
-  const currentComposerSettings = useMemo(
+  const ownComposerSettings = useMemo(
     () =>
       currentSettingsForChatTile({
         liveSettings: state.currentComposerSettings,
@@ -5662,6 +5690,19 @@ function useChatTileSessionViewModel(
       defaultRunSettings,
     ],
   );
+  const overCopy = isCopy || servedByPool;
+  const keptPicks = useChatTileKeptPicks({
+    chat: { epicId: currentEpicId, chatId: node.id, hostId: chatHostId },
+    own: ownComposerSettings,
+    // With a sandbox's session down it may be going to sleep, and a write to
+    // it not arrive.
+    keeps:
+      overCopy ||
+      (props.onSandbox === true && state.connectionStatus !== "open"),
+    autoLate: props.keptAutoLate === true,
+    harnesses: displayCatalog,
+  });
+  const currentComposerSettings = keptPicks.forSend;
   // The TILE-OWNED send paths (next step, implement-plan, inline edit)
   // take the same permission clamp the composer's toolbar store applies, and
   // this is where they get it. They do not go through that store - it belongs
@@ -5682,34 +5723,45 @@ function useChatTileSessionViewModel(
     activeHostId,
     "agent.gui.listHarnesses",
   );
-  const nextStepSettings = useMemo(() => {
-    const row = displayCatalog.find(
-      (harness) => harness.id === currentComposerSettings.harnessId,
-    );
-    const clamped = normalizePermissionMode(
-      currentComposerSettings.permissionMode,
-      row?.supportedPermissionModes ?? null,
-      autoModeOfferableHere(
-        tileListHarnessesLine,
-        state.autoPermissionModeProtocolSupported,
-      ),
-    );
-    // Hand back the SAME object when nothing was clamped, which is a narrower
-    // claim than it looks: `useMemo` already stops a fresh object per render,
-    // so this is not what keeps the memoized composer region stable across
-    // ordinary renders. What it covers is a recompute triggered by a dep that
-    // does not change the ANSWER - a catalog refetch moving `displayCatalog`'s
-    // identity, say - where a spread would mint a new settings object that is
-    // field-for-field equal and still churn every consumer downstream of it.
-    return clamped === currentComposerSettings.permissionMode
-      ? currentComposerSettings
-      : { ...currentComposerSettings, permissionMode: clamped };
-  }, [
-    currentComposerSettings,
-    displayCatalog,
-    tileListHarnessesLine,
-    state.autoPermissionModeProtocolSupported,
-  ]);
+  const clampForTileSend = useCallback(
+    (settings: ChatRunSettings): ChatRunSettings => {
+      const row = displayCatalog.find(
+        (harness) => harness.id === settings.harnessId,
+      );
+      const clamped = normalizePermissionMode(
+        settings.permissionMode,
+        row?.supportedPermissionModes ?? null,
+        autoModeOfferableHere(
+          tileListHarnessesLine,
+          state.autoPermissionModeProtocolSupported,
+        ),
+      );
+      // Hand back the SAME object when nothing was clamped, which is a narrower
+      // claim than it looks: `useMemo` already stops a fresh object per render,
+      // so this is not what keeps the memoized composer region stable across
+      // ordinary renders. What it covers is a recompute triggered by a dep that
+      // does not change the ANSWER - a catalog refetch moving `displayCatalog`'s
+      // identity, say - where a spread would mint a new settings object that is
+      // field-for-field equal and still churn every consumer downstream of it.
+      return clamped === settings.permissionMode
+        ? settings
+        : { ...settings, permissionMode: clamped };
+    },
+    [
+      displayCatalog,
+      tileListHarnessesLine,
+      state.autoPermissionModeProtocolSupported,
+    ],
+  );
+  const nextStepSettings = useMemo(
+    () => clampForTileSend(currentComposerSettings),
+    [clampForTileSend, currentComposerSettings],
+  );
+  // "Send now" on a waiting message is no new message of the person's.
+  const sendNowSettings = useMemo(
+    () => clampForTileSend(keptPicks.withoutPress),
+    [clampForTileSend, keptPicks.withoutPress],
+  );
   const editSettings = nextStepSettings;
   // The tile's own send paths - next steps, inline edit - never touch
   // the composer, so they cannot read the catalog off its picker store. Subscribe
@@ -5722,6 +5774,11 @@ function useChatTileSessionViewModel(
   const agentInstall = useChatAgentInstall(
     tabHostClient,
     nextStepSettings.harnessId,
+    activationQueries.discoverActionSlashCommands,
+  );
+  const { refusal: sendNowInstallRefusal } = useChatAgentInstall(
+    tabHostClient,
+    sendNowSettings.harnessId,
     activationQueries.discoverActionSlashCommands,
   );
   const {
@@ -6670,9 +6727,11 @@ function useChatTileSessionViewModel(
     queueEditWorkspace,
   });
   const agentInstallRefusal = agentInstall.refusal;
+  const { chat: keptPicksChat, agentModelUnresolved } = keptPicks;
   const canSendOnceInstalled =
     canAct &&
     !inputClosed &&
+    !agentModelUnresolved &&
     !turnStopBusy &&
     !composerHasBlockingApprovals(
       state.pendingApprovals,
@@ -6713,8 +6772,10 @@ function useChatTileSessionViewModel(
     ) {
       return "Resolve the pending approval before sending.";
     }
+    if (readKeptPicks(keptPicksChat)?.agent?.model === "")
+      return "The agent's model is loading — try again in a moment.";
     return agentInstallRefusal();
-  }, [agentInstallRefusal, handle.store, personWriteRefusal]);
+  }, [agentInstallRefusal, handle.store, keptPicksChat, personWriteRefusal]);
   const sendNextStep = useCallback(
     (step: NextStepSend): boolean | Promise<boolean> => {
       if (!canSendNextStep) return false;
@@ -6835,15 +6896,13 @@ function useChatTileSessionViewModel(
   const updateChatRunSettingsMutateAsync = updateChatRunSettings.mutateAsync;
   const persistChatRunSettings = useCallback(
     (settings: ChatRunSettings): void => {
-      // Copy settings stay local until the pending message reaches its owner.
-      if (isCopy) return;
-      enqueuePersistChatRunSettings(updateChatRunSettingsMutateAsync, {
+      void enqueuePersistChatRunSettings(updateChatRunSettingsMutateAsync, {
         epicId: currentEpicId,
         chatId: node.id,
         settings,
       });
     },
-    [isCopy, currentEpicId, node.id, updateChatRunSettingsMutateAsync],
+    [currentEpicId, node.id, updateChatRunSettingsMutateAsync],
   );
   // The folder dialog asking about an edit's Save closes the moment the
   // edit's row leaves the queue, saying why: nothing is left to save, and
@@ -6879,8 +6938,10 @@ function useChatTileSessionViewModel(
     tileInstanceId: node.instanceId,
     replaceDraftContent,
     clearDraftContent,
-    currentComposerSettings,
-    nextStepSettings,
+    // A change is measured against the chat's own values: a pick made over the
+    // cloud's copy is one to it.
+    currentComposerSettings: ownComposerSettings,
+    nextStepSettings: sendNowSettings,
     currentEpicId,
     editingQueueItemId: uiState.editingQueueItemId,
     activeEditingQueueItemId,
@@ -6889,7 +6950,7 @@ function useChatTileSessionViewModel(
     persistChatRunSettings,
     onEditedRowLeftQueue: closeTeardownForDepartedRow,
     personWriteRefusal,
-    agentInstallRefusal,
+    agentInstallRefusal: sendNowInstallRefusal,
   });
   const handleForkOpenChange = useCallback(
     (open: boolean): void => {
@@ -7362,19 +7423,45 @@ function useChatTileSessionViewModel(
     transcriptEmpty &&
     pendingUserMessages.length === 0 &&
     projectedQueue.items.length === 0;
+  const rememberRunSettings = useCallback(
+    (settings: ChatRunSettings) =>
+      setEpicRunSettings(currentEpicId, settings, Date.now()),
+    [setEpicRunSettings, currentEpicId],
+  );
+  const onKeptPicksSettingsChange = useKeptPicksSettingsChange({
+    picks: keptPicks,
+    own: ownComposerSettings,
+    overCopy,
+    harnesses: displayCatalog,
+    remember: rememberRunSettings,
+    writeLive: handleComposerSettingsChange,
+  });
   const onComposerSettingsChange = useComposerSettingsChange({
     chatId: node.id,
     defaultsSignedOutAccount,
     setEditedChatId,
-    handleComposerSettingsChange,
+    handleComposerSettingsChange: onKeptPicksSettingsChange,
   });
+  const onExplicitPick = useKeepExplicitPick({
+    chat: keptPicks.chat,
+    keeps: keptPicks.keeps,
+    own: ownComposerSettings,
+  });
+  const { inBox: keptInBox, repick } = keptPicks;
+  const composerKeptPicks = useMemo(
+    () => ({ onExplicitPick, repick }),
+    [onExplicitPick, repick],
+  );
 
   const lowerComposer = useMemo(
     () => ({
-      sessionSettingsSeed:
+      sessionSettingsSeed: seedUnderKeptPicks(
         state.currentComposerSettings ??
-        chatSettingsSeed ??
-        (drawsOpening ? opening.settings : null),
+          chatSettingsSeed ??
+          (drawsOpening ? opening.settings : null),
+        ownComposerSettings,
+        keptInBox,
+      ),
       fallbackSettingsSeed: composerFallbackSettingsSeed,
       defaultsSignedOutAccount,
       nodeId: node.id,
@@ -7387,6 +7474,8 @@ function useChatTileSessionViewModel(
       onSideChat: startSideChatFromComposer,
       onClone: cloneChat,
       onSettingsChange: onComposerSettingsChange,
+      keptPicks: composerKeptPicks,
+      keptAutoLate: props.keptAutoLate,
       workspaceControls,
       workspaceAvailability,
       onContinueOnTeamHosts: continueOnTeamHosts,
@@ -7396,6 +7485,10 @@ function useChatTileSessionViewModel(
       chatSettingsSeed,
       drawsOpening,
       opening,
+      ownComposerSettings,
+      keptInBox,
+      composerKeptPicks,
+      props.keptAutoLate,
       composerFallbackSettingsSeed,
       defaultsSignedOutAccount,
       node.id,
@@ -8224,6 +8317,15 @@ function currentSettingsForChatTile(input: {
     input.fallbackSettingsSeed ??
     input.defaultRunSettings
   );
+}
+
+/** The box's starting values: the chat's, with what is kept on top. */
+function seedUnderKeptPicks(
+  seed: ChatRunSettings | null,
+  own: ChatRunSettings,
+  kept: KeptPick | null,
+): ChatRunSettings | null {
+  return kept === null ? seed : withPick(seed ?? own, kept);
 }
 
 function useCachedCollaborators(
