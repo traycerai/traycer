@@ -25,11 +25,7 @@ import { installWebviewAttachGuards } from "../browser-view/webview-guest-birth"
 import { buildAppUrl } from "../app/app-protocol";
 import { devRendererUrlFromEnv } from "../../ipc-contracts/dev-renderer-origin";
 import { minimumWindowSize } from "./window-layout";
-import {
-  holdBackgroundRendering,
-  installBackgroundRenderingReset,
-  type BackgroundRenderingTarget,
-} from "./background-rendering";
+import { installBackgroundRenderingReset } from "./background-rendering";
 import {
   appIconBadgeWindows,
   installAppIconBadgeTracking,
@@ -289,7 +285,7 @@ export async function loadMainWindow(
     const devRendererUrl = devRendererUrlFromEnv(process.env);
     log.info("[window] loading dev renderer", { devUrl: devRendererUrl });
     try {
-      await loadOutOfBackground(window, devRendererUrl);
+      await window.loadURL(devRendererUrl);
       return;
     } catch (err) {
       log.error("[window] dev renderer load failed", err);
@@ -302,52 +298,11 @@ export async function loadMainWindow(
   // tightening the CSP `default-src 'self'` posture.
   const rendererUrl = buildAppUrl();
   log.info("[window] loading renderer from", { rendererUrl });
-  await loadOutOfBackground(window, rendererUrl);
-}
-
-/**
- * Loads a window's page with its process out of the background.
- *
- * From Electron 45 a window's process stays a background one until its first
- * page has arrived. On macOS that puts it in App Nap, which holds back its disk
- * reads, and on a cold start it must read Electron's framework from the disk
- * before the page can arrive.
- *
- * - The hold is taken after `loadURL`, not before: until the load is asked for
- *   the page has nothing to show, and the call would do nothing.
- * - It is given back as soon as the page arrives, not when the load ends: a
- *   window hidden in between would draw unseen until then.
- *
- * This rests on Chromium making the page's host inside `loadURL`: if an upgrade
- * delays that, the hold silently does nothing.
- */
-async function loadOutOfBackground(
-  window: MainWindowLoadTarget,
-  url: string,
-): Promise<void> {
-  const page = window.webContents;
-  const loaded = window.loadURL(url);
-  const hold = holdBackgroundRendering(page);
-  const giveBack = (): void => {
-    page.off("did-navigate", giveBack);
-    hold.release();
-  };
-  page.on("did-navigate", giveBack);
-  try {
-    await loaded;
-  } finally {
-    giveBack();
-  }
+  await window.loadURL(rendererUrl);
 }
 
 export interface MainWindowLoadTarget {
-  readonly webContents: LoadingPage;
   loadURL(url: string): Promise<void>;
-}
-
-interface LoadingPage extends BackgroundRenderingTarget {
-  on(event: "did-navigate", listener: () => void): unknown;
-  off(event: "did-navigate", listener: () => void): unknown;
 }
 
 type StructuredRendererLogLevel = "debug" | "info" | "warn" | "error";

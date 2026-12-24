@@ -27,10 +27,6 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  * holds the window drawing itself ({@link holdBackgroundRendering}) for that
  * long, and the screen lock no longer stops it.
  *
- * The last is a window whose page is on its way: until the page arrives its
- * process would run as a background one (`loadOutOfBackground`,
- * `window-factory.ts`).
- *
  * Why not leave throttling off for the whole window, as it was: Electron
  * implements `backgroundThrottling: false` by making
  * `RenderWidgetHostImpl::WasHidden()` return early
