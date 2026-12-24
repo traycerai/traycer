@@ -24072,7 +24072,7 @@ describe("<ChatTile />", () => {
       expect(chatHarness.sent).toHaveLength(0);
     });
 
-    it("starts a sleeping team sandbox on Send with a waiting file, and keeps the message in the box", async () => {
+    it("starts a sleeping team sandbox again on Send with a waiting file once the start that typing asked for failed, and keeps the message in the box", async () => {
       // An earlier team case leaves its message waiting.
       usePendingSandboxSendStore.setState({ sends: {} });
       useStagedSandboxStore.getState().clearAll();
@@ -24092,7 +24092,9 @@ describe("<ChatTile />", () => {
           response: { sandboxes: taskSandboxTestState.sandboxes ?? [] },
         }),
       );
-      runSandboxVerb.mockImplementation(() => new Promise(() => undefined));
+      runSandboxVerb
+        .mockResolvedValueOnce({ kind: "network-error", detail: "offline" })
+        .mockImplementation(() => new Promise(() => undefined));
       onTestFinished(() => {
         chosenSignIn.mockReset();
         signInCurrent.mockReset();
@@ -24103,16 +24105,19 @@ describe("<ChatTile />", () => {
         boxRow({ state: "stopped", environmentId: "team-env" }),
       );
       pasteIntoBox("see the report");
+      await waitFor(() => expect(runSandboxVerb).toHaveBeenCalledOnce());
       attachToBox([
         new File(["%PDF"], "report.pdf", { type: "application/pdf" }),
       ]);
       await screen.findByLabelText("Attached file report.pdf");
 
-      expect(sendButton().getAttribute("aria-disabled")).not.toBe("true");
+      await waitFor(() =>
+        expect(sendButton().getAttribute("aria-disabled")).not.toBe("true"),
+      );
       fireEvent.click(sendButton());
 
-      await waitFor(() => expect(runSandboxVerb).toHaveBeenCalledOnce());
-      expect(runSandboxVerb.mock.calls[0]).toContain("start");
+      await waitFor(() => expect(runSandboxVerb).toHaveBeenCalledTimes(2));
+      expect(runSandboxVerb.mock.calls[1]).toContain("start");
       expect(usePendingSandboxSendStore.getState().sends).toEqual({});
       expect(screen.getByTestId("composer-editor").textContent).toContain(
         "see the report",
