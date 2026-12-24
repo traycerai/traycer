@@ -367,7 +367,10 @@ function useSkillTables(): {
         folding: ALL_OPEN,
       });
       if (bot !== null) {
-        changeBots(all);
+        setBots((shown) => ({
+          bot,
+          view: all(shown?.view ?? OPENING_BOT_VIEW),
+        }));
         return;
       }
       setBots(null);

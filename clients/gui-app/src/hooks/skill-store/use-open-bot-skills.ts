@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, type UseMutationResult } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { openBotSkills } from "@/components/settings/skill-store/open-skills-page";
 import { useSkillStoreViewer } from "@/hooks/skill-store/use-skill-store-reads";
@@ -22,10 +22,11 @@ export type OpenBotSkills = (bot: TaskBot) => void;
  */
 export function useOpenBotSkills(): {
   readonly open: OpenBotSkills;
-  readonly opening: boolean;
+  /** Finding the bot that was pressed last. */
+  readonly lookup: UseMutationResult<BotPick, Error, TaskBot>;
 } {
   const { auth, userId } = useSkillStoreViewer();
-  const { mutate, isPending } = useMutation<BotPick, Error, TaskBot>({
+  const lookup = useMutation<BotPick, Error, TaskBot>({
     mutationKey: skillStoreMutationKeys.openBotSkills(),
     mutationFn: async ({ taskId, chatId }) => {
       if (auth === null || userId === null) throw new Error();
@@ -47,6 +48,7 @@ export function useOpenBotSkills(): {
       throw new Error();
     },
   });
+  const { mutate } = lookup;
   // The same function every time: a new one would redraw every row of the bots list.
   const open = useCallback<OpenBotSkills>(
     (bot) =>
@@ -58,5 +60,5 @@ export function useOpenBotSkills(): {
       }),
     [mutate],
   );
-  return { open, opening: isPending };
+  return { open, lookup };
 }

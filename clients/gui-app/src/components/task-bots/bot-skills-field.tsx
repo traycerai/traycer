@@ -24,11 +24,11 @@ export function BotSkillsField(props: {
         variant="outline"
         size="sm"
         aria-describedby={labelId}
-        disabled={skills.opening}
+        disabled={skills.lookup.isPending}
         onClick={() => skills.open({ taskId, chatId })}
       >
         Browse
-        {skills.opening ? (
+        {skills.lookup.isPending ? (
           <AgentSpinningDots
             className={undefined}
             testId={undefined}
