@@ -45,6 +45,8 @@ export function SkillTableRow(props: {
   readonly columns: TableColumns;
   readonly environment: SkillsPickEnvironment;
   readonly row: ListRow;
+  /** Which of the table's rows it is; its heads are the first. */
+  readonly rowIndex: number;
   /** The heading it stands under, which its cell does not repeat; null without headings. */
   readonly under: { readonly column: ValueColumn; readonly key: string } | null;
   /** It was just added, first of those that were, so it comes into view. */
@@ -64,6 +66,7 @@ export function SkillTableRow(props: {
     <div
       ref={element}
       role="row"
+      aria-rowindex={props.rowIndex}
       className="scroll-my-12 border-t border-border/60"
     >
       <div role="cell" aria-colspan={props.columns.count}>

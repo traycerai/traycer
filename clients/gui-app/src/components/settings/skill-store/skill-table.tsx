@@ -41,6 +41,9 @@ const COLUMNS: TableColumns = {
   count: 4,
 };
 
+/** The first row under the column heads, which are the table's first. */
+const FIRST_INDEX = 2;
+
 /** Every skill of the environment, one row each, as the search, the ticks, the sort and the grouping leave them. */
 export function SkillTable(props: {
   readonly table: TableContents;
@@ -63,15 +66,25 @@ export function SkillTable(props: {
   const firstAdded = rows.find(
     ({ skill }) => skill !== null && justAdded.has(skill.skillId),
   );
-  const drawn = (listed: readonly ListRow[], heading: string | null) => (
+  const groups =
+    groupBy === null
+      ? null
+      : listedGroups(groupedRows(table, rows, groupBy), view);
+  const lastGroup = groups?.at(-1);
+  const drawn = (
+    listed: readonly ListRow[],
+    heading: string | null,
+    firstIndex: number,
+  ) => (
     <RowsNearScreen
       always={listed.findIndex((row) => row === firstAdded)}
-      rows={listed.map((row) => (
+      rows={listed.map((row, position) => (
         <SkillTableRow
           key={row.key}
           columns={COLUMNS}
           environment={table.environment}
           row={row}
+          rowIndex={firstIndex + position}
           under={
             groupBy === null || heading === null
               ? null
@@ -101,7 +114,14 @@ export function SkillTable(props: {
   const onSort = (column: SkillSort["column"]) =>
     onView((set) => ({ ...set, sort: nextSort(set.sort, column) }));
   return (
-    <TableBox label="Skills">
+    <TableBox
+      label="Skills"
+      rowCount={
+        lastGroup === undefined
+          ? 1 + Math.max(1, rows.length)
+          : lastIndexOf(lastGroup)
+      }
+    >
       <TableHeads columns={COLUMNS}>
         <ColumnHead column="name" sort={sort} onSort={onSort} filter={null} />
         <ColumnHead
@@ -124,32 +144,57 @@ export function SkillTable(props: {
         />
       </TableHeads>
       {rows.length === 0 ? (
-        <TableSpan columns={COLUMNS} className="px-3 py-6">
+        <TableSpan
+          columns={COLUMNS}
+          rowIndex={FIRST_INDEX}
+          className="px-3 py-6"
+        >
           <NoRows anySkill={table.rows.length > 0} onClear={props.onClear} />
         </TableSpan>
       ) : null}
-      {groupBy === null
-        ? drawn(rows, null)
-        : groupedRows(table, rows, groupBy).map((group) => {
-            const folded = isFolded(group, view);
-            return (
-              <div key={group.value.key} role="rowgroup">
-                <GroupHeading
-                  group={group}
-                  folded={folded}
-                  onToggle={() =>
-                    onView((set) => ({
-                      ...set,
-                      folding: withFold(set.folding, group, !folded),
-                    }))
-                  }
-                />
-                {folded ? null : drawn(group.rows, group.value.key)}
-              </div>
-            );
-          })}
+      {groups === null
+        ? drawn(rows, null, FIRST_INDEX)
+        : groups.map(({ group, folded, rowIndex }) => (
+            <div key={group.value.key} role="rowgroup">
+              <GroupHeading
+                group={group}
+                folded={folded}
+                rowIndex={rowIndex}
+                onToggle={() =>
+                  onView((set) => ({
+                    ...set,
+                    folding: withFold(set.folding, group, !folded),
+                  }))
+                }
+              />
+              {folded ? null : drawn(group.rows, group.value.key, rowIndex + 1)}
+            </div>
+          ))}
     </TableBox>
   );
+}
+
+/** A heading as the table lists it, and which of the table's rows it is. */
+interface ListedGroup {
+  readonly group: RowGroup;
+  readonly folded: boolean;
+  readonly rowIndex: number;
+}
+
+function listedGroups(
+  groups: readonly RowGroup[],
+  view: SkillListView,
+): readonly ListedGroup[] {
+  let rowIndex = FIRST_INDEX;
+  return groups.map((group) => {
+    const listed = { group, folded: isFolded(group, view), rowIndex };
+    rowIndex = lastIndexOf(listed) + 1;
+    return listed;
+  });
+}
+
+function lastIndexOf({ group, folded, rowIndex }: ListedGroup): number {
+  return folded ? rowIndex : rowIndex + group.rows.length;
 }
 
 function withFold(
@@ -214,11 +259,16 @@ function ColumnHead(props: {
 function GroupHeading(props: {
   readonly group: RowGroup;
   readonly folded: boolean;
+  readonly rowIndex: number;
   readonly onToggle: () => void;
 }): ReactNode {
   const { value, rows, how } = props.group;
   return (
-    <TableSpan columns={COLUMNS} className="sticky top-0 z-10 bg-background">
+    <TableSpan
+      columns={COLUMNS}
+      rowIndex={props.rowIndex}
+      className="sticky top-0 z-10 bg-background"
+    >
       <button
         type="button"
         aria-expanded={!props.folded}
