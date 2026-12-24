@@ -136,10 +136,13 @@ vi.mock(
     useArtifactSearchResults: () => holder.search,
   }),
 );
-vi.mock("@/hooks/use-epic-store", () => ({
-  useEpicStore: (selector: (state: unknown) => unknown) =>
-    selector({ artifacts: holder.artifacts, tree: treeIndex() }),
-}));
+// The task's session is open here, so the read that allows for none answers
+// from the same state.
+vi.mock("@/hooks/use-epic-store", () => {
+  const read = (selector: (state: unknown) => unknown) =>
+    selector({ artifacts: holder.artifacts, tree: treeIndex() });
+  return { useEpicStore: read, useMaybeEpicStore: read };
+});
 // The archive rule asks which tiles are open, so an archived-but-open row is
 // never hidden. Partial mock: everything else in the canvas store stays real.
 vi.mock("@/stores/epics/canvas/store", async (importOriginal) => ({
