@@ -93,7 +93,22 @@ export function RowsNearScreen(props: {
     observer.observe(list.current);
     return () => observer.disconnect();
   }, [look]);
-  return <div ref={list}>{drawn}</div>;
+  return (
+    <div
+      ref={list}
+      onFocus={({ currentTarget, target }) => {
+        const at = [...currentTarget.children].findIndex((row) =>
+          row.contains(target),
+        );
+        // What has the focus in a dialog that a row opened is not in the list.
+        if (at === -1) return;
+        const keyboardRow = keyOf(drawn[at]);
+        setSeen((before) => ({ ...before, keyboardRow }));
+      }}
+    >
+      {drawn}
+    </div>
+  );
 }
 
 /** The browser holds the reader's place by a row, never by a space. */
@@ -114,18 +129,15 @@ function layoutOf(
   const { width, top } = list.getBoundingClientRect();
   const pane = list.closest(PANE)?.getBoundingClientRect();
   const heights = new Map<string, number>();
-  let focused: string | null = null;
   children.forEach((child, index) => {
     if (child.type === EmptySpace) return;
-    const element = list.children[index];
-    heights.set(keyOf(child), element.getBoundingClientRect().height);
-    if (element.contains(document.activeElement)) focused = keyOf(child);
+    const { height } = list.children[index].getBoundingClientRect();
+    heights.set(keyOf(child), height);
   });
   return {
     width,
     top: top - (pane?.top ?? 0),
     paneHeight: pane?.height ?? window.innerHeight,
     heights,
-    focused,
   };
 }

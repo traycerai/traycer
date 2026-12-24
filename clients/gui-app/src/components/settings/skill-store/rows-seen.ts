@@ -10,11 +10,8 @@ export interface Seen {
    * them when that found no layout.
    */
   readonly drawn: readonly string[] | "all" | null;
-  /**
-   * The first one on the screen; null where the browser holds no place: at the
-   * list's own top, and for a list off the screen.
-   */
-  readonly topRow: string | null;
+  /** The row that has the keyboard, or had it last, as while its dialog is open. */
+  readonly keyboardRow: string | null;
 }
 
 /** 46 px is a wide row of the Skills table. */
@@ -23,7 +20,7 @@ export const NOTHING_SEEN: Seen = {
   heights: new Map(),
   usualHeight: 46,
   drawn: null,
-  topRow: null,
+  keyboardRow: null,
 };
 
 /** The list on the page at one moment. */
@@ -33,26 +30,54 @@ export interface Layout {
   readonly top: number;
   readonly paneHeight: number;
   readonly heights: ReadonlyMap<string, number>;
-  readonly focused: string | null;
 }
 
 /** Whether each row of the list, as it is now, is drawn. */
 export function drawnIn(
   keys: readonly string[],
-  { drawn, topRow }: Seen,
+  { drawn, keyboardRow }: Seen,
 ): readonly boolean[] {
   if (drawn === null || drawn === "all") return keys.map(() => drawn === "all");
-  const known = new Set(drawn);
-  const fromTopRow = new Set(
-    topRow === null ? [] : drawn.slice(drawn.indexOf(topRow)),
-  );
-  const top = topRow === null ? -1 : keys.indexOf(topRow);
-  // A row that jumps from below the reader's eye to above it is drawn anew
-  // there. React would put every row it jumped over into the page again, and
-  // with them goes the place the browser holds.
+  const inOrder = stillInOrder(drawn, keys);
+  // A row that jumped is drawn anew where it lands. Kept, it would make React
+  // put the rows it jumped over into the page again, and with them goes the
+  // place the browser holds. Only the keyboard's row is worth that.
   return keys.map(
-    (key, index) => known.has(key) && !(index < top && fromTopRow.has(key)),
+    (key) => inOrder.has(key) || (key === keyboardRow && drawn.includes(key)),
   );
+}
+
+interface Chain {
+  readonly key: string;
+  readonly placeBefore: number;
+  readonly length: number;
+  readonly above: Chain | null;
+}
+
+/** The longest run of rows that stand in the same order as before. */
+function stillInOrder(
+  before: readonly string[],
+  now: readonly string[],
+): ReadonlySet<string> {
+  const placesBefore = new Map(before.map((key, place) => [key, place]));
+  const longest = (chains: readonly Chain[]) =>
+    chains.reduce<Chain | null>(
+      (best, chain) => (chain.length > (best?.length ?? 0) ? chain : best),
+      null,
+    );
+  const chains: Chain[] = [];
+  for (const key of now) {
+    const placeBefore = placesBefore.get(key);
+    if (placeBefore === undefined) continue;
+    const above = longest(
+      chains.filter((chain) => chain.placeBefore < placeBefore),
+    );
+    chains.push({ key, placeBefore, length: (above?.length ?? 0) + 1, above });
+  }
+  const rows = new Set<string>();
+  for (let chain = longest(chains); chain !== null; chain = chain.above)
+    rows.add(chain.key);
+  return rows;
 }
 
 /**
@@ -78,29 +103,24 @@ export function seenIn(
   // A little more than what calls for a look, so that every call is answered.
   const lacksOne = near(1.1).some((key) => !drawnBefore.has(key));
   const wanted = new Set(drawnBefore);
-  let { topRow } = before;
   if (!placeIsHeld) {
     if (!lacksOne) return measured;
     near(1.1).forEach((key) => wanted.add(key));
   } else {
     // The keyboard's row stays, or it would no longer scroll; and those beside
     // it, where Tab goes next.
-    const focused = layout.focused === null ? -1 : keys.indexOf(layout.focused);
-    const besideFocus =
-      focused === -1 ? [] : keys.slice(Math.max(0, focused - 1), focused + 2);
-    const mayStay = new Set([...near(3), ...besideFocus]);
+    const keyboardAt = keys.findIndex((key) => key === before.keyboardRow);
+    const besideKeyboard =
+      keyboardAt === -1
+        ? []
+        : keys.slice(Math.max(0, keyboardAt - 1), keyboardAt + 2);
+    const mayStay = new Set([...near(3), ...besideKeyboard]);
     if (!lacksOne && [...drawnBefore].every((key) => mayStay.has(key)))
       return measured;
     wanted.clear();
-    [...near(2), ...besideFocus].forEach((key) => wanted.add(key));
-    const firstOnScreen = near(0).at(0) ?? null;
-    topRow = firstOnScreen === keys[0] ? null : firstOnScreen;
+    [...near(2), ...besideKeyboard].forEach((key) => wanted.add(key));
   }
-  return {
-    ...measured,
-    drawn: keys.filter((key) => wanted.has(key)),
-    topRow,
-  };
+  return { ...measured, drawn: keys.filter((key) => wanted.has(key)) };
 }
 
 /** The heights with the drawn rows' in them; `before` itself when it has them. */
