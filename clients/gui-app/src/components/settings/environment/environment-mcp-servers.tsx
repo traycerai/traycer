@@ -1,5 +1,8 @@
 import { AddToTeamButton } from "./add-to-team-button";
-import { useRereadAfterAddToTeam } from "@/hooks/environment/use-reread-after-add-to-team";
+import {
+  useRereadAfterAddToTeam,
+  useRereadOnReturn,
+} from "@/hooks/environment/use-reread-after-add-to-team";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
@@ -96,6 +99,7 @@ import type { EnvironmentConfigurationWriteResponse } from "@traycer/protocol/ho
 import {
   GITHUB_ACCOUNT_COPY,
   connectorServiceConnection,
+  githubAccountStart,
   githubStandsConnected,
   type ConnectorServiceConnection,
   type EnvironmentConnectorSummary,
@@ -207,6 +211,15 @@ export function EnvironmentMcpServersPage(props: {
   const source = useConfigurationSource();
   const services = useConnectorServices(
     source.kind === "pool" ? source.environmentId : null,
+  );
+  // An owner lifts a suspension on GitHub, so the row changes behind this page.
+  // A Connect view doesn't reread: its Connect is out of reach during a read.
+  const suspended = services.data?.connectors
+    .flatMap((row) => ("github" in row ? row.github.accounts : []))
+    .some((account) => githubAccountStart(account)?.kind === "open");
+  useRereadOnReturn(
+    props.visit === undefined && suspended === true,
+    services.refetch,
   );
   if (props.visit?.catalogueId === "github") {
     return (

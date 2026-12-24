@@ -723,7 +723,7 @@ describe("a saved setup", () => {
   async function openLine(status: string): Promise<void> {
     const shut = await line();
     await vi.waitFor(() =>
-      expect(shut.textContent).toBe(`Setup saved by Editor${status}`),
+      expect(shut.textContent).toBe(`Setup saved by Editor ${status}`),
     );
     fireEvent.click(shut);
   }
@@ -765,7 +765,7 @@ describe("a saved setup", () => {
     await vi.waitFor(
       () => {
         expect(client.isFetching()).toBe(0);
-        expect(shut.textContent).toBe(`Setup saved by Editor${status}`);
+        expect(shut.textContent).toBe(`Setup saved by Editor ${status}`);
       },
       { timeout: 1_000 },
     );

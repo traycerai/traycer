@@ -78,6 +78,7 @@ function failedWorkspace(
     workspacePath: "/repo",
     label: "repo",
     state,
+    failureUnsettled: state === "failed",
     setupExitCode: state === "failed" ? 1 : null,
     terminalSessionId: null,
     worktreePath: "/worktrees/repo",
