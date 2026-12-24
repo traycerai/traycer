@@ -220,12 +220,14 @@ describe("draft/v1 document envelope", () => {
     },
   );
 
-  it("refuses an empty hostLocal.supersedes", () => {
-    const result = draftHeadSchema.safeParse({
-      ...COMPOSER_HEAD,
-      hostLocal: { ...COMPOSER_HEAD.hostLocal, supersedes: "" },
-    });
-    expect(result.success).toBe(false);
+  it("refuses an empty or null hostLocal.supersedes", () => {
+    for (const supersedes of ["", null]) {
+      const result = draftHeadSchema.safeParse({
+        ...COMPOSER_HEAD,
+        hostLocal: { ...COMPOSER_HEAD.hostLocal, supersedes },
+      });
+      expect(result.success).toBe(false);
+    }
   });
 
   it("defaults omitted portable.closed to false and round-trips closed:true", () => {

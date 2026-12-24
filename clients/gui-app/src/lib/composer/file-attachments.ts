@@ -164,12 +164,20 @@ export function containsFileAttachments(content: JsonContent): boolean {
  * reach the agent as an unavailable file.
  */
 export function containsPendingFileAttachment(content: JsonContent): boolean {
-  return someNode(
-    content,
-    (node) =>
-      node.type === FILE_ATTACHMENT_NODE_TYPE &&
-      isPendingFileAttachmentAttrs(node.attrs),
+  return someNode(content, isPendingFileNode);
+}
+
+function isPendingFileNode(node: JsonContent): boolean {
+  return (
+    node.type === FILE_ATTACHMENT_NODE_TYPE &&
+    isPendingFileAttachmentAttrs(node.attrs)
   );
+}
+
+/** The node ids of the draft's files that are not yet confirmed on the host. */
+export function pendingFileAttachmentIds(content: JsonContent): string[] {
+  if (isPendingFileNode(content)) return [stringValue(content.attrs?.id) ?? ""];
+  return content.content?.flatMap(pendingFileAttachmentIds) ?? [];
 }
 
 export type FileAttachmentFamily =

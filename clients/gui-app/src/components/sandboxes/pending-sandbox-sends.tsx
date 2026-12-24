@@ -2171,7 +2171,7 @@ function useWatchedSandboxRow(
     stage?.createdHostId ?? null,
     send === null ? null : send.id,
   );
-  const settings = useSandboxSettingsStatus(row.row);
+  const settings = useSandboxSettingsStatus(row.row, true);
   const rowState = row.row?.state ?? null;
   const stamp = useReadyStamp(row.row);
   const { episode, episodeNow, failureNow } = settings;
@@ -3848,7 +3848,7 @@ function usePendingDispatchLifecycle(
   const wakeRequested = useRef<number | null>(null);
   const [owned, setOwned] = useState(() => ownsPendingSandboxSend(send.id));
   const settingsRow = row.row ?? row.issuingRow;
-  const settings = useSandboxSettingsStatus(settingsRow);
+  const settings = useSandboxSettingsStatus(settingsRow, true);
   // A queued frame belongs to the episode which admitted it. A new ready
   // answer on a different registration or start cannot authorize that frame.
   const liveSettingsStop = useRef<
@@ -4339,7 +4339,7 @@ function PendingDispatchItem(props: {
   const captureNeedsUpdate = usePendingCaptureNeedsHostUpdate(
     props.dispatch.input,
   );
-  const settings = useSandboxSettingsStatus(row.row);
+  const settings = useSandboxSettingsStatus(row.row, true);
   const send = usePendingSandboxSendStore(
     (state): PendingSandboxSend | null => state.sends[props.id] ?? null,
   );
