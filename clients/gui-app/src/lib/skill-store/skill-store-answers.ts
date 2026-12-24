@@ -825,6 +825,12 @@ export type ScannedRepositorySkill = z.infer<
   typeof scannedRepositorySkillSchema
 >;
 
+/** The skills a scan could not read, each with the sentence that says why. A server from before it was sent leaves it out. */
+const unreadableSkillsSchema = z
+  .array(z.object({ file: z.string(), message: z.string() }))
+  .default([]);
+export type UnreadableSkill = z.infer<typeof unreadableSkillsSchema>[number];
+
 export const skillRepositoryScanAnswerSchema = z.discriminatedUnion("outcome", [
   z.object({
     outcome: z.literal("ok"),
@@ -835,6 +841,7 @@ export const skillRepositoryScanAnswerSchema = z.discriminatedUnion("outcome", [
     mayPropose: z.boolean().default(false),
     /** Null while it is not known. */
     isPublic: z.boolean().nullable().default(null),
+    unreadable: unreadableSkillsSchema,
   }),
   z.object({
     outcome: z.literal("unreadable"),
@@ -847,6 +854,7 @@ export const skillRepositoryScanAnswerSchema = z.discriminatedUnion("outcome", [
   z.object({
     outcome: z.literal("empty"),
     source: skillRepositorySourceSchema,
+    unreadable: unreadableSkillsSchema,
   }),
 ]);
 export type SkillRepositoryScanAnswer = z.infer<
@@ -875,6 +883,8 @@ export const skillRepositoryImportAnswerSchema = z.object({
     }),
   ),
   skipped: z.array(z.string()),
+  /** The chosen skills that did not come for their size. A server from before it was sent leaves it out. */
+  tooLarge: z.array(z.string()).default([]),
 });
 export type SkillRepositoryImportAnswer = z.infer<
   typeof skillRepositoryImportAnswerSchema

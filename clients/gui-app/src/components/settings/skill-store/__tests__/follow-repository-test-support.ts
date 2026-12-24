@@ -1,6 +1,6 @@
 import "../../../../../__tests__/test-browser-apis";
 import { screen, waitFor, within } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
+import { type UserEvent } from "@testing-library/user-event";
 import { expect } from "vitest";
 import type { ScannedRepositorySkill } from "@/lib/skill-store/skill-store-answers";
 import {
