@@ -75,11 +75,36 @@ vi.mock("@/lib/sandbox/artifact-serving", async (importOriginal) => {
   return spiedArtifactServing(await importOriginal());
 });
 
+// Every text the app parses, in the order it parses them.
+const parser = vi.hoisted(() => ({ texts: new Array<string>() }));
+vi.mock(
+  "../../../../../../packages/html-source/src/source-tree",
+  async (importOriginal) => {
+    const real =
+      await importOriginal<
+        typeof import("../../../../../../packages/html-source/src/source-tree")
+      >();
+    return {
+      ...real,
+      readHtml: (text: string, keptAttribute: string) => {
+        parser.texts.push(text);
+        return real.readHtml(text, keptAttribute);
+      },
+      // Its own call of `readHtml` stays inside the module.
+      parseHtmlSource: (text: string) => {
+        parser.texts.push(text);
+        return real.parseHtmlSource(text);
+      },
+    };
+  },
+);
+
 installServedPageHooks();
 
 let session: CommentSession;
 
 beforeEach(() => {
+  parser.texts = [];
   session = openCommentSession();
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useAnchorPositionsStore.setState({ mapByKey: {} });
@@ -1179,5 +1204,86 @@ describe("a comment after the board's reader changed", () => {
     await boards.comment(BOARD, 0, "second");
 
     await boards.until(() => expect(session.sends).toHaveLength(2));
+  });
+});
+
+describe("parsing a board that has comments", () => {
+  const FOUR =
+    "<main><p>One</p><p>Two</p><p>Three</p><p>Four</p></main>" as const;
+  const OTHER = "boards/other.html";
+  const OTHER_HTML = "<main><p>Elsewhere</p></main>";
+
+  const pinCount = (): number => pinNames().length;
+
+  /** The computer parses too, on its own side: those parses are not counted. */
+  function countOnlyTheApp(boards: LiveBoards): void {
+    session.answer = (request) => {
+      const parsed = parser.texts.length;
+      const answer = boards.files.save(request);
+      parser.texts.length = parsed;
+      return answer;
+    };
+  }
+
+  /** Comments, then lets the file with the new id become the board's head. */
+  async function commentAndSave(
+    boards: LiveBoards,
+    path: string,
+    index: number,
+  ): Promise<string> {
+    const before = boards.files.text(path);
+    await boards.comment(path, index, `comment ${index}`);
+    await boards.until(() => expect(boards.files.text(path)).not.toBe(before));
+    await boards.settle();
+    await boards.show(path);
+    return boards.files.text(path);
+  }
+
+  it("parses each version once, however many comments are saved", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: FOUR });
+    countOnlyTheApp(boards);
+    const versions: string[] = [FOUR];
+
+    for (const index of [0, 1, 2, 3])
+      versions.push(await commentAndSave(boards, BOARD, index));
+
+    await boards.until(() => expect(pinCount()).toBe(4));
+    expect(parser.texts).toEqual(versions);
+  });
+
+  it("does not parse the first board again for a comment on a second", async () => {
+    const boards = await openLiveBoards(session, {
+      [BOARD]: FOUR,
+      [OTHER]: OTHER_HTML,
+    });
+    countOnlyTheApp(boards);
+    const first = [FOUR, await commentAndSave(boards, BOARD, 0)];
+    first.push(await commentAndSave(boards, BOARD, 1));
+    expect(parser.texts).toEqual(first);
+
+    const second = await commentAndSave(boards, OTHER, 0);
+
+    await boards.until(() => expect(pinCount()).toBe(3));
+    expect(parser.texts).toEqual([...first, OTHER_HTML, second]);
+  });
+
+  it("parses only the new text, once, after someone else's edit", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: FOUR });
+    countOnlyTheApp(boards);
+    for (const index of [0, 1, 2, 3])
+      await commentAndSave(boards, BOARD, index);
+    await boards.until(() => expect(pinCount()).toBe(4));
+    parser.texts = [];
+
+    const edited = boards.files
+      .text(BOARD)
+      .replace("<main>", "<main><h1>Title</h1>");
+    boards.files.write(BOARD, edited);
+    await boards.show(BOARD);
+    await boards.serveReplacement(BOARD);
+
+    await boards.until(() => expect(parser.texts).toContain(edited));
+    await boards.settle();
+    expect(parser.texts).toEqual([edited]);
   });
 });

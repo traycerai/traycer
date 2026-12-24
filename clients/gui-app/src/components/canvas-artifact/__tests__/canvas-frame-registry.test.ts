@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { HtmlSource } from "@traycer/html-source";
 import { CanvasFrameRegistry } from "../canvas-frame-registry";
 import {
   BOARD_PATH,
@@ -99,5 +100,42 @@ describe("CanvasFrameRegistry retype request", () => {
     });
     registry.update(BOARD_PATH, { bridge: null });
     expect(heard).toBe(1);
+  });
+});
+
+describe("CanvasFrameRegistry parsed text", () => {
+  const TEXT = `<p data-tid="a">one</p>`;
+  const NEWER = `<p data-tid="a">two</p>`;
+
+  it("answers the same parse for the same text of a board", () => {
+    const registry = new CanvasFrameRegistry();
+    const first = registry.parsedText(BOARD_PATH, TEXT);
+    expect(first.text).toBe(TEXT);
+    expect(registry.parsedText(BOARD_PATH, TEXT)).toBe(first);
+  });
+
+  it("keeps only the last text of a board", () => {
+    const registry = new CanvasFrameRegistry();
+    const first = registry.parsedText(BOARD_PATH, TEXT);
+    const newer = registry.parsedText(BOARD_PATH, NEWER);
+    expect(newer.text).toBe(NEWER);
+    expect(registry.parsedText(BOARD_PATH, NEWER)).toBe(newer);
+    expect(registry.parsedText(BOARD_PATH, TEXT)).not.toBe(first);
+  });
+
+  it("keeps one board's parse while another board is read", () => {
+    const registry = new CanvasFrameRegistry();
+    const first = registry.parsedText(BOARD_PATH, TEXT);
+    const other = registry.parsedText("boards/other.html", NEWER);
+    expect(registry.parsedText(BOARD_PATH, TEXT)).toBe(first);
+    expect(registry.parsedText("boards/other.html", NEWER)).toBe(other);
+  });
+
+  it("answers the parse an edit of the board already made", () => {
+    const registry = new CanvasFrameRegistry();
+    registry.parsedText(BOARD_PATH, TEXT);
+    const edited = new HtmlSource(NEWER);
+    registry.keepParsedText(BOARD_PATH, edited);
+    expect(registry.parsedText(BOARD_PATH, NEWER)).toBe(edited);
   });
 });

@@ -65,9 +65,9 @@ export function locateElement(
   source: string | HtmlSource,
   locator: ElementLocator,
 ): LocateResult {
-  const elements = toHtmlSource(source).document.elements;
+  const html = toHtmlSource(source);
   if (locator.kind === "position") {
-    const matches = elementsAt(elements, locator.startTagOffset);
+    const matches = elementsAt(html.document.elements, locator.startTagOffset);
     const element = matches[0];
     if (!element) return { ok: false, reason: "not-found" };
     if (matches.length !== 1 || !element.isUniqueSource)
@@ -76,9 +76,7 @@ export function locateElement(
       return { ok: false, reason: "tag-mismatch" };
     return { ok: true, element };
   }
-  return locateAmong(
-    elements.filter((element) => element.effectiveTid === locator.tid),
-  );
+  return locateAmong(html.elementsWithTid(locator.tid));
 }
 
 /** The one element with an id, given every element that has it. */
