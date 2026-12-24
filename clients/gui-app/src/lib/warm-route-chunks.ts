@@ -5,6 +5,7 @@ import {
   preloadLandingDraftSurface,
 } from "@/stores/tabs/kinds/draft";
 import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
+import { preloadSettingsModalContent } from "@/stores/tabs/overlays/settings";
 
 /**
  * Eagerly warm the heavy epic route component chunks shortly after startup so
@@ -93,6 +94,10 @@ const DESKTOP_ONLY_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
   {
     module: "@/components/settings/settings-surface",
     load: () => import("@/components/settings/settings-surface"),
+  },
+  {
+    module: "@/components/settings/settings-modal-content",
+    load: () => preloadSettingsModalContent(),
   },
   // The experimental layout editor's sample workspace (Settings >
   // Appearance). Off by default, and never a phone boot path.

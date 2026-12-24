@@ -69,10 +69,6 @@ export default defineConfig((): UserConfig => {
       "startup-chat-tile",
       resolve(guiAppRoot, "src/components/epic-canvas/renderers/chat-tile.tsx"),
     ],
-    [
-      "startup-settings",
-      resolve(guiAppRoot, "src/components/settings/settings-modal-content.tsx"),
-    ],
     ["renderer-app", rendererApp],
   ] as const;
 
