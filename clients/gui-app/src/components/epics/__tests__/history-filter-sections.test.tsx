@@ -8,6 +8,7 @@ import {
   resetHistoryFilterSources,
 } from "./history-filter-sources";
 
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
   fireEvent,
@@ -49,14 +50,21 @@ function Sections(props: { readonly facets: HistoryFacets }): ReactNode {
     availableRepos: [],
     availableWorkspaces: [],
   });
-  return <HistoryFilterList sections={sections} />;
+  return (
+    <HistoryFilterList
+      sections={sections}
+      place={{ kind: "beside", frame: null }}
+    />
+  );
 }
 
 function renderSections(facets: HistoryFacets): void {
   render(
-    <TooltipProvider>
-      <Sections facets={facets} />
-    </TooltipProvider>,
+    <QueryClientProvider client={new QueryClient()}>
+      <TooltipProvider>
+        <Sections facets={facets} />
+      </TooltipProvider>
+    </QueryClientProvider>,
   );
 }
 
@@ -84,6 +92,16 @@ const rowNames = (name: string) => rows(name).map((row) => row.textContent);
 const numbered = (prefix: string, length: number) =>
   Array.from({ length }, (_, index) => `${prefix}${index + 1}`);
 
+/** Opens a section's whole list and returns its menu. */
+function browse(heading: string): HTMLElement {
+  fireEvent.click(
+    within(section(heading)).getByRole("button", {
+      name: /^(Browse all |Find a folder)/,
+    }),
+  );
+  return screen.getByRole("dialog", { name: heading });
+}
+
 /** `values` with falling counts, so they list in the order given. */
 function counted(values: ReadonlyArray<string>) {
   return values.map((value, index) => ({
@@ -96,7 +114,7 @@ function counted(values: ReadonlyArray<string>) {
 function manyFacets(): HistoryFacets {
   historyFilterSources.labelNames = numbered("label-", 7);
   historyFilterSources.directory = numbered("host-", 4).map((id) =>
-    computer(id, id),
+    computer(id, `Mac ${id}`),
   );
   return {
     ownershipScopes: [],
@@ -118,6 +136,12 @@ function manyFacets(): HistoryFacets {
 }
 
 beforeEach(() => {
+  // jsdom lays nothing out, and the menu's virtual list draws rows by height.
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+    function (this: HTMLElement) {
+      return this.getAttribute("role") === "listbox" ? 640 : 36;
+    },
+  );
   window.localStorage.clear();
   resetHistoryFilterSources();
   setSearch({});
@@ -125,31 +149,27 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
 });
 
 describe("History filter sections", () => {
   it.each([
-    { heading: "Labels", short: 5, all: 7 },
-    { heading: "Computers", short: 3, all: 4 },
-    { heading: "Repositories", short: 3, all: 4 },
-    { heading: "Folders", short: 3, all: 4 },
+    { heading: "Labels", short: 5, last: "label-7" },
+    { heading: "Computers", short: 3, last: "Mac host-4" },
+    { heading: "Repositories", short: 3, last: "repo-4" },
+    { heading: "Folders", short: 3, last: "/work/folder-4" },
   ])(
-    "lists $short of $all in $heading, plus a picked one beyond them, until Show all",
-    ({ heading, short, all }) => {
+    "lists $short in $heading, then one picked from the whole list after them",
+    ({ heading, short, last }) => {
       renderSections(manyFacets());
       expect(rows(heading)).toHaveLength(short);
+      expect(rowNames(heading)).not.toContain(last);
 
-      fireEvent.click(
-        within(section(heading)).getByRole("button", { name: "Show all" }),
-      );
-      expect(rows(heading)).toHaveLength(all);
-      const last = rows(heading)[all - 1];
-      fireEvent.click(last);
-      fireEvent.click(
-        within(section(heading)).getByRole("button", { name: "Show fewer" }),
-      );
+      const options = within(browse(heading)).getAllByRole("option");
+      fireEvent.click(options[options.length - 1]);
 
       expect(rows(heading)).toHaveLength(short + 1);
+      expect(rowNames(heading)[short]).toBe(last);
       expect(rows(heading)[short].getAttribute("aria-pressed")).toBe("true");
     },
   );
@@ -226,46 +246,42 @@ describe("History filter sections", () => {
     ]);
   });
 
-  it.each([
-    {
-      heading: "Labels",
-      values: numbered("label-", 51),
-      seed: (values: string[]) => {
-        historyFilterSources.labelNames = values;
-        setSearch({ labelNames: values.slice(0, 50) });
-      },
-    },
-    {
-      heading: "Environments",
-      values: numbered("env-", 51),
-      seed: (values: string[]) => {
-        historyFilterSources.environments = values.map((value) => ({
-          directoryId: value,
-          label: value,
-          bucket: "team",
-        }));
-        setSearch({ environmentIds: values.slice(0, 50) });
-      },
-    },
-  ])(
-    "disables the rest of $heading at 50 picked and says why",
-    ({ heading, values, seed }) => {
-      seed(values);
-      renderSections(NO_FACETS);
-      // Labels hold the one not picked behind "Show all".
-      const showAll = within(section(heading)).queryByRole("button", {
-        name: "Show all",
-      });
-      if (showAll !== null) fireEvent.click(showAll);
+  it("disables the label left over at 50 picked and says why in the whole list", () => {
+    const values = numbered("label-", 51);
+    historyFilterSources.labelNames = values;
+    setSearch({ labelNames: values.slice(0, 50) });
+    renderSections(NO_FACETS);
 
-      expect(within(section(heading)).getByRole("status").textContent).toBe(
-        "Up to 50 can be selected.",
-      );
-      const disabled = rows(heading).filter((row) => row.matches(":disabled"));
-      expect(disabled).toHaveLength(1);
-      expect(disabled[0].getAttribute("aria-pressed")).toBe("false");
-    },
-  );
+    const menu = browse("Labels");
+    fireEvent.change(within(menu).getByRole("combobox"), {
+      target: { value: "label-51" },
+    });
+
+    const left = within(menu).getByRole("option", { name: "label-51" });
+    expect(left.getAttribute("aria-disabled")).toBe("true");
+    expect(left.getAttribute("aria-selected")).toBe("false");
+    within(menu).getByText("Up to 50 can be selected.");
+  });
+
+  it("disables the rest of Environments at 50 picked and says why", () => {
+    const values = numbered("env-", 51);
+    historyFilterSources.environments = values.map((value) => ({
+      directoryId: value,
+      label: value,
+      bucket: "team",
+    }));
+    setSearch({ environmentIds: values.slice(0, 50) });
+    renderSections(NO_FACETS);
+
+    expect(
+      within(section("Environments")).getByRole("status").textContent,
+    ).toBe("Up to 50 can be selected.");
+    const disabled = rows("Environments").filter((row) =>
+      row.matches(":disabled"),
+    );
+    expect(disabled).toHaveLength(1);
+    expect(disabled[0].getAttribute("aria-pressed")).toBe("false");
+  });
 });
 
 function search(): HistorySearchState {

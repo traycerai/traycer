@@ -50,6 +50,8 @@ const TYPE_LABELS: Readonly<Record<HistoryBrowseType, string>> = {
 };
 const ROW_ESTIMATE_PX = 36;
 const LIST_PADDING_PX = 4;
+/** In pixels: the root font is under 16px, which leaves `min-h-11` short. */
+const TOUCH_ROW = "max-md:min-h-[44px] pointer-coarse:min-h-[44px]";
 
 export interface HistoryBrowseListProps {
   readonly section: HistoryFilterSection;
@@ -137,8 +139,9 @@ export function HistoryBrowseList(props: HistoryBrowseListProps): ReactNode {
   }
 
   function handleKeys(event: KeyboardEvent<HTMLDivElement>): void {
-    // History's own keys must not act on what is typed here.
-    event.stopPropagation();
+    // History's own keys must not act on what is typed here. Tab goes on to the
+    // surface, which brings it round from the last control to the first.
+    if (event.key !== "Tab") event.stopPropagation();
     if (event.nativeEvent.isComposing) return;
     if (event.key === "Escape") {
       event.preventDefault();
@@ -227,10 +230,11 @@ export function HistoryBrowseList(props: HistoryBrowseListProps): ReactNode {
           </p>
         )}
         {/* As tall as the whole section asks for, so the menu neither moves
-            nor resizes under the pointer while a search narrows it. */}
+            nor resizes under the pointer while a search narrows it. Rows are
+            measured in whole pixels, so their height is rounded here too. */}
         <div
           style={{ "--browse-rows": options.length } as CSSProperties}
-          className="flex h-[calc(var(--browse-rows)*2.25rem+0.5rem)] min-h-12 flex-col max-md:h-[calc(var(--browse-rows)*2.75rem+0.5rem)] pointer-coarse:h-[calc(var(--browse-rows)*2.75rem+0.5rem)]"
+          className="flex h-[calc(var(--browse-rows)*round(2.25rem,1px)+8px)] min-h-12 flex-col max-md:h-[calc(var(--browse-rows)*44px+8px)] pointer-coarse:h-[calc(var(--browse-rows)*44px+8px)]"
         >
           {rows.length === 0 ? (
             <div className="px-3 py-2 text-ui-sm text-muted-foreground">
@@ -374,7 +378,8 @@ function BrowseRow(props: {
         data-highlighted={highlighted || undefined}
         className={cn(
           HOST_PICKER_ACTION_ROW,
-          "whitespace-nowrap max-md:min-h-11",
+          TOUCH_ROW,
+          "whitespace-nowrap",
           highlighted && "bg-foreground/8",
           selected && "bg-primary/10 hover:bg-primary/15",
           selected && highlighted && "bg-primary/20",
@@ -440,7 +445,7 @@ function ManageLabels(props: { readonly onLeave: () => void }): ReactNode {
     <div className="shrink-0 border-t p-1">
       <button
         type="button"
-        className={cn(HOST_PICKER_ACTION_ROW, "max-md:min-h-11")}
+        className={cn(HOST_PICKER_ACTION_ROW, TOUCH_ROW)}
         onClick={() => {
           props.onLeave();
           organization.openDialog({ kind: "manage-labels" });

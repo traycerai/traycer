@@ -1,24 +1,28 @@
-import { useRef, useState, type ReactElement } from "react";
+import { useState, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Book, Box, Folder, Laptop, Monitor } from "lucide-react";
-import {
-  HistoryBrowseCover,
-  HistoryBrowseMenu,
-} from "@/components/epics/history-browse-menu";
+import { Dialog as DialogPrimitive } from "radix-ui";
+import { HistoryFilterChips } from "@/components/epics/history-filter-chips";
+import { HistoryFilterDrawer } from "@/components/epics/history-filter-drawer";
+import { HistoryFilterList } from "@/components/epics/history-filter-list";
 import type {
   HistoryFilterGroup,
   HistoryFilterOption,
   HistoryFilterSection,
 } from "@/components/epics/history-filter-sections";
+import type { HistoryMatchMode } from "@/components/home/data/home-page.data";
+import { PromotableModalFrame } from "@/components/layout/dialogs/promotable-modal-frame";
 import { OrganizationDot } from "@/components/organization/organization-metadata";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import "@/lib/theme-applier";
 import "@/index.css";
 
 /**
- * The browse menu beside a stand-in sidebar: 500 computers, 40 labels, 60
- * repositories and 80 folders, inside a frame inset from the window as the
- * History dialog is. `?cover` shows it over a drawer, as the narrow window does.
+ * History's filters over 500 computers, 40 labels, 60 repositories and 80
+ * folders, inside a frame inset from the window as the History dialog is.
+ * `?cover` puts them in the drawer, as the narrow window does, and `?dialog`
+ * in the modal frame History opens in.
  */
 const ICON = "size-4 shrink-0 text-muted-foreground";
 
@@ -92,114 +96,103 @@ const OPTIONS: ReadonlyArray<
   ],
 ];
 
-function Section(props: {
-  readonly section: HistoryFilterSection;
-  readonly frame: HTMLElement | null;
-  readonly cover: boolean;
-}): ReactElement {
-  const { section, cover } = props;
-  const [open, setOpen] = useState(false);
-  const anchor = useRef<HTMLElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const top = section.options.slice(0, 3);
-  const picked = section.options.filter(
-    ({ value }) =>
-      section.selected.has(value) && !top.some((one) => one.value === value),
-  );
+const params = new URLSearchParams(window.location.search);
+
+function Surface(props: { readonly children: ReactNode }): ReactElement {
+  if (!params.has("dialog"))
+    return (
+      <div className="flex h-dvh items-center justify-center bg-canvas p-6">
+        {props.children}
+      </div>
+    );
   return (
-    <section ref={anchor} aria-label={section.heading} className="pb-4">
-      <h2 className="px-2 py-1 text-ui-xs text-muted-foreground">
-        {section.heading}
-      </h2>
-      {[...top, ...picked].map(({ value, label }) => (
-        <button
-          key={value}
-          type="button"
-          aria-pressed={section.selected.has(value)}
-          className="block w-full truncate rounded-md px-2 py-1 text-start text-ui-sm aria-pressed:bg-foreground/8"
-          onClick={() => section.onToggle(value)}
-        >
-          {label}
-        </button>
-      ))}
-      <button
-        ref={trigger}
-        type="button"
-        aria-expanded={open}
-        className="block w-full rounded-md px-2 py-1 text-start text-ui-sm text-muted-foreground"
-        onClick={() => setOpen(!open)}
+    <DialogPrimitive.Root defaultOpen>
+      <PromotableModalFrame
+        icon={null}
+        title="History"
+        contentClassName="h-[80vh] w-[80vw]"
+        dataAttributes={{ "data-testid": "history-dialog" }}
+        headerActions={null}
+        promote={null}
+        closeTestId="close-history"
+        onClose={() => undefined}
+        onEscapeKeyDown={() => undefined}
+        focusOnOpen
       >
-        Browse all
-      </button>
-      {cover ? null : (
-        <HistoryBrowseMenu
-          section={section}
-          open={open}
-          onOpenChange={setOpen}
-          trigger={trigger}
-          anchor={anchor}
-          frame={props.frame}
-        />
-      )}
-      {cover && open ? (
-        <HistoryBrowseCover
-          section={section}
-          trigger={trigger}
-          onBack={() => setOpen(false)}
-        />
-      ) : null}
-    </section>
+        <div className="flex min-h-0 flex-1">{props.children}</div>
+      </PromotableModalFrame>
+    </DialogPrimitive.Root>
   );
 }
 
 export function Fixture(): ReactElement {
-  const cover = new URLSearchParams(window.location.search).has("cover");
+  const cover = params.has("cover");
   const [frame, setFrame] = useState<HTMLElement | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [mode, setMode] = useState<HistoryMatchMode>("any");
+  const sections = OPTIONS.map(
+    ([group, heading, options]): HistoryFilterSection => ({
+      group,
+      heading,
+      options,
+      selected: new Set(
+        options
+          .map(({ value }) => value)
+          .filter((value) => selected.has(value)),
+      ),
+      mode,
+      canAdd: true,
+      note: null,
+      onModeChange: setMode,
+      onToggle: (value) =>
+        setSelected((now) => {
+          const next = new Set(now);
+          if (!next.delete(value)) next.add(value);
+          return next;
+        }),
+    }),
+  );
+  const onClear = (): void => setSelected(new Set());
   return (
     <TooltipProvider>
-      <div className="flex h-dvh items-center justify-center bg-canvas p-6">
+      <Surface>
         <div
           ref={setFrame}
           data-testid="frame"
-          className="relative flex size-full overflow-hidden rounded-xl border bg-background text-foreground"
+          className={cn(
+            "relative flex size-full overflow-hidden rounded-xl border bg-background text-foreground",
+            // The drawer closes itself where the sidebar has room.
+            cover && "max-w-180",
+          )}
         >
-          <div
-            data-testid="sidebar"
-            className={
-              cover
-                ? "absolute inset-y-0 start-0 w-80 border-e bg-popover"
-                : "w-58 border-e"
-            }
-          >
-            <div className="h-full overflow-y-auto p-2">
-              {OPTIONS.map(([group, heading, options]) => (
-                <Section
-                  key={group}
-                  frame={frame}
-                  cover={cover}
-                  section={{
-                    group,
-                    heading,
-                    options,
-                    selected,
-                    mode: "any",
-                    canAdd: true,
-                    note: null,
-                    onModeChange: null,
-                    onToggle: (value) =>
-                      setSelected((now) => {
-                        const next = new Set(now);
-                        if (!next.delete(value)) next.add(value);
-                        return next;
-                      }),
-                  }}
-                />
-              ))}
+          {cover ? null : (
+            <div
+              data-testid="sidebar"
+              className="w-58 shrink-0 overflow-y-auto border-e p-2"
+            >
+              <HistoryFilterList
+                sections={sections}
+                place={{ kind: "beside", frame }}
+              />
             </div>
+          )}
+          <div className="flex min-w-0 flex-col items-start gap-2 p-4">
+            {cover ? (
+              <HistoryFilterDrawer
+                frame={frame}
+                sections={sections}
+                count={selected.size}
+                onClear={onClear}
+              />
+            ) : null}
+            <HistoryFilterChips
+              sections={sections}
+              onClear={onClear}
+              onFocusSearch={() => undefined}
+            />
           </div>
         </div>
-      </div>
+      </Surface>
     </TooltipProvider>
   );
 }

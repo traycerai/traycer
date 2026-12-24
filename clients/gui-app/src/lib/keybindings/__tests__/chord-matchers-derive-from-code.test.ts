@@ -196,9 +196,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/epic-canvas/zoom-controls/zoom-controls.tsx": 9,
   // The search box's Escape (clears a non-empty query; not a registered chord).
   "gui-app/src/components/epics/epics-list-panel.tsx": 1,
-  // Escape leaves the filter list and Space picks its highlighted row. Neither
-  // is a registered binding.
-  "gui-app/src/components/epics/history-browse-list.tsx": 2,
+  // Escape leaves the filter list, Space picks its highlighted row and Tab is
+  // left to the surface around it. None is a registered binding.
+  "gui-app/src/components/epics/history-browse-list.tsx": 3,
   // Escape collapses an expanded desktop composer sheet; a named non-printable
   // key, not a registered chord (Mod+Shift+E uses chordFromEventCtrlAware).
   "gui-app/src/components/home/composer/composer-shell.tsx": 2,
