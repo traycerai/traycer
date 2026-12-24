@@ -221,7 +221,7 @@ function markdownRevisionScalarsWith<Status extends z.ZodType>(status: Status) {
       .object({
         kind: z.enum(["ticket", "story"]),
         title: z.string(),
-        assignee: z.string(),
+        assignee: z.string().optional(),
         status,
       })
       .strict(),

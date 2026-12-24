@@ -431,3 +431,34 @@ describe("epic.state.subscribe strips a live markdown entry's head and born-obje
     },
   );
 });
+
+describe("epic.state.subscribe accepts a ticket or story row without an assignee from 1.7", () => {
+  const cases = (["ticket", "story"] as const).flatMap((kind) =>
+    (["snapshot", "delta"] as const).map((frame) => ({ kind, frame })),
+  );
+
+  it.each(cases)("$kind in a $frame frame", ({ kind, frame }) => {
+    // No head: its scalars are pinned per minor too.
+    const { head: _head, ...assigned } = {
+      ...liveMarkdownEntry(kind),
+      assignee: "user-1",
+      status: 2,
+    };
+    const { assignee: _assignee, ...unassigned } = assigned;
+    const framed = (row: object) =>
+      frame === "snapshot" ? liveSnapshotFrame([row]) : liveDeltaFrame([row]);
+
+    const [row] = artifactRecordsOf(
+      epicStateSubscribeServerFrameSchemaV17.parse(framed(unassigned)),
+    );
+
+    expect(row).not.toHaveProperty("assignee");
+    for (const schema of [
+      epicStateSubscribeServerFrameSchemaV15,
+      epicStateSubscribeServerFrameSchemaV16,
+    ]) {
+      expect(schema.safeParse(framed(assigned)).success).toBe(true);
+      expect(schema.safeParse(framed(unassigned)).success).toBe(false);
+    }
+  });
+});

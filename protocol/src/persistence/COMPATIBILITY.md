@@ -120,6 +120,22 @@ change (#6233) and its removal here. No release carried it: host-v1.5.1 cut
 epic 3.0 before that change, and epic 4.0 is uncut. The generated fixture removes
 only that property and its required-key entry; no released record changes.
 
+### Logged removal: a ticket's and a story's assignee
+
+The assignee is leaving the contracts no release carries: epic 5.0, the scalars
+of a markdown revision and of the head that names it, and
+`epic.state.subscribe` 1.7. Each now accepts a ticket or a story without one,
+and keeps one that is there.
+
+- **Order.** A reader built before this refuses a record without the field, so
+  no writer leaves it out until every reader accepts that.
+- **The revision format stays 1.** A revision's id is the hash of its bytes, so
+  a stored one keeps the field for good. It decodes with the field and without
+  it, and the canonical check runs on the bytes as they are.
+- **Older rows are unchanged.** A ticket and a story of epic 2.0, 3.0 and 4.0
+  and of stream minors through 1.6 require the field. The arms down from 5.0
+  give one without it an empty assignee.
+
 ### Logged change: the delivery stamp's offline hint
 
 `tool_call.agentMessageDelivery` gained `targetHostOffline` (traycer#2421), a

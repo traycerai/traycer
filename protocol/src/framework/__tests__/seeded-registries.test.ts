@@ -640,6 +640,44 @@ describe("seeded protocol registries", () => {
       },
     );
 
+    it.each([4, 3, 2] as const)(
+      "gives a ticket and a story without an assignee an empty one in %i.0, and keeps one that is there",
+      (target) => {
+        const { assignee: _assignee, ...unassigned } = ticket(2);
+
+        const result = downgradeFromV500(
+          target,
+          epic(
+            {
+              "artifact-1": unassigned,
+              "artifact-2": {
+                ...unassigned,
+                id: "artifact-2",
+                kind: "story",
+              },
+              "artifact-3": {
+                ...ticket(2),
+                id: "artifact-3",
+                assignee: "user-1",
+              },
+            },
+            {},
+          ),
+        );
+
+        expect(result).toMatchObject({
+          ok: true,
+          value: {
+            artifacts: {
+              "artifact-1": { assignee: "" },
+              "artifact-2": { assignee: "" },
+              "artifact-3": { assignee: "user-1" },
+            },
+          },
+        });
+      },
+    );
+
     it.each(entryPlaces)(
       "refuses to downgrade a 5.0 epic to 4.0, 3.0 or 2.0 when $place is cancelled",
       ({ holding }) => {

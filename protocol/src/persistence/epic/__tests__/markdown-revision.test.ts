@@ -428,6 +428,57 @@ describe("encodeMarkdownRevision / decodeMarkdownRevision", () => {
   });
 });
 
+describe("a ticket revision's assignee", () => {
+  it.each([
+    { name: "with one", scalars: baseEnvelope().scalars },
+    {
+      name: "without one",
+      scalars: { kind: "ticket", title: "Ticket", status: 0 } as const,
+    },
+  ])(
+    "decodes stored bytes $name to what they hold, under the same id",
+    ({ scalars }) => {
+      const envelope: MarkdownRevisionEnvelope = { ...baseEnvelope(), scalars };
+      const bytes = rawRevisionBytes(envelope);
+      const unsorted = encoder.encode(
+        decoder
+          .decode(bytes)
+          .replace('"kind":"ticket","status":0', '"status":0,"kind":"ticket"'),
+      );
+      expect(unsorted).not.toEqual(bytes);
+      const sink = {
+        block: () => {},
+        markdown: () => {},
+        documentJson: () => {},
+      };
+
+      const decoded = decodeMarkdownRevision(bytes);
+      const streamed = readMarkdownRevisionProjection(
+        byteWindows(bytes, 3),
+        sink,
+      );
+
+      expect(decoded).toStrictEqual(envelope);
+      expect(encodeMarkdownRevision(decoded)).toEqual(bytes);
+      expect(streamed.scalars).toStrictEqual(scalars);
+      expect(
+        streamRevision({ ...envelope, scalars: streamed.scalars }, (out) => {
+          out.paragraph(["hello"]);
+          out.markdown("hello\n");
+        }).bytes,
+      ).toEqual(bytes);
+      expectInvalid(
+        () => decodeMarkdownRevision(unsorted),
+        /not canonically encoded/u,
+      );
+      expectInvalid(
+        () => readMarkdownRevisionProjection(byteWindows(unsorted, 3), sink),
+        /not canonically encoded/u,
+      );
+    },
+  );
+});
+
 describe("markdownRevisionHash", () => {
   it("is the lowercase hex sha256 of the bytes", async () => {
     // FIPS 180-2 test vector for "abc".
@@ -475,6 +526,13 @@ describe("markdownRevisionHash", () => {
             assignee: "bob",
             status: 0,
           },
+        },
+      ],
+      [
+        "scalars.assignee (absent)",
+        {
+          ...base,
+          scalars: { kind: "ticket", title: "Ticket", status: 0 },
         },
       ],
       [

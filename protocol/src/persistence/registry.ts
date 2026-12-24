@@ -20,6 +20,7 @@ import {
   DRAFT_HEAD_SCHEMA_VERSION,
   DRAFT_HEAD_SCHEMA_VERSION_V11,
 } from "@traycer/protocol/persistence/draft/version";
+import type { EpicArtifact } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   epicSchema,
   epicSchemaPreCancelled,
@@ -175,6 +176,20 @@ const epicUpgradeV400ToV500 = defineRecordUpgradePath<
   upgradeRecord: (record) => epicRecordV500.schema.parse(record),
 });
 
+/** Epic 4.0 and older require an assignee on a ticket and on a story. */
+function artifactsForOlderLines(
+  artifacts: Readonly<Record<string, EpicArtifact>>,
+): Record<string, EpicArtifact> {
+  return Object.fromEntries(
+    Object.entries(artifacts).map(([id, artifact]) => [
+      id,
+      artifact.kind === "ticket" || artifact.kind === "story"
+        ? { ...artifact, assignee: artifact.assignee ?? "" }
+        : artifact,
+    ]),
+  );
+}
+
 const epicDowngradeV500ToV400 = defineRecordDowngradePath<
   typeof epicRecordV500,
   typeof epicRecordV400
@@ -182,7 +197,10 @@ const epicDowngradeV500ToV400 = defineRecordDowngradePath<
   from: epicRecordV500.schemaVersion,
   to: epicRecordV400.schemaVersion,
   downgradeRecord: (record) => {
-    const parsed = epicRecordV400.schema.safeParse(record);
+    const parsed = epicRecordV400.schema.safeParse({
+      ...record,
+      artifacts: artifactsForOlderLines(record.artifacts),
+    });
     if (parsed.success) return { ok: true as const, value: parsed.data };
     return {
       ok: false as const,
@@ -202,7 +220,10 @@ const epicDowngradeV500ToV300 = defineRecordDowngradePath<
   from: epicRecordV500.schemaVersion,
   to: epicRecordV300.schemaVersion,
   downgradeRecord: (record) => {
-    const parsed = epicRecordV300.schema.safeParse(record);
+    const parsed = epicRecordV300.schema.safeParse({
+      ...record,
+      artifacts: artifactsForOlderLines(record.artifacts),
+    });
     if (parsed.success) return { ok: true as const, value: parsed.data };
     return {
       ok: false as const,
@@ -222,7 +243,10 @@ const epicDowngradeV500ToV200 = defineRecordDowngradePath<
   from: epicRecordV500.schemaVersion,
   to: epicRecordV200.schemaVersion,
   downgradeRecord: (record) => {
-    const parsed = epicRecordV200.schema.safeParse(record);
+    const parsed = epicRecordV200.schema.safeParse({
+      ...record,
+      artifacts: artifactsForOlderLines(record.artifacts),
+    });
     if (parsed.success) return { ok: true as const, value: parsed.data };
     return {
       ok: false as const,
