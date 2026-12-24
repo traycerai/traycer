@@ -155,6 +155,7 @@ function messagesOfTier(
     title: `Host title ${chatId}`,
     lifecycleState: "active",
     updatedAt: index,
+    mark: null,
     matchCount: 1,
     best: {
       messageId: `${chatId}-message`,

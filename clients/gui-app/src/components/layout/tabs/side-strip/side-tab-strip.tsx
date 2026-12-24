@@ -24,7 +24,7 @@ import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { useStatusBarVisible } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
-import { useDockedSidebarStore } from "@/stores/layout/docked-sidebar-store";
+import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useTitleBarDraggingSuppressed } from "@/stores/layout/title-bar-drag-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -34,8 +34,8 @@ import {
   NO_FIXED_SYSTEM_ITEMS,
 } from "./fixed-system-items";
 import {
-  useMobileSidebarButton,
   useMobileStripForm,
+  useSetMobileSidebarDocked,
   useSideStripCollapseOffered,
   useSideStripDrawnCollapsed,
 } from "../mobile-strip-form-context";
@@ -80,10 +80,9 @@ const NO_DRAG_REGION_CLASS = "[-webkit-app-region:no-drag]";
  * `ownsTitleBar` is true only on macOS with the strip at the left, where the
  * top block's first row is the window's title bar.
  *
- * In the phone shell the form decides what draws. The expanded strip is always
+ * In the phone shell the strip is open or hidden, never a rail. It is always
  * its default width and has no handle, because the width rule budgets exactly
- * that. Below the width the expanded strip needs there is no collapse toggle or
- * chord, so a stored choice that cannot draw is never flipped.
+ * that, and its toggle puts it away.
  * The foot clears the home indicator when no status bar sits under the strip.
  */
 export function SideTabStrip(props: {
@@ -119,7 +118,7 @@ export function SideTabStrip(props: {
     });
   }, [collapseOffered, stopWidthEasing]);
   const dragClass = useStripDragClass();
-  const hideDocked = useHideDockedSidebar();
+  const hideSidebar = useHideMobileSidebar();
   const onToggleCollapsed = collapseOffered ? widthEasing.toggle : null;
   const surfaceRef = useLayoutSurface("topBar");
   const bindStrip = useCallback(
@@ -181,7 +180,7 @@ export function SideTabStrip(props: {
                 onNewTab={controller.onNewTab}
                 tabs={controller.tabs}
                 onCloseTab={controller.onClose}
-                onToggleCollapsed={hideDocked ?? onToggleCollapsed}
+                onToggleCollapsed={hideSidebar ?? onToggleCollapsed}
                 taskCount={controller.tabs.length}
                 openTabRows={mobileForm !== null}
               />
@@ -191,7 +190,7 @@ export function SideTabStrip(props: {
                 <StripSectionsScope controller={controller}>
                   {mobileForm !== null && hydrated ? (
                     // The phone shell switches and starts tasks from its rows,
-                    // so it keeps the open tabs, collapsed or not. Its rows
+                    // so it keeps the open tabs. Its rows
                     // read their tasks' failures as the desktop list's do.
                     <StripChatIndicatorScope tabs={controller.tabs}>
                       <SideStripRowList
@@ -251,15 +250,15 @@ function useStripClearsHomeIndicator(): boolean {
 }
 
 /**
- * Puts the open Duo's docked sidebar away; `null` where the strip is not that.
- * Slid over the content instead, a swipe or a tap beside it closes it.
+ * Puts the phone shell's sidebar away: from beside the content, or, slid over
+ * it, off screen. `null` outside the phone shell.
  */
-function useHideDockedSidebar(): (() => void) | null {
-  const duo = useMobileSidebarButton() !== null;
-  const docked = useMobileStripForm() === "expanded";
-  const setDocked = useDockedSidebarStore((state) => state.setDocked);
-  if (!duo || !docked) return null;
-  return () => setDocked(false);
+function useHideMobileSidebar(): (() => void) | null {
+  const form = useMobileStripForm();
+  const setDocked = useSetMobileSidebarDocked();
+  const setOver = useMobileNavStore((state) => state.setOpen);
+  if (form === null) return null;
+  return form === "expanded" ? () => setDocked(false) : () => setOver(false);
 }
 
 /**

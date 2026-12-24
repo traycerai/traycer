@@ -44,6 +44,7 @@ export function waitingSkillRequest(
     description: null,
     by: {
       person: null,
+      avatarUrl: null,
       bot: { chatId: "chat-scribe", name: "Scribe", appearance: null },
       source: null,
       agent: null,

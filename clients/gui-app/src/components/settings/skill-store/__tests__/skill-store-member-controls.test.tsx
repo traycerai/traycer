@@ -12,13 +12,10 @@ import {
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { skillListSchema } from "@/lib/skill-store/skill-store-answers";
-import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  ACME_PLACE,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
@@ -37,6 +34,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -126,7 +124,6 @@ function mountSkillsPageAsViewer(
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "team", environmentId: ENVIRONMENT_ID },
   });
-  useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
   render(
     <harness.Wrapper>
       <RunnerHostProvider runnerHost={harness.runnerHost}>
@@ -204,9 +201,7 @@ describe("what Remove tells a member, and what the store's answer says afterward
         expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
       });
       expect(await findListRow("notes")).toBeTruthy();
-      const strip = await screen.findByRole("region", {
-        name: "Needs approval",
-      });
+      const strip = await openNeedsApproval();
       expect(within(strip).queryAllByRole("checkbox")).toEqual([]);
       expect(
         within(strip).queryByRole("button", { name: "Accept" }),
@@ -281,7 +276,7 @@ describe("what Remove tells a member, and what the store's answer says afterward
     expect(noticeIsShown("Removed")).toBe(false);
     expect(noticeIsShown("Sent for approval")).toBe(false);
     expect(await screen.findByText("Nothing here yet.")).toBeTruthy();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     expect(needsApprovalRowButton(strip, "notes", false)).toBeTruthy();
     expect(
       within(strip).getByRole("button", { name: "An admin decides." }),
@@ -456,7 +451,7 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
     ).toBeNull();
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(await findListRow("notes")).toBeTruthy();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     expect(needsApprovalRowButton(strip, "notes", false)).toBeTruthy();
   });
 });

@@ -6,8 +6,8 @@ import {
 } from "@/stores/tabs/settings-open-intent-store";
 
 /**
- * A bell row asking the Skills page showing `environmentId` to open at a
- * place in it: `onAsked` runs once for each such open, in the render that
+ * An ask from the bell or a bot's settings that the Skills page showing
+ * `environmentId` opens at a place in it: `onAsked` runs once for each such open, in the render that
  * brings it, so it wins over a reset to Skills made earlier in that render.
  *
  * Returns the latest open, or null before any. Keyed on its id, Activity

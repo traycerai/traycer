@@ -195,11 +195,6 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
     members: null,
   },
   {
-    key: "traycer-gui-app:settings-skills-pick",
-    scope: "account",
-    members: null,
-  },
-  {
     key: "traycer-gui-app:worktree-intent-staging",
     scope: "account",
     members: null,

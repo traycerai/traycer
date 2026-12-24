@@ -36,7 +36,6 @@ import {
   seedSkillBell,
 } from "@/components/notifications/__tests__/skill-bell-fixtures";
 import { NotificationsBell } from "@/components/notifications/notifications-bell";
-import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAppIconBadge } from "@/hooks/notifications/use-app-icon-badge";
@@ -353,7 +352,7 @@ function expectNoBellNumber(): void {
 
 function expectNoRowNumber(): void {
   expect(
-    screen.queryByTestId("mobile-nav-notifications-attention-count"),
+    screen.queryByTestId("mobile-notifications-attention-badge"),
   ).toBeNull();
 }
 
@@ -694,7 +693,6 @@ describe("useAppIconBadge", () => {
             <TestRouterProvider>
               <NotificationEmissionController />
               <Publisher />
-              <MobileNotificationsButton />
               <MobileNavDrawer />
             </TestRouterProvider>
           </TooltipProvider>
@@ -710,7 +708,6 @@ describe("useAppIconBadge", () => {
     });
 
     act(() => applyFailureFeed());
-    expect(renderedInteger("mobile-nav-notifications-attention-count")).toBe(1);
     expect(renderedInteger("mobile-notifications-attention-count")).toBe(1);
     await expectPublished(counts, 1);
 
@@ -724,12 +721,7 @@ describe("useAppIconBadge", () => {
         delivers: { failure: false },
       });
     });
-    expectNoRowNumber();
-    await waitFor(() => {
-      expect(
-        screen.queryByTestId("mobile-notifications-attention-count"),
-      ).toBeNull();
-    });
+    await waitFor(expectNoRowNumber);
     expect(
       useHostNotificationsStore.getState().byId["failure-for-badge"]?.readAt,
     ).toBeNull();
@@ -748,7 +740,7 @@ describe("useAppIconBadge", () => {
       },
     });
 
-    const row = await screen.findByTestId("mobile-nav-notifications");
+    const row = await screen.findByTestId("mobile-notifications-button");
     expect(row.getAttribute("aria-label")).toBe(
       "Notifications, status unavailable",
     );
@@ -773,9 +765,7 @@ describe("useAppIconBadge", () => {
     expect(renderedInteger("notifications-needs-you-count")).toBe(NEEDS_YOU);
     expect(row.getAttribute("aria-label")).toBe("Notifications");
     expectNoRowNumber();
-    expect(
-      screen.queryByTestId("mobile-nav-notifications-quiet-dot"),
-    ).toBeNull();
+    expect(screen.queryByTestId("mobile-notifications-quiet-dot")).toBeNull();
     await expectPublished(counts, 0);
     expect(counts.includes(NEEDS_YOU)).toBe(false);
 
@@ -784,7 +774,7 @@ describe("useAppIconBadge", () => {
       applyHostSummary(0, ATTENTION);
     });
     expect(renderedInteger("notifications-attention-count")).toBe(ATTENTION);
-    expect(renderedInteger("mobile-nav-notifications-attention-count")).toBe(
+    expect(renderedInteger("mobile-notifications-attention-count")).toBe(
       ATTENTION,
     );
     await expectPublished(counts, ATTENTION);
@@ -794,7 +784,7 @@ describe("useAppIconBadge", () => {
     });
     expect(renderedInteger("notifications-needs-you-count")).toBe(NEEDS_YOU);
     expect(screen.queryByTestId("notifications-attention-count")).toBeNull();
-    expect(renderedInteger("mobile-nav-notifications-attention-count")).toBe(
+    expect(renderedInteger("mobile-notifications-attention-count")).toBe(
       ATTENTION,
     );
     await expectPublished(counts, ATTENTION);
@@ -805,9 +795,7 @@ describe("useAppIconBadge", () => {
       applyHostSummary(QUIET_UNREAD, 0);
     });
     expect(screen.getByTestId("notifications-quiet-dot")).toBeTruthy();
-    expect(
-      screen.getByTestId("mobile-nav-notifications-quiet-dot"),
-    ).toBeTruthy();
+    expect(screen.getByTestId("mobile-notifications-quiet-dot")).toBeTruthy();
     expectNoBellNumber();
     expectNoRowNumber();
     await expectPublished(counts, 0);
@@ -819,9 +807,7 @@ describe("useAppIconBadge", () => {
     expectNoBellNumber();
     expectNoRowNumber();
     expect(screen.queryByTestId("notifications-quiet-dot")).toBeNull();
-    expect(
-      screen.queryByTestId("mobile-nav-notifications-quiet-dot"),
-    ).toBeNull();
+    expect(screen.queryByTestId("mobile-notifications-quiet-dot")).toBeNull();
     expect(screen.queryByTestId("notifications-unknown-indicator")).toBeNull();
     await expectPublished(counts, 0);
 
@@ -834,7 +820,7 @@ describe("useAppIconBadge", () => {
     ).toBe("99+");
     expect(
       screen
-        .getByTestId("mobile-nav-notifications-attention-count")
+        .getByTestId("mobile-notifications-attention-badge")
         .textContent.trim(),
     ).toBe("99+");
     await expectPublished(counts, ATTENTION_OVER_CAP);

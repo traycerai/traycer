@@ -4,13 +4,11 @@ import {
   PERSONAL_PICK,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
-import {
-  environmentPick,
-  type SkillsPick,
-  type SkillsPickEnvironment,
+import type {
+  BotPick,
+  SkillsPickEnvironment,
 } from "@/lib/skill-store/skills-pick";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import {
   armSkillPageOpenIntent,
   armSkillReviewOpenIntent,
@@ -58,25 +56,21 @@ export function environmentShownBy(
     : { environmentId: personalId, name: "Personal", personal: true };
 }
 
-/**
- * The person picks what Settings ▸ Skills shows within the active environment
- * (the environment itself, or one of its tasks or bots). Picking inside Skills
- * never switches the sidebar's active environment.
- */
-export function chooseSkillsPick(pick: SkillsPick): void {
-  useSkillsPickStore.getState().setPick(pick);
-}
-
-/**
- * Opens Settings ▸ Skills on `pick`, from anywhere (a bot's settings, a chat
- * card, the bell), switching the sidebar's active environment to match `pick`.
- */
-export function openSkillsPage(pick: SkillsPick): void {
-  useSkillsPickStore.getState().setPick(pick);
+/** Opens an environment's Settings ▸ Skills from anywhere, switching the sidebar to that environment. */
+function openSkillsPage(environment: SkillsPickEnvironment): void {
   useSettingsEnvironmentPickStore
     .getState()
-    .setPick(environmentPickFor(pick.environment));
+    .setPick(environmentPickFor(environment));
   navigateToSettingsSection("skills");
+}
+
+/** Opens the list of the bot's environment on what reaches the bot, as its settings' Browse does. */
+export function openBotSkills(bot: BotPick): void {
+  openSkillsPage(bot.environment);
+  armSkillPageOpenIntent({
+    environmentId: bot.environment.environmentId,
+    opens: { skillsOf: bot },
+  });
 }
 
 /**
@@ -90,7 +84,7 @@ export function openSkill(
   skillId: string,
   opens: SkillOpened,
 ): void {
-  openSkillsPage(environmentPick(environment));
+  openSkillsPage(environment);
   armSkillReviewOpenIntent({
     environmentId: environment.environmentId,
     skillId,
@@ -103,7 +97,7 @@ export function openSkill(
  * changed-without-approval line does. The tab's opening marks it read.
  */
 export function openSkillActivity(environment: SkillsPickEnvironment): void {
-  openSkillsPage(environmentPick(environment));
+  openSkillsPage(environment);
   armSkillPageOpenIntent({
     environmentId: environment.environmentId,
     opens: "activity",
@@ -111,14 +105,13 @@ export function openSkillActivity(environment: SkillsPickEnvironment): void {
 }
 
 /**
- * Opens an environment's Skills page on its Skills tab with nothing open over
- * it, where Needs approval leads, as the bell's row for several skills waiting
- * there does.
+ * Opens an environment's Skills page on its Needs approval tab with nothing
+ * open over it, as the bell's row for several skills waiting there does.
  */
 export function openSkillsNeedsApproval(
   environment: SkillsPickEnvironment,
 ): void {
-  openSkillsPage(environmentPick(environment));
+  openSkillsPage(environment);
   armSkillPageOpenIntent({
     environmentId: environment.environmentId,
     opens: "needs approval",

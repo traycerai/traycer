@@ -93,6 +93,29 @@ describe("notification activation envelope", () => {
     });
   });
 
+  it("round-trips the request a chat route is about through JSON", () => {
+    const route = {
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      requestId: "request-1",
+    } as const;
+    const envelope = buildNotificationActivationEnvelope({
+      route,
+      feed: { source: "cloud", id: "request-row" },
+      chimeEventType: "needs_action",
+      originHostId: "host-b",
+      sender: null,
+    });
+
+    const parsed = parseNotificationActivationPayload(
+      JSON.parse(JSON.stringify(envelope)),
+    );
+
+    if (parsed.kind !== "v1") throw new Error("expected a V1 envelope");
+    expect(parsed.envelope.route).toEqual(route);
+  });
+
   it("parses an ordinary chat route without a surface", () => {
     const envelope = buildNotificationActivationEnvelope({
       route: {
