@@ -87,7 +87,7 @@ type DesktopTabsPersistenceBridge = Pick<
   "perWindowState"
 >;
 
-interface DesktopTabsHydration {
+export interface DesktopTabsHydration {
   readonly route: string;
   readonly revision: number;
 }
