@@ -94,7 +94,6 @@ import {
   type SandboxBatchTarget,
 } from "@/hooks/sandboxes/use-sandbox-destroy-batch-mutation";
 import {
-  SandboxDestroySkippedError,
   useSandboxDestroy,
   type SandboxDestroyBatchGuard,
 } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
@@ -1670,7 +1669,6 @@ describe("useSandboxDestroyBatch", () => {
         kind: "failed",
         verb: "destroy",
         code: "provider_unavailable",
-        destroyRequest: { startedBy: "user-a", guard: "idle" },
       });
     });
     expect.soft(state.toastFromAuthError).not.toHaveBeenCalled();
@@ -1737,149 +1735,13 @@ describe("useSandboxDestroyBatch", () => {
     },
   );
 
-  it.each([
-    { guard: "none", rowState: "awake", sent: false },
-    { guard: "idle", rowState: "suspended", sent: true },
-  ] as const)(
-    "retries a failed row from its own menu under the batch's guard: $guard",
-    async ({ guard, rowState, sent }) => {
-      signInAs("user-a");
-      const targetRow = sandboxSummaryFixture({ state: rowState });
-      listRows([targetRow]);
-      state.binding?.auth.destroySandbox.mockResolvedValueOnce({
-        kind: "network-error",
-        detail: "temporary outage",
-      });
-      const { wrapper } = setup();
-      const { result } = renderHook(
-        () => ({
-          batch: useSandboxDestroyBatch(),
-          failedRow: useSandboxOperation("sbx_1"),
-          retryDestroy: useSandboxDestroy(targetRow),
-        }),
-        { wrapper },
-      );
-      await act(async () => {
-        await result.current.batch.mutateAsync({
-          targets: [batchTarget("sbx_1", guard)],
-          startedBy: "user-a",
-        });
-      });
-      await waitFor(() =>
-        expect(result.current.failedRow?.kind).toBe("failed"),
-      );
-      const failed = result.current.failedRow;
-      state.binding?.auth.destroySandbox.mockClear();
+  it("leaves a target guarded offline that the list shows suspended, sending nothing", async () => {
+    listRows([sandboxSummaryFixture({ state: "suspended" })]);
 
-      await act(async () => {
-        await result.current.retryDestroy.mutateAsync(
-          failed?.kind === "failed" ? failed.destroyRequest : undefined,
-        );
-      });
-
-      expect(
-        state.binding?.auth.destroySandbox,
-      ).toHaveBeenCalledExactlyOnceWith("sbx_1", sent, true);
-    },
-  );
-
-  it("preserves guard: 'offline' through useSandboxOperation onto individual row retry (skips suspended, sends 'offline' when still stopped)", async () => {
-    signInAs("user-a");
-    const targetRow = sandboxSummaryFixture({
-      id: "sbx_2",
-      hostId: "host-sbx_2",
-      displayName: "two",
-      burst: false,
-      state: "stopped",
-    });
-    state.binding?.auth.listSandboxes.mockResolvedValueOnce({
-      kind: "ok",
-      response: { sandboxes: [targetRow] },
-    });
-    state.binding?.auth.destroySandbox.mockResolvedValueOnce({
-      kind: "network-error",
-      detail: "temporary outage",
-    });
-    const { wrapper } = setup();
-    const { result } = renderHook(
-      () => ({
-        batch: useSandboxDestroyBatch(),
-        failedRow: useSandboxOperation("sbx_2"),
-        retryDestroy: useSandboxDestroy(targetRow),
-      }),
-      { wrapper },
-    );
-
-    await act(async () => {
-      await result.current.batch.mutateAsync({
-        targets: [
-          {
-            sandboxId: "sbx_2",
-            hostId: "host-sbx_2",
-            name: "two",
-            guard: "offline",
-          },
-        ],
-        startedBy: "user-a",
-      });
-    });
-
-    await waitFor(() => {
-      expect(result.current.failedRow).toMatchObject({
-        kind: "failed",
-        verb: "destroy",
-        destroyRequest: {
-          startedBy: "user-a",
-          guard: "offline",
-        },
-      });
-    });
-    const retryRequest =
-      result.current.failedRow?.kind === "failed"
-        ? result.current.failedRow.destroyRequest
-        : undefined;
-    expect(retryRequest).toEqual({
-      startedBy: "user-a",
-      guard: "offline",
-    });
-
-    // Case 1: Fresh list shows the sandbox became suspended -> skip with zero DELETE.
-    state.binding?.auth.destroySandbox.mockClear();
-    state.binding?.auth.listSandboxes.mockResolvedValueOnce({
-      kind: "ok",
-      response: {
-        sandboxes: [{ ...targetRow, state: "suspended" }],
-      },
-    });
-    let skippedError: unknown = null;
-    await act(async () => {
-      try {
-        await result.current.retryDestroy.mutateAsync(retryRequest);
-      } catch (err) {
-        skippedError = err;
-      }
-    });
-    expect(skippedError).toBeInstanceOf(SandboxDestroySkippedError);
+    expect(await runBatch([batchTarget("sbx_1", "offline")])).toEqual([
+      { kind: "skipped", message: "no longer idle, left as it is" },
+    ]);
     expect(state.binding?.auth.destroySandbox).not.toHaveBeenCalled();
-
-    // Case 2: Fresh list shows the sandbox is still stopped -> retry sends "offline".
-    state.binding?.auth.listSandboxes.mockResolvedValueOnce({
-      kind: "ok",
-      response: { sandboxes: [targetRow] },
-    });
-    state.binding?.auth.destroySandbox.mockResolvedValueOnce({
-      kind: "ok",
-      settled: true,
-    });
-    await act(async () => {
-      await result.current.retryDestroy.mutateAsync(retryRequest);
-    });
-    expect(state.binding?.auth.destroySandbox).toHaveBeenCalledTimes(1);
-    expect(state.binding?.auth.destroySandbox).toHaveBeenCalledWith(
-      "sbx_2",
-      "offline",
-      true,
-    );
   });
 
   it("has no more than six destroys in flight at once", async () => {

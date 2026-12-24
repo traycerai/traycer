@@ -35,6 +35,11 @@ export interface KeptPicks extends KeptPick {
     readonly agent: ReadonlyArray<KeptAgent>;
     readonly permissionMode: ReadonlyArray<PermissionMode>;
   };
+  /**
+   * The chat's record as of the last pick that was also written to its host.
+   * It cannot tell whether that write arrived; the next one can.
+   */
+  readonly writtenOver: ChatSessionState["chat"];
 }
 
 /** The held message the chat's host took while picks were kept. */
@@ -62,12 +67,14 @@ interface KeptPicksState {
   readonly byChat: Readonly<Record<string, KeptPicks>>;
   /**
    * `chatOwn` is what the chat has at the person's pick, `null` where a kept
-   * one is only filled in.
+   * one is only filled in. `writtenOver` is `null` for a pick that is only
+   * kept.
    */
   readonly keep: (
     chat: KeptPicksChat,
     pick: KeptPick,
     chatOwn: ChatRunSettings | null,
+    writtenOver: ChatSessionState["chat"],
   ) => void;
   readonly end: (chat: KeptPicksChat, field: keyof KeptPick) => void;
   /** For a chat the person can no longer open or act in. */
@@ -101,7 +108,7 @@ export const useKeptPicksStore = create<KeptPicksState>()((set) => {
     });
   return {
     byChat: {},
-    keep: (chat, pick, chatOwn) =>
+    keep: (chat, pick, chatOwn, writtenOver) =>
       set((state) => {
         const key = keptPicksKey(chat);
         const kept = Object.hasOwn(state.byChat, key)
@@ -112,6 +119,7 @@ export const useKeptPicksStore = create<KeptPicksState>()((set) => {
               permissionMode: null,
               sentMessage: null,
               replaced: { agent: [], permissionMode: [] },
+              writtenOver: null,
             };
         return {
           byChat: {
@@ -120,6 +128,7 @@ export const useKeptPicksStore = create<KeptPicksState>()((set) => {
               ...kept,
               agent: pick.agent ?? kept.agent,
               permissionMode: pick.permissionMode ?? kept.permissionMode,
+              writtenOver: writtenOver ?? kept.writtenOver,
               replaced: {
                 agent:
                   chatOwn !== null && pick.agent !== null

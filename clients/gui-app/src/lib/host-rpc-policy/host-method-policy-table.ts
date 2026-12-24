@@ -1767,6 +1767,17 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "drafts.listForHost": { ...LATEST_SCHEDULING, poll: null },
+  "drafts.saveForHost": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "drafts.deleteForHost": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "drafts.delete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "drafts.deleteChecked": {
     mode: "fifo",

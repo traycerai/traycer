@@ -1,4 +1,10 @@
 import { dashboardPreviewConversation } from "@/components/chat/__tests__/dashboard-preview-conversation";
+import { answerRow } from "@/components/chat/__tests__/request-answer-fixtures";
+import {
+  questionInput,
+  settlement,
+  stampOf,
+} from "@/stores/chats/__tests__/request-test-support";
 import { describe, expect, it } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { chatFindA2ASendBodyUnitId } from "@/components/chat/chat-find-projection";
@@ -37,6 +43,7 @@ import type {
   ChatMessage as ChatMessageModel,
   InterviewSegment,
   MessageSegment,
+  SubagentChildSegment,
   SubagentSegment,
   TextSegment,
   ToolSegment,
@@ -119,6 +126,54 @@ describe("chat find projection of a drawn reply quote", () => {
     expect(project(null).some((unit) => unit.text.includes("Rollback"))).toBe(
       true,
     );
+  });
+});
+
+describe("a person's answer to a question", () => {
+  const stamp = stampOf(
+    "request-1",
+    questionInput("Where should it go?", [
+      {
+        fieldId: "place",
+        label: "Place",
+        details: null,
+        type: "text",
+        options: [],
+        allowsCustomAnswer: true,
+        pick: null,
+      },
+    ]),
+    settlement({
+      answers: [
+        { fieldId: "place", value: { optionIds: [], text: "The windowsill" } },
+      ],
+    }),
+  );
+  const asking: ChatMessageModel = {
+    ...makeMessage(1, "assistant"),
+    segments: [
+      { ...sendTool("ask-1", ""), agentMessageSend: null, request: stamp },
+    ],
+  };
+  const answerUnits = (rows: ReadonlyArray<ChatMessageModel>) =>
+    buildChatFindRows(rows, TILE_INSTANCE_ID, new Set(), {
+      hideReasoning: false,
+      queuePauseReasonProtocolSupported: null,
+      splitLongTurns: true,
+      drawnReplyQuote: null,
+      isBotConversationRow: () => true,
+    })
+      .at(-1)
+      ?.units.map((unit) => unit.text);
+
+  it("is found by the words its bubble draws, not the ones sent to the agent", () => {
+    expect(answerUnits([asking, answerRow("request-1", 5_000)])).toEqual([
+      "Where should it go?\nThe windowsill",
+    ]);
+  });
+
+  it("has no words while the question it answers is not loaded", () => {
+    expect(answerUnits([answerRow("request-1", 5_000)])).toEqual([]);
   });
 });
 
@@ -229,7 +284,7 @@ describe("chat find projection", () => {
     expect(rowSearchText(row)).toContain("Which region?");
   });
 
-  it("projects nothing for a question card or a line in a bot's conversation", () => {
+  it("projects nothing for a line in a bot's conversation", () => {
     const sent = markCourierExchange(sendTool("sent", "Check the build"), {
       direction: "sent",
       peers: ["thread-1"],
@@ -240,7 +295,7 @@ describe("chat find projection", () => {
     });
     const assistant: ChatMessageModel = {
       ...makeMessage(1, "assistant"),
-      segments: [sent, interviewSegment("answered", "completed")],
+      segments: [sent],
     };
     const received = markCourierExchange(
       { ...makeMessage(2, "user"), content: "The build is green" },
@@ -1716,6 +1771,58 @@ describe("chat find projection", () => {
         deriveSubagentCollapsibleKey(TILE_INSTANCE_ID, renderId),
       ]);
     });
+
+    it.each<{
+      readonly kind: string;
+      readonly child: SubagentChildSegment;
+      readonly words: string;
+      readonly cardId: string;
+    }>([
+      {
+        kind: "a question card",
+        child: {
+          ...sendTool("child-ask", ""),
+          agentMessageSend: null,
+          request: stampOf(
+            "request-in-card",
+            questionInput("Where should it go?", []),
+            settlement({}),
+          ),
+          parentId: CARD_ID,
+        },
+        words: "Where should it go?",
+        cardId: "request-in-card",
+      },
+      {
+        kind: "an unchecked command notice",
+        child: {
+          id: "shell-gate-unchecked:child",
+          kind: "provider_notice",
+          receipt: null,
+          status: "completed",
+          noticeKind: "harness_message",
+          tone: "warning",
+          title: "Command ran unchecked",
+          message: "Ran unchecked: rm -rf build",
+          details: [],
+          parentId: CARD_ID,
+        },
+        words: "rm -rf build",
+        cardId: chatFindSegmentUnitId("shell-gate-unchecked:child"),
+      },
+    ])(
+      "opens the card and then $kind inside it for a match there",
+      ({ child, words, cardId }) => {
+        const row = rowFor(card({ children: [child] }));
+        const unit = row.units.find((candidate) =>
+          candidate.text.includes(words),
+        );
+        expect(unit?.owningChain).toEqual([
+          deriveSubagentCollapsibleKey(TILE_INSTANCE_ID, renderId),
+          deriveInterviewCollapsibleKey(TILE_INSTANCE_ID, cardId),
+        ]);
+      },
+    );
 
     it("emits the result unit only when the card has no child text", () => {
       const withText = rowFor(

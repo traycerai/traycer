@@ -326,6 +326,7 @@ describe("removeLandingDraftWorkspaceFolder / setLandingDraftWorkspacePrimary (p
 
 describe("useLandingDraftStore", () => {
   beforeEach(async () => {
+    setMobileApp(false);
     window.localStorage.clear();
     resetStore();
     useAuthStore.setState({
@@ -344,6 +345,7 @@ describe("useLandingDraftStore", () => {
   });
 
   afterEach(() => {
+    setMobileApp(false);
     resetStore();
     draftRuntimeRegistry.resetForTesting();
     resetDraftMirrorCoordinatorForTests();
@@ -1942,6 +1944,7 @@ describe("useLandingDraftStore", () => {
   });
 
   it("setActiveDraft switches the active draft", () => {
+    setMobileApp(true);
     const { createDraft, setActiveDraft } = useLandingDraftStore.getState();
     const a = createDraft(null);
     const b = createDraft(null);
@@ -2208,7 +2211,8 @@ describe("useLandingDraftStore", () => {
         settings: null,
         workspace: emptyLandingDraftWorkspaceSnapshot(),
         ...freshLandingMirrorState(),
-        closedOnThisDevice: true,
+        localContentEditId: undefined,
+        localContentGeneration: undefined,
       },
       {
         id: "draft-window-b",
@@ -2217,6 +2221,8 @@ describe("useLandingDraftStore", () => {
         settings: null,
         workspace: emptyLandingDraftWorkspaceSnapshot(),
         ...freshLandingMirrorState(),
+        localContentEditId: undefined,
+        localContentGeneration: undefined,
       },
     ]);
     expect(useLandingDraftStore.getState().activeDraftId).toBe(
@@ -2309,9 +2315,6 @@ describe("useLandingDraftStore", () => {
           ...row,
           settings: null,
           workspaceSeedPending: true,
-          // The chosen draft is in front; the first one is closed on this
-          // device.
-          ...(row.id === followsId ? { closedOnThisDevice: true } : {}),
         }),
       ),
     );

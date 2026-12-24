@@ -432,8 +432,8 @@ export interface ChatQueueActionsInput {
    * dispatch by the tile's `refusingPersonWrites`.)
    */
   readonly personWriteRefusal: () => string | null;
-  /** Why the chat's agent can't start a run yet, while it is being installed. */
-  readonly agentInstallRefusal: () => string | null;
+  /** Why the chat's sandbox or its agent, still installing, can't run yet. */
+  readonly sendWaitsRefusal: () => string | null;
 }
 
 export interface ChatQueueActionsResult {
@@ -499,7 +499,7 @@ export function useChatQueueActions(
     persistChatRunSettings,
     onEditedRowLeftQueue,
     personWriteRefusal,
-    agentInstallRefusal,
+    sendWaitsRefusal,
   } = input;
   // The draft row is this chat's in this task.
   const draftAddress = useMemo(
@@ -881,10 +881,10 @@ export function useChatQueueActions(
   const steerQueuedItemNow = useCallback(
     (item: OpenChatQueuedItem): void => {
       // It can end the running turn to run the picked agent, so it waits for
-      // that agent as Send does.
-      const installing = agentInstallRefusal();
-      if (installing !== null) {
-        toast(installing);
+      // that agent, and for the chat's sandbox, as Send does.
+      const waits = sendWaitsRefusal();
+      if (waits !== null) {
+        toast(waits);
         return;
       }
       // Read the live turn at call time instead of closing over `state.activeTurn`
@@ -956,7 +956,7 @@ export function useChatQueueActions(
       });
     },
     [
-      agentInstallRefusal,
+      sendWaitsRefusal,
       chatActions,
       nextStepSettings,
       handle.store,
@@ -1030,7 +1030,7 @@ export function useChatQueueActions(
       ) {
         return;
       }
-      const refusal = personWriteRefusal();
+      const refusal = personWriteRefusal() ?? sendWaitsRefusal();
       if (refusal !== null) {
         toast(refusal);
         return;
@@ -1058,7 +1058,13 @@ export function useChatQueueActions(
         });
       }
     },
-    [chatActions, handle.store, personWriteRefusal, waitingInitiatorId],
+    [
+      chatActions,
+      handle.store,
+      personWriteRefusal,
+      sendWaitsRefusal,
+      waitingInitiatorId,
+    ],
   );
   const explainWaitingSend = useCallback(
     (queueItemId: string): void => {
@@ -1143,10 +1149,10 @@ export function useChatQueueActions(
 
   const confirmSteerRestart = useCallback((): void => {
     if (steerRestartPrompt === null) return;
-    // Labelled an agent's chat, or its agent being installed again, while the
-    // dialog was open: nothing is sent, the question stays, and the person is
-    // told why.
-    const refusal = personWriteRefusal() ?? agentInstallRefusal();
+    // Labelled an agent's chat, its agent being installed again or its sandbox
+    // going to sleep while the dialog was open: nothing is sent, the question
+    // stays, and the person is told why.
+    const refusal = personWriteRefusal() ?? sendWaitsRefusal();
     if (refusal !== null) {
       toast(refusal);
       return;
@@ -1169,7 +1175,7 @@ export function useChatQueueActions(
     if (actionId === null) return;
     settleSteerRestart({ clientActionId: actionId, intent: "steer" });
   }, [
-    agentInstallRefusal,
+    sendWaitsRefusal,
     chatActions,
     handle.store,
     personWriteRefusal,

@@ -123,7 +123,6 @@ export class CanvasFrameRegistry {
   private readonly parsedTexts = new Map<string, HtmlSource>();
   private readonly listeners = new Set<() => void>();
   private readonly reloads = new Map<string, Set<() => void>>();
-  private version = 0;
   view: CanvasCommentView | null = null;
   setView(view: CanvasCommentView | null): void {
     this.view = view;
@@ -137,7 +136,6 @@ export class CanvasFrameRegistry {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
-  readonly getSnapshot = (): number => this.version;
   readonly getAdoptedTexts = (): ReadonlyMap<string, string> =>
     this.adoptedTexts;
   /**
@@ -198,7 +196,6 @@ export class CanvasFrameRegistry {
       this.update(path, { unplacedComments: threadIds });
   }
   private changed(): void {
-    this.version += 1;
     for (const listener of this.listeners) listener();
   }
 }
