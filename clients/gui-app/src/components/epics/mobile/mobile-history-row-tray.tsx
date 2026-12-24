@@ -12,8 +12,8 @@ export function MobileHistoryRowTray(props: {
   readonly revealedPx: number;
   readonly widthPx: number;
   readonly isDragging: boolean;
-  /** Null when the row has nothing to do besides deleting. */
-  readonly onMore: (() => void) | null;
+  readonly onMore: () => void;
+  /** Null when the task can't be deleted. */
   readonly onDelete: (() => void) | null;
 }): ReactNode {
   return (
@@ -30,15 +30,13 @@ export function MobileHistoryRowTray(props: {
         className="flex h-full w-full items-stretch"
         style={{ minWidth: `${props.widthPx}px` }}
       >
-        {props.onMore === null ? null : (
-          <TrayButton
-            word="More"
-            icon={<MoreHorizontal className="size-4" />}
-            label={`More actions for ${props.displayTitle}`}
-            className="bg-foreground/10 text-foreground"
-            onPress={props.onMore}
-          />
-        )}
+        <TrayButton
+          word="More"
+          icon={<MoreHorizontal className="size-4" />}
+          label={`More actions for ${props.displayTitle}`}
+          className="bg-foreground/10 text-foreground"
+          onPress={props.onMore}
+        />
         {props.onDelete === null ? null : (
           <TrayButton
             word="Delete"

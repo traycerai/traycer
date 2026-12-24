@@ -22,6 +22,7 @@ import {
   buildConnectionManifest,
   SERVES_EVERY_INSTALLED_MAJOR,
 } from "@traycer/protocol/framework/index";
+import type { HostNotificationsIndicatorState } from "@traycer/protocol/host/notifications/contracts";
 import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
@@ -57,6 +58,7 @@ import { ThemeProvider } from "@/providers/theme-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import {
   historyRightActionsKey,
@@ -77,7 +79,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * `?theme=dark` sets dark mode; `?filters=on` starts with a repository, a
  * computer and two labels on; `?inset=34` stands in for the home indicator's
  * height; `?stakes=on` gives one task a working agent and twelve a worktree
- * each, for a delete to name; `?pinned=4` pins that many, from the first.
+ * each, for a delete to name; `?marks=on` gives the rows every mark a task can
+ * have after its title; `?pinned=4` pins that many, from the first.
  */
 const params = new URLSearchParams(window.location.search);
 const USER_ID = FIXTURE_ORGANIZATION_OWNER_ID;
@@ -195,7 +198,7 @@ function wireRow(listed: FixtureTask): ListTaskLight {
     id: taskId(listed),
     title: listed.title,
     grant: {
-      role: listed.mine ? "owner" : "viewer",
+      role: listed.mine ? "owner" : "editor",
       accessType: "direct",
       userId: listed.mine ? USER_ID : "fixture-teammate",
       grantedBy: listed.mine ? USER_ID : "fixture-teammate",
@@ -346,7 +349,12 @@ for (const listed of TASKS) {
 }
 
 const STAKES = params.get("stakes") === "on";
-if (STAKES) {
+const MARKS = params.get("marks") === "on";
+const WORKING = [
+  ...(STAKES ? [TASKS[1]] : []),
+  ...(MARKS ? [TASKS[3]] : []),
+].map(taskId);
+if (WORKING.length > 0) {
   const agents = new Set(["fixture-agent"]);
   useAgentActivityStore.setState({
     byHost: new Map([
@@ -356,17 +364,47 @@ if (STAKES) {
           servedBy: null,
           connectionStatus: "open",
           cloudSyncStatus: null,
-          byEpic: new Map([
-            [
-              taskId(TASKS[1]),
+          byEpic: new Map(
+            WORKING.map((epicId) => [
+              epicId,
               { working: agents, turn: agents, doing: new Map() },
-            ],
-          ]),
+            ]),
+          ),
           stateFrameSeenThisEpoch: true,
           settled: true,
         },
       ],
     ]),
+  });
+}
+
+const QUIET: HostNotificationsIndicatorState = {
+  pendingFork: false,
+  pendingApproval: false,
+  pendingInterview: false,
+  unreadFailure: false,
+  unreadDone: false,
+  unreadCount: 0,
+};
+/** One finished and not looked at, two waiting for the person, one failed. */
+const INDICATORS: Readonly<Record<string, HostNotificationsIndicatorState>> =
+  MARKS
+    ? {
+        [taskId(TASKS[0])]: { ...QUIET, unreadDone: true, unreadCount: 1 },
+        [taskId(TASKS[1])]: { ...QUIET, pendingApproval: true },
+        [taskId(TASKS[5])]: { ...QUIET, unreadFailure: true, unreadCount: 1 },
+        [taskId(TASKS[6])]: { ...QUIET, pendingInterview: true },
+      }
+    : {};
+if (MARKS) {
+  const open = [TASKS[1], TASKS[6]].map((listed) => ({
+    tabId: `tab-${taskId(listed)}`,
+    epicId: taskId(listed),
+    name: listed.title,
+  }));
+  useEpicCanvasStore.setState({
+    openTabOrder: open.map(({ tabId }) => tabId),
+    tabsById: Object.fromEntries(open.map((tab) => [tab.tabId, tab])),
   });
 }
 
@@ -397,7 +435,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         recordsHub: false,
       }),
       "host.notifications.indicatorState": () => ({
-        epics: {},
+        epics: INDICATORS,
         chats: {},
         complete: true,
         copyDelta: null,

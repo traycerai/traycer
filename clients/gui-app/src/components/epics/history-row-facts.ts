@@ -26,6 +26,15 @@ export function historyRowLabel(
   return { label: matched ?? ordered[0], others: labels.length - 1 };
 }
 
+/** Whether a task can have labels, a type and a team: not a phase, a local task or a deleted one. */
+export function historyItemIsOrganizable(item: HistoryItem): boolean {
+  return (
+    item.taskType !== "phase" &&
+    item.isLocalHome !== true &&
+    item.isPreservedOrphan !== true
+  );
+}
+
 /** `owner/repo` as a row names it. */
 export function historyRepoName(repo: string): string {
   return repo.slice(repo.lastIndexOf("/") + 1);

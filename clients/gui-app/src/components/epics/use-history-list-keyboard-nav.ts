@@ -26,13 +26,19 @@ export const ROW_TARGET_SELECTOR = "[data-history-row-target]";
  */
 const CHAT_SEARCH_NAV_SELECTOR = "[data-chat-search-nav]";
 
+/** Marks a row whose own controls Left and Right reach from its target. */
+const ROW_SELECTOR = "[data-history-row]";
+const ROW_STOP_SELECTOR = `${ROW_TARGET_SELECTOR}, [data-history-row-actions] :is(a, button)`;
+
 const NAV_STOP_SELECTOR = `${ROW_TARGET_SELECTOR}, ${CHAT_SEARCH_NAV_SELECTOR}`;
 
 export interface HistoryListKeyboardNav {
   /** Bind to the search box: ArrowDown drops into the first result. */
   readonly onSearchKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
   /**
-   * Bind to each row's activation control: ArrowUp/ArrowDown walk the rows.
+   * Bind to each row's activation control: ArrowUp/ArrowDown walk the rows. A
+   * `data-history-row` row binds its actions too, which ArrowRight/ArrowLeft
+   * reach.
    * On the control rather than on the list container so the listener sits on an
    * interactive element - a non-interactive `<ul>` carrying key handlers is
    * exactly what `jsx-a11y/no-noninteractive-element-interactions` rejects, and
@@ -66,6 +72,33 @@ function rowTargets(scope: HTMLElement | null): ReadonlyArray<HTMLElement> {
 }
 
 /**
+ * Moves focus to the row's next control, right or left. A control the row is
+ * not showing at this width takes no focus, so it is passed over.
+ */
+function moveWithinRow(
+  row: Element | null,
+  from: HTMLElement,
+  event: KeyboardEvent<HTMLElement>,
+): boolean {
+  const modified =
+    event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
+  if (row === null || modified) return false;
+  const step = event.key === "ArrowRight" ? 1 : -1;
+  const stops = Array.from(
+    row.querySelectorAll<HTMLElement>(ROW_STOP_SELECTOR),
+  );
+  for (
+    let index = stops.indexOf(from) + step;
+    index >= 0 && index < stops.length;
+    index += step
+  ) {
+    stops[index].focus();
+    if (row.ownerDocument.activeElement === stops[index]) return true;
+  }
+  return false;
+}
+
+/**
  * Arrow-key traversal from the history search box into its results.
  *
  * The DOM order of the rendered rows is the traversal order, read fresh on each
@@ -91,10 +124,27 @@ export function useHistoryListKeyboardNav(
 
   const onRowKeyDown = useCallback(
     (event: KeyboardEvent<HTMLElement>) => {
+      const from = event.target;
+      // A menu or popover opened from the row reports its keys here through
+      // React, from outside the row's own elements.
+      if (
+        !(from instanceof HTMLElement) ||
+        !event.currentTarget.contains(from)
+      ) {
+        return;
+      }
+      const row = event.currentTarget.closest(ROW_SELECTOR);
       const navigationKey = listNavigationKey(event);
+      if (navigationKey === "ArrowRight" || navigationKey === "ArrowLeft") {
+        if (moveWithinRow(row, from, event)) event.preventDefault();
+        return;
+      }
       if (navigationKey !== "ArrowDown" && navigationKey !== "ArrowUp") return;
       const targets = rowTargets(rowsScopeRef.current);
-      const index = targets.indexOf(event.currentTarget);
+      const index = targets.indexOf(
+        row?.querySelector<HTMLElement>(ROW_TARGET_SELECTOR) ??
+          event.currentTarget,
+      );
       // The row unmounted from the list this keystroke resolves against (a
       // refetch landed mid-cycle) - drop the key rather than jumping somewhere
       // arbitrary.

@@ -8,10 +8,12 @@ import {
   Trash2,
 } from "lucide-react";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
+import { historyItemIsOrganizable } from "@/components/epics/history-row-facts";
+import { MenuItemText } from "@/components/epics/history-row-menu";
 import {
-  historyPinUnavailableTooltip,
-  type HistoryPinUnavailableReason,
-} from "@/components/epics/history-pin-availability";
+  useHistoryRowPin,
+  type HistoryRowRights,
+} from "@/components/epics/use-history-row";
 import { TaskOrganizationMenu } from "@/components/organization/task-organization-menu";
 import { TaskTypeMenu } from "@/components/task-bots/task-type-menu";
 import { TaskMoveSubmenu } from "@/components/task-move/task-move-submenu";
@@ -26,18 +28,17 @@ import {
 export interface MobileHistoryRowMenuProps {
   readonly item: HistoryItem;
   readonly displayTitle: string;
+  readonly rights: HistoryRowRights;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly pinUnavailableReason: HistoryPinUnavailableReason | null;
-  readonly canRename: boolean;
   readonly isRenaming: boolean;
   readonly titleBusy: boolean;
-  readonly canSelect: boolean;
-  /** Null where Delete sits beside the menu already, or can't be done. */
-  readonly onDelete: (() => void) | null;
+  /** False where the open tray has a Delete already. */
+  readonly hasDelete: boolean;
   readonly onTogglePinned: () => void;
   readonly onRename: () => void;
   readonly onSelect: () => void;
+  readonly onDelete: () => void;
 }
 
 /**
@@ -54,7 +55,9 @@ export interface MobileHistoryRowMenuProps {
 export function MobileHistoryRowMenu(
   props: MobileHistoryRowMenuProps,
 ): ReactNode {
-  const { item } = props;
+  const { item, rights } = props;
+  const pin = useHistoryRowPin(item);
+  const isPhase = item.taskType === "phase";
   return (
     <DropdownMenu open={props.open} onOpenChange={props.onOpenChange}>
       <DropdownMenuTrigger asChild>
@@ -76,44 +79,50 @@ export function MobileHistoryRowMenu(
           if (props.isRenaming) event.preventDefault();
         }}
       >
-        {props.pinUnavailableReason === "phase" ? null : (
-          <DropdownMenuItem
-            disabled={props.pinUnavailableReason !== null}
-            onSelect={props.onTogglePinned}
-          >
-            {item.isPinned ? <PinOff /> : <Pin />}
-            <span className="flex min-w-0 flex-col">
-              {item.isPinned ? "Unpin" : "Pin"}
-              {props.pinUnavailableReason === null ? null : (
-                <span className="text-ui-xs text-muted-foreground">
-                  {historyPinUnavailableTooltip(props.pinUnavailableReason)}
-                </span>
-              )}
-            </span>
-          </DropdownMenuItem>
+        {isPhase ? null : (
+          <>
+            <DropdownMenuItem
+              disabled={pin.unavailable !== null}
+              onSelect={props.onTogglePinned}
+            >
+              {item.isPinned ? <PinOff /> : <Pin />}
+              <MenuItemText reason={pin.unavailable}>
+                {item.isPinned ? "Unpin" : "Pin"}
+              </MenuItemText>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={!rights.canEditTitle || props.titleBusy}
+              onSelect={props.onRename}
+            >
+              <Pencil />
+              Rename
+            </DropdownMenuItem>
+          </>
         )}
-        {props.canRename ? (
+        <OrganizeItems item={item} canEdit={rights.canEditTitle} />
+        <DropdownMenuItem
+          disabled={!rights.canDeleteItem}
+          onSelect={props.onSelect}
+        >
+          <ListChecks />
+          Select
+        </DropdownMenuItem>
+        {props.hasDelete ? (
           <DropdownMenuItem
-            disabled={props.titleBusy}
-            onSelect={props.onRename}
+            variant="destructive"
+            disabled={!rights.canDeleteItem}
+            onSelect={props.onDelete}
           >
-            <Pencil />
-            Rename
-          </DropdownMenuItem>
-        ) : null}
-        <OrganizeItems item={item} canEdit={props.canRename} />
-        {props.canSelect ? (
-          <DropdownMenuItem onSelect={props.onSelect}>
-            <ListChecks />
-            Select
-          </DropdownMenuItem>
-        ) : null}
-        {props.onDelete === null ? null : (
-          <DropdownMenuItem variant="destructive" onSelect={props.onDelete}>
             <Trash2 />
-            Delete
+            <MenuItemText
+              reason={
+                rights.canDeleteItem ? null : rights.deleteDisabledTooltip
+              }
+            >
+              Delete
+            </MenuItemText>
           </DropdownMenuItem>
-        )}
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -125,9 +134,7 @@ function OrganizeItems(props: {
   readonly canEdit: boolean;
 }): ReactNode {
   const { item, canEdit } = props;
-  if (item.taskType === "phase" || item.isLocalHome || item.isPreservedOrphan) {
-    return null;
-  }
+  if (!historyItemIsOrganizable(item)) return null;
   return (
     <>
       <TaskOrganizationMenu

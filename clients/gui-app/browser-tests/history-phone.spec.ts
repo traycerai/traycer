@@ -9,6 +9,9 @@ import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 /** A task the list shows with and without `?filters=on`. */
 const TITLE = "VAPT Remediation for SOC2";
+/** The longest title, on a row with the most marks. */
+const LONG_TITLE =
+  "Linux Development Workstation Configuration for the Whole Team";
 const TOUCH_TARGET_PX = 44;
 const INSET_PX = 34;
 const CHIPS = "mobile-history-filter-chips";
@@ -249,6 +252,7 @@ interface Surface {
 
 const SURFACES: ReadonlyArray<Surface> = [
   { name: "the list", query: "filters=on", show: settled },
+  { name: "the list with every mark", query: "marks=on", show: settled },
   { name: "an open tray", query: "filters=on", show: swipeOpen },
   { name: "a row's menu", query: "filters=on", show: openMore },
   { name: "the menu's Move to…", query: "filters=on", show: openMoveTo },
@@ -317,7 +321,7 @@ for (const viewport of [
     test("leaves the start of the title readable beside an open tray", async ({
       page,
     }) => {
-      await openHistory(page, "");
+      await openHistory(page, "marks=on");
       await swipeOpen(page);
       const row = page.getByTestId("epics-list-row").filter({ hasText: TITLE });
       const title = await boxOf(row.getByText(TITLE, { exact: true }));
@@ -326,6 +330,26 @@ for (const viewport of [
       expect(title.x + title.width).toBeLessThanOrEqual(tray.x);
       // Room for the first word or two.
       expect(title.width).toBeGreaterThanOrEqual(80);
+    });
+
+    test("shows every mark whole beside the start of a long title", async ({
+      page,
+    }) => {
+      await openHistory(page, "marks=on");
+      const row = page
+        .getByTestId("epics-list-row")
+        .filter({ hasText: LONG_TITLE });
+      await row.scrollIntoViewIfNeeded();
+      const title = await boxOf(row.getByText(LONG_TITLE));
+      const marks = await boxOf(row.getByTestId("epics-list-row-marks"));
+      const time = await boxOf(row.locator("time"));
+
+      await expect(row.getByTestId("epics-list-row-marks")).toHaveText(
+        "Needs youOpen",
+      );
+      expect(title.width).toBeGreaterThanOrEqual(40);
+      expect(title.x + title.width).toBeLessThanOrEqual(marks.x);
+      expect(marks.x + marks.width).toBeLessThanOrEqual(time.x);
     });
   });
 }
@@ -390,6 +414,32 @@ for (const viewport of [
     }
   });
 }
+
+test.describe("a heading", () => {
+  test.use({ viewport: { width: 390, height: 640 } });
+
+  test("stays on top of the rows and their checkboxes while they scroll", async ({
+    page,
+  }) => {
+    await openHistory(page, "");
+    await holdToSelect(page);
+    const scroller = page.getByTestId("mobile-history-scroller");
+    const heading = page.getByRole("heading", { name: "Pinned" });
+    const top = await boxOf(scroller);
+
+    // Past the notice over the list, to the middle of a pinned row.
+    await scroller.evaluate((element) => element.scrollTo(0, 130));
+    await nextFrames(page, 2);
+
+    const drawn = await page.evaluate(
+      ({ x, y }) => document.elementFromPoint(x, y)?.closest("li")?.textContent,
+      // Where a checkbox passes under it.
+      { x: top.x + 22, y: top.y + 12 },
+    );
+    expect(drawn).toBe("Pinned");
+    expect((await boxOf(heading)).y).toBeGreaterThanOrEqual(top.y);
+  });
+});
 
 test.describe("a hold on a row's icon", () => {
   test.use({ viewport: { width: 390, height: 844 } });

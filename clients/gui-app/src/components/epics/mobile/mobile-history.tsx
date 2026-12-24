@@ -51,7 +51,7 @@ const NO_LABELS: ReadonlyArray<string> = [];
 
 export interface MobileHistoryProps extends Omit<
   MobileHistoryListProps,
-  "endsAtScreenEdge" | "filteredLabels" | "messages" | "query"
+  "endsAtScreenEdge" | "filteredLabels" | "foldsPinned" | "messages" | "query"
 > {
   readonly searchBox: HistorySearchBoxProps;
   /** Null where History shows no message results. */
@@ -87,6 +87,7 @@ export function MobileHistory(props: MobileHistoryProps): ReactNode {
     availableWorkspaces: controls.availableWorkspaces,
   });
   const searching = search.query.trim().length > 0;
+  const hasFilters = clearableHistoryFilterCount(search) > 0;
   const picking = selection.kind === "active";
   const sheetOpen = filtersOpen && !picking;
   const pressedWhilePicking = useRef<boolean | null>(null);
@@ -140,6 +141,7 @@ export function MobileHistory(props: MobileHistoryProps): ReactNode {
           {...list}
           filteredLabels={search.labelNames ?? NO_LABELS}
           query={search.query}
+          foldsPinned={!picking && !searching && !hasFilters}
           messages={
             picking || messageHits === null ? null : (
               // Its own rows are sized for a mouse.
@@ -156,7 +158,7 @@ export function MobileHistory(props: MobileHistoryProps): ReactNode {
         open={sheetOpen}
         onOpenChange={setFiltersOpen}
         sections={sections}
-        hasFilters={clearableHistoryFilterCount(search) > 0}
+        hasFilters={hasFilters}
         onClearFilters={() => onSearchChange(CLEARED_HISTORY_FILTERS)}
         // Relevance means nothing without a search, and orders as Most recent.
         sort={

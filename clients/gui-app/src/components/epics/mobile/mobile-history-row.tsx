@@ -1,44 +1,45 @@
 import {
   memo,
   useCallback,
+  useId,
+  useLayoutEffect,
+  useRef,
   useState,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import { Link } from "@tanstack/react-router";
 import {
   historyRowDeletingAttributes,
   historyRowDeletingLinkProps,
 } from "@/components/epics/history-row-deleting-attributes";
 import { HistoryRowDeletingIndicator } from "@/components/epics/history-row-deleting-indicator";
-import { useIsEpicDeleteInFlight } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import { Check } from "lucide-react";
 import {
-  canDeleteHistoryItem,
-  canEditHistoryItemTitle,
   historyRowTimeMs,
   type HistoryItem,
   type HistorySortOption,
 } from "@/components/home/data/home-page.data";
-import { HistoryRowLeadingIcon } from "@/components/epics/epics-list-shared";
+import { HistoryRowKindIcon } from "@/components/epics/epics-list-shared";
 import {
   historyRowProvenance,
   historyRowProvenanceLabel,
 } from "@/components/epics/history-row-provenance";
-import {
-  historyPinUnavailableReason,
-  type HistoryPinUnavailableReason,
-} from "@/components/epics/history-pin-availability";
 import { historyItemDisplayTitle } from "@/components/epics/history-item-title";
+import { HistoryMatchText } from "@/components/epics/history-match-text";
 import {
   historyRepoName,
   historyRowLabel,
   historySearchMatch,
-  splitAtMatch,
-  type HistorySearchMatch,
 } from "@/components/epics/history-row-facts";
+import {
+  useHistoryRowRights,
+  type HistoryRowRights,
+} from "@/components/epics/use-history-row";
+import { MobileHistoryRowMarks } from "@/components/epics/mobile/mobile-history-row-marks";
 import { MobileHistoryRowMenu } from "@/components/epics/mobile/mobile-history-row-menu";
 import { MobileHistoryRowTray } from "@/components/epics/mobile/mobile-history-row-tray";
 import { OrganizationDot } from "@/components/organization/organization-metadata";
@@ -46,17 +47,11 @@ import {
   useOrganization,
   useTaskOrganization,
 } from "@/hooks/organization/organization-context";
-import {
-  authorizesCloudCapability,
-  useAuthStore,
-} from "@/stores/auth/auth-store";
-import {
-  useRowSwipeTray,
-  type RowSwipeTray,
-} from "@/components/epics/mobile/use-row-swipe-tray";
-import { useLongPress } from "@/hooks/ui/use-long-press";
+import { teamTaskLabel } from "@/lib/epics/team-task-owner";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useMobileHistoryRowGestures } from "@/components/epics/mobile/use-mobile-history-row-gestures";
+import type { RowSwipeTray } from "@/components/epics/mobile/use-row-swipe-tray";
 import { useHistoryTitleRename } from "@/components/epics/history-title-rename";
-import { useHistoryRowLocalHomePinSupported } from "@/hooks/epic/use-epic-pin-local-home-support";
 import type { InlineRenameInputProps } from "@/hooks/ui/use-inline-rename";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -70,10 +65,12 @@ export interface MobileHistoryRowProps {
   readonly query: string;
   readonly selectionMode: boolean;
   readonly isSelected: boolean;
+  /** One of the person's tabs shows the task. */
+  readonly isOpen: boolean;
   readonly isTrayOpen: boolean;
   readonly isPinPending: boolean;
   readonly onTrayOpenChange: (epicId: string, open: boolean) => void;
-  readonly onMenuOpen: (id: string) => void;
+  readonly onMenuOpen: (epicId: string) => void;
   readonly onToggleSelection: (id: string) => void;
   readonly onRequestDelete: (ids: ReadonlyArray<string>) => void;
   readonly onSetPinned: (epicId: string, pinned: boolean) => void;
@@ -81,18 +78,16 @@ export interface MobileHistoryRowProps {
 }
 
 /**
- * One task in the phone list: its title over its label, repository and whether
- * it is shared, with its time at the end.
+ * One task in the phone list: its title and what is true of it now, over its
+ * label, repository and who shares it, with its time at the end.
  *
  * The row carries three touch gestures and they are deliberately layered so
  * only one can ever win. A tap opens the task. A swipe left uncovers More and
  * Delete - never acting on its own. A press-and-hold enters selection mode
  * with this row already checked.
  *
- * The recognizers cancel each other rather than vote: the swipe cancels a
- * pending hold the moment it declares an axis, and swallows the click the
- * browser synthesises after it. The click after a hold can land anywhere, so
- * `MobileHistory` swallows that one.
+ * The click after a hold can land anywhere, so `MobileHistory` swallows that
+ * one.
  */
 export const MobileHistoryRow = memo(function MobileHistoryRow(
   props: MobileHistoryRowProps,
@@ -111,18 +106,20 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
   } = props;
 
   const displayTitle = historyItemDisplayTitle(item);
-  const actions = useRowActions(item, selectionMode);
-  const { canDelete, isDeleteInFlight } = actions;
-  const linkTabId = useEpicCanvasStore(
-    (s) => s.resolveTabIdForEpic(item.epicId) ?? item.epicId,
-  );
+  const marksId = useId();
+  const linkRef = useRef<HTMLAnchorElement>(null);
+  const rights = useHistoryRowRights(item);
+  const { canDeleteItem: canDelete, isDeleteInFlight } = rights;
+  const actionCount = rowActionCount(rights, selectionMode);
 
   const {
     isEditing: isRenaming,
     startEditing: startRenaming,
     inputProps: renameInputProps,
     titleBusy,
-  } = useHistoryTitleRename(item, actions.canRename);
+  } = useHistoryTitleRename(item, rights.canEditTitle && !isDeleteInFlight);
+
+  useFocusAfterRename(linkRef, isRenaming);
 
   const setTrayOpen = useCallback(
     (open: boolean) => {
@@ -132,41 +129,14 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
   );
   const isRowSelected = selectionMode && isSelected && canDelete;
 
-  const longPress = useLongPress({
-    // A row nobody may act on has nothing to select, so the hold would open a
-    // mode with a permanently unchecked row in it.
-    disabled: selectionMode || isRenaming || !canDelete,
-    acceptsMouse: false,
-    acceptsPen: false,
-    onLongPress: () => {
-      setTrayOpen(false);
-      onToggleSelection(item.epicId);
-    },
+  const { swipe, handlers } = useMobileHistoryRowGestures({
+    canHold: canDelete && !selectionMode,
+    isRenaming,
+    actionCount,
+    isTrayOpen,
+    onTrayOpenChange: setTrayOpen,
+    onHold: () => onToggleSelection(item.epicId),
   });
-  const swipe = useRowSwipeTray({
-    actionCount: actions.count,
-    isOpen: isTrayOpen,
-    onOpenChange: setTrayOpen,
-    disabled: actions.count === 0 || isRenaming,
-    onDragStart: longPress.cancel,
-  });
-
-  const handlePointerDown = (event: ReactPointerEvent<HTMLElement>) => {
-    longPress.handlers.onPointerDown(event);
-    swipe.handlers.onPointerDown(event);
-  };
-  const handlePointerMove = (event: ReactPointerEvent<HTMLElement>) => {
-    longPress.handlers.onPointerMove(event);
-    swipe.handlers.onPointerMove(event);
-  };
-  const handlePointerUp = (event: ReactPointerEvent<HTMLElement>) => {
-    longPress.handlers.onPointerUp(event);
-    swipe.handlers.onPointerUp(event);
-  };
-  const handlePointerCancel = (event: ReactPointerEvent<HTMLElement>) => {
-    longPress.handlers.onPointerCancel(event);
-    swipe.handlers.onPointerCancel(event);
-  };
 
   // The gutter checkbox and the card's overlay are disjoint subtrees - neither
   // contains the other - so a tap lands on exactly one of them and there is no
@@ -207,8 +177,8 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
     <li
       data-testid="epics-list-row"
       data-pinned={item.isPinned}
-      data-tray-open={isTrayOpen && actions.count > 0 ? "true" : undefined}
-      className="group/history-row flex items-stretch"
+      data-tray-open={isTrayOpen && actionCount > 0 ? "true" : undefined}
+      className="group/history-row isolate flex items-stretch"
     >
       {selectionMode ? (
         <RowSelectionCheckbox
@@ -231,24 +201,21 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
             isRowSelected && "bg-primary/10",
             isDeleteInFlight && "opacity-60",
           )}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerCancel}
+          {...handlers}
         >
           <RowActivationOverlay
+            linkRef={linkRef}
             item={item}
             displayTitle={displayTitle}
-            isPhase={item.taskType === "phase"}
-            linkTabId={linkTabId}
             selectionMode={selectionMode}
             isRenaming={isRenaming}
             isDeleting={isDeleteInFlight}
+            describedBy={marksId}
             onActivate={handleActivate}
           />
           {selectionMode ? null : (
             <span className="pointer-events-none flex w-4 shrink-0 items-center justify-center">
-              <HistoryRowLeadingIcon item={item} />
+              <HistoryRowKindIcon item={item} />
             </span>
           )}
           {isRenaming ? (
@@ -260,6 +227,8 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
             <RowText
               item={item}
               displayTitle={displayTitle}
+              marksId={marksId}
+              isOpen={props.isOpen}
               filteredLabels={props.filteredLabels}
               query={props.query}
               trayPx={swipe.offsetPx}
@@ -273,15 +242,15 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
             isCovered={isRenaming || swipe.offsetPx > 0}
           />
         </div>
-        {actions.count === 0 ? null : (
+        {actionCount === 0 ? null : (
           <RowActions
             item={item}
             displayTitle={displayTitle}
-            actions={actions}
+            rights={rights}
             swipe={swipe}
             isRenaming={isRenaming}
             titleBusy={titleBusy}
-            onMenuOpen={() => props.onMenuOpen(item.id)}
+            onMenuOpen={() => props.onMenuOpen(item.epicId)}
             onTogglePinned={() => {
               // The pin flips optimistically, so a second one landing inside
               // the mutation's window would toggle it straight back.
@@ -290,8 +259,12 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
             }}
             onRename={startRenaming}
             onSelect={() => onToggleSelection(item.epicId)}
-            // Asks first: the confirm is what deletes.
-            onDelete={() => onRequestDelete([item.epicId])}
+            // Asks first: the confirm is what deletes. It gives focus back to
+            // what has it now, and the button pressed is on its way out.
+            onDelete={() => {
+              linkRef.current?.focus({ preventScroll: true });
+              onRequestDelete([item.epicId]);
+            }}
           />
         )}
       </div>
@@ -299,58 +272,40 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
   );
 });
 
-interface RowActionRights {
-  readonly isDeleteInFlight: boolean;
-  readonly canDelete: boolean;
-  readonly canRename: boolean;
-  readonly pinUnavailableReason: HistoryPinUnavailableReason | null;
-  /** The menu would hold at least one item. */
-  readonly hasMenu: boolean;
-  /** Actions the swipe uncovers; zero while tasks are being picked. */
-  readonly count: number;
+/** Gives focus to the row when its title's field goes, unless it has moved on. */
+function useFocusAfterRename(
+  linkRef: RefObject<HTMLAnchorElement | null>,
+  isRenaming: boolean,
+): void {
+  const wasRenaming = useRef(false);
+  useLayoutEffect(() => {
+    if (
+      wasRenaming.current &&
+      !isRenaming &&
+      document.activeElement === document.body
+    ) {
+      linkRef.current?.focus({ preventScroll: true });
+    }
+    wasRenaming.current = isRenaming;
+  }, [isRenaming, linkRef]);
 }
 
-/**
- * What may be done to the task now. While its own deletion is in flight,
- * nothing: the confirm closes at kickoff, so the row is back on screen before
- * the host has answered, and shows the delete in progress instead.
- */
-function useRowActions(
-  item: HistoryItem,
+/** Actions the swipe uncovers: More and, for who may delete, Delete. */
+function rowActionCount(
+  rights: HistoryRowRights,
   selectionMode: boolean,
-): RowActionRights {
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
-  const isDeleteInFlight = useIsEpicDeleteInFlight(item.epicId);
-  const canDelete =
-    canDeleteHistoryItem(item, cloudAuthorized) && !isDeleteInFlight;
-  const canRename =
-    canEditHistoryItemTitle(item, cloudAuthorized) && !isDeleteInFlight;
-  const pinUnavailableReason = historyPinUnavailableReason(
-    item,
-    cloudAuthorized,
-    useHistoryRowLocalHomePinSupported(item),
-  );
-  const hasMenu = pinUnavailableReason !== "phase" || canRename || canDelete;
-  return {
-    isDeleteInFlight,
-    canDelete,
-    canRename,
-    pinUnavailableReason,
-    hasMenu,
-    count:
-      selectionMode || isDeleteInFlight
-        ? 0
-        : Number(hasMenu) + Number(canDelete),
-  };
+): number {
+  // A row being deleted offers nothing: the confirm closes at kickoff, so it
+  // is back on screen before the host has answered.
+  if (selectionMode || rights.isDeleteInFlight) return 0;
+  return rights.canDeleteItem ? 2 : 1;
 }
 
 /** The swipe's tray and the menu its More opens, which the "⋯" opens too. */
 function RowActions(props: {
   readonly item: HistoryItem;
   readonly displayTitle: string;
-  readonly actions: RowActionRights;
+  readonly rights: HistoryRowRights;
   readonly swipe: RowSwipeTray;
   readonly isRenaming: boolean;
   readonly titleBusy: boolean;
@@ -360,7 +315,7 @@ function RowActions(props: {
   readonly onSelect: () => void;
   readonly onDelete: () => void;
 }): ReactNode {
-  const { actions, swipe } = props;
+  const { rights, swipe } = props;
   // Where the menu was opened from is kept while it closes, so a Delete it
   // left to the tray does not appear on the way out.
   const [menu, setMenu] = useState({ open: false, fromTray: false });
@@ -376,9 +331,9 @@ function RowActions(props: {
         revealedPx={swipe.offsetPx}
         widthPx={swipe.trayWidthPx}
         isDragging={swipe.isDragging}
-        onMore={actions.hasMenu ? () => changeMenu(true, true) : null}
+        onMore={() => changeMenu(true, true)}
         onDelete={
-          actions.canDelete
+          rights.canDeleteItem
             ? () => {
                 swipe.close();
                 props.onDelete();
@@ -386,23 +341,24 @@ function RowActions(props: {
             : null
         }
       />
-      {actions.hasMenu ? (
-        <MobileHistoryRowMenu
-          item={props.item}
-          displayTitle={props.displayTitle}
-          open={menu.open}
-          onOpenChange={(open) => changeMenu(open, !open && menu.fromTray)}
-          pinUnavailableReason={actions.pinUnavailableReason}
-          canRename={actions.canRename}
-          isRenaming={props.isRenaming}
-          titleBusy={props.titleBusy}
-          canSelect={actions.canDelete}
-          onTogglePinned={props.onTogglePinned}
-          onRename={props.onRename}
-          onSelect={props.onSelect}
-          onDelete={actions.canDelete && !menu.fromTray ? props.onDelete : null}
-        />
-      ) : null}
+      <MobileHistoryRowMenu
+        item={props.item}
+        displayTitle={props.displayTitle}
+        rights={rights}
+        open={menu.open}
+        onOpenChange={(open) => changeMenu(open, !open && menu.fromTray)}
+        isRenaming={props.isRenaming}
+        titleBusy={props.titleBusy}
+        hasDelete={!menu.fromTray || !rights.canDeleteItem}
+        onTogglePinned={props.onTogglePinned}
+        onRename={props.onRename}
+        onSelect={props.onSelect}
+        onDelete={() => {
+          // An open menu keeps focus to itself, so the row can't take it yet.
+          flushSync(() => changeMenu(false, false));
+          props.onDelete();
+        }}
+      />
     </>
   );
 }
@@ -450,6 +406,8 @@ function RowTitleInput(props: {
 function RowText(props: {
   readonly item: HistoryItem;
   readonly displayTitle: string;
+  readonly marksId: string;
+  readonly isOpen: boolean;
   readonly filteredLabels: ReadonlyArray<string>;
   readonly query: string;
   readonly trayPx: number;
@@ -465,8 +423,14 @@ function RowText(props: {
     >
       <span className="flex min-w-0 items-center gap-1.5">
         <span className="truncate font-medium text-foreground">
-          {props.displayTitle}
+          <HistoryMatchText text={props.displayTitle} query={props.query} />
         </span>
+        <MobileHistoryRowMarks
+          id={props.marksId}
+          item={props.item}
+          isOpen={props.isOpen}
+          yields={props.trayPx > 0}
+        />
       </span>
       <RowDetails
         item={props.item}
@@ -479,8 +443,8 @@ function RowText(props: {
 
 /**
  * The second line: what the search found where the title doesn't show it, then
- * label, repository, whether it is shared, and what is wrong with the row's
- * copy if anything is. Only the names may be cut short.
+ * label, repository, who shares it, and what is wrong with the row's copy if
+ * anything is. Only the names may be cut short.
  */
 function RowDetails(props: {
   readonly item: HistoryItem;
@@ -505,7 +469,13 @@ function RowDetails(props: {
       data-testid="epics-list-row-details"
       className="flex min-w-0 items-center gap-1.5 overflow-hidden text-ui-xs text-muted-foreground empty:hidden"
     >
-      {match === null ? null : <RowMatch match={match} query={query} />}
+      {match === null ? null : (
+        <span className={DETAIL_CLASS}>
+          <span className="truncate">
+            {match.field} <HistoryMatchText text={match.text} query={query} />
+          </span>
+        </span>
+      )}
       {label === null ? null : (
         <span className={DETAIL_CLASS}>
           <OrganizationDot color={label.label.color} />
@@ -523,9 +493,7 @@ function RowDetails(props: {
           )}
         </span>
       )}
-      {item.ownership === "shared" ? (
-        <span className={cn(DETAIL_CLASS, "shrink-0")}>Shared</span>
-      ) : null}
+      <RowSharing item={item} />
       {provenance === null ? null : (
         <span
           data-testid={`epics-list-row-provenance-label-${provenance}`}
@@ -542,22 +510,19 @@ function RowDetails(props: {
   );
 }
 
-function RowMatch(props: {
-  readonly match: HistorySearchMatch;
-  readonly query: string;
-}): ReactNode {
-  const { before, match, after } = splitAtMatch(props.match.text, props.query);
-  return (
-    <span className={DETAIL_CLASS}>
-      <span className="truncate">
-        {props.match.field} {before}
-        <mark className="bg-transparent font-medium text-foreground">
-          {match}
-        </mark>
-        {after}
+/** The team that owns the task, or that a person shared it. */
+function RowSharing(props: { readonly item: HistoryItem }): ReactNode {
+  const teams = useAuthStore((state) => state.shareableTeams);
+  const teamId = props.item.teamId ?? null;
+  if (teamId !== null) {
+    return (
+      <span className={DETAIL_CLASS}>
+        <span className="truncate">{teamTaskLabel(teamId, teams)}</span>
       </span>
-    </span>
-  );
+    );
+  }
+  if (props.item.ownership !== "shared") return null;
+  return <span className={cn(DETAIL_CLASS, "shrink-0")}>Shared</span>;
 }
 
 /** One fact of the second line, a dot between it and the one before. */
@@ -585,25 +550,30 @@ function RowTime(props: { readonly timestampMs: number }): ReactNode {
  * does not take.
  */
 function RowActivationOverlay(props: {
+  readonly linkRef: RefObject<HTMLAnchorElement | null>;
   readonly item: HistoryItem;
   readonly displayTitle: string;
-  readonly isPhase: boolean;
-  readonly linkTabId: string;
   readonly selectionMode: boolean;
   readonly isRenaming: boolean;
   readonly isDeleting: boolean;
+  readonly describedBy: string;
   readonly onActivate: (event: ReactMouseEvent<HTMLElement>) => void;
 }): ReactNode {
+  const { item, linkRef } = props;
+  const linkTabId = useEpicCanvasStore(
+    (s) => s.resolveTabIdForEpic(item.epicId) ?? item.epicId,
+  );
   // An inline rename puts a real text field where the title was; an overlay
   // covering it would take every tap meant for the caret.
   if (props.isRenaming) return null;
   const overlayClassName =
-    "absolute inset-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
+    "absolute inset-0 scroll-mt-12 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
   if (props.selectionMode) {
     return (
       <button
         type="button"
         aria-label={`Toggle selection for ${props.displayTitle}`}
+        aria-describedby={props.describedBy}
         className={overlayClassName}
         onClick={props.onActivate}
       />
@@ -611,19 +581,21 @@ function RowActivationOverlay(props: {
   }
   return (
     <Link
+      ref={linkRef}
       to="/epics/$epicId/$tabId"
-      params={{ epicId: props.item.epicId, tabId: props.linkTabId }}
+      params={{ epicId: item.epicId, tabId: linkTabId }}
       search={{
         focusedAt: undefined,
         focusArtifactId: undefined,
         focusAgentPublicId: undefined,
         focusThreadId: undefined,
-        migrationSource: props.isPhase ? "phase" : undefined,
+        migrationSource: item.taskType === "phase" ? "phase" : undefined,
         focusPaneId: undefined,
         focusTileInstanceId: undefined,
       }}
       onClick={props.onActivate}
       aria-label={`Open task ${props.displayTitle}`}
+      aria-describedby={props.describedBy}
       {...historyRowDeletingLinkProps(props.isDeleting)}
       className={overlayClassName}
     />

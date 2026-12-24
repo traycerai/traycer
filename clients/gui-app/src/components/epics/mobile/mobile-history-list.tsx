@@ -23,6 +23,7 @@ import {
   usePullToRefresh,
 } from "@/components/epics/mobile/use-pull-to-refresh";
 import { groupHistoryRows } from "@/components/epics/history-date-groups";
+import { historyPinnedFoldLabel } from "@/components/epics/history-pinned-fold";
 import { Button } from "@/components/ui/button";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
@@ -34,6 +35,8 @@ export interface MobileHistoryListProps {
   readonly sort: HistorySortOption;
   readonly filteredLabels: ReadonlyArray<string>;
   readonly query: string;
+  /** Pinned tasks are folded: nothing is searched, filtered or being picked. */
+  readonly foldsPinned: boolean;
   readonly error: Error | null;
   readonly isPending: boolean;
   /**
@@ -57,6 +60,8 @@ export interface MobileHistoryListProps {
   readonly onRequestDelete: (ids: ReadonlyArray<string>) => void;
   readonly onSetPinned: (epicId: string, pinned: boolean) => void;
   readonly pendingSetPinnedEpicIds: ReadonlySet<string>;
+  /** The tasks the person's tabs show. */
+  readonly openEpicIds: ReadonlySet<string>;
   readonly hasNextPage: boolean;
   readonly isFetchingNextPage: boolean;
   readonly isBulkSelectionPending: boolean;
@@ -93,6 +98,7 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
     sort,
     filteredLabels,
     query,
+    foldsPinned,
     error,
     isPending,
     hostRequiresCloudToList,
@@ -110,6 +116,7 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
     onRequestDelete,
     onSetPinned,
     pendingSetPinnedEpicIds,
+    openEpicIds,
     hasNextPage,
     isFetchingNextPage,
     isBulkSelectionPending,
@@ -184,6 +191,7 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
           sort={sort}
           filteredLabels={filteredLabels}
           query={query}
+          foldsPinned={foldsPinned}
           error={error}
           isPending={isPending}
           hostRequiresCloudToList={hostRequiresCloudToList}
@@ -203,6 +211,7 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
           onRequestDelete={onRequestDelete}
           onSetPinned={onSetPinned}
           pendingSetPinnedEpicIds={pendingSetPinnedEpicIds}
+          openEpicIds={openEpicIds}
           hasNextPage={hasNextPage}
           isFetchingNextPage={isFetchingNextPage}
           isBulkSelectionPending={isBulkSelectionPending}
@@ -265,6 +274,7 @@ interface MobileHistoryListBodyProps {
   readonly sort: HistorySortOption;
   readonly filteredLabels: ReadonlyArray<string>;
   readonly query: string;
+  readonly foldsPinned: boolean;
   readonly error: Error | null;
   readonly isPending: boolean;
   readonly hostRequiresCloudToList: boolean;
@@ -284,6 +294,7 @@ interface MobileHistoryListBodyProps {
   readonly onRequestDelete: (ids: ReadonlyArray<string>) => void;
   readonly onSetPinned: (epicId: string, pinned: boolean) => void;
   readonly pendingSetPinnedEpicIds: ReadonlySet<string>;
+  readonly openEpicIds: ReadonlySet<string>;
   readonly hasNextPage: boolean;
   readonly isFetchingNextPage: boolean;
   readonly isBulkSelectionPending: boolean;
@@ -342,7 +353,7 @@ function MobileHistoryListBody(props: MobileHistoryListBodyProps): ReactNode {
   );
 }
 
-/** How many pinned tasks show before "Show all". */
+/** How many pinned tasks show while they are folded. */
 const PINNED_SHOWN = 2;
 
 /**
@@ -354,17 +365,22 @@ const PINNED_SHOWN = 2;
  * the title being typed.
  */
 function MobileHistoryGroups(props: MobileHistoryListBodyProps): ReactNode {
-  const { items, sort, selectionMode } = props;
+  const { items, sort, selectionMode, onTrayOpenChange } = props;
   const now = useSampledNow();
-  const [allPinned, setAllPinned] = useState(false);
-  // A pinned row the person is acting on is not folded away under them.
-  const [lastMenuRowId, setLastMenuRowId] = useState<string | null>(null);
-  const preserved = items.filter((item) => item.isPreservedOrphan === true);
-  const groups = groupHistoryRows(
-    items.filter((item) => item.isPreservedOrphan !== true),
-    sort,
-    now,
+  const [pinnedUnfolded, setPinnedUnfolded] = useState(false);
+  // The row whose tray or menu was opened last. It is not folded away under the
+  // person, who may be renaming it or answering its delete.
+  const [actedEpicId, setActedEpicId] = useState<string | null>(null);
+  const handleTrayOpenChange = useCallback(
+    (epicId: string, open: boolean) => {
+      if (open) setActedEpicId(epicId);
+      onTrayOpenChange(epicId, open);
+    },
+    [onTrayOpenChange],
   );
+  const preserved = items.filter((item) => item.isPreservedOrphan === true);
+  const ordinary = items.filter((item) => item.isPreservedOrphan !== true);
+  const groups = groupHistoryRows(ordinary, sort, now);
   const row = (item: HistoryItem) => (
     <MobileHistoryRow
       key={item.id}
@@ -374,10 +390,11 @@ function MobileHistoryGroups(props: MobileHistoryListBodyProps): ReactNode {
       query={props.query}
       selectionMode={selectionMode}
       isSelected={props.selectedIds.has(item.epicId)}
+      isOpen={props.openEpicIds.has(item.epicId)}
       isTrayOpen={props.openTrayEpicId === item.epicId}
       isPinPending={props.pendingSetPinnedEpicIds.has(item.epicId)}
-      onTrayOpenChange={props.onTrayOpenChange}
-      onMenuOpen={setLastMenuRowId}
+      onTrayOpenChange={handleTrayOpenChange}
+      onMenuOpen={setActedEpicId}
       onToggleSelection={props.onToggleSelection}
       onRequestDelete={props.onRequestDelete}
       onSetPinned={props.onSetPinned}
@@ -396,33 +413,42 @@ function MobileHistoryGroups(props: MobileHistoryListBodyProps): ReactNode {
       )}
       <ul data-testid="epics-list-rows">
         {groups.flatMap((group) => {
-          // Every pinned task can be picked, so none is folded away meanwhile.
-          const shown =
-            group.key === "pinned" && !allPinned && !selectionMode
-              ? group.items.filter(
-                  (item, index) =>
-                    index < PINNED_SHOWN || item.id === lastMenuRowId,
-                )
-              : group.items;
-          const folded = shown.length < group.items.length;
+          const folded =
+            props.foldsPinned && group.key === "pinned" && !pinnedUnfolded;
+          const shown = folded
+            ? group.items.filter(
+                (item, index) =>
+                  index < PINNED_SHOWN || item.epicId === actedEpicId,
+              )
+            : group.items;
+          const folds = folded
+            ? shown.length < group.items.length
+            : props.foldsPinned &&
+              group.key === "pinned" &&
+              group.items.length > PINNED_SHOWN;
           return [
             <li
               key={`group:${group.key}`}
               className={cn(
-                "flex items-center justify-between gap-2 px-2",
-                folded ? "min-h-[44px]" : "min-h-9",
+                "sticky top-0 z-10 flex items-center justify-between gap-2 bg-[var(--history-surface,var(--canvas))] px-2",
+                folds ? "min-h-[44px]" : "min-h-9",
               )}
             >
               <h2 className="text-ui-xs font-medium text-muted-foreground">
                 {group.label}
               </h2>
-              {folded ? (
+              {folds ? (
                 <Button
                   variant="muted"
                   size="xs"
-                  onClick={() => setAllPinned(true)}
+                  aria-expanded={pinnedUnfolded}
+                  onClick={() => setPinnedUnfolded(!pinnedUnfolded)}
                 >
-                  Show all {group.items.length}
+                  {historyPinnedFoldLabel({
+                    unfolded: pinnedUnfolded,
+                    items: ordinary,
+                    hasNextPage: props.hasNextPage,
+                  })}
                 </Button>
               ) : null}
             </li>,

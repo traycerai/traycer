@@ -3,6 +3,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 import type { EpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
+import type { HostNotificationsIndicatorState } from "@traycer/protocol/host/notifications/contracts";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import {
   findFactoryBadge,
@@ -755,7 +756,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
     cleanup();
     if (testState.titleClient !== null) resetTitleRequesterFixture();
     // Module-scope store: a staged status outlives this file in the worker.
-    useAuthStore.setState({ status: "signed-out" });
+    useAuthStore.setState({ status: "signed-out", shareableTeams: [] });
     vi.useRealTimers();
     setViewportWidth(ORIGINAL_INNER_WIDTH);
     document.body.innerHTML = "";
@@ -1100,6 +1101,49 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(testState.mutate).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [
+        "a delete from its menu is cancelled",
+        async () => {
+          await openRowMenu("Open from landing");
+          chooseFromRowMenu("Delete");
+          await deleteSheet("Open from landing");
+          fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        },
+      ],
+      [
+        "a delete from its tray is cancelled",
+        async () => {
+          openTrayByDrag(await screen.findByTestId("epics-list-row-card"));
+          fireEvent.click(
+            screen.getByRole("button", { name: "Delete Open from landing" }),
+          );
+          await deleteSheet("Open from landing");
+          fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        },
+      ],
+      [
+        "its new title is given up",
+        async () => {
+          await openRowMenu("Open from landing");
+          chooseFromRowMenu("Rename");
+          fireEvent.keyDown(screen.getByTestId("epics-list-row-title-input"), {
+            key: "Escape",
+          });
+        },
+      ],
+    ] as const)("has focus again after %s", async (_title, cancelIt) => {
+      renderPanel("page", "/");
+
+      await cancelIt();
+
+      await waitFor(() => {
+        expect(document.activeElement).toBe(
+          screen.getByRole("link", { name: "Open task Open from landing" }),
+        );
+      });
+    });
+
     it("pins from the menu, without a swipe", async () => {
       renderPanel("page", "/");
       await openRowMenu("Open from landing");
@@ -1169,6 +1213,31 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       },
     );
 
+    it("offers no Delete beside More for a task the person may not delete, and says why in the menu", async () => {
+      testState.items = [historyItem({ permissionRole: null })];
+      renderPanel("page", "/");
+      openTrayByDrag(await screen.findByTestId("epics-list-row-card"));
+      expect(
+        screen.queryByRole("button", { name: "Delete Open from landing" }),
+      ).toBeNull();
+
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "More actions for Open from landing",
+        }),
+      );
+
+      const off = screen
+        .getAllByRole("menuitem")
+        .filter((choice) => choice.getAttribute("aria-disabled") === "true")
+        .map((choice) => choice.textContent);
+      expect(off).toEqual([
+        "Rename",
+        "Select",
+        "DeleteYou don't have permission to delete this task.",
+      ]);
+    });
+
     it("starts selecting from the menu with that row picked", async () => {
       renderPanel("page", "/");
       await openRowMenu("Open from landing");
@@ -1231,6 +1300,71 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
 
       expect(screen.getByRole("menuitem", { name: "Move to…" })).not.toBeNull();
       expect(screen.queryByRole("menuitem", { name: "Labels" })).toBeNull();
+    });
+  });
+
+  describe("pinned tasks", () => {
+    const pinned = [1, 2, 3].map((nth) =>
+      historyItem({
+        id: `pinned-${String(nth)}`,
+        epicId: `pinned-${String(nth)}`,
+        title: `Pinned ${String(nth)}`,
+        isPinned: true,
+      }),
+    );
+
+    it("shows two until asked, and all of them in a search", async () => {
+      testState.items = [...pinned, historyItem({})];
+      testState.hasUnloadedItems = true;
+      renderPanel("page", "/");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Show all 3" }),
+      );
+      expect(screen.getByText("Pinned 3")).not.toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+      expect(screen.queryByText("Pinned 3")).toBeNull();
+
+      act(() => {
+        useHistorySearchStore.setState({
+          search: { ...DEFAULT_HISTORY_SEARCH, query: "pinned" },
+        });
+      });
+
+      expect(
+        screen.getAllByRole("link", { name: /^Open task Pinned/ }),
+      ).toHaveLength(3);
+      expect(screen.queryByRole("button", { name: /^Show all/ })).toBeNull();
+    });
+
+    it("keeps the one whose tray is open when others move above it", async () => {
+      testState.items = pinned;
+      renderPanel("page", "/");
+      const [, second] = await screen.findAllByTestId("epics-list-row-card");
+      openTrayByDrag(second);
+
+      testState.items = [pinned[0], pinned[2], pinned[1]];
+      act(() => {
+        useHistorySearchStore.setState((state) => ({
+          search: { ...state.search },
+        }));
+      });
+
+      expect(
+        screen
+          .getAllByTestId("epics-list-row")
+          .filter((row) => row.getAttribute("data-tray-open") === "true")
+          .map((row) => within(row).getByRole("link").ariaLabel),
+      ).toEqual(["Open task Pinned 2"]);
+    });
+
+    it("gives no number while more of them may follow", async () => {
+      testState.items = pinned;
+      testState.hasUnloadedItems = true;
+      renderPanel("page", "/");
+
+      expect(
+        await screen.findByRole("button", { name: "Show all" }),
+      ).not.toBeNull();
     });
   });
 
@@ -2554,17 +2688,14 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
 
     it("shows the updated timestamp on desktop rows", async () => {
       setViewportWidth(DESKTOP_VIEWPORT_WIDTH);
-      seedOldest(1_700_000_000_000);
+      seedOldest(Date.now() - TWO_HOURS_MS);
       renderPanel("page", "/");
 
-      expect(
-        await screen.findByText("updated about 2 hours ago"),
-      ).not.toBeNull();
-      expect(screen.queryByText("activity just now")).toBeNull();
+      expect(await screen.findByText("2h")).not.toBeNull();
     });
   });
 
-  describe("factory badge leading icon", () => {
+  describe("a row's icon and marks", () => {
     function rowForTitle(title: string): HTMLElement {
       const row = screen
         .getAllByTestId("epics-list-row")
@@ -2605,103 +2736,119 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(unsetRow.querySelector('[role="status"]')).toBeNull();
     });
 
-    it("renders status indicator and FactoryBadge together before the title on active factories", async () => {
+    const QUIET: HostNotificationsIndicatorState = {
+      unreadFailure: false,
+      pendingFork: false,
+      pendingApproval: false,
+      pendingInterview: false,
+      unreadDone: false,
+      unreadCount: 0,
+    };
+
+    it.each([
+      {
+        what: "a working factory",
+        item: { kind: "factory", badgeColor: "amber" },
+        activity: "turn",
+        indicators: QUIET,
+        name: "Task activity in progress",
+        words: "",
+      },
+      {
+        what: "a task waiting for the person",
+        item: {},
+        activity: "idle",
+        indicators: { ...QUIET, pendingInterview: true },
+        name: "Task waiting for your interview response",
+        words: "Needs you",
+      },
+      {
+        what: "a failed task",
+        item: {},
+        activity: "idle",
+        indicators: { ...QUIET, unreadFailure: true, unreadCount: 1 },
+        name: "Task needs attention",
+        words: "Failed",
+      },
+      {
+        what: "a finished task nobody has looked at",
+        item: {},
+        activity: "idle",
+        indicators: { ...QUIET, unreadDone: true, unreadCount: 1 },
+        name: "Unread",
+        words: "",
+      },
+    ] as const)(
+      "keeps the icon of $what and gives its status after the title",
+      async ({ item, activity, indicators, name, words }) => {
+        testState.items = [historyItem(item)];
+        testState.activityByEpicId.set("epic-from-history", activity);
+        testState.notificationIndicatorsByEpicId = {
+          "epic-from-history": indicators,
+        };
+        renderPanel("page", "/");
+
+        const row = await screen.findByTestId("epics-list-row");
+        const icon =
+          findFactoryBadge(row)?.svg ?? row.querySelector("svg.lucide-layers");
+        const status = within(row).getByRole("status", { name });
+        const [first, title, last] = [
+          icon,
+          screen.getByText("Open from landing"),
+          status,
+        ];
+        expect(first?.compareDocumentPosition(title)).toBe(
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        );
+        expect(title.compareDocumentPosition(last)).toBe(
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        );
+        expect(status.textContent).toBe(words);
+        const describedBy = screen
+          .getByRole("link", { name: "Open task Open from landing" })
+          .getAttribute("aria-describedby");
+        expect(
+          document.getElementById(describedBy ?? "")?.contains(status),
+        ).toBe(true);
+      },
+    );
+
+    it("says that a task is open, and whose it is", async () => {
       testState.items = [
+        historyItem({ ownership: "shared" }),
         historyItem({
-          id: "history-factory-running",
-          epicId: "factory-running",
-          title: "Running Bot",
-          kind: "factory",
-          badgeColor: "amber",
-        }),
-        historyItem({
-          id: "history-factory-failed",
-          epicId: "factory-failed",
-          title: "Failed Bot",
-          kind: "factory",
-          badgeColor: "blue",
+          id: "of-a-team",
+          epicId: "of-a-team",
+          title: "Of a team",
+          teamId: "team-design",
         }),
       ];
-      testState.activityByEpicId.set("factory-running", "turn");
-      testState.notificationIndicatorsByEpicId = {
-        "factory-failed": {
-          unreadFailure: true,
-          pendingFork: false,
-          pendingApproval: false,
-          pendingInterview: false,
-          unreadDone: false,
-          unreadCount: 1,
+      useAuthStore.setState({
+        shareableTeams: [
+          { teamId: "team-design", slug: "design", avatarUrl: null },
+        ],
+      });
+      useEpicCanvasStore.setState({
+        openTabOrder: ["tab-1"],
+        tabsById: {
+          "tab-1": {
+            tabId: "tab-1",
+            epicId: "epic-from-history",
+            name: "Open from landing",
+          },
         },
-      };
+      });
       renderPanel("page", "/");
 
-      const runningTitle = await screen.findByText("Running Bot");
-      const runningRow = rowForTitle("Running Bot");
-      const runningStatus = within(runningRow).getByTestId(
-        "epics-list-row-activity-factory-running",
-      );
-      const runningBadge = requireFactoryBadge(runningRow);
-      expect(runningBadge.fill).toBe("#e0873f");
-      expect(runningRow.querySelector("svg.lucide-layers")).toBeNull();
-      expect(
-        runningStatus.compareDocumentPosition(runningBadge.svg) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(
-        runningBadge.svg.compareDocumentPosition(runningTitle) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-
-      const failedTitle = screen.getByText("Failed Bot");
-      const failedRow = rowForTitle("Failed Bot");
-      const failedStatus = within(failedRow).getByTestId(
-        "epics-list-row-failure-factory-failed",
-      );
-      const failedBadge = requireFactoryBadge(failedRow);
-      expect(failedBadge.fill).toBe("#3f82e0");
-      expect(failedRow.querySelector("svg.lucide-layers")).toBeNull();
-      expect(
-        failedStatus.compareDocumentPosition(failedBadge.svg) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(
-        failedBadge.svg.compareDocumentPosition(failedTitle) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-    });
-
-    it("keeps ordinary tasks unchanged on mobile History", async () => {
-      testState.items = [
-        historyItem({
-          id: "history-idle-task",
-          epicId: "idle-task",
-          title: "Plain idle",
-          kind: "task",
-          badgeColor: null,
-        }),
-        historyItem({
-          id: "history-busy-task",
-          epicId: "busy-task",
-          title: "Plain busy",
-          kind: "task",
-          badgeColor: null,
-        }),
+      const rows = await screen.findAllByTestId("epics-list-row");
+      const lines = (row: HTMLElement) => [
+        within(row).getByTestId("epics-list-row-marks").textContent,
+        within(row).getByTestId("epics-list-row-details").textContent,
       ];
-      testState.activityByEpicId.set("busy-task", "turn");
-      renderPanel("page", "/");
-
-      await screen.findByText("Plain idle");
-      const idleRow = rowForTitle("Plain idle");
-      const busyRow = rowForTitle("Plain busy");
-
-      expect(idleRow.querySelector("svg.lucide-layers")).not.toBeNull();
-      expect(findFactoryBadge(idleRow)).toBeNull();
-
-      expect(
-        within(busyRow).getByTestId("epics-list-row-activity-busy-task"),
-      ).toBeTruthy();
-      expect(busyRow.querySelector("svg.lucide-layers")).toBeNull();
-      expect(findFactoryBadge(busyRow)).toBeNull();
+      expect(rows.map(lines)).toEqual([
+        ["Open", "Shared"],
+        ["", "design"],
+      ]);
     });
   });
 
