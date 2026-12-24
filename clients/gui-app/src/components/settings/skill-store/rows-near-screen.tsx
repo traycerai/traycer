@@ -3,6 +3,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -42,8 +43,12 @@ export function RowsNearScreen(props: {
     setSeen((before) => seenIn(layout, keys, before, held));
   }, []);
 
+  const topIsInView = useSyncExternalStore(tellNobody, () => {
+    if (list.current === null) return true;
+    return topInPane(list.current) >= 0;
+  });
   const drawn: ReactElement[] = [];
-  const isDrawn = drawnIn(rows.map(keyOf), seen);
+  const isDrawn = drawnIn(rows.map(keyOf), seen, topIsInView);
   let space = 0;
   const closeSpace = (below: string) => {
     if (space > 0)
@@ -93,22 +98,12 @@ export function RowsNearScreen(props: {
     observer.observe(list.current);
     return () => observer.disconnect();
   }, [look]);
-  return (
-    <div
-      ref={list}
-      onFocus={({ currentTarget, target }) => {
-        const at = [...currentTarget.children].findIndex((row) =>
-          row.contains(target),
-        );
-        // What has the focus in a dialog that a row opened is not in the list.
-        if (at === -1) return;
-        const keyboardRow = keyOf(drawn[at]);
-        setSeen((before) => ({ ...before, keyboardRow }));
-      }}
-    >
-      {drawn}
-    </div>
-  );
+  return <div ref={list}>{drawn}</div>;
+}
+
+/** Where the page is scrolled to is read with each drawing. By itself it calls for none. */
+function tellNobody(): () => void {
+  return () => {};
 }
 
 /** The browser holds the reader's place by a row, never by a space. */
@@ -126,18 +121,26 @@ function layoutOf(
   list: HTMLElement,
   children: readonly ReactElement[],
 ): Layout {
-  const { width, top } = list.getBoundingClientRect();
-  const pane = list.closest(PANE)?.getBoundingClientRect();
   const heights = new Map<string, number>();
+  let focused: string | null = null;
   children.forEach((child, index) => {
     if (child.type === EmptySpace) return;
-    const { height } = list.children[index].getBoundingClientRect();
-    heights.set(keyOf(child), height);
+    const row = list.children[index];
+    heights.set(keyOf(child), row.getBoundingClientRect().height);
+    if (row.contains(document.activeElement)) focused = keyOf(child);
   });
   return {
-    width,
-    top: top - (pane?.top ?? 0),
-    paneHeight: pane?.height ?? window.innerHeight,
+    width: list.getBoundingClientRect().width,
+    top: topInPane(list),
+    paneHeight:
+      list.closest(PANE)?.getBoundingClientRect().height ?? window.innerHeight,
     heights,
+    focused,
   };
+}
+
+/** Where the list begins, from the top of the pane that scrolls. */
+function topInPane(list: HTMLElement): number {
+  const pane = list.closest(PANE)?.getBoundingClientRect();
+  return list.getBoundingClientRect().top - (pane?.top ?? 0);
 }

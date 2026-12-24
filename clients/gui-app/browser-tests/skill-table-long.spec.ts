@@ -259,6 +259,8 @@ test("leaves no empty line at the top when a skill on the screen moves there", a
   page,
 }) => {
   const { table, pane } = await openTable(page, "");
+  const firstRow = table.getByRole("row").nth(1);
+  const topRow = await boxOf(firstRow);
   await pane.evaluate((element) => {
     element.scrollTop = 300;
   });
@@ -269,43 +271,47 @@ test("leaves no empty line at the top when a skill on the screen moves there", a
     element.scrollTop = 0;
   });
 
-  const firstRow = table.getByRole("row").nth(1);
   await expect(firstRow).toContainText("skill-010");
-  await expect(firstRow).toBeInViewport();
+  expect((await boxOf(firstRow)).y).toBeCloseTo(topRow.y, 0);
   await expect(table.getByRole("row").nth(2)).toContainText("skill-000");
 });
 
-test("keeps a row in its place when one above it on the screen moves to the top, also after scrolling back a little", async ({
-  page,
-}) => {
-  const { table, pane } = await openTable(page, "");
-  for (const scrollTop of [5400, 4900]) {
-    await pane.evaluate((element, to) => {
-      element.scrollTop = to;
-    }, scrollTop);
-    await nextFrames(page, 3);
-  }
-  // The browser holds the first row on the screen, so that one is watched.
-  const shown = await table.getByRole("row").evaluateAll((rows) => {
-    const box = rows[0].closest("[data-settings-panel-pane]");
-    const top = box?.getBoundingClientRect().top ?? 0;
-    const first = rows
-      .slice(1)
-      .findIndex((row) => row.getBoundingClientRect().bottom > top);
-    return rows
-      .slice(first + 1, first + 6)
-      .map((row) => /skill-\d+/.exec(row.textContent)?.[0] ?? "");
+for (const keyboard of ["never on it", "on it", "on it before"] as const) {
+  test(`keeps the first row on the screen in its place when one below it moves to the top, with the keyboard ${keyboard}`, async ({
+    page,
+  }) => {
+    const { table, pane } = await openTable(page, "");
+    // Back a little, so that the list has not looked at the page since.
+    for (const scrollTop of [5400, 4900]) {
+      await pane.evaluate((element, to) => {
+        element.scrollTop = to;
+      }, scrollTop);
+      await nextFrames(page, 3);
+    }
+    const shown = await table.getByRole("row").evaluateAll((rows) => {
+      const box = rows[0].closest("[data-settings-panel-pane]");
+      const top = box?.getBoundingClientRect().top ?? 0;
+      const first = rows
+        .slice(1)
+        .findIndex((row) => row.getBoundingClientRect().bottom > top);
+      return rows
+        .slice(first + 1, first + 6)
+        .map((row) => /skill-\d+/.exec(row.textContent)?.[0] ?? "");
+    });
+    const rowOf = (skill: string) =>
+      table.getByRole("button", { name: new RegExp(`^${skill}`) });
+    if (keyboard !== "never on it") await rowOf(shown[4]).focus();
+    if (keyboard === "on it before") await rowOf(shown[4]).blur();
+    const before = await boxOf(rowOf(shown[0]));
+
+    await changeSkills(page, { added: 0, dropped: 0, changed: [shown[4]] });
+
+    await nextFrames(page, 10);
+    expect((await boxOf(rowOf(shown[0]))).y).toBeCloseTo(before.y, 0);
   });
-  const row = table.getByRole("button", { name: new RegExp(`^${shown[0]}`) });
-  const before = await boxOf(row);
+}
 
-  await changeSkills(page, { added: 0, dropped: 0, changed: [shown[4]] });
-
-  await nextFrames(page, 10);
-  expect((await boxOf(row)).y).toBeCloseTo(before.y, 0);
-});
-
-test("keeps the keyboard on a row that moves to the top itself", async ({
+test("keeps the keyboard on a row of the first screen that moves to the top", async ({
   page,
 }) => {
   const { table, pane } = await openTable(page, "");

@@ -137,6 +137,39 @@ describe("a long table's rows", () => {
     expect(document.activeElement).toBe(before[20]);
   });
 
+  it("go on as the same element, with the keyboard, when one moves to the top while the list's top is in view", () => {
+    const { rerender } = render(table(SKILLS, -1));
+    letThePlaceBeHeld();
+    const row = screen.getByRole("button", { name: "skill-5" });
+    act(() => row.focus());
+
+    rerender(
+      table(["skill-5", ...SKILLS.filter((name) => name !== "skill-5")], -1),
+    );
+    letThePlaceBeHeld();
+
+    expect(names().slice(0, 3)).toEqual(["skill-5", "skill-0", "skill-1"]);
+    expect(document.activeElement).toBe(row);
+  });
+
+  it("leave one behind that moves to the top while the reader is further down, also the keyboard's", () => {
+    const { rerender } = render(table(SKILLS, -1));
+    scrollTo(100);
+    const before = screen.getAllByRole("button");
+    const row = screen.getByRole("button", { name: "skill-103" });
+    act(() => row.focus());
+
+    rerender(
+      table(
+        ["skill-103", ...SKILLS.filter((name) => name !== "skill-103")],
+        -1,
+      ),
+    );
+
+    const after = new Set(screen.getAllByRole("button"));
+    expect(before.filter((other) => !after.has(other))).toEqual([row]);
+  });
+
   it("do not pile up while the list is scrolled and only its size is told of", () => {
     render(table(SKILLS, -1));
     letThePlaceBeHeld();

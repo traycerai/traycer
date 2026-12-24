@@ -16,6 +16,7 @@ function layoutAt(scrolled: number): Layout {
     top: -scrolled * 50,
     paneHeight: 500,
     heights: new Map(KEYS.map((key) => [key, 50])),
+    focused: null,
   };
 }
 
@@ -60,10 +61,12 @@ describe("which rows are drawn", () => {
     expect(drawnRows(lookAt(100, between))).toEqual(upTo(80, 129));
   });
 
-  it("keep the keyboard's row and the two beside it, however far", () => {
-    const seen = lookAt(100, { ...NOTHING_SEEN, keyboardRow: "row-5" });
+  it("keep the keyboard's row and the two beside it, however far, while it has the keyboard", () => {
+    const layout = { ...layoutAt(100), focused: "row-5" };
+    const seen = seenIn(layout, KEYS, NOTHING_SEEN, true);
 
     expect(drawnRows(seen)).toEqual([4, 5, 6, ...upTo(80, 129)]);
+    expect(drawnRows(lookAt(100, seen))).toEqual(upTo(80, 129));
   });
 
   it("are all of them when the first look finds no layout, until there is one", () => {
@@ -88,7 +91,7 @@ describe("the rows of a list that has changed", () => {
   const drawnBefore = drawnRows(seen).map((index) => KEYS[index]);
 
   function drawnOf(keys: readonly string[]): readonly string[] {
-    const isDrawn = drawnIn(keys, seen);
+    const isDrawn = drawnIn(keys, seen, false);
     return keys.filter((_, index) => isDrawn[index]);
   }
 
@@ -112,25 +115,28 @@ describe("the rows of a list that has changed", () => {
     ).toEqual(drawnBefore.filter((key) => !jumped.includes(key)));
   });
 
-  it("keep the keyboard's row when that one jumped", () => {
-    const jumped = ["row-110", ...KEYS.filter((key) => key !== "row-110")];
+  it("all stay while the list's own top is in view, also one that jumped", () => {
+    const top = lookAt(0, NOTHING_SEEN);
+    const jumped = ["row-10", ...KEYS.filter((key) => key !== "row-10")];
 
-    expect(drawnIn(jumped, { ...seen, keyboardRow: "row-110" })[0]).toBe(true);
+    expect(drawnIn(jumped, top, true)).toEqual(
+      jumped.map((key) => top.drawn?.includes(key)),
+    );
   });
 
-  it("draw the rows beside the keyboard's where it has landed, for Tab", () => {
-    const focused = { ...seen, keyboardRow: "row-110" };
-    const jumped = ["row-110", ...KEYS.filter((key) => key !== "row-110")];
+  it("are told of in their new order, so that one that jumped stays when the list's top has left the view", () => {
+    const top = lookAt(0, NOTHING_SEEN);
+    const jumped = ["row-10", ...KEYS.filter((key) => key !== "row-10")];
 
-    const after = seenIn(layoutAt(100), jumped, focused, true);
+    const after = seenIn(layoutAt(0), jumped, top, true);
 
-    expect(drawnIn(jumped, after).slice(0, 3)).toEqual([true, true, false]);
+    expect(drawnIn(jumped, after, false)[0]).toBe(true);
   });
 
   it("keep the rows that were jumped over, not as many that jumped", () => {
     const three = { ...NOTHING_SEEN, drawn: ["a", "b", "c", "d"] };
 
-    expect(drawnIn(["c", "d", "a", "b"], three)).toEqual([
+    expect(drawnIn(["c", "d", "a", "b"], three, false)).toEqual([
       false,
       false,
       true,
@@ -141,11 +147,13 @@ describe("the rows of a list that has changed", () => {
   it("have one that jumped drawn anew at once where it lands near the screen", () => {
     const near = lookAt(6, NOTHING_SEEN);
     const jumped = ["row-10", ...KEYS.filter((key) => key !== "row-10")];
-    expect(drawnIn(jumped, near)[0]).toBe(false);
+    expect(drawnIn(jumped, near, false)[0]).toBe(false);
+    const heights = new Map(layoutAt(6).heights);
+    heights.delete("row-10");
 
-    const after = seenIn(layoutAt(6), jumped, near, false);
+    const after = seenIn({ ...layoutAt(6), heights }, jumped, near, false);
 
-    expect(drawnIn(jumped, after).slice(0, 27)).toEqual(
+    expect(drawnIn(jumped, after, false).slice(0, 27)).toEqual(
       Array.from({ length: 27 }, () => true),
     );
   });
