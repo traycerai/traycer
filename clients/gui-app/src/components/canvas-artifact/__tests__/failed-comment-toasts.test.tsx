@@ -551,6 +551,23 @@ describe("a failed comment with no pin and no card in the panel", () => {
     expect(toasts()).toHaveLength(1);
   });
 
+  it("has no toast while the newer of two tiles has the pin and the older never had one", async () => {
+    const [older, newer] = await openTwoSurfaces(session, {
+      [BOARD]: BOARD_HTML,
+    });
+    // Before the comment fails: a tile that loses its pin later counts as the
+    // newest from then on.
+    dropBoard(older);
+    await commentUnconfirmed(newer);
+    await answering(newer, QUIET_MS);
+    expect(pinNames()).toContain(`Open comment 1. ${UNCONFIRMED}`);
+    expect(toasts()).toEqual([]);
+
+    dropBoard(newer);
+    await wait(RAISED_MS);
+    expect(toasts()).toHaveLength(1);
+  });
+
   it("has its toast back when the panel closes with the comment still failed", async () => {
     const boards = await raiseToast();
     boards.listInPanel(VIEW_TAB);
