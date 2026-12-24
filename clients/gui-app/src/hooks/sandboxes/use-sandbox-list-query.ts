@@ -9,6 +9,7 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type {
   SandboxListResponse,
   SandboxSummary,
@@ -53,6 +54,23 @@ export function sandboxListReadSequence(
   data: SandboxListResponse,
 ): number | null {
   return listReadStarts.get(data)?.sequence ?? null;
+}
+
+/** The state the account's cached list gives a sandbox; `null` if unlisted. */
+export function listedSandboxState(
+  client: QueryClient,
+  binding: { readonly auth: AuthService } | null,
+  sandboxId: string,
+  userId: string | null,
+): HostSandboxState | null {
+  if (binding === null) return null;
+  return (
+    client
+      .getQueryData<SandboxListResponse | null>(
+        sandboxQueryKeys.list(binding.auth, userId),
+      )
+      ?.sandboxes.find((row) => row.id === sandboxId)?.state ?? null
+  );
 }
 
 function sandboxRowAnswerUpdate(

@@ -1,11 +1,11 @@
 import { QueryClientContext } from "@tanstack/react-query";
 import { use, useCallback } from "react";
+import { chatRow } from "@/components/task-bots/chat-rows";
 import { readCachedEpicChatTitle } from "@/hooks/chats/use-epic-chat-title-query";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
-import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 import { useOptionalHostClient } from "@/lib/host";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { titleOrUntitled } from "@/markdown/components/agent-chip-label";
+import { chatChipLabel } from "@/markdown/components/agent-chip-label";
 import type { ReferenceChipLabels } from "@/markdown/drawn-markdown";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { resolveAgentReference } from "./agent-reference-resolution";
@@ -49,23 +49,18 @@ export function useReferenceChipLabels(): () => ReferenceChipLabels {
         }
       },
       ofChat: (taskId, chatId) => {
-        const state = getOpenEpicRegistry().peek(taskId)?.store.getState();
-        if (state !== undefined && Object.hasOwn(state.chats.byId, chatId)) {
-          return titleOrUntitled(
-            state.chats.byId[chatId].title,
-            chatTitleKindIn(state, chatId),
-          );
-        }
-        if (queryClient === undefined || windowClient === null) return null;
-        const chat = readCachedEpicChatTitle({
-          queryClient,
-          client: windowClient,
-          taskId,
-          chatId,
-        });
-        return chat === undefined || chat === null
-          ? null
-          : titleOrUntitled(chat.title, "chat");
+        const task = getOpenEpicRegistry().peek(taskId)?.store.getState();
+        const live =
+          task === undefined ? null : chatRow(task.chats.byId, chatId);
+        const lookedUp =
+          queryClient === undefined || windowClient === null
+            ? null
+            : readCachedEpicChatTitle(queryClient, {
+                client: windowClient,
+                taskId,
+                chatId,
+              });
+        return chatChipLabel({ taskId, chatId, live, lookedUp });
       },
     };
   }, [hostClient, openTask, queryClient, windowClient]);

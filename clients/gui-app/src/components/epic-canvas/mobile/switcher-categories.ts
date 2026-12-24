@@ -12,7 +12,7 @@ import type {
  * off the same layout the rail draws from, since a phone has no rail.
  *
  * - `bar` is the scrollable chip row, in the user's rail order (the order
- *   Settings > Layout > Sidebar lists and drags).
+ *   Settings' Sidebar section lists and drags).
  * - `more` is every panel the user explicitly turned off there, in the same
  *   order, behind the bar's trailing "More" entry. On the desktop that switch
  *   removes the icon; on the phone it only demotes the chip.

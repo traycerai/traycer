@@ -1,7 +1,4 @@
-import {
-  drawnMarkdownText,
-  PLAIN_FIND_RENDERING,
-} from "@/components/chat/__tests__/chat-find-rendering-fixture";
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { answerRow } from "@/components/chat/__tests__/request-answer-fixtures";
 import {
   questionInput,
@@ -45,6 +42,7 @@ import type {
   ChatMessage as ChatMessageModel,
   InterviewSegment,
   MessageSegment,
+  SubagentChildSegment,
   SubagentSegment,
   TextSegment,
   ToolSegment,
@@ -64,9 +62,8 @@ import {
 
 const TILE_INSTANCE_ID = "chat-find-test-tile";
 const SUBAGENT_READING = {
+  ...PLAIN_FIND_RENDERING,
   tileInstanceId: TILE_INSTANCE_ID,
-  markdownText: drawnMarkdownText,
-  shownPath: (path: string) => path,
 };
 
 describe("chat find projection of a drawn reply quote", () => {
@@ -1685,6 +1682,118 @@ describe("chat find projection", () => {
         deriveSubagentCollapsibleKey(TILE_INSTANCE_ID, renderId),
       ]);
     });
+
+    it.each<{
+      readonly kind: string;
+      readonly child: SubagentChildSegment;
+      readonly words: string;
+      readonly cardId: string;
+    }>([
+      {
+        kind: "a question card",
+        child: {
+          ...sendTool("child-ask", ""),
+          agentMessageSend: null,
+          request: stampOf(
+            "request-in-card",
+            questionInput("Where should it go?", []),
+            settlement({}),
+          ),
+          parentId: CARD_ID,
+        },
+        words: "Where should it go?",
+        cardId: "request-in-card",
+      },
+      {
+        kind: "an unchecked command notice",
+        child: {
+          id: "shell-gate-unchecked:child",
+          kind: "provider_notice",
+          receipt: null,
+          status: "completed",
+          noticeKind: "harness_message",
+          tone: "warning",
+          title: "Command ran unchecked",
+          message: "Ran unchecked: rm -rf build",
+          details: [],
+          parentId: CARD_ID,
+        },
+        words: "rm -rf build",
+        cardId: chatFindSegmentUnitId("shell-gate-unchecked:child"),
+      },
+      {
+        kind: "a permission request",
+        child: {
+          id: "child-edit",
+          kind: "file_change",
+          filePath: "src/app.ts",
+          operation: "edit",
+          diffSource: "snapshot",
+          beforeHash: null,
+          afterHash: null,
+          additions: 1,
+          deletions: 0,
+          sourceBlockIds: ["child-edit"],
+          reason: "snapshot",
+          isStreaming: false,
+          endState: null,
+          parentId: CARD_ID,
+          request: {
+            stamp: stampOf("permission-in-card", null, settlement({})),
+            paths: ["src/app.ts"],
+          },
+        },
+        words: "src/app.ts",
+        cardId: "permission-in-card",
+      },
+      {
+        kind: "a proposed connector",
+        child: {
+          ...sendTool("child-connector", ""),
+          agentMessageSend: null,
+          connectorProposal: {
+            catalogueId: "slack",
+            reason: "to post updates",
+            dismissed: false,
+          },
+          parentId: CARD_ID,
+        },
+        words: "Slack",
+        cardId: "child-connector",
+      },
+      {
+        kind: "a proposed trigger",
+        child: {
+          ...sendTool("child-trigger", ""),
+          agentMessageSend: null,
+          triggerProposal: {
+            catalogueId: "sentry",
+            scopeKey: "acme/web",
+            scopeLabel: "Acme web",
+            eventKind: "issue.created",
+            filters: {},
+            reason: "watch the errors",
+            installSnapshot: { state: "disconnected" },
+            dismissed: false,
+          },
+          parentId: CARD_ID,
+        },
+        words: "Acme web",
+        cardId: "child-trigger",
+      },
+    ])(
+      "opens the card and then $kind inside it for a match there",
+      ({ child, words, cardId }) => {
+        const row = rowFor(card({ children: [child] }));
+        const unit = row.units.find((candidate) =>
+          candidate.text.includes(words),
+        );
+        expect(unit?.owningChain).toEqual([
+          deriveSubagentCollapsibleKey(TILE_INSTANCE_ID, renderId),
+          deriveInterviewCollapsibleKey(TILE_INSTANCE_ID, cardId),
+        ]);
+      },
+    );
 
     it("emits the result unit only when the card has no child text", () => {
       const withText = rowFor(

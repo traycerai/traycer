@@ -237,6 +237,7 @@ function ChatLine(props: {
     reachable: props.reachable,
     ownedByViewer: true,
     environmentOwned: false,
+    startAsked: false,
   });
   return (
     <section aria-label="Chat status">
@@ -758,7 +759,12 @@ describe("a destroy the server answers with its row", () => {
           await actions().batch({
             startedBy: VIEWER,
             targets: [
-              { sandboxId: row.id, hostId: row.hostId, name: row.displayName },
+              {
+                sandboxId: row.id,
+                hostId: row.hostId,
+                name: row.displayName,
+                guard: "idle",
+              },
             ],
           });
       }, Promise.resolve());
@@ -863,7 +869,12 @@ describe("a destroy the server answers with its row", () => {
           await actions().batch({
             startedBy: VIEWER,
             targets: [
-              { sandboxId: row.id, hostId: row.hostId, name: row.displayName },
+              {
+                sandboxId: row.id,
+                hostId: row.hostId,
+                name: row.displayName,
+                guard: "idle",
+              },
             ],
           });
       }, Promise.resolve());

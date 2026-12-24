@@ -32,7 +32,8 @@ export function DecidedApprovalLine(props: {
   const find = useCardFind(reasonFindUnitId);
   return (
     <OutcomeLine
-      initiallyOpen={props.initiallyOpen || find?.forcedOpen === true}
+      initiallyOpen={props.initiallyOpen}
+      find={find}
       detailsMount="with-line"
       findUnitId={props.findUnitId}
       icon={decision.approved ? Check : X}

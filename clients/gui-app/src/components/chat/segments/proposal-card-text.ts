@@ -5,7 +5,11 @@ import type {
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { triggerParameterLabel } from "@/hooks/bot-triggers/bot-trigger-model";
 import type { ToolSegment } from "@/stores/composer/chat-store";
-import { eventTitle } from "./trigger-proposal-policy";
+
+/** The words a trigger's card shows for its event. */
+export type ProposedEventLabelReader = (
+  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
+) => string;
 
 /** Find's unit in the card of a connector or a trigger a bot proposed. */
 export function proposalFindUnitId(blockId: string): string {
@@ -42,6 +46,7 @@ export function proposalFindText(
     "connectorProposal" | "deferredTriggerProposal" | "triggerProposal"
   >,
   isBotConversation: boolean,
+  eventLabel: ProposedEventLabelReader,
 ): string | null {
   const { connectorProposal } = segment;
   if (connectorProposal !== undefined) {
@@ -55,5 +60,5 @@ export function proposalFindText(
     "state" in trigger ? trigger.state === "dismissed" : trigger.dismissed;
   if (dismissed && !isBotConversation) return null;
   const { filters, name, scope } = triggerProposalText(trigger);
-  return [name, scope, eventTitle(trigger.eventKind), ...filters].join("\n");
+  return [name, scope, eventLabel(trigger), ...filters].join("\n");
 }

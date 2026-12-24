@@ -746,6 +746,7 @@ export const RunnerHostSync = {
   connectorReturnOwners: "runnerHost:sync:connectorReturnOwners",
   takeConnectorReturn: "runnerHost:sync:takeConnectorReturn",
   windowId: "runnerHost:sync:windowId",
+  initialRoute: "runnerHost:sync:initialRoute",
   sentryRendererDsn: "runnerHost:sync:sentryRendererDsn",
   // The attach generation for this preload load, allocated ENGINE-side (the
   // same pattern that serves `windowId`). No preload-local counter exists, so

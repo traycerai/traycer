@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { useRef, useState, type ReactNode, type RefCallback } from "react";
 import { flushSync } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
@@ -12,7 +12,11 @@ import {
   namedHostSessions,
   type NamedHostSession,
 } from "@/lib/host/named-host-sessions";
-import type { SandboxSessionPill } from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  sandboxAgentSessionName,
+  type SandboxSessionPill,
+  hostSessionPills,
+} from "@/lib/sandboxes/sandbox-row-lines";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 
@@ -55,7 +59,7 @@ export function HostReportedSessionsList(props: {
           session={session}
           hostId={props.hostId}
           onNavigate={props.onNavigate}
-          focusRef={null}
+          itemRef={null}
         />
       ))}
     </ul>
@@ -65,61 +69,102 @@ export function HostReportedSessionsList(props: {
 const SESSIONS_SHOWN = 3;
 
 /**
+ * The sessions the host sends no name for, each by its kind's pill. The key is
+ * its place: another member's session has a new id in each host answer, and an
+ * item drawn anew would lose the focus.
+ */
+function unnamedSessionPills(
+  sessions: HostStatusSessions,
+): readonly SandboxSessionPill[] {
+  return hostSessionPills({
+    agents: sessions.agents.filter(
+      (agent) => sandboxAgentSessionName(agent) === null,
+    ),
+    terminals: sessions.terminals.filter((terminal) => terminal.name === null),
+  }).map((pill, place) => ({ ...pill, key: `unnamed:${place}` }));
+}
+
+/**
  * {@link HostReportedSessionsList} for a page: three sessions, then the rest on
  * request, with focus on the first one revealed since the button is gone.
+ * `children` places the list and its button; each is `null` with nothing to
+ * list.
  */
 export function HostSessionsPreview(props: {
   readonly hostId: string;
   readonly sessions: HostStatusSessions;
+  /** Each session's item, for a page that minds one going by itself. */
+  readonly itemRef: RefCallback<HTMLElement> | null;
+  /** Lists a session with no name too, by its pill, after the named ones. */
+  readonly unnamed: boolean;
+  readonly children: (parts: {
+    readonly list: ReactNode;
+    readonly showAll: ReactNode;
+  }) => ReactNode;
 }): ReactNode {
   const [showsAll, setShowsAll] = useState(false);
-  const firstRevealed = useRef<HTMLLIElement>(null);
-  const named = namedHostSessions(props.sessions);
-  return (
-    <>
-      <ul className="list-none space-y-1 p-0">
-        {(showsAll ? named : named.slice(0, SESSIONS_SHOWN)).map(
-          (session, index) => (
-            <ReportedSessionItem
-              key={session.key}
-              session={session}
-              hostId={props.hostId}
-              onNavigate={null}
-              focusRef={index === SESSIONS_SHOWN ? firstRevealed : null}
-            />
-          ),
-        )}
-      </ul>
-      {showsAll || named.length <= SESSIONS_SHOWN ? null : (
+  const items = useRef<HTMLUListElement>(null);
+  const listed = [
+    ...namedHostSessions(props.sessions).map((session) => (
+      <ReportedSessionItem
+        key={session.key}
+        session={session}
+        hostId={props.hostId}
+        onNavigate={null}
+        itemRef={props.itemRef}
+      />
+    )),
+    ...(props.unnamed ? unnamedSessionPills(props.sessions) : []).map(
+      (pill) => (
+        <li key={pill.key} ref={props.itemRef} tabIndex={-1}>
+          <SandboxSessionPillBadge
+            pill={pill}
+            testId="host-session-unnamed-pill"
+          />
+        </li>
+      ),
+    ),
+  ];
+  return props.children({
+    list:
+      listed.length === 0 ? null : (
+        <ul ref={items} className="list-none space-y-1 p-0">
+          {showsAll ? listed : listed.slice(0, SESSIONS_SHOWN)}
+        </ul>
+      ),
+    showAll:
+      showsAll || listed.length <= SESSIONS_SHOWN ? null : (
         <Button
           type="button"
           variant="link"
           size="inline-xs"
-          className="self-start"
+          className="-ml-px self-start"
           onClick={() => {
             flushSync(() => setShowsAll(true));
-            firstRevealed.current?.focus();
+            items.current
+              ?.querySelector<HTMLElement>(
+                `:scope > :nth-child(${SESSIONS_SHOWN + 1})`,
+              )
+              ?.focus();
           }}
         >
-          {`Show all ${named.length}`}
+          {`Show all ${listed.length}`}
         </Button>
-      )}
-    </>
-  );
+      ),
+  });
 }
 
 function ReportedSessionItem(props: {
   readonly session: NamedHostSession;
   readonly hostId: string;
   readonly onNavigate: (() => void) | null;
-  /** Set on the row a list moves focus to. */
-  readonly focusRef: RefObject<HTMLLIElement | null> | null;
+  readonly itemRef: RefCallback<HTMLElement> | null;
 }): ReactNode {
-  const { session, hostId, onNavigate, focusRef } = props;
+  const { session, hostId, onNavigate, itemRef } = props;
   const navigate = useNavigate();
   const target = useSessionTarget(session, hostId);
   return (
-    <li ref={focusRef} tabIndex={-1} className="text-ui-sm wrap-anywhere">
+    <li ref={itemRef} tabIndex={-1} className="text-ui-sm wrap-anywhere">
       {target === null ? (
         session.name
       ) : (
@@ -127,7 +172,8 @@ function ReportedSessionItem(props: {
           type="button"
           variant="link"
           size="inline"
-          className="max-w-full justify-start whitespace-normal text-left wrap-anywhere"
+          // Past its own border, so the name stands where one with no link does.
+          className="-m-px max-w-full justify-start whitespace-normal text-left wrap-anywhere"
           onClick={() => {
             const routed = routeNotificationForHost(
               navigate,

@@ -35,6 +35,7 @@ import {
 import {
   proposalFindText,
   proposalFindUnitId,
+  type ProposedEventLabelReader,
 } from "@/components/chat/segments/proposal-card-text";
 import {
   answeredCallSubject,
@@ -156,6 +157,7 @@ export interface ChatFindUnitReading {
   readonly markdownText: (markdown: string) => string;
   /** A file's path as a permission card shows it, under the chat's folder. */
   readonly shownPath: (path: string) => string;
+  readonly eventLabel: ProposedEventLabelReader;
 }
 
 /**
@@ -421,24 +423,25 @@ function chatFindUnitsForMessage(
     ): ReadonlyArray<ChatFindUnit> => {
       if (botConversation && item.kind === "segment") {
         if (item.segment.kind === "interview") {
-          return foldingCardUnits(
-            rendering,
-            item.segment.id,
-            answeredQuestionFindTexts(item.segment),
-          );
+          const card = {
+            cardId: item.segment.id,
+            texts: answeredQuestionFindTexts(item.segment),
+          };
+          return foldingCardUnits(card, rendering, []);
         }
         const proposal =
           item.segment.kind === "tool"
-            ? proposalFindText(item.segment, true)
+            ? proposalFindText(item.segment, true, rendering.eventLabel)
             : null;
         if (proposal !== null) {
-          return proposalSearchUnits(item.segment.id, proposal, rendering);
+          const card = proposalCard(item.segment.id, proposal);
+          return foldingCardUnits(card, rendering, []);
         }
         if (item.segment.kind === "error" && settled === null) {
           const unitId = chatFindSegmentUnitId(item.segment.id);
-          return foldingCardUnits(rendering, unitId, [
-            { unitId, text: conversationErrorText(item.segment) },
-          ]);
+          const text = conversationErrorText(item.segment);
+          const card = { cardId: unitId, texts: [{ unitId, text }] };
+          return foldingCardUnits(card, rendering, []);
         }
       }
       return settled !== null && item.kind === "segment"
@@ -500,45 +503,51 @@ function chatFindUnitsForMessage(
   return personMessageSearchUnits(message, rendering);
 }
 
-/** The units of a card that folds its words away, which a match opens (`useCardFind`). */
+/** A card that folds its words away. A match opens it by `cardId` (`useCardFind`). */
+interface FoldingCard {
+  readonly cardId: string;
+  readonly texts: ReadonlyArray<{
+    readonly unitId: string;
+    readonly text: string;
+  }>;
+}
+
 function foldingCardUnits(
+  card: FoldingCard,
   reading: ChatFindUnitReading,
-  cardId: string,
-  texts: ReadonlyArray<{ readonly unitId: string; readonly text: string }>,
+  parentChain: ReadonlyArray<ChatCollapsibleKey>,
 ): ReadonlyArray<ChatFindUnit> {
   const owningChain = [
-    deriveInterviewCollapsibleKey(reading.tileInstanceId, cardId),
+    ...parentChain,
+    deriveInterviewCollapsibleKey(reading.tileInstanceId, card.cardId),
   ];
   return compactUnits(
-    texts.map((entry) => chatFindUnit({ ...entry, owningChain })),
+    card.texts.map((entry) => chatFindUnit({ ...entry, owningChain })),
   );
 }
 
-function proposalSearchUnits(
-  blockId: string,
-  text: string,
-  reading: ChatFindUnitReading,
-): ReadonlyArray<ChatFindUnit> {
-  const unitId = proposalFindUnitId(blockId);
-  return foldingCardUnits(reading, blockId, [{ unitId, text }]);
+function proposalCard(blockId: string, text: string): FoldingCard {
+  return {
+    cardId: blockId,
+    texts: [{ unitId: proposalFindUnitId(blockId), text }],
+  };
 }
 
 /**
- * The units of a card that folds: a request for permission, a secret or an
- * answer, or a proposal. `null` for any other segment.
+ * The card a segment is, where it asks the person for something or proposes
+ * it; `null` for any other segment.
  */
-function requestCardUnits(
+function requestCard(
   segment: MessageSegment,
   reading: ChatFindUnitReading,
-): ReadonlyArray<ChatFindUnit> | null {
+): FoldingCard | null {
   if (segment.kind === "approval" && segment.request !== undefined) {
     const { requestId, settlement } = segment.request;
     const subject = { kind: "tool", segment } as const;
-    return foldingCardUnits(
-      reading,
-      requestId,
-      permissionCardFindTexts(requestId, subject, settlement),
-    );
+    return {
+      cardId: requestId,
+      texts: permissionCardFindTexts(requestId, subject, settlement),
+    };
   }
   if (segment.kind === "file_change" && segment.request !== undefined) {
     const { requestId, settlement } = segment.request.stamp;
@@ -547,40 +556,32 @@ function requestCardUnits(
       paths: segment.request.paths.map(reading.shownPath),
       operation: segment.operation,
     } as const;
-    return foldingCardUnits(
-      reading,
-      requestId,
-      permissionCardFindTexts(requestId, subject, settlement),
-    );
+    return {
+      cardId: requestId,
+      texts: permissionCardFindTexts(requestId, subject, settlement),
+    };
   }
-  return segment.kind === "tool" ? toolCardUnits(segment, reading) : null;
+  return segment.kind === "tool" ? toolCard(segment, reading) : null;
 }
 
-function toolCardUnits(
+function toolCard(
   segment: ToolSegment,
   reading: ChatFindUnitReading,
-): ReadonlyArray<ChatFindUnit> | null {
+): FoldingCard | null {
   if (segment.request === undefined) {
-    const proposal = proposalFindText(segment, false);
-    return proposal === null
-      ? null
-      : proposalSearchUnits(segment.id, proposal, reading);
+    const proposal = proposalFindText(segment, false, reading.eventLabel);
+    return proposal === null ? null : proposalCard(segment.id, proposal);
   }
   const { input, requestId, secret, settlement } = segment.request;
   if (secret !== null) {
-    return foldingCardUnits(
-      reading,
-      requestId,
-      secretCardFindTexts(requestId, secret),
-    );
+    return { cardId: requestId, texts: secretCardFindTexts(requestId, secret) };
   }
   return input === null
     ? null
-    : foldingCardUnits(
-        reading,
-        requestId,
-        questionCardTexts(requestId, input, settlement, reading),
-      );
+    : {
+        cardId: requestId,
+        texts: questionCardTexts(requestId, input, settlement, reading),
+      };
 }
 
 /** What `RequestQuestionCard` draws of a question, by the unit it is drawn in. */
@@ -985,16 +986,16 @@ function segmentSearchUnits(
       nextStepsSearchUnit(segment, parentChain),
     ]);
   }
-  const requestCard = requestCardUnits(segment, reading);
-  if (requestCard !== null) return requestCard;
+  const card = requestCard(segment, reading);
+  if (card !== null) return foldingCardUnits(card, reading, parentChain);
   if (
     segment.kind === "provider_notice" &&
     isUncheckedCommandNotice(segment.id)
   ) {
     const unitId = chatFindSegmentUnitId(segment.id);
-    return foldingCardUnits(reading, unitId, [
-      { unitId, text: uncheckedCommandOf(segment.message ?? null) },
-    ]);
+    const text = uncheckedCommandOf(segment.message ?? null);
+    const notice = { cardId: unitId, texts: [{ unitId, text }] };
+    return foldingCardUnits(notice, reading, parentChain);
   }
   if (segment.kind === "approval") {
     return decidedApprovalUnits(

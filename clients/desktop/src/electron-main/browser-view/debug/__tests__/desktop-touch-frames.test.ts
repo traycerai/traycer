@@ -443,6 +443,106 @@ function twoOopifScenes(): readonly DocumentScene[] {
   ];
 }
 
+/** The session of an embedded page, attached once. */
+async function attachedFrameSession(
+  harness: TouchSceneHarness,
+  frameId: string,
+) {
+  let sid = harness.sessionByFrameId.get(frameId);
+  if (sid === undefined) {
+    const attached = await harness.webContents.debugger.sendCommand(
+      "Target.attachToTarget",
+      { targetId: frameId, flatten: true },
+      undefined,
+    );
+    if (
+      typeof attached !== "object" ||
+      attached === null ||
+      !("sessionId" in attached) ||
+      typeof attached.sessionId !== "string"
+    ) {
+      return null;
+    }
+    sid = attached.sessionId;
+  }
+  const sessionId = sid;
+  return {
+    sessionId,
+    isLive: () => harness.sessionByFrameId.get(frameId) === sessionId,
+  };
+}
+
+/**
+ * A page zoomed to 2 with two embedded pages, drawn at half size. `verdicts`
+ * says whose a drag is by the element asked about: the tab's unless named.
+ */
+async function zoomedEmbedTab(verdicts: ReadonlyMap<number, "outer" | "page">) {
+  const harness = new TouchSceneHarness(
+    twoOopifScenes().map((document) =>
+      document.frameId === "root" ? { ...document, scale: 2 } : document,
+    ),
+  );
+  await harness.ready();
+  const { session, webContents } = harness;
+  const answer = webContents.debugger.sendCommand;
+  webContents.debugger.sendCommand = async (method, params, sessionId) => {
+    // The root element of that session's page, the last the walk lists.
+    if (method === "DOM.describeNode" && params["objectId"] !== undefined)
+      return {
+        node: {
+          frameId: harness.frameIdBySessionId.get(String(sessionId)),
+        },
+      };
+    const sent = await answer(method, params, sessionId);
+    const expression = String(params["expression"]);
+    if (method === "Page.createIsolatedWorld") return { executionContextId: 3 };
+    if (method === "DOM.resolveNode")
+      return { object: { objectId: String(params["backendNodeId"]) } };
+    if (method === "Runtime.callFunctionOn")
+      return String(params["functionDeclaration"]).includes("fingerX")
+        ? {
+            result: {
+              value: verdicts.get(Number(params["objectId"])) ?? "top",
+            },
+          }
+        : { result: { objectId: "hosts" } };
+    if (method === "Runtime.getProperties")
+      return { result: [{ name: "0", value: { objectId: "root" } }] };
+    if (expression.includes("moveHeard.then"))
+      return { result: { value: false } };
+    return expression.includes("?.pinchPolicy(")
+      ? { result: { value: { allowed: true, minScale: 1, maxScale: 5 } } }
+      : sent;
+  };
+  await session.setTouchEmulation(true);
+  const send = async (
+    type: TouchCommand["type"],
+    points: TouchCommand["touchPoints"],
+  ): Promise<void> => {
+    await expect(
+      session.dispatchAround(
+        ROOT_TARGET,
+        touchCommand(type, points),
+        session.inputResetCount(),
+        // The window draws the page at half size.
+        (dispatch) => dispatch(0.5),
+        () => null,
+      ),
+    ).resolves.toMatchObject({ ok: true });
+  };
+  /** Without the lifts that only set Chromium's finger count right. */
+  const touches = () =>
+    harness
+      .touchCommands()
+      .filter(({ params }) => params["type"] !== "touchEnd")
+      .map(({ sessionId, params }) => ({
+        sessionId,
+        type: params["type"],
+        touchPoints: params["touchPoints"],
+      }));
+  return { harness, send, touches };
+}
+
 type TouchCommand = Extract<
   BrowserCdpCommand,
   { readonly kind: "cdpDispatchTouchEvent" }
@@ -546,7 +646,6 @@ describe("DesktopTouchFrames", () => {
 
   it("pins 0 -> 1 to root or OOPIF via hit-test + box model, reuses pinned OOPIF across 2nd-5th contacts without hopping, and resolves fresh after -> 0", async () => {
     const sent: RecordedCommand[] = [];
-    const liveSessions = new Map<string, { live: boolean; frameId: string }>();
     const harness = new TouchSceneHarness(twoOopifScenes());
     await harness.ready();
     harness.webContents.debugger.commands.length = 0;
@@ -562,33 +661,7 @@ describe("DesktopTouchFrames", () => {
         sent.push({ method, params, sessionId });
         return res;
       },
-      frameSession: async (frameId) => {
-        const existing = harness.sessionByFrameId.get(frameId);
-        let sid = existing;
-        if (sid === undefined) {
-          const attached = await harness.webContents.debugger.sendCommand(
-            "Target.attachToTarget",
-            { targetId: frameId, flatten: true },
-            undefined,
-          );
-          if (
-            typeof attached !== "object" ||
-            attached === null ||
-            !("sessionId" in attached) ||
-            typeof attached.sessionId !== "string"
-          ) {
-            return null;
-          }
-          sid = attached.sessionId;
-        }
-        const state = { live: true, frameId };
-        liveSessions.set(sid, state);
-        return {
-          sessionId: sid,
-          isLive: () =>
-            state.live && harness.sessionByFrameId.get(frameId) === sid,
-        };
-      },
+      frameSession: (frameId) => attachedFrameSession(harness, frameId),
       isPageChanging: () => false,
       isEmbedAt: () => Promise.resolve(false),
     });
@@ -1636,56 +1709,58 @@ describe("a finger on a zoomed page whose view has moved", () => {
   /** (20, 10) in the embed inside it. */
   const NESTED = { x: 273, y: 270 };
 
+  const nestedScenes = (): readonly DocumentScene[] => [
+    {
+      frameId: "root",
+      parentFrameId: null,
+      outOfProcess: false,
+      scrollX: 30,
+      scrollY: 100,
+      scale: 2,
+      nodes: [
+        {
+          kind: "iframe",
+          backendNodeId: 20,
+          frameId: "embed",
+          borderBox: { left: 200, top: 300, width: 300, height: 200 },
+          inset: 0,
+        },
+      ],
+    },
+    {
+      frameId: "embed",
+      parentFrameId: "root",
+      outOfProcess: true,
+      scrollX: 0,
+      scrollY: 0,
+      scale: 1,
+      nodes: [
+        {
+          kind: "iframe",
+          backendNodeId: 102,
+          frameId: "inner",
+          borderBox: { left: 200, top: 100, width: 80, height: 60 },
+          inset: 0,
+        },
+      ],
+    },
+    {
+      frameId: "inner",
+      parentFrameId: "embed",
+      outOfProcess: true,
+      scrollX: 0,
+      scrollY: 0,
+      scale: 1,
+      nodes: [],
+    },
+  ];
+
   /**
    * A page zoomed to 2, scrolled and with its view moved both ways, that
    * embeds another process's page, which embeds one more.
    */
   async function zoomedTab() {
-    const harness = new TouchSceneHarness([
-      {
-        frameId: "root",
-        parentFrameId: null,
-        outOfProcess: false,
-        scrollX: 30,
-        scrollY: 100,
-        scale: 2,
-        nodes: [
-          {
-            kind: "iframe",
-            backendNodeId: 20,
-            frameId: "embed",
-            borderBox: { left: 200, top: 300, width: 300, height: 200 },
-            inset: 0,
-          },
-        ],
-      },
-      {
-        frameId: "embed",
-        parentFrameId: "root",
-        outOfProcess: true,
-        scrollX: 0,
-        scrollY: 0,
-        scale: 1,
-        nodes: [
-          {
-            kind: "iframe",
-            backendNodeId: 102,
-            frameId: "inner",
-            borderBox: { left: 200, top: 100, width: 80, height: 60 },
-            inset: 0,
-          },
-        ],
-      },
-      {
-        frameId: "inner",
-        parentFrameId: "embed",
-        outOfProcess: true,
-        scrollX: 0,
-        scrollY: 0,
-        scale: 1,
-        nodes: [],
-      },
-    ]);
+    const harness = new TouchSceneHarness(nestedScenes());
     harness.viewOffset = { x: 117, y: 40 };
     await harness.ready();
     const step = (
@@ -1704,6 +1779,38 @@ describe("a finger on a zoomed page whose view has moved", () => {
         }));
     return { harness, step, placed };
   }
+
+  it("names the frames around a page in a page, innermost first", async () => {
+    const harness = new TouchSceneHarness(nestedScenes());
+    harness.viewOffset = { x: 117, y: 40 };
+    await harness.ready();
+    const frames = new DesktopTouchFrames({
+      embedZoom: () => 1,
+      send: (method, params, sessionId) =>
+        harness.webContents.debugger.sendCommand(method, params, sessionId),
+      frameSession: (frameId) => attachedFrameSession(harness, frameId),
+      isPageChanging: () => false,
+      isEmbedAt: () => Promise.resolve(false),
+    });
+
+    const plan = await frames.plan({
+      type: "touchStart",
+      touchPoints: [{ id: 1, ...NESTED }],
+    });
+
+    expect(plan).toMatchObject({
+      sessionId: harness.sessionByFrameId.get("inner"),
+      rootFrameId: "inner",
+    });
+    expect(plan.outerFrames).toStrictEqual([
+      {
+        sessionId: harness.sessionByFrameId.get("embed"),
+        ownerNodeId: 102,
+        rootFrameId: "embed",
+      },
+      { sessionId: undefined, ownerNodeId: 20, rootFrameId: null },
+    ]);
+  });
 
   it("sends a finger, its move and a second finger to the embed at their places in it, divided by the zoom", async () => {
     const tab = await zoomedTab();
@@ -1777,6 +1884,138 @@ describe("TouchFingers.landAnew", () => {
       { type: "touchStart", touchPoints: [down] },
       { type: "touchStart", touchPoints: [joining, down] },
     ]);
+  });
+});
+
+describe("a zoomed tab's drag over a page embedded from another site", () => {
+  // In the embed on the left, and in the one on the right.
+  const onA = { id: 1, x: 100, y: 300 };
+  const onB = { id: 1, x: 390, y: 300 };
+
+  /** The elements of the tab's own page the debugger was asked about. */
+  const askedOfTab = (harness: TouchSceneHarness) =>
+    harness.webContents.debugger.commands
+      .filter(
+        ({ method, sessionId }) =>
+          method === "DOM.resolveNode" && sessionId === undefined,
+      )
+      .map(({ params }) => params["backendNodeId"]);
+  const wheels = (harness: TouchSceneHarness) =>
+    harness.webContents.debugger.commands.filter(
+      ({ method }) => method === "Input.dispatchMouseEvent",
+    );
+
+  it("takes over the first finger ever on an embedded page that can't scroll", async () => {
+    const tab = await zoomedEmbedTab(new Map([[101, "outer"]]));
+
+    await tab.send("touchStart", [onA]);
+    // Asked during the press, about the frame this finger is in.
+    expect(askedOfTab(tab.harness)).toEqual([20]);
+    await tab.send("touchMove", [{ ...onA, y: 270 }]);
+
+    expect(tab.touches().at(-1)).toMatchObject({ type: "touchCancel" });
+    expect(wheels(tab.harness)).not.toEqual([]);
+  });
+
+  it("asks about the frame of this finger, not of the one before", async () => {
+    // The embed on the right lies in a list of the tab's page with room.
+    const tab = await zoomedEmbedTab(
+      new Map([
+        [101, "outer"],
+        [201, "outer"],
+        [21, "page"],
+      ]),
+    );
+    await tab.send("touchStart", [onA]);
+    await tab.send("touchEnd", []);
+
+    await tab.send("touchStart", [onB]);
+    expect(askedOfTab(tab.harness)).toEqual([20, 21]);
+    await tab.send("touchMove", [{ ...onB, y: 270 }]);
+
+    expect(tab.touches().at(-1)).toMatchObject({
+      sessionId: tab.harness.sessionByFrameId.get("oopif-b"),
+      type: "touchMove",
+    });
+    expect(wheels(tab.harness)).toEqual([]);
+  });
+});
+
+describe("a second finger after a drag was taken from a page embedded from another site", () => {
+  const first = { id: 1, x: 100, y: 300 };
+  const dragged = { id: 1, x: 100, y: 270 };
+  const second = { id: 2, x: 150, y: 300 };
+
+  /** A drag taken from the embed on a zoomed tab, the page having told `reported`. */
+  async function takenDrag(reported: readonly string[]) {
+    const { harness, send, touches } = await zoomedEmbedTab(
+      new Map([[101, "outer"]]),
+    );
+    const { webContents } = harness;
+    const embed = () => harness.sessionByFrameId.get("oopif-a");
+    const report = (payloads: readonly string[]): void => {
+      for (const payload of payloads)
+        webContents.debugger.emitMessage(
+          "Runtime.bindingCalled",
+          { name: "traycerEmbedScrollReport", payload },
+          embed(),
+        );
+    };
+    await send("touchStart", [first]);
+    report(reported);
+    await send("touchMove", [dragged]);
+    const scales = () =>
+      webContents.debugger.commands.filter(
+        ({ method }) => method === "Emulation.setPageScaleFactor",
+      );
+    return { send, report, touches, scales, embed };
+  }
+
+  it.each([
+    { told: "that Chromium took it", reported: ["landed", "taken"] },
+    { told: "only that it landed", reported: ["landed"] },
+  ])(
+    "lands both fingers in the embed in one step after the drag's one cancel, the page having told $told",
+    async ({ reported }) => {
+      const tab = await takenDrag(reported);
+      expect(tab.touches().at(-1)).toMatchObject({
+        sessionId: tab.embed(),
+        type: "touchCancel",
+      });
+      const before = tab.touches().length - 1;
+
+      await tab.send("touchStart", [dragged, second]);
+
+      expect(tab.touches().slice(before)).toEqual([
+        { sessionId: tab.embed(), type: "touchCancel", touchPoints: [] },
+        {
+          sessionId: tab.embed(),
+          type: "touchStart",
+          // The embed starts at (30, 210), and the tab is zoomed to 2.
+          touchPoints: [
+            { id: 0, x: 35, y: 30 },
+            { id: 1, x: 60, y: 45 },
+          ],
+        },
+      ]);
+    },
+  );
+
+  it("zooms the tab for the spread once the embed lets both fingers go", async () => {
+    const tab = await takenDrag(["landed", "taken"]);
+    await tab.send("touchStart", [dragged, second]);
+    const spread = (half: number) =>
+      tab.send("touchMove", [
+        { ...dragged, x: 125 - half },
+        { ...second, x: 125 + half },
+      ]);
+    await spread(50);
+    expect(tab.scales()).toEqual([]);
+
+    tab.report(["landed", "joined", "taken"]);
+    await spread(80);
+
+    expect(tab.scales()).not.toEqual([]);
   });
 });
 

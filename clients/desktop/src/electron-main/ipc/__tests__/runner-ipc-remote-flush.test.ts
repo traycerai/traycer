@@ -582,7 +582,12 @@ class FakeHost extends EventEmitter implements IpcHostLifecycle {
 class FakeWindowRegistry implements IpcWindowRegistry {
   private readonly recordsById = new Map<string, IpcWindowRecord>();
   add(windowId: string, webContentsId: number, window: IpcManagedWindow): void {
-    this.recordsById.set(windowId, { windowId, webContentsId, window });
+    this.recordsById.set(windowId, {
+      windowId,
+      webContentsId,
+      window,
+      initialRoute: null,
+    });
   }
   remove(): void {}
   create(): Promise<string> {

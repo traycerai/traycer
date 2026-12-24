@@ -14,7 +14,7 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostQueryKeys, sandboxMutationKeys } from "@/lib/query-keys";
-import { sandboxClockLine } from "@/lib/sandboxes/sandbox-row-lines";
+import { sandboxRowStatus } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   sandboxOperationFixture,
   sandboxSummaryFixture,
@@ -103,7 +103,7 @@ function mount(
   );
   const view = renderHook(
     (summary: SandboxSummary) => ({
-      row: useSandboxRowSessionReport(summary),
+      row: useSandboxRowSessionReport(summary, true),
       // The dialog's unscoped caller still shares the original host query.
       unscoped: useSandboxSessionReport(HOST_ID, true),
     }),
@@ -153,19 +153,20 @@ describe("a resumed row's first host report", () => {
     const view = mount([() => neverAnswers.promise], summary);
     await waitFor(() => expect(view.reads()).toBe(1));
 
+    expect(view.result.current.row.resumePending).toBe(false);
     expect(
-      sandboxClockLine({
+      sandboxRowStatus({
         summary,
-        configuration: { kind: "personal" },
-        credits: { kind: "personal" },
-        cost: null,
-        wakeString: null,
-        viewerUserId: null,
-        reachability: { unreachable: true, lastContactAt: null },
-        now: 0,
+        outcome: null,
+        sessions: view.result.current.row.report,
+        unreachable: true,
         resumePending: view.result.current.row.resumePending,
-      }),
-    ).toBe("Running, but Traycer can't connect");
+        setupFailed: null,
+        credits: { kind: "personal" },
+        viewerUserId: null,
+        now: 0,
+      }).state.text,
+    ).toBe("Can't connect");
   });
 
   it("rejects pre-Resume cached status and the prior wake's placeholder through the real query", async () => {
@@ -346,19 +347,20 @@ describe("a resumed row's first host report", () => {
       }),
     });
     view.rerender(suspended);
+    expect(view.result.current.row.resumePending).toBe(false);
     expect(
-      sandboxClockLine({
+      sandboxRowStatus({
         summary: suspended,
-        configuration: { kind: "personal" },
-        credits: { kind: "personal" },
-        cost: null,
-        wakeString: null,
-        viewerUserId: null,
-        reachability: { unreachable: false, lastContactAt: null },
-        now: 0,
+        outcome: null,
+        sessions: view.result.current.row.report,
+        unreachable: false,
         resumePending: view.result.current.row.resumePending,
-      }),
-    ).toMatch(/^Suspended since /);
+        setupFailed: null,
+        credits: { kind: "personal" },
+        viewerUserId: null,
+        now: 0,
+      }).state.text,
+    ).toBe("Suspended");
 
     await act(async () => {
       sending.finish();

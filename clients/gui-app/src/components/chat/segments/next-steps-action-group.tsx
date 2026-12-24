@@ -1,5 +1,7 @@
 import { ArrowRight, Check, Copy } from "lucide-react";
 import { useCallback } from "react";
+import { ChatSendButton } from "@/components/chat/chat-send-button";
+import { useChatSendOffReason } from "@/components/chat/chat-send-off-reason-context";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
@@ -52,6 +54,7 @@ const handleCopyError = (): void => {
 
 export function NextStepsActionGroup(props: NextStepsActionGroupProps) {
   const actionHandler = props.actionHandler;
+  const sendOffReason = useChatSendOffReason();
   const actionsDisabled =
     !props.complete || actionHandler === null || !actionHandler.canSend;
 
@@ -71,6 +74,11 @@ export function NextStepsActionGroup(props: NextStepsActionGroupProps) {
             option={option}
             complete={props.complete}
             disabled={actionsDisabled || locked}
+            offReason={
+              props.complete && actionHandler !== null && !locked
+                ? sendOffReason
+                : null
+            }
             actionHandler={actionHandler}
             blockId={props.blockId}
             onLockOption={props.onLockOption}
@@ -86,6 +94,8 @@ interface NextStepActionProps {
   readonly option: TraycerNextStepOption;
   readonly complete: boolean;
   readonly disabled: boolean;
+  /** Why it is off, where the person can do something about it. */
+  readonly offReason: string | null;
   readonly actionHandler: NextStepActionHandler | null;
   readonly blockId: string;
   readonly onLockOption: (blockId: string, optionId: string) => void;
@@ -107,8 +117,9 @@ function NextStepAction(props: NextStepActionProps) {
 
   return (
     <div className="group/next-step relative flex w-full">
-      <Button
+      <ChatSendButton
         type="button"
+        label={null}
         variant="outline"
         size="sm"
         className={cn(
@@ -117,6 +128,7 @@ function NextStepAction(props: NextStepActionProps) {
         )}
         disabled={props.disabled}
         data-find-include="true"
+        offReason={props.offReason}
         // Read aloud with the reply: the label is the step's prose.
         {...{ [SPOKEN_CONTROL_ATTR]: "" }}
         onClick={() => {
@@ -130,7 +142,7 @@ function NextStepAction(props: NextStepActionProps) {
         <span className="min-w-0 whitespace-normal wrap-break-word">
           {option.prompt}
         </span>
-      </Button>
+      </ChatSendButton>
       <TooltipWrapper
         label={copied ? "Copied" : "Copy next step"}
         side="top"

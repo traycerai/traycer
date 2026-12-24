@@ -64,10 +64,18 @@ export const PUT_BLOB_FILE_FLOOR = {
 
 export type FileAttachmentUploadClient = HostRequester<HostRpcRegistry>;
 
+/** Whether a computer that can sleep takes a file now, or never will again. */
+export interface FileUploadGate {
+  readonly read: () => "open" | "shut" | "gone";
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
 /** A host files go to, and the client that reaches it. */
 export interface FileAttachmentUploadTarget {
   readonly hostId: string;
   readonly client: FileAttachmentUploadClient;
+  /** An upload waits until it opens, and again when it shuts on the way. */
+  readonly gate?: FileUploadGate | undefined;
 }
 
 export type FilePutRequest = Extract<DraftsPutBlobRequestV12, { kind: "file" }>;
@@ -137,7 +145,7 @@ function hostFileAttachmentSupport(
 /**
  * Where one file node's upload stands in THIS renderer.
  *
- * - `uploading`: queued or on the wire.
+ * - `uploading`: queued, on the wire, or waiting for its computer to wake.
  * - `stored`: the host acknowledged the bytes; the node drops its pending
  *   state.
  * - `failed`: refused or lost; the node is removed and a toast said why.
@@ -209,6 +217,36 @@ function runSerially<T>(job: () => Promise<T>): Promise<T> {
     });
   });
   return run;
+}
+
+/** Whether the gate is open: waits while it is shut, `false` once it is gone. */
+function gateOpens(
+  gate: FileUploadGate,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+  const check = (): void => {
+    const now = gate.read();
+    if (now !== "shut") resolve(now === "open");
+  };
+  const unsubscribe = gate.subscribe(check);
+  check();
+  return untilAborted(promise, signal).finally(unsubscribe);
+}
+
+/** Notes every shut of `gate` from now on; the answer ends it. */
+function watchForShut(gate: FileUploadGate | undefined): () => boolean {
+  if (gate === undefined) return () => false;
+  let shut = false;
+  const note = (): void => {
+    shut ||= gate.read() !== "open";
+  };
+  const stop = gate.subscribe(note);
+  return () => {
+    stop();
+    note();
+    return shut;
+  };
 }
 
 function displayName(file: File): string {
@@ -534,8 +572,19 @@ export async function attachFileAttachment(input: {
     anyAbortSignal([controller.signal, lifetime]),
     () => draftMirrorWriteIsCurrent(lifetime),
   );
+  const { gate } = target;
+  // Removed, not left pending: no bytes are kept for a retry, so a pending
+  // node could only ever be removed by hand.
+  const fail = (outcome: "host-outdated" | "failed"): void => {
+    setUploadEntry(attrs.id, { status: "failed", controller });
+    settle(attrs.id, { kind: "remove" });
+    if (outcome === "host-outdated") showHostOutdatedForFilesToast();
+    else showUploadFailedToast(attrs.fileName);
+  };
   const upload = async (): Promise<void> => {
     if (readFileAttachmentUploadStatus(attrs.id) !== "uploading") return;
+    if (gate !== undefined && gate.read() !== "open") return start();
+    const stopWatching = watchForShut(gate);
     const outcome = await putFile({
       put,
       target,
@@ -544,6 +593,7 @@ export async function attachFileAttachment(input: {
       signal,
       press: input.press,
     });
+    const shut = stopWatching();
     if (readFileAttachmentUploadStatus(attrs.id) !== "uploading") return;
     if (outcome === "cancelled" || !fileUploadIsCurrent(signal, input.press)) {
       setUploadEntry(attrs.id, { status: "cancelled", controller });
@@ -554,20 +604,26 @@ export async function attachFileAttachment(input: {
       settle(attrs.id, { kind: "stored" });
       return;
     }
-    // Removed, not left pending: no bytes are kept for a retry, so a pending
-    // node could only ever be removed by hand.
-    setUploadEntry(attrs.id, { status: "failed", controller });
-    settle(attrs.id, { kind: "remove" });
-    if (outcome === "host-outdated") showHostOutdatedForFilesToast();
-    else showUploadFailedToast(attrs.fileName);
+    if (outcome === "failed" && shut) return start();
+    fail(outcome);
   };
-  // A provisional attachment leaves the serial queue free for other composers.
+  const cancel = (): void => cancelFileAttachmentUpload(attrs.id);
+  // A wait leaves the serial queue free for other composers.
+  const start = (): void => {
+    if (gate === undefined) {
+      void runSerially(upload);
+      return;
+    }
+    void gateOpens(gate, signal).then((opened) => {
+      if (opened) void runSerially(upload);
+      else fail("failed");
+    }, cancel);
+  };
   if (input.uploadAdmission === undefined) {
-    void runSerially(upload);
+    start();
   } else {
-    const cancel = (): void => cancelFileAttachmentUpload(attrs.id);
     void untilAborted(input.uploadAdmission, signal).then((admitted) => {
-      if (admitted) void runSerially(upload);
+      if (admitted) start();
       else cancel();
     }, cancel);
   }

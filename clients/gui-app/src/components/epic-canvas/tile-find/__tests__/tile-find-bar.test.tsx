@@ -137,6 +137,40 @@ function registerAndOpen(adapter: TestAdapter): () => void {
   return unregister;
 }
 
+type PublishChatSnapshot = (
+  status: TileFindStateSnapshot["status"],
+  query: string,
+  coverageMessage: string | null,
+) => void;
+
+function renderChatBarWithPublisher(): PublishChatSnapshot {
+  const adapter = createAdapter({
+    tileInstanceId: "tile-1",
+    tileKind: "chat",
+    capabilities: FIND_ONLY,
+  });
+  registerAndOpen(adapter);
+  render(<TileFindBar tileInstanceId="tile-1" />);
+  return (status, query, coverageMessage) => {
+    act(() => {
+      adapter.publish(
+        makeSnapshot({
+          requestId: 1,
+          status,
+          capabilities: FIND_ONLY,
+          query,
+          matchCase: false,
+          replaceText: "",
+          current: 0,
+          total: 0,
+          coverageMessage,
+          errorMessage: null,
+        }),
+      );
+    });
+  };
+}
+
 describe("<TileFindBar />", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -146,35 +180,7 @@ describe("<TileFindBar />", () => {
 
   it("keeps its last words through a search answered at once, and says a slow one is searching", () => {
     vi.useFakeTimers();
-    const adapter = createAdapter({
-      tileInstanceId: "tile-1",
-      tileKind: "chat",
-      capabilities: FIND_ONLY,
-    });
-    registerAndOpen(adapter);
-    render(<TileFindBar tileInstanceId="tile-1" />);
-    const publish = (
-      status: TileFindStateSnapshot["status"],
-      query: string,
-      coverageMessage: string | null,
-    ): void => {
-      act(() => {
-        adapter.publish(
-          makeSnapshot({
-            requestId: 1,
-            status,
-            capabilities: FIND_ONLY,
-            query,
-            matchCase: false,
-            replaceText: "",
-            current: 0,
-            total: 0,
-            coverageMessage,
-            errorMessage: null,
-          }),
-        );
-      });
-    };
+    const publish = renderChatBarWithPublisher();
     publish("partial", "need", "Older notes are not searched.");
     act(() => {
       vi.advanceTimersToNextFrame();
@@ -197,6 +203,25 @@ describe("<TileFindBar />", () => {
       vi.advanceTimersByTime(150);
     });
     expect(screen.getByText("Searching")).toBeTruthy();
+  });
+
+  it("says it is searching although the search keeps reporting", () => {
+    vi.useFakeTimers();
+    const publish = renderChatBarWithPublisher();
+    publish("partial", "need", "Older notes are not searched.");
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+
+    for (let report = 0; report < 3; report += 1) {
+      publish("searching", "needle", null);
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
+    }
+
+    expect(screen.getByText("Searching")).toBeTruthy();
+    expect(screen.queryByText("Older notes are not searched.")).toBeNull();
   });
 
   it("renders searching, ready, partial, unavailable, error, and no-match states", () => {
