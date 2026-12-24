@@ -1706,7 +1706,7 @@ describe("sandbox setup Settings boundary", () => {
     });
     await act(() => answered);
 
-    expect(screen.getByText("The setup changed")).toBeTruthy();
+    expect(screen.getByText("Setup changed")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Discard and reload" }),
     ).toBeTruthy();
@@ -5836,6 +5836,24 @@ describe("the setup's repositories", () => {
     expect(actionsButton(widget)).toBeTruthy();
   });
 
+  it("shows a repository being added on one platform as Adding over its removal from the other", async () => {
+    const adding = { ...linux, approved: [widget], running: [] };
+    const dropping = { ...linux, approved: [], running: [widget] };
+    serveBoth(adding, dropping);
+    const client = queryClient();
+    renderSettings(client);
+
+    await screen.findByRole("tab", { name: "Windows" });
+    const listed = await repositoryRow(widget);
+    expect(within(listed).getByText("Adding")).toBeTruthy();
+    expect(actionsButton(widget)).toBeTruthy();
+
+    serveBoth({ ...adding, running: [widget] }, dropping);
+    await rereadSettings(client);
+    expect(within(listed).getByText("Removing")).toBeTruthy();
+    expect(actionsButton(widget)).toBeNull();
+  });
+
   function EditablePage() {
     const setup = useSandboxSetupTab(environmentId);
     return (
@@ -6322,7 +6340,7 @@ describe("the setup's repositories", () => {
       await rereadSettings(client);
       pressEnter();
       expect(scriptText(editor)).not.toBe("npm ci");
-      expect(screen.queryByText("The setup changed")).toBeNull();
+      expect(screen.queryByText("Setup changed")).toBeNull();
       await waitFor(() => expect(saveButton().disabled).toBe(false));
       fireEvent.click(saveButton());
       await act(() => callsReach(() => callsOf("edit").length > 0));
@@ -6461,6 +6479,66 @@ describe("the setup's repositories", () => {
         { os: "windows", baseVersionId: windowsVersion },
       ],
     });
+  });
+
+  it("reads every failed read again on one Retry", async () => {
+    const failure = { status: 500, body: { statusCode: 500 } };
+    const settingsReads = () => {
+      const windows = callsOf("settings").filter(isWindowsRequest).length;
+      return { linux: callsOf("settings").length - windows, windows };
+    };
+    serveBoth(linux, linux);
+    const client = queryClient();
+    renderSettings(client);
+    await screen.findByRole("tab", { name: "Windows" });
+
+    state.accountResponses.set("settings", failure);
+    state.accountResponses.set("windows-settings", failure);
+    state.buildsReply = "unavailable";
+    await rereadSettings(client);
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    const settingsBefore = settingsReads();
+    const buildsBefore = state.buildListCalls.length;
+
+    serveBoth(linux, linux);
+    state.buildsReply = "ok";
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    await waitFor(() =>
+      expect(screen.queryByText("Could not load setup.")).toBeNull(),
+    );
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(settingsReads()).toEqual({
+      linux: settingsBefore.linux + 1,
+      windows: settingsBefore.windows + 1,
+    });
+    expect(state.buildListCalls).toHaveLength(buildsBefore + 1);
+  });
+
+  it("shows no error for a failed read of a platform whose setup is off", async () => {
+    serve("settings", platformBody(linux));
+    serve("windows-settings", {
+      ...platformBody(linux),
+      setup: { enabled: false, turnOnCount: 4 },
+    });
+    const client = queryClient();
+    renderSettings(client);
+    await repositoryRow(both);
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const windowsReads = callsOf("settings").filter(isWindowsRequest).length;
+
+    state.accountResponses.set("windows-settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    await rereadSettings(client);
+
+    expect(callsOf("settings").filter(isWindowsRequest)).toHaveLength(
+      windowsReads + 1,
+    );
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(await repositoryRow(both)).toBeTruthy();
   });
 
   it("does not ask for a script while a platform's settings are still loading", async () => {

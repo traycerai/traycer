@@ -86,8 +86,8 @@ function repositoryRows(
       undefined,
     );
   for (const { approved } of versions) place(approved, "Included", undefined);
-  for (const { added } of versions) place(added, "Adding", undefined);
   for (const { removed } of versions) place(removed, "Removing", undefined);
+  for (const { added } of versions) place(added, "Adding", undefined);
   // Reversed, so the first platform that failed is the one a row opens.
   for (const { platform, approved, removed } of versions.toReversed())
     if (approvedSetupFailed(platform))
