@@ -111,7 +111,6 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *   of agents' own metrics alone.
  * - `?surface=tile` draws the tile; its width is the page's. `two` draws it
  *   for two people side by side, each with an app of their own.
- * - `?role=viewer` a person who may only look.
  * - `?answers=loading` nothing is answered; `new` a task with no work yet;
  *   `failed` the work figures never arrive; `lagging` they are behind;
  *   `long` 500 more items were delivered today; `longReason` every report is
@@ -513,7 +512,7 @@ else negotiateDashboardHost(DASHBOARD_METHODS);
 const CONTEXT = emptyWorkspaceContext({
   epicId: DASHBOARD_EPIC_ID,
   title: DASHBOARD_TASK_TITLE,
-  permissionRole: PARAMS.get("role") === "viewer" ? "viewer" : "editor",
+  permissionRole: "editor",
 });
 /** A new task began this morning. */
 const TASK_CREATED_AT =

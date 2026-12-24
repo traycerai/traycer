@@ -9,12 +9,13 @@ import { Button } from "@/components/ui/button";
 import { undoKey } from "@/hooks/factory-dashboard/use-dashboard-change-writes";
 import { useTaskAgentName } from "@/hooks/factory-dashboard/use-task-agent-name";
 import {
+  isCopiedLayout,
   noticeSentence,
   undoLabel,
   undoRequestNote,
 } from "@/lib/factory-dashboard/dashboard-notice";
 
-/** What an agent changed that nobody asked for, and the way to put it back. */
+/** What changed that nobody here asked for, and the way to put it back. */
 export function ChangeNotice(props: {
   readonly surface: ChangeSurface;
   readonly notice: FactoryDashboardNotice;
@@ -46,13 +47,24 @@ export function ChangeNotice(props: {
       data-testid="dashboard-change-notice"
     >
       <p className="min-w-0 flex-1 text-ui-sm text-pretty wrap-anywhere">
-        <AgentLabel client={client} epicId={epicId} agentId={agentId} starts />{" "}
-        {noticeSentence(notice, openTabId)}
+        {isCopiedLayout(notice) ? (
+          "A layout was copied here from another task."
+        ) : (
+          <>
+            <AgentLabel
+              client={client}
+              epicId={epicId}
+              agentId={agentId}
+              starts
+            />{" "}
+            {noticeSentence(notice, openTabId)}
+          </>
+        )}
         {notice.undoable
           ? null
           : " The dashboard changed since, so this can no longer be undone."}
       </p>
-      {surface.canAsk ? (
+      {surface.asksBy === "request" ? (
         <Button
           type="button"
           variant="underlined"

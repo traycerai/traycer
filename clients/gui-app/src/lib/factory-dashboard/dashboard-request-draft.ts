@@ -2,6 +2,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { dashboardRequestIdsInContent } from "@traycer/protocol/common/dashboard-request-mention";
 import type { FactoryDashboardRequest } from "@traycer/protocol/host/factory-dashboard";
 import {
+  buildQuoteBlockquote,
   normalizedQuoteLines,
   quoteParagraphNode,
 } from "@/components/chat/quote/append-quote-to-draft";
@@ -42,6 +43,31 @@ export function dashboardRequestBlocks(input: {
       content: [chip, { type: "text", text: ` ${first}` }],
     },
     ...rest.map(quoteParagraphNode),
+  ];
+}
+
+/**
+ * The person's note for an agent whose computer keeps no requests, under a
+ * quotation of what it is about. The title is an agent's own words, so it
+ * stays inside the quotation.
+ */
+export function dashboardNoteBlocks(input: {
+  /** `null` for the whole dashboard. */
+  readonly chart: { readonly title: string; readonly widgetId: string } | null;
+  readonly windowDays: number;
+  readonly note: string;
+}): readonly JsonContent[] {
+  const { chart, note, windowDays } = input;
+  const subject =
+    chart === null
+      ? "Task dashboard"
+      : `Task dashboard · ${chart.title} (widget ID: ${chart.widgetId})`;
+  return [
+    buildQuoteBlockquote({
+      text: `${subject} · ${String(windowDays)} days`,
+      fenceLanguage: null,
+    }),
+    ...normalizedQuoteLines(note).map(quoteParagraphNode),
   ];
 }
 

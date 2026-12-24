@@ -9,7 +9,8 @@ export function ConfirmMenuItem(props: {
   readonly label: string;
   readonly confirmLabel: string;
   readonly testId: string;
-  readonly onConfirm: () => void;
+  /** `null` turns the entry off. */
+  readonly onConfirm: (() => void) | null;
 }): ReactNode {
   const { confirmLabel, label, onConfirm, testId } = props;
   const [armed, setArmed] = useState(false);
@@ -17,6 +18,7 @@ export function ConfirmMenuItem(props: {
     <>
       <DropdownMenuItem
         variant={armed ? "destructive" : "default"}
+        disabled={onConfirm === null}
         data-testid={testId}
         // A double click and a held key are one press.
         onClick={(event) => {
@@ -28,7 +30,7 @@ export function ConfirmMenuItem(props: {
         onBlur={() => setArmed(false)}
         onSelect={(event) => {
           if (armed) {
-            onConfirm();
+            onConfirm?.();
             return;
           }
           event.preventDefault();

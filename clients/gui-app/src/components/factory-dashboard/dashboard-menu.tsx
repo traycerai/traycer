@@ -1,11 +1,6 @@
-import {
-  Fragment,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { Fragment, useRef, type ReactNode, type RefObject } from "react";
 import { Ellipsis } from "lucide-react";
+import { ConfirmMenuItem } from "@/components/factory-dashboard/changes/confirm-menu-item";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -20,6 +15,7 @@ import {
 
 /** What the open tab lets a person do to it. */
 export interface DashboardTabMenuActions {
+  readonly tabId: string;
   readonly onRename: () => void;
   /** `null` at that end of the row. */
   readonly onMoveLeft: (() => void) | null;
@@ -118,7 +114,15 @@ export function DashboardMenu(props: DashboardMenuProps): ReactNode {
                 onSelect={tab.onRename}
               />,
               <MoveTab key="move" tab={tab} />,
-              <RemoveTab key="remove" onRemove={tab.onRemove} />,
+              // By its tab: a second press never removes another one, which
+              // took the place of the tab the first press was on.
+              <ConfirmMenuItem
+                key={`remove ${tab.tabId}`}
+                label="Remove tab"
+                confirmLabel="Click again to remove"
+                testId="dashboard-remove-tab"
+                onConfirm={tab.onRemove}
+              />,
             ],
     },
     {
@@ -243,46 +247,5 @@ function MoveTab(props: { readonly tab: DashboardTabMenuActions }): ReactNode {
         </DropdownMenuItem>
       </DropdownMenuSubContent>
     </DropdownMenuSub>
-  );
-}
-
-/**
- * Removes on the second press, and says so on the first. The state is the
- * menu's content's own, so closing the menu forgets the first press.
- */
-function RemoveTab(props: {
-  readonly onRemove: (() => void) | null;
-}): ReactNode {
-  const { onRemove } = props;
-  const [armed, setArmed] = useState(false);
-  return (
-    <>
-      <DropdownMenuItem
-        variant={armed ? "destructive" : "default"}
-        disabled={onRemove === null}
-        data-testid="dashboard-remove-tab"
-        // A double click and a held key are one press.
-        onClick={(event) => {
-          if (event.detail > 1) event.preventDefault();
-        }}
-        onKeyDown={(event) => {
-          if (event.repeat) event.preventDefault();
-        }}
-        onBlur={() => setArmed(false)}
-        onSelect={(event) => {
-          if (armed) {
-            onRemove?.();
-            return;
-          }
-          event.preventDefault();
-          setArmed(true);
-        }}
-      >
-        {armed ? "Click again to remove" : "Remove tab"}
-      </DropdownMenuItem>
-      <span role="status" className="sr-only">
-        {armed ? "Click again to remove" : ""}
-      </span>
-    </>
   );
 }

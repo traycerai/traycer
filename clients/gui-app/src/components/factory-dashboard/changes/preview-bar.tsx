@@ -52,7 +52,7 @@ export function PreviewBar(props: {
           .join(" "),
       ]}
       actions={
-        surface.canAsk ? (
+        surface.asksBy === "request" ? (
           <>
             <BarButton
               label="Discard"

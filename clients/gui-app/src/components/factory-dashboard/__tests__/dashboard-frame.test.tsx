@@ -275,6 +275,20 @@ describe("removing a tab", () => {
         act(() => screen.getByRole("menuitem", { name: "Rename tab" }).focus());
       },
     },
+    {
+      how: "an agent removes the tab and the menu is another one's",
+      leave: async (dashboard: RenderedTaskDashboard) => {
+        await dashboard.agentChanges((current) => ({
+          ...current,
+          tabs: current.tabs.filter((tab) => tab.tabId !== "work"),
+        }));
+        await screen.findByRole("tab", {
+          name: "Overview",
+          selected: true,
+          hidden: true,
+        });
+      },
+    },
   ])("forgets the first press once $how", async ({ leave }) => {
     const dashboard = await open(BUILT_IN_TABS, "work");
     await openMenu(dashboard);

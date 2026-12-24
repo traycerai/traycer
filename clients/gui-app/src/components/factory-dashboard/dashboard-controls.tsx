@@ -99,6 +99,7 @@ export function DashboardControls(props: DashboardControlsProps): ReactNode {
           edits === null
             ? null
             : {
+                tabId: tab.tabId,
                 onRename: props.onRename,
                 onMoveLeft: at === 0 ? null : () => edits.move(tab, at - 1),
                 onMoveRight:

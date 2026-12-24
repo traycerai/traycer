@@ -34,6 +34,11 @@ export function noticeForTab(input: {
   );
 }
 
+/** The only change by a person that gets a notice: it was made elsewhere. */
+export function isCopiedLayout(notice: FactoryDashboardNotice): boolean {
+  return notice.actor.kind === "person";
+}
+
 function removesTab(item: NoticeItem): boolean {
   return item.action === "removed" && item.widgetId === null;
 }
@@ -117,6 +122,7 @@ function restOfRemovedTabs(items: readonly NoticeItem[]): string | null {
 
 /** The one Undo of a set, which puts all of it back. */
 export function undoLabel(notice: FactoryDashboardNotice): string {
+  if (isCopiedLayout(notice)) return "Undo";
   switch (notice.items.length) {
     case 1:
       return "Undo";
@@ -134,6 +140,8 @@ export function undoRequestNote(
   agentName: string | null,
   openTabId: string,
 ): string {
+  if (isCopiedLayout(notice))
+    return `Put the dashboard back as it was before a layout was copied here from another task on ${changeDay(notice.at)}.`;
   const agent = agentName === null ? "an agent" : `agent ${agentName}`;
   return `Put back what ${agent} changed: it ${noticeSentence(notice, openTabId)}`;
 }

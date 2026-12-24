@@ -198,6 +198,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/epic-canvas/zoom-controls/zoom-controls.tsx": 9,
   // The search box's Escape (clears a non-empty query; not a registered chord).
   "gui-app/src/components/epics/epics-list-panel.tsx": 1,
+  // Enter with Ctrl or Cmd sends the form; a named key on a focused field,
+  // not a registered chord.
+  "gui-app/src/components/factory-dashboard/changes/change-form.tsx": 1,
   // Escape collapses an expanded desktop composer sheet; a named non-printable
   // key, not a registered chord (Mod+Shift+E uses chordFromEventCtrlAware).
   "gui-app/src/components/home/composer/composer-shell.tsx": 2,

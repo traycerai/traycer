@@ -6,6 +6,8 @@ import type { PreviewMark } from "@/lib/factory-dashboard/dashboard-preview";
 /** "Added by Release notes, Dec 21", in its parts. */
 export interface ChartLastChange {
   readonly did: string;
+  /** It came with a layout copied here from another task, not by an agent. */
+  readonly copied: boolean;
   readonly agentId: string | null;
   readonly at: number;
 }

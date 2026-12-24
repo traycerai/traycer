@@ -16,7 +16,10 @@ import {
   resizeChartEdit,
   type ChartEdit,
 } from "@/lib/factory-dashboard/dashboard-chart-edits";
-import { lastChangeOfChart } from "@/lib/factory-dashboard/dashboard-notice";
+import {
+  isCopiedLayout,
+  lastChangeOfChart,
+} from "@/lib/factory-dashboard/dashboard-notice";
 import {
   previewMarks,
   type PreviewMark,
@@ -38,7 +41,10 @@ export function useChartChanges(surface: ChangeSurface): ChartChanges {
   );
   // While a preview waits the tab is as it would look, and asks as a whole.
   const picks =
-    form !== null && form.about.kind !== "newTab" && preview === null;
+    form !== null &&
+    form.about.kind !== "newTab" &&
+    surface.asksBy !== null &&
+    preview === null;
   return {
     marks,
     formField: selection.field,
@@ -59,7 +65,7 @@ function chartActions(
   surface: ChangeSurface,
   widgetId: string,
 ): ChartMenuActions | null {
-  const { canAsk, canEdit, dashboard, open, selection, writes } = surface;
+  const { asksBy, canEdit, dashboard, open, selection, writes } = surface;
   const { preview, tab } = open;
   const widget = tab.effective.find((entry) => entry.widgetId === widgetId);
   if (widget === undefined) return null;
@@ -70,7 +76,7 @@ function chartActions(
   return {
     widget,
     onChange:
-      canAsk && preview === null
+      asksBy !== null && preview === null
         ? () =>
             selection.begin(
               blankForm({
@@ -93,6 +99,7 @@ function chartActions(
         ? null
         : {
             did: last.did,
+            copied: isCopiedLayout(last.notice),
             agentId: last.notice.actor.agentId,
             at: last.notice.at,
           },

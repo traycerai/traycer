@@ -48,6 +48,11 @@ export interface DashboardChangesHost extends DashboardHostFixture {
     edits: readonly FactoryDashboardPersonEdit[],
     items: FactoryDashboardNotice["items"],
   ) => void;
+  /** A person copied another task's layout to this one, from there. */
+  readonly layoutCopied: (
+    edits: readonly FactoryDashboardPersonEdit[],
+    items: FactoryDashboardNotice["items"],
+  ) => void;
   /** Another person changes the dashboard, from their own app. */
   readonly personEdits: (edits: readonly FactoryDashboardPersonEdit[]) => void;
   /** Another person answers a preview, from their own app. */
@@ -117,6 +122,27 @@ export function createDashboardChangesHost(input: {
       layoutVersion: dashboard.layoutVersion + 1,
       tabs: [...tabs],
     }));
+  const changeUnasked = (
+    actor: FactoryDashboardNotice["actor"],
+    edits: readonly FactoryDashboardPersonEdit[],
+    items: FactoryDashboardNotice["items"],
+  ): void => {
+    const before = host.dashboard().tabs;
+    const next = edits.reduce(applyEdit, before);
+    const changeSetId = `set-${String(sets.size + 1)}`;
+    sets.set(changeSetId, {
+      before,
+      after: asLeft(next, tabsTouched(before, next)),
+    });
+    saveTabs(next);
+    host.change((dashboard) => ({
+      ...dashboard,
+      notices: [
+        { changeSetId, at: Date.now(), actor, items, undoable: true },
+        ...dashboard.notices,
+      ],
+    }));
+  };
   const answer = (
     action: "keep" | "discard",
     requestId: string,
@@ -223,29 +249,10 @@ export function createDashboardChangesHost(input: {
         previews: [...dashboard.previews, preview],
       }));
     },
-    agentEdits: (agentId, edits, items) => {
-      const before = host.dashboard().tabs;
-      const next = edits.reduce(applyEdit, before);
-      const changeSetId = `set-${String(sets.size + 1)}`;
-      sets.set(changeSetId, {
-        before,
-        after: asLeft(next, tabsTouched(before, next)),
-      });
-      saveTabs(next);
-      host.change((dashboard) => ({
-        ...dashboard,
-        notices: [
-          {
-            changeSetId,
-            at: Date.now(),
-            actor: { kind: "bot", agentId },
-            items,
-            undoable: true,
-          },
-          ...dashboard.notices,
-        ],
-      }));
-    },
+    agentEdits: (agentId, edits, items) =>
+      changeUnasked({ kind: "bot", agentId }, edits, items),
+    layoutCopied: (edits, items) =>
+      changeUnasked({ kind: "person", agentId: null }, edits, items),
     personEdits: (edits) =>
       saveTabs(edits.reduce(applyEdit, host.dashboard().tabs)),
     answer: (action, requestId) => void answer(action, requestId),

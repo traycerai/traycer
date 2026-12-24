@@ -17,6 +17,7 @@ import {
 import { useNowMs } from "@/components/settings/panels/host-settings-panel-hooks";
 import { ChartChangesContext } from "@/components/factory-dashboard/changes/chart-changes-context";
 import { DashboardChanges } from "@/components/factory-dashboard/changes/dashboard-changes";
+import type { AsksBy } from "@/components/factory-dashboard/changes/use-change-surface";
 import { useChartChanges } from "@/components/factory-dashboard/changes/use-chart-changes";
 import { DashboardControls } from "@/components/factory-dashboard/dashboard-controls";
 import { DashboardSandboxDetail } from "@/components/factory-dashboard/dashboard-sandbox-detail";
@@ -41,7 +42,7 @@ import {
 } from "@/hooks/factory-dashboard/use-dashboard-edits";
 import { useTaskDashboard } from "@/hooks/factory-dashboard/use-task-dashboard";
 import { useSandboxReturn } from "@/hooks/factory-dashboard/use-sandbox-return";
-import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useNarrowerThan } from "@/hooks/ui/use-narrower-than";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -168,9 +169,7 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
   const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const keepFocus = useKeepFocus(root);
-  const editor = isEditableRole(useEpicPermissionRole());
-  const canAsk =
-    useHostSupportsMethod(hostId, "host.factory.dashboard.request") && editor;
+  const asksBy = useAsksBy(hostId, tab.tabId);
   const setFilter = useCallback(
     (labels: readonly FactoryWorkLabel[] | null) =>
       setFilters((current) => ({ ...current, [tab.tabId]: labels })),
@@ -221,7 +220,8 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
     open,
     selection,
     writes: useDashboardChangeWrites({ client: props.client, epicId }),
-    canAsk,
+    asksBy,
+    windowDays: range.windowDays,
     canEdit: props.edits !== null,
     onLeave: props.onLeave,
   };
@@ -229,7 +229,7 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
   const { adding, ask, askForTab, askWith, changing } = useAskForms({
     selection,
     open,
-    canAsk,
+    asksBy,
     full: row.length >= FACTORY_DASHBOARD_TABS_MAX,
   });
   // The row's own edits are of the tabs as saved. While a preview adds one, a
@@ -348,11 +348,22 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
   );
 }
 
+function useAsksBy(hostId: string, openTabId: string): AsksBy {
+  const requests = useHostMethodSupport(
+    hostId,
+    "host.factory.dashboard.request",
+  );
+  const editor = isEditableRole(useEpicPermissionRole());
+  if (!editor) return null;
+  if (requests === true) return "request";
+  return requests === false && openTabId === "work" ? "draft" : null;
+}
+
 /** The ways to open the form that asks an agent; `null` for who may not. */
 function useAskForms(input: {
   readonly selection: DashboardSelection;
   readonly open: DashboardRowTab;
-  readonly canAsk: boolean;
+  readonly asksBy: AsksBy;
   /** The dashboard holds as many tabs as it can. */
   readonly full: boolean;
 }): {
@@ -363,10 +374,10 @@ function useAskForms(input: {
   readonly askForTab: (() => void) | null;
   readonly askWith: ((note: string) => void) | null;
 } {
-  const { canAsk, full, open, selection } = input;
+  const { asksBy, full, open, selection } = input;
   const { begin } = selection;
   // A preview is answered before its charts are asked about.
-  const asksOfCharts = canAsk && open.preview === null;
+  const asksOfCharts = asksBy !== null && open.preview === null;
   const askWith = useMemo(
     () =>
       asksOfCharts
@@ -377,10 +388,10 @@ function useAskForms(input: {
   const adding = selection.form?.about.kind === "newTab";
   return {
     adding,
-    changing: selection.selecting && !adding,
-    ask: canAsk ? () => begin(formForTab(open)) : null,
+    changing: selection.selecting && !adding && asksBy !== null,
+    ask: asksBy !== null ? () => begin(formForTab(open)) : null,
     askForTab:
-      canAsk && !full
+      asksBy === "request" && !full
         ? () => begin(blankForm({ kind: "newTab", copyOf: null }))
         : null,
     askWith,

@@ -29,6 +29,12 @@ export type RequestPhase =
  */
 export const REQUEST_ANSWER_GRACE_MS = 15_000;
 
+/**
+ * A run that a request began is on record a moment before the request is
+ * marked sent. Only one older than this is work the agent had already.
+ */
+export const EARLIER_RUN_MS = 30_000;
+
 /** `null` for a request with nothing to say to this person. */
 export function requestPhase(
   request: FactoryDashboardRequest,
@@ -48,7 +54,8 @@ export function requestPhase(
       return inDraft ? "unsent" : null;
     case "sent": {
       if (working)
-        return runStartedAt !== null && runStartedAt < request.updatedAt
+        return runStartedAt !== null &&
+          request.updatedAt - runStartedAt > EARLIER_RUN_MS
           ? "queued"
           : "working";
       const quietSince = Math.max(request.updatedAt, idleSince ?? 0);
@@ -110,7 +117,7 @@ export function requestedChartTitle(
 
 /** Nothing records what the person asked to see, which an agent can start. */
 export function asksForMissingMetric(reason: string): boolean {
-  return /\b(?:not?|n't|never|nobody|nothing)\b[^.]*\b(?:record|report|measur|track|collect)/iu.test(
+  return /(?:\b(?:not?|never|nobody|nothing)|n['’]t)\b[^.]*\b(?:record|report|measur|track|collect)/iu.test(
     reason,
   );
 }

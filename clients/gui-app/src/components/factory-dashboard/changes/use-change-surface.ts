@@ -7,6 +7,14 @@ import type { DashboardRowTab } from "@/lib/factory-dashboard/dashboard-preview"
 import type { HostRpcRegistry } from "@/lib/host";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 
+/**
+ * How the open tab's form reaches an agent. By `request` there are previews to
+ * keep and changes to undo too. A computer from before requests has the words
+ * put in the agent's chat as a `draft`, for Work, the one tab an agent can
+ * change there. `null` for a viewer, and until the computer has said.
+ */
+export type AsksBy = "request" | "draft" | null;
+
 /** What everything about a change to the open tab reads. */
 export interface ChangeSurface {
   readonly epicId: string;
@@ -17,8 +25,8 @@ export interface ChangeSurface {
   readonly open: DashboardRowTab;
   readonly selection: DashboardSelection;
   readonly writes: DashboardChangeWrites;
-  /** The person may ask an agent, keep, discard and undo. */
-  readonly canAsk: boolean;
+  readonly asksBy: AsksBy;
+  readonly windowDays: number;
   /** The person may change a chart on their own. */
   readonly canEdit: boolean;
   /** Leaves the dashboard for a chat; `null` in the tile, which stays. */

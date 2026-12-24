@@ -163,9 +163,9 @@ function drawsBars(widget: ChartMenuActions["widget"]): boolean {
 }
 
 function LastChange(props: { readonly change: ChartLastChange }): ReactNode {
-  const { agentId, at, did } = props.change;
+  const { agentId, at, copied, did } = props.change;
   const name = useTaskAgentName(agentId) ?? "an agent";
-  return `${did} by ${name}, ${changeDay(at)}`;
+  return `${did} ${copied ? "with a copied layout" : `by ${name}`}, ${changeDay(at)}`;
 }
 
 function ArrangeChart(props: {

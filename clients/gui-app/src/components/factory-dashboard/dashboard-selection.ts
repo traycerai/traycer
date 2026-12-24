@@ -24,8 +24,10 @@ export interface DashboardFormStart {
   readonly note: string | null;
   /** Whom it goes to; `null` offers one. */
   readonly agentId: string | null;
-  /** The answered request this one takes the place of. */
+  /** The answered request this one takes the place of, on its own tab only. */
   readonly replaces: {
+    /** `null` for one about a new tab, which is over every tab. */
+    readonly tabId: string | null;
     readonly requestId: string;
     readonly action: "cancel" | "discard";
   } | null;
@@ -66,6 +68,15 @@ export function pickedChart(
   openTabId: string,
 ): Extract<DashboardFormAbout, { readonly kind: "widget" }> | null {
   return about.kind === "widget" && about.tabId === openTabId ? about : null;
+}
+
+/** What the form takes the place of, were it sent with this tab open. */
+export function replacedRequest(
+  form: DashboardFormStart,
+  openTabId: string,
+): DashboardFormStart["replaces"] {
+  const tabId = form.about.kind === "newTab" ? null : openTabId;
+  return form.replaces?.tabId === tabId ? form.replaces : null;
 }
 
 export function useDashboardSelection(): DashboardSelection {
@@ -142,7 +153,11 @@ export function formForTab(open: DashboardRowTab): DashboardFormStart {
   return {
     ...blankForm(about),
     agentId,
-    replaces: { requestId, action: "discard" },
+    replaces: {
+      tabId: open.saved ? open.tab.tabId : null,
+      requestId,
+      action: "discard",
+    },
   };
 }
 
@@ -165,12 +180,17 @@ export function formForRequest(
   request: FactoryDashboardRequest,
   note: string,
   title: string,
+  openTabId: string,
 ): DashboardFormStart {
   const { about, agentId, requestId } = request;
   return {
     about: formAbout(about, title),
     note,
     agentId,
-    replaces: { requestId, action: "cancel" },
+    replaces: {
+      tabId: about.kind === "newTab" ? null : openTabId,
+      requestId,
+      action: "cancel",
+    },
   };
 }

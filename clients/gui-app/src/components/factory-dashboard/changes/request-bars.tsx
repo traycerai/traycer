@@ -106,6 +106,7 @@ function RequestBar(props: RequestBarProps): ReactNode {
         request,
         note,
         requestedChartTitle(request, dashboard.tabs),
+        surface.open.tab.tabId,
       ),
     );
   const chatId = drafted === null ? agentId : drafted.chatId;

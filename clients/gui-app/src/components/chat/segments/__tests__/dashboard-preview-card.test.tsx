@@ -1,0 +1,249 @@
+import {
+  notifyManager,
+  QueryClientProvider,
+  type QueryClient,
+} from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import type { FactoryDashboardPersonEdit } from "@traycer/protocol/host/factory-dashboard";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
+import type { DashboardChangesHost } from "@/components/factory-dashboard/__tests__/dashboard-changes-fixture";
+
+const mocks = vi.hoisted(() => ({
+  host: null as DashboardChangesHost | null,
+  role: "editor" as PermissionRole | null,
+  openTile: vi.fn<(intent: TileOpenIntent) => void>(),
+}));
+
+// The card reads where it is from the open task: these stand in for it.
+vi.mock("@/hooks/use-epic-store", () => ({
+  useMaybeEpicStore: () => "epic-dashboard",
+}));
+vi.mock("@/hooks/epic/use-epic-session-host-id", async () => {
+  const { DASHBOARD_HOST_ID } =
+    await import("@/components/factory-dashboard/__tests__/dashboard-host-fixture");
+  return { useEpicSessionHostId: () => DASHBOARD_HOST_ID };
+});
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => mocks.host?.client ?? null,
+}));
+vi.mock("@/lib/epic-selectors", () => ({
+  useEpicPermissionRole: () => mocks.role,
+}));
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => ({ openTile: mocks.openTile }),
+}));
+
+import { DashboardPreviewCard } from "@/components/chat/segments/dashboard-preview-card";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { createAppQueryClient } from "@/lib/query-client";
+import { createDashboardChangesHost } from "@/components/factory-dashboard/__tests__/dashboard-changes-fixture";
+import {
+  BUILT_IN_TABS,
+  builtInTab,
+  DASHBOARD_METHODS,
+  negotiateDashboardHost,
+} from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
+import { DASHBOARD_EPIC_ID } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
+
+const HIDE_TOKENS: FactoryDashboardPersonEdit[] = builtInTab("usage")
+  .effective.filter((widget) => widget.widgetId === "tokens")
+  .map((widget) => ({
+    op: "putWidget",
+    tabId: "usage",
+    widget: { ...widget, layout: { ...widget.layout, hidden: true } },
+  }));
+
+let host: DashboardChangesHost;
+let queryClient: QueryClient;
+
+function card() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <EpicViewTabContext value="view-1">
+        <DashboardPreviewCard
+          requestId="request-1"
+          fallback={<p>ordinary tool row</p>}
+        />
+      </EpicViewTabContext>
+    </QueryClientProvider>
+  );
+}
+
+async function requested(): Promise<void> {
+  const create = host.handlers["host.factory.dashboard.request"];
+  if (create === undefined) throw new Error("no request handler");
+  await create({
+    action: "create",
+    epicId: DASHBOARD_EPIC_ID,
+    operationId: "operation-1",
+    about: { kind: "tab", tabId: "usage" },
+    note: "Hide tokens",
+    agentId: "agent-canvas",
+  });
+}
+
+function button(name: string): HTMLElement {
+  return screen.getByRole("button", { name });
+}
+
+function queryButton(name: string): HTMLElement | null {
+  return screen.queryByRole("button", { name });
+}
+
+async function waiting(): Promise<void> {
+  await screen.findByText("Preview of Usage is ready");
+}
+
+async function readAgain(): Promise<void> {
+  await act(async () => {
+    await queryClient.invalidateQueries();
+  });
+}
+
+beforeEach(async () => {
+  mocks.role = "editor";
+  mocks.openTile.mockClear();
+  queryClient = createAppQueryClient();
+  negotiateDashboardHost(DASHBOARD_METHODS);
+  host = createDashboardChangesHost({ tabs: BUILT_IN_TABS, overrides: {} });
+  mocks.host = host;
+  await requested();
+});
+
+afterEach(() => {
+  cleanup();
+  queryClient.clear();
+});
+
+describe("the preview card in the chat", () => {
+  it("says what waits and offers to open, keep or discard it", async () => {
+    host.preview("request-1", HIDE_TOKENS);
+    render(card());
+    await waiting();
+
+    expect(screen.getByText("1 chart hidden")).toBeDefined();
+    expect(button("Open preview")).toBeDefined();
+    expect(button("Keep")).toBeDefined();
+    expect(button("Discard")).toBeDefined();
+  });
+
+  it("opens the dashboard on the tab the preview touches", async () => {
+    host.preview("request-1", HIDE_TOKENS);
+    render(card());
+    await waiting();
+
+    fireEvent.click(button("Open preview"));
+
+    expect(mocks.openTile).toHaveBeenCalledOnce();
+    expect(mocks.openTile.mock.calls[0][0]).toMatchObject({
+      node: { epicId: DASHBOARD_EPIC_ID, dashboardTabId: "usage" },
+    });
+  });
+
+  it.each([
+    { press: "Keep", state: "kept", said: "You kept this dashboard preview" },
+    {
+      press: "Discard",
+      state: "discarded",
+      said: "You discarded this dashboard preview",
+    },
+  ])("answers it with $press", async ({ press, state, said }) => {
+    host.preview("request-1", HIDE_TOKENS);
+    render(card());
+    await waiting();
+
+    fireEvent.click(button(press));
+
+    await screen.findByText(said);
+    expect(host.request("request-1").state).toBe(state);
+    expect(queryButton("Keep")).toBeNull();
+    expect(queryButton("Discard")).toBeNull();
+  });
+
+  it("says it no longer waits once it was answered elsewhere", async () => {
+    host.preview("request-1", HIDE_TOKENS);
+    render(card());
+    await waiting();
+
+    host.answer("keep", "request-1");
+    await readAgain();
+
+    await screen.findByText("This dashboard preview is no longer waiting");
+    expect(queryButton("Keep")).toBeNull();
+  });
+
+  it("offers no Keep once the dashboard changed under the preview", async () => {
+    host.preview("request-1", HIDE_TOKENS);
+    render(card());
+    await waiting();
+
+    host.personEdits([{ op: "renameTab", tabId: "usage", title: "Usage" }]);
+    await readAgain();
+
+    await screen.findByText(
+      "The dashboard changed after this preview was made, so it can no longer be kept.",
+    );
+    expect(queryButton("Keep")).toBeNull();
+    expect(button("Discard")).toBeDefined();
+  });
+
+  it("gives a person who may not edit neither Keep nor Discard", async () => {
+    mocks.role = null;
+    host.preview("request-1", HIDE_TOKENS);
+    render(card());
+    await waiting();
+
+    expect(button("Open preview")).toBeDefined();
+    expect(queryButton("Keep")).toBeNull();
+    expect(queryButton("Discard")).toBeNull();
+  });
+
+  it("shows a preview made after the dashboard was last read", async () => {
+    const earlier = render(card());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    earlier.unmount();
+    host.preview("request-1", HIDE_TOKENS);
+
+    render(card());
+
+    await waiting();
+  });
+
+  it("sends one write for two quick presses on Keep", async () => {
+    host.preview("request-1", HIDE_TOKENS);
+    render(card());
+    await waiting();
+    const release = host.holdWrites();
+    const keep = button("Keep");
+    const held: Array<() => void> = [];
+    notifyManager.setScheduler((callback) => {
+      held.push(callback);
+    });
+
+    try {
+      await act(async () => {
+        fireEvent.click(keep);
+        fireEvent.click(keep);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(host.writes()).toContain("keep"));
+      release();
+    } finally {
+      notifyManager.setScheduler((callback) => setTimeout(callback, 0));
+      for (const callback of held) callback();
+    }
+
+    // Counted once the first write has settled: a second would be here by now.
+    await screen.findByText("You kept this dashboard preview");
+    expect(host.writes()).toEqual(["create", "keep"]);
+  });
+});
