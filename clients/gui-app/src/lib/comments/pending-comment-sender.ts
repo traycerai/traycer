@@ -173,6 +173,14 @@ function livePushedThreads(
     : null;
 }
 
+function isInPushedList({ epicId, artifactId, threadId }: Delivery): boolean {
+  return (
+    livePushedThreads(epicId, artifactId)?.some(
+      (thread) => thread.threadId === threadId,
+    ) === true
+  );
+}
+
 /** Whether the task's server can save comments with no box open. */
 export function savesInBackground(epicId: string): boolean {
   return readPeer(epicId, null) !== null;
@@ -372,9 +380,11 @@ export function retryPendingComment(threadId: string): void {
 }
 
 /**
- * Takes the thread list a surface shows. A comment that is in it is removed
- * here, whatever its state: the list's own thread is on screen from then on.
- * One that it should have by now may have been deleted.
+ * Takes the thread list a surface shows. A saved comment that is in it is
+ * removed here: the list's own thread is on screen from then on. One that it
+ * should have by now may have been deleted. A comment that is not saved yet
+ * stays pending while it is listed: a server also lists what it has only
+ * queued, and can still turn down.
  */
 export function settleListedComments(
   pending: readonly PendingComment[],
@@ -385,9 +395,9 @@ export function settleListedComments(
     const { epicId, ids } = comment.request;
     const { threadId } = ids;
     const delivery = deliveries.get(threadId);
-    if (threads.some((thread) => thread.threadId === threadId))
-      settle(epicId, threadId);
-    else if (delivery !== undefined)
+    if (threads.some((thread) => thread.threadId === threadId)) {
+      if (comment.status.state === "saved") settle(epicId, threadId);
+    } else if (delivery !== undefined)
       void removeIfDeleted(delivery, requestOf(delivery, comment));
   }
 }
@@ -497,11 +507,12 @@ function isUnsettled(delivery: Delivery): boolean {
 
 /**
  * Follows the comment while it is pending, so it is finished with no surface
- * mounted: a pushed list that has it settles it, a regained connection or a
- * newer server sends it, and removing it from the store ends everything.
+ * mounted: a pushed list that has it once it is saved settles it, a regained
+ * connection or a newer server sends it, and removing it from the store ends
+ * everything.
  */
 function watch(delivery: Delivery): () => void {
-  const { epicId, threadId, artifactId } = delivery;
+  const { epicId, threadId } = delivery;
   const onConnectionChange = (): void => {
     if (!delivery.waiting) return;
     const wasConnected = delivery.connected;
@@ -514,10 +525,8 @@ function watch(delivery: Delivery): () => void {
     }),
     subscribeNegotiatedManifests(onConnectionChange),
     subscribeToRegisteredEpics(getOpenEpicRegistry(), [epicId], () => {
-      const listed = livePushedThreads(epicId, artifactId)?.some(
-        (thread) => thread.threadId === threadId,
-      );
-      if (listed === true) settle(epicId, threadId);
+      if (readStatus(delivery)?.state === "saved" && isInPushedList(delivery))
+        settle(epicId, threadId);
       else onConnectionChange();
     }),
   ];
@@ -662,6 +671,10 @@ function onAnswer(
     response.board.sha256After !== insertion?.sha256After
   )
     stamp?.disown();
+  if (isInPushedList(delivery)) {
+    settle(delivery.epicId, threadId);
+    return;
+  }
   settleBoard(delivery);
   setStatus(delivery, { state: "saved" });
   recordCreated(delivery);
@@ -773,8 +786,6 @@ function onFailure(delivery: Delivery, error: unknown, hostId: string): void {
   }
   showChecking(delivery);
   scheduleResend(delivery);
-  const entry = readPendingComment(delivery.epicId, delivery.threadId);
-  if (entry !== null) void refreshList(delivery, entry.request);
 }
 
 function waitForConnection(delivery: Delivery): void {

@@ -86,9 +86,9 @@ interface PendingCommentState {
 }
 
 /**
- * Comments shown from the press until the thread list has them, for the app's
- * lifetime. `lib/comments/pending-comment-sender.ts` saves them; removing an
- * entry here ends its sending.
+ * Comments from the press until they are saved and the thread list has them,
+ * for the app's lifetime. `lib/comments/pending-comment-sender.ts` saves them;
+ * removing an entry here ends its sending.
  */
 export const usePendingCommentStore = create<PendingCommentState>((set) => ({
   byEpicId: {},

@@ -20,8 +20,8 @@ function withPendingThreads(
 /**
  * An artifact's resolved thread list with its pending comments added. Every
  * surface that resolves a list passes it through here, so each shows a comment
- * from the press on. A pending comment the list already has is dropped from
- * the store: the list's thread takes its place in the same render.
+ * from the press on. The list's own thread takes a pending comment's place in
+ * the same render, and the comment stays pending until it is saved.
  */
 export function useThreadsWithPending(
   epicId: string,

@@ -649,12 +649,33 @@ describe("a pending comment with no surface mounted", () => {
     expect(status(threadId)).toEqual({ state: "saved" });
   });
 
-  it("is removed when the pushed list has its thread", async () => {
+  it("stays while only listed, and leaves in the step that answers its send", async () => {
+    const { reads } = await showPolledList();
+    const held = createDeferred<CreateCommentThreadResponse>();
+    session.answer = () => held.promise;
     const threadId = await press();
     await advance(0);
-
     pushThreads([entry(threadId).thread]);
+    expect(status(threadId)).toEqual({ state: "saving" });
+
+    held.resolve(answerSaved(session.sends[0].request));
+    await advance(0);
     expect(readPendingComment(EPIC_ID, threadId)).toBeNull();
+    await advance(WINDOW_MS);
+    expect(reads).toEqual([]);
+    expect(session.sends).toHaveLength(1);
+  });
+
+  it("goes on being sent on the usual schedule while listed and unanswered", async () => {
+    session.answer = answerLost;
+    const started = Date.now();
+    const threadId = await press();
+    pushThreads([entry(threadId).thread]);
+
+    await advance(52_000);
+    expect(session.sends.map((send) => send.at - started)).toEqual([
+      0, 2_000, 7_000, 22_000, 52_000,
+    ]);
   });
 });
 
@@ -715,7 +736,7 @@ describe("an answer that comes late", () => {
 });
 
 describe("reading the list again after a save", () => {
-  it("reads once after a lost answer, then at 0, 1, 3 and 10 s after the save", async () => {
+  it("reads nothing for a lost answer, only at 0, 1, 3 and 10 s after the save", async () => {
     const { reads } = await showPolledList();
     session.answer = answerLost;
     await press();
@@ -723,7 +744,7 @@ describe("reading the list again after a save", () => {
     session.answer = answerSaved;
 
     await advance(60_000);
-    expect(reads.map((at) => Math.round(at / 1_000))).toEqual([0, 2, 3, 5, 12]);
+    expect(reads.map((at) => Math.round(at / 1_000))).toEqual([2, 3, 5, 12]);
   });
 
   it("stops reading once the comment is listed", async () => {

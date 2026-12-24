@@ -10,7 +10,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { useEffect, useRef, type ReactNode } from "react";
+import { Profiler, useEffect, useRef, type ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
@@ -28,6 +28,7 @@ import { CanvasCommentPointPins } from "@/components/canvas-artifact/canvas-comm
 import {
   disposeBridges,
   realBridge,
+  textSelection,
 } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
 import { CommentSidebar } from "@/components/comments/comment-sidebar";
 import { FrameCommentPins } from "@/components/comments/frame-comment-pins";
@@ -35,9 +36,16 @@ import { ThreadAnchorHoverPopover } from "@/components/comments/thread-anchor-ho
 import { FileCommentContext } from "@/components/epic-canvas/document-preview/file-comment-context";
 import { PdfComments } from "@/components/epic-canvas/pdf-preview/pdf-comments";
 import PptxPreview from "@/components/epic-canvas/pptx-preview/pptx-preview";
+import {
+  useEpicLaneCommentThreads,
+  useEpicLaneCommentThreadsDroppedAt,
+} from "@/hooks/comments/use-lane-comment-threads";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import type { ElementStamper } from "@/lib/comments/element-stamp";
+import { savePendingComment } from "@/lib/comments/pending-comment-sender";
 import {
   answerError,
+  answerLost,
   answerSaved,
   ARTIFACT_ID,
   closeCommentSession,
@@ -56,6 +64,11 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import {
+  readPendingComment,
+  usePendingCommentStore,
+  type PendingComment,
+} from "@/stores/comments/pending-comment-store";
 import {
   composerEditorAt,
   createDeferred,
@@ -499,5 +512,223 @@ describe("the hover preview", () => {
     expect(
       screen.getByRole("button", { name: "Open thread" }).textContent,
     ).toContain("Needs attention");
+  });
+});
+
+/** The sidebar as the comments panel mounts it, fed by the task's pushed list. */
+function TaskSidebar() {
+  return (
+    <CommentSidebar
+      epicId={EPIC_ID}
+      hostClient={session.client}
+      artifactType="canvas"
+      artifactId={ARTIFACT_ID}
+      laneThreads={useEpicLaneCommentThreads(ARTIFACT_ID)}
+      laneDroppedAt={useEpicLaneCommentThreadsDroppedAt()}
+      commentRoomAvailability={{ kind: "available" }}
+      anchorPositions={{ positions: new Map() }}
+      currentUserId="viewer"
+      canModerate
+      onActivateThread={() => undefined}
+    />
+  );
+}
+
+function pushThreads(threads: readonly CommentThreadWire[]): void {
+  act(() => {
+    getOpenEpicRegistry()
+      .peek(EPIC_ID)
+      ?.store.setState({
+        recordsTransportStatus: "open",
+        commentThreads: { byArtifactId: { [ARTIFACT_ID]: threads } },
+      });
+  });
+}
+
+const sidebarCards = () =>
+  document.querySelectorAll('[data-slot="comment-thread-card"]');
+
+/** Opens the one card, which then shows the comment's text and its actions. */
+function openOnlyCard(threadId: string): Element {
+  act(() => {
+    useCommentThreadsStore.getState().setActiveThread(EPIC_ID, threadId);
+  });
+  expect(sidebarCards()).toHaveLength(1);
+  return sidebarCards()[0];
+}
+
+const cardButtons = () =>
+  Array.from(sidebarCards()[0].querySelectorAll("button"), (button) =>
+    button.textContent.trim(),
+  );
+
+describe("a comment that is listed before its save is answered", () => {
+  /** A comment on an element whose file does not have its id yet. */
+  async function pressOnElementWithoutId(): Promise<PendingComment> {
+    const stamper: ElementStamper = {
+      stamp: () =>
+        Promise.resolve({
+          insertion: () =>
+            Promise.resolve({
+              insert: {
+                boardPath: "index.html",
+                servedSha256: SHA,
+                startTagOffset: 6,
+                tagName: "p",
+              },
+              sha256After: "b".repeat(64),
+            }),
+          disown: () => undefined,
+        }),
+      isInFile: () => Promise.resolve(false),
+    };
+    const saved = await savePendingComment(
+      EPIC_ID,
+      pendingDraft({
+        anchor: {
+          kind: "element",
+          artboard: "index.html",
+          elementId: null,
+          label: "p",
+        },
+        selection: textSelection(null, { tid: null, marker: 6 }),
+      }),
+      CONTENT,
+      stamper,
+    );
+    if (saved === null || saved === "page-changed")
+      throw new Error("the comment was not taken");
+    const pending = readPendingComment(EPIC_ID, saved.threadId);
+    if (pending === null) throw new Error("no pending comment");
+    return pending;
+  }
+
+  it.each([
+    {
+      list: "pushed",
+      unanswered: answerLost,
+      show: async (threads: readonly CommentThreadWire[]) => {
+        pushThreads(threads);
+        await advance(0);
+      },
+    },
+    {
+      list: "polled",
+      unanswered: answerError("E_IDEMPOTENCY_OUTCOME_UNKNOWN"),
+      show: async (threads: readonly CommentThreadWire[]) => {
+        session.list = () => ({ threads: [...threads] });
+        await advance(60_000);
+      },
+    },
+  ])(
+    "keeps its text when it is then refused and leaves the $list list",
+    async ({ unanswered, show }) => {
+      session.answer = unanswered;
+      const { thread } = await pressOnElementWithoutId();
+      renderInTask(<TaskSidebar />);
+      await advance(0);
+      await show([thread]);
+      expect(sidebarCards()).toHaveLength(1);
+
+      session.answer = answerError("E_COMMENT_BOARD_STALE");
+      await advance(30_000);
+      await show([]);
+
+      const card = openOnlyCard(thread.threadId);
+      expect(card.textContent).toContain("Needs attention");
+      expect(card.textContent).toContain(
+        "This comment could not be confirmed.",
+      );
+      expect(cardButtons()).toEqual(
+        expect.arrayContaining(["Retry", "Discard"]),
+      );
+      expect(cardButtons()).not.toContain("Edit");
+    },
+  );
+
+  it("gives its card the listed comment's actions once the send is answered", async () => {
+    const held = createDeferred<CreateCommentThreadResponse>();
+    session.answer = () => held.promise;
+    const { thread } = await pressComment({});
+    renderInTask(<TaskSidebar />);
+    pushThreads([thread]);
+    await advance(0);
+    openOnlyCard(thread.threadId);
+    expect(cardButtons()).not.toContain("Reply");
+
+    held.resolve(answerSaved(session.sends[0].request));
+    await advance(0);
+
+    expect(readPendingComment(EPIC_ID, thread.threadId)).toBeNull();
+    expect(sidebarCards()).toHaveLength(1);
+    expect(cardButtons()).toContain("Reply");
+  });
+
+  it("says it could not be confirmed after 10 minutes, and Discard leaves the listed comment", async () => {
+    const { thread } = await pressComment({});
+    renderInTask(<TaskSidebar />);
+    pushThreads([thread]);
+
+    await advance(10 * 60_000);
+
+    const card = openOnlyCard(thread.threadId);
+    expect(card.textContent).toContain("This comment could not be confirmed.");
+    expect(cardButtons()).toEqual(expect.arrayContaining(["Retry", "Discard"]));
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    await advance(0);
+
+    expect(usePendingCommentStore.getState().byEpicId[EPIC_ID]).toBeUndefined();
+    expect(sidebarCards()).toHaveLength(1);
+    expect(sidebarCards()[0].textContent).not.toContain("confirmed");
+    expect(cardButtons()).toContain("Reply");
+  });
+
+  it("is one card and one pin in every render from the press to past the answer", async () => {
+    const held = createDeferred<CreateCommentThreadResponse>();
+    session.answer = () => held.promise;
+    const shown: string[] = [];
+    const record = () =>
+      shown.push(
+        `${sidebarCards().length} card, ${document.querySelectorAll("[data-comment-pin]").length} pin`,
+      );
+    renderInTask(
+      <Profiler id="surfaces" onRender={record}>
+        <TaskSidebar />
+        <CanvasCommentPointPins
+          scope={{
+            epicId: EPIC_ID,
+            artifactId: ARTIFACT_ID,
+            artifactTitle: "Canvas",
+            artifactType: "canvas",
+            hostId: "host-1",
+            viewTabId: "tab-1",
+          }}
+          page="p1"
+          viewport={{ x: 0, y: 0, zoom: 1 }}
+        />
+      </Profiler>,
+    );
+    await advance(0);
+    const before = shown.length;
+
+    const { thread } = await act(() =>
+      pressComment({
+        anchor: {
+          kind: "canvas-point",
+          page: "p1",
+          x: 1,
+          y: 2,
+          label: "Point",
+        },
+      }),
+    );
+    await advance(0);
+    pushThreads([thread]);
+    await advance(0);
+    held.resolve(answerSaved(session.sends[0].request));
+    await advance(60_000);
+
+    expect(new Set(shown.slice(before))).toEqual(new Set(["1 card, 1 pin"]));
   });
 });

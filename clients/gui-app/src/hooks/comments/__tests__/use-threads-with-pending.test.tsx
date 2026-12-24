@@ -59,14 +59,14 @@ describe("useThreadsWithPending", () => {
     expect(renderThreads(null).result.current).toBeNull();
   });
 
-  it.each<PendingCommentStatus>([
-    { state: "saving" },
-    { state: "checking", unsent: false },
-    { state: "saved" },
-    { state: "failed", reason: "unconfirmed" },
+  it.each<{ readonly status: PendingCommentStatus; readonly kept: boolean }>([
+    { status: { state: "saving" }, kept: true },
+    { status: { state: "checking", unsent: false }, kept: true },
+    { status: { state: "saved" }, kept: false },
+    { status: { state: "failed", reason: "unconfirmed" }, kept: true },
   ])(
-    "drops a $state comment once listed, showing its thread once throughout",
-    async (status) => {
+    "shows the thread of a listed $status.state comment once, keeping it pending: $kept",
+    async ({ status, kept }) => {
       const pending = await pressComment({});
       const { threadId } = pending.request.ids;
       act(() => {
@@ -92,7 +92,7 @@ describe("useThreadsWithPending", () => {
 
       view.rerender({ threads: saved });
 
-      expect(readPendingComment(EPIC_ID, threadId)).toBeNull();
+      expect(readPendingComment(EPIC_ID, threadId) !== null).toBe(kept);
       expect(view.result.current).toBe(saved);
       expect(new Set(shown)).toEqual(new Set([1]));
     },
