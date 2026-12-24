@@ -9,6 +9,7 @@ import {
 } from "@traycer/protocol/host/sandbox-control";
 import {
   SandboxCapacityWait,
+  SandboxHeldCapacityWait,
   SandboxStartCapacityWait,
 } from "@/components/hosts/sandbox-capacity-wait";
 import { useSandboxWaitCanceller } from "@/hooks/sandboxes/use-sandbox-wait-canceller";
@@ -253,6 +254,8 @@ export function SandboxSetupLine(props: {
   readonly actions: SandboxSetupLineActions;
   /** Only an undispatched send with exclusive ownership can be withdrawn. */
   readonly withdrawalAllowed?: boolean;
+  /** A wait for room has one Cancel, which also withdraws the message. */
+  readonly waitCancelWithdraws?: boolean;
   readonly harnessId?: GuiHarnessId;
   readonly notSentMessage?: string | undefined;
 }): ReactNode {
@@ -281,6 +284,7 @@ export function SandboxSetupLine(props: {
         name={props.name}
         summary={props.facts.capacityWaitSummary}
         terminalOnly={props.facts.terminalOnly}
+        waitCancelWithdraws={props.waitCancelWithdraws === true}
         withdrawalAllowed={props.withdrawalAllowed}
         onCancel={actions.onCancel}
         onWaitCancelled={actions.onWaitCancelled}
@@ -356,17 +360,44 @@ export function SandboxSetupLine(props: {
 /**
  * The wait's Cancel also withdraws the terminal request once cancellation
  * succeeds. Without that capability the local action withdraws only the
- * terminal request. A message keeps its separate withdrawal action.
+ * terminal request. A message keeps its separate withdrawal action, except
+ * in its own chat (`waitCancelWithdraws`).
  */
 function SandboxCapacityWaitLine(props: {
   readonly name: string;
   readonly summary: SandboxSummary;
   readonly terminalOnly: boolean;
+  readonly waitCancelWithdraws: boolean;
   readonly withdrawalAllowed: boolean | undefined;
   readonly onCancel: (() => void) | null;
   readonly onWaitCancelled: SandboxSetupLineActions["onWaitCancelled"];
 }): ReactNode {
   const waitCancels = useSandboxWaitCanceller() !== null;
+  let wait: ReactNode;
+  if (props.waitCancelWithdraws && props.withdrawalAllowed === false)
+    // A press would end the wait and leave the message pending.
+    wait = <SandboxHeldCapacityWait cancel={null} />;
+  else if (waitCancels && (props.terminalOnly || props.waitCancelWithdraws))
+    wait = (
+      <SandboxStartCapacityWait
+        summary={props.summary}
+        onCancelled={props.onWaitCancelled}
+      />
+    );
+  else
+    wait = (
+      <>
+        <SandboxCapacityWait summary={props.summary} />
+        <LineButton
+          label={capacityWaitCancelLabel(
+            props.terminalOnly,
+            props.withdrawalAllowed,
+          )}
+          testId="sandbox-setup-cancel"
+          onClick={props.onCancel}
+        />
+      </>
+    );
   return (
     <SandboxSetupLineFrame
       expanded
@@ -385,24 +416,7 @@ function SandboxCapacityWaitLine(props: {
     >
       {/* muted-fill-ok: the line renders on the composer/chat canvas, not a raised surface */}
       <div className="mx-auto flex w-full min-w-0 flex-wrap items-center gap-2 rounded-md border border-border/60 bg-muted/30 p-3 text-ui-xs text-muted-foreground wrap-anywhere">
-        {props.terminalOnly && waitCancels ? (
-          <SandboxStartCapacityWait
-            summary={props.summary}
-            onCancelled={props.onWaitCancelled}
-          />
-        ) : (
-          <>
-            <SandboxCapacityWait summary={props.summary} />
-            <LineButton
-              label={capacityWaitCancelLabel(
-                props.terminalOnly,
-                props.withdrawalAllowed,
-              )}
-              testId="sandbox-setup-cancel"
-              onClick={props.onCancel}
-            />
-          </>
-        )}
+        {wait}
       </div>
     </SandboxSetupLineFrame>
   );

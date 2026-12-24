@@ -1,31 +1,40 @@
 import { v4 as uuidv4 } from "uuid";
-import { afterChatTileComposing } from "@/components/chat/composer/composer-composition";
+import { closeHostList } from "@/components/composer/use-sandbox-staging";
 import { handOverComposerFocus } from "@/lib/composer/composer-focus-handover";
-import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
-import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
+import { ownValue } from "@/lib/own-value";
+import {
+  draftOwnerLifetimeCurrent,
+  subscribeDraftOwnerLifetime,
+} from "@/lib/persist/draft-owner";
+import { endOpeningSend } from "@/lib/sandboxes/opening-send-ending";
+import {
+  afterOpeningComposed,
+  openingTilePlace,
+  replaceOpeningTile,
+} from "@/lib/sandboxes/opening-tile-place";
+import { readReturnedStartPageDraft } from "@/lib/sandboxes/take-returned-draft";
+import {
+  closeEmptyNewBotBox,
+  useNewConversationModalOpenStore,
+  type NewConversationModalOpenRequest,
+} from "@/stores/epics/new-conversation-modal-open-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { addTypedToChatDraft } from "@/stores/home/pending-task-stores";
 import {
   dropOpeningSend,
+  markReturnedDraftSeen,
   readOpeningSend,
+  returnsToOpeningTask,
   useOpeningSendStore,
   type OpeningSend,
 } from "@/stores/sandboxes/opening-send-store";
 import {
   readPendingSandboxSend,
   usePendingSandboxSendStore,
+  type PendingSandboxSend,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
-
-/**
- * Runs `then` once no word is being composed in the box of the chat's opening
- * tile. Whatever takes that box away waits here, in the order it asked.
- */
-export function afterOpeningComposed(chatId: string, then: () => void): void {
-  const opening = readOpeningSend(chatId);
-  if (opening === null) then();
-  else afterChatTileComposing(opening.instanceId, then);
-}
 
 /**
  * The first message was taken by `chat`'s computer: what was typed meanwhile
@@ -50,101 +59,101 @@ export function deliverOpeningSend(chat: {
   handOverComposerFocus(chatId);
   const tile = openingTilePlace(opening);
   if (tile !== null)
-    useEpicCanvasStore
-      .getState()
-      .replacePublishedChatTileInTab(
-        tile.tabId,
-        tile.paneId,
-        opening.instanceId,
-        {
-          type: "chat",
-          id: chatId,
-          instanceId: uuidv4(),
-          name: tile.name,
-          hostId,
-        },
-      );
+    replaceOpeningTile(tile, {
+      type: "chat",
+      id: chatId,
+      instanceId: uuidv4(),
+      hostId,
+    });
   dropOpeningSend(chatId);
 }
 
 /**
  * Follows each opening's held send, whichever window drives it: one that was
  * delivered hands its opening over to the chat, and one that ended with no
- * chat takes the opening and its tile with it. An opening is recorded once its
- * send is held.
+ * chat ends it. An opening is recorded once its send is held. From then on
+ * the opening is its tile's, and goes with it.
  */
 export function followOpeningSends(): () => void {
-  settleOpeningSends();
-  return usePendingSandboxSendStore.subscribe(settleOpeningSends);
+  noteReturnedDrafts();
+  const now = usePendingSandboxSendStore.getState();
+  settleOpeningSends(now, now);
+  const stops = [
+    // Before its send ends: gone by then, the draft is told from one to come.
+    useLandingDraftStore.subscribe(noteReturnedDrafts),
+    usePendingSandboxSendStore.subscribe(settleOpeningSends),
+    useEpicCanvasStore.subscribe(dropClosedNewBots),
+    useNewConversationModalOpenStore.subscribe(closeLeftHostList),
+    subscribeDraftOwnerLifetime(dropClearedOpenings),
+  ];
+  return () => stops.forEach((stop) => stop());
 }
 
-function settleOpeningSends(): void {
-  const openings = Object.entries(useOpeningSendStore.getState().byChatId);
-  for (const [chatId, { sendId }] of openings) {
-    const seen = readPendingSandboxSend(sendId);
-    if (seen !== null && seen.delivery === null) continue;
+function openings(): ReadonlyArray<[string, OpeningSend]> {
+  return Object.entries(useOpeningSendStore.getState().byChatId);
+}
+
+function noteReturnedDrafts(): void {
+  for (const [chatId, { sendId, returnedDraftSeen }] of openings())
+    if (!returnedDraftSeen && readReturnedStartPageDraft(sendId) !== null)
+      markReturnedDraftSeen(chatId);
+}
+
+/** A tile with no record leaves its pane by itself. */
+function dropClearedOpenings(): void {
+  for (const [chatId, { drafts }] of openings())
+    if (!draftOwnerLifetimeCurrent(drafts)) dropOpeningSend(chatId);
+}
+
+/** A host list asked for in a dialog goes with it: the next one opens without it. */
+function closeLeftHostList(
+  { request }: OpenRequest,
+  { request: left }: OpenRequest,
+): void {
+  if (left !== null && request?.epicId !== left.epicId)
+    closeHostList(newConversationSurfaceKey(left.epicId));
+}
+
+interface OpenRequest {
+  readonly request: NewConversationModalOpenRequest | null;
+}
+
+function dropClosedNewBots(): void {
+  for (const [chatId, opening] of openings()) {
+    const { ended } = opening;
+    if (ended === null || ended === "returning") continue;
+    if (openingTilePlace(opening) !== null) continue;
+    closeHostList(newConversationSurfaceKey(opening.epicId));
+    dropOpeningSend(chatId);
+  }
+}
+
+interface HeldSends {
+  readonly sends: Readonly<Record<string, PendingSandboxSend>>;
+}
+
+function settleOpeningSends(state: HeldSends, previous: HeldSends): void {
+  for (const [chatId, { sendId, epicId, ended }] of openings()) {
+    if (ended !== null) continue;
+    const held = ownValue(state.sends, sendId) ?? null;
+    if (held !== null && held.delivery === null) {
+      if (held.returnRequested !== undefined && returnsToOpeningTask(held))
+        closeEmptyNewBotBox(epicId, held.userId);
+      continue;
+    }
+    const last = held ?? ownValue(previous.sends, sendId) ?? null;
     afterOpeningComposed(chatId, () => {
       // It can move on while a word is composed; one delivered and forgotten
       // since was still delivered.
-      const send = readPendingSandboxSend(sendId) ?? seen;
-      if (send === null) endOpeningSend(chatId);
-      else if (send.delivery !== null)
+      const now = readPendingSandboxSend(sendId);
+      const send = now ?? last;
+      if (send !== null && send.delivery !== null)
         deliverOpeningSend({
           chatId,
           hostId: send.delivery.hostId,
           userId: send.userId,
         });
+      else if (now === null) endOpeningSend(chatId, send);
     });
   }
-}
-
-function endOpeningSend(chatId: string): void {
-  const opening = readOpeningSend(chatId);
-  if (opening === null) return;
-  const { epicId, instanceId } = opening;
-  const tile = openingTilePlace(opening);
-  if (tile !== null)
-    retireOpeningTile({
-      epicId,
-      tabId: tile.tabId,
-      paneId: tile.paneId,
-      instanceId,
-    });
-  dropOpeningSend(chatId);
-}
-
-/** Closes an opening tile that has nothing left to draw, and the Back entries that lead to it. */
-export function retireOpeningTile(tile: {
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly paneId: string;
-  readonly instanceId: string;
-}): void {
-  const { epicId, tabId, paneId, instanceId } = tile;
-  const close = (): NestedFocusTarget | null =>
-    useEpicCanvasStore
-      .getState()
-      .prepareCloseCanvasTabFocusTarget(tabId, paneId, instanceId);
-  const navigate = readNestedFocusNavigation();
-  if (navigate === null) close();
-  else navigate(epicId, tabId, close, { retiredTileInstanceId: instanceId });
-}
-
-/** Where the opening's tile is, in whichever tab it was moved to. */
-function openingTilePlace(opening: OpeningSend): {
-  readonly tabId: string;
-  readonly paneId: string;
-  readonly name: string;
-} | null {
-  const { instanceId } = opening;
-  const { canvasByTabId } = useEpicCanvasStore.getState();
-  for (const [tabId, canvas] of Object.entries(canvasByTabId)) {
-    const tile = canvas?.tilesByInstanceId[instanceId];
-    if (canvas === undefined || tile === undefined) continue;
-    const pane = collectPanes(canvas.root).find(({ tabInstanceIds }) =>
-      tabInstanceIds.includes(instanceId),
-    );
-    if (pane !== undefined) return { tabId, paneId: pane.id, name: tile.name };
-  }
-  return null;
 }

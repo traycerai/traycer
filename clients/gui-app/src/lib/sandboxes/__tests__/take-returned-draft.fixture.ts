@@ -65,7 +65,6 @@ export const MESSAGE = {
   parentId: null,
   placement: null,
   settings: PICKED_SETTINGS,
-  typed: composerDoc("second, typed"),
 };
 
 const cleanups: Array<() => unknown> = [];

@@ -950,7 +950,11 @@ describe("choosing Stop on an unclaimed send", () => {
     view.rerender(
       <QueryClientProvider client={client}>
         <PendingSandboxSendsDriver />
-        <StoppedSandboxSendReceiptStrip epicId="epic-1" tabId="tab-1" />
+        <StoppedSandboxSendReceiptStrip
+          epicId="epic-1"
+          tabId="tab-1"
+          saidInTiles={[]}
+        />
       </QueryClientProvider>,
     );
 
@@ -976,7 +980,11 @@ describe("choosing Stop on an unclaimed send", () => {
     view.rerender(
       <QueryClientProvider client={client}>
         <PendingSandboxSendsDriver />
-        <StoppedSandboxSendReceiptStrip epicId="epic-1" tabId="tab-1" />
+        <StoppedSandboxSendReceiptStrip
+          epicId="epic-1"
+          tabId="tab-1"
+          saidInTiles={[]}
+        />
       </QueryClientProvider>,
     );
     const strip = await screen.findByTestId("sandbox-stopped-line");

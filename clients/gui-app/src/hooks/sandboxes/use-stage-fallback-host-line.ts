@@ -8,8 +8,12 @@ import { stageFallbackHostLine } from "@/lib/sandboxes/sandbox-strings";
  * its chip falls back to, in the words that chip uses.
  */
 export function useStageFallbackHostLine(hostId: string | null): string {
+  return stageFallbackHostLine(useStageFallbackHostName(hostId));
+}
+
+/** The name that line has for `hostId`; `null` when it says "another host". */
+export function useStageFallbackHostName(hostId: string | null): string | null {
   const { hosts } = useHostOptions();
-  const host = findHostOption(hosts, hostId);
-  const title = host?.name ?? null;
-  return stageFallbackHostLine(title === UNNAMED_HOST_LABEL ? null : title);
+  const title = findHostOption(hosts, hostId)?.name ?? null;
+  return title === UNNAMED_HOST_LABEL ? null : title;
 }
