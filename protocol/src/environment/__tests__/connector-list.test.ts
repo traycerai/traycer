@@ -348,8 +348,9 @@ describe("connectorFailureLine", () => {
 
 // Everyone who sees the list reads this line, and the search looks in it.
 describe("connectorAddress", () => {
-  const command = (args: readonly string[]) =>
-    connectorAddress({ transport: "stdio", url: null, command: "npx", args });
+  const run = (program: string, args: readonly string[]) =>
+    connectorAddress({ transport: "stdio", url: null, command: program, args });
+  const command = (args: readonly string[]) => run("npx", args);
   const http = (url: string | null) =>
     connectorAddress({ transport: "http", url, command: null, args: [] });
 
@@ -375,6 +376,74 @@ describe("connectorAddress", () => {
       'npx -y @acme/files-mcp "/tmp/my files"',
     );
   });
+
+  it.each([
+    ["acme-mcp", ["-p", "hunter2"], "acme-mcp -p ••••"],
+    ["acme-mcp", ["-phunter2"], "acme-mcp -p••••"],
+    ["acme-mcp", ["-p=hunter2"], "acme-mcp -p=••••"],
+    ["acme-mcp", ["-P", "letmein"], "acme-mcp -P ••••"],
+    ["acme-mcp", ["-p", "open the door"], "acme-mcp -p ••••door"],
+    ["redis-cli", ["-a", "hunter2"], "redis-cli -a ••••"],
+    [
+      "sh",
+      ["-c", "mysql -u root -phunter2 db"],
+      'sh -c "mysql -u root -p•••• db"',
+    ],
+    ["npx", ["-y", "acme-mcp", "-p", "hunter2"], "npx -y acme-mcp -p ••••"],
+    ["bunx", ["acme-mcp", "-phunter2"], "bunx acme-mcp -p••••"],
+    ["npx", ["-c", "mysql -phunter2"], 'npx -c "mysql -p••••"'],
+    [
+      "npx",
+      ["-p", "a-pkg", "-p", "b-pkg", "tool", "-p", "hunter2"],
+      "npx -p a-pkg -p b-pkg tool -p ••••",
+    ],
+    [
+      "npx",
+      ["-y", "-p", "mcp-remote", "mcp-remote", "-p", "hunter2"],
+      "npx -y -p mcp-remote mcp-remote -p ••••",
+    ],
+  ])(
+    "hides the password after a one-letter option: %s %j",
+    (program, args, shown) => {
+      expect(run(program, args)).toBe(shown);
+    },
+  );
+
+  it.each([
+    ["acme-mcp", ["-p", "8080"], "acme-mcp -p 8080"],
+    ["acme-mcp", ["-p8080"], "acme-mcp -p8080"],
+    ["docker", ["run", "-p", "8080:80", "img"], "docker run -p 8080:80 img"],
+    ["acme-mcp", ["-y", "@acme/files-mcp"], "acme-mcp -y @acme/files-mcp"],
+    ["acme-mcp", ["-port", "8080"], "acme-mcp -port 8080"],
+    ["acme-mcp", ["-p", "/data/files"], "acme-mcp -p /data/files"],
+    ["acme-mcp", ["-p", "${DB_PASS}"], "acme-mcp -p ${DB_PASS}"],
+    ["acme-mcp", ["-s", "user", "-a", "all"], "acme-mcp -s user -a all"],
+    [
+      "npx",
+      ["-p", "mcp-remote", "mcp-remote", "https://mcp.acme.example/mcp"],
+      "npx -p mcp-remote mcp-remote https://mcp.acme.example/mcp",
+    ],
+    [
+      "npx",
+      ["--package", "mcp-remote", "mcp-remote"],
+      "npx --package mcp-remote mcp-remote",
+    ],
+    [
+      "npx",
+      ["-y", "-p", "mcp-remote", "mcp-remote"],
+      "npx -y -p mcp-remote mcp-remote",
+    ],
+    [
+      "npx",
+      ["--yes", "--package", "mcp-remote", "mcp-remote"],
+      "npx --yes --package mcp-remote mcp-remote",
+    ],
+  ])(
+    "shows what a one-letter option holds that is no password: %s %j",
+    (program, args, shown) => {
+      expect(run(program, args)).toBe(shown);
+    },
+  );
 
   it("shows only the host of a web address", () => {
     expect(

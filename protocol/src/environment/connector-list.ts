@@ -7,7 +7,7 @@ import {
   githubAccountRefusalLine,
   type GithubRefusalLogins,
 } from "./connector-installs";
-import { commandLine, hideSecrets } from "./custom-connector-paste";
+import { commandLine, hideSecrets, isPath } from "./custom-connector-paste";
 
 /**
  * The words of the Connectors list. The app and the dashboard draw the same
@@ -139,7 +139,11 @@ export function connectorAddress(server: {
 }): string {
   if (server.transport !== "http") {
     const command = server.command ? [server.command] : [];
-    return hideSecrets(commandLine([...command, ...server.args]), false).text;
+    const packages = packageOptions(server.command, server.args);
+    const args = server.args.map((word, at) =>
+      at < packages ? word : shownWord(server.args[at - 1] ?? "", word),
+    );
+    return hideSecrets(commandLine([...command, ...args]), false).text;
   }
   const url = server.url ?? "";
   try {
@@ -147,6 +151,71 @@ export function connectorAddress(server: {
   } catch {
     return hideSecrets(url, false).text;
   }
+}
+
+/**
+ * How many of a launcher's first words name its packages: `npx -p mcp-remote`
+ * names a package where another program's `-p` takes a password.
+ */
+function packageOptions(
+  command: string | null,
+  args: readonly string[],
+): number {
+  if (!/^(?:npx|bunx|pnpx)$/.test(command ?? "")) return 0;
+  let at = 0;
+  for (;;) {
+    const word = args[at] ?? "";
+    if (/^-(?:y|-yes)$/.test(word)) at += 1;
+    else if (/^-(?:p|-package)$/.test(word)) at += 2;
+    else return Math.min(at, args.length);
+  }
+}
+
+/** A port, a version, a package, an address or a variable's name. */
+const NOT_A_PASSWORD =
+  /^(?:(?:localhost:)?\d{1,5}(?:[.:/-]\d{1,5})*(?:\/(?:tcp|udp))?|@[\w.-]+\/[\w.@-]+|[a-z][\w.-]*@(?:latest|next|\d+\.[\w.-]+)|https?:\/\/\S+|\$\{\w+\})$/i;
+
+/**
+ * Whether a one-letter option is followed by a password. Nearly anything can be
+ * one after `-p`. The other letters often stand before a plain name.
+ */
+function isPasswordOf(option: string, value: string): boolean {
+  if (
+    value === "" ||
+    value.startsWith("-") ||
+    NOT_A_PASSWORD.test(value) ||
+    isPath(value)
+  )
+    return false;
+  return (
+    /^-[pP]$/.test(option) || (/^-[aksw]$/.test(option) && /\d/.test(value))
+  );
+}
+
+function shownValue(option: string, value: string): string {
+  const bare = value.replace(/^["']|["']$/g, "");
+  return isPasswordOf(option, bare) ? hideSecrets(bare, true).text : value;
+}
+
+/** One word of a command, without the password that a one-letter option holds. */
+function shownWord(before: string, word: string): string {
+  if (/^-\w*c$/.test(before)) return shownScript(word);
+  // `-phunter2` and `-p=hunter2`, but `-port` and `-port=8080` name an option.
+  const [, option = "", value = ""] =
+    /^(-[akpPsw]=|-[pP](?![a-z-]+(?:=|$)))(.+)$/s.exec(word) ?? [];
+  return option === ""
+    ? shownValue(before, word)
+    : option + shownValue(option.slice(0, 2), value);
+}
+
+/** A shell's `-c` script, which is one word of the command and holds several. */
+function shownScript(script: string): string {
+  let before = "";
+  return script.replace(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g, (word) => {
+    const shown = shownWord(before, word);
+    before = word;
+    return shown;
+  });
 }
 
 const HOST_START = "https://";

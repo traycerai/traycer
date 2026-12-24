@@ -129,7 +129,7 @@ function isBareSite(value: string): boolean {
  * more, but then none of its parts is a folder's plain name, and one of them
  * mixes letters and digits as no file does.
  */
-function isPath(value: string): boolean {
+export function isPath(value: string): boolean {
   if (/^(?:~|\.\.?|[A-Za-z]:)\//.test(value)) return true;
   if (!value.startsWith("/") || /[+=]/.test(value)) return false;
   return (
