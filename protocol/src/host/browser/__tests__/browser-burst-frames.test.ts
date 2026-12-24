@@ -12,7 +12,8 @@ import {
   browserScreencastV28,
   browserScreencastV29,
   browserScreencastV210,
-  BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
+  browserScreencastV211,
+  BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR,
   browserSessionsServerFrameSchema,
   browserSessionsV20,
   browserSessionsV21,
@@ -107,7 +108,7 @@ describe("browser.sessions@2.1 burst and caption frames", () => {
     expect(sessions.versions[6]?.contract).toBe(browserSessionsV26);
     expect(sessions.versions[7]?.contract).toBe(browserSessionsV27);
     expect(sessions.versions[8]?.contract).toBe(browserSessionsV28);
-    expect(screencast.latestMinor).toBe(BROWSER_SCREENCAST_PINCH_SPAN_MINOR);
+    expect(screencast.latestMinor).toBe(BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR);
     expect(screencast.versions[0]?.contract).toBe(browserScreencastV20);
     expect(screencast.versions[1]?.contract).toBe(browserScreencastV21);
     expect(screencast.versions[2]?.contract).toBe(browserScreencastV22);
@@ -119,6 +120,7 @@ describe("browser.sessions@2.1 burst and caption frames", () => {
     expect(screencast.versions[8]?.contract).toBe(browserScreencastV28);
     expect(screencast.versions[9]?.contract).toBe(browserScreencastV29);
     expect(screencast.versions[10]?.contract).toBe(browserScreencastV210);
+    expect(screencast.versions[11]?.contract).toBe(browserScreencastV211);
   });
 });
 

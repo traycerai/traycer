@@ -69,6 +69,7 @@ import {
   type FieldCarry,
   type FieldReconciliation,
   type TextFieldOperation,
+  type TextFieldRead,
   type TextFieldValue,
 } from "@/lib/browser-view/sessions/text-field-mirror";
 
@@ -719,7 +720,8 @@ export interface ScreencastController {
   readonly handleDocumentKeyUp: (event: KeyboardEvent) => void;
   /** The native `beforeinput`, which React's `onBeforeInput` never sees. */
   readonly handleBeforeInput: (event: InputEvent) => void;
-  readonly noteNavState: (url: string, loading: boolean) => void;
+  /** Answers whether the report ends a navigation. */
+  readonly noteNavState: (url: string, loading: boolean) => boolean;
   readonly abandonKeystrokes: () => void;
   readonly abandonPointers: () => void;
   readonly handleWheel: (event: WheelEvent, surface: HTMLElement) => void;
@@ -852,6 +854,13 @@ interface CapturedPointer {
   readonly element: HTMLElement;
   readonly pointerId: number;
 }
+
+/**
+ * How many field operations may be unanswered while a letter still leaves.
+ * The host holds 32 pending steps for a viewer, and a letter takes four: its
+ * down, its character, its read and its release.
+ */
+const MAX_UNANSWERED_FIELD_OPERATIONS = 6;
 
 type PointerPress = Omit<PointerClickCount, "count">;
 
@@ -1347,6 +1356,29 @@ interface PendingKey {
   readonly stamp: TypedStamp;
 }
 
+/** One press of a printable key, as the frames the page is given. */
+interface LetterKey {
+  readonly identity: string;
+  readonly down: ScreencastKeyboardInput;
+  readonly char: ScreencastKeyboardInput;
+}
+
+/**
+ * A letter sent while earlier field operations were unanswered. Its frames
+ * carry its read's `editSeq`, so the host drops them behind a refusal.
+ */
+interface LetterAhead {
+  readonly key: LetterKey;
+  readonly editSeq: number;
+  /** Its key's release, once sent. */
+  release: ResolvedKey | null;
+}
+
+interface LetterAgain {
+  readonly letter: LetterAhead;
+  readonly text: string;
+}
+
 /**
  * The non-React half of a screencast tile: the arm/disarm epoch protocol, the
  * input queues and their encoding dispatch, pointer capture, click counting,
@@ -1390,6 +1422,11 @@ export function createScreencastController(options: {
    */
   readonly readGroupedTouch: () => boolean;
   /**
+   * Whether the host drops a key whose `editSeq` is not the next operation it
+   * expects. An older host's strict frame rejects the key.
+   */
+  readonly readNumberedKeys: () => boolean;
+  /**
    * What the surface hosting this tile does with `mod+t`, or `null` where it
    * has no answer and the key belongs to the page.
    *
@@ -1424,6 +1461,7 @@ export function createScreencastController(options: {
     listeners,
     readChannelTouch,
     readGroupedTouch,
+    readNumberedKeys,
     readRequestCloseTab,
     readHostJudgesStalePress,
     readNativeTouch,
@@ -1537,6 +1575,8 @@ export function createScreencastController(options: {
   let wordRefusedAt: string | null = null;
   let mirrorReadyToSend = false;
   let lastSentEditSeq = 0;
+  // Unanswered on this stream, in the order sent.
+  let lettersAhead: LetterAhead[] = [];
   let preserveFieldOnLoss = false;
   let resumeField: {
     readonly documentToken: string;
@@ -1840,7 +1880,13 @@ export function createScreencastController(options: {
     if (input.kind !== "key") return;
     const { frame, identity } = input;
     if (frame.type === "rawKeyDown") sentKeyDowns.add(identity);
-    else if (frame.type === "keyUp") sentKeyDowns.delete(identity);
+    else if (frame.type === "keyUp") {
+      sentKeyDowns.delete(identity);
+      const letter = lettersAhead.findLast(
+        ({ key, release }) => key.identity === identity && release === null,
+      );
+      if (letter !== undefined) letter.release = input;
+    }
   };
 
   /**
@@ -2551,12 +2597,13 @@ export function createScreencastController(options: {
     mirrorReadyToSend &&
     fieldOutputBlocked();
 
+  const resumedStampOwed = (): boolean =>
+    restampResumedKeys &&
+    captureMode === "jpeg" &&
+    presentedCastSequence() === null;
+
   const shouldBufferFieldAction = (): boolean =>
-    fieldOutputBlocked() ||
-    heldFieldActions.length !== 0 ||
-    (restampResumedKeys &&
-      captureMode === "jpeg" &&
-      presentedCastSequence() === null);
+    fieldOutputBlocked() || heldFieldActions.length !== 0 || resumedStampOwed();
 
   /**
    * Whether the grant queue holds input the page must see in the order it
@@ -2773,6 +2820,10 @@ export function createScreencastController(options: {
     heldFieldActions.some(
       (action) => action.kind === "input" && isNavigationFrame(action.input),
     );
+
+  /** Whether a navigation made here has yet to be sent. */
+  const navigationWaits = (): boolean =>
+    hasQueuedNavigation() || pendingInput.some((entry) => entry.kind === "nav");
 
   /**
    * An edge: the page stops taking text (access, a lost arm, a page dialog),
@@ -3269,6 +3320,7 @@ export function createScreencastController(options: {
     switch (exit.kind) {
       case "release":
         sendFieldEdits();
+        sendHeldLettersAhead();
         probeFocus();
         flushPendingInput();
         publishFieldInput();
@@ -3361,6 +3413,102 @@ export function createScreencastController(options: {
     for (const edit of pending) {
       if (fieldOutputBlocked()) return;
       sendEdit(edit);
+    }
+  };
+
+  /**
+   * Whether a plain letter may leave while operations before it are
+   * unanswered: all of those are plain insertions, after which the page's
+   * caret stands behind the text the person saw, and the host drops the
+   * letter should one of them be refused. Anything else waits for every
+   * answer, since it was made against a caret the page has not confirmed.
+   */
+  const letterMayGoAhead = (): boolean => {
+    if (
+      !readNumberedKeys() ||
+      !isMirroring() ||
+      fieldTransportBlocked() ||
+      resumedStampOwed()
+    )
+      return false;
+    const unanswered = fieldMirror
+      .unacknowledged()
+      .filter((operation) => operation.editSeq <= lastSentEditSeq);
+    return (
+      unanswered.length !== 0 &&
+      unanswered.length < MAX_UNANSWERED_FIELD_OPERATIONS &&
+      unanswered.every(({ editSeq }) => fieldMirror.plainInsertion(editSeq))
+    );
+  };
+
+  const sendLetterAhead = (key: LetterKey, read: TextFieldRead): void => {
+    const { identity } = key;
+    const { editSeq } = read;
+    sendUnheld({ kind: "key", identity, frame: { ...key.down, editSeq } });
+    sendUnheld({ kind: "key", identity, frame: { ...key.char, editSeq } });
+    sendWireInput(read, inputChannel(read));
+    lastSentEditSeq = editSeq;
+    lettersAhead.push({ key, editSeq, release: null });
+  };
+
+  /**
+   * The letter first in the held typing, behind nothing but waits for
+   * operations already sent, and how many held actions it is.
+   */
+  const firstHeldLetter = (): {
+    readonly key: LetterKey;
+    readonly read: TextFieldRead;
+    readonly actions: number;
+  } | null => {
+    const at = heldFieldActions.findIndex(
+      (action) => action.kind !== "wait" || action.seq > lastSentEditSeq,
+    );
+    if (at < 0) return null;
+    const down = heldFieldActions.at(at);
+    const char = heldFieldActions.at(at + 1);
+    const edit = heldFieldActions.at(at + 2);
+    if (
+      down?.kind !== "input" ||
+      down.input.kind !== "key" ||
+      down.input.frame.type !== "rawKeyDown" ||
+      char?.kind !== "input" ||
+      char.input.kind !== "key" ||
+      char.input.frame.type !== "char" ||
+      edit?.kind !== "edit" ||
+      edit.seq !== lastSentEditSeq + 1 ||
+      !fieldMirror.plainInsertion(edit.seq)
+    )
+      return null;
+    const read = fieldMirror
+      .unacknowledged()
+      .find((operation) => operation.editSeq === edit.seq);
+    if (read?.kind !== "textRead") return null;
+    return {
+      key: {
+        identity: down.input.identity,
+        down: down.input.frame,
+        char: char.input.frame,
+      },
+      read,
+      actions: at + 3,
+    };
+  };
+
+  /**
+   * Held letters go ahead as new ones do: one late answer in a fast run
+   * would otherwise leave the rest of it to go one letter per answer.
+   */
+  const sendHeldLettersAhead = (): void => {
+    while (letterMayGoAhead()) {
+      const letter = firstHeldLetter();
+      if (letter === null) return;
+      heldFieldActions = heldFieldActions.slice(letter.actions);
+      sendLetterAhead(letter.key, letter.read);
+      const release = heldFieldActions.at(0);
+      if (release?.kind === "input" && isOwedRelease(release.input)) {
+        heldFieldActions = heldFieldActions.slice(1);
+        sendWireInput(release.input, inputChannel(release.input));
+      }
     }
   };
 
@@ -3883,6 +4031,75 @@ export function createScreencastController(options: {
     !fieldMirror.dropsTyping(frame, lastSentEditSeq);
 
   /**
+   * The letters sent ahead that `frame` answers. Behind a refusal the host
+   * pressed none numbered above it. They go again (`again`) only where the
+   * page shows exactly what the typing through the refused operation was to
+   * leave, in the same field, with nothing sent since that can have moved
+   * its focus: elsewhere a key the host dropped with its number would leave
+   * a hole, and one still on its way would land twice. What does not go
+   * again is `lost`, as is a refused letter that the same field does not
+   * show.
+   */
+  const answerLettersAhead = (
+    frame: TextField,
+  ): { readonly again: readonly LetterAgain[]; readonly lost: boolean } => {
+    const { refusedSeq } = frame;
+    const ahead = lettersAhead;
+    lettersAhead = [];
+    if (refusedSeq === null) {
+      lettersAhead = ahead.filter(({ editSeq }) => editSeq > frame.appliedSeq);
+      return { again: [], lost: false };
+    }
+    const unpressed = ahead.filter(({ editSeq }) => editSeq > refusedSeq);
+    if (fieldTargetChanged(frame))
+      return { again: [], lost: unpressed.length !== 0 };
+    if (!fieldMirror.showsThrough(refusedSeq, frame))
+      return {
+        again: [],
+        lost: ahead.some(({ editSeq }) => editSeq >= refusedSeq),
+      };
+    const again = unpressed.flatMap((letter): LetterAgain[] => {
+      const text = fieldMirror.insertedText(letter.editSeq);
+      return text === null ? [] : [{ letter, text }];
+    });
+    const goes =
+      again.length === unpressed.length &&
+      !textHeld() &&
+      activeArmEpoch !== null &&
+      !typingNamesNoField();
+    return goes
+      ? { again, lost: false }
+      : { again: [], lost: unpressed.length !== 0 };
+  };
+
+  /** Answers the field's value with the letters typed again at its caret. */
+  const typeLettersAgain = (
+    letters: readonly LetterAgain[],
+    initial: TextFieldValue,
+    windowStart: number,
+  ): TextFieldValue => {
+    let value = initial;
+    for (const { letter, text } of letters) {
+      const caret = value.selectionStart + text.length;
+      const after: TextFieldValue = {
+        ...value,
+        text:
+          value.text.slice(0, value.selectionStart) +
+          text +
+          value.text.slice(value.selectionEnd),
+        selectionStart: caret,
+        selectionEnd: caret,
+      };
+      const read = fieldMirror.read(value, after, windowStart);
+      if (read === null) return value;
+      sendLetterAhead(letter.key, read);
+      if (letter.release !== null) sendUnheld(letter.release);
+      value = after;
+    }
+    return value;
+  };
+
+  /**
    * What was typed into the focused field before the stream's first sample
    * waits for it (`mirrorReadyToSend`), keys and committed words alike. A
    * first sample that names a target, with that field still focused under a
@@ -3902,7 +4119,12 @@ export function createScreencastController(options: {
     !fieldMirror.awaitsNewSubscription();
 
   /** Answers the held input that still goes, taken out of the field's queue. */
-  const takeKeptInput = (frame: TextField): HeldFieldAction[] => {
+  const takeKeptInput = (
+    frame: TextField,
+    letterLost: boolean,
+  ): HeldFieldAction[] => {
+    // Typing held behind a lost letter was made against its text.
+    if (letterLost) return [];
     if (!keepsInputPastRefusal(frame) && !keepsInputBeforeFirstSample(frame))
       return [];
     const held = heldFieldActions.filter((action) => action.kind === "input");
@@ -3918,7 +4140,9 @@ export function createScreencastController(options: {
     let lost = settleResumeFocus();
     // A refusal leaves the field as the page holds it, like a new target.
     const changed = fieldTargetChanged(frame) || frame.refusedSeq !== null;
-    const keptInput = takeKeptInput(frame);
+    const ahead = answerLettersAhead(frame);
+    lost = ahead.lost || lost;
+    const keptInput = takeKeptInput(frame, ahead.lost);
     if (changed) lost = leaveFieldState(frame) || lost;
     else flushFieldSelection();
     // A notice outlives its field only into the first sample after a reset.
@@ -3941,9 +4165,14 @@ export function createScreencastController(options: {
     heldFieldActions = [...keptInput, ...heldFieldActions];
     publishField(lost || reconciliation.editConflict || keepsNotice);
     mirrorReadyToSend = true;
+    const value = typeLettersAgain(
+      ahead.again,
+      reconciliation.value,
+      frame.windowStart,
+    );
     const input = refs.imeInputRef.current;
     if (input !== null && isCoarsePointer())
-      applyFieldSnapshot(input, frame, reconciliation.value, changed);
+      applyFieldSnapshot(input, frame, value, changed);
     // A window guards a mirrored field; with none, typing names none.
     if (!isMirroring()) focusWindow = null;
     settleFocusWindow(frame, outstanding);
@@ -7168,6 +7397,38 @@ export function createScreencastController(options: {
     sendUnheld({ kind: "key", identity: key.identity, frame: key.char });
   };
 
+  /**
+   * Sends a letter typed behind unanswered ones at once. Answers whether it
+   * did: a key that did more than insert its text waits in `flushPendingKey`.
+   */
+  const typeLetterAhead = (key: PendingKey): boolean => {
+    const input = keyInput();
+    const before = beforeMirrorInput ?? mirrorValue;
+    if (
+      key.char === null ||
+      input === null ||
+      before === null ||
+      before.composingStart !== null ||
+      heldFieldActions.length !== 0 ||
+      !letterMayGoAhead()
+    )
+      return false;
+    const after = readMirrorControl(input);
+    if (insertedAtCaret(before, after) === null) return false;
+    const read = fieldMirror.read(before, after, mirrorWindowStart);
+    if (read === null) return false;
+    beforeMirrorInput = null;
+    if (fieldEditConflict) publishField(false);
+    forwardedKeyDowns.set(key.identity, key.down);
+    sendLetterAhead(
+      { identity: key.identity, down: key.down.frame, char: key.char },
+      read,
+    );
+    mirrorValue = after;
+    settleTyping({ kind: "release" });
+    return true;
+  };
+
   const flushPendingKey = (): void => {
     const key = pendingKey;
     setPendingKey(null);
@@ -7176,6 +7437,7 @@ export function createScreencastController(options: {
       flushKeyNamingNoField(key);
       return;
     }
+    if (typeLetterAhead(key)) return;
     if (
       isMirroring() &&
       fieldMirror
@@ -7891,6 +8153,7 @@ export function createScreencastController(options: {
         fieldMirror.expectNewSubscription(lastSentEditSeq);
         mirrorReadyToSend = false;
         lastSentEditSeq = 0;
+        lettersAhead = [];
       }
       // Both document revisions belong to one subscription, even when
       // the keyboard and its field survive a reconnect.
@@ -8014,6 +8277,7 @@ export function createScreencastController(options: {
       if (redials && wasStreamOpen)
         fieldMirror.expectNewSubscription(lastSentEditSeq);
       lastSentEditSeq = 0;
+      lettersAhead = [];
       // Typing under way on the stream that was lost is retired with its arm.
       // Input made while no stream was open goes once one opens, as if made
       // then.
@@ -8195,6 +8459,10 @@ export function createScreencastController(options: {
       }
     },
     noteNavState: (url, loading) => {
+      // A load can end while no stream is open to say so. A navigation still
+      // waiting here has not begun.
+      const ended =
+        !loading && (navUrl === null ? !navigationWaits() : navLoading);
       // URL and loading changes invalidate ordinary typing. A mirrored word
       // uses the host's editable offer, which it withdraws on document commit.
       // The first URL report says where the page already was.
@@ -8222,6 +8490,7 @@ export function createScreencastController(options: {
       }
       navUrl = url;
       navLoading = loading;
+      return ended;
     },
     abandonKeystrokes,
     abandonPointers: () => {
