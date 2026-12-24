@@ -1278,6 +1278,23 @@ describe("text that arrives at once", () => {
     expect(lineTexts(form)).toContain(line);
   });
 
+  it("says what a command's config held only when nothing in it was left out", () => {
+    const linesOf = (server: object) =>
+      lineTexts(
+        typed(
+          openAddForm(SERVICES),
+          JSON.stringify({ mcpServers: { acme: server } }),
+        ),
+      );
+    const runs = "Runs on this environment’s computers";
+    const command = { command: "npx", args: ["-y", "acme-mcp"] };
+    expect(linesOf(command)).toEqual([runs, "Found a command and a name"]);
+    expect(linesOf({ ...command, env: { ACME_TOKEN: KEY } })).toEqual([
+      runs,
+      "ACME_TOKEN not saved: commands can’t use keys",
+    ]);
+  });
+
   it.each([
     [`curl ${ADDRESS} -H "X-API-Key: ${KEY}"`, ADDRESS, "X-API-Key"],
     [

@@ -66,7 +66,7 @@ function CancelButton({ view }: { readonly view: ReturnView }): ReactNode {
 }
 
 /** The other ways on, for somebody whose browser trip didn't work out. */
-function TroubleMenu(props: {
+export function TroubleMenu(props: {
   readonly view: ReturnView;
   readonly onEnterCode: () => void;
 }): ReactNode {

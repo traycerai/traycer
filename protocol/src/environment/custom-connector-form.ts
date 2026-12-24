@@ -510,7 +510,9 @@ function noteWords(note: PasteNote): string {
   }
 }
 
+/** What the paste held, unless something in it is left out: that line says it. */
 function foundWords(server: PastedServer): string | null {
+  if (server.variables.length > 0) return null;
   const parts = [server.kind === "command" ? "a command" : "an address"];
   if (server.name !== "") parts.push("a name");
   if (server.key !== "") parts.push(keyWords(server.key));

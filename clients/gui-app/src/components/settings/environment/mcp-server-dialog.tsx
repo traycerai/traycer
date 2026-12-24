@@ -26,16 +26,23 @@ import {
   Dialog,
   DialogContent,
   DialogFooter,
-  DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useCustomConnectorSignIn } from "@/hooks/environment/team/use-custom-connector";
 import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-servers";
 import { cn } from "@/lib/utils";
-import { AttemptActions, ReturnCodeEntry } from "./connector-attempt";
+import {
+  AttemptActions,
+  ReturnCodeEntry,
+  TroubleMenu,
+} from "./connector-attempt";
 import { attemptPhase, attemptStatus } from "./connector-attempt-status";
 import { ConnectorLine } from "./connector-list-row";
-import { returnNotice, type ReturnView } from "./connector-return-broker";
+import {
+  returnActions,
+  returnNotice,
+  type ReturnView,
+} from "./connector-return-broker";
 import { ConnectorFormFields } from "./custom-connector-fields";
 import { TeamReadFailed } from "./team-read-failed";
 import {
@@ -158,17 +165,17 @@ export function EditConnectorDialog(
         <ConnectorForm work={work} notice={props.notice} />
       ) : (
         <>
-          <DialogHeader>
-            <DialogTitle>{formTitle(work.form)}</DialogTitle>
-          </DialogHeader>
-          {signIn.isError && !signIn.isFetching ? (
-            <TeamReadFailed
-              message="Couldn't read this connector."
-              onRetry={() => void signIn.refetch()}
-            />
-          ) : (
-            <MutedAgentSpinner />
-          )}
+          <FormTitle notice={null}>{formTitle(work.form)}</FormTitle>
+          <FormBody>
+            {signIn.isError && !signIn.isFetching ? (
+              <TeamReadFailed
+                message="Couldn't read this connector."
+                onRetry={() => void signIn.refetch()}
+              />
+            ) : (
+              <MutedAgentSpinner />
+            )}
+          </FormBody>
           <FormButtons>
             <Button type="button" variant="outline" onClick={props.onClose}>
               {WORDS.cancel}
@@ -197,7 +204,8 @@ function ConnectorDialog(props: {
       }}
     >
       <DialogContent
-        className="flex flex-col sm:max-w-md"
+        layout="banded"
+        className="flex flex-col sm:max-w-110"
         showCloseButton={false}
         aria-describedby={undefined}
         returnFocusTo={returnFocusTo}
@@ -221,6 +229,30 @@ function ConnectorForm(props: {
     case "form":
       return <FormScreen work={work} notice={notice} />;
   }
+}
+
+/** The title, with no rule under it. */
+function FormTitle(props: {
+  readonly notice: string | null;
+  readonly children: string;
+}): ReactNode {
+  return (
+    <div className="flex shrink-0 flex-col gap-2 px-5 pt-4.5">
+      <DialogTitle>{props.children}</DialogTitle>
+      {props.notice === null ? null : (
+        <p className="text-ui-sm text-muted-foreground">{props.notice}</p>
+      )}
+    </div>
+  );
+}
+
+/** What scrolls between the title and the buttons. */
+function FormBody(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <div className="flex min-h-0 min-w-0 flex-col gap-4.5 overflow-y-auto px-5 pt-4 pb-5">
+      {props.children}
+    </div>
+  );
 }
 
 /** The buttons stay side by side where a dialog's own would stack. */
@@ -258,21 +290,15 @@ function FormScreen(props: {
         work.submit(false);
       }}
     >
-      <DialogHeader>
-        <DialogTitle>{formTitle(form)}</DialogTitle>
-        {notice === null ? null : (
-          <p className="text-ui-sm text-muted-foreground">{notice}</p>
-        )}
-      </DialogHeader>
-      {/* The margin keeps the focus rings inside what scrolls. */}
-      <div className="-m-1 flex min-h-0 min-w-0 flex-col gap-4 overflow-y-auto p-1">
+      <FormTitle notice={notice}>{formTitle(form)}</FormTitle>
+      <FormBody>
         <ConnectorFormFields work={work} />
-      </div>
+      </FormBody>
       <FormButtons>
         {form.formError === null ? null : (
           <p
             role="alert"
-            className="w-full text-ui-xs text-destructive wrap-anywhere"
+            className="w-full text-[0.8125rem]/4.75 text-destructive wrap-anywhere"
           >
             {form.formError}
           </p>
@@ -281,7 +307,7 @@ function FormScreen(props: {
           <Button
             type="button"
             variant="quiet-link"
-            size="inline"
+            size="field-link"
             className="mr-auto"
             aria-disabled={waits ? true : undefined}
             onClick={() => work.submit(true)}
@@ -324,25 +350,32 @@ function WaitingForBrowser(props: {
   const notice = attempt === null || entering ? null : returnNotice(attempt);
   return (
     <>
-      <DialogHeader>
-        <DialogTitle>{formTitle(form)}</DialogTitle>
-      </DialogHeader>
-      <WaitingLine name={form.name} attempt={attempt} />
-      {notice === null ? null : (
-        <span role="alert">
-          <ConnectorLine tone="failed">{notice}</ConnectorLine>
-        </span>
-      )}
-      {entering ? (
-        <ReturnCodeEntry
-          view={attempt}
-          name={form.name}
-          onBack={() => setTyping(null)}
-        />
-      ) : (
+      <FormTitle notice={null}>{formTitle(form)}</FormTitle>
+      <FormBody>
+        <WaitingLine name={form.name} attempt={attempt} />
+        {notice === null ? null : (
+          <span role="alert">
+            <ConnectorLine tone="failed">{notice}</ConnectorLine>
+          </span>
+        )}
+        {entering ? (
+          <ReturnCodeEntry
+            view={attempt}
+            name={form.name}
+            onBack={() => setTyping(null)}
+          />
+        ) : null}
+      </FormBody>
+      {entering ? null : (
         <FormButtons>
-          {attempt === null ? (
-            <Button type="button" variant="ghost" onClick={signIn.stop}>
+          {attempt === null || phase === "opening" || phase === "waiting" ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={
+                attempt === null ? signIn.stop : returnActions(attempt).cancel
+              }
+            >
               {WORDS.cancel}
             </Button>
           ) : (
@@ -351,6 +384,12 @@ function WaitingForBrowser(props: {
               onEnterCode={() => setTyping(attempt.phase)}
             />
           )}
+          {attempt !== null && phase === "waiting" ? (
+            <TroubleMenu
+              view={attempt}
+              onEnterCode={() => setTyping(attempt.phase)}
+            />
+          ) : null}
         </FormButtons>
       )}
     </>
@@ -395,7 +434,7 @@ function Outcome(props: {
   );
   const next = nextServerLabel(work.form);
   return (
-    <div className="flex min-w-0 flex-col items-center gap-2 py-5 text-center">
+    <div className="flex min-w-0 flex-col items-center gap-2.25 px-5 py-9 text-center">
       <span
         aria-hidden
         className={cn(
@@ -411,7 +450,7 @@ function Outcome(props: {
           <Clock className="size-5.5" />
         )}
       </span>
-      <div role="status" className="flex min-w-0 flex-col gap-2">
+      <div role="status" className="flex min-w-0 flex-col gap-2.25">
         <DialogTitle size="lg" className="wrap-anywhere">
           {title}
         </DialogTitle>

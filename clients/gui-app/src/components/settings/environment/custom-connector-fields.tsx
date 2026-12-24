@@ -139,7 +139,7 @@ function Fields(props: {
   return (
     <fieldset
       disabled={props.work.busy !== null}
-      className="flex min-w-0 flex-col gap-4 empty:hidden"
+      className="flex min-w-0 flex-col gap-4.5 empty:hidden"
     >
       {props.children}
     </fieldset>
@@ -152,7 +152,7 @@ function Problem(props: {
   readonly text: string | undefined;
 }): ReactNode {
   return props.text === undefined ? null : (
-    <p id={props.id} className="text-ui-xs text-destructive">
+    <p id={props.id} className="text-[0.8125rem]/4.75 text-destructive">
       {props.text}
     </p>
   );
@@ -175,8 +175,10 @@ function AddressBox({ work, id }: FieldProps): ReactNode {
     work.submit(false);
   };
   return (
-    <div className="flex min-w-0 flex-col gap-1.5">
-      <Label htmlFor={`${id}box`}>{WORDS.box}</Label>
+    <div className="flex min-w-0 flex-col gap-1.75">
+      <Label htmlFor={`${id}box`} className="min-h-5">
+        {WORDS.box}
+      </Label>
       <Textarea
         id={`${id}box`}
         data-control="box"
@@ -199,7 +201,7 @@ function AddressBox({ work, id }: FieldProps): ReactNode {
       <div
         id={`${id}lines`}
         role="status"
-        className="flex min-w-0 flex-col gap-1 empty:hidden"
+        className="flex min-w-0 flex-col gap-1.25 empty:hidden"
       >
         {boxLines(form).map((line) => {
           const { action } = line;
@@ -207,20 +209,20 @@ function AddressBox({ work, id }: FieldProps): ReactNode {
             <div
               key={line.text}
               className={cn(
-                "flex min-w-0 items-center gap-1.5 text-ui-xs wrap-anywhere",
+                "flex min-w-0 items-center gap-1.25 text-[0.8125rem]/4.75 wrap-anywhere",
                 TONES[line.tone],
               )}
             >
               {line.busy ? <MutedAgentSpinner /> : null}
               {line.tone === "good" ? (
-                <Check aria-hidden className="size-3.5 shrink-0" />
+                <Check aria-hidden className="size-3.75 shrink-0" />
               ) : null}
               <span className="min-w-0">{line.text}</span>
               {action === null ? null : (
                 <Button
                   type="button"
                   variant="quiet-link"
-                  size="inline-xs"
+                  size="field-link"
                   className="ml-auto"
                   onClick={() =>
                     work.change(
@@ -244,8 +246,10 @@ function NameField({ work, id }: FieldProps): ReactNode {
   const { form } = work;
   const problem = form.errors.name;
   return (
-    <div className="flex min-w-0 flex-col gap-1.5">
-      <Label htmlFor={`${id}name`}>{WORDS.name}</Label>
+    <div className="flex min-w-0 flex-col gap-1.75">
+      <Label htmlFor={`${id}name`} className="min-h-5">
+        {WORDS.name}
+      </Label>
       <Input
         id={`${id}name`}
         data-control="name"
@@ -269,18 +273,18 @@ function SignInField({ work, id }: FieldProps): ReactNode {
   const problem = form.errors.signIn;
   const limit = signInLine(form, work.team);
   return (
-    <div className="flex min-w-0 flex-col gap-1.5">
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2">
+    <div className="flex min-w-0 flex-col gap-1.75">
+      <div className="flex min-h-6.5 min-w-0 flex-wrap items-center justify-between gap-x-2">
         <Label id={`${id}signIn`}>{WORDS.signIn}</Label>
         <span
           role="status"
           className={cn(
-            "flex items-center gap-1 text-ui-xs empty:hidden",
+            "flex items-center gap-1.25 text-[0.8125rem]/4.75 empty:hidden",
             status === null ? null : TONES[status.tone],
           )}
         >
           {status?.tone === "good" ? (
-            <Check aria-hidden className="size-3.5 shrink-0" />
+            <Check aria-hidden className="size-3.75 shrink-0" />
           ) : null}
           {status?.text}
         </span>
@@ -311,7 +315,7 @@ function SignInField({ work, id }: FieldProps): ReactNode {
       </RadioGroup>
       <Problem id={`${id}signInError`} text={problem} />
       {limit === null ? null : (
-        <p className="text-ui-xs text-warning-foreground">{limit}</p>
+        <p className="text-[0.8125rem]/4.75 text-warning-foreground">{limit}</p>
       )}
     </div>
   );
@@ -350,14 +354,14 @@ function KeyField({ work, id }: FieldProps): ReactNode {
   const problem = form.errors.key ?? form.errors.secret;
   const problemId = `${id}keyError`;
   return (
-    <div className="flex min-w-0 flex-col gap-1.5">
+    <div className="flex min-w-0 flex-col gap-1.75">
       {form.key.kind === "kept" ? (
         <div className="flex h-8 min-w-0 items-center justify-between gap-2 rounded-md border border-input px-2.5 text-ui-sm">
           <span className="text-muted-foreground">{WORDS.saved}</span>
           <Button
             type="button"
             variant="quiet-link"
-            size="inline-xs"
+            size="field-link"
             data-control="keyReplace"
             onClick={() => work.change(replaceSavedKey, "key")}
           >
@@ -387,7 +391,7 @@ function KeyField({ work, id }: FieldProps): ReactNode {
         />
       ) : null}
       {/* After its field, so the key comes before the link by keyboard. */}
-      <div className="order-first flex min-w-0 items-center justify-between gap-2">
+      <div className="order-first flex min-h-6.5 min-w-0 items-center justify-between gap-2">
         <Label htmlFor={form.key.kind === "typed" ? `${id}key` : undefined}>
           {WORDS.key}
         </Label>
@@ -395,7 +399,7 @@ function KeyField({ work, id }: FieldProps): ReactNode {
           <Button
             type="button"
             variant="quiet-link"
-            size="inline-xs"
+            size="field-link"
             onClick={link.press}
           >
             {link.label}
@@ -416,12 +420,12 @@ function SecretPicker(props: {
   const { choices, state, retry } = work.secrets;
   if (state === "failed")
     return (
-      <div className="flex min-w-0 items-center justify-between gap-2 text-ui-xs text-destructive">
+      <div className="flex min-w-0 items-center justify-between gap-2 text-[0.8125rem]/4.75 text-destructive">
         <span>{WORDS.secretsFailed}</span>
         <Button
           type="button"
           variant="quiet-link"
-          size="inline-xs"
+          size="field-link"
           data-control="secret"
           onClick={retry}
         >
@@ -479,7 +483,7 @@ function PasteChoice(props: {
 }): ReactNode {
   const { id, problem } = props;
   return (
-    <div className="flex min-w-0 flex-col gap-1.5">
+    <div className="flex min-w-0 flex-col gap-1.75">
       <span className="text-ui-sm font-medium">{props.title}</span>
       <RadioGroup
         aria-label={props.label}
@@ -493,7 +497,7 @@ function PasteChoice(props: {
             <label
               key={choice.value}
               htmlFor={`${id}${choice.value}`}
-              className="flex min-w-0 cursor-pointer items-center gap-2.5 px-3 py-2 not-first:border-t"
+              className="flex min-w-0 cursor-pointer items-center gap-2.5 px-3 py-2.5 not-first:border-t"
             >
               <RadioGroupItem
                 id={`${id}${choice.value}`}
@@ -579,7 +583,7 @@ function ServiceBox(props: {
         <Button
           type="button"
           variant="quiet-link"
-          size="inline-xs"
+          size="field-link"
           className="ml-auto"
           onClick={onAddAsCustom}
         >

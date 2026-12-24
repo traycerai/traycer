@@ -174,7 +174,7 @@ const buttonVariants = cva(
         // what it belongs to, and underlined at rest, because nothing else
         // there says it can be pressed.
         "quiet-link":
-          "text-muted-foreground underline underline-offset-3 hover:text-foreground",
+          "font-normal text-muted-foreground underline underline-offset-3 hover:text-foreground",
       },
       size: {
         default: DEFAULT_BUTTON_SIZE,
@@ -203,6 +203,9 @@ const buttonVariants = cva(
         inline: "h-auto gap-1 p-0",
         "inline-xs":
           "h-auto gap-1 p-0 text-ui-xs [&_svg:not([class*='size-'])]:size-3",
+        // A `quiet-link` beside a field's label or line. The padding above and
+        // below is the room to press it.
+        "field-link": "h-auto gap-1 px-0 py-1 text-[0.8125rem]/4.75",
         // `inline-xs` for a label that is a SENTENCE: a transcript notice's
         // title-and-message toggle, which must wrap on a narrow tile rather
         // than run off it. Body weight and start-aligned, because it reads as
@@ -256,7 +259,7 @@ const buttonVariants = cva(
           "h-auto min-w-0 justify-start gap-3 rounded-xl px-4 py-3 text-left",
         // The last row of a table of fields, which adds one more.
         "table-foot":
-          "h-8 w-full justify-start rounded-none px-2.5 focus-visible:ring-inset",
+          "h-auto w-full justify-start rounded-none px-2.5 py-2 text-[0.8125rem]/4.75 focus-visible:ring-inset",
         // `card-row` drawn as a chip under a message: the thread a bot's
         // conversation opened from it, two short lines in a tighter box.
         "thread-chip":
