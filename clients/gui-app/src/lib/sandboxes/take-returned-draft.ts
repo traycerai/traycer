@@ -28,9 +28,15 @@ import { moveReturnedSendToTask } from "@/stores/sandboxes/stopped-sandbox-send-
 
 /** What became of a message that desktop returned to a Start-page draft. */
 type ReturnedDraftMove =
-  /** The task's New bot draft holds it, on disk. */
+  /**
+   * The task's New bot draft holds it, on disk. A Start-page draft that was
+   * edited during the move may remain.
+   */
   | "moved"
-  /** Still in the Start-page draft alone: the New bot draft holds another message. */
+  /**
+   * In the Start-page draft: the New bot draft holds another message, or this
+   * one with a part of it edited or gone, or the account changed.
+   */
   | "occupied"
   /**
    * Still in the Start-page draft alone: it could not be saved in the New bot
@@ -38,8 +44,8 @@ type ReturnedDraftMove =
    */
   | "failed"
   /**
-   * In the Start-page draft, and in the New bot draft with `typed`: that draft
-   * was edited, or the account changed, before the save was on disk.
+   * In the Start-page draft, and in the New bot draft with `typed`, whole: that
+   * draft was edited while its save, which failed, was out.
    */
   | "both"
   /** No Start-page draft came in time. One that comes later stays there until the next call. */
@@ -56,9 +62,11 @@ const DELETE_ATTEMPTS = 3;
  * in both. On "moved" and "both" the New bot draft has `typed`; otherwise it is
  * still the caller's to keep.
  *
- * Call it once the pending send is gone: main ends that record only while the
- * Start-page draft is still there. It waits for the disk as long as main takes,
- * with no limit of its own.
+ * Call it once for each send, with no New bot box of the task open in this
+ * window: that box would not show the message, and its next key would replace
+ * it. Call it once the pending send is gone: main ends that record only while
+ * the Start-page draft is still there. It waits for the disk as long as main
+ * takes, with no limit of its own.
  */
 export async function takeReturnedDraft(message: {
   readonly sendId: string;
@@ -93,11 +101,13 @@ export async function takeReturnedDraft(message: {
   const saved =
     source !== undefined &&
     (await saveRestoredDraft(source).catch(() => false));
-  if (!draftOwnerLifetimeCurrent(lifetime)) return "both";
+  const now = placedMessageNow(newChatDraft(epicId), placed);
+  // Also after a save that reached the disk: it may be replaced there by now.
+  // An account change empties the drafts, which reads the same.
+  if (now === "replaced") return "occupied";
   if (!saved) {
     // Main deletes the draft whatever its latest edit is, so newer text stays.
-    if (newChatDraft(epicId)?.draftEditId !== placed?.draftEditId)
-      return "both";
+    if (now === "added-to") return "both";
     // Two copies could both be sent.
     modal.clearDraft(epicId, null);
     return "failed";
@@ -117,6 +127,26 @@ function newChatDraft(
   epicId: string,
 ): NewConversationModalDraftPatch | undefined {
   return useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+}
+
+/**
+ * What became of the message since it was `placed` in the New bot draft, now
+ * `draft`. "added-to" only while the draft has every placed block, side by
+ * side. Another window's first key replaces the whole draft when it had not
+ * heard of the message yet. One edited block is enough for "replaced": the
+ * caller then keeps `typed`, and text kept twice can be deleted.
+ */
+function placedMessageNow(
+  draft: NewConversationModalDraftPatch | undefined,
+  placed: NewConversationModalDraftPatch | undefined,
+): "unchanged" | "added-to" | "replaced" {
+  if (draft?.draftEditId === placed?.draftEditId) return "unchanged";
+  const blocks = draft?.content?.content ?? [];
+  const before = placed?.content?.content ?? [];
+  const whole = blocks.some((_, at) =>
+    jsonValuesEqual(blocks.slice(at, at + before.length), before),
+  );
+  return whole && before.length > 0 ? "added-to" : "replaced";
 }
 
 function withTyped(draft: LandingDraftTab, typed: JsonContent): JsonContent {
@@ -159,7 +189,8 @@ function draftShown(draftId: string): Promise<void> {
 /**
  * Deletes the Start-page draft while it is still what was moved: text changed
  * there since, or work on its way into it, is in no other draft. A deletion
- * that main could not save leaves the row and says nothing.
+ * that main could not save leaves the row and says nothing. Main may finish
+ * such a deletion later by itself, whatever the draft holds by then.
  */
 async function deleteReturnedDraft(moved: LandingDraftTab): Promise<void> {
   for (let attempt = 1; stillAsMoved(moved); attempt += 1) {

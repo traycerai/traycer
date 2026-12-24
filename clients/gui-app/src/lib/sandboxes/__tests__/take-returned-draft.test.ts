@@ -14,6 +14,7 @@ import {
   SIGNED_IN_BINDING,
   TARGET,
   USER,
+  beside,
   cleanUp,
   during,
   everyState,
@@ -310,32 +311,73 @@ describe("taking a returned message into its task's New bot draft", () => {
     ]);
   });
 
-  it.each(["this window", "another window"] as const)(
-    "keeps text %s typed in the New bot draft while a save that fails is out",
-    async (typist) => {
+  it.each([
+    {
+      save: "fails",
+      edit: "replaced in this window",
+      typist: "this window",
+      newer: composerDoc("newer"),
+      move: "occupied",
+      startPage: [DRAFT],
+    },
+    {
+      save: "fails",
+      edit: "replaced in another window",
+      typist: "another window",
+      newer: composerDoc("newer"),
+      move: "occupied",
+      startPage: [DRAFT],
+    },
+    {
+      save: "fails",
+      edit: "added below the message",
+      typist: "this window",
+      newer: paragraphs(FIRST, "second, typed", "newer"),
+      move: "both",
+      startPage: [DRAFT],
+    },
+    {
+      save: "succeeds",
+      edit: "replaced in another window",
+      typist: "another window",
+      newer: composerDoc("newer"),
+      move: "occupied",
+      startPage: [DRAFT],
+    },
+    {
+      save: "succeeds",
+      edit: "added below the message",
+      typist: "this window",
+      newer: paragraphs(FIRST, "second, typed", "newer"),
+      move: "moved",
+      startPage: [],
+    },
+  ])(
+    "answers $move and keeps text $edit while a save that $save is out",
+    async ({ save, typist, newer, move, startPage }) => {
       const m = await startMain(nodeDesktopStateFs);
       const other = await openWindow(m, "w2");
       const w = await openWindow(m, "w1");
       await giveBack(m, w.windowId, composerDoc(FIRST));
-      const save = holdSave(w);
+      const held = holdSave(w);
       fakeTimers();
       const took = w.takeReturnedDraft(MESSAGE);
-      await until(m, save.out);
+      await until(m, held.out);
       if (typist === "this window") {
-        w.typeInNewBot(composerDoc("newer"));
+        w.typeInNewBot(newer);
       } else {
         await until(m, () => other.newBot() !== undefined);
-        other.typeInNewBot(composerDoc("newer"));
+        other.typeInNewBot(newer);
       }
       await until(m, () =>
         JSON.stringify(w.newBot()?.content).includes("newer"),
       );
 
-      save.answer(false);
+      held.answer(save === "succeeds");
 
-      await expect(during(m, took)).resolves.toBe("both");
-      expect(w.newBot()?.content).toEqual(composerDoc("newer"));
-      expect(w.startPageIds()).toEqual([DRAFT]);
+      await expect(during(m, took)).resolves.toBe(move);
+      expect(w.newBot()?.content).toEqual(newer);
+      expect(w.startPageIds()).toEqual(startPage);
     },
   );
 
@@ -376,7 +418,7 @@ describe("taking a returned message into its task's New bot draft", () => {
     w.signInAs("user-b");
     save.answer(true);
 
-    await expect(during(m, took)).resolves.toBe("both");
+    await expect(during(m, took)).resolves.toBe("occupied");
     expect(w.startPageIds()).toEqual([DRAFT]);
   });
 
@@ -491,7 +533,7 @@ describe("taking a returned message into its task's New bot draft", () => {
       fakeTimers();
 
       const took = w.takeReturnedDraft(MESSAGE);
-      await expect(during(m, finish())).resolves.toBe("committed");
+      await expect(beside(m, finish())).resolves.toBe("committed");
       await expect(during(m, took)).resolves.toBe("moved");
 
       expect(m.sends.read(key)).toBe("null");

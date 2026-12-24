@@ -322,27 +322,53 @@ function nextTurn(): Promise<void> {
  * here, and the code under test retries on timers: needs fake `setTimeout`.
  */
 export async function during<T>(m: Main, work: Promise<T>): Promise<T> {
+  await runMain(m, settledFlag(work), () => 10);
+  return work;
+}
+
+/**
+ * {@link during} for work that runs beside a take still waiting for its draft:
+ * the clock goes no further than half that wait, however slow the disk is.
+ */
+export async function beside<T>(m: Main, work: Promise<T>): Promise<T> {
+  let leftMs = 5_000;
+  await runMain(m, settledFlag(work), () => {
+    const stepMs = Math.min(10, leftMs);
+    leftMs -= stepMs;
+    return stepMs;
+  });
+  return work;
+}
+
+/** Runs main, and the timers in 10 ms steps, until `reached` holds. */
+export function until(m: Main, reached: () => boolean): Promise<void> {
+  return runMain(m, reached, () => 10);
+}
+
+function settledFlag(work: Promise<unknown>): () => boolean {
   const run = { done: false };
   const settled = (): void => {
     run.done = true;
   };
   void work.then(settled, settled);
-  await until(m, () => run.done);
-  return work;
+  return () => run.done;
 }
 
-/** Runs main, and the timers in 10 ms steps, until `reached` holds. */
-export async function until(m: Main, reached: () => boolean): Promise<void> {
+async function runMain(
+  m: Main,
+  reached: () => boolean,
+  nextStepMs: () => number,
+): Promise<void> {
   while (!reached()) {
-    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(nextStepMs());
     await nextTurn();
     await m.main.flush();
   }
 }
 
 /**
- * Holds main's answer to the window's next durable save. `answer` lets main
- * give it, or rejects the save.
+ * Holds main's answer to the window's next durable save, which main decides at
+ * once. `answer` delivers it, or rejects the save.
  */
 export function holdSave(w: Window) {
   const awaitDurable = w.bridge.awaitDurable.bind(w.bridge);
@@ -356,9 +382,10 @@ export function holdSave(w: Window) {
     const saved = new Promise<boolean>((resolve) => {
       gate.answer = resolve;
     });
+    const reply = await awaitDurable(request);
     held.out = true;
     if (!(await saved)) throw new Error("main rejected the save");
-    return awaitDurable(request);
+    return reply;
   });
   return {
     out: () => held.out,
