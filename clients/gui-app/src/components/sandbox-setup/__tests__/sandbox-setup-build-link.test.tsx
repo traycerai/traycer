@@ -98,7 +98,7 @@ function rowAnchors(): (string | null)[] {
 
 afterEach(() => {
   cleanup();
-  useSettingsSearchStore.getState().clearReveal();
+  useSettingsSearchStore.setState({ pendingReveal: null });
 });
 
 describe("the build rows a link can open", () => {
@@ -131,7 +131,7 @@ describe("the build rows a link can open", () => {
     expect(rowAnchors()).toEqual(downToWindows);
 
     act(() => {
-      useSettingsSearchStore.getState().clearReveal();
+      useSettingsSearchStore.setState({ pendingReveal: null });
     });
     expect(rowAnchors()).toEqual(downToWindows);
   });
