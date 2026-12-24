@@ -6,7 +6,15 @@
 import { createElement, type ReactNode } from "react";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   useEpicRouteSynchronization,
   type EpicRouteFocusIntent,
@@ -45,7 +53,7 @@ vi.mock("@tanstack/react-router", () => ({
   }),
 }));
 vi.mock("@/lib/persistent-history", () => ({
-  getHistoryController: () => null,
+  getHistoryController: () => ({}),
 }));
 vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", async () => {
   const { TEST_HOST_ID: hostId } =
@@ -120,7 +128,15 @@ function openTabs(): readonly string[] {
   return rootPane(canvas).tabInstanceIds;
 }
 
+function activeTab(): string | null {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+  if (canvas === undefined) throw new Error("the tab has no canvas");
+  return rootPane(canvas).activeTabId;
+}
+
 let opened: LaneServedSession | null = null;
+/** Back or forward: the route now names this tab. */
+let goToTab: (instanceId: string) => void = () => undefined;
 
 /** The route sync mounted over a session whose lanes have not answered. */
 function mountOverNewSession(): LaneServedSession {
@@ -146,10 +162,16 @@ function mountOverNewSession(): LaneServedSession {
         props.children,
       ),
     );
-  renderHook(
+  const view = renderHook(
     (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
     { initialProps: INTENT, wrapper },
   );
+  goToTab = (instanceId) =>
+    view.rerender({
+      ...INTENT,
+      focusPaneId: "p-root",
+      focusTileInstanceId: instanceId,
+    });
   return opened;
 }
 
@@ -185,6 +207,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   opened?.handle.dispose();
   opened = null;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -228,5 +251,80 @@ describe("open tabs while a task loads again", () => {
     });
 
     expect(openTabs()).toEqual([KEPT.instanceId, GONE.instanceId]);
+  });
+});
+
+describe("back and forward while a task loads again", () => {
+  /** The served task on its first tab, in the gap after a new epoch. */
+  async function openReloadingOnKept(): Promise<LaneServedSession> {
+    const session = mountOverNewSession();
+    await deliver(session, () => {
+      session.lanes.serve(laneTask({ artifactRecords: ROWS }));
+    });
+    await deliver(session, () => {
+      goToTab(KEPT.instanceId);
+    });
+    await deliver(session, () => {
+      announceAuthorityEpoch(session, "epoch-2", "editor");
+    });
+    expect(session.handle.store.getState().reloading).toBe(true);
+    expect(activeTab()).toBe(KEPT.instanceId);
+    return session;
+  }
+
+  async function landRecords(session: LaneServedSession): Promise<void> {
+    await deliver(session, () => {
+      replaceRows(session, {
+        authorityEpoch: "epoch-2",
+        basis: "authorityEpochChanged",
+        rows: ROWS,
+      });
+    });
+  }
+
+  it("makes the route's tab active before the new records arrive", async () => {
+    const session = await openReloadingOnKept();
+
+    await deliver(session, () => {
+      goToTab(GONE.instanceId);
+    });
+
+    expect(session.handle.store.getState().snapshotLoaded).toBe(false);
+    expect(activeTab()).toBe(GONE.instanceId);
+  });
+
+  it("leaves keyboard focus where it was put after the move when the records land", async () => {
+    vi.useFakeTimers({
+      toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+    });
+    // What the canvas would draw for the tab moved to, and a field outside it.
+    const tile = document.createElement("div");
+    tile.tabIndex = -1;
+    tile.dataset.tabInstanceId = GONE.instanceId;
+    tile.dataset.selected = "true";
+    const input = document.createElement("input");
+    document.body.append(tile, input);
+    onTestFinished(() => {
+      tile.remove();
+      input.remove();
+    });
+    const session = await openReloadingOnKept();
+
+    await deliver(session, () => {
+      goToTab(GONE.instanceId);
+    });
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+    act(() => {
+      input.focus();
+    });
+    await landRecords(session);
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+
+    expect(activeTab()).toBe(GONE.instanceId);
+    expect(document.activeElement).toBe(input);
   });
 });

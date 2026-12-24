@@ -670,6 +670,7 @@ function selectEpicSyncPillState(
     artifactSync: s.artifactSync ?? undefined,
     outboundSyncBlocked: s.outboundSyncBlocked,
     hasRefusedChanges: s.refusedChanges.length > 0,
+    reloading: s.reloading,
   });
 }
 

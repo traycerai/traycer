@@ -3,7 +3,11 @@
  * records are kept until the new snapshot replaces them in one step, unless
  * the reason for loading again takes the task away from this person.
  */
+import { createElement, type ReactNode } from "react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { useEpicSyncPillState } from "@/lib/epic-selectors";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
   announceAuthorityEpoch,
   openServedSession,
@@ -70,6 +74,7 @@ function broken(seen: readonly Seen[]): Seen[] {
 let opened: LaneServedSession | null = null;
 
 afterEach(() => {
+  cleanup();
   opened?.handle.dispose();
   opened = null;
 });
@@ -151,6 +156,36 @@ describe("a shown task loading again", () => {
 
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.filter((state) => state.shown)).toEqual([]);
+  });
+});
+
+describe("the sync light of a shown task loading again", () => {
+  it("reads syncing until the new records arrive", async () => {
+    const session = await openShownTask();
+    const wrapper = (props: { readonly children: ReactNode }): ReactNode =>
+      createElement(
+        EpicSessionContext.Provider,
+        { value: session.handle },
+        props.children,
+      );
+    const light = renderHook(() => useEpicSyncPillState(), { wrapper });
+    expect(light.result.current).toBe("synced");
+
+    await act(async () => {
+      announceAuthorityEpoch(session, "epoch-2", "editor");
+      await settleSession(session);
+    });
+    expect(light.result.current).toBe("syncing");
+
+    await act(async () => {
+      replaceRows(session, {
+        authorityEpoch: "epoch-2",
+        basis: "authorityEpochChanged",
+        rows: NEW_ROWS,
+      });
+      await settleSession(session);
+    });
+    expect(light.result.current).toBe("synced");
   });
 });
 

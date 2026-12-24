@@ -333,6 +333,11 @@ export interface EpicSyncPillInputs {
    * and are not dismissed yet. Drops the green `synced` claim in the same way.
    */
   readonly hasRefusedChanges?: boolean;
+  /**
+   * Whether the task shows its last known records while it loads again. The
+   * other legs can all be calm then, also when the new records never come.
+   */
+  readonly reloading?: boolean;
 }
 
 /**
@@ -362,6 +367,9 @@ export interface EpicSyncPillInputs {
  *    bytes are durable.
  * 5. Link up + cloud down: with nothing outstanding the pill falls back to
  *    reporting the link.
+ *
+ * A task that is loading again is never at rest: `synced` and `storedLocally`
+ * read `syncing` until its records are current.
  */
 export function deriveEpicSyncPillState(
   inputs: EpicSyncPillInputs,
@@ -380,9 +388,10 @@ export function deriveEpicSyncPillState(
     return "syncing";
   }
   if (!canReadCloudSync(inputs)) return "connected";
-  return inputs.cloudSyncStatus === "connected"
-    ? cloudUpState(inputs)
-    : cloudDownState(inputs);
+  if (inputs.cloudSyncStatus !== "connected") return cloudDownState(inputs);
+  const state = cloudUpState(inputs);
+  const atRest = state === "synced" || state === "storedLocally";
+  return atRest && inputs.reloading === true ? "syncing" : state;
 }
 
 function canReadCloudSync(inputs: EpicSyncPillInputs): boolean {

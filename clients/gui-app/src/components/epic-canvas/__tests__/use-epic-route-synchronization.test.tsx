@@ -410,6 +410,7 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicChatRecordListFailed: () => testState.chatRecordListFailed,
   useEpicLastFocusedArtifactId: () => testState.lastFocusedNodeId,
   useEpicSnapshotLoaded: () => testState.snapshotLoaded,
+  useEpicShown: () => testState.snapshotLoaded,
   useEpicTitle: () => "",
 }));
 
