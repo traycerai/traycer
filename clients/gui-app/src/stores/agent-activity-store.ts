@@ -663,25 +663,21 @@ export function useAttestedEpicsWorkingCounts(
 }
 
 /**
- * Working-agent counts for many epics, unioned across hosts the way a single
- * epic's `useEpicAgentActivity` is, of the agents `counts` admits. One
- * subscription, so a list of every task does not mount a hook per row.
+ * Whether an agent `counts` admits is working in any of `epicIds`, unioned
+ * across hosts the way a single epic's `useEpicAgentActivity` is.
  */
-export function useEpicsWorkingCounts(
+export function useAnyEpicWorking(
   epicIds: ReadonlyArray<string>,
   counts: (epicId: string, agentId: string) => boolean,
-): ReadonlyArray<number> {
-  return useAgentActivityStore(
-    useShallow((state) =>
-      epicIds.map((epicId) => {
-        let count = 0;
-        const { working } = selectEpicAgentActivity(state.byHost, epicId);
-        for (const agentId of working) {
-          if (counts(epicId, agentId)) count += 1;
-        }
-        return count;
-      }),
-    ),
+): boolean {
+  return useAgentActivityStore((state) =>
+    epicIds.some((epicId) => {
+      const { working } = selectEpicAgentActivity(state.byHost, epicId);
+      for (const agentId of working) {
+        if (counts(epicId, agentId)) return true;
+      }
+      return false;
+    }),
   );
 }
 

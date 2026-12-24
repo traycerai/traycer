@@ -32,6 +32,10 @@ import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
   stampIndexExportStream,
   type FakeIndexExportStreamClient,
 } from "@/lib/host/test-support/fake-index-export-stream-client";
@@ -276,6 +280,15 @@ function deleteRequests() {
   return rig?.questions.requests("deleteSubtree") ?? [];
 }
 
+function legacyRequests() {
+  return rig?.questions.requests("deleteArtifact") ?? [];
+}
+
+/** What a computer that serves the checked delete negotiated. */
+const CHECKED_COMPUTER = ["epic.index.deleteSubtree", "epic.deleteArtifact"];
+/** What a computer that serves only the unchecked delete negotiated. */
+const LEGACY_COMPUTER = ["epic.deleteArtifact"];
+
 function summaryRequests(): number {
   return rig?.questions.requests("summarizeSubtrees").length ?? 0;
 }
@@ -343,9 +356,11 @@ beforeEach(() => {
   mutations.finishExport = null;
   handle = openSeededArtifactStore(EPIC_ID, TREE, null);
   exportStream = stampIndexExportStream(handle, mockLocalHostEntry.hostId);
+  recordNegotiatedHostMethods(mockLocalHostEntry.hostId, CHECKED_COMPUTER);
 });
 
 afterEach(() => {
+  resetNegotiatedManifests();
   cleanup();
   vi.restoreAllMocks();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -491,7 +506,64 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(mutations.deletes).toEqual([]);
+    expect(legacyRequests()).toHaveLength(0);
     expect(tiles.stateOf(TARGET)).toEqual(TILES_AFTER_CHECKED_DELETE);
+  });
+
+  it("deletes with the unchecked delete, once, on a computer that does not serve the checked one, and closes the dialog", async () => {
+    act(() =>
+      recordNegotiatedHostMethods(mockLocalHostEntry.hostId, LEGACY_COMPUTER),
+    );
+    tiles.open([TARGET]);
+    rig?.questions.answer(
+      "summarizeSubtrees",
+      answerOf({ ...NONE, ticket: 2 }, TARGET),
+    );
+    rig?.questions.answer("deleteArtifact", { deleted: true });
+    renderOnLane();
+    await openDeleteDialog();
+    await waitFor(() =>
+      expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
+        false,
+      ),
+    );
+
+    fireEvent.click(within(dialog()).getByTestId("confirm-action"));
+
+    await waitFor(() => expect(legacyRequests()).toHaveLength(1));
+    expect(legacyRequests()).toEqual([{ epicId: EPIC_ID, artifactId: TARGET }]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deleteRequests()).toHaveLength(0);
+    expect(tiles.stateOf(TARGET)).toEqual(TILES_AFTER_CHECKED_DELETE);
+  });
+
+  it("keeps Delete disabled and sends nothing while the computer has not said which delete it serves", async () => {
+    resetNegotiatedManifests();
+    rig?.questions.answer(
+      "summarizeSubtrees",
+      answerOf({ ...NONE, ticket: 2 }, TARGET),
+    );
+    renderOnLane();
+    await openDeleteDialog();
+    await waitFor(() => expect(summaryRequests()).toBe(1));
+    await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
+
+    expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
+      true,
+    );
+    fireEvent.click(within(dialog()).getByTestId("confirm-action"));
+    expect(legacyRequests()).toHaveLength(0);
+    expect(deleteRequests()).toHaveLength(0);
+
+    act(() =>
+      recordNegotiatedHostMethods(mockLocalHostEntry.hostId, LEGACY_COMPUTER),
+    );
+
+    await waitFor(() =>
+      expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
+        false,
+      ),
+    );
   });
 
   it("retires a closed preview of the deleted artifact in another tab of the same task when no matching tile is open in the acting tab, and keeps the same id's closed preview in another task", async () => {
@@ -935,6 +1007,37 @@ describe("the nested export entries of an artifact row on the index lane", () =>
           nested.replace("nested-markdown", "markdown").replace("-nested", ""),
         ),
       ).toBeTruthy();
+    },
+  );
+
+  it.each([
+    { menu: "the “…” menu", open: openMoreMenu, nested: NESTED_MARKDOWN },
+    {
+      menu: "the context menu",
+      open: openContextMenu,
+      nested: CONTEXT_NESTED_MARKDOWN,
+    },
+  ])(
+    "keep a markdown descendant's nested entry disabled, and open no plan, on a computer that does not serve the plan ($menu)",
+    async ({ open, nested }) => {
+      exportStream?.setSupport("epic.index.exportSelection", "unsupported");
+      rig?.questions.answer(
+        "summarizeSubtrees",
+        answerOf({ ...NONE, spec: 1 }, TARGET),
+      );
+      renderOnLane();
+      await screen.findByRole("button", {
+        name: `Artifact actions for Spec ${TARGET}`,
+      });
+
+      open();
+      await waitFor(() => expect(summaryRequests()).toBe(1));
+      await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
+
+      expect(isDisabled(screen.getByTestId(nested))).toBe(true);
+      fireEvent.click(screen.getByTestId(nested));
+      expect(exportStream?.plans).toHaveLength(0);
+      expect(exportStream?.opened).toEqual([]);
     },
   );
 

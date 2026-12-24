@@ -842,17 +842,22 @@ const unreadableSkillsSchema = z
   .default([]);
 export type UnreadableSkill = z.infer<typeof unreadableSkillsSchema>[number];
 
+/** A repository that could be read, whether or not it holds a skill. */
+const scannedRepositoryFields = {
+  source: skillRepositorySourceSchema,
+  /** Whether Traycer may raise pull requests in it. A server from before it was sent leaves it out. */
+  mayPropose: z.boolean().default(false),
+  /** Null while it is not known. */
+  isPublic: z.boolean().nullable().default(null),
+  unreadable: unreadableSkillsSchema,
+};
+
 export const skillRepositoryScanAnswerSchema = z.discriminatedUnion("outcome", [
   z.object({
     outcome: z.literal("ok"),
-    source: skillRepositorySourceSchema,
+    ...scannedRepositoryFields,
     skills: z.array(scannedRepositorySkillSchema),
     truncated: z.boolean(),
-    /** Whether Traycer may raise pull requests in it. A server from before it was sent leaves it out. */
-    mayPropose: z.boolean().default(false),
-    /** Null while it is not known. */
-    isPublic: z.boolean().nullable().default(null),
-    unreadable: unreadableSkillsSchema,
   }),
   z.object({
     outcome: z.literal("unreadable"),
@@ -864,8 +869,7 @@ export const skillRepositoryScanAnswerSchema = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("invalid_input") }),
   z.object({
     outcome: z.literal("empty"),
-    source: skillRepositorySourceSchema,
-    unreadable: unreadableSkillsSchema,
+    ...scannedRepositoryFields,
   }),
 ]);
 export type SkillRepositoryScanAnswer = z.infer<
@@ -875,6 +879,11 @@ export type SkillRepositoryScanAnswer = z.infer<
 export type SkillRepositoryFound = Extract<
   SkillRepositoryScanAnswer,
   { readonly outcome: "ok" }
+>;
+/** A repository found that holds no skill, or none that can be read. */
+export type SkillRepositoryEmpty = Extract<
+  SkillRepositoryScanAnswer,
+  { readonly outcome: "empty" }
 >;
 
 /** Why a repository could not be read, in the server's own words for the person. */

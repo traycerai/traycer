@@ -1,7 +1,7 @@
 import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
-  HostBusyBreakdown,
+  HostBusyBreakdownV2,
   HostStatusSessions,
 } from "@traycer/protocol/host/status/contracts";
 import { useSandboxSessionReport } from "@/hooks/sandboxes/use-sandbox-session-report";
@@ -11,7 +11,7 @@ interface StatusAnswer {
   readonly data: {
     readonly busy: boolean;
     readonly busySessionCount: number | null;
-    readonly busyBreakdown: HostBusyBreakdown | null;
+    readonly busyBreakdown: HostBusyBreakdownV2 | null;
     readonly sessions: HostStatusSessions | null;
   } | null;
 }
@@ -51,6 +51,8 @@ function answerWith(sessions: HostStatusSessions | null): void {
         workingAgents: 0,
         activeTerminalAgents: 0,
         busyTerminals: 0,
+        shells: 2,
+        scheduledWakes: 0,
       },
       sessions,
     },
@@ -76,8 +78,22 @@ describe("useSandboxSessionReport", () => {
       count: 1,
       busy: false,
       kinds: { agents: 0, terminals: 1 },
+      shells: 2,
       sessions: ONE_IDLE_TERMINAL,
     });
+  });
+
+  it("does not know the shells of a host that sends no breakdown", () => {
+    status.answer = {
+      data: {
+        busy: false,
+        busySessionCount: 0,
+        busyBreakdown: null,
+        sessions: ONE_IDLE_TERMINAL,
+      },
+    };
+
+    expect(report()).toMatchObject({ kind: "live", shells: null });
   });
 
   it("splits the host's list into agents and terminals, agents first in the pills", () => {

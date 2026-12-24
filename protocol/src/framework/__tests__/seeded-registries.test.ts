@@ -682,24 +682,46 @@ describe("seeded protocol registries", () => {
     );
 
     it.each(["ticket", "story"] as const)(
-      "refuses 4.0, and no older major, a %s whose head's scalars hold no assignee",
+      "gives a %s without an assignee an empty one in 4.0, in the row and in its head's scalars, also in the head of a row that is a spec by now, and keeps one that is there",
       (kind) => {
-        const unnamed = epic({ "artifact-1": headed(kind, 2, {}) }, {});
-        const named = epic(
-          { "artifact-1": headed(kind, 2, { assignee: "user-1" }) },
-          {},
+        const { assignee: _none, ...unassigned } = headed(kind, 2, {});
+        const { status: _status, assignee: _assignee, ...row } = ticket(2);
+        const named = headed(kind, 2, { assignee: "user-1" });
+
+        const result = downgradeFromV500(
+          4,
+          epic(
+            {
+              "artifact-1": unassigned,
+              // The row's kind can change before a version with it is saved.
+              "artifact-2": {
+                ...row,
+                id: "artifact-2",
+                kind: "spec",
+                head: unassigned.head,
+              },
+              "artifact-3": { ...named, id: "artifact-3" },
+            },
+            {},
+          ),
         );
 
-        expect(downgradeFromV500(4, unnamed)).toMatchObject({
-          ok: false,
-          error: { code: "DOWNGRADE_UNSUPPORTED" },
-        });
-        expect(downgradeFromV500(4, named)).toMatchObject({ ok: true });
-        for (const target of [3, 2] as const) {
-          expect(downgradeFromV500(target, unnamed)).toMatchObject({
-            ok: true,
-          });
-        }
+        const withEmpty = headed(kind, 2, { assignee: "" }).head;
+        const artifacts = {
+          "artifact-1": { assignee: "", head: withEmpty },
+          "artifact-2": { head: withEmpty },
+          "artifact-3": { assignee: "", head: named.head },
+        };
+        expect(result).toMatchObject({ ok: true, value: { artifacts } });
+        if (!result.ok) throw new Error(result.error.code);
+        // The filled record is a valid 4.0 one, and coming back up it still
+        // names the same revision: hash, byte length and sequence.
+        expect(
+          loadRecord(persistenceRecordRegistry, "epic", result.value, {
+            major: 4,
+            minor: 0,
+          }),
+        ).toMatchObject({ artifacts });
       },
     );
 
