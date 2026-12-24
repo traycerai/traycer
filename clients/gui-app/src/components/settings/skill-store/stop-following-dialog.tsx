@@ -17,21 +17,21 @@ import { useSkillRepositoryStop } from "@/hooks/skill-store/use-skill-settings-m
 import type { SkillRepository } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsOfStopped } from "@/lib/skill-store/skill-store-call";
 import { focusOpenTab } from "./focus-open-tab";
-import { repositoryNameWithFolder } from "./skill-repository";
 
 /** Asks what becomes of a followed repository's skills before it is no longer followed. */
 export function StopFollowingDialog(props: {
   readonly environmentId: string;
   readonly repository: SkillRepository;
+  /** What tells it apart from the environment's other repositories. */
+  readonly name: string;
   /** New skills are raised there as pull requests, which ends with it. */
   readonly takesNewSkills: boolean;
   /** The row's menu button, which has the keyboard again once this closes, unless its row went. */
   readonly openedBy: HTMLElement | null;
   readonly onClose: () => void;
 }): ReactNode {
-  const { repository, openedBy, onClose } = props;
+  const { repository, name, openedBy, onClose } = props;
   const [page] = useState(() => openedBy?.closest("[data-slot=tabs]") ?? null);
-  const name = repositoryNameWithFolder(repository);
   const [skills, setSkills] = useState<SkillsOfStopped>("keep");
   const stop = useSkillRepositoryStop(props.environmentId, {
     sourceId: repository.sourceId,

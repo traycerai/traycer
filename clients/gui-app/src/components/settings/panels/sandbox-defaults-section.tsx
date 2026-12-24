@@ -183,7 +183,6 @@ export function SandboxDefaultsSection(props: {
       className="mb-6 flex flex-col gap-3"
       data-testid="sandboxes-defaults"
     >
-      <h2 className="text-ui font-medium">Defaults</h2>
       <p className="text-ui-sm text-muted-foreground wrap-anywhere">
         {defaultsScopeSentence(props.configuration)}
       </p>

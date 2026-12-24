@@ -17,7 +17,8 @@ import {
 /**
  * The person's work label filter: every label must match (AND), as the
  * ledger matches them. It narrows work counts and the recent work list for
- * this visit only; messages and usage keep the whole task and say so.
+ * this visit only. Messages keep the whole task and say so; a figure with a
+ * usage side is not shown.
  */
 export function FactoryLabelFilter(props: {
   readonly labels: readonly FactoryWorkLabel[];

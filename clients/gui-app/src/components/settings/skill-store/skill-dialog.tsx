@@ -12,6 +12,7 @@ import {
   useSkillRepositoriesQuery,
   useSkillVersionQuery,
 } from "@/hooks/skill-store/use-skill-store-reads";
+import { useKnownTeamViewer } from "@/hooks/environment/use-known-team-viewer";
 import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
 import {
   AgentSpinningDots,
@@ -46,6 +47,7 @@ import {
   useSkillWriteOnItsWay,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { useOpenLink } from "@/lib/links/open-link";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import {
   skillIsCustomized,
   skillIsFollowed,
@@ -63,12 +65,13 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import {
   authorName,
+  authorNameInLine,
   ownerEnvironmentName,
   skillModeLabel,
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
 import { useCompactRelativeTime } from "@/lib/relative-time";
-import { RestoreButton } from "./deleted-skills-tab";
+import { RestoreSkill } from "./deleted-skills-tab";
 import {
   DERIVED_FROM_TOOLTIP,
   LOCK_TOOLTIP_MEMBER,
@@ -77,8 +80,7 @@ import {
   derivedFromLine,
   followedSkillOptions,
   pullRequestLine,
-  removeDescription,
-  removeTitle,
+  removalQuestion,
   removedLine,
   skillModeOptions,
   sourceMark,
@@ -87,15 +89,18 @@ import {
   waitingLine,
   whileInUse,
   whileWaiting,
+  type RemovalQuestion,
   type SkillMark,
   type SkillSettingOption,
 } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
 import { SkillHistory, SkillHistoryTab } from "./skill-history-tab";
 import { SkillHeaderAppliesTo } from "./skill-header-applies-to";
-import type { DeletedRow } from "./skill-list-model";
+import { ownedHere, type DeletedRow } from "./skill-list-model";
 import { SkillModeSelect } from "./skill-mode-select";
+import { SkillValueMark } from "./skill-value-mark";
 import { unavailableAria } from "./unavailable-aria";
+import { useViewerLock } from "./viewer-lock";
 
 function focusPanelRatherThanAppliesTo(event: Event): void {
   declineListSearchAutoFocus(event);
@@ -105,12 +110,14 @@ function focusPanelRatherThanAppliesTo(event: Event): void {
 }
 
 /**
- * The marks beside an opened skill's name. `chips`: that it is Traycer's, or
+ * The marks beside an opened skill's name. `team`: in Personal, the team whose
+ * skill it is, as the list's "Source" says it. `chips`: that it is Traycer's, or
  * the repository it was imported from and whether it was edited here since.
  * `derivedFrom`: the skill a copy started from, with what opens it, null
  * where it cannot be opened from here.
  */
 type SkillMarks = {
+  readonly team: string | null;
   readonly chips: readonly SkillMark[];
   readonly derivedFrom: {
     readonly label: string;
@@ -120,7 +127,8 @@ type SkillMarks = {
 
 /** One in-use copy over the list. */
 export function SkillDialog(props: {
-  readonly environmentId: string;
+  /** The page's environment: in Personal a team's skill says whose it is. */
+  readonly environment: SkillsPickEnvironment;
   readonly skill: SkillWithCopy;
   /** The version a chat's card asked for: the dialog opens on History with it chosen. */
   readonly historyAt: string | null;
@@ -129,35 +137,41 @@ export function SkillDialog(props: {
   /** What opens a copy's source, or null where the source cannot be opened from here. */
   readonly openSource: (source: SkillDerivation) => (() => void) | null;
 }): ReactNode {
-  const { skill } = props;
+  const { skill, environment } = props;
+  const { environmentId } = environment;
+  const team = ownedHere(environment, skill.owner) ? null : skill.owner;
   const changeable = changeableSkill(skill);
   const version = useSkillVersionQuery(
-    props.environmentId,
+    environmentId,
     skill.skillId,
     skill.inUse.version,
   );
   // History's own read: a copy's source is History's first entry, and the
   // header names it too.
-  const history = useSkillHistoryQuery(props.environmentId, skill.skillId);
+  const history = useSkillHistoryQuery(environmentId, skill.skillId);
   const target = changeable ?? {
     skillId: skill.skillId,
     name: skill.inUse.name,
     base: skill.shared ?? skill.inUse.version,
   };
-  const setMode = useSkillSetMode(props.environmentId, skill);
-  const options = useSkillSettingOptions(props.environmentId, skill);
-  const remove = useSkillRemove(props.environmentId, target);
+  const setMode = useSkillSetMode(environmentId, skill);
+  const options = useSkillSettingOptions(environmentId, skill);
+  const remove = useSkillRemove(environmentId, target);
   const writing = useSkillWriteOnItsWay(skill.skillId);
+  const locked = useViewerLock();
+  // Also in Personal, where nothing is locked on a team's skill.
+  const viewer = useKnownTeamViewer(skill.owner.environmentId);
   return (
     <SkillDialogView
       name={skill.inUse.name}
       marks={copyMarks(
         skill,
+        team === null ? null : (team.name ?? "A team"),
         history.data?.derivedFrom ?? null,
         props.openSource,
       )}
       appliesTo={
-        <CopyAppliesTo pageEnvironmentId={props.environmentId} skill={skill} />
+        <CopyAppliesTo pageEnvironmentId={environmentId} skill={skill} />
       }
       reviewer={skill.reviewer}
       personal={skill.owner.kind === "user"}
@@ -166,29 +180,33 @@ export function SkillDialog(props: {
       editedFrom={
         skill.reviewer && skillIsCustomized(skill) ? skillSourceOf(skill) : null
       }
-      waiting={skill.waiting.length > 0}
+      removeUnavailable={locked ?? whileChangeWaits(skill)}
       pending={writing}
       settingPending={setMode.isPending}
       canRemove={changeable !== null && !skillIsFollowed(skill)}
       removalBase={target.base}
-      removeDescription={removeDescription(skill)}
+      removalQuestion={removalQuestion(
+        skill,
+        team === null ? null : ownerEnvironmentName(team),
+        viewer,
+      )}
       lines={
         <SkillOpenChanges
-          environmentId={props.environmentId}
+          environmentId={environmentId}
           skill={skill}
           onReview={props.onReview}
         />
       }
       files={
         <SkillFilesTab
-          environmentId={props.environmentId}
+          environmentId={environmentId}
           skillId={skill.skillId}
           version={version}
         />
       }
       history={
         <SkillHistoryTab
-          environmentId={props.environmentId}
+          environmentId={environmentId}
           skill={skill}
           openedAt={props.historyAt}
         />
@@ -258,6 +276,7 @@ function CopyAppliesTo(props: {
     name: skill.inUse.name,
   });
   const writing = useSkillWriteOnItsWay(skill.skillId);
+  const locked = useViewerLock();
   const base = changeableSkill(skill)?.base ?? null;
   return (
     <SkillHeaderAppliesTo
@@ -266,7 +285,7 @@ function CopyAppliesTo(props: {
       places={skill.inUse.places}
       base={base}
       disabled={base === null || writing}
-      unavailable={base === null ? null : appliesToUnavailable(skill)}
+      unavailable={base === null ? null : appliesToUnavailable(skill, locked)}
       pending={apply.isPending}
       onApply={(appliesTo, { base, places }) => {
         if (base !== null) apply.mutate({ appliesTo, base, places });
@@ -275,19 +294,28 @@ function CopyAppliesTo(props: {
   );
 }
 
-function appliesToUnavailable(skill: SkillWithCopy): string | null {
+function appliesToUnavailable(
+  skill: SkillWithCopy,
+  locked: string | null,
+): string | null {
   if (skillIsFollowed(skill) && !skill.reviewer) return LOCK_TOOLTIP_MEMBER;
+  return locked ?? whileChangeWaits(skill);
+}
+
+function whileChangeWaits(skill: SkillWithCopy): string | null {
   return skill.waiting.length > 0 ? UNAVAILABLE_WHILE_WAITING : null;
 }
 
 /** Marks beside an opened skill's name: source chip, Customized (when edited), and derivation link. */
 function copyMarks(
   skill: SkillWithCopy,
+  team: string | null,
   source: SkillDerivation | null,
   openSource: (source: SkillDerivation) => (() => void) | null,
 ): SkillMarks {
   const label = source === null ? null : derivedFromLine(source);
   return {
+    team,
     chips: importedMarks(skill.source, skill.mode),
     derivedFrom:
       source === null || label === null
@@ -317,13 +345,14 @@ type SkillDialogViewProps = {
   readonly options: readonly SkillSettingOption<SkillSetting>[];
   /** The repository whose version Auto-update puts in place of edits made here; null where there are none, or the person may not set it. */
   readonly editedFrom: SkillSource | null;
-  readonly waiting: boolean;
   readonly pending: boolean;
   readonly settingPending: boolean;
-  /** Remove applies to the skill; while a change waits it is drawn off and says so. */
+  /** Remove applies to the skill. */
   readonly canRemove: boolean;
+  /** Why Remove is drawn off, which it then says; null while it is offered. */
+  readonly removeUnavailable: string | null;
   readonly removalBase: string;
-  readonly removeDescription: string;
+  readonly removalQuestion: RemovalQuestion;
   readonly lines: ReactNode;
   readonly files: ReactNode;
   readonly history: ReactNode;
@@ -339,7 +368,7 @@ function SkillDialogLayer(props: {
   readonly personal: boolean;
   readonly pending: boolean;
   readonly settingPending: boolean;
-  readonly removeDescription: string;
+  readonly removalQuestion: RemovalQuestion;
   readonly removal: { readonly base: string } | null;
   readonly showRemoval: boolean;
   readonly takeAgainFrom: SkillSource | null;
@@ -356,8 +385,8 @@ function SkillDialogLayer(props: {
         onOpenChange={(open) => {
           if (!open) props.onCancelRemoval();
         }}
-        title={removeTitle(props.name)}
-        description={props.removeDescription}
+        title={props.removalQuestion.title}
+        description={props.removalQuestion.description}
         cascadeSummary={null}
         actionLabel="Remove"
         isPending={props.pending}
@@ -387,7 +416,7 @@ function SkillDialogView(props: SkillDialogViewProps): ReactNode {
   const [removal, setRemoval] = useState<{ readonly base: string } | null>(
     null,
   );
-  const canRemoveNow = props.canRemove && !props.waiting;
+  const canRemoveNow = props.canRemove && props.removeUnavailable === null;
   const showRemoval = removal !== null && canRemoveNow;
   if (removal !== null && !showRemoval) setRemoval(null);
   const [askTakeAgain, setAskTakeAgain] = useState(false);
@@ -422,7 +451,7 @@ function SkillDialogView(props: SkillDialogViewProps): ReactNode {
           />
           <SkillDialogMenu
             canRemove={props.canRemove}
-            waiting={props.waiting}
+            unavailable={props.removeUnavailable}
             disabled={props.pending}
             onRemove={() => setRemoval({ base: props.removalBase })}
           />
@@ -439,7 +468,7 @@ function SkillDialogView(props: SkillDialogViewProps): ReactNode {
           personal={props.personal}
           pending={props.pending}
           settingPending={props.settingPending}
-          removeDescription={props.removeDescription}
+          removalQuestion={props.removalQuestion}
           removal={removal}
           showRemoval={showRemoval}
           takeAgainFrom={askTakeAgain ? props.editedFrom : null}
@@ -470,7 +499,7 @@ export function RemovedSkillDialog(props: {
   readonly historyAt: string;
   readonly onClose: () => void;
 }): ReactNode {
-  const { skill, restore } = props.row;
+  const { skill } = props.row;
   const removal = skill.deleted.version;
   const version = useSkillVersionQuery(
     props.environmentId,
@@ -480,19 +509,13 @@ export function RemovedSkillDialog(props: {
   return (
     <SkillDialogFrame
       name={skill.name}
-      marks={{ chips: [], derivedFrom: null }}
+      marks={{ team: null, chips: [], derivedFrom: null }}
       appliesTo={null}
       controls={null}
       lines={
         <SkillDialogStrip
           action={
-            restore === null ? null : (
-              <RestoreButton
-                environmentId={props.environmentId}
-                skill={skill}
-                version={restore}
-              />
-            )
+            <RestoreSkill environmentId={props.environmentId} row={props.row} />
           }
         >
           <RemovedLine by={skill.deleted.by} at={skill.deleted.at} />
@@ -527,7 +550,7 @@ function RemovedLine(props: {
   readonly at: number;
 }): ReactNode {
   const age = useCompactRelativeTime(props.at);
-  return removedLine(authorName(props.by), age);
+  return removedLine(authorNameInLine(props.by), age);
 }
 
 /**
@@ -602,9 +625,15 @@ export function SkillDialogFrame(props: {
 }
 
 function SkillMarksView(props: { readonly marks: SkillMarks }): ReactNode {
-  const { chips, derivedFrom } = props.marks;
+  const { team, chips, derivedFrom } = props.marks;
   return (
     <>
+      {team === null ? null : (
+        <Badge variant="muted" wrap>
+          <SkillValueMark mark={{ kind: "team" }} />
+          {team}
+        </Badge>
+      )}
       {chips.map((chip) => (
         <SkillMarkChip key={chip.label} {...chip} />
       ))}
@@ -725,7 +754,8 @@ interface SkillMenuItemTooltip {
 
 interface SkillDialogMenuProps {
   readonly canRemove: boolean;
-  readonly waiting: boolean;
+  /** Why Remove is drawn off, which it then says; null while it is offered. */
+  readonly unavailable: string | null;
   readonly disabled: boolean;
   readonly onRemove: () => void;
 }
@@ -747,18 +777,15 @@ export function SkillDialogMenu(props: SkillDialogMenuProps): ReactNode {
   );
 }
 
-/**
- * The ⋯ menu's items. While a change waits, Remove stays in it, drawn off and
- * saying why (`SkillMenuItem`).
- */
+/** The ⋯ menu's items. Remove stays in it while `unavailable`, off and saying why (`SkillMenuItem`). */
 function SkillDialogMenuItems(props: SkillDialogMenuProps): ReactNode {
   const [tooltipOpen, setTooltipOpen] = useState(false);
-  // A tooltip that went with the wait is not left open for the next one.
-  if (!props.waiting && tooltipOpen) setTooltipOpen(false);
+  // A tooltip that went with its reason is not left open for the next one.
+  if (props.unavailable === null && tooltipOpen) setTooltipOpen(false);
   return (
     <SkillMenuItem
       variant="destructive"
-      waiting={props.waiting}
+      unavailable={props.unavailable}
       disabled={props.disabled}
       tooltipOpen={tooltipOpen}
       onTooltipOpenChange={setTooltipOpen}
@@ -770,7 +797,7 @@ function SkillDialogMenuItems(props: SkillDialogMenuProps): ReactNode {
 }
 
 /**
- * An item of the ⋯ menu. While a change waits it is drawn off and says why
+ * An item of the ⋯ menu. While `unavailable` it is drawn off and says why
  * (`unavailableAria`), choosing it keeps the menu open and does nothing, and
  * the pointer neither lights it nor focuses it; the arrow keys still reach
  * it, lit, with its tooltip. Otherwise `disabled` turns it off without a
@@ -779,18 +806,18 @@ function SkillDialogMenuItems(props: SkillDialogMenuProps): ReactNode {
 function SkillMenuItem(
   props: SkillMenuItemTooltip & {
     readonly variant: "default" | "destructive";
-    readonly waiting: boolean;
+    readonly unavailable: string | null;
     readonly disabled: boolean;
     readonly onSelect: () => void;
     readonly children: ReactNode;
   },
 ): ReactNode {
-  const reason = props.waiting ? UNAVAILABLE_WHILE_WAITING : null;
+  const reason = props.unavailable;
   const pointerOpened = useRef(false);
-  // A wait that starts again under a still pointer opens the tooltip anew.
+  // A reason that comes back under a still pointer opens the tooltip anew.
   useEffect(() => {
-    if (!props.waiting) pointerOpened.current = false;
-  }, [props.waiting]);
+    if (reason === null) pointerOpened.current = false;
+  }, [reason]);
   return (
     <TooltipWrapper
       label={reason}
@@ -802,12 +829,12 @@ function SkillMenuItem(
     >
       <DropdownMenuItem
         variant={props.variant}
-        disabled={!props.waiting && props.disabled}
+        disabled={reason === null && props.disabled}
         {...unavailableAria(reason)}
         onPointerMove={(event) => {
           // Radix's menu item and tooltip answer only a mouse's moves; a
           // tap's drift would open a tooltip nothing then closes.
-          if (!props.waiting || event.pointerType !== "mouse") return;
+          if (reason === null || event.pointerType !== "mouse") return;
           // Radix focuses, so lights, an item the pointer moves over unless
           // this is prevented, which stops the tooltip opening itself too.
           event.preventDefault();
@@ -821,15 +848,15 @@ function SkillMenuItem(
           pointerOpened.current = false;
           // It never took the focus, so it closes as the pointer leaves
           // rather than once the pointer clears Radix's grace area.
-          if (props.waiting && event.currentTarget !== document.activeElement)
+          if (reason !== null && event.currentTarget !== document.activeElement)
             props.onTooltipOpenChange(false);
         }}
         onMouseDown={(event) => {
           // A click would focus it, so light it, as a pointer move would.
-          if (props.waiting) event.preventDefault();
+          if (reason !== null) event.preventDefault();
         }}
         onSelect={(event) => {
-          if (props.waiting) event.preventDefault();
+          if (reason !== null) event.preventDefault();
           else props.onSelect();
         }}
       >

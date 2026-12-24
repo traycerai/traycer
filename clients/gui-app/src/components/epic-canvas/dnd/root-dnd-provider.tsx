@@ -18,6 +18,7 @@ import {
   ARTIFACT_TAB_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
   TASK_BOT_ORDER_DROP_TARGET_TYPE,
+  TOUCH_HOLD_DRAG_TOLERANCE,
   readComposerAttachmentDropTargetData,
   readEpicCanvasDropTargetData,
   readTaskBotOrderDropTargetData,
@@ -41,10 +42,7 @@ import {
   EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE,
   EpicCanvasPointerSensor,
 } from "@/components/epic-canvas/dnd/epic-canvas-pointer-sensor";
-import {
-  EpicCanvasTouchSensor,
-  TOUCH_HOLD_DRAG_TOLERANCE,
-} from "@/components/epic-canvas/dnd/epic-canvas-touch-sensor";
+import { EpicCanvasTouchSensor } from "@/components/epic-canvas/dnd/epic-canvas-touch-sensor";
 import { LONG_PRESS_MS } from "@/components/epic-canvas/sidebar/use-row-menu-press";
 import {
   clearKeptMentionOnlyDragSource,

@@ -25,9 +25,6 @@ import {
   isRecord,
 } from "@/components/epic-canvas/dnd/dnd";
 
-/** How far (px) a finger may drift during the hold and still lift the row. */
-export const TOUCH_HOLD_DRAG_TOLERANCE = 8;
-
 /** Whether the pressed draggable is a task panel row (`rowKind`). */
 function isTaskPanelRow(data: unknown): boolean {
   return (

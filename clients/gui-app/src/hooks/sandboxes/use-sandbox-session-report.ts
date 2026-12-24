@@ -1,4 +1,3 @@
-import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useState } from "react";
 import { useHostOverviewStatusQuery } from "@/components/settings/panels/host-overview-rpc";
@@ -10,7 +9,7 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  sandboxPublicState,
+  sandboxRowAwake,
   sandboxSessionKinds,
   type SandboxSessionReport,
 } from "@/lib/sandboxes/sandbox-row-lines";
@@ -56,9 +55,7 @@ export function useSandboxRowSessionReport(summary: SandboxSummary): {
   });
   let fence = observeResumeFence(summary, operation, userId, observed);
   let resume = fence.resume;
-  const awake =
-    sandboxPublicState(summary) === "awake" &&
-    sandboxCapacityWait(summary) === null;
+  const awake = sandboxRowAwake(summary);
   const observation = useSessionObservation(
     summary.hostId,
     awake,

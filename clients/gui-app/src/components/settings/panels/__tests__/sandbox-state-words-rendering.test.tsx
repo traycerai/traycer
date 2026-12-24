@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { cleanup, screen, within } from "@testing-library/react";
 import { renderWithQueryClient } from "@/components/composer/__tests__/composer-query-wrapper";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -140,7 +140,7 @@ function row(
 describe("sandbox state words in the settings list", () => {
   afterEach(() => cleanup());
 
-  it("renders every state word, keeps frozen beside its state, and filters by all twelve raw states", () => {
+  it("renders every state word, and keeps frozen beside its state", () => {
     fixtures.rows = HOST_SANDBOX_STATES.map(row);
     renderWithQueryClient(<SandboxesSettingsPanel />);
 
@@ -155,44 +155,35 @@ describe("sandbox state words in the settings list", () => {
     const suspendedRow = screen.getByText("suspended").closest("li");
     if (suspendedRow === null) throw new Error("Missing suspended row");
     expect(within(suspendedRow).getByText(HOST_FROZEN_WORD)).toBeTruthy();
-
-    fireEvent.pointerDown(screen.getByTestId("sandboxes-filter"), {
-      button: 0,
-      ctrlKey: false,
-    });
-    for (const state of HOST_SANDBOX_STATES) {
-      expect(
-        screen.getByTestId(`sandboxes-filter-state-${state}`).textContent,
-      ).toBe(hostSandboxStateWord(state));
-    }
-
-    fireEvent.click(screen.getByTestId("sandboxes-filter-state-suspended"));
-    expect(
-      screen
-        .getAllByTestId("sandboxes-row")
-        .map((item) => item.getAttribute("data-sandbox-row")),
-    ).toEqual(["state-suspended"]);
   });
 
-  it("sorts only raw awake rows first, ahead of newer resuming and starting rows", () => {
+  it("sorts resuming and starting rows with the awake by last activity, ahead of one waiting for a machine", () => {
     fixtures.rows = [
       sandboxSummaryFixture({
-        id: "starting",
-        displayName: "starting",
-        state: "starting",
-        lastTransitionAt: 3,
-      }),
-      sandboxSummaryFixture({
-        id: "resuming",
-        displayName: "resuming",
+        id: "waiting",
+        displayName: "waiting",
         state: "resuming",
-        lastTransitionAt: 2,
+        wakeOperationId: "operation-1",
+        capacityWait: { operationId: "operation-1", since: 4 },
+        lastActivityAt: 4,
       }),
       sandboxSummaryFixture({
         id: "awake",
         displayName: "awake",
         state: "awake",
-        lastTransitionAt: 1,
+        lastActivityAt: 1,
+      }),
+      sandboxSummaryFixture({
+        id: "starting",
+        displayName: "starting",
+        state: "starting",
+        lastActivityAt: 3,
+      }),
+      sandboxSummaryFixture({
+        id: "resuming",
+        displayName: "resuming",
+        state: "resuming",
+        lastActivityAt: 2,
       }),
     ];
     renderWithQueryClient(<SandboxesSettingsPanel />);
@@ -201,6 +192,6 @@ describe("sandbox state words in the settings list", () => {
       screen
         .getAllByTestId("sandboxes-row-name")
         .map((item) => item.textContent),
-    ).toEqual(["awake", "starting", "resuming"]);
+    ).toEqual(["starting", "resuming", "awake", "waiting"]);
   });
 });

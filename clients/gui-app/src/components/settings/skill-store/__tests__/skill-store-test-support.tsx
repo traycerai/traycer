@@ -62,6 +62,8 @@ export type SavedByAgent = {
 /** The answers of `contract.md`, as the server sends them. */
 export type Author = {
   readonly person: string | null;
+  /** The person's picture; absent from a server from before it was sent. */
+  readonly avatarUrl?: string | null;
   /**
    * The bot that made it, by its chat and its saved look (null for none); the
    * name, the look and, from a server before they were sent, the chat are
@@ -455,6 +457,42 @@ export function activityChange(fields: {
   };
 }
 
+/**
+ * One decision on a proposed change, as `activity` sends it: unless a case says
+ * otherwise, Ada's on Scout's. A skill's name is its id.
+ */
+export function skillDecision(fields: {
+  readonly at: number;
+  readonly kind: "new" | "change" | "removal" | "restore" | "update";
+  readonly outcome: "accepted" | "declined";
+  readonly skillId: string;
+  readonly request?: string;
+  readonly before?: string | null;
+  readonly version?: string | null;
+  readonly by?: Author;
+  readonly askedBy?: Author;
+  readonly mine?: boolean;
+}) {
+  const held = fields.kind === "new" ? null : "before";
+  // A removal has no text of its own, accepted or declined.
+  const made = fields.kind === "removal" ? null : "after";
+  return {
+    request:
+      fields.request ?? `${fields.skillId}:${fields.kind}:${fields.outcome}`,
+    at: fields.at,
+    outcome: fields.outcome,
+    kind: fields.kind,
+    skillId: fields.skillId,
+    name: fields.skillId,
+    owner: { kind: "team", name: "Acme" },
+    before: fields.before === undefined ? held : fields.before,
+    version: fields.version === undefined ? made : fields.version,
+    by: fields.by ?? byPerson("Ada"),
+    askedBy: fields.askedBy ?? byBot("Scout"),
+    mine: fields.mine ?? false,
+  };
+}
+
 /** One thing that happened to pull request `number` of `acme/skills`, as `activity` sends it. */
 export function pullRequestEvent(fields: {
   readonly at: number;
@@ -666,6 +704,8 @@ export class SkillStoreShell {
   /** A list for one environment; an environment with none answers `skills`. */
   skillsIn = new Map<string, ListedSkill[]>();
   reviewer = true;
+  /** The account's directory cannot be read, so nothing learns Personal's id. */
+  directoryUnreadable = false;
   newSkillsMode: NewSkillsMode = "self_evolving";
   /** The followed repository new skills are raised in; null while they are made in Traycer. */
   newSkillsIn: {
@@ -739,6 +779,8 @@ export class SkillStoreShell {
     readonly skills: readonly unknown[];
     /** What happened to pull requests; a case that leaves it out has none. */
     readonly pullRequests?: readonly unknown[];
+    /** What admins decided; a case that leaves it out has none. */
+    readonly decisions?: readonly unknown[];
   } = () => ({
     readAt: Date.now(),
     seenUpTo: null,
@@ -1066,9 +1108,14 @@ function environmentListFor(
 }
 
 /** The account's directory, which the bell's reader reads to know which environments to read the lists of. */
-function listEnvironmentsAnswer(harness: TeamPageHarness): void {
-  harness.auth.listEnvironments = () =>
-    Promise.resolve({
+function listEnvironmentsAnswer(
+  harness: TeamPageHarness,
+  shell: SkillStoreShell,
+): void {
+  harness.auth.listEnvironments = () => {
+    if (shell.directoryUnreadable)
+      return Promise.resolve({ kind: "no_response" });
+    return Promise.resolve({
       kind: "ok",
       list: {
         environments: environmentListFor(
@@ -1083,6 +1130,7 @@ function listEnvironmentsAnswer(harness: TeamPageHarness): void {
         })),
       },
     });
+  };
 }
 
 let windowAttended: MockInstance<typeof document.hasFocus> | null = null;
@@ -1101,7 +1149,7 @@ export function mountSidebarCount(shell: SkillStoreShell): TeamPageHarness {
     "environment.list": () => environmentListFor("admin", ACME_PLACE.name),
   });
   signInAsPerson(harness, shell);
-  listEnvironmentsAnswer(harness);
+  listEnvironmentsAnswer(harness, shell);
   attendTheWindow();
   render(
     <harness.Wrapper>
@@ -1241,6 +1289,15 @@ export async function tooltipOf(trigger: HTMLElement): Promise<string> {
 export const UNAVAILABLE_WHILE_WAITING =
   "Unavailable while a change waits for approval.";
 
+/** The row of `name` on the Deleted tab, its Restore with it. */
+export function rowUnderDeleted(name: string): HTMLElement {
+  const row = within(screen.getByLabelText("Deleted skills"))
+    .getByText(name)
+    .closest("div.grid");
+  if (!(row instanceof HTMLElement)) throw new Error(`no row for ${name}`);
+  return row;
+}
+
 /** The ⋯ menu of an opened skill, opened with its button. */
 export async function openMoreMenu(
   user: UserEvent,
@@ -1291,7 +1348,7 @@ export function mountSkillsPageInApp(
       .setDefaultPick(PERSONAL_PICK, null);
   }
   signInAsPerson(harness, shell);
-  listEnvironmentsAnswer(harness);
+  listEnvironmentsAnswer(harness, shell);
   attendTheWindow();
   render(
     <harness.Wrapper>
@@ -1325,7 +1382,7 @@ export function mountSkillsPageBesideChat(
       .setDefaultPick(PERSONAL_PICK, null);
   }
   signInAsPerson(harness, shell);
-  listEnvironmentsAnswer(harness);
+  listEnvironmentsAnswer(harness, shell);
   attendTheWindow();
   render(
     <harness.Wrapper>

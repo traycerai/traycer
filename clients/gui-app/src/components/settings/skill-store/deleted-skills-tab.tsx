@@ -1,10 +1,11 @@
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   useSkillRestore,
   useSkillWriteOnItsWay,
@@ -18,12 +19,16 @@ import type {
   DeletedSkill,
 } from "@/lib/skill-store/skill-store-answers";
 import { RemovedBy } from "./changed-by";
+import { focusOpenTab } from "./focus-open-tab";
 import { TRAYCER_SKILL_MARK } from "./skill-dialog-words";
 import type {
+  DeletedRow,
   DeletedSkillsView,
   RemovedTraycerSkill,
 } from "./skill-list-model";
 import { SkillWaitingDot } from "./skill-waiting-dot";
+import { unavailableAria } from "./unavailable-aria";
+import { useViewerLock } from "./viewer-lock";
 
 export function DeletedSkillsTab(props: {
   readonly environmentId: string;
@@ -50,7 +55,7 @@ export function DeletedSkillsTab(props: {
         <DeletedSkillRow
           key={row.skill.skillId}
           environmentId={props.environmentId}
-          {...row}
+          row={row}
         />
       ),
     })),
@@ -87,21 +92,13 @@ export function DeletedSkillsTab(props: {
 
 function DeletedSkillRow(props: {
   readonly environmentId: string;
-  readonly skill: DeletedSkill;
-  readonly restore: string | null;
-  readonly waiting: boolean;
+  readonly row: DeletedRow;
 }): ReactNode {
-  const { skill } = props;
+  const { skill, restore, waiting } = props.row;
   return (
     <DeletedRowLayout name={skill.name} removed={skill.deleted} builtIn={false}>
-      {props.restore === null ? null : (
-        <RestoreButton
-          environmentId={props.environmentId}
-          skill={skill}
-          version={props.restore}
-        />
-      )}
-      {props.restore === null && props.waiting ? (
+      <RestoreSkill environmentId={props.environmentId} row={props.row} />
+      {restore === null && waiting ? (
         <SkillWaitingDot sourcePublisher={null} />
       ) : null}
     </DeletedRowLayout>
@@ -115,6 +112,7 @@ function DeletedTraycerSkillRow(props: {
   const { environmentId, skill } = props;
   const change = useTraycerSkillChange(environmentId, skill.name);
   const changing = useTraycerSkillChanging(environmentId, skill.name);
+  const locked = useViewerLock();
   return (
     <DeletedRowLayout
       name={skill.name}
@@ -134,16 +132,15 @@ function DeletedTraycerSkillRow(props: {
       }
       builtIn
     >
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        disabled={changing}
-        onClick={() => change.mutate(true)}
-      >
-        Restore
-        {change.isPending ? <MutedAgentSpinner /> : null}
-      </Button>
+      {locked === null ? (
+        <RestoreAction
+          writing={changing}
+          pending={change.isPending}
+          onRestore={() => change.mutate(true)}
+        />
+      ) : (
+        <LockedRestore reason={locked} />
+      )}
     </DeletedRowLayout>
   );
 }
@@ -181,8 +178,50 @@ function DeletedRowLayout(props: {
   );
 }
 
+/**
+ * Restore on a removed skill the person may bring back. A viewer may bring
+ * back none, so theirs is off on each, except where a restore already waits.
+ */
+export function RestoreSkill(props: {
+  readonly environmentId: string;
+  readonly row: DeletedRow;
+}): ReactNode {
+  const { skill, restore, waiting } = props.row;
+  const locked = useViewerLock();
+  if (locked !== null)
+    return waiting ? null : <LockedRestore reason={locked} />;
+  return restore === null ? null : (
+    <RestoreButton
+      environmentId={props.environmentId}
+      skill={skill}
+      version={restore}
+    />
+  );
+}
+
+function LockedRestore(props: { readonly reason: string }): ReactNode {
+  return (
+    <TooltipWrapper
+      label={props.reason}
+      side="top"
+      sideOffset={undefined}
+      align="end"
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        {...unavailableAria(props.reason)}
+        className="aria-disabled:opacity-50"
+      >
+        Restore
+      </Button>
+    </TooltipWrapper>
+  );
+}
+
 /** Brings the skill back on top of its removal; the lists, read again, move it back. */
-export function RestoreButton(props: {
+function RestoreButton(props: {
   readonly environmentId: string;
   readonly skill: DeletedSkill;
   readonly version: string;
@@ -190,20 +229,50 @@ export function RestoreButton(props: {
   const restore = useSkillRestore(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="sm"
-      disabled={writing}
-      onClick={() =>
+    <RestoreAction
+      writing={writing}
+      pending={restore.isPending}
+      onRestore={() =>
         restore.mutate({
           base: props.skill.deleted.version,
           version: props.version,
         })
       }
+    />
+  );
+}
+
+/**
+ * Restore. Its row goes once the skill is back, and the button that has the
+ * focus with it, so it hands the keyboard to the open tab. While the write is
+ * out it is `aria-disabled`, not `disabled`, which would drop the focus.
+ */
+function RestoreAction(props: {
+  readonly writing: boolean;
+  readonly pending: boolean;
+  readonly onRestore: () => void;
+}): ReactNode {
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const node = button.current;
+    return () => {
+      if (node === document.activeElement) focusOpenTab(node);
+    };
+  }, []);
+  return (
+    <Button
+      ref={button}
+      type="button"
+      variant="ghost"
+      size="sm"
+      aria-disabled={props.writing || undefined}
+      className="aria-disabled:opacity-50"
+      onClick={() => {
+        if (!props.writing) props.onRestore();
+      }}
     >
       Restore
-      {restore.isPending ? <MutedAgentSpinner /> : null}
+      {props.pending ? <MutedAgentSpinner /> : null}
     </Button>
   );
 }
