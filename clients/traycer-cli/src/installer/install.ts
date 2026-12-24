@@ -31,7 +31,17 @@ import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 import { createCliLogger, errorFromUnknown, type ILogger } from "../logger";
 import { createOwnedTempDir } from "../store/owned-temp";
 import { hostHomeDir, hostInstallDir, ensureHostHomeDir } from "../store/paths";
-import { extractHostSource, resolveHostExecutable } from "./extract";
+import {
+  describeDiskFull,
+  hostPackageRoomBytes,
+  isDiskFullError,
+  requireDiskRoom,
+} from "../store/disk-room";
+import {
+  extractHostSource,
+  isCompressedArchive,
+  resolveHostExecutable,
+} from "./extract";
 import { preserveLegacyProviders } from "./legacy-providers";
 import { createExtractHeartbeat } from "./extract-heartbeat";
 import {
@@ -480,13 +490,19 @@ export async function stageHostInstallSource(
             ? { storeFormats: plan.descriptor.storeFormats }
             : null,
     };
-  } catch (err) {
+  } catch (cause) {
+    const err = await describeDiskFull(
+      cause,
+      staging.stagingDir,
+      hostPackageRoomBytes(staging.sizeBytes, staging.sizeBytes),
+    );
     // The owner-tokened temp (and its archive, if separate) is
     // exclusively ours until committed - a thrown extract/resolve must
     // not leak it. Mirrors `discardStagedHostInstallSource`'s cleanup
     // for the "staged but never committed" case. The archive itself is
     // NOT consumed: extraction is exactly what failed, so a retry needs
-    // these same verified bytes.
+    // these same verified bytes. Only a full disk gives it up, because the
+    // archive takes up room the retry needs first.
     await cleanupStagingArtifacts(
       {
         environment: opts.environment,
@@ -494,7 +510,7 @@ export async function stageHostInstallSource(
         archiveIsTemporary: staging.archiveIsTemporary,
         stagingDir: staging.stagingDir,
         swapped: false,
-        archiveConsumed: false,
+        archiveConsumed: isDiskFullError(err),
         verifyMutationCapability: opts.verifyMutationCapability,
       },
       logger,
@@ -554,6 +570,10 @@ export async function stageVerifiedSource(
   opts: StageVerifiedSourceOptions,
 ): Promise<StageVerifiedSourceResult> {
   await opts.beforeExtract();
+  if (isCompressedArchive(opts.archivePath)) {
+    const { size } = await stat(opts.archivePath);
+    await requireDiskRoom(opts.targetDir, hostPackageRoomBytes(size, size));
+  }
   opts.onProgress({
     stage: "extract",
     message: opts.extractMessage,

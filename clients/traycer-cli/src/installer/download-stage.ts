@@ -35,6 +35,11 @@ import {
   hostHomeDir,
   hostStagedDir,
 } from "../store/paths";
+import {
+  describeDiskFull,
+  hostPackageRoomBytes,
+  isDiskFullError,
+} from "../store/disk-room";
 import { createOwnedTempDir } from "../store/owned-temp";
 import {
   withCliAttemptMutation,
@@ -834,6 +839,15 @@ export async function downloadAndStageHostInSegment(
     // will not be wanted again.
     archiveConsumed = true;
     return outcome;
+  } catch (err) {
+    const failure = await describeDiskFull(
+      err,
+      hostHomeDir(opts.environment),
+      hostPackageRoomBytes(asset.sizeBytes, asset.sizeBytes),
+    );
+    // Kept, the archive would take up room the next try needs first.
+    archiveConsumed = isDiskFullError(failure);
+    throw failure;
   } finally {
     // Verification stays outside the best-effort I/O catches — an unadmitted
     // delete must never run — but a capability loss inside this `finally`

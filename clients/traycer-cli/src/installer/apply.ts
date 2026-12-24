@@ -9,7 +9,16 @@ import {
   readHostInstallRecord,
   type HostInstallRecord,
 } from "../manifest/host-install";
-import { readHostStagedRecord } from "../manifest/host-staged";
+import {
+  readHostStagedRecord,
+  type HostStagedRecord,
+} from "../manifest/host-staged";
+import {
+  diskFullRefusal,
+  hostPackageRoomBytes,
+  hostSwitchRoomBytes,
+  volumeFreeBytes,
+} from "../store/disk-room";
 import { hostHomeDir, hostStagedDir } from "../store/paths";
 import { resolveChatStoreSurveyRoots } from "../host/chat-store-survey-roots";
 import { assertHostNotBusy } from "../host/busy-check";
@@ -28,7 +37,10 @@ import type { ServiceState, UpdateShutdownOptions } from "../service";
 import { createServiceInstallLifecycle } from "../service/install-lifecycle";
 import { releasedHostUpdateShutdown } from "../service/platforms/required-cooperative-stop";
 import type { ServiceRegistrationWarning } from "../service/registration-owner";
-import { reconcileHostStageWithAttempt } from "./stage-reconcile";
+import {
+  purgeHostStage,
+  reconcileHostStageWithAttempt,
+} from "./stage-reconcile";
 import { refuseOlderHostWhileDataMoved } from "./moved-data-root-guard";
 import {
   commitInstallFromSource,
@@ -415,6 +427,7 @@ export async function applyHost(
   if (!opts.noService && !opts.force) {
     await assertHostNotBusy(opts.environment);
   }
+  await requireRoomToSwitch(opts, staged);
   if (opts.onWillCommitStaged !== null) {
     await opts.onWillCommitStaged(staged.version);
   }
@@ -540,4 +553,28 @@ export async function applyHost(
       : {}),
     postSwapWarning,
   };
+}
+
+/**
+ * Refuses, with the host still running, a switch its disk has no room for.
+ * The refused stage goes: kept, it would hold the room a new try needs. The
+ * refusal names what that try needs, because it starts from the download.
+ */
+async function requireRoomToSwitch(
+  opts: ApplyHostOptions,
+  staged: HostStagedRecord,
+): Promise<void> {
+  const hostHome = hostHomeDir(opts.environment);
+  const freeBytes = await volumeFreeBytes(hostHome);
+  if (freeBytes === null || freeBytes >= hostSwitchRoomBytes(staged.sizeBytes))
+    return;
+  await purgeHostStage(
+    opts.environment,
+    staged.stageId,
+    opts.verifyMutationCapability,
+  );
+  throw await diskFullRefusal(
+    hostHome,
+    hostPackageRoomBytes(staged.sizeBytes, 0),
+  );
 }

@@ -1,8 +1,9 @@
-import { copyFile, cp, mkdir, readdir, stat } from "node:fs/promises";
+import { copyFile, cp, lstat, mkdir, readdir, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, normalize, sep } from "node:path";
-import { x as tarExtract } from "tar";
+import { x as tarExtract, type ReadEntry } from "tar";
 import StreamZip from "node-stream-zip";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { isDiskFullError } from "../store/disk-room";
 
 // Stage a host archive into `targetDir`. Supports:
 //   - `.tar`, `.tar.gz`, `.tgz`, `.tar.xz`, `.txz` via the in-process `tar` package.
@@ -38,6 +39,11 @@ export interface ExtractOptions {
   // archive has stopped being touched (extraction only READS it, so its
   // mtime stops advancing). Callers throttle.
   readonly onEntry: () => void;
+}
+
+/** Whether unpacking `source` takes more room than `source` itself. */
+export function isCompressedArchive(source: string): boolean {
+  return /\.(tgz|txz|tar\.gz|tar\.xz|zip)$/i.test(source);
 }
 
 export async function extractHostSource(opts: ExtractOptions): Promise<void> {
@@ -103,9 +109,18 @@ async function extractTarArchive(
   onEntry: () => void,
 ): Promise<void> {
   let rejected: { entry: string; reason: string } | null = null;
+  const entries: ReadEntry[] = [];
+  const writeFailures: Error[] = [];
   await tarExtract({
     file: source,
     cwd: targetDir,
+    // `tar` reports an entry it could not write only here, and then resolves.
+    onwarn: (_code, _message, data) => {
+      if (data instanceof Error) writeFailures.push(data);
+    },
+    onEntry: (entry) => {
+      entries.push(entry);
+    },
     // Strip leading components are intentionally NOT enabled - the
     // staged archive lays out the host at the top level by contract.
     // We use the filter to enforce traversal protection on every entry.
@@ -143,6 +158,63 @@ async function extractTarArchive(
       exitCode: 1,
     });
   }
+  const diskFull = writeFailures.find(isDiskFullError);
+  if (diskFull !== undefined) throw diskFull;
+  // By path, because a later entry replaces an earlier one of the same name.
+  const unpacked = new Map<string, number | null>();
+  for (const entry of entries) {
+    unpacked.set(
+      // Unset for an entry `tar` refused, which then counts as missing.
+      entry.absolute ?? join(targetDir, entry.path),
+      TAR_FILE_TYPES.has(entry.type) ? entry.size : null,
+    );
+  }
+  await assertFilesComplete(source, unpacked, writeFailures.at(0) ?? null);
+}
+
+const TAR_FILE_TYPES: ReadonlySet<string> = new Set([
+  "File",
+  "OldFile",
+  "ContiguousFile",
+]);
+
+/**
+ * Compares the unpacked files with the sizes the archive's own headers give.
+ * `null` marks an entry that is not a file with a body. `cause` is the first
+ * failure the unpacking reported: alone it proves nothing, because a mode or
+ * a link the file system refuses is reported the same way.
+ */
+async function assertFilesComplete(
+  source: string,
+  sizeByPath: ReadonlyMap<string, number | null>,
+  cause: Error | null,
+): Promise<void> {
+  for (const [path, expectedBytes] of sizeByPath) {
+    if (expectedBytes === null) continue;
+    const actualBytes = await fileSize(path);
+    if (actualBytes === expectedBytes) continue;
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
+      message: `host install: '${basename(path)}' was not unpacked completely (${actualBytes === null ? "missing" : `${String(actualBytes)} of ${String(expectedBytes)} bytes`})`,
+      details: {
+        source,
+        path,
+        expectedBytes,
+        actualBytes,
+        cause: cause === null ? null : cause.message,
+      },
+      exitCode: 1,
+    });
+  }
+}
+
+async function fileSize(path: string): Promise<number | null> {
+  try {
+    const stats = await lstat(path);
+    return stats.isFile() ? stats.size : null;
+  } catch {
+    return null;
+  }
 }
 
 async function extractZipArchive(
@@ -170,6 +242,16 @@ async function extractZipArchive(
     // the pre-flight scan above is enough to keep traversal-shaped names
     // from escaping.
     await zip.extract(null, targetDir);
+    await assertFilesComplete(
+      source,
+      new Map(
+        Object.values(entries).map((entry) => [
+          join(targetDir, entry.name),
+          entry.isDirectory ? null : entry.size,
+        ]),
+      ),
+      null,
+    );
   } finally {
     await zip.close();
   }
