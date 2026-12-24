@@ -8,7 +8,7 @@ import {
   resetTabsStoreForTest,
   seedActiveEpicTabInTabsStore,
 } from "@/stores/tabs/test-support/tabs-store-fixtures";
-import { useContext, type ReactNode } from "react";
+import { useContext, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -20,6 +20,7 @@ import {
   within,
 } from "@testing-library/react";
 import { createStore } from "zustand/vanilla";
+import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import {
   afterEach,
   beforeEach,
@@ -131,18 +132,23 @@ class StubResizeObserver {
 const DISCARD_QUESTION =
   "Discard this comment draft? Unsaved text will be lost.";
 
+function emptyCanvas() {
+  return storeFromFixture({
+    pages: [{ id: "page-1", name: "Flow" }],
+    boards: {},
+    notes: {},
+    order: [],
+  });
+}
+
 function EditorInProvider() {
   const events = useContext(CanvasFrameEventsContext);
+  const [layout] = useState(() => projections.layout ?? emptyCanvas());
   // The editor renders the provider's draft box itself.
   return (
     <CanvasArtifactEditor
       artifactId={ARTIFACT_ID}
-      store={storeFromFixture({
-        pages: [{ id: "page-1", name: "Flow" }],
-        boards: {},
-        notes: {},
-        order: [],
-      })}
+      store={layout}
       user={{ name: "Ada", color: "#112233" }}
       sourceForBoard={() => null}
       boardFiles={null}
@@ -240,6 +246,65 @@ describe("a press on the canvas pane while comments are on and a draft holds tex
   });
 });
 
+describe("a click on an item drawn on the canvas", () => {
+  // One of each kind, with the words its comment thread quotes it by.
+  const DRAWN: readonly (readonly [CanvasNote, string])[] = [
+    [{ type: "sticky", text: " Start\nhere " }, 'note "Start here"'],
+    [{ type: "title", text: "Checkout" }, 'text "Checkout"'],
+    [{ type: "rect" }, "rectangle"],
+    [{ type: "oval" }, "oval"],
+    [{ type: "line" }, "line"],
+    [{ type: "arrow" }, "arrow"],
+    [{ type: "pen" }, "pen stroke"],
+    [{ type: "image" }, "image"],
+    [{ type: "sticky", text: "  " }, "note"],
+    [{ type: "sticky", text: "x".repeat(81) }, `note "${"x".repeat(80)}"`],
+  ];
+
+  function renderDrawnItems(): void {
+    const layout = emptyCanvas();
+    DRAWN.forEach(([note], index) => layout.addNote(`drawn-${index}`, note));
+    projections.layout = layout;
+    render(tree("canvas-tile"));
+  }
+
+  function drawnItem(index: number): HTMLElement {
+    const found = document.querySelector<HTMLElement>(
+      `.react-flow__node[data-id="note:drawn-${index}"]`,
+    );
+    if (found === null) throw new Error(`no drawn item ${index}`);
+    return found;
+  }
+
+  it("pins a comment that quotes the item while comments are on", () => {
+    renderDrawnItems();
+    fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
+
+    const pinned = DRAWN.map((_item, index) => {
+      fireEvent.click(drawnItem(index));
+      const draft = useAnchoredDraftStore.getState().byEpicId["epic-1"];
+      return { anchor: draft?.anchor, quotedText: draft?.quotedText };
+    });
+
+    expect(pinned).toMatchObject(
+      DRAWN.map(([, quote]) => ({
+        anchor: { kind: "canvas-point", page: "page-1", label: quote },
+        quotedText: quote,
+      })),
+    );
+  });
+
+  it("pins nothing while comments are off", () => {
+    renderDrawnItems();
+
+    fireEvent.click(drawnItem(0));
+
+    // The click did reach the item: it is selected.
+    expect(drawnItem(0).classList).toContain("selected");
+    expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]).toBeUndefined();
+  });
+});
+
 describe("an unanswered Canvas pin after the tile remounts", () => {
   it.each([
     { missing: "layout", submission: "unchanged" },
@@ -248,12 +313,7 @@ describe("an unanswered Canvas pin after the tile remounts", () => {
   ] as const)(
     "restores the draft when its $missing returns and sends the $submission submission",
     async ({ missing, submission }) => {
-      const layout = storeFromFixture({
-        pages: [{ id: "page-1", name: "Flow" }],
-        boards: {},
-        notes: {},
-        order: [],
-      });
+      const layout = emptyCanvas();
       projections.layout = layout;
       projections.available = true;
       let threads = 0;
