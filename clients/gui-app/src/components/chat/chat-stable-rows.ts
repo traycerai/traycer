@@ -132,6 +132,10 @@ const CHAT_MESSAGE_FIELD_UNCHANGED: {
       a.foldedBackgroundEvents,
       b.foldedBackgroundEvents,
     ),
+  // Rebuilt by every fold pass, so compared by content.
+  traycerNotices: (a, b) =>
+    sameTraycerNotices(a.traycerNotices, b.traycerNotices),
+  closeToNext: (a, b) => a.closeToNext === b.closeToNext,
   turnId: (a, b) => a.turnId === b.turnId,
   manualRungAnchorId: (a, b) => a.manualRungAnchorId === b.manualRungAnchorId,
   routingSettledNoticeId: (a, b) =>
@@ -227,6 +231,22 @@ function sameFoldedBackgroundEvents(
       sameBackgroundEventEnding(event.ending, other.ending)
     );
   });
+}
+
+function sameTraycerNotices(
+  a: ChatMessage["traycerNotices"],
+  b: ChatMessage["traycerNotices"],
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.length !== b.length) {
+    return false;
+  }
+  return a.every(
+    (notice, index) =>
+      notice.id === b[index].id &&
+      notice.text === b[index].text &&
+      notice.sentAt === b[index].sentAt,
+  );
 }
 
 function sameBackgroundEventEnding(

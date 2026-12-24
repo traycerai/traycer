@@ -33,6 +33,7 @@ import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { revealChatInTaskPanel } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
+import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   EpicSessionContext,
@@ -74,6 +75,11 @@ import { createPageQueryClient } from "./page-query-client";
  * agent-activity store is seeded as a host's state frame leaves it.
  * `window.__botsPanelProbe` sets the task's archive view and which workers
  * have an unread failure.
+ *
+ * `?pending=` picks what waits on the person: `none`; `all`, two unread
+ * replies, a worker's failure and a bot's approval; or `hidden`, an unread
+ * archived thread and 24 unread workers, none of which the unfiltered list
+ * draws.
  */
 interface BotsPanelProbe {
   readonly ready: true;
@@ -132,18 +138,34 @@ const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
 
 const NEEDS_YOU_CHAT = "wp-anchor-check";
 
+const PENDING = new URLSearchParams(window.location.search).get("pending");
+/** Workers that join an unread archived thread, all unread. */
+const HIDDEN_WORKERS = Array.from(
+  { length: PENDING === "hidden" ? 24 : 0 },
+  (_, index) => `wp-hidden-${String(index)}`,
+);
+
 /** The workers with an unread failure; the probe changes it. */
-let failedChatIds: ReadonlySet<string> = new Set(["wp-glossary"]);
+let failedChatIds: ReadonlySet<string> = new Set(
+  PENDING === null || PENDING === "all" ? ["wp-glossary"] : [],
+);
 
 /**
  * `?unread=1`: the bot "Docs writer", one of whose workers failed, and the
  * thread "Rollout timing question" each hold a message to the person they
  * have not read.
  */
-const UNREAD_CHAT_IDS: ReadonlySet<string> =
-  new URLSearchParams(window.location.search).get("unread") === "1"
+const UNREAD_CHAT_IDS: ReadonlySet<string> = unreadChatIds();
+
+function unreadChatIds(): ReadonlySet<string> {
+  if (PENDING === "hidden") {
+    return new Set(["wp-old-thread", ...HIDDEN_WORKERS]);
+  }
+  const unread = new URLSearchParams(window.location.search).get("unread");
+  return PENDING === "all" || unread === "1"
     ? new Set(["wp-docs-bot", "wp-thread"])
     : new Set();
+}
 
 function indicatorAnswer() {
   const flags = (chatId: string) => ({
@@ -456,6 +478,27 @@ const BASE_CHATS = [
     age: 400,
     archived: true,
   }),
+  ...(PENDING === "hidden"
+    ? [
+        chat({
+          id: "wp-old-thread",
+          title: "Write tests for the exporter",
+          kind: "thread",
+          parentId: "wp-release-bot",
+          age: 10,
+          archived: true,
+        }),
+      ]
+    : []),
+  ...HIDDEN_WORKERS.map((id, index) =>
+    chat({
+      id,
+      title: `Exporter check ${String(index + 1)}`,
+      kind: "agent",
+      parentId: "wp-release-bot",
+      age: 20 + index,
+    }),
+  ),
 ];
 
 const NESTED_CASE = (() => {
@@ -543,6 +586,37 @@ SESSION.store.setState({
   artifacts: ARTIFACTS_SLICE,
   chats: CHATS_SLICE,
 });
+
+if (PENDING === "all")
+  useHostNotificationsStore.getState().applySnapshot({
+    attention: { entries: [], nextCursor: null },
+    recent: {
+      entries: [
+        {
+          id: "bots-panel-approval",
+          updatedAt: NOW,
+          readAt: null,
+          kind: "approval.requested",
+          sourceRef: "bots-panel-approval",
+          severity: "needs_action",
+          outcome: null,
+          resolvedAt: null,
+          epicId: EPIC_ID,
+          chatId: "wp-release-bot",
+          payload: {
+            kind: "approval",
+            epicId: EPIC_ID,
+            chatId: "wp-release-bot",
+            chatTitle: "Release helper",
+            taskTitle: "Task",
+            approvalId: "bots-panel-approval",
+          },
+        },
+      ],
+      nextCursor: null,
+    },
+    summary: { unreadCount: 1, attentionCount: 0 },
+  });
 
 // One open browser, so the Browsers panel has something to search: the header's
 // search button waits for a row.

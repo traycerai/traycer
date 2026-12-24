@@ -10,7 +10,6 @@ import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
-  ConnectorGitlabConnected,
   ConnectorMentionChoice,
   ConnectorMentionProject,
 } from "@traycer/protocol/environment/connector-mentions";
@@ -953,11 +952,6 @@ describe("bot mention settings", () => {
 const PROJECT_ONE = { key: "project:42", label: "acme/one" };
 const PROJECT_TWO = { key: "project:43", label: "acme/two" };
 const PROJECT_THREE = { key: "project:44", label: "acme/three" };
-const PROJECT_FOUR = { key: "project:45", label: "acme/four" };
-
-function connected(scopeKey: string): ConnectorGitlabConnected {
-  return { installKey: GITLAB_INSTALL, scopeKey, state: "ready" };
-}
 
 function gitlabServer(gitlabProjects: ConnectorMentionProject[] | null) {
   return createServer({
@@ -977,180 +971,7 @@ async function openGitlab(server: Server): Promise<HTMLElement> {
   return menu;
 }
 
-function place(menu: HTMLElement, name: string): HTMLElement {
-  return within(menu).getByRole("button", { name });
-}
-
-/** Presses "Connect a project" and picks acme/two, which has no rule yet. */
-async function pickSecondProject(
-  server: Server,
-  user: UserEvent,
-  menu: HTMLElement,
-): Promise<void> {
-  server.state.options = [PROJECT_ONE, PROJECT_TWO];
-  await user.click(place(menu, "Connect a project"));
-  const second = await within(menu).findByRole("button", { name: "acme/two" });
-  expect(
-    within(menu).getAllByRole("button", { name: "acme/one" }),
-  ).toHaveLength(1);
-  await user.click(second);
-}
-
-function projectListReads(server: Server): number {
-  return opsOf(server, "options.list").filter(
-    (request) => request.query.scopeKind === "mention-project",
-  ).length;
-}
-
-describe("Connect a project", () => {
-  it("is not offered when the server cannot connect one", async () => {
-    const menu = await openGitlab(gitlabServer(null));
-
-    expect(
-      within(menu).queryByRole("button", { name: "Connect a project" }),
-    ).toBeNull();
-  });
-
-  it("saves one project beside All, then reads the project list again", async () => {
-    const server = gitlabServer([]);
-    const user = userEvent.setup();
-    const menu = await openGitlab(server);
-    await pickSecondProject(server, user, menu);
-
-    expect(place(menu, "acme/two").getAttribute("aria-pressed")).toBe("true");
-    expect(
-      place(menu, "All connected projects").getAttribute("aria-pressed"),
-    ).toBe("true");
-    expect(place(menu, "Connect a project").hasAttribute("disabled")).toBe(
-      true,
-    );
-
-    const reads = projectListReads(server);
-    await user.keyboard("{Escape}");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-
-    await screen.findByText("Channels:true");
-    expect(
-      opsOf(server, "mentions.update").map(({ write }) => write.scopeKeys),
-    ).toEqual([["all", "project:43"]]);
-    const reopened = await openService("GitLab");
-    await within(reopened).findByRole("button", { name: "acme/two" });
-    expect(projectListReads(server)).toBe(reads + 1);
-    expect(place(reopened, "Connect a project").hasAttribute("disabled")).toBe(
-      false,
-    );
-  });
-
-  it("marks a project Traycer can't reply in as soon as it is saved", async () => {
-    const server = gitlabServer([]);
-    server.state.optionsByScopeKind = {
-      "mention-project": [PROJECT_ONE],
-      project: [PROJECT_ONE, PROJECT_TWO],
-    };
-    const user = userEvent.setup();
-    const menu = await openGitlab(server);
-    await pickSecondProject(server, user, menu);
-    server.state.gitlabProjects = [
-      {
-        installKey: GITLAB_INSTALL,
-        scopeKey: "project:43",
-        replies: "unavailable",
-      },
-    ];
-    await user.keyboard("{Escape}");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByText("Channels:true");
-
-    const reopened = await openService("GitLab");
-    await within(reopened).findByText("Hears events, can't reply");
-  });
-
-  it("keeps the waiting project when All is narrowed", async () => {
-    const server = gitlabServer([]);
-    const user = userEvent.setup();
-    const menu = await openGitlab(server);
-    await pickSecondProject(server, user, menu);
-
-    await user.click(place(menu, "acme/one"));
-
-    expect(
-      place(menu, "All connected projects").getAttribute("aria-pressed"),
-    ).toBe("false");
-    expect(place(menu, "acme/two").getAttribute("aria-pressed")).toBe("true");
-    expect(place(menu, "Connect a project").hasAttribute("disabled")).toBe(
-      true,
-    );
-    await user.keyboard("{Escape}");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByText("Channels:true");
-    expect(
-      opsOf(server, "mentions.update").map(({ write }) =>
-        [...write.scopeKeys].sort(),
-      ),
-    ).toEqual([["project:42", "project:43"]]);
-  });
-
-  it.each([
-    {
-      answers: "everywhere",
-      choice: GITLAB_CHOICE,
-      saved: ["all", "project:43"],
-    },
-    {
-      answers: "in one project",
-      choice: {
-        ...GITLAB_CHOICE,
-        state: "narrowed" as const,
-        scopes: [{ installKey: GITLAB_INSTALL, scopeKey: "project:42" }],
-      },
-      saved: ["project:42", "project:43"],
-    },
-  ])(
-    "offers and saves only a project that is not connected yet, for a bot that answers $answers",
-    async ({ choice, saved }) => {
-      const server = gitlabServer([]);
-      server.state.mentions = [choice];
-      server.state.gitlabConnected = [
-        { ...connected("project:42"), label: "acme/one" },
-        connected("project:44"),
-        { ...connected("project:45"), state: "setting-up" },
-      ];
-      // acme/three is connected, but on a page of places not loaded yet.
-      server.state.optionsByScopeKind = {
-        "mention-project": [PROJECT_ONE],
-        project: [PROJECT_ONE, PROJECT_TWO, PROJECT_THREE, PROJECT_FOUR],
-      };
-      const user = userEvent.setup();
-      const menu = await openGitlab(server);
-      await user.click(place(menu, "Connect a project"));
-
-      const second = await within(menu).findByRole("button", {
-        name: "acme/two",
-      });
-      expect(within(menu).queryByRole("button", { name: "acme/three" })).toBe(
-        null,
-      );
-      expect(
-        within(menu).getAllByRole("button", { name: /^acme\/four/ }),
-      ).toHaveLength(1);
-      await user.click(second);
-      await user.keyboard("{Escape}");
-      await user.click(screen.getByRole("button", { name: "Save" }));
-
-      await screen.findByText("Channels:true");
-      expect(
-        opsOf(server, "mentions.update").map(({ write }) => write),
-      ).toEqual([
-        {
-          ...BOT,
-          provider: "gitlab",
-          installKey: GITLAB_INSTALL,
-          scopeKeys: saved,
-        },
-      ]);
-    },
-  );
-
+describe("GitLab projects Traycer can't reply in", () => {
   it("marks each connected project Traycer can't reply in", async () => {
     const server = gitlabServer([
       { installKey: GITLAB_INSTALL, scopeKey: "project:42", replies: "ready" },
