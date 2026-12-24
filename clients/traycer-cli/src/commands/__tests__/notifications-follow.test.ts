@@ -129,6 +129,7 @@ const realConsole = { ...console };
 let stdout = "";
 let stderr = "";
 let held: (() => void)[] | null = null;
+let writeError: Error | null = null;
 let stops: (() => Promise<unknown>)[] = [];
 
 /** Starts the command; `stop` sends it the SIGTERM it listens for. */
@@ -227,13 +228,15 @@ beforeEach(async () => {
   vi.mocked(resolveEndpoint).mockReset().mockResolvedValue(ENDPOINT);
   stdout = stderr = "";
   held = null;
+  writeError = null;
   stops = [];
   vi.spyOn(process.stdout, "write").mockImplementation(
     (chunk, ...rest: unknown[]) => {
       stdout += String(chunk);
       const done = rest.at(-1);
       if (typeof done === "function") {
-        if (held === null) done();
+        if (writeError !== null) done(writeError);
+        else if (held === null) done();
         else held.push(() => done());
       }
       fake.push("write", null);
@@ -247,6 +250,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  writeError = null;
   for (const release of held ?? []) release();
   await Promise.allSettled(stops.map((stop) => stop()));
   Object.assign(console, realConsole);
@@ -281,6 +285,44 @@ describe("notifications follow", () => {
     await fake.next("record");
     expect(printedIds()).toBe("cde");
     await expect(run.stop()).resolves.toMatchObject({ exitCode: 0 });
+  });
+
+  it("ends on a line stdout could not take, without recording it or the ones behind it", async () => {
+    vi.stubEnv("TRAYCER_SHELL_ID", "shell-1");
+    const run = follow(OPTS);
+    const feed = await nextFeed();
+    send(feed, "b");
+    await fake.next("record");
+
+    writeError = new Error("ENOSPC: no space left on device, write");
+    send(feed, "bc");
+    send(feed, "bcd");
+
+    const recorded = fake.next("record").then(() => "recorded");
+    await expect(Promise.race([run.done, recorded])).rejects.toMatchObject({
+      code: CODES.UNEXPECTED,
+      message: expect.stringContaining("no space left on device"),
+    });
+    expect(await recordedIds()).toEqual(["b"]);
+  });
+
+  it("saves the record again on the next frame after a failed save", async () => {
+    vi.stubEnv("TRAYCER_SHELL_ID", "shell-1");
+    vi.mocked(writeNotificationCursor).mockRejectedValueOnce(
+      new Error("disk full"),
+    );
+    fake.logger.warn.mockImplementationOnce(() =>
+      fake.push("save failed", null),
+    );
+    follow(OPTS);
+    const feed = await nextFeed();
+    send(feed, "b");
+    await fake.next("save failed");
+
+    send(feed, "b");
+    await fake.next("record");
+
+    expect(await recordedIds()).toEqual(["b"]);
   });
 
   it.each([

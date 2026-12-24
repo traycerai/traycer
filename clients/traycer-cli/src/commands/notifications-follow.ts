@@ -135,17 +135,29 @@ export function buildNotificationsFollowCommand(
     const interrupt = (): void => interrupted.abort();
     process.once("SIGINT", interrupt);
     process.once("SIGTERM", interrupt);
+    const undelivered = new AbortController();
+    // The failed write itself ends the watch; unclaimed, the stream's own
+    // error would be reported as a crash.
+    const claimed = (): void => undefined;
+    process.stdout.on("error", claimed);
     try {
       await followFeed({
         filter,
         cursor,
         logger,
-        stop: AbortSignal.any([interrupted.signal, stdoutReaderClosed()]),
+        undelivered,
+        stop: AbortSignal.any([
+          interrupted.signal,
+          stdoutReaderClosed(),
+          undelivered.signal,
+        ]),
       });
     } finally {
       process.off("SIGINT", interrupt);
       process.off("SIGTERM", interrupt);
+      process.stdout.off("error", claimed);
     }
+    undelivered.signal.throwIfAborted();
     return { data: null, human: null, exitCode: 0 };
   };
 }
@@ -203,6 +215,8 @@ interface FeedWatch {
   readonly filter: NotificationFilter;
   readonly cursor: NotificationCursorKey | null;
   readonly logger: ILogger;
+  /** Aborted, with the error to end on, when stdout could not take a line. */
+  readonly undelivered: AbortController;
   readonly stop: AbortSignal;
 }
 
@@ -270,7 +284,7 @@ interface FeedPrinter {
  */
 async function openFeedPrinter(
   userId: string,
-  { cursor, filter, logger, stop }: FeedWatch,
+  { cursor, filter, logger, undelivered, stop }: FeedWatch,
 ): Promise<FeedPrinter> {
   const path =
     cursor === null
@@ -281,6 +295,8 @@ async function openFeedPrinter(
           cursor,
         );
   let seen = path === null ? null : await readNotificationCursor(path);
+  // The last save failed, so the next frame saves even if it adds nothing.
+  let unsaved = false;
   let writing = false;
   let tail = Promise.resolve();
 
@@ -291,16 +307,29 @@ async function openFeedPrinter(
     if (stop.aborted) return;
     if (lines.length > 0) {
       writing = true;
-      await writeStdoutDelivered(lines);
+      const error = await writeStdoutDelivered(lines);
       writing = false;
-      if (stdoutReaderClosed().aborted) return;
+      if (error !== null) {
+        if (!stdoutReaderClosed().aborted)
+          undelivered.abort(
+            failure(
+              CLI_ERROR_CODES.UNEXPECTED,
+              `could not print your notifications - ${error.message}`,
+            ),
+          );
+        return;
+      }
     }
     if (path === null) return;
-    await writeNotificationCursor(path, visible).catch((error: unknown) =>
+    try {
+      await writeNotificationCursor(path, visible);
+      unsaved = false;
+    } catch (error) {
+      unsaved = true;
       logger.warn("Notification cursor not saved", {
         reason: errorFromUnknown(error).message,
-      }),
-    );
+      });
+    }
   };
 
   return {
@@ -310,7 +339,12 @@ async function openFeedPrinter(
       const added =
         before === null ? [] : rows.filter((row) => !before.has(row.entryId));
       seen = visible;
-      if (before !== null && added.length === 0 && visible.size === before.size)
+      if (
+        !unsaved &&
+        before !== null &&
+        added.length === 0 &&
+        visible.size === before.size
+      )
         return;
       const lines = notificationLines(added, filter);
       tail = tail.then(() => deliver(lines, visible));
