@@ -8,6 +8,10 @@
 // we deliberately do NOT externalise anything (commander, undici, etc.
 // all bake into the SEA blob). This is what lets the host directory
 // stay a directory while the CLI ships as a true single file.
+//
+// The executable starts a small loader (`cli-sea-main.cjs`), and carries the
+// CLI twice as assets: whole, for every command, and as the parts the
+// long-lived `host start` supervisor loads (`cli-sea-parts.cjs`).
 
 const path = require("node:path");
 const fs = require("node:fs");
@@ -15,6 +19,7 @@ const { createPrivateKey } = require("node:crypto");
 const {
   assertRunningUnderNode,
   buildSingleSeaExecutable,
+  bundleCjs,
   ensureDir,
   exeName,
   logBuildSummary,
@@ -23,16 +28,21 @@ const {
 } = require("../../../scripts/native-packaging/sea-toolchain.cjs");
 const { sentryEsbuildPlugin } = require("@sentry/esbuild-plugin");
 const { bundleCliSource } = require("./cli-sea-bundle.cjs");
+const { buildSupervisorParts } = require("./cli-sea-parts.cjs");
 
 assertRunningUnderNode();
 
 const workspaceRoot = path.resolve(__dirname, "..");
 const distDir = path.join(workspaceRoot, "dist-sea");
+const loaderFile = path.join(distDir, "cli-loader.cjs");
 const bundleFile = path.join(distDir, "cli-bundle.cjs");
+const supervisorDir = path.join(distDir, "supervisor");
+const versionFile = path.join(distDir, "version.txt");
 const configFile = path.join(distDir, "sea-config.json");
 const blobFile = path.join(distDir, "sea-prep.blob");
 const outputBinary = path.join(distDir, exeName("traycer"));
 const cliEntry = path.join(workspaceRoot, "src", "index.ts");
+const supervisorEntry = path.join(workspaceRoot, "src", "host-start-entry.ts");
 
 function stagingIapAssets() {
   const source = fs.readFileSync(
@@ -64,16 +74,15 @@ function stagingIapAssets() {
 
 async function main() {
   const stagingAssets = stagingIapAssets();
-  const assets =
+  const platformAssets =
     process.platform === "win32"
       ? {
-          ...stagingAssets,
           "windows-boot-task-capability": path.join(
             __dirname,
             "windows-boot-task-capability.txt",
           ),
         }
-      : stagingAssets;
+      : {};
   rimraf(distDir);
   ensureDir(distDir);
 
@@ -91,9 +100,9 @@ async function main() {
   // IMPORTANT: `resolveCliVersion` reads the version through `readonlyEnv()`
   // (an aliased `process.env`), NOT a literal `process.env.TRAYCER_CLI_VERSION`
   // member access, so the esbuild `define` below does NOT actually substitute
-  // it. The real injection is the runtime version shim prepended to the bundle
-  // by `bundleCliSource` (cli-sea-bundle.cjs), mirroring build-cli-npm.cjs. Without the
-  // shim every SEA binary - brew/scoop/winget/curl - reports `0.0.0-local`. The
+  // it. The real injection is the `version` asset, which the loader puts into
+  // the environment before either form of the CLI runs (cli-sea-main.cjs).
+  // Without it every SEA binary - brew/scoop/winget/curl - reports `0.0.0-local`. The
   // `define` is kept as belt-and-suspenders for any direct
   // `process.env.TRAYCER_CLI_VERSION` access elsewhere in the bundle.
   const cliVersion =
@@ -122,7 +131,8 @@ async function main() {
     "process.env.TRAYCER_CLI_MLDSA_JS_FALLBACK": JSON.stringify("0"),
   };
 
-  const sentryPlugins = (() => {
+  // One set per build: a plugin keeps the state of the build it runs in.
+  const sentryPlugins = () => {
     if (!process.env.SENTRY_AUTH_TOKEN) return [];
     if (!process.env.SENTRY_ORG) {
       throw new Error("SENTRY_AUTH_TOKEN is set but SENTRY_ORG is missing");
@@ -134,25 +144,57 @@ async function main() {
         project: process.env.SENTRY_PROJECT || "traycer-cli",
       }),
     ];
-  })();
+  };
+  const sourcemap = Boolean(process.env.SENTRY_AUTH_TOKEN);
 
   await bundleCliSource({
     entry: cliEntry,
     outfile: bundleFile,
-    cliVersion,
     defines,
-    sourcemap: sentryPlugins.length > 0,
-    plugins: sentryPlugins,
+    sourcemap,
+    plugins: sentryPlugins(),
   });
+  const supervisorParts = await buildSupervisorParts({
+    entry: supervisorEntry,
+    outDir: supervisorDir,
+    defines,
+    sourcemap,
+    plugins: sentryPlugins(),
+  });
+  await bundleCjs({
+    entry: path.join(__dirname, "cli-sea-main.cjs"),
+    outfile: loaderFile,
+    tsconfig: path.join(workspaceRoot, "tsconfig.json"),
+    externals: [],
+    bannerJs: "",
+    cwd: workspaceRoot,
+    defines: {},
+    sourcemap: false,
+    plugins: [],
+    charset: "ascii",
+    minifyWhitespace: false,
+  });
+  fs.writeFileSync(versionFile, cliVersion);
 
   try {
     buildSingleSeaExecutable({
       workDir: workspaceRoot,
-      bundleFile,
+      bundleFile: loaderFile,
       configFile,
       blobFile,
       outputBinary,
-      assets,
+      assets: {
+        ...stagingAssets,
+        ...platformAssets,
+        version: versionFile,
+        "cli.cjs": bundleFile,
+        ...Object.fromEntries(
+          supervisorParts.map((name) => [
+            `supervisor/${name}`,
+            path.join(supervisorDir, name),
+          ]),
+        ),
+      },
     });
   } finally {
     if (stagingAssets !== null) fs.rmSync(blobFile, { force: true });

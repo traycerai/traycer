@@ -307,6 +307,7 @@ afterEach(() => {
   pages.clear();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("moving the camera over a canvas of boards and notes", () => {
@@ -394,6 +395,17 @@ describe("a change in which boards are live", () => {
   });
 });
 
+describe("a change to one item", () => {
+  it("draws only the note that is picked", () => {
+    mountEditor({ boards: BOARDS, liveSlotBudget: BOARDS.length });
+    drawn.length = 0;
+
+    fireEvent.click(element('.react-flow__node[data-id="note:first"]'));
+
+    expect(partsDrawn()).toEqual(["note:first"]);
+  });
+});
+
 describe("a move to another page in the middle of a zoom", () => {
   // The zoom is only on the layer: React Flow, and with it the editor's own
   // state, still has the view from before the gesture.
@@ -414,7 +426,10 @@ describe("a move to another page in the middle of a zoom", () => {
   };
   const revealSpot = (mounted: Mounted): void => {
     act(() => {
-      viewOf(mounted).revealCanvasPoint("page-2", 5000, 3000);
+      viewOf(mounted).revealCanvasPin("page-2", {
+        box: { x: 5000, y: 3000 },
+        stacked: 0,
+      });
     });
   };
   const revealBoard = (mounted: Mounted): void => {
@@ -501,10 +516,76 @@ describe("dragging a box selection drawn over the playing board", () => {
     fireEvent(document, inWindow(createEvent.mouseMove(document, start)));
     fireEvent(document, inWindow(createEvent.mouseMove(document, drop)));
     fireEvent(document, inWindow(createEvent.mouseUp(document, drop)));
+    // Until its timer runs, a finished drag swallows every click in the window.
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
 
     // 30 px on the screen after the drag began, on a canvas drawn at 60%.
     const after = store.getLatestLayout().boards;
     expect(after[CHECKOUT]).toEqual({ ...before[CHECKOUT], x: 750, y: 50 });
     expect(after[HOME]).toEqual(before[HOME]);
+  });
+});
+
+describe("going to a board on the same page", () => {
+  it.each([
+    {
+      by: "a link in the playing board",
+      go: (): void => {
+        press("Play home on canvas");
+        act(() => pages.get("home")?.onRelativeLink?.("checkout.html"));
+      },
+    },
+    {
+      by: "the reading order",
+      go: (): void => {
+        press("Pages");
+        fireEvent.click(screen.getByRole("button", { name: /^2\s*checkout$/ }));
+      },
+    },
+  ])("centres it by $by", ({ go }) => {
+    mountEditor({ boards: BOARDS, liveSlotBudget: BOARDS.length });
+
+    go();
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+
+    // Checkout's middle, (1020, 240) at zoom 0.6, in the middle of the
+    // 500 x 500 React Flow takes a pane to be when nothing is laid out.
+    expect(drawnCamera()).toBe("translate(-362px,106px) scale(0.6)");
+  });
+});
+
+describe("resizing the pane", () => {
+  it("draws no board, note or frame again", () => {
+    const resized = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly report: () => void) {}
+        observe(target: Element): void {
+          resized.set(target, this.report);
+        }
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    );
+    mountEditor({ boards: BOARDS, liveSlotBudget: BOARDS.length });
+    const width = vi
+      .spyOn(HTMLElement.prototype, "clientWidth", "get")
+      .mockReturnValue(1100);
+    drawn.length = 0;
+
+    // The editor watches a box around React Flow's.
+    const canvas = element(".react-flow");
+    act(() => {
+      for (const [target, report] of resized)
+        if (target !== canvas && target.contains(canvas)) report();
+    });
+
+    expect(width).toHaveBeenCalled();
+    expect(drawn).toEqual([]);
   });
 });

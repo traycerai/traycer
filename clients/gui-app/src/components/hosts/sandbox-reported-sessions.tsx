@@ -12,7 +12,11 @@ import {
   namedHostSessions,
   type NamedHostSession,
 } from "@/lib/host/named-host-sessions";
-import type { SandboxSessionPill } from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  sandboxAgentSessionName,
+  type SandboxSessionPill,
+  hostSessionPills,
+} from "@/lib/sandboxes/sandbox-row-lines";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 
@@ -65,6 +69,22 @@ export function HostReportedSessionsList(props: {
 const SESSIONS_SHOWN = 3;
 
 /**
+ * The sessions the host sends no name for, each by its kind's pill. The key is
+ * its place: another member's session has a new id in each host answer, and an
+ * item drawn anew would lose the focus.
+ */
+function unnamedSessionPills(
+  sessions: HostStatusSessions,
+): readonly SandboxSessionPill[] {
+  return hostSessionPills({
+    agents: sessions.agents.filter(
+      (agent) => sandboxAgentSessionName(agent) === null,
+    ),
+    terminals: sessions.terminals.filter((terminal) => terminal.name === null),
+  }).map((pill, place) => ({ ...pill, key: `unnamed:${place}` }));
+}
+
+/**
  * {@link HostReportedSessionsList} for a page: three sessions, then the rest on
  * request, with focus on the first one revealed since the button is gone.
  * `children` places the list and its button; each is `null` with nothing to
@@ -75,6 +95,8 @@ export function HostSessionsPreview(props: {
   readonly sessions: HostStatusSessions;
   /** Each session's item, for a page that minds one going by itself. */
   readonly itemRef: RefCallback<HTMLElement> | null;
+  /** Lists a session with no name too, by its pill, after the named ones. */
+  readonly unnamed: boolean;
   readonly children: (parts: {
     readonly list: ReactNode;
     readonly showAll: ReactNode;
@@ -82,26 +104,36 @@ export function HostSessionsPreview(props: {
 }): ReactNode {
   const [showsAll, setShowsAll] = useState(false);
   const items = useRef<HTMLUListElement>(null);
-  const named = namedHostSessions(props.sessions);
+  const listed = [
+    ...namedHostSessions(props.sessions).map((session) => (
+      <ReportedSessionItem
+        key={session.key}
+        session={session}
+        hostId={props.hostId}
+        onNavigate={null}
+        itemRef={props.itemRef}
+      />
+    )),
+    ...(props.unnamed ? unnamedSessionPills(props.sessions) : []).map(
+      (pill) => (
+        <li key={pill.key} ref={props.itemRef} tabIndex={-1}>
+          <SandboxSessionPillBadge
+            pill={pill}
+            testId="host-session-unnamed-pill"
+          />
+        </li>
+      ),
+    ),
+  ];
   return props.children({
     list:
-      named.length === 0 ? null : (
+      listed.length === 0 ? null : (
         <ul ref={items} className="list-none space-y-1 p-0">
-          {(showsAll ? named : named.slice(0, SESSIONS_SHOWN)).map(
-            (session) => (
-              <ReportedSessionItem
-                key={session.key}
-                session={session}
-                hostId={props.hostId}
-                onNavigate={null}
-                itemRef={props.itemRef}
-              />
-            ),
-          )}
+          {showsAll ? listed : listed.slice(0, SESSIONS_SHOWN)}
         </ul>
       ),
     showAll:
-      showsAll || named.length <= SESSIONS_SHOWN ? null : (
+      showsAll || listed.length <= SESSIONS_SHOWN ? null : (
         <Button
           type="button"
           variant="link"
@@ -116,7 +148,7 @@ export function HostSessionsPreview(props: {
               ?.focus();
           }}
         >
-          {`Show all ${named.length}`}
+          {`Show all ${listed.length}`}
         </Button>
       ),
   });

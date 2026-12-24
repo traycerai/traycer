@@ -12,9 +12,10 @@
  * layouts, but account-level truth (such as whether a cloud mutation can
  * target a row) must not drift between them.
  */
-import { useState, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import { Layers } from "lucide-react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HistoryListRemediesContext } from "@/components/epics/history-list-remedies";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -76,6 +77,8 @@ export function HistoryRowStatusIcon(props: {
    * a waiting request and an unread failure to them.
    */
   readonly withPills: boolean;
+  /** `words` after the title of a row whose own icon never changes. */
+  readonly presentation: "glyph" | "words";
 }): ReactNode {
   const activityStatus = useEpicActivityStatus(
     props.item.taskType === "epic" ? props.item.epicId : null,
@@ -114,7 +117,7 @@ export function HistoryRowStatusIcon(props: {
         )
       }
       agentSurface="gui"
-      presentation="glyph"
+      presentation={props.presentation}
     />
   );
 }
@@ -181,6 +184,23 @@ function HistoryRowProvenanceGlyph(props: {
   );
 }
 
+/** What kind of task a row is: the layers icon, or a factory's coloured badge. */
+export function HistoryRowKindIcon(props: {
+  readonly item: HistoryItem;
+}): ReactNode {
+  if (props.item.taskType === "epic" && props.item.kind === "factory") {
+    return (
+      <FactoryBadge
+        color={props.item.badgeColor ?? null}
+        className={undefined}
+      />
+    );
+  }
+  return (
+    <Layers className="size-4 shrink-0 text-muted-foreground group-hover/list-row:text-foreground" />
+  );
+}
+
 /**
  * The history row's leading glyph: an ordinary task or phase shows its status,
  * or a plain layers icon when idle; a factory always shows its coloured badge,
@@ -200,11 +220,9 @@ export function HistoryRowLeadingIcon(props: {
           className="text-muted-foreground group-hover/list-row:text-foreground"
           defaultIcon={null}
           withPills={false}
+          presentation="glyph"
         />
-        <FactoryBadge
-          color={props.item.badgeColor ?? null}
-          className={undefined}
-        />
+        <HistoryRowKindIcon item={props.item} />
       </span>
     );
   }
@@ -213,10 +231,9 @@ export function HistoryRowLeadingIcon(props: {
       item={props.item}
       testIdPrefix="epics-list-row"
       className="text-muted-foreground group-hover/list-row:text-foreground"
-      defaultIcon={
-        <Layers className="size-4 shrink-0 text-muted-foreground group-hover/list-row:text-foreground" />
-      }
+      defaultIcon={<HistoryRowKindIcon item={props.item} />}
       withPills={false}
+      presentation="glyph"
     />
   );
 }
@@ -339,24 +356,56 @@ export function EpicsListHostRequiresCloudToList(): ReactNode {
  * about, and the list is still worth reading.
  */
 export function EpicsListReducedCoverage(): ReactNode {
-  return (
+  const remedies = use(HistoryListRemediesContext);
+  const line = (
     <p
-      className="mb-2 text-ui-xs text-muted-foreground"
+      className={cn(
+        "text-ui-xs text-muted-foreground",
+        remedies === null && "mb-2",
+      )}
       role="status"
       data-testid="epics-list-reduced-coverage"
     >
       Some tasks may be missing from this list.
     </p>
   );
+  if (remedies === null) return line;
+  return (
+    <div className="mb-2 flex flex-wrap items-center gap-2 pointer-coarse:min-h-12">
+      {line}
+      {remedies.onRetry === null ? null : (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          className="h-6.5"
+          aria-busy={remedies.isRetrying}
+          onClick={remedies.onRetry}
+        >
+          {remedies.isRetrying ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+              tone="muted"
+            />
+          ) : null}
+          Retry
+        </Button>
+      )}
+    </div>
+  );
 }
 
 export function EpicsListEmpty(): ReactNode {
+  const remedies = use(HistoryListRemediesContext);
   return (
     <div
       className="flex flex-col items-center justify-center gap-2 py-16 text-center text-ui-sm text-muted-foreground"
       data-testid="epics-list-empty"
     >
       <p className="font-medium text-foreground">No tasks yet</p>
+      {remedies === null ? null : <p>Tasks you start show up here.</p>}
     </div>
   );
 }
@@ -463,6 +512,30 @@ export function EpicsListNoRows(props: {
 }
 
 export function EpicsListFilteredEmpty(): ReactNode {
+  const remedies = use(HistoryListRemediesContext);
+  if (remedies !== null) {
+    const { noMatches, onApply } = remedies;
+    // Only a picked sort is on, and it hides nothing.
+    if (noMatches === null) return <EpicsListEmpty />;
+    return (
+      <div
+        className="flex flex-col items-center justify-center gap-2 py-[min(4rem,8vh)] text-center text-ui-sm text-muted-foreground"
+        data-testid="epics-list-filtered-empty"
+      >
+        <p role="status" className="font-medium text-foreground">
+          {noMatches.title}
+        </p>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => onApply(noMatches.patch)}
+        >
+          {noMatches.action}
+        </Button>
+      </div>
+    );
+  }
   return (
     <div
       className="flex flex-col items-center justify-center gap-2 py-16 text-center text-ui-sm text-muted-foreground"

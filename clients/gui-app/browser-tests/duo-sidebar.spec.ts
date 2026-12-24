@@ -16,6 +16,22 @@ const drawer = (page: Page) => page.getByTestId("mobile-nav-drawer");
 const strip = (page: Page) => page.getByTestId("side-tab-strip");
 const showButton = (page: Page) => page.getByTestId("mobile-sidebar-button");
 
+/** Turns the screen, whose clock column is at the right only on its side. */
+async function turn(page: Page, upright: boolean): Promise<void> {
+  await page.evaluate(
+    (inset) => {
+      document.documentElement.style.setProperty(
+        "--safe-area-inset-right",
+        inset,
+      );
+    },
+    upright ? "0px" : "84px",
+  );
+  await page.setViewportSize(
+    upright ? { width: 669, height: 952 } : { width: 952, height: 669 },
+  );
+}
+
 async function contentWidth(page: Page): Promise<number> {
   return page
     .locator("main")
@@ -142,7 +158,7 @@ test("New Task is on the rail in both states, once", async ({ page }) => {
     expect(box.width).toBe(44);
     expect(box.x).toBeGreaterThanOrEqual(868);
   }
-  await page.setViewportSize({ width: 669, height: 952 });
+  await turn(page, true);
   await expect(rail).toHaveCount(0);
   await expect(strip(page).getByTestId("side-strip-new-task")).toBeVisible();
 });
