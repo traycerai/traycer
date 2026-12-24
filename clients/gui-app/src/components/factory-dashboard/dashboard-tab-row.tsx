@@ -45,6 +45,7 @@ import {
   fitDashboardTabs,
   type DashboardTabFit,
 } from "@/lib/factory-dashboard/dashboard-tabs";
+import { cn } from "@/lib/utils";
 
 /** The gap between two tabs, `gap-5`. */
 const TAB_GAP_PX = 20;
@@ -102,7 +103,11 @@ export function DashboardTabRow(props: DashboardTabRowProps): ReactNode {
   return (
     <div
       ref={room}
-      className="relative flex h-10 min-w-0 flex-1 items-stretch gap-5"
+      className={cn(
+        "relative flex h-10 min-w-0 flex-1 items-stretch gap-5",
+        // Three short tabs, one marked, still fit beside the range on a phone.
+        compact && "-mr-2",
+      )}
       data-testid="dashboard-tab-row"
     >
       <div
@@ -238,7 +243,7 @@ function TabTriggers(
 function PreviewMark(): ReactNode {
   return (
     <Badge
-      variant="secondary"
+      variant="raised"
       className="rounded-full"
       data-testid="dashboard-tab-preview-mark"
     >
@@ -277,15 +282,17 @@ function TabTrigger(props: {
         data-dragging={isDragging ? "" : undefined}
         {...listeners}
       >
-        {/* As wide as its bold self, so opening a tab moves no other. */}
-        <span
-          ref={title}
-          data-title={tab.title}
-          className="truncate before:invisible before:block before:h-0 before:overflow-hidden before:font-semibold before:content-[attr(data-title)]"
-        >
-          {tab.title}
+        <span className="flex min-w-0 items-center gap-2">
+          {/* As wide as its bold self, so opening a tab moves no other. */}
+          <span
+            ref={title}
+            data-title={tab.title}
+            className="truncate before:invisible before:block before:h-0 before:overflow-hidden before:font-semibold before:content-[attr(data-title)]"
+          >
+            {tab.title}
+          </span>
+          {props.previewed ? <PreviewMark /> : null}
         </span>
-        {props.previewed ? <PreviewMark /> : null}
       </TabsTrigger>
     </TooltipWrapper>
   );

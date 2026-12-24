@@ -266,7 +266,8 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
           key={tab.tabId}
           value={tab.tabId}
           aria-label={tab.title}
-          className="@container min-h-0 overflow-y-auto"
+          // Room at the sides for the outline of a chart that can be picked.
+          className="@container -mx-1.5 min-h-0 overflow-y-auto px-1.5"
         >
           <div className="py-5 max-[28rem]:pb-safe-bottom">
             {sandboxId === null ? null : (

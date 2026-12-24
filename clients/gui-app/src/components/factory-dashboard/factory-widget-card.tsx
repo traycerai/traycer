@@ -57,7 +57,7 @@ export function FactoryWidgetCard(props: {
     >
       <PickChart widgetId={props.widgetId} title={props.title} />
       <div inert={picking} className="contents">
-        <div className="flex min-h-6 min-w-0 items-start justify-between gap-2 text-muted-foreground">
+        <div className="flex min-h-6 min-w-0 items-start justify-between gap-1 text-muted-foreground">
           <h3
             id={titleId}
             className="min-w-0 truncate pt-0.5 text-ui-sm font-medium text-foreground"

@@ -51,7 +51,7 @@ export function ChartControls(props: {
       )}
       {mark === undefined ? null : (
         <Badge
-          variant="secondary"
+          variant="raised"
           className="rounded-full"
           data-testid="dashboard-chart-mark"
         >
@@ -92,6 +92,8 @@ function ChartMenu(props: {
           type="button"
           variant="ghost"
           size="icon-xs"
+          // Its dots line up with the card's edge, and leave the title room.
+          className="last:-mr-1"
           aria-label={`Menu of ${props.title}`}
           data-testid={`dashboard-chart-menu-${props.widgetId}`}
           data-usage-export-exclude=""

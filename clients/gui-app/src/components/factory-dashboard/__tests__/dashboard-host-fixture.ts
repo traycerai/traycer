@@ -133,7 +133,7 @@ function titleTaken(
   return tabs.some((tab) => tab.title.toLowerCase() === title.toLowerCase());
 }
 
-function applyEdit(
+export function applyEdit(
   tabs: readonly FactoryDashboardTab[],
   edit: FactoryDashboardPersonEdit,
 ): readonly FactoryDashboardTab[] {

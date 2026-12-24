@@ -1,8 +1,11 @@
 /* oxlint-disable react/only-export-components -- Browser fixture keeps its components with the page that renders them. */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { extractPlainTextFromComposerJSONContent } from "@traycer/protocol/common/composer-plain-text";
+import { dashboardRequestIdsInContent } from "@traycer/protocol/common/dashboard-request-mention";
 import {
   defaultFactoryDashboardTab,
   type FactoryBuiltInTabId,
@@ -24,18 +27,23 @@ import {
   windowOf,
 } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
 import {
+  createDashboardChangesHost,
+  type DashboardChangesHost,
+} from "@/components/factory-dashboard/__tests__/dashboard-changes-fixture";
+import {
   BUILT_IN_TABS,
-  createDashboardHost,
   DASHBOARD_HOST_ID,
   DASHBOARD_METHODS,
   negotiateDashboardHost,
   ownTab,
 } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
+import { DashboardDraftedRequests } from "@/components/factory-dashboard/changes/dashboard-drafted-requests";
 import {
   TaskDashboardDialog,
   TaskDashboardTile,
 } from "@/components/factory-dashboard/task-dashboard-dialog";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { Toaster } from "@/components/ui/sonner";
 import {
   SharedTaskHostsContext,
   type SharedTaskHosts,
@@ -47,6 +55,12 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
 import { makeDashboardTileRef } from "@/stores/epics/canvas/tile-schema/dashboard-tile";
 import { emptyWorkspaceContext } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
@@ -67,14 +81,28 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *
  * - `?tabs=own` a task with only its own tabs; `many` six tabs; `long` twelve
  *   with long titles; `empty` one tab with no charts.
- * - `?surface=tile` draws the tile; its width is the page's.
+ * - `?surface=tile` draws the tile; its width is the page's. `two` draws it
+ *   for two people side by side, each with an app of their own.
+ * - `?role=viewer` a person who may only look.
  * - `?answers=loading` nothing is answered; `new` a task with no work yet;
  *   `failed` the work figures never arrive; `lagging` they are behind.
  * - `?computer=old` a computer from before tabs and per-agent figures.
  *
- * `window.__taskDashboard` changes the tabs as an agent would.
+ * `window.__taskDashboard` changes the tabs as an agent would. A request goes
+ * through the draft of its agent's chat, which it reads and sends.
  */
 export interface TaskDashboardProbe {
+  readonly task: DashboardChangesHost;
+  /** Every open dashboard is read again. */
+  readonly refresh: () => Promise<void>;
+  /** The message in a chat's box, as text. */
+  readonly draft: (chatId: string) => string;
+  /** Empties a chat's box; the requests in it reach the agent when sent. */
+  readonly takeDraft: (chatId: string, sent: boolean) => void;
+  /** The chats opened beside the dashboard. */
+  readonly openChats: () => readonly string[];
+  /** The agents in a run, by when each run began. */
+  readonly setRuns: (runs: Readonly<Record<string, number>>) => void;
   /** An agent removes a tab; the page reads the dashboard again. */
   readonly agentRemovesTab: (tabId: string) => Promise<void>;
   readonly tabIds: () => readonly string[];
@@ -268,7 +296,10 @@ function answers(): MockHandlerMap<HostRpcRegistry> {
   }
 }
 
-const TASK = createDashboardHost({ tabs: tabsShown(), overrides: answers() });
+const TASK = createDashboardChangesHost({
+  tabs: tabsShown(),
+  overrides: answers(),
+});
 negotiateDashboardHost(
   PARAMS.get("computer") === "old"
     ? DASHBOARD_METHODS.filter(
@@ -282,7 +313,7 @@ negotiateDashboardHost(
 const CONTEXT = emptyWorkspaceContext({
   epicId: DASHBOARD_EPIC_ID,
   title: DASHBOARD_TASK_TITLE,
-  permissionRole: "editor",
+  permissionRole: PARAMS.get("role") === "viewer" ? "viewer" : "editor",
 });
 /** A new task began this morning. */
 const TASK_CREATED_AT =
@@ -351,36 +382,75 @@ if (PARAMS.get("answers") !== "new") {
   });
 }
 
-const RUNS = new Map([
-  [DASHBOARD_AGENTS[1].agentId, DASHBOARD_NOW - 12 * 60_000],
-  [DASHBOARD_AGENTS[4].agentId, DASHBOARD_NOW - 3 * 3_600_000],
-]);
-useAgentActivityStore.setState({
-  byHost: new Map([
-    [
-      DASHBOARD_HOST_ID,
-      {
-        servedBy: null,
-        connectionStatus: "open",
-        cloudSyncStatus: null,
-        byEpic: new Map([
-          [
-            DASHBOARD_EPIC_ID,
-            {
-              working: new Set(RUNS.keys()),
-              turn: new Set(RUNS.keys()),
-              since: RUNS,
-            },
-          ],
-        ]),
-        stateFrameSeenThisEpoch: true,
-        settled: true,
-      },
-    ],
-  ]),
+function setRuns(runs: Readonly<Record<string, number>>): void {
+  const chatIds = Object.keys(runs);
+  useAgentActivityStore.setState({
+    byHost: new Map([
+      [
+        DASHBOARD_HOST_ID,
+        {
+          servedBy: null,
+          connectionStatus: "open",
+          cloudSyncStatus: null,
+          byEpic: new Map([
+            [
+              DASHBOARD_EPIC_ID,
+              {
+                working: new Set(chatIds),
+                turn: new Set(chatIds),
+                since: new Map(Object.entries(runs)),
+              },
+            ],
+          ]),
+          stateFrameSeenThisEpoch: true,
+          settled: true,
+        },
+      ],
+    ]),
+  });
+}
+setRuns({
+  [DASHBOARD_AGENTS[1].agentId]: DASHBOARD_NOW - 12 * 60_000,
+  [DASHBOARD_AGENTS[4].agentId]: DASHBOARD_NOW - 3 * 3_600_000,
 });
 
+const PANE = makeBlankTileRef();
+/** The canvas holds a tile's tab, and this page draws tiles without one. */
+const showTabIn = new Map<string, (dashboardTabId: string) => void>();
+useEpicCanvasStore.setState({
+  tabsById: {
+    [VIEW_TAB_ID]: {
+      tabId: VIEW_TAB_ID,
+      epicId: DASHBOARD_EPIC_ID,
+      name: DASHBOARD_TASK_TITLE,
+    },
+  },
+  canvasByTabId: {
+    [VIEW_TAB_ID]: {
+      activePaneId: "pane",
+      root: {
+        kind: "pane",
+        id: "pane",
+        tabInstanceIds: [PANE.instanceId],
+        activeTabId: PANE.instanceId,
+        previewTabId: null,
+        activationHistory: [PANE.instanceId],
+      },
+      tilesByInstanceId: { [PANE.instanceId]: PANE },
+      sizesByGroupId: {},
+    },
+  },
+  showDashboardTileTabInTab: (viewTabId, _tileId, dashboardTabId) =>
+    showTabIn.get(viewTabId)?.(dashboardTabId),
+});
+
+function draftOf(chatId: string) {
+  return readComposerDraftSnapshot({ epicId: DASHBOARD_EPIC_ID, chatId })
+    .content;
+}
+
 const queryClient = createPageQueryClient();
+const otherQueryClient = createPageQueryClient();
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
@@ -413,6 +483,27 @@ window.__taskDashboard = {
     await queryClient.invalidateQueries();
   },
   tabIds: () => TASK.dashboard().tabs.map((tab) => tab.tabId),
+  task: TASK,
+  refresh: async () => {
+    await Promise.all([
+      queryClient.invalidateQueries(),
+      otherQueryClient.invalidateQueries(),
+    ]);
+  },
+  draft: (chatId) => extractPlainTextFromComposerJSONContent(draftOf(chatId)),
+  takeDraft: (chatId, sent) => {
+    const requestIds = dashboardRequestIdsInContent(draftOf(chatId));
+    useComposerDraftStore
+      .getState()
+      .clearDraft({ epicId: DASHBOARD_EPIC_ID, chatId });
+    if (sent) requestIds.forEach(TASK.send);
+  },
+  openChats: () =>
+    Object.values(
+      useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
+        ?.tilesByInstanceId ?? {},
+    ).flatMap((tile) => (tile?.type === "chat" ? [tile.id] : [])),
+  setRuns,
 };
 
 function InDialog(): ReactNode {
@@ -445,16 +536,41 @@ const TILE = makeDashboardTileRef({
   dashboardTabId: PARAMS.get("open"),
 });
 
-function InTile(): ReactNode {
+function InTile(props: { readonly viewTabId: string }): ReactNode {
+  const { viewTabId } = props;
+  const [node, setNode] = useState(TILE);
+  useLayoutEffect(() => {
+    showTabIn.set(viewTabId, (dashboardTabId) =>
+      setNode((current) => ({ ...current, dashboardTabId })),
+    );
+  }, [viewTabId]);
   return (
-    <div className="h-dvh bg-canvas">
+    <div className="h-dvh min-w-0 flex-1 bg-canvas" data-testid={viewTabId}>
       <TaskDashboardTile
-        node={TILE}
+        node={node}
         epicId={DASHBOARD_EPIC_ID}
-        viewTabId={VIEW_TAB_ID}
+        viewTabId={viewTabId}
       />
     </div>
   );
+}
+
+function Surface(): ReactNode {
+  switch (PARAMS.get("surface")) {
+    case "tile":
+      return <InTile viewTabId={VIEW_TAB_ID} />;
+    case "two":
+      return (
+        <div className="flex gap-px">
+          <InTile viewTabId={VIEW_TAB_ID} />
+          <QueryClientProvider client={otherQueryClient}>
+            <InTile viewTabId="other-person" />
+          </QueryClientProvider>
+        </div>
+      );
+    default:
+      return <InDialog />;
+  }
 }
 
 /** Holds the page back until the tile's own client may ask its computer. */
@@ -500,7 +616,9 @@ mountFixturePage(() => (
         <TabHostContext value={DASHBOARD_HOST_ID}>
           <SharedTaskHostsContext value={TASK_HOSTS}>
             <SignedInHost>
-              {PARAMS.get("surface") === "tile" ? <InTile /> : <InDialog />}
+              <DashboardDraftedRequests epicId={DASHBOARD_EPIC_ID} />
+              <Surface />
+              <Toaster />
             </SignedInHost>
           </SharedTaskHostsContext>
         </TabHostContext>

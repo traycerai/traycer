@@ -55,7 +55,7 @@ export function ChangeNotice(props: {
       {surface.canAsk ? (
         <Button
           type="button"
-          variant="link"
+          variant="underlined"
           size="sm"
           className="shrink-0"
           disabled={writes.holder !== null}
