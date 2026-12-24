@@ -640,7 +640,11 @@ function SkillMarkChip(props: SkillMark): ReactNode {
       align="center"
     >
       {/* A tab stop, so a tooltip shows on keyboard focus too. */}
-      <Badge variant="muted" tabIndex={props.tooltip === null ? undefined : 0}>
+      <Badge
+        variant="muted"
+        wrap
+        tabIndex={props.tooltip === null ? undefined : 0}
+      >
         {props.label}
       </Badge>
     </TooltipWrapper>
