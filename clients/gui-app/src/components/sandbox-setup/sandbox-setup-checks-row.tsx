@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import type { SandboxSetupVersion } from "./sandbox-setup-account";
 import {
   isPlainSandboxSetupCheck,
+  isSandboxSetupCheckNotRun,
   sandboxSetupCheckCounts,
   sandboxSetupCheckRunners,
   sandboxSetupChecksNotRun,
@@ -118,12 +119,19 @@ function ChecksSummary(props: {
           },
         ]),
   ];
-  return parts.map(({ key, said }, index) => (
-    <Fragment key={key}>
-      {index === 0 ? null : <span className="text-muted-foreground"> · </span>}
-      {said}
-    </Fragment>
-  ));
+  return (
+    // Names and reasons are the bot's text, of any length: one line of them.
+    <span className={allPassed ? undefined : "block truncate"}>
+      {parts.map(({ key, said }, index) => (
+        <Fragment key={key}>
+          {index === 0 ? null : (
+            <span className="text-muted-foreground"> · </span>
+          )}
+          {said}
+        </Fragment>
+      ))}
+    </span>
+  );
 }
 
 function CountedChecks(props: {
@@ -175,14 +183,16 @@ function runnersWords(runners: {
 }
 
 function WhoRanThem(props: { readonly checks: readonly SandboxSetupCheck[] }) {
-  const runners = sandboxSetupCheckRunners(props.checks);
-  if (runners === null) return null;
+  const ran = props.checks.filter((check) => !isSandboxSetupCheckNotRun(check));
+  const runners = sandboxSetupCheckRunners(ran);
+  if (runners === null || ran.length === 0) return null;
   const { bot, host } = runners;
+  const these = ran.length === props.checks.length ? "these" : "the rest";
   return (
     <p className="text-ui-xs text-muted-foreground">
       {bot === 0
-        ? "The host ran these."
-        : "The bot ran these and reported the results."}
+        ? `The host ran ${these}.`
+        : `The bot ran ${these} and reported the results.`}
       {bot > 0 && host > 0 ? ' The host ran the ones tagged "host".' : null}
       {props.checks.every(opensToOutput)
         ? " Each opens to its command and output."
@@ -205,7 +215,7 @@ function CheckResult(props: { readonly check: SandboxSetupCheck }) {
       <span className="min-w-0 flex-1 wrap-anywhere">
         {name}
         <CheckOutcome outcome={outcome} />
-        {ranBy === "host" ? (
+        {ranBy === "host" && !isSandboxSetupCheckNotRun(check) ? (
           <Badge variant="muted" size="xs" className="ms-1.5">
             host
           </Badge>

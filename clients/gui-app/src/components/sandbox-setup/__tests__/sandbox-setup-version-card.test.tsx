@@ -205,6 +205,61 @@ describe("sandbox setup version card", () => {
     ]);
   });
 
+  it("names the owner in the title where the setup has another repository of that name", () => {
+    const aWeb = { owner: "a", repo: "web" };
+    const bWeb = { owner: "b", repo: "web" };
+    render(
+      card({
+        ...versionFor([aWeb, bWeb, api], {}, []),
+        proposalRepositories: [bWeb],
+      }),
+    );
+
+    expect(
+      screen.getByRole("region", { name: "Setup for b/web" }),
+    ).toBeTruthy();
+  });
+
+  it("names both owners where a tool's repository outside the setup shares a name with one in it", () => {
+    const asked = { unpinned: false };
+    render(
+      card(
+        versionFor(
+          [{ owner: "a", repo: "web" }, api],
+          {
+            installed: [
+              {
+                ...asked,
+                tool: "node",
+                version: "22",
+                repositories: ["a/web"],
+              },
+              {
+                ...asked,
+                tool: "bun",
+                version: "1.4",
+                repositories: ["c/web"],
+              },
+              {
+                ...asked,
+                tool: "jq",
+                version: "1.7.1",
+                repositories: ["a/web", "c/web"],
+              },
+            ],
+          },
+          [],
+        ),
+      ),
+    );
+
+    expect(installedRows()).toEqual([
+      ["node", "22 + new", "a/web"],
+      ["bun", "1.4 + new", "c/web"],
+      ["jq", "1.7.1 + new", "a/web, c/web"],
+    ]);
+  });
+
   it("opens the checks by itself when one fails, with the failing one first", () => {
     render(
       card(
@@ -246,6 +301,7 @@ describe("sandbox setup version card", () => {
     const row = screen.getByRole("button", { name: /^Checks\s*1 passed/ });
     expect(row.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText("No warnings")).toBeNull();
+    expect(screen.getByText("1 passed").closest(".truncate")).toBeNull();
     fireEvent.click(row);
     expect(screen.getByText("No warnings")).toBeTruthy();
   });
@@ -533,6 +589,76 @@ describe("sandbox setup version card", () => {
       expect(screen.getByRole("button", { name: /^Checks/ }).textContent).toBe(
         summary,
       );
+    },
+  );
+
+  it("keeps a long reason to one line while closed, and gives it in full once opened", () => {
+    const detail =
+      "No browser is installed on this sandbox, and installing one needs a system package the bot may not add.\nRun it on a computer.";
+    render(
+      card(
+        version(
+          {
+            checks: [
+              { name: "e2e", outcome: "skipped", detail, ranBy: "agent" },
+            ],
+          },
+          [],
+        ),
+      ),
+    );
+
+    expect(
+      screen.getByText(/^1 not run: e2e, /).classList.contains("truncate"),
+    ).toBe(true);
+    open("Checks");
+    expect(screen.getByRole("listitem").textContent).toBe(
+      `e2e skipped${detail}`,
+    );
+  });
+
+  const passed = { outcome: "passed", detail: null };
+  const notRun = { name: "e2e", outcome: "skipped", detail: null };
+
+  it.each([
+    {
+      ran: "no check",
+      checks: [{ ...notRun, ranBy: "agent" }],
+      line: null,
+      items: ["e2e skipped"],
+    },
+    {
+      ran: "two of the host's three",
+      checks: [
+        { ...passed, name: "unit", ranBy: "host" },
+        { ...passed, name: "lint", ranBy: "host" },
+        { ...notRun, ranBy: "host" },
+      ],
+      line: "The host ran the rest.",
+      items: ["e2e skipped", "unit passedhost", "lint passedhost"],
+    },
+    {
+      ran: "one of the bot's two",
+      checks: [
+        { ...passed, name: "unit", ranBy: "agent" },
+        { ...notRun, ranBy: "agent" },
+      ],
+      line: "The bot ran the rest and reported the results.",
+      items: ["e2e skipped", "unit passed"],
+    },
+  ])(
+    "says who ran the checks only of those that ran: $ran",
+    ({ checks, line, items }) => {
+      render(card(version({ checks }, [])));
+
+      open("Checks");
+
+      expect(
+        screen.queryByText(/ ran (these|the rest)/)?.textContent ?? null,
+      ).toBe(line);
+      expect(
+        screen.getAllByRole("listitem").map((item) => item.textContent),
+      ).toEqual(items);
     },
   );
 

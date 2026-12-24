@@ -5360,6 +5360,26 @@ describe("the compact proposal card's decision", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("never reads the saved setup for a card that records no changes", async () => {
+    const baseVersionId = "33333333-3333-4333-8333-333333333333";
+    const proposal = contentProposal("ready");
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        ...proposal,
+        version: { ...proposal.version, baseVersionId },
+      },
+    });
+    const client = queryClient();
+    renderStampedProposal(client);
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Installs/ }));
+    expect(screen.getByRole("table")).toBeTruthy();
+    await act(() => cacheReaches(client, () => client.isFetching() === 0));
+
+    expect(JSON.stringify(state.accountCalls)).not.toContain(baseVersionId);
+  });
+
   it("says a stale proposal's setup changed, offers no Save, and opens what was saved", async () => {
     const modal = {
       active: null,

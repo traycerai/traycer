@@ -24,23 +24,31 @@ export interface SandboxSetupInstalledTool {
   readonly versionFrom: string | null;
 }
 
-/** Short names, with the owner where two of `among` share one. */
+/** Short names, with the owner where another of these or of `among` has it. */
 function repositoryNames(
   repositories: readonly SandboxSetupRepository[],
   among: readonly SandboxSetupRepository[],
 ): readonly string[] {
+  const named = new Map(
+    [...among, ...repositories].map((repository) => [
+      sandboxSetupRepositoryKey(repository),
+      repository.repo.toLowerCase(),
+    ]),
+  );
   const shared = (name: string) =>
-    among.filter(({ repo }) => repo.toLowerCase() === name.toLowerCase())
-      .length > 1;
+    [...named.values()].filter((other) => other === name.toLowerCase()).length >
+    1;
   return repositories.map(({ owner, repo }) =>
     shared(repo) ? `${owner}/${repo}` : repo,
   );
 }
 
+/** `among` is every repository of the setup, where they are known. */
 export function sandboxSetupRepositoryWords(
   repositories: readonly SandboxSetupRepository[],
+  among: readonly SandboxSetupRepository[],
 ): string {
-  return listWords(repositoryNames(repositories, repositories));
+  return listWords(repositoryNames(repositories, among));
 }
 
 function repositoryOf(fullName: string): SandboxSetupRepository {
@@ -53,8 +61,8 @@ export function sandboxSetupInstalledTools(
   content: SetupContent,
   savedTools: ReadonlySet<string> | null,
 ): readonly SandboxSetupInstalledTool[] {
-  return content.card.installed.map((installed) => {
-    const { tool, version, onSandbox } = installed;
+  const tools = content.card.installed.map((installed) => {
+    const { tool, version } = installed;
     const repositories = new Map(
       (
         installed.repositories?.map(repositoryOf) ??
@@ -66,15 +74,20 @@ export function sandboxSetupInstalledTools(
         repository,
       ]),
     );
+    return { installed, repositories: [...repositories.values()] };
+  });
+  const among = [
+    ...content.repositories,
+    ...tools.flatMap(({ repositories }) => repositories),
+  ];
+  return tools.map(({ installed, repositories }) => {
+    const { tool, version, onSandbox } = installed;
     const replaces =
       onSandbox === undefined || onSandbox === version ? null : onSandbox;
     return {
       tool,
       version,
-      repositories: repositoryNames(
-        [...repositories.values()],
-        content.repositories,
-      ),
+      repositories: repositoryNames(repositories, among),
       replaces,
       isNew: replaces === null && savedTools?.has(tool) === false,
       unpinned: installed.unpinned === true,
@@ -158,14 +171,17 @@ export function sandboxSetupFailingLabel(count: number): string {
 }
 
 /** A card written before checks said who ran them keeps its own wording. */
-function isNotRun({ outcome, ranBy }: SandboxSetupCheck): boolean {
+export function isSandboxSetupCheckNotRun({
+  outcome,
+  ranBy,
+}: SandboxSetupCheck): boolean {
   return outcome === "skipped" && ranBy !== undefined;
 }
 
 export function sandboxSetupChecksNotRun(
   content: SetupContent,
 ): readonly SandboxSetupCheck[] {
-  return content.card.checks.filter(isNotRun);
+  return content.card.checks.filter(isSandboxSetupCheckNotRun);
 }
 
 export function sandboxSetupNotRunLabel(count: number): string {

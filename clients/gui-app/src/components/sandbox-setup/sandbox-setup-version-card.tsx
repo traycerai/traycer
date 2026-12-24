@@ -74,7 +74,7 @@ export function SandboxSetupVersionCard(props: {
 }) {
   const { version } = props;
   const environment = useSandboxSetupEnvironment(props.environmentId);
-  const title = `Setup for ${sandboxSetupRepositoryWords(props.repositories)}`;
+  const title = `Setup for ${sandboxSetupRepositoryWords(props.repositories, version?.content.repositories ?? [])}`;
   const about = [
     environment.name,
     props.note ?? version?.content.card.summary ?? null,
