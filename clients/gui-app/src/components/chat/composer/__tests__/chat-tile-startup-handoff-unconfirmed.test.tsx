@@ -1,8 +1,9 @@
 /**
- * Text typed before the chat's host answers: discarded when access is refused,
- * not carried into a new window or out of an owned agent chat whose message
- * box closes, and kept mounted while its confirmed pane is hidden. Setup:
- * `chat-tile-startup-handoff-test-support.tsx`.
+ * Text typed before the chat's host answers, when no answer lets it be sent:
+ * stored as the chat's draft when access is refused, the chat moves to a new
+ * window, its message box closes or the window goes, and dropped when the
+ * account changed. A confirmed editor stays mounted while its pane is hidden.
+ * Setup: `chat-tile-startup-handoff-test-support.tsx`.
  */
 import {
   address,
@@ -20,6 +21,7 @@ import {
   restoredPlacementAtPresentation,
   restoredPlacementUi,
   savedDraft,
+  savedText,
   setCommittedSettings,
   surfaceProps,
   Surfaces,
@@ -60,24 +62,52 @@ vi.mock("@/lib/windows/desktop-epic-ownership", async (importOriginal) => ({
 installChatTileStartupHandoffHooks();
 
 describe("text typed before the chat's host answers", () => {
-  it("discards window-local input when access is refused", async () => {
+  it("becomes the chat's draft when access is refused", async () => {
     const user = userEvent.setup();
     const view = render(restoredPlacementUi("pending", false, null));
     const editor = await screen.findByRole("textbox");
 
     await user.click(editor);
     await user.keyboard("unsent after refusal");
-    expect(editor.textContent).toContain("unsent after refusal");
+    expect(savedDraft()).toBeUndefined();
 
     view.rerender(restoredPlacementUi("refused", false, null));
 
     expect(screen.queryByRole("textbox")).toBeNull();
-    expect(savedDraft()).toBeUndefined();
-    expect(draftStore.collectComposerDirtyWrites()).toEqual([]);
+    expect(savedText()).toContain("unsent after refusal");
+    expect(answers.authoredEdits).toEqual([address]);
     expect(answers.submitDraft).not.toHaveBeenCalled();
   });
 
-  it("moves a pending chat immediately, releases the source record and opens on the saved draft", async () => {
+  it("becomes the chat's draft when the window goes", async () => {
+    const user = userEvent.setup();
+    render(restoredPlacementUi("pending", false, null));
+    await user.click(await screen.findByRole("textbox"));
+    await user.keyboard("typed before quitting");
+    expect(savedDraft()).toBeUndefined();
+
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(savedText()).toContain("typed before quitting");
+    expect(answers.authoredEdits).toEqual([address]);
+  });
+
+  it("is dropped when the account changed before the chat answered", async () => {
+    const mayKeep = vi.spyOn(RESTORED_BINDING, "mayKeep");
+    onTestFinished(() => mayKeep.mockRestore());
+    const user = userEvent.setup();
+    const view = render(restoredPlacementUi("pending", false, null));
+    await user.click(await screen.findByRole("textbox"));
+    await user.keyboard("another account's words");
+    mayKeep.mockReturnValue(false);
+
+    view.unmount();
+
+    expect(savedDraft()).toBeUndefined();
+    expect(answers.authoredEdits).toEqual([]);
+  });
+
+  it("moves a pending chat immediately, releases the source record and opens on what was typed", async () => {
     const { useEpicOpenInNewWindowFlow } =
       await import("@/components/layout/hooks/use-epic-open-in-new-window");
     const { StableTileSurfaceHost } =
@@ -205,7 +235,9 @@ describe("text typed before the chat's host answers", () => {
     expect(original.textContent).toBe("saved draft");
     await user.click(original);
     await user.keyboard("old window only");
-    expect(original.textContent).toContain("old window only");
+    const typed = original.textContent;
+    expect(typed).toContain("old window only");
+    expect(typed).toContain("saved draft");
 
     await user.click(
       screen.getByRole("button", { name: "Open in New Window" }),
@@ -214,9 +246,6 @@ describe("text typed before the chat's host answers", () => {
     expect(requestMove.mock.calls).toEqual([[EPIC, "Task", viewTabId]]);
     expect(original.isConnected).toBe(false);
     await composerLocks.idle();
-    expect(draftStore.readStoredComposerDraftContent(address)).toEqual(
-      savedContent,
-    );
 
     // Model a fresh renderer reading the saved record at startup. The source
     // stays mounted so the removal above cannot be caused by this new editor.
@@ -231,11 +260,8 @@ describe("text typed before the chat's host answers", () => {
       store.persist.setOptions({ storage });
     }
     await store.persist.rehydrate();
-    expect(savedDraft()?.content).toEqual(savedContent);
     const destination = render(restoredPlacementUi("pending", false, null));
-    expect((await destination.findByRole("textbox")).textContent).toBe(
-      "saved draft",
-    );
+    expect((await destination.findByRole("textbox")).textContent).toBe(typed);
     expect(source.queryByTestId(recordId)).toBeNull();
   });
 
@@ -378,7 +404,7 @@ describe("text typed before the chat's host answers", () => {
     expect(answers.submit?.sendDisabled).toBe(false);
   });
 
-  it("discards pre-verdict input in an owned agent chat when its message box closes", async () => {
+  it("becomes the draft of an owned agent chat when its message box closes", async () => {
     const { createLegacyChatSessionHarness, emitLegacySnapshot } =
       await import("@/stores/chats/__tests__/chat-session-test-support");
     const { RestoredChatLiveVerdict } =
@@ -449,9 +475,8 @@ describe("text typed before the chat's host answers", () => {
           "Workers take their work from their bot. Message the bot instead.",
         ),
       ).toBeTruthy();
-      expect(savedDraft()).toBeUndefined();
-      expect(draftStore.collectComposerDirtyWrites()).toEqual([]);
-      expect(answers.authoredEdits).toEqual([]);
+      expect(savedText()).toContain("unsent agent draft");
+      expect(answers.authoredEdits).toEqual([address]);
     } finally {
       chat.handle.dispose();
     }
