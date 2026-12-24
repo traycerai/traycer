@@ -1235,14 +1235,6 @@ bot. The page follows the environment picked in the sidebar and reads its lists
 again every three minutes while it is on screen, when the window gets the
 focus, and when a skill is opened.
 
-Activity (`skill-store/activity-tab.tsx`) is one table: a row for each thing that
-happened in the period, a change to a skill or a pull request raised, merged or
-closed, newest first by time only. A dot marks what is new to the person and
-moves nothing. Every row of a pull request names who proposed it, since nobody
-knows who merged or closed it. Needs approval
-(`skill-store/needs-approval.tsx`) holds no heading or count of its own: its tab
-says both.
-
 Add skill (`skill-store/add-skill-dialog.tsx`) takes a skill from a file, or
 those of a GitHub repository (`skill-store/found-repository-form.tsx`), followed
 or imported. While new skills go to a repository (`newSkillsIn`), a skill from
@@ -1251,7 +1243,15 @@ else added leads back to the list. Why adding failed stands in the dialog, above
 its buttons, not in a notice. Given a `repository`, the dialog opens on it found,
 to import more of it.
 
-Its Settings tab (`skill-store/skills-settings-tab.tsx`) starts with the switch
+Activity (`skill-store/activity-tab.tsx`) is one table: a row for each thing that
+happened in the period, a change to a skill or a pull request raised, merged or
+closed, newest first by time only. A dot marks what is new to the person and
+moves nothing. Every row of a pull request names who proposed it, since nobody
+knows who merged or closed it. Needs approval
+(`skill-store/needs-approval.tsx`) holds no heading or count of its own: its tab
+says both.
+
+The Settings tab (`skill-store/skills-settings-tab.tsx`) starts with the switch
 for the environment's skills. Off locks what is under it (`inert`, as a
 read-only Personal page is locked) and nothing on the other tabs, which say so
 in one line (`skills-off-note.tsx`). Under the switch:
