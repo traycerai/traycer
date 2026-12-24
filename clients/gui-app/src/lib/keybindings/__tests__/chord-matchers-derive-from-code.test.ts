@@ -194,8 +194,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Seven viewer keys, plus the zoom percent input's Enter (commits) and
   // Escape (cancels) - named keys on a focused field, not registered chords.
   "gui-app/src/components/epic-canvas/zoom-controls/zoom-controls.tsx": 9,
-  // The search box's Escape (clears a non-empty query; not a registered chord).
-  "gui-app/src/components/epics/epics-list-panel.tsx": 1,
   // Escape collapses an expanded desktop composer sheet; a named non-printable
   // key, not a registered chord (Mod+Shift+E uses chordFromEventCtrlAware).
   "gui-app/src/components/home/composer/composer-shell.tsx": 2,
