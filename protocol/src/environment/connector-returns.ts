@@ -461,13 +461,13 @@ export const connectorReturnCauseSchema = lazySchema(() =>
     "service_refused",
     /** The person's role in the service can't add apps. */
     "service_permission",
-    "service_unavailable",
+    "service_down",
     /** The person can't change connectors in this environment. */
-    "environment_access",
-    /** Another Traycer account has this account of the service. */
-    "other_traycer_account",
+    "no_access",
+    /** This account of the service belongs to another Traycer account. */
+    "other_account",
     /** Another environment has this workspace. */
-    "connected_elsewhere",
+    "taken",
     /** Traycer failed. */
     "internal",
   ]),
@@ -475,15 +475,15 @@ export const connectorReturnCauseSchema = lazySchema(() =>
 export type ConnectorReturnCause = z.infer<typeof connectorReturnCauseSchema>;
 
 /**
- * `POST /api/connector-returns/receive`: what the browser that came back from a
- * service is told. The page that asks reads it, and no app or host does.
+ * What the browser that came back from a service is told. Only the return page
+ * reads these answers. No app or host does.
  *
  * The names, the cause and the reference are only shown. An authn that predates
  * them leaves them out, and none is named for an attempt opened from a copied
  * link. The reader drops one it can't read: a label must never cost the person
  * the receipt beside it.
  */
-function receiveAnswerSchema(reader: boolean) {
+function browserAnswerShapes(reader: boolean) {
   function object<T extends z.ZodRawShape>(shape: T) {
     return reader ? z.object(shape) : z.strictObject(shape);
   }
@@ -497,7 +497,29 @@ function receiveAnswerSchema(reader: boolean) {
     environmentName: shown(label),
     /** A custom connector's own name. */
     connectorName: shown(label),
+    catalogueId: shown(label),
   };
+  const refused = object({
+    kind: z.literal("refused"),
+    code: refusalKey,
+    reason: shown(refusalKey.nullable()),
+    cause: shown(connectorReturnCauseSchema.nullable()),
+    /** What a person quotes to support, such as `7F3A-91C2`. */
+    reference: shown(z.string().regex(/^[0-9A-F]{4}-[0-9A-F]{4}$/)),
+    /** Where the service's own admin can approve Traycer. */
+    approvalUrl: shown(httpsUrl),
+    message: z.string().optional(),
+    /** The way back to the app. Only for a person who declined. */
+    scheme: scheme.nullable().optional(),
+    attemptId: connectorReturnAttemptIdSchema.optional(),
+    receipt: proofBytes.optional(),
+    ...names,
+  });
+  return { object, label, names, refused };
+}
+
+function receiveAnswerSchema(reader: boolean) {
+  const { object, names, refused } = browserAnswerShapes(reader);
   return z.discriminatedUnion("kind", [
     object({ kind: z.literal("continue"), url: httpsUrl }),
     object({
@@ -523,21 +545,10 @@ function receiveAnswerSchema(reader: boolean) {
       expiresAtMs,
       ...names,
     }),
-    object({
-      kind: z.literal("refused"),
-      code: refusalKey,
-      /** The way back to the app. Only for a person who declined. */
-      scheme: scheme.nullable().optional(),
-      attemptId: connectorReturnAttemptIdSchema.optional(),
-      receipt: proofBytes.optional(),
-      message: z.string().optional(),
-      cause: shown(connectorReturnCauseSchema),
-      /** What a person quotes to support, such as `7F3A-91C2`. */
-      reference: shown(z.string().regex(/^[0-9A-F]{4}-[0-9A-F]{4}$/)),
-      ...names,
-    }),
+    refused,
   ]);
 }
+/** `POST /api/connector-returns/receive`, and `projects` after a choice. */
 export const connectorReturnReceiveAnswerSchema = lazySchema(() =>
   receiveAnswerSchema(false),
 );
@@ -546,6 +557,38 @@ export const connectorReturnReceiveAnswerReaderSchema = lazySchema(() =>
 );
 export type ConnectorReturnReceiveAnswer = z.infer<
   typeof connectorReturnReceiveAnswerSchema
+>;
+
+export const connectorReturnOutcomeBodySchema = lazySchema(() =>
+  z.strictObject({ attemptId: connectorReturnAttemptIdSchema }),
+);
+function outcomeAnswerSchema(reader: boolean) {
+  const { object, label, refused } = browserAnswerShapes(reader);
+  return z.discriminatedUnion("kind", [
+    object({
+      kind: z.enum([
+        "waiting",
+        "pending",
+        "choose",
+        "next",
+        "linked",
+        "awaiting_approval",
+        "cancelled",
+      ]),
+    }),
+    object({ kind: z.literal("connected"), workspaceLabel: label }),
+    refused,
+  ]);
+}
+/** `POST /api/connector-returns/outcome`: how the bound browser's attempt stands. */
+export const connectorReturnOutcomeAnswerSchema = lazySchema(() =>
+  outcomeAnswerSchema(false),
+);
+export const connectorReturnOutcomeAnswerReaderSchema = lazySchema(() =>
+  outcomeAnswerSchema(true),
+);
+export type ConnectorReturnOutcomeAnswer = z.infer<
+  typeof connectorReturnOutcomeAnswerSchema
 >;
 
 const destinations = {
