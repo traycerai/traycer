@@ -52,14 +52,13 @@ export interface SandboxBatchTarget {
   readonly hostId: string;
   readonly sandboxId: string;
   readonly name: string;
+  readonly guard: SandboxDestroyBatchGuard;
 }
 
 export interface SandboxDestroyBatchRequest {
   readonly targets: readonly SandboxBatchTarget[];
   /** The account signed in when the person confirmed the batch. */
   readonly startedBy: string | null;
-  /** `"offline"` restricts batch removal to `stopped` | `failed` (never `suspended`). */
-  readonly guard?: SandboxDestroyBatchGuard | undefined;
 }
 
 interface SandboxDestroyBatchContext {
@@ -68,14 +67,13 @@ interface SandboxDestroyBatchContext {
 }
 
 /**
- * Batch sandbox removal (`Destroy all idle` and `Remove N offline sandboxes…`):
- * snapshots the current account's authorized sandbox list ONCE before the
- * batch, checks each enumerated target against that snapshot (never waking or
- * touching an awake/automation sandbox, and under `guard: "offline"` never
- * touching a `suspended` sandbox), and runs destroys with bounded concurrency.
- * The server rechecks state (`onlyIfIdle=true` for idle batches and
- * `onlyIfIdle=offline` for `guard: "offline"` -> `409 transition_conflict`
- * becomes `skipped`) and authority per target.
+ * Batch sandbox removal (the ticked rows of Settings ▸ Sandboxes and
+ * `Remove N offline sandboxes…`): snapshots the current account's authorized
+ * sandbox list ONCE before the batch, checks each enumerated target against
+ * that snapshot under the target's own guard (an Automations host never
+ * passes), and runs destroys with bounded concurrency. The server rechecks an
+ * `idle` or `offline` target's state (`409 transition_conflict` becomes
+ * `skipped`) and every target's authority.
  */
 export function useSandboxDestroyBatch(): UseMutationResult<
   readonly SandboxBatchResult[],
@@ -103,7 +101,7 @@ export function useSandboxDestroyBatch(): UseMutationResult<
       userId: startedBy,
     }),
     mutationFn: async (
-      { targets, startedBy, guard },
+      { targets, startedBy },
       write,
     ): Promise<readonly SandboxBatchResult[]> => {
       if (binding === null) {
@@ -183,9 +181,8 @@ export function useSandboxDestroyBatch(): UseMutationResult<
             });
           try {
             const req: SandboxDestroyRequest = {
-              idleOnly: true,
               startedBy,
-              ...(guard === undefined ? {} : { guard }),
+              guard: target.guard,
               snapshot,
             };
             const gone = await rowMutation.execute(req);
@@ -242,7 +239,7 @@ export function useSandboxDestroyBatch(): UseMutationResult<
     },
     onError: (error, _variables, context) => {
       if (!settledForStartingAccount(context)) return;
-      toastFromAuthError(error, "Couldn't destroy the idle sandboxes.");
+      toastFromAuthError(error, "Couldn't destroy these sandboxes.");
     },
   });
   return useAccountFencedMutation(mutation);

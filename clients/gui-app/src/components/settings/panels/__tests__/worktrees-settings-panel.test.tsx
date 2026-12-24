@@ -1200,7 +1200,9 @@ describe("WorktreesList delete flow", () => {
     expect(actionBar.className).toContain("ring-foreground");
     expect(actionBar.className).toContain("bg-popover");
     within(actionBar).getByText("1 selected");
-    within(actionBar).getByText("Delete 1 worktree");
+    within(actionBar).getByRole("button", {
+      name: "Delete 1 selected worktree",
+    });
     expect(
       within(actionBar).getByTestId("worktrees-list-delete-selected").className,
     ).toContain("whitespace-nowrap");
@@ -1737,7 +1739,7 @@ describe("WorktreesList delete flow", () => {
       name: "Worktree actions for feat-clean",
     });
     expect(trigger.className).not.toContain("opacity-0");
-    expect(trigger.className).not.toContain("group-hover/worktree-row");
+    expect(trigger.className).not.toContain("group-hover/selectable-row");
 
     const menu = within(row as HTMLElement).getByTestId(
       "worktree-row-actions-menu",

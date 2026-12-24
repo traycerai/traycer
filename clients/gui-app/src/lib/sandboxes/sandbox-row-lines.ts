@@ -448,20 +448,6 @@ export function sandboxesAwakePrice(
   return prices.length < awake.length ? `from ${sum}` : sum;
 }
 
-/** Whether `Destroy all idle` is offered, and the rows it takes. */
-export function sandboxDestroyAllIdleOffered(
-  filter: SandboxRowFilter,
-): boolean {
-  return filter.segment === "asleep";
-}
-
-export function sandboxDestroyAllIdleTarget(summary: SandboxSummary): boolean {
-  return (
-    summary.kind !== "automation" &&
-    (summary.state === "suspended" || summary.state === "stopped")
-  );
-}
-
 // ── Who ─────────────────────────────────────────────────────────────────────
 
 /**
@@ -1204,6 +1190,13 @@ export function sandboxHostActivityLine(
   return names.length === 0 ? null : `${names.join(" and ")} on it`;
 }
 
+/** What an awake sandbox's live report says runs on it. */
+export function sandboxLiveSessionsLine(count: number): string {
+  return count === 0
+    ? "Nothing running"
+    : `${countNoun(count, "session")} running`;
+}
+
 const SESSIONS_UNKNOWN = "Sessions unknown · no report yet";
 
 export function sandboxSessionsLine(
@@ -1537,11 +1530,7 @@ function awakeStatus(
   if (sessions.kind !== "live") return awake;
   return {
     ...awake,
-    state: plain(
-      sessions.count === 0
-        ? "Nothing running"
-        : sandboxSessionsLine(sessions, input.now),
-    ),
+    state: plain(sandboxLiveSessionsLine(sessions.count)),
   };
 }
 
@@ -1736,6 +1725,23 @@ function matrixRowActions(input: SandboxRowActionInput): SandboxRowActions {
       };
   }
   return NO_ROW_ACTIONS;
+}
+
+/**
+ * Whether a row can be ticked for a batch Destroy. The matrix offers none on
+ * an Automations host, so a team's pod goes from its own menu alone. Nothing a
+ * row learns from its host takes Destroy away.
+ */
+export function sandboxRowSelectable(summary: SandboxSummary): boolean {
+  return (
+    sandboxCapacityWait(summary) === null &&
+    sandboxRowActions({
+      summary,
+      unreachable: false,
+      frozenOffersAddCredits: false,
+      settingsFailed: false,
+    }).menu.includes("destroy")
+  );
 }
 
 /** An awake row's rest: Keep for an agent's sandbox, none for a setup build's, else Suspend. */

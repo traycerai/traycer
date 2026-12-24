@@ -17,6 +17,7 @@ import {
   useMutationStateOf,
 } from "@/hooks/use-mutation-state-of";
 import {
+  isSandboxDestroyBatchGuard,
   SandboxDestroySkippedError,
   type SandboxDestroyRequest,
 } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
@@ -345,22 +346,12 @@ function destroyRetryRequest(value: unknown): SandboxDestroyRequest {
   if (
     typeof value === "object" &&
     value !== null &&
-    "idleOnly" in value &&
-    value.idleOnly === true &&
+    "guard" in value &&
+    isSandboxDestroyBatchGuard(value.guard) &&
     "startedBy" in value &&
     (typeof value.startedBy === "string" || value.startedBy === null)
   ) {
-    if (
-      "guard" in value &&
-      (value.guard === "offline" || value.guard === "idle")
-    ) {
-      return {
-        idleOnly: true,
-        startedBy: value.startedBy,
-        guard: value.guard,
-      };
-    }
-    return { idleOnly: true, startedBy: value.startedBy };
+    return { startedBy: value.startedBy, guard: value.guard };
   }
   return undefined;
 }

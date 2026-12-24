@@ -19,7 +19,6 @@ import { toast } from "sonner";
 import {
   AlertTriangle,
   ArrowDownWideNarrow,
-  Check,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -35,7 +34,6 @@ import {
   RefreshCw,
   Search,
   Trash2,
-  X,
 } from "lucide-react";
 import type {
   WorktreeHostEntry,
@@ -82,6 +80,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectAllToggle } from "@/components/ui/select-all-toggle";
+import { SelectionActionBar } from "@/components/settings/controls/selection-action-bar";
+import { SelectionCheckbox } from "@/components/settings/controls/selection-checkbox";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
   Dialog,
@@ -194,7 +194,7 @@ const WORKTREE_REPO_HEADER_ESTIMATE_PX = 40;
 const WORKTREE_VIRTUAL_OVERSCAN = 8;
 
 // Scroll-viewport clearance for the floating selection action bar (see
-// `WorktreeSelectionActionBar`). The bar's real height is measured live via
+// `SelectionActionBar`). The bar's real height is measured live via
 // `useObservedHeight` so a wrapped bar (narrow width, or the `Checking`
 // notice pushing it to two lines) still gets full clearance. `GAP_PX` covers
 // the bar's own `bottom-4` offset plus breathing room above it; `MIN_PX`
@@ -1383,7 +1383,7 @@ export function WorktreesList(props: {
     selectedPaths.has(path),
   ).length;
   // Live-measured height of the floating selection action bar (see
-  // `WorktreeSelectionActionBar` / `WORKTREE_ACTION_BAR_GAP_PX`), so the scroll
+  // `SelectionActionBar` / `WORKTREE_ACTION_BAR_GAP_PX`), so the scroll
   // viewport's bottom clearance tracks the bar's REAL rendered height - including
   // a wrapped two-line bar (narrow width, or the `Checking` notice) - instead of
   // a fixed padding that can undershoot it.
@@ -1948,19 +1948,24 @@ export function WorktreesList(props: {
               </div>
             )}
           </div>
+          {/* A row still `Checking` has no known tier, and pending status is
+              not safe: the same rule the single-row delete enforces. */}
           {selectedCount > 0 ? (
-            <div
-              ref={actionBarHeightObserver.ref}
-              className="absolute inset-x-8 bottom-4 z-30 flex flex-wrap items-center gap-3 rounded-lg border border-border/80 bg-popover px-5 py-3 shadow-2xl ring-1 ring-foreground/10"
-              data-testid="worktrees-selection-action-bar"
-            >
-              <WorktreeSelectionActionBar
-                selectedCount={selectedCount}
-                checkingCount={checkingSelectedCount}
-                onDelete={requestDeleteSelectedTargets}
-                onClear={clearSelection}
-              />
-            </div>
+            <SelectionActionBar
+              placement="floating"
+              barRef={actionBarHeightObserver.ref}
+              testIdPrefix="worktrees"
+              count={selectedCount}
+              verb="Delete"
+              nouns={{ one: "worktree", many: "worktrees" }}
+              blockedReason={
+                checkingSelectedCount === 0
+                  ? null
+                  : worktreeCheckingNoticeText(checkingSelectedCount)
+              }
+              onAction={requestDeleteSelectedTargets}
+              onClear={clearSelection}
+            />
           ) : null}
         </div>
 
@@ -2052,84 +2057,6 @@ function WorktreeDeleteForegroundSurface(props: {
         />
       </div>
     </div>
-  );
-}
-
-/**
- * Contextual action bar content - present ONLY while a selection is active
- * (empty = absent, so the page has no permanent selection chrome). The caller
- * (`WorktreesList`) wraps this in the absolutely-positioned overlay div that
- * floats over the BOTTOM of the list (out of flow, so mounting/unmounting
- * while selecting/clearing never shifts row positions) and owns the ref that
- * measures that wrapper's real height - see `useObservedHeight` and
- * `WORKTREE_ACTION_BAR_GAP_PX`. Shows the count, a destructive "Delete N…"
- * primary action, and a "Clear". While one or more selected rows are still
- * `Checking` their tier isn't known yet, so bulk delete is disabled and a
- * notice names how many are still pending - the same "pending status is not
- * safe" rule the single-row delete button enforces.
- */
-function WorktreeSelectionActionBar(props: {
-  readonly selectedCount: number;
-  readonly checkingCount: number;
-  readonly onDelete: () => void;
-  readonly onClear: () => void;
-}): ReactNode {
-  const blockedByChecking = props.checkingCount > 0;
-  const selectedWorktreeNoun =
-    props.selectedCount === 1 ? "worktree" : "worktrees";
-  const deleteButton = (
-    <Button
-      type="button"
-      variant="destructive"
-      size="sm"
-      disabled={blockedByChecking}
-      onClick={props.onDelete}
-      aria-label={`Delete ${props.selectedCount} selected ${selectedWorktreeNoun}`}
-      data-testid="worktrees-list-delete-selected"
-      className="shrink-0 whitespace-nowrap"
-    >
-      <Trash2 className="size-4" />
-      Delete {props.selectedCount} {selectedWorktreeNoun}
-    </Button>
-  );
-  return (
-    <>
-      <span className="text-ui-sm font-medium text-foreground">
-        {props.selectedCount} selected
-      </span>
-      {blockedByChecking ? (
-        <span
-          className="text-ui-xs text-muted-foreground"
-          data-testid="worktrees-selection-checking-notice"
-        >
-          {worktreeCheckingNoticeText(props.checkingCount)}
-        </span>
-      ) : null}
-      <div className="ml-auto flex items-center gap-1">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={props.onClear}
-          data-testid="worktrees-clear-selection-inline"
-        >
-          <X className="size-4" />
-          Clear
-        </Button>
-        {blockedByChecking ? (
-          <TooltipWrapper
-            label={worktreeCheckingNoticeText(props.checkingCount)}
-            side="top"
-            sideOffset={undefined}
-            align="end"
-          >
-            <span className="inline-flex shrink-0">{deleteButton}</span>
-          </TooltipWrapper>
-        ) : (
-          deleteButton
-        )}
-      </div>
-    </>
   );
 }
 
@@ -2556,7 +2483,7 @@ const WorktreeRow = memo(function WorktreeRow(
       aria-busy={deleting}
       data-testid="worktree-row"
       className={cn(
-        "group/worktree-row relative flex items-center gap-3 px-5 py-3 transition-colors",
+        "group/selectable-row relative flex items-center gap-3 px-5 py-3 transition-colors",
         deleting ? "pointer-events-none opacity-50" : "hover:bg-accent/30",
         selectedForDelete && "bg-foreground/3",
       )}
@@ -3116,36 +3043,18 @@ function WorktreeSelectionControl(props: {
   // no description and no tooltip; the row's own "Deleting…" status says why.
   const selectDisabledReason = props.selectDisabledReason;
   const checkbox = (
-    <button
-      type="button"
-      role="checkbox"
-      aria-checked={props.selected && props.canSelect ? "true" : "false"}
-      aria-disabled={!props.canSelect}
-      aria-label={`Select worktree ${branchLabel(props.entry)}`}
-      aria-description={
+    <SelectionCheckbox
+      label={`Select worktree ${branchLabel(props.entry)}`}
+      description={
         props.canSelect || selectDisabledReason === null
-          ? undefined
+          ? null
           : WORKTREE_DELETE_DISABLED_COPY[selectDisabledReason].selectTooltip
       }
-      data-testid="worktree-row-select"
-      className={cn(
-        "flex size-4 items-center justify-center rounded-sm border transition-[border-color,background-color,color,opacity] outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
-        worktreeSelectionCheckboxVisibility({
-          isSelected: props.selected,
-          canSelect: props.canSelect,
-        }),
-        props.canSelect ? "cursor-pointer" : "cursor-not-allowed",
-        props.selected && props.canSelect
-          ? "border-foreground/70 bg-foreground text-background"
-          : "border-border bg-background text-transparent hover:border-foreground",
-      )}
-      onClick={(event) => {
-        event.stopPropagation();
-        if (props.canSelect) props.onToggleSelection();
-      }}
-    >
-      <Check className="size-3" />
-    </button>
+      testId="worktree-row-select"
+      checked={props.selected}
+      canSelect={props.canSelect}
+      onToggle={props.onToggleSelection}
+    />
   );
   if (props.canSelect || props.deleting || selectDisabledReason === null) {
     return checkbox;
@@ -3933,19 +3842,6 @@ function removeSelectedWorktrees(
     next.delete(target.worktreePath);
   }
   return next ?? selectedPaths;
-}
-
-// Checkboxes are ALWAYS rendered (no selection mode) - subtle by default, full
-// once the row is hovered/focused or the box is checked. Standard list pattern.
-function worktreeSelectionCheckboxVisibility(args: {
-  readonly isSelected: boolean;
-  readonly canSelect: boolean;
-}): string {
-  if (args.isSelected && args.canSelect) return "opacity-100";
-  if (args.canSelect) {
-    return "opacity-40 group-hover/worktree-row:opacity-100 focus-visible:opacity-100";
-  }
-  return "opacity-40 group-hover/worktree-row:opacity-70 focus-visible:opacity-70";
 }
 
 function branchLabel(entry: WorktreeHostEntry): string {

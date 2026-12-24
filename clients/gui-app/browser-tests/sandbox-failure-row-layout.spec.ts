@@ -113,7 +113,10 @@ test("at the width the list has in the Settings window of a 1100px app window, a
     expect(stateBox.x).toBeGreaterThanOrEqual(nameBox.x + nameBox.width);
     expect(stateBox.y).toBeLessThan(nameBox.y + nameBox.height);
     const costText = await textBox(cost);
+    const tick = row.getByTestId("sandboxes-row-select");
+    await expect(tick).toBeVisible();
     columns.push({
+      tick: (await box(tick)).x,
       state: stateBox.x,
       costEnd: costText.right,
       costWidth: costText.right - costText.left,
@@ -122,6 +125,7 @@ test("at the width the list has in the Settings window of a 1100px app window, a
   }
   const [first, second] = columns;
   expect(Math.abs(first.costWidth - second.costWidth)).toBeGreaterThan(8);
+  expect(second.tick).toBeCloseTo(first.tick, 0);
   expect(second.state).toBeCloseTo(first.state, 0);
   expect(second.costEnd).toBeCloseTo(first.costEnd, 0);
   expect(second.menu).toBeCloseTo(first.menu, 0);
@@ -153,8 +157,9 @@ test("at 390px a sandbox row puts its status under the name and cuts a long name
       .evaluate((element) =>
         Number.parseFloat(getComputedStyle(element).paddingLeft),
       );
-    const dot = await box(row.getByTestId("sandboxes-row-dot"));
-    expect(dot.x - bounds.x).toBeCloseTo(padding, 0);
+    // The first cell, which the tick box leads, starts at the row's padding.
+    const tick = await box(row.getByTestId("sandboxes-row-select"));
+    expect(tick.x - bounds.x).toBeCloseTo(padding, 0);
     for (const line of await row
       .locator(
         '[data-testid="sandboxes-row-state"], [data-testid="sandboxes-row-next"]',
@@ -205,4 +210,31 @@ test("at 390px a sandbox row puts its status under the name and cuts a long name
       };
     }),
   ).toEqual({ overflows: true, textOverflow: "ellipsis", lines: 1 });
+});
+
+test("at 390px ticking a row brings the Destroy bar into view without moving the rows, and it ends up below them", async ({
+  page,
+}) => {
+  // Short enough that the place after the rows is below the fold.
+  await page.setViewportSize({ width: 390, height: 600 });
+  await openPanel(page, "");
+  const rows = page.getByTestId("sandboxes-row");
+  const before = await box(rows.first());
+
+  await page
+    .getByRole("checkbox", {
+      name: "Select Sandbox — environment settings could not be applied",
+    })
+    .click();
+  const bar = page.getByTestId("sandboxes-selection-action-bar");
+  await expect(bar).toBeInViewport({ ratio: 1 });
+  expect((await box(rows.first())).y).toBeCloseTo(before.y, 0);
+
+  await page.evaluate(() =>
+    window.scrollTo(0, document.documentElement.scrollHeight),
+  );
+  await nextFrames(page, 2);
+  const last = await box(rows.last());
+  expect((await box(bar)).y).toBeGreaterThanOrEqual(last.y + last.height);
+  await expect(bar).toBeInViewport({ ratio: 1 });
 });

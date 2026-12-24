@@ -1095,8 +1095,8 @@ link to a row, or a search result on a tab, selects its tab first
 (`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
 **Setup**. Every tab stays mounted, so a row's result and an unsaved edit
 survive a look at another tab; picking another configuration or leaving the page
-drops them. The tab, the segment, the filter and the search are kept for the
-session, each configuration's its own
+drops them. The tab, the segment, the filter, the search and the ticked rows are
+kept for the session, each configuration's its own
 (`stores/sandboxes/sandboxes-page-store.ts`). So is the page, until the list no
 longer reaches it: the last page then takes its place for good. **Nothing
 running** can therefore reopen on page 1, since its rows match only once their
@@ -1119,8 +1119,7 @@ strip, the **Awake** segment and the order all use it, and **Asleep** is every
 other row. The counts cover the whole list whatever the filter hides, so a
 hidden row still reads its host and publishes what it found
 (`stores/sandboxes/sandbox-row-facts-store.ts`). Kind and Started by are behind
-the Filter button. **Destroy all idle** is offered on **Asleep** and takes the
-suspended and stopped sandboxes shown, on every page.
+the Filter button.
 
 The list is paged in tens (`panels/sandboxes-list-page.ts`), with the pager
 drawn once there is a second page. Every row of the configuration stays mounted
@@ -1137,10 +1136,30 @@ move the person on. Changing page with the pager brings the top of the list into
 view. A link to a row clears the segment, the filter and the search, then opens
 the row's page. An Automations row that has not started yet is first on page 1.
 
+Whoever can edit the list has a tick box on every row whose menu offers
+**Destroy**, awake ones included; Automations rows and a row that is resuming,
+starting or waiting for a machine have none
+(`panels/sandboxes-selection.ts`). The box beside the search takes the current
+page only, and ticks on other pages stay. A tick goes once its row is on no page
+or cannot be ticked, so none is ever hidden. While any row is ticked, a bar at
+the foot of the list counts them and holds **Destroy {n}** and **Clear**.
+
+**Destroy {n}** opens one confirmation for all of them
+(`components/hosts/sandbox-destroy-selected-dialog.tsx`), listing each with what
+it is doing now. While sessions run on any of them, it says how many end and
+asks for the word **destroy** once; where it cannot tell, it asks and states no
+number. Sessions kept in a suspended sandbox are not running, so nothing is
+asked for one. A sandbox shown suspended, stopped or failed is destroyed only if
+it still is, and one shown out of credits only if it still is; any other is left
+as it is and listed as skipped. **Retry** sends the failed ones again. The
+confirmation closes once every one is gone, and stays while any was skipped or
+failed.
+
 Every row is one line on the list's shared subgrid (`panels/sandbox-row-layout.tsx`):
-a state dot, the name over what the sandbox is for, what it is doing over what
-happens next (a capped share of the row), its cost (sized to its content across
-the rows with a cap), and **⋯**. What it is for is the task's title, else
+its tick box where the list has them, a state dot, the name over what the
+sandbox is for, what it is doing over what happens next (a capped share of the
+row), its cost (sized to its content across the rows with a cap), and **⋯**.
+What it is for is the task's title, else
 **Created by {agent}**; a team's row leads with who started it. An awake row
 says how many sessions run and when it suspends, a sleeping one how it rests and
 when it is removed, and a row that needs the person names the problem, with a
@@ -6159,9 +6178,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
     plus a tri-state toolbar select-all toggle (`WorktreeSelectAllToggle`,
     scoped to currently-visible selectable rows) instead of a permanent
     header row. Selecting rows never inserts chrome above the list; a
-    contextual selection bar (`WorktreeSelectionActionBar`) floats over the
-    bottom of the list, out of flow, so entering or leaving selection never
-    shifts rows under the cursor. If any selected row is still `Checking`,
+    contextual selection bar (`controls/selection-action-bar.tsx`, shared with
+    Sandboxes) floats over the bottom of the list, out of flow, so entering or
+    leaving selection never shifts rows under the cursor. If any selected row is still `Checking`,
     bulk delete is disabled with a count of how many are still pending. The
     bulk confirmation (`WorktreeBulkDeleteDialog` /
     `summarizeBulkWorktreeDelete`) aggregates the selected rows by class

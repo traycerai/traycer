@@ -33,12 +33,15 @@ interface SandboxesPageView {
   readonly filter: SandboxRowFilter;
   /** The list's page, from 1. */
   readonly page: number;
+  /** The rows ticked, on any page. */
+  readonly selectedIds: ReadonlySet<string>;
 }
 
 const FIRST_VIEW: SandboxesPageView = {
   tab: "list",
   filter: SANDBOX_ROW_FILTER_NONE,
   page: 1,
+  selectedIds: new Set(),
 };
 
 interface SandboxesPageStore {
@@ -143,4 +146,16 @@ export function clampSandboxesListPage(
   changeView(configurationKey, (view) => ({
     page: Math.min(view.page, lastPage),
   }));
+}
+
+/** `update` returns the set it was given where nothing changes. */
+export function selectSandboxes(
+  configurationKey: string,
+  update: (selectedIds: ReadonlySet<string>) => ReadonlySet<string>,
+): void {
+  const { views } = useSandboxesPageStore.getState();
+  const { selectedIds } = views.get(configurationKey) ?? FIRST_VIEW;
+  const next = update(selectedIds);
+  if (next !== selectedIds)
+    changeView(configurationKey, () => ({ selectedIds: next }));
 }

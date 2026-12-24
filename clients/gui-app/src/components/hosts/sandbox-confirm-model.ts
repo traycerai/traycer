@@ -1,10 +1,20 @@
 import { toast } from "sonner";
-import type { HostSandboxState } from "@traycer/protocol/host/host-status";
-import type { SandboxLifecycleVerb } from "@traycer/protocol/host/sandbox-control";
+import {
+  HOST_FROZEN_WORD,
+  hostSandboxStateWord,
+  type HostSandboxState,
+} from "@traycer/protocol/host/host-status";
+import type {
+  SandboxLifecycleVerb,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
+import type { SandboxDestroyBatchGuard } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   formatSandboxDate,
+  sandboxLiveSessionsLine,
   sandboxSessionKindNames,
+  type SandboxRowStatus,
   type SandboxSessionReport,
 } from "@/lib/sandboxes/sandbox-row-lines";
 
@@ -136,4 +146,118 @@ export function sandboxRestingPreview(
   }
   if (Number.isNaN(minutes)) return "";
   return `Destroyed on ${formatSandboxDate(now + minutes * MS_PER_MINUTE, true)} if it's suspended or stopped from now on.`;
+}
+
+// ── A batch of ticked sandboxes ─────────────────────────────────────────────
+
+/**
+ * How a ticked sandbox is destroyed, by what the dialog showed of it as it
+ * opened. One shown at rest goes only if it still rests, so nothing that
+ * starts on it meanwhile is lost.
+ */
+export function sandboxBatchGuardOf(
+  shown: SandboxSummary,
+): SandboxDestroyBatchGuard {
+  if (shown.frozen) return "out-of-credits";
+  switch (shown.state) {
+    case "suspended":
+    case "stopped":
+    case "failed":
+      return "idle";
+    default:
+      return "none";
+  }
+}
+
+/** One ticked sandbox's line in the confirmation. */
+export interface SandboxBatchTargetLine {
+  readonly dot: SandboxRowStatus["dot"];
+  readonly text: string;
+  /**
+   * The sessions running now that destroying it ends; `null` where the app
+   * cannot tell. What a suspended sandbox keeps in memory is not running.
+   */
+  readonly ends: number | null;
+}
+
+/**
+ * A ticked sandbox as it is now, by its raw state: one that is out of credits
+ * can still be awake. `current` is `null` once it has left the list.
+ */
+export function sandboxBatchTargetLine(
+  current: SandboxSummary | null,
+  guard: SandboxDestroyBatchGuard,
+  report: SandboxSessionReport,
+): SandboxBatchTargetLine {
+  const line = targetLineNow(current, report);
+  // It is left as it is unless it still rests.
+  return guard === "idle" ? { ...line, ends: 0 } : line;
+}
+
+const CANT_TELL: SandboxBatchTargetLine = {
+  dot: "warning",
+  text: "Can't tell what is running",
+  ends: null,
+};
+
+const LINE_OF_STATE: Record<
+  Exclude<HostSandboxState, "awake">,
+  SandboxBatchTargetLine
+> = {
+  creating: { dot: "moving", text: "Still being created", ends: 0 },
+  // Awake a moment ago or a moment from now, and read in neither.
+  suspending: CANT_TELL,
+  stopping: CANT_TELL,
+  resuming: CANT_TELL,
+  starting: CANT_TELL,
+  suspended: resting(hostSandboxStateWord("suspended")),
+  stopped: resting(hostSandboxStateWord("stopped")),
+  released: resting(hostSandboxStateWord("released")),
+  failed: { dot: "failed", text: "Failed to start", ends: 0 },
+  destroying: { dot: "moving", text: "Destroying…", ends: 0 },
+  destroyed: resting("Already destroyed"),
+};
+
+function resting(text: string): SandboxBatchTargetLine {
+  return { dot: "resting", text, ends: 0 };
+}
+
+function targetLineNow(
+  current: SandboxSummary | null,
+  report: SandboxSessionReport,
+): SandboxBatchTargetLine {
+  if (current === null) return LINE_OF_STATE.destroyed;
+  if (current.state === "awake") {
+    if (report.kind !== "live") return CANT_TELL;
+    return {
+      dot: "awake",
+      text: sandboxLiveSessionsLine(report.count),
+      ends: report.count,
+    };
+  }
+  if (current.state === "suspended" && current.frozen)
+    return { dot: "warning", text: HOST_FROZEN_WORD, ends: 0 };
+  return LINE_OF_STATE[current.state];
+}
+
+/**
+ * What destroying the batch ends, from each target's own `ends`: `null` when
+ * nothing runs, and a number only when every one of them is known.
+ */
+export function sandboxBatchEnds(
+  ends: readonly (number | null)[],
+): string | null {
+  if (ends.includes(null)) {
+    return `every session running on ${ends.length === 1 ? "it" : "them"}`;
+  }
+  const sessions = ends.reduce<number>((sum, count) => sum + (count ?? 0), 0);
+  if (sessions === 0) return null;
+  return sessions === 1 ? "1 running session" : `${sessions} running sessions`;
+}
+
+const DESTROY_WORD = "destroy";
+
+/** Whether the word the batch asks for is typed. */
+export function sandboxDestroyWordTyped(typed: string): boolean {
+  return typed.trim().toLowerCase() === DESTROY_WORD;
 }

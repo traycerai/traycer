@@ -5,7 +5,14 @@ import {
   useSandboxSetupTab,
   type SandboxSetupTab,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
-import { memo, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useStore } from "zustand";
 import { replaceEqualDeep, type UseQueryResult } from "@tanstack/react-query";
@@ -22,7 +29,7 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { SANDBOXES } from "@/components/settings/environment/sandboxes-page.definitions";
-import { SandboxDestroyAllIdleDialog } from "@/components/hosts/sandbox-confirm-dialogs";
+import { SandboxDestroySelectedDialog } from "@/components/hosts/sandbox-destroy-selected-dialog";
 import {
   SandboxRowActions,
   type SandboxRowUse,
@@ -51,18 +58,26 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Pagination } from "@/components/ui/pagination";
+import { SelectAllToggle } from "@/components/ui/select-all-toggle";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   SettingsSegmentedControl,
   type SettingsSegmentedOption,
 } from "@/components/settings/controls/settings-segmented-control";
+import { SelectionActionBar } from "@/components/settings/controls/selection-action-bar";
 import { SandboxesSummaryStrip } from "@/components/settings/panels/sandboxes-summary-strip";
 import {
   SANDBOXES_PAGE_SIZE,
   useRevealSandboxRow,
   useSandboxesListPage,
 } from "@/components/settings/panels/sandboxes-list-page";
+import {
+  toggleSandboxSelected,
+  useSandboxesSelection,
+  type SandboxesSelection,
+  type SandboxRowTick,
+} from "@/components/settings/panels/sandboxes-selection";
 import {
   SANDBOXES_TAB_GROUPS,
   useSandboxesTab,
@@ -114,8 +129,6 @@ import {
   configurationForPick,
   configurationKeyOf,
   rowInConfiguration,
-  sandboxDestroyAllIdleOffered,
-  sandboxDestroyAllIdleTarget,
   sandboxesAwakePrice,
   sandboxFilterCount,
   sandboxFrozenOffersAddCredits,
@@ -669,7 +682,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const [facts] = useState(createSandboxRowFactsStore);
   const { nothingRunningIds, heldIds } = usePublishedRowIds(facts);
-  const [destroyAllTargets, setDestroyAllTargets] = useState<
+  const [destroying, setDestroying] = useState<
     readonly SandboxSummary[] | null
   >(null);
   const onOpenTeamUsage = useOpenTeamUsage(configuration);
@@ -720,6 +733,17 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     shownIds,
     listedIds,
   });
+  const selection = useSandboxesSelection({
+    configurationKey,
+    canEdit,
+    rows,
+    shownIds,
+    onPage: (place) => listPage.onPage(leading + place),
+  });
+  const onTick = useCallback(
+    (sandboxId: string) => toggleSandboxSelected(configurationKey, sandboxId),
+    [configurationKey],
+  );
 
   if (rows === null || total === null) {
     return (
@@ -773,15 +797,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
             onChange={setFilter}
             awake={awake}
             total={total}
-            idleTargets={
-              canEdit
-                ? orderedRows.filter(
-                    (row) =>
-                      placeOf.has(row.id) && sandboxDestroyAllIdleTarget(row),
-                  )
-                : []
-            }
-            onDestroyAllIdle={setDestroyAllTargets}
+            selection={selection}
           />
           <div
             ref={listCard}
@@ -801,6 +817,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
                       ? configuration.environmentId
                       : null
                   }
+                  tick={selection.tickOf(null)}
                 />
               ) : null}
               {placedRows.map(({ row, pod }) => {
@@ -824,10 +841,16 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
                     cost={costBySandboxId.get(row.id) ?? null}
                     viewerUserId={viewerUserId}
                     now={now}
+                    tick={selection.tickOf(row.id)}
+                    onTick={onTick}
                   />
                 );
               })}
             </SandboxRowList>
+            <SandboxSelectionBar
+              selection={selection}
+              onDestroy={setDestroying}
+            />
           </div>
           <Pagination
             page={listPage.page}
@@ -841,13 +864,14 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
           />
         </>
       )}
-      <SandboxDestroyAllIdleDialog
-        targets={destroyAllTargets ?? []}
-        open={destroyAllTargets !== null}
-        onOpenChange={(open) => {
-          if (!open) setDestroyAllTargets(null);
-        }}
-      />
+      {destroying === null ? null : (
+        <SandboxDestroySelectedDialog
+          targets={destroying}
+          onOpenChange={(open) => {
+            if (!open) setDestroying(null);
+          }}
+        />
+      )}
     </section>
   );
 }
@@ -884,10 +908,9 @@ function SandboxListToolbar(props: {
   /** Counted over the whole list, whatever the filter hides. */
   readonly awake: number;
   readonly total: number;
-  readonly idleTargets: readonly SandboxSummary[];
-  readonly onDestroyAllIdle: (targets: readonly SandboxSummary[]) => void;
+  readonly selection: SandboxesSelection;
 }): ReactNode {
-  const { filter, onChange, awake, total, idleTargets } = props;
+  const { filter, onChange, awake, total, selection } = props;
   const segments: readonly SettingsSegmentedOption<SandboxSegment>[] = [
     { value: "all", label: "All", count: total },
     { value: "awake", label: "Awake", count: awake },
@@ -924,36 +947,58 @@ function SandboxListToolbar(props: {
           <X data-icon="inline-end" aria-hidden />
         </Button>
       ) : null}
-      <div className="relative min-w-0 flex-1 @min-[40rem]/sandboxes:ml-auto @min-[40rem]/sandboxes:max-w-56">
-        <Search
-          className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
-          aria-hidden
-        />
-        <Input
-          value={filter.search}
-          placeholder="Search"
-          aria-label="Search by name or task"
-          className="pl-7"
-          data-testid="sandboxes-search"
-          onChange={(event) =>
-            onChange({ ...filter, search: event.target.value })
-          }
-        />
+      <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+        {selection.offered ? (
+          <SelectAllToggle
+            accessibleLabel="Select all sandboxes on this page"
+            selectableCount={selection.onPage.selectable}
+            selectedCount={selection.onPage.selected}
+            disabled={false}
+            testId="sandboxes-select-all"
+            onToggle={selection.togglePage}
+          />
+        ) : null}
+        <div className="relative min-w-0 flex-1 @min-[40rem]/sandboxes:max-w-56">
+          <Search
+            className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
+            aria-hidden
+          />
+          <Input
+            value={filter.search}
+            placeholder="Search"
+            aria-label="Search by name or task"
+            className="pl-7"
+            data-testid="sandboxes-search"
+            onChange={(event) =>
+              onChange({ ...filter, search: event.target.value })
+            }
+          />
+        </div>
       </div>
       <SandboxFilterMenu filter={filter} onChange={onChange} />
-      {sandboxDestroyAllIdleOffered(filter) ? (
-        <Button
-          type="button"
-          variant="destructive"
-          size="sm"
-          data-testid="sandboxes-destroy-all-idle"
-          disabled={idleTargets.length === 0}
-          onClick={() => props.onDestroyAllIdle(idleTargets)}
-        >
-          Destroy all idle
-        </Button>
-      ) : null}
     </div>
+  );
+}
+
+/** What the ticked rows, on every page, can be sent to; nothing ticked, no bar. */
+function SandboxSelectionBar(props: {
+  readonly selection: SandboxesSelection;
+  readonly onDestroy: (targets: readonly SandboxSummary[]) => void;
+}): ReactNode {
+  const { selected, clear } = props.selection;
+  if (selected.length === 0) return null;
+  return (
+    <SelectionActionBar
+      placement="sticky"
+      barRef={null}
+      testIdPrefix="sandboxes"
+      count={selected.length}
+      verb="Destroy"
+      nouns={{ one: "sandbox", many: "sandboxes" }}
+      blockedReason={null}
+      onAction={() => props.onDestroy(selected)}
+      onClear={clear}
+    />
   );
 }
 
@@ -1177,6 +1222,7 @@ function SandboxFilterMenu(props: {
 function UnstartedAutomationsRow(props: {
   readonly configuration: SandboxPageConfiguration;
   readonly teamEnvironmentId: string | null;
+  readonly tick: SandboxRowTick;
 }): ReactNode {
   const menu = useSandboxRowMenu();
   const open = useOpenAutomationTerminal({
@@ -1204,6 +1250,8 @@ function UnstartedAutomationsRow(props: {
             groups={UNSTARTED_AUTOMATIONS.menu(open.run)}
           />
         }
+        tick={props.tick}
+        onTick={() => undefined}
       />
     </SandboxRowItem>
   );
@@ -1282,6 +1330,8 @@ interface SandboxListRowProps {
   readonly viewerUserId: string | null;
   /** The list's minute clock: every row shows the same sample. */
   readonly now: number;
+  readonly tick: SandboxRowTick;
+  readonly onTick: (sandboxId: string) => void;
 }
 
 /** The row's setup, and what of its settings reached it where some did not. */
@@ -1354,6 +1404,8 @@ const SandboxListRow = memo(function SandboxListRow(
           })}
           cost={sandboxRowCost(summary, credits, props.cost)}
           menu={menu}
+          tick={props.tick}
+          onTick={() => props.onTick(summary.id)}
         />
       </SandboxRowItem>
     );

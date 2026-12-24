@@ -87,10 +87,15 @@ import {
   useSandboxAutomationOpen,
   type SandboxAutomationOpened,
 } from "@/hooks/sandboxes/use-sandbox-automation-open-mutation";
-import { useSandboxDestroyBatch } from "@/hooks/sandboxes/use-sandbox-destroy-batch-mutation";
+import {
+  useSandboxDestroyBatch,
+  type SandboxBatchOutcome,
+  type SandboxBatchTarget,
+} from "@/hooks/sandboxes/use-sandbox-destroy-batch-mutation";
 import {
   SandboxDestroySkippedError,
   useSandboxDestroy,
+  type SandboxDestroyBatchGuard,
 } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import { useSandboxKeep } from "@/hooks/sandboxes/use-sandbox-keep-mutation";
 import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
@@ -1446,6 +1451,37 @@ const DESTROYED_SANDBOX = {
   displayName: "build-box",
 };
 
+function batchTarget(
+  sandboxId: string,
+  guard: SandboxDestroyBatchGuard,
+): SandboxBatchTarget {
+  return { sandboxId, hostId: `host-${sandboxId}`, name: sandboxId, guard };
+}
+
+function listRows(rows: readonly SandboxSummary[]): void {
+  state.binding?.auth.listSandboxes.mockResolvedValue({
+    kind: "ok",
+    response: { sandboxes: [...rows] },
+  });
+}
+
+/** Runs one batch and gives each target's outcome, in target order. */
+async function runBatch(
+  targets: readonly SandboxBatchTarget[],
+): Promise<SandboxBatchOutcome[]> {
+  const { wrapper } = setup();
+  const { result } = renderHook(() => useSandboxDestroyBatch(), { wrapper });
+  const outcomes: SandboxBatchOutcome[] = [];
+  await act(async () => {
+    const results = await result.current.mutateAsync({
+      targets,
+      startedBy: null,
+    });
+    outcomes.push(...results.map((entry) => entry.outcome));
+  });
+  return outcomes;
+}
+
 describe("useSandboxDestroyBatch", () => {
   beforeEach(() => {
     state.binding = createFakeSandboxBinding();
@@ -1479,8 +1515,18 @@ describe("useSandboxDestroyBatch", () => {
     await act(async () => {
       const results = await result.current.mutateAsync({
         targets: [
-          { sandboxId: "sbx_1", hostId: "host-sbx_1", name: "one" },
-          { sandboxId: "sbx_2", hostId: "host-sbx_2", name: "two" },
+          {
+            sandboxId: "sbx_1",
+            hostId: "host-sbx_1",
+            name: "one",
+            guard: "idle",
+          },
+          {
+            sandboxId: "sbx_2",
+            hostId: "host-sbx_2",
+            name: "two",
+            guard: "idle",
+          },
         ],
         startedBy: null,
       });
@@ -1542,8 +1588,18 @@ describe("useSandboxDestroyBatch", () => {
     await act(async () => {
       await result.current.batch.mutateAsync({
         targets: [
-          { sandboxId: "sbx_1", hostId: "host-sbx_1", name: "one" },
-          { sandboxId: "sbx_2", hostId: "host-sbx_2", name: "two" },
+          {
+            sandboxId: "sbx_1",
+            hostId: "host-sbx_1",
+            name: "one",
+            guard: "idle",
+          },
+          {
+            sandboxId: "sbx_2",
+            hostId: "host-sbx_2",
+            name: "two",
+            guard: "idle",
+          },
         ],
         startedBy: "user-a",
       });
@@ -1569,7 +1625,7 @@ describe("useSandboxDestroyBatch", () => {
         kind: "failed",
         verb: "destroy",
         code: "provider_unavailable",
-        destroyRequest: { idleOnly: true, startedBy: "user-a" },
+        destroyRequest: { startedBy: "user-a", guard: "idle" },
       });
     });
     expect.soft(state.toastFromAuthError).not.toHaveBeenCalled();
@@ -1579,6 +1635,108 @@ describe("useSandboxDestroyBatch", () => {
       .soft(invalidatedKeys(invalidate))
       .toEqual([REGISTERED_HOSTS_KEY, COSTS_KEY]);
   });
+
+  it("leaves a target sent as idle that the fresh list shows awake, sending nothing", async () => {
+    listRows([sandboxSummaryFixture({ state: "awake" })]);
+
+    expect(await runBatch([batchTarget("sbx_1", "idle")])).toEqual([
+      { kind: "skipped", message: "no longer idle, left as it is" },
+    ]);
+    expect(state.binding?.auth.destroySandbox).not.toHaveBeenCalled();
+  });
+
+  it("sends each target of a mixed batch under its own guard", async () => {
+    listRows([
+      sandboxSummaryFixture({ id: "sbx_1", state: "awake" }),
+      sandboxSummaryFixture({ id: "sbx_2", state: "suspended" }),
+      sandboxSummaryFixture({ id: "sbx_3", state: "stopped" }),
+      sandboxSummaryFixture({ id: "sbx_4", state: "awake", frozen: true }),
+    ]);
+
+    expect(
+      await runBatch([
+        batchTarget("sbx_1", "none"),
+        batchTarget("sbx_2", "idle"),
+        batchTarget("sbx_3", "offline"),
+        batchTarget("sbx_4", "out-of-credits"),
+      ]),
+    ).toEqual(Array.from({ length: 4 }, () => ({ kind: "destroyed" })));
+    expect(state.binding?.auth.destroySandbox.mock.calls).toEqual([
+      ["sbx_1", false, true],
+      ["sbx_2", true, true],
+      ["sbx_3", "offline", true],
+      ["sbx_4", false, true],
+    ]);
+  });
+
+  it("leaves a target that is no longer out of credits, sending nothing", async () => {
+    listRows([sandboxSummaryFixture({ state: "suspended", frozen: false })]);
+
+    expect(await runBatch([batchTarget("sbx_1", "out-of-credits")])).toEqual([
+      { kind: "skipped", message: "no longer out of credits, left as it is" },
+    ]);
+    expect(state.binding?.auth.destroySandbox).not.toHaveBeenCalled();
+  });
+
+  it.each(["none", "out-of-credits"] as const)(
+    "reports a transition conflict on a target guarded %s as failed, not skipped",
+    async (guard) => {
+      listRows([sandboxSummaryFixture({ state: "awake", frozen: true })]);
+      state.binding?.auth.destroySandbox.mockResolvedValue(
+        refusal(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
+      );
+
+      expect(await runBatch([batchTarget("sbx_1", guard)])).toMatchObject([
+        { kind: "failed" },
+      ]);
+    },
+  );
+
+  it.each([
+    { guard: "none", rowState: "awake", sent: false },
+    { guard: "idle", rowState: "suspended", sent: true },
+  ] as const)(
+    "retries a failed row from its own menu under the batch's guard: $guard",
+    async ({ guard, rowState, sent }) => {
+      signInAs("user-a");
+      const targetRow = sandboxSummaryFixture({ state: rowState });
+      listRows([targetRow]);
+      state.binding?.auth.destroySandbox.mockResolvedValueOnce({
+        kind: "network-error",
+        detail: "temporary outage",
+      });
+      const { wrapper } = setup();
+      const { result } = renderHook(
+        () => ({
+          batch: useSandboxDestroyBatch(),
+          failedRow: useSandboxOperation("sbx_1"),
+          retryDestroy: useSandboxDestroy(targetRow),
+        }),
+        { wrapper },
+      );
+      await act(async () => {
+        await result.current.batch.mutateAsync({
+          targets: [batchTarget("sbx_1", guard)],
+          startedBy: "user-a",
+        });
+      });
+      await waitFor(() =>
+        expect(result.current.failedRow?.kind).toBe("failed"),
+      );
+      const failed = result.current.failedRow;
+      state.binding?.auth.destroySandbox.mockClear();
+
+      await act(async () => {
+        await result.current.retryDestroy.mutateAsync(
+          failed?.kind === "failed" ? failed.destroyRequest : undefined,
+        );
+      });
+
+      expect(
+        state.binding?.auth.destroySandbox,
+      ).toHaveBeenCalledExactlyOnceWith("sbx_1", sent, true);
+    },
+  );
 
   it("preserves guard: 'offline' through useSandboxOperation onto individual row retry (skips suspended, sends 'offline' when still stopped)", async () => {
     signInAs("user-a");
@@ -1609,9 +1767,15 @@ describe("useSandboxDestroyBatch", () => {
 
     await act(async () => {
       await result.current.batch.mutateAsync({
-        targets: [{ sandboxId: "sbx_2", hostId: "host-sbx_2", name: "two" }],
+        targets: [
+          {
+            sandboxId: "sbx_2",
+            hostId: "host-sbx_2",
+            name: "two",
+            guard: "offline",
+          },
+        ],
         startedBy: "user-a",
-        guard: "offline",
       });
     });
 
@@ -1620,7 +1784,6 @@ describe("useSandboxDestroyBatch", () => {
         kind: "failed",
         verb: "destroy",
         destroyRequest: {
-          idleOnly: true,
           startedBy: "user-a",
           guard: "offline",
         },
@@ -1631,7 +1794,6 @@ describe("useSandboxDestroyBatch", () => {
         ? result.current.failedRow.destroyRequest
         : undefined;
     expect(retryRequest).toEqual({
-      idleOnly: true,
       startedBy: "user-a",
       guard: "offline",
     });
@@ -2053,7 +2215,14 @@ describe("useSandboxDestroyBatch under another account", () => {
     await act(async () => {
       await result.current
         .mutateAsync({
-          targets: [{ sandboxId: "sbx_1", hostId: "host-sbx_1", name: "one" }],
+          targets: [
+            {
+              sandboxId: "sbx_1",
+              hostId: "host-sbx_1",
+              name: "one",
+              guard: "idle",
+            },
+          ],
           startedBy: "user-a",
         })
         .catch(() => undefined);
@@ -2075,7 +2244,14 @@ describe("useSandboxDestroyBatch under another account", () => {
     await act(async () => {
       await result.current
         .mutateAsync({
-          targets: [{ sandboxId: "sbx_1", hostId: "host-sbx_1", name: "one" }],
+          targets: [
+            {
+              sandboxId: "sbx_1",
+              hostId: "host-sbx_1",
+              name: "one",
+              guard: "idle",
+            },
+          ],
           startedBy: "user-a",
         })
         .catch(() => undefined);
@@ -2202,9 +2378,24 @@ describe("a destroy records its host as ended", () => {
       await act(async () => {
         await result.current.mutateAsync({
           targets: [
-            { sandboxId: "sbx_1", hostId: "host-sbx_1", name: "one" },
-            { sandboxId: "sbx_2", hostId: "host-sbx_2", name: "two" },
-            { sandboxId: "sbx_3", hostId: "host-sbx_3", name: "three" },
+            {
+              sandboxId: "sbx_1",
+              hostId: "host-sbx_1",
+              name: "one",
+              guard: "idle",
+            },
+            {
+              sandboxId: "sbx_2",
+              hostId: "host-sbx_2",
+              name: "two",
+              guard: "idle",
+            },
+            {
+              sandboxId: "sbx_3",
+              hostId: "host-sbx_3",
+              name: "three",
+              guard: "idle",
+            },
           ],
           startedBy: "user-a",
         });
