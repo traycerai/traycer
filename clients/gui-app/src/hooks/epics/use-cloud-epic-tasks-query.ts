@@ -100,7 +100,7 @@ import {
 import {
   historyContribution,
   noteHistoryContribution,
-  startUnfilteredHistoryContributionRead,
+  settledHistoryContribution,
   subscribeUnfilteredHistoryContributions,
   type HistoryHostContributionState,
 } from "@/lib/history-composition/history-local-contribution";
@@ -1140,19 +1140,18 @@ export function useCloudEpicTasksQueryForClient(
           if (hostId !== POOL_HOST_ID) return null;
           const peer = useSelectionAuthorityStore.getState().servingPeer;
           if (peer?.kind !== "computer") return null;
-          const state = historyContribution(
+          const settled = settledHistoryContribution(
             userId,
             peer.hostId,
             effectiveRequest.filters,
           );
-          if (state === undefined || state.kind === "pending") return null;
-          return { peerId: peer.hostId, contribution: state };
+          return settled === null ? null : { peerId: peer.hostId, ...settled };
         },
-        applyLocalContribution: (local) => {
-          noteHistoryContribution(userId, local.peerId, {
+        applyLocalContribution: ({ peerId, contribution, readStartedAt }) => {
+          noteHistoryContribution(userId, peerId, {
             filters: effectiveRequest.filters,
-            contribution: local.contribution,
-            readStartedAt: startUnfilteredHistoryContributionRead(),
+            contribution,
+            readStartedAt,
           });
         },
         read: () =>

@@ -34,6 +34,11 @@ import {
   useCloudEpicTasksPagesStore,
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
+import {
+  __resetSharedPageReadsForTests,
+  SHARED_PAGE_READS_CHANNEL,
+} from "@/lib/cloud-epic-tasks-query/activity-page-read";
+import { FakeBroadcastChannel } from "@/lib/cloud-epic-tasks-query/test-support/fake-broadcast-channel";
 
 const HOST_ID = "host-test";
 const USER_ID = "user-test";
@@ -174,6 +179,10 @@ const SECOND_PAGE: ListTasksResponse = {
 };
 const THIRD_PAGE: ListTasksResponse = {
   tasks: [taskLight("page-three-a")],
+  hasMore: false,
+};
+const FROM_THE_OTHER_WINDOW: ListTasksResponse = {
+  tasks: [taskLight("from-the-other-window")],
   hasMore: false,
 };
 
@@ -467,29 +476,34 @@ describe("history pages across an activity refresh", () => {
 });
 
 describe("history in a hidden window across an activity refresh", () => {
-  const channelName = "traycer-gui-app:task-list-page-reads:v1";
-  let otherWindow: BroadcastChannel;
+  let otherWindow: FakeBroadcastChannel;
   let heard: Record<string, unknown>[];
 
   beforeEach(() => {
     prepareHistory();
     heard = [];
-    otherWindow = new BroadcastChannel(channelName);
-    otherWindow.addEventListener("message", (event: MessageEvent<unknown>) => {
-      if (typeof event.data === "object") heard.push({ ...event.data });
+    __resetSharedPageReadsForTests();
+    vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+    otherWindow = new FakeBroadcastChannel(SHARED_PAGE_READS_CHANNEL);
+    otherWindow.addEventListener("message", (event) => {
+      if (!(event instanceof MessageEvent)) return;
+      const data: unknown = event.data;
+      if (typeof data === "object") heard.push({ ...data });
     });
   });
 
   afterEach(() => {
-    otherWindow.close();
     setDesktopWindowOnScreen(true);
     cleanup();
+    __resetSharedPageReadsForTests();
+    FakeBroadcastChannel.reset();
+    vi.unstubAllGlobals();
     vi.useRealTimers();
     resetNegotiatedManifests();
   });
 
   /** Says what a second window would, for the list this one has just read. */
-  async function secondWindowReads(ids: readonly string[]): Promise<void> {
+  async function secondWindowReads(page: ListTasksResponse): Promise<void> {
     await waitFor(() => {
       expect(heard.length).toBeGreaterThan(0);
     });
@@ -497,10 +511,7 @@ describe("history in a hidden window across an activity refresh", () => {
       ...heard[0],
       // The refresh begins one debounce after the save asks for it.
       beganAt: Date.now() + DEBOUNCE_MS,
-      page: { tasks: ids.map(taskLight), hasMore: false },
-    });
-    await new Promise((resolve) => {
-      setTimeout(resolve, 50);
+      page,
     });
   }
 
@@ -523,7 +534,7 @@ describe("history in a hidden window across an activity refresh", () => {
     const { result, listedIds } = await mountHistory();
     const userId = result.current.history.currentUserId;
     await refreshOnce(userId, Date.now() + 1);
-    await secondWindowReads(["from-the-other-window"]);
+    await secondWindowReads(FROM_THE_OTHER_WINDOW);
     const readsBefore = mockHostClient.request.mock.calls.length;
 
     act(() => {
@@ -545,11 +556,44 @@ describe("history in a hidden window across an activity refresh", () => {
     expect(mockHostClient.request.mock.calls.length).toBe(readsBefore + 1);
   });
 
+  it("shows a row the taken page pushed out again with Show more", async () => {
+    const { result, listedIds } = await mountHistory();
+    const userId = result.current.history.currentUserId;
+    await refreshOnce(userId, Date.now() + 1);
+    await secondWindowReads({
+      tasks: [taskLight("page-one-new"), taskLight("page-one-a")],
+      hasMore: true,
+      nextCursor: "cursor-after-page-one-a",
+    });
+    act(() => {
+      setDesktopWindowOnScreen(false);
+    });
+    await refreshOnce(userId, Date.now() + 2);
+    await waitFor(() => {
+      expect(listedIds()).toEqual(["page-one-new", "page-one-a"]);
+    });
+
+    mockHostClient.request.mockImplementation((_method, params) =>
+      Promise.resolve(
+        params.cursor === "cursor-after-page-one-a"
+          ? { tasks: [taskLight("page-one-b")], hasMore: false }
+          : FIRST_PAGE,
+      ),
+    );
+    act(() => {
+      result.current.history.fetchNextPage();
+    });
+
+    await waitFor(() => {
+      expect(listedIds()).toEqual(["page-one-new", "page-one-a", "page-one-b"]);
+    });
+  });
+
   it("reads for itself while pages from Show more are loaded", async () => {
     const { result, listedIds } = await mountWithTwoPagesLoaded();
     const userId = result.current.history.currentUserId;
     await refreshOnce(userId, Date.now() + 1);
-    await secondWindowReads(["from-the-other-window"]);
+    await secondWindowReads(FROM_THE_OTHER_WINDOW);
     const loaded = [...listedIds()].sort();
     const readsBefore = mockHostClient.request.mock.calls.length;
 
@@ -569,7 +613,7 @@ describe("history in a hidden window across an activity refresh", () => {
     const userId = result.current.history.currentUserId;
     if (userId === null) throw new Error("Expected a signed-in user");
     await refreshOnce(userId, Date.now() + 1);
-    await secondWindowReads(["from-the-other-window"]);
+    await secondWindowReads(FROM_THE_OTHER_WINDOW);
     const identity = cloudEpicTasksPageIdentity(
       HOST_ID,
       userId,
@@ -598,7 +642,7 @@ describe("history in a hidden window across an activity refresh", () => {
     const userId = result.current.history.currentUserId;
     if (userId === null) throw new Error("Expected a signed-in user");
     await refreshOnce(userId, Date.now() + 1);
-    await secondWindowReads(["from-the-other-window"]);
+    await secondWindowReads(FROM_THE_OTHER_WINDOW);
     const identity = cloudEpicTasksPageIdentity(
       HOST_ID,
       userId,
@@ -631,9 +675,6 @@ describe("history in a hidden window across an activity refresh", () => {
       ...heard[0],
       beganAt: Date.now() - 10,
       page: { tasks: [taskLight("stale-before-edge")], hasMore: false },
-    });
-    await new Promise((resolve) => {
-      setTimeout(resolve, 50);
     });
     const readsBefore = mockHostClient.request.mock.calls.length;
 
@@ -681,7 +722,7 @@ describe("history in a hidden window across an activity refresh", () => {
     });
     const userId = result.current.history.currentUserId;
     await refreshOnce(userId, Date.now() + 1);
-    await secondWindowReads(["from-the-other-window"]);
+    await secondWindowReads(FROM_THE_OTHER_WINDOW);
     const readsBefore = mockHostClient.request.mock.calls.length;
 
     act(() => {
@@ -712,7 +753,7 @@ describe("history in a hidden window across an activity refresh", () => {
     const { result, listedIds } = await mountHistory();
     const userId = result.current.history.currentUserId;
     await refreshOnce(userId, Date.now() + 1);
-    await secondWindowReads(["from-the-other-window"]);
+    await secondWindowReads(FROM_THE_OTHER_WINDOW);
     const readsBefore = mockHostClient.request.mock.calls.length;
 
     act(() => {

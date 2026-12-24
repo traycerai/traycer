@@ -6,6 +6,7 @@ import {
 } from "@/lib/dom/document-visibility";
 import { isListTasksResponse } from "@/lib/cloud-epic-tasks-query/query";
 import type { HistoryHostContribution } from "@/lib/history-composition/compose-history-page";
+import type { SettledHistoryContribution } from "@/lib/history-composition/history-local-contribution";
 
 /**
  * The task list read an own chat's save asks for, made once for all of a
@@ -18,7 +19,8 @@ import type { HistoryHostContribution } from "@/lib/history-composition/compose-
  * still have to stay current between them: the tray menu is built from one.
  */
 
-const CHANNEL_NAME = "traycer-gui-app:task-list-page-reads:v1";
+export const SHARED_PAGE_READS_CHANNEL =
+  "traycer-gui-app:task-list-page-reads:v1";
 const LOCK_PREFIX = "traycer-gui-app:task-list-page-read:";
 const SHARED_READ_MAX_AGE_MS = 5_000;
 /** A paused read must not keep the other windows from theirs. */
@@ -27,9 +29,8 @@ const TURN_MAX_MS = 5_000;
 const PAGE_AFTER_TURN_MAX_MS = 250;
 const MAX_REMEMBERED_READS = 4;
 
-export interface SharedLocalContribution {
+export interface SharedLocalContribution extends SettledHistoryContribution {
   readonly peerId: string;
-  readonly contribution: HistoryHostContribution;
 }
 
 interface SharedPageRead {
@@ -77,12 +78,20 @@ let channel: BroadcastChannel | null = null;
 /** Hears the other windows' reads from now on. */
 export function listenForSharedPageReads(): void {
   if (channel !== null || typeof BroadcastChannel === "undefined") return;
-  channel = new BroadcastChannel(CHANNEL_NAME);
+  channel = new BroadcastChannel(SHARED_PAGE_READS_CHANNEL);
   channel.addEventListener("message", (event: MessageEvent<unknown>) => {
     if (!isSharedPageRead(event.data)) return;
     remember(event.data);
     for (const arrived of [...arrivals]) arrived();
   });
+}
+
+/** Test-only: close the channel and forget every read, as in a new window. */
+export function __resetSharedPageReadsForTests(): void {
+  channel?.close();
+  channel = null;
+  recentReads.clear();
+  takenIdentities.clear();
 }
 
 /** Answers once, in a window that can be seen, for a page it took hidden. */
@@ -335,6 +344,8 @@ function isSharedLocalContribution(
     value !== null &&
     "peerId" in value &&
     typeof value.peerId === "string" &&
+    "readStartedAt" in value &&
+    typeof value.readStartedAt === "number" &&
     "contribution" in value &&
     isHistoryHostContribution(value.contribution)
   );

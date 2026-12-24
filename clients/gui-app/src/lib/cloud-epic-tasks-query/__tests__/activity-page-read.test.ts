@@ -4,6 +4,7 @@ import type {
   ListTaskLight,
   ListTasksResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { FakeBroadcastChannel } from "../test-support/fake-broadcast-channel";
 
 // The module only needs the page check from here; the real file would load the
 // whole query graph again for every window below.
@@ -15,34 +16,6 @@ vi.mock("@/lib/cloud-epic-tasks-query/query", () => ({
 const QUERY_KEY = ["task-list"];
 const IDENTITY = "pool|user|recent";
 const START = new Date("2026-12-24T09:00:00Z").getTime();
-
-/** Delivers to every other channel of the name, as between windows. */
-class FakeBroadcastChannel {
-  /** How much later than the turn a page arrives. */
-  static delayMs = 0;
-  static readonly open = new Set<FakeBroadcastChannel>();
-  private readonly listeners = new Set<(event: { data: unknown }) => void>();
-  constructor(readonly name: string) {
-    FakeBroadcastChannel.open.add(this);
-  }
-  addEventListener(
-    _type: string,
-    listener: (event: { data: unknown }) => void,
-  ): void {
-    this.listeners.add(listener);
-  }
-  postMessage(data: unknown): void {
-    for (const other of FakeBroadcastChannel.open) {
-      if (other === this || other.name !== this.name) continue;
-      const copy: unknown = structuredClone(data);
-      const deliver = (): void => {
-        for (const listener of other.listeners) listener({ data: copy });
-      };
-      if (FakeBroadcastChannel.delayMs === 0) deliver();
-      else setTimeout(deliver, FakeBroadcastChannel.delayMs);
-    }
-  }
-}
 
 interface FakeLockOptions {
   readonly signal?: AbortSignal;
@@ -165,8 +138,7 @@ describe("a task list read for hidden windows", () => {
   });
 
   afterEach(() => {
-    FakeBroadcastChannel.open.clear();
-    FakeBroadcastChannel.delayMs = 0;
+    FakeBroadcastChannel.reset();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
@@ -389,7 +361,11 @@ describe("a task list read for hidden windows", () => {
       notBefore: START,
       mayTakeShared: () => true,
       expectedLocalPeerId: () => "peer-1",
-      readLocalContribution: () => ({ peerId: "peer-1", contribution }),
+      readLocalContribution: () => ({
+        peerId: "peer-1",
+        contribution,
+        readStartedAt: START - 5,
+      }),
       read: () => {
         qcA.setQueryData(QUERY_KEY, page("pool-fresh"));
         return Promise.resolve({ status: "success" });
@@ -423,7 +399,9 @@ describe("a task list read for hidden windows", () => {
     });
 
     expect(serveB).not.toHaveBeenCalled();
-    expect(appliedSame).toEqual([{ peerId: "peer-1", contribution }]);
+    expect(appliedSame).toEqual([
+      { peerId: "peer-1", contribution, readStartedAt: START - 5 },
+    ]);
     expect(serveC).toHaveBeenCalledTimes(1);
     expect(appliedOther).toEqual([]);
   });
