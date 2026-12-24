@@ -33,12 +33,17 @@ import {
   snapshotVideoFrameIntoPeekCache,
   useLastBrowserPeekFrame,
 } from "@/lib/browser-view/sessions/peek-frame-cache";
+import {
+  MARK_COVER_MS,
+  MARK_SILENCE_MS,
+} from "@/lib/browser-view/sessions/video-page-marks";
 import type {
   MediaDataChannel,
   MediaPeerHandlers,
 } from "@/lib/browser-view/tiles/webrtc-media-registry";
 import {
   BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
+  BROWSER_SCREENCAST_VIDEO_MARK_MINOR,
   browserScreencastV26,
   type BrowserScreencastServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
@@ -586,6 +591,17 @@ const originalToDataURL = Object.getOwnPropertyDescriptor(
   "toDataURL",
 );
 
+/**
+ * For a row about the counters' rule: a host below 2.12 names no pictures, so
+ * that rule is all the tile has.
+ */
+function serveWithoutPageMarks(): void {
+  hookState.streamClient = new ScreencastLineStreamClient(true, {
+    major: 2,
+    minor: BROWSER_SCREENCAST_VIDEO_MARK_MINOR - 1,
+  });
+}
+
 function restoreCanvasPrototype(): void {
   if (originalGetContext !== undefined) {
     Object.defineProperty(
@@ -774,7 +790,7 @@ describe("BrowserPeekTile video plane", () => {
     callbacks: readonly QueuedVideoFrame[],
     metadata: Pick<
       VideoFrameCallbackMetadata,
-      "presentedFrames" | "presentationTime" | "receiveTime"
+      "presentedFrames" | "presentationTime" | "receiveTime" | "rtpTimestamp"
     >,
   ): void {
     const frame = callbacks.findLast(
@@ -807,6 +823,7 @@ describe("BrowserPeekTile video plane", () => {
     async (delayed) => {
       vi.useFakeTimers();
       const callbacks = installQueuedVideoFrameCallbacks();
+      serveWithoutPageMarks();
       renderTile();
       await offer(1, "video");
       emitLogicalViewport(9, 360, 640, 2);
@@ -853,6 +870,7 @@ describe("BrowserPeekTile video plane", () => {
     async (scenario) => {
       vi.useFakeTimers();
       const callbacks = installQueuedVideoFrameCallbacks();
+      serveWithoutPageMarks();
       renderTile();
       await offer(1, "video");
       emitLogicalViewport(9, 360, 640, 2);
@@ -931,6 +949,7 @@ describe("BrowserPeekTile video plane", () => {
   it("waits one picture, not the quality count, when no callback ran before the epoch", async () => {
     vi.useFakeTimers();
     const callbacks = installQueuedVideoFrameCallbacks();
+    serveWithoutPageMarks();
     renderTile();
     await offer(1, "video");
     emitLogicalViewport(9, 360, 640, 2);
@@ -3445,6 +3464,566 @@ describe("BrowserPeekTile video plane", () => {
       expect(marker()).toBeNull();
       advance(2_000);
       expect(marker()).not.toBeNull();
+    });
+  });
+
+  describe("the host's mark of each page's first picture", () => {
+    function emitVideoMark(epoch: number, rtpTimestamp: number | null): void {
+      act(() => {
+        liveStream().emit(
+          {
+            kind: "videoMark",
+            hasBinaryPayload: false,
+            epoch,
+            negotiationId: 1,
+            rtpTimestamp,
+          },
+          null,
+        );
+      });
+    }
+
+    function marksAskedFor(): Array<Record<string, unknown>> {
+      return liveStream().sentFrames.filter(
+        (frame) => frame.kind === "videoMarkNeeded",
+      );
+    }
+
+    /** A picture the element draws now; `undefined` where it has no timestamp. */
+    function draw(
+      video: HTMLVideoElement,
+      callbacks: readonly QueuedVideoFrame[],
+      presentedFrames: number,
+      rtpTimestamp: number | undefined,
+    ): void {
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      presentWith(video, callbacks, {
+        presentedFrames,
+        presentationTime: performance.now(),
+        ...(rtpTimestamp === undefined ? {} : { rtpTimestamp }),
+      });
+    }
+
+    /** The video element at epoch 9, its stream attached and nothing decoded. */
+    async function attachedAtEpochNine(): Promise<{
+      readonly video: HTMLVideoElement;
+      readonly callbacks: readonly QueuedVideoFrame[];
+    }> {
+      vi.useFakeTimers();
+      const callbacks = installQueuedVideoFrameCallbacks();
+      renderTile();
+      await offer(1, "video");
+      emitLogicalViewport(9, 360, 640, 2);
+      const video = attachTrack(0);
+      markDecodedSize(video, 720, 1280);
+      return { video, callbacks };
+    }
+
+    /** Epoch 9's named picture, number 1, on screen and input armed. */
+    async function showingPage(): Promise<{
+      readonly video: HTMLVideoElement;
+      readonly callbacks: readonly QueuedVideoFrame[];
+      readonly button: HTMLElement;
+    }> {
+      const { video, callbacks } = await attachedAtEpochNine();
+      emitVideoMark(9, 1_000);
+      draw(video, callbacks, 1, 1_000);
+      expect(loaderShown()).toBe(false);
+      const button = armTile();
+      giveSurfaceABox(button);
+      giveSurfaceABox(video);
+      return { video, callbacks, button };
+    }
+
+    function expectTapAt(button: HTMLElement, viewportEpoch: number): void {
+      clickTile(button);
+      expect(pointerFrames()).toMatchObject([
+        { type: "down", viewportEpoch },
+        { type: "up", viewportEpoch },
+      ]);
+    }
+
+    it("keeps an old picture covered after the epoch, however high its counters, until the named one", async () => {
+      const { video, callbacks, button } = await showingPage();
+      emitLogicalViewport(10, 360, 640, 2);
+
+      draw(video, callbacks, 50, 1_500);
+      expect(loaderShown()).toBe(true);
+      emitVideoMark(10, 2_000);
+      draw(video, callbacks, 51, 1_999);
+      expect(loaderShown()).toBe(true);
+      clickTile(button);
+      expect(pointerFrames()).toEqual([]);
+
+      draw(video, callbacks, 52, 2_000);
+      expect(loaderShown()).toBe(false);
+      expectTapAt(button, 10);
+    });
+
+    it("takes the named picture already on screen when its mark arrives", async () => {
+      const { video, callbacks, button } = await showingPage();
+      emitLogicalViewport(10, 360, 640, 2);
+      draw(video, callbacks, 2, 2_000);
+      expect(loaderShown()).toBe(true);
+
+      emitVideoMark(10, 2_000);
+
+      expect(loaderShown()).toBe(false);
+      expectTapAt(button, 10);
+    });
+
+    it("takes the named picture drawn before its epoch, over the page it replaces", async () => {
+      const { video, callbacks, button } = await showingPage();
+      emitVideoMark(10, 2_000);
+      draw(video, callbacks, 2, 2_000);
+
+      emitLogicalViewport(10, 360, 640, 2);
+
+      expect(loaderShown()).toBe(false);
+      expectTapAt(button, 10);
+    });
+
+    it("takes the named picture drawn before its epoch, under a cover", async () => {
+      const { video, callbacks, button } = await showingPage();
+      emitLogicalViewport(10, 360, 640, 2);
+      emitVideoMark(11, 3_000);
+      draw(video, callbacks, 2, 3_000);
+      expect(loaderShown()).toBe(true);
+
+      emitLogicalViewport(11, 360, 640, 2);
+
+      expect(loaderShown()).toBe(false);
+      expectTapAt(button, 11);
+    });
+
+    it("stays open for later pictures of an epoch once the named one was shown", async () => {
+      const { video, callbacks, button } = await showingPage();
+      emitLogicalViewport(10, 360, 640, 2);
+      emitVideoMark(10, 2_000);
+      draw(video, callbacks, 2, 2_000);
+
+      // Answered again, naming a newer picture than the next one on screen.
+      emitVideoMark(10, 9_000);
+      draw(video, callbacks, 3, 2_500);
+
+      expect(loaderShown()).toBe(false);
+      expectTapAt(button, 10);
+    });
+
+    it.each(["before", "after"] as const)(
+      "goes by the counters on a mark without a timestamp that arrives %s the picture",
+      async (order) => {
+        const { video, callbacks, button } = await showingPage();
+        emitLogicalViewport(10, 360, 640, 2);
+
+        if (order === "before") emitVideoMark(10, null);
+        draw(video, callbacks, 2, 50);
+        if (order === "after") emitVideoMark(10, null);
+
+        expect(loaderShown()).toBe(false);
+        expectTapAt(button, 10);
+      },
+    );
+
+    it("goes by the counters on an engine that gives pictures no timestamp", async () => {
+      const { video, callbacks } = await attachedAtEpochNine();
+
+      draw(video, callbacks, 1, undefined);
+      expect(loaderShown()).toBe(false);
+      emitLogicalViewport(10, 360, 640, 2);
+      expect(loaderShown()).toBe(true);
+      draw(video, callbacks, 2, undefined);
+
+      expect(loaderShown()).toBe(false);
+    });
+
+    it("leaves an open page uncovered over one picture without a timestamp", async () => {
+      const { video, callbacks } = await showingPage();
+
+      draw(video, callbacks, 2, undefined);
+
+      expect(loaderShown()).toBe(false);
+      expect(video.className).not.toContain("opacity-0");
+    });
+
+    it("does not open a page on one picture without a timestamp", async () => {
+      const { video, callbacks, button } = await showingPage();
+      emitLogicalViewport(10, 360, 640, 2);
+      emitVideoMark(10, 2_000);
+
+      draw(video, callbacks, 9, undefined);
+      expect(loaderShown()).toBe(true);
+      clickTile(button);
+      expect(pointerFrames()).toEqual([]);
+
+      draw(video, callbacks, 10, 2_000);
+      expect(loaderShown()).toBe(false);
+    });
+
+    it("reports the first picture a hidden document decodes, and covers an old one once visible", async () => {
+      const { video, callbacks } = await attachedAtEpochNine();
+      emitVideoMark(9, 2_000);
+      setVisibility("hidden");
+
+      act(() => {
+        fireEvent.loadedData(video);
+      });
+      expect(planeStates(liveStream()).at(-1)).toMatchObject({ state: "live" });
+      expect(video.className).not.toContain("opacity-0");
+
+      setVisibility("visible");
+      draw(video, callbacks, 1, 1_000);
+      expect(loaderShown()).toBe(true);
+      draw(video, callbacks, 2, 2_000);
+      expect(loaderShown()).toBe(false);
+    });
+
+    it("asks for the mark on becoming visible, and only while covered", async () => {
+      const { video, callbacks } = await showingPage();
+      setVisibility("hidden");
+      setVisibility("visible");
+      expect(marksAskedFor()).toEqual([]);
+
+      emitLogicalViewport(10, 360, 640, 2);
+      setVisibility("hidden");
+      expect(marksAskedFor()).toEqual([]);
+      setVisibility("visible");
+
+      expect(marksAskedFor()).toEqual([
+        {
+          kind: "videoMarkNeeded",
+          hasBinaryPayload: false,
+          epoch: 10,
+          negotiationId: 1,
+        },
+      ]);
+      emitVideoMark(10, 2_000);
+      draw(video, callbacks, 2, 2_000);
+      setVisibility("visible");
+      expect(marksAskedFor()).toHaveLength(1);
+    });
+
+    it("asks for the mark when held signaling continues, and only while covered", async () => {
+      await showingPage();
+      const interrupt = (): void => {
+        act(() => {
+          liveStream().emitContinuityStatus("reconnecting", "held");
+          liveStream().emitContinuityStatus("open", "continued");
+        });
+      };
+      interrupt();
+      expect(marksAskedFor()).toEqual([]);
+      emitLogicalViewport(10, 360, 640, 2);
+
+      interrupt();
+
+      expect(marksAskedFor()).toMatchObject([{ epoch: 10, negotiationId: 1 }]);
+    });
+
+    it("counts on an engine without picture callbacks, and asks for no mark", async () => {
+      renderTile();
+      await offer(1, "video");
+      emitLogicalViewport(9, 360, 640, 2);
+      const video = attachTrack(0);
+      markDecodedSize(video, 720, 1280);
+      decodeFrame(video);
+      expect(loaderShown()).toBe(false);
+
+      emitLogicalViewport(10, 360, 640, 2);
+      expect(loaderShown()).toBe(true);
+      setVisibility("hidden");
+      setVisibility("visible");
+      act(() => {
+        liveStream().emitContinuityStatus("reconnecting", "held");
+        liveStream().emitContinuityStatus("open", "continued");
+      });
+      expect(marksAskedFor()).toEqual([]);
+      decodeFrame(video);
+
+      expect(loaderShown()).toBe(false);
+    });
+
+    it("forgets a mark with the transport, though the epoch and round numbers return", async () => {
+      const { callbacks } = await showingPage();
+      emitVideoMark(10, 2_000);
+      act(() => {
+        liveStream().emitStatus("reconnecting");
+      });
+      act(() => {
+        liveStream().emitStatus("open");
+      });
+      emitCaptureMode("video");
+      emitLogicalViewport(10, 360, 640, 2);
+      await sendOffer(1);
+      const video = attachTrack(1);
+      markDecodedSize(video, 720, 1280);
+
+      // Past the old transport's mark, which says nothing of this one's clock.
+      draw(video, callbacks, 1, 5_000);
+      expect(video.className).toContain("opacity-0");
+
+      emitVideoMark(10, 6_000);
+      draw(video, callbacks, 2, 6_000);
+      expect(video.className).not.toContain("opacity-0");
+    });
+
+    it("asks a host below 2.12 for no mark", async () => {
+      serveWithoutPageMarks();
+      const { video, callbacks } = await attachedAtEpochNine();
+      draw(video, callbacks, 1, 1_000);
+      emitLogicalViewport(10, 360, 640, 2);
+      expect(loaderShown()).toBe(true);
+
+      setVisibility("hidden");
+      setVisibility("visible");
+      act(() => {
+        liveStream().emitContinuityStatus("reconnecting", "held");
+        liveStream().emitContinuityStatus("open", "continued");
+      });
+
+      expect(marksAskedFor()).toEqual([]);
+    });
+
+    describe("when the mark does not help", () => {
+      /** Epoch 9's first picture on screen, on a host that sent no mark. */
+      async function showingUnnamedPicture(): Promise<{
+        readonly video: HTMLVideoElement;
+        readonly callbacks: readonly QueuedVideoFrame[];
+        readonly button: HTMLElement;
+      }> {
+        const { video, callbacks } = await attachedAtEpochNine();
+        draw(video, callbacks, 1, 1_000);
+        const button = armTile();
+        giveSurfaceABox(button);
+        giveSurfaceABox(video);
+        return { video, callbacks, button };
+      }
+
+      function pass(ms: number): void {
+        act(() => {
+          vi.advanceTimersByTime(ms);
+        });
+      }
+
+      /** Covered until `ms` from now, and open from then on. */
+      function expectOpensAfter(ms: number): void {
+        pass(ms - 1);
+        expect(loaderShown()).toBe(true);
+        pass(1);
+        expect(loaderShown()).toBe(false);
+      }
+
+      it("opens the first page of a host that sends no mark", async () => {
+        const { button } = await showingUnnamedPicture();
+
+        expectOpensAfter(MARK_SILENCE_MS);
+
+        expectTapAt(button, 9);
+      });
+
+      it("opens a still page on the one new picture it has", async () => {
+        const { video, callbacks, button } = await showingPage();
+        emitLogicalViewport(10, 360, 640, 2);
+        const announcedAt = performance.now();
+        draw(video, callbacks, 2, 2_000);
+
+        expectOpensAfter(MARK_SILENCE_MS - (performance.now() - announcedAt));
+
+        expectTapAt(button, 10);
+      });
+
+      it("keeps a picture from before the epoch covered, until the next one", async () => {
+        const { video, callbacks, button } = await showingPage();
+        emitLogicalViewport(10, 360, 640, 2);
+
+        pass(MARK_SILENCE_MS);
+        expect(loaderShown()).toBe(true);
+        clickTile(button);
+        expect(pointerFrames()).toEqual([]);
+
+        draw(video, callbacks, 2, 2_000);
+        expect(loaderShown()).toBe(false);
+        expectTapAt(button, 10);
+      });
+
+      it("gives a mark no picture reaches the longer limit", async () => {
+        const { video, callbacks, button } = await showingPage();
+        emitLogicalViewport(10, 360, 640, 2);
+        const announcedAt = performance.now();
+        emitVideoMark(10, 9_000);
+        draw(video, callbacks, 2, 2_000);
+
+        expectOpensAfter(MARK_COVER_MS - (performance.now() - announcedAt));
+
+        expectTapAt(button, 10);
+      });
+
+      it("waits past the shorter limit for the picture of a mark that came", async () => {
+        const { video, callbacks, button } = await showingPage();
+        emitLogicalViewport(10, 360, 640, 2);
+        draw(video, callbacks, 2, 1_500);
+        pass(MARK_SILENCE_MS / 2);
+        emitVideoMark(10, 2_000);
+
+        pass(MARK_SILENCE_MS / 2 + 400);
+        expect(loaderShown()).toBe(true);
+        clickTile(button);
+        expect(pointerFrames()).toEqual([]);
+
+        draw(video, callbacks, 3, 2_000);
+        expect(loaderShown()).toBe(false);
+        expectTapAt(button, 10);
+      });
+
+      it("runs one limit through a series of epochs", async () => {
+        const { video, callbacks, button } = await showingPage();
+        const announcedAt = performance.now();
+        for (const epoch of [10, 11, 12, 13]) {
+          emitLogicalViewport(epoch, 360, 640, 2);
+          if (epoch < 13) pass(MARK_SILENCE_MS / 4);
+        }
+        draw(video, callbacks, 2, 2_000);
+
+        expectOpensAfter(MARK_SILENCE_MS - (performance.now() - announcedAt));
+
+        expectTapAt(button, 13);
+      });
+
+      it("waits no second time in a round without any mark", async () => {
+        const { video, callbacks, button } = await showingUnnamedPicture();
+        pass(MARK_SILENCE_MS);
+        expect(loaderShown()).toBe(false);
+
+        emitLogicalViewport(10, 360, 640, 2);
+        expect(loaderShown()).toBe(true);
+        draw(video, callbacks, 2, 2_000);
+
+        expect(loaderShown()).toBe(false);
+        expectTapAt(button, 10);
+      });
+
+      it.each([
+        { answer: "a mark", rtpTimestamp: 1_000 },
+        { answer: "a mark without a timestamp", rtpTimestamp: null },
+      ])(
+        "waits for the next epoch's mark once the host sent $answer after all",
+        async ({ rtpTimestamp }) => {
+          const { video, callbacks } = await showingUnnamedPicture();
+          pass(MARK_SILENCE_MS);
+          emitVideoMark(9, rtpTimestamp);
+
+          emitLogicalViewport(10, 360, 640, 2);
+          draw(video, callbacks, 2, 1_500);
+          expect(loaderShown()).toBe(true);
+          emitVideoMark(10, 2_000);
+          expect(loaderShown()).toBe(true);
+          draw(video, callbacks, 3, 2_000);
+
+          expect(loaderShown()).toBe(false);
+        },
+      );
+
+      it("stays open when the mark it gave up on arrives", async () => {
+        const { video, callbacks, button } = await showingUnnamedPicture();
+        pass(MARK_SILENCE_MS);
+
+        emitVideoMark(9, 9_000);
+        expect(loaderShown()).toBe(false);
+        draw(video, callbacks, 2, 1_500);
+
+        expect(loaderShown()).toBe(false);
+        expectTapAt(button, 9);
+      });
+
+      it("keeps the next page's old picture covered after giving up on a slow one", async () => {
+        const { video, callbacks } = await showingPage();
+        emitLogicalViewport(10, 360, 640, 2);
+        pass(MARK_SILENCE_MS + 1_000);
+
+        emitLogicalViewport(11, 360, 640, 2);
+        draw(video, callbacks, 2, 1_500);
+        expect(loaderShown()).toBe(true);
+        emitVideoMark(11, 2_000);
+        expect(loaderShown()).toBe(true);
+
+        draw(video, callbacks, 3, 2_000);
+        expect(loaderShown()).toBe(false);
+      });
+
+      it("starts the limit afresh when a hidden document is visible again", async () => {
+        const { video, callbacks, button } = await showingPage();
+        emitLogicalViewport(10, 360, 640, 2);
+        draw(video, callbacks, 2, 2_000);
+        pass(MARK_SILENCE_MS / 2);
+
+        setVisibility("hidden");
+        pass(MARK_COVER_MS);
+        expect(loaderShown()).toBe(true);
+        setVisibility("visible");
+
+        expectOpensAfter(MARK_SILENCE_MS);
+        expectTapAt(button, 10);
+      });
+
+      it("opens on a first picture that no callback reported", async () => {
+        const { video } = await attachedAtEpochNine();
+        act(() => {
+          fireEvent.loadedData(video);
+        });
+
+        expectOpensAfter(MARK_SILENCE_MS);
+      });
+
+      it.each([
+        { engine: "with timestamps", rtpTimestamp: 1_000 },
+        { engine: "without timestamps", rtpTimestamp: undefined },
+      ])(
+        "opens on a first picture reported twice, on an engine $engine",
+        async ({ rtpTimestamp }) => {
+          const { video, callbacks } = await attachedAtEpochNine();
+          setVideoProgress(video, 1);
+          act(() => {
+            fireEvent.loadedData(video);
+          });
+          expect(loaderShown()).toBe(true);
+
+          draw(video, callbacks, 1, rtpTimestamp);
+          emitVideoMark(9, null);
+
+          expect(loaderShown()).toBe(false);
+        },
+      );
+
+      it.each([
+        { ending: "the tile is gone", end: cleanup },
+        {
+          ending: "the stream is lost",
+          end: () => {
+            act(() => {
+              liveStream().emitStatus("reconnecting");
+            });
+          },
+        },
+      ])("leaves no timer behind once $ending", async ({ end }) => {
+        await showingPage();
+        emitLogicalViewport(10, 360, 640, 2);
+        const setTimer = vi.spyOn(globalThis, "setTimeout");
+        const clearTimer = vi.spyOn(globalThis, "clearTimeout");
+        setVisibility("hidden");
+        setVisibility("visible");
+        const limits = setTimer.mock.calls.flatMap(([, ms], call) => {
+          const timer: unknown = setTimer.mock.results[call].value;
+          return ms === MARK_SILENCE_MS || ms === MARK_COVER_MS ? [timer] : [];
+        });
+        expect(limits).toHaveLength(2);
+
+        end();
+
+        const cleared = clearTimer.mock.calls.map(([timer]) => timer);
+        expect(cleared).toEqual(expect.arrayContaining(limits));
+      });
     });
   });
 });
