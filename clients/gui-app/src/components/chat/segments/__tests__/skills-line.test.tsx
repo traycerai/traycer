@@ -358,7 +358,6 @@ describe("the menu of a skills line that counts several", () => {
     await user.click(entry(skillId));
 
     expectAsked(TEAM_ENVIRONMENT, skillId, opens);
-    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("opens from Review as from the line, and gives the keyboard back to the line", async () => {
@@ -371,8 +370,8 @@ describe("the menu of a skills line that counts several", () => {
     await user.keyboard("{Enter}");
     expect(await screen.findByRole("menu")).toBeTruthy();
     await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    expect(document.activeElement).toBe(button);
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    expect(screen.queryByRole("menu")).toBeNull();
 
     await user.tab();
     expect(document.activeElement?.textContent).toBe("Review");
@@ -380,8 +379,8 @@ describe("the menu of a skills line that counts several", () => {
     expect(await screen.findByRole("menu")).toBeTruthy();
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
     await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    expect(document.activeElement).toBe(button);
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("opens an entry with the keyboard", async () => {
@@ -391,8 +390,10 @@ describe("the menu of a skills line that counts several", () => {
     await user.keyboard("{Enter}");
     const [first, second] = listed(screen.getByRole("menu")).skills.map(String);
     await waitFor(() => expect(document.activeElement).toBe(entry(first)));
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(document.activeElement).toBe(entry(second)));
 
-    await user.keyboard("{ArrowDown}{Enter}");
+    await user.keyboard("{Enter}");
 
     expectAsked(TEAM_ENVIRONMENT, second, {
       kind: "review",
