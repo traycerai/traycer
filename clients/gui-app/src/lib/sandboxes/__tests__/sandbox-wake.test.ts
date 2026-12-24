@@ -1994,8 +1994,22 @@ describe("a wake a button recorded", () => {
     return live;
   }
 
-  function press(row: SandboxSummary): void {
-    followPressedWake({ client: queryClient, binding: liveBinding(), row });
+  function press(row: SandboxSummary): boolean {
+    return followPressedWake({
+      client: queryClient,
+      binding: liveBinding(),
+      row,
+    });
+  }
+
+  function directoryEntry(state: HostSandboxState): RemoteHostDirectoryEntry {
+    const entry = sandboxHostEntry(HOST_ID, null);
+    if (entry.sandbox === null) throw new Error("Expected sandbox facts");
+    return {
+      ...entry,
+      websocketUrl: "wss://relay.invalid/attach",
+      sandbox: { ...entry.sandbox, state },
+    };
   }
 
   function cachedRows(
@@ -2007,7 +2021,7 @@ describe("a wake a button recorded", () => {
     )?.sandboxes;
   }
 
-  it.each(["resuming", "starting"] as const)(
+  it.each(["resuming", "starting", "creating"] as const)(
     "reads the list every 2 s from a %s row until it says awake, then reads the computer lists again",
     async (state) => {
       const { binding, listed } = listing(moved(state, OPERATION_A, 1));
@@ -2041,6 +2055,76 @@ describe("a wake a button recorded", () => {
 
     expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
+    expect(wakeMutations()).toBe(0);
+  });
+
+  it("reads the computer lists at once from an awake row, until they have a computer that was not listed yet", async () => {
+    const { binding } = listing(awake);
+    // A first open makes the computer, and its first read can be slow.
+    binding.directory.findById.mockReturnValue(null);
+
+    expect(press(awake)).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(2);
+    binding.directory.findById.mockReturnValue(directoryEntry("starting"));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(3);
+    binding.directory.findById.mockReturnValue(directoryEntry("awake"));
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(3);
+    expect(binding.auth.listSandboxes).not.toHaveBeenCalled();
+    expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+    expect(wakeMutations()).toBe(0);
+  });
+
+  it("reads the computer lists five times at most when they never have the computer", async () => {
+    const { binding } = listing(awake);
+    binding.directory.findById.mockReturnValue(null);
+
+    press(awake);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(5);
+  });
+
+  it.each(["awake", "starting"] as const)(
+    "keeps following the newer wake when an older %s answer arrives late",
+    async (state) => {
+      const newer = moved("resuming", OPERATION_B, 3);
+      const { binding, listed } = listing(newer);
+      binding.directory.findById.mockReturnValue(directoryEntry("awake"));
+
+      expect(press(newer)).toBe(false);
+      expect(press(moved(state, OPERATION_A, 2))).toBe(false);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(binding.directory.refresh).not.toHaveBeenCalled();
+      listed.row = moved("awake", OPERATION_B, 4);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
+      expect(wakeMutations()).toBe(0);
+    },
+  );
+
+  it("ends the follow and reads the computer lists at once when the same operation is answered awake", async () => {
+    const { binding, listed } = listing(resuming);
+    binding.directory.findById.mockReturnValue(directoryEntry("awake"));
+
+    expect(press(resuming)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(binding.directory.refresh).not.toHaveBeenCalled();
+    listed.row = awake;
+    expect(press(awake)).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(binding.auth.listSandboxes).not.toHaveBeenCalled();
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
     expect(wakeMutations()).toBe(0);
   });
 
@@ -2142,17 +2226,22 @@ describe("a wake a button recorded", () => {
     expect(wakeMutations()).toBe(0);
   });
 
-  it.each(["awake", "suspended", "suspending", "stopped"] as const)(
-    "follows nothing from a %s row",
-    async (state) => {
-      const { binding } = listing(resuming);
+  it.each([
+    ["a suspended row", moved("suspended", OPERATION_A, 1)],
+    ["a suspending row", moved("suspending", OPERATION_A, 1)],
+    ["a stopped row", moved("stopped", OPERATION_A, 1)],
+    ["a stopping row", moved("stopping", OPERATION_A, 1)],
+    ["a failed row", moved("failed", OPERATION_A, 1)],
+    ["a frozen row on its way", { ...resuming, frozen: true }],
+    ["a frozen awake row", { ...awake, frozen: true }],
+  ] as const)("follows nothing from %s", async (_row, row) => {
+    const { binding } = listing(resuming);
 
-      press(moved(state, OPERATION_A, 1));
-      expect(wakeMutations()).toBe(0);
-      await vi.advanceTimersByTimeAsync(20_000);
+    expect(press(row)).toBe(false);
+    expect(wakeMutations()).toBe(0);
+    await vi.advanceTimersByTimeAsync(20_000);
 
-      expect(binding.auth.listSandboxes).not.toHaveBeenCalled();
-      expect(binding.directory.refresh).not.toHaveBeenCalled();
-    },
-  );
+    expect(binding.auth.listSandboxes).not.toHaveBeenCalled();
+    expect(binding.directory.refresh).not.toHaveBeenCalled();
+  });
 });
