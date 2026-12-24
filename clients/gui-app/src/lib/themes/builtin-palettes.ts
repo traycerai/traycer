@@ -1,5 +1,5 @@
 import type { ThemePreset } from "../theme-presets";
-import type { ThemeToken } from "./theme-definition";
+import type { ThemeColors, ThemeToken } from "./theme-definition";
 
 /** Built-in overrides, migrated verbatim from the former CSS selectors. */
 export const builtinPalettes: Partial<
@@ -1051,4 +1051,16 @@ export function getBuiltinThemeColors(
     ...builtinPalettes[preset]?.light,
     ...(appearance === "dark" ? builtinPalettes[preset]?.dark : {}),
   };
+}
+
+/**
+ * The tokens a theme paints with: its base preset's, under the colours it sets
+ * itself. A built-in theme sets none.
+ */
+export function resolveThemeColors(
+  base: ThemePreset,
+  appearance: "light" | "dark",
+  custom: ThemeColors | undefined,
+): ThemeColors {
+  return { ...getBuiltinThemeColors(base, appearance), ...custom };
 }

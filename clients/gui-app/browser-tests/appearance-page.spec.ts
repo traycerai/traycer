@@ -2,6 +2,13 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { contrastRatio, type Rgb } from "./support/layout-editor/pixels.ts";
+import {
+  pictureColors,
+  readThemePair,
+  setMode,
+  type Mode,
+} from "./support/theme-pictures.ts";
+import type { ThemeDefinition } from "../src/lib/themes/theme-definition.ts";
 
 declare global {
   interface Window {
@@ -567,5 +574,364 @@ test.describe("on a phone", () => {
       await lineContrast(highlighted, "Light and dark themes, contrast"),
     ).toBeGreaterThanOrEqual(4.5);
     await page.keyboard.press("Escape");
+  });
+});
+
+test.describe("the theme tiles", () => {
+  const MODES: ReadonlyArray<Mode> = ["light", "dark"];
+  const LONG_NAMES = [
+    "Extraordinary Mediterranean Architectural Illustration Collection",
+    "Supercalifragilisticexpialidocious_theme_name_without_any_breaks",
+  ];
+
+  const tile = (page: Page, mode: Mode): Locator =>
+    page.locator(`[data-settings-anchor="appearance-${mode}-theme"]`);
+  const picture = (page: Page, mode: Mode): Locator =>
+    page.getByRole("button", { name: `Choose the ${mode} theme` });
+  const select = (page: Page, mode: Mode): Locator =>
+    page.getByRole("button", {
+      name: mode === "light" ? "Light theme" : "Dark theme",
+      exact: true,
+    });
+  const list = (page: Page): Locator =>
+    page.locator('[data-slot="popover-content"]');
+
+  /** Saves `themes` and picks one for each mode, by a saved or built-in id. */
+  async function setThemes(
+    page: Page,
+    themes: ReadonlyArray<ThemeDefinition>,
+    selected: Readonly<Record<Mode, string>>,
+  ): Promise<void> {
+    await page.evaluate(`(async () => {
+      const { useThemeLibraryStore } = await import("/src/stores/settings/theme-library-store.ts");
+      useThemeLibraryStore.setState(${JSON.stringify({ themes, selected })});
+    })()`);
+    await nextFrames(page, 2);
+  }
+
+  function savedTheme(
+    id: string,
+    name: string,
+    appearance: Mode,
+    colors: ThemeDefinition["colors"],
+  ): ThemeDefinition {
+    return {
+      version: 1,
+      id,
+      name,
+      appearance,
+      base: "neutral",
+      colors,
+      syntax: null,
+    };
+  }
+
+  async function arrange(
+    page: Page,
+    tabStripPlacement: "top" | "left",
+    usageHost: "status-bar" | "header",
+  ): Promise<void> {
+    await page.evaluate(`(async () => {
+      const { useLayoutStore } = await import("/src/stores/layout/layout-store.ts");
+      const { arrangement, setArrangement } = useLayoutStore.getState();
+      setArrangement({ ...arrangement, ...${JSON.stringify({ tabStripPlacement, usageHost })} });
+    })()`);
+    await nextFrames(page, 2);
+  }
+
+  /** Every colour in both pictures, a line for each element and pseudo-element. */
+  function everyColor(page: Page): Promise<string[]> {
+    return page.locator("[data-theme-scope]").evaluateAll((scopes) =>
+      scopes
+        .flatMap((scope) => [scope, ...scope.querySelectorAll("*")])
+        .flatMap((node) =>
+          [null, "::before", "::after"].map((pseudo) => {
+            const style = getComputedStyle(node, pseudo);
+            return [
+              `${node.tagName}${pseudo ?? ""}.${node.getAttribute("class") ?? ""}`,
+              style.color,
+              style.backgroundColor,
+              style.backgroundImage,
+              style.borderTopColor,
+              style.borderRightColor,
+              style.borderBottomColor,
+              style.borderLeftColor,
+              style.outlineColor,
+              style.boxShadow,
+              style.fill,
+              style.stroke,
+            ].join(" | ");
+          }),
+        ),
+    );
+  }
+
+  /** How `<html>` is themed. The order of its inline tokens means nothing. */
+  function windowTheme(page: Page): Promise<ReadonlyArray<string | null>> {
+    return page.evaluate(() => {
+      const { classList, dataset, style } = document.documentElement;
+      return [
+        ...classList,
+        dataset.theme ?? null,
+        ...Array.from(
+          style,
+          (name) => `${name}: ${style.getPropertyValue(name)}`,
+        ).sort(),
+      ];
+    });
+  }
+
+  /** Each place a name shows: its words on two lines, and what it widened. */
+  function nameFaults(page: Page, name: string): Promise<string[][]> {
+    return page.getByText(name, { exact: true }).evaluateAll((places) =>
+      places.map((place) => {
+        const box = place.parentElement;
+        const text = place.firstChild;
+        if (box === null || text === null) throw new Error("no name to read");
+        const range = document.createRange();
+        const faults = Array.from(place.textContent.matchAll(/\S+/g))
+          .filter((word) => {
+            range.setStart(text, word.index);
+            range.setEnd(text, word.index + word[0].length);
+            const lines = Array.from(range.getClientRects(), ({ top }) =>
+              Math.round(top),
+            );
+            return new Set(lines).size > 1;
+          })
+          .map((word) => `${word[0]} is split`);
+        const { right } = place.getBoundingClientRect();
+        if (right > box.getBoundingClientRect().right + 1) {
+          faults.push("the name sticks out");
+        }
+        return faults;
+      }),
+    );
+  }
+
+  async function expectNamesWhole(page: Page): Promise<void> {
+    await openSection(page, "themes");
+    const { width } = await boxOf(tile(page, "light"));
+    const themes = LONG_NAMES.map((name, index) =>
+      savedTheme(`long-${String(index)}`, name, "light", {}),
+    );
+    for (const { id, name } of themes) {
+      await setThemes(page, themes, { light: id, dark: "github" });
+      await expect(select(page, "light")).toHaveText(name);
+      expect(await nameFaults(page, name)).toEqual([[]]);
+      expect((await boxOf(tile(page, "light"))).width).toBeCloseTo(width, 0);
+    }
+    await select(page, "light").click();
+    await settled(list(page));
+    const [first, last] = LONG_NAMES;
+    expect(await nameFaults(page, first)).toEqual([[]]);
+    // The one in use, on its tile and in the list.
+    expect(await nameFaults(page, last)).toEqual([[], []]);
+    expect(
+      await list(page)
+        .locator('[data-slot="command-list"]')
+        .evaluate((rows) => rows.scrollWidth - rows.clientWidth),
+    ).toBe(0);
+    await page.keyboard.press("Escape");
+    await expect(list(page)).toHaveCount(0);
+  }
+
+  async function expectStacked(page: Page): Promise<void> {
+    const light = await boxOf(tile(page, "light"));
+    const dark = await boxOf(tile(page, "dark"));
+    expect(dark.y).toBeGreaterThanOrEqual(light.y + light.height);
+    expect(dark.x).toBeCloseTo(light.x, 0);
+    expect(await misfits(page)).toEqual([]);
+  }
+
+  test.describe("in the dialog", () => {
+    const dialog = sharedPage(
+      "kind=settings&section=appearance&theme=dark",
+      1280,
+    );
+    test.afterEach(() => setMode(dialog(), "dark"));
+
+    test("a picture has the colours the window has in its theme", async () => {
+      const page = dialog();
+      await openSection(page, "themes");
+      await setThemes(page, [], { light: "traycer-green", dark: "github" });
+      const builtIn = await readThemePair(page);
+      expect(builtIn.pictures).toEqual(builtIn.windows);
+
+      await setThemes(
+        page,
+        [
+          savedTheme("own-light", "Own light", "light", {
+            canvas: "#e8f4ff",
+            sidebar: "#d0e4f5",
+            "canvas-foreground": "#102030",
+            primary: "#c0392b",
+          }),
+          savedTheme("own-dark", "Own dark", "dark", {
+            canvas: "#1a1030",
+            sidebar: "#241545",
+            "canvas-foreground": "#f3e9ff",
+            primary: "#f1c40f",
+          }),
+        ],
+        { light: "own-light", dark: "own-dark" },
+      );
+      const own = await readThemePair(page);
+      expect(own.pictures).toEqual(own.windows);
+      expect(own.pictures.light).toMatchObject({
+        canvas: "rgb(232, 244, 255)",
+        sidebar: "rgb(208, 228, 245)",
+        text: "rgb(16, 32, 48)",
+        primary: "rgb(192, 57, 43)",
+      });
+    });
+
+    test("no colour in a picture follows the window's mode", async () => {
+      const page = dialog();
+      await openSection(page, "themes");
+      for (const [tabs, usage, bar] of [
+        ["top", "status-bar", "status-bar-provider-mini-bar"],
+        ["left", "header", "rate-limit-bar-track"],
+        ["left", "status-bar", "status-bar-provider-mini-bar"],
+      ] as const) {
+        await arrange(page, tabs, usage);
+        for (const mode of MODES) {
+          await expect(
+            tile(page, mode).getByTestId(bar).first(),
+          ).toBeAttached();
+        }
+        await setMode(page, "dark");
+        await expect(page.locator("html")).toHaveClass(/dark/);
+        const whileDark = await everyColor(page);
+        await setMode(page, "light");
+        await expect(page.locator("html")).toHaveClass(/light/);
+        expect(await everyColor(page), `tabs ${tabs}`).toEqual(whileDark);
+      }
+    });
+
+    test("a picture follows the layout and the theme picked for it", async () => {
+      const page = dialog();
+      await openSection(page, "themes");
+      const strip = tile(page, "light").getByTestId("app-frame-side-strip");
+      await arrange(page, "top", "status-bar");
+      await expect(strip).toHaveCount(0);
+      await arrange(page, "left", "status-bar");
+      await expect(strip).toHaveCount(1);
+
+      const before = await pictureColors(page, "light");
+      const other = await pictureColors(page, "dark");
+      await picture(page, "light").click();
+      await page.getByRole("option", { name: "Use Dracula light" }).click();
+      await expect(select(page, "light")).toHaveText("Dracula");
+      expect((await pictureColors(page, "light")).primary).not.toBe(
+        before.primary,
+      );
+      expect(await pictureColors(page, "dark")).toEqual(other);
+    });
+
+    test("a long theme name is never split and widens nothing", async () => {
+      const page = dialog();
+      await setWindow(page, 1280, 800, 15);
+      await expectNamesWhole(page);
+    });
+
+    test("the list stays in the dialog and gives the select its focus back", async () => {
+      const page = dialog();
+      await openSection(page, "themes");
+      for (const [width, height] of [
+        [1280, 800],
+        [1024, 768],
+      ]) {
+        await setWindow(page, width, height, 15);
+        const frame = await boxOf(page.locator('[data-slot="dialog-content"]'));
+        for (const mode of MODES) {
+          for (const door of [picture(page, mode), select(page, mode)]) {
+            // As low as it goes with all of itself in view: the select of a
+            // stacked tile is then below the dialog.
+            await door.evaluate((node) =>
+              node.scrollIntoView({ block: "end" }),
+            );
+            await door.click();
+            await settled(list(page));
+            const box = await boxOf(list(page));
+            const where = `${mode} at ${String(width)}`;
+            expect(box.x, where).toBeGreaterThanOrEqual(frame.x);
+            expect(box.y, where).toBeGreaterThanOrEqual(frame.y);
+            expect(box.x + box.width, where).toBeLessThanOrEqual(
+              frame.x + frame.width,
+            );
+            expect(box.y + box.height, where).toBeLessThanOrEqual(
+              frame.y + frame.height,
+            );
+            await page.keyboard.press("Escape");
+            await expect(select(page, mode)).toBeFocused();
+          }
+        }
+      }
+    });
+
+    test("the tiles share a row until the section is too narrow", async () => {
+      const page = dialog();
+      await openSection(page, "themes");
+      await setWindow(page, 1200, 864, 15);
+      const light = await boxOf(tile(page, "light"));
+      const dark = await boxOf(tile(page, "dark"));
+      expect(dark.y).toBeCloseTo(light.y, 0);
+      expect(dark.x).toBeGreaterThanOrEqual(light.x + light.width);
+      expect(dark.width).toBeCloseTo(light.width, 0);
+      expect(await misfits(page)).toEqual([]);
+
+      await setWindow(page, 1024, 768, 15);
+      await expectStacked(page);
+      await setWindow(page, 768, 1024, 20);
+      await expectStacked(page);
+    });
+
+    test("the tiles leave the window's own theme alone", async ({
+      browser,
+    }) => {
+      // The Theme section is drawn from the start, so a page of another
+      // section shows the window as it is without tiles.
+      const plain = await browser.newPage({
+        baseURL: test.info().project.use.baseURL,
+      });
+      await plain.goto(
+        `${fixture("settings-modal-only")}?kind=settings&section=general&theme=dark`,
+      );
+      await plain.waitForFunction(
+        () => window.__settingsModalOnly?.ready === true,
+      );
+      await setWindow(plain, 1280, 800, 15);
+      const untouched = await windowTheme(plain);
+      await plain.close();
+
+      const page = dialog();
+      await setWindow(page, 1280, 800, 15);
+      await openSection(page, "themes");
+      await expect(picture(page, "light")).toBeVisible();
+      expect(await windowTheme(page)).toEqual(untouched);
+      await picture(page, "light").click();
+      await expect(list(page)).toBeVisible();
+      expect(await windowTheme(page)).toEqual(untouched);
+      await page.keyboard.press("Escape");
+    });
+  });
+
+  test("on a phone they stack and a long name stays whole", async ({
+    browser,
+  }) => {
+    const page = await browser.newPage({
+      baseURL: test.info().project.use.baseURL,
+      reducedMotion: "reduce",
+    });
+    await page.goto(
+      `${fixture("settings-modal-only")}?phone=1&path=/settings/appearance&theme=dark`,
+    );
+    await page.waitForFunction(
+      () => window.__settingsModalOnly?.ready === true,
+    );
+    await setWindow(page, 393, 852, 15);
+    await expectStacked(page);
+    await expectNamesWhole(page);
+    await page.close();
   });
 });

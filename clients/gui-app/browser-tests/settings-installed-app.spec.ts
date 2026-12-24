@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { fixture } from "./support/fixtures.ts";
+import { readThemePair } from "./support/theme-pictures.ts";
 
 declare global {
   interface Window {
@@ -69,4 +70,20 @@ test("a saved Layout section opens on Layout presets", async ({ page }) => {
     await expect(page.getByText(drawn, { exact: true })).toBeVisible();
     await expect(page.getByText(withheld, { exact: true })).toHaveCount(0);
   }
+});
+
+test("a theme's picture has that theme's colours in the phone's stylesheet", async ({
+  page,
+}) => {
+  await open(page);
+  await page.evaluate(`(async () => {
+    const { useThemeLibraryStore } = await import("/src/stores/settings/theme-library-store.ts");
+    useThemeLibraryStore.setState({ selected: { light: "traycer-green", dark: "github" } });
+  })()`);
+  await page.getByRole("tab", { name: "Look", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Choose the light theme" }),
+  ).toBeVisible();
+  const { pictures, windows } = await readThemePair(page);
+  expect(pictures).toEqual(windows);
 });

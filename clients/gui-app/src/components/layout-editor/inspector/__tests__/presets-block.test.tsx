@@ -295,7 +295,7 @@ describe("a preset card: one inert miniature, then the name and its aria-describ
       const control = applyButton(name);
       const card = cardOf(name);
 
-      const miniatures = within(card).getAllByTestId("preset-miniature");
+      const miniatures = within(card).getAllByTestId("app-miniature");
       expect(miniatures).toHaveLength(1);
       expect(miniatures[0].hasAttribute("inert")).toBe(true);
       expect(card.children[0]).toBe(miniatures[0]);
@@ -403,10 +403,10 @@ describe("a preset's miniature draws that PRESET's density, not the current one 
     render(<PresetsBlock reveal={vi.fn()} />);
 
     const defaultMiniature = within(cardOf("Default")).getByTestId(
-      "preset-miniature",
+      "app-miniature",
     );
     const compactMiniature = within(cardOf("Compact")).getByTestId(
-      "preset-miniature",
+      "app-miniature",
     );
 
     expect(
@@ -422,7 +422,7 @@ describe("a preset's miniature of the task's side column", () => {
   it("draws the task's name row above the row of panel icons", () => {
     render(<PresetsBlock reveal={vi.fn()} />);
 
-    const miniature = within(cardOf("Default")).getByTestId("preset-miniature");
+    const miniature = within(cardOf("Default")).getByTestId("app-miniature");
     const icon = miniature.querySelector('[data-layout-depiction="rail"]');
     // The task's panel is the picture's one column drawn at the sidebar's
     // default width; the strip beside it names the task too.

@@ -134,12 +134,9 @@ describe("<AppearanceSettingsPanel /> groups", () => {
     expect(areaPanel("Theme").contains(schemeButton)).toBe(true);
     expect(areaPanel("Theme").contains(preset)).toBe(true);
     expect(areaPanel("Theme").contains(textContrast)).toBe(true);
-    expect(schemeButton.closest("div.rounded-lg")).toBe(
-      preset.closest("div.rounded-lg"),
-    );
-    expect(textContrast.closest("div.rounded-lg")).toBe(
-      preset.closest("div.rounded-lg"),
-    );
+    const themeCard = schemeButton.closest("div.rounded-lg");
+    expect(themeCard?.contains(preset)).toBe(true);
+    expect(textContrast.closest("div.rounded-lg")).toBe(themeCard);
 
     expect(areaPanel("Motion and pointer").contains(pointerCursors)).toBe(true);
     expect(areaPanel("Motion and pointer").contains(panelAnimations)).toBe(

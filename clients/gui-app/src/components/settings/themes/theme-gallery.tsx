@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { lazy, Suspense, useId, useRef, useState } from "react";
 import {
@@ -15,10 +15,16 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
+import {
+  AppMiniature,
+  type AppMiniatureFrame,
+} from "@/components/layout-editor/inspector/app-miniature";
+import { APPLIED_CARD_CLASS } from "@/components/layout-editor/inspector/applied-card";
 import { ContrastRow } from "@/components/settings/appearance/look-sections";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
+import { ThemeScope } from "@/components/settings/themes/theme-scope";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -52,13 +58,19 @@ import { useCoarsePointerOpenAutoFocus } from "@/hooks/ui/use-coarse-pointer-ope
 import { useSettingsDensity } from "@/providers/settings-density-context";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
+import { useLayoutSnapshot } from "@/stores/layout/layout-store";
+import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
 import { THEME_PRESETS, findThemePreset } from "@/lib/theme-presets";
-import { getBuiltinThemeColors } from "@/lib/themes/builtin-palettes";
+import {
+  getBuiltinThemeColors,
+  resolveThemeColors,
+} from "@/lib/themes/builtin-palettes";
 import {
   createThemeFromPreset,
   exportThemes,
 } from "@/lib/themes/theme-library";
 import {
+  type ThemeColors,
   type ThemeDefinition,
   type ThemeToken,
 } from "@/lib/themes/theme-definition";
@@ -81,6 +93,15 @@ const modes = [
   { value: "dark", label: "Dark", icon: Moon },
 ] as const;
 const paletteTokens: ThemeToken[] = ["background", "foreground", "primary"];
+/**
+ * A wide, low window: two of them stand side by side without towering over the
+ * rows around them. Stacked, each is twice as wide and shows less of its foot.
+ */
+const TILE_FRAME: AppMiniatureFrame = {
+  width: 1400,
+  height: 500,
+  box: "aspect-1400/318 md:@min-[28.75rem]/section:aspect-1400/500",
+};
 
 export function ThemeGallery() {
   useThemeRevision();
@@ -128,7 +149,7 @@ export function ThemeGallery() {
             <div
               role="group"
               aria-label="Theme mode"
-              className="inline-flex rounded-md bg-foreground/5 p-0.5"
+              className="inline-flex flex-wrap rounded-md bg-foreground/5 p-0.5"
             >
               {modes.map(({ value, label, icon: Icon }) => (
                 <button
@@ -150,12 +171,25 @@ export function ThemeGallery() {
             </div>
           }
         />
-        <ThemeSlot appearance="light" active={getResolvedTheme() === "light"} />
-        <ThemeSlot appearance="dark" active={getResolvedTheme() === "dark"} />
         <div
           className={cn(
+            // Side by side where the section is wide enough for two pictures a
+            // person can read, and never on a phone.
+            "grid md:@min-[28.75rem]/section:grid-cols-2",
+            compact ? "gap-2.5 px-4 pt-4 pb-2" : "gap-4 px-5 pt-5 pb-3",
+          )}
+        >
+          <ThemeTile
+            appearance="light"
+            active={getResolvedTheme() === "light"}
+          />
+          <ThemeTile appearance="dark" active={getResolvedTheme() === "dark"} />
+        </div>
+        <div
+          className={cn(
+            // The first button's own padding lines its icon up with the tiles.
             "space-y-2 border-b border-border/40",
-            compact ? "px-4 py-2.5" : "px-5 py-4",
+            compact ? "pr-4 pb-2.5 pl-1.5" : "pr-5 pb-3 pl-2.5",
           )}
         >
           <div className="flex flex-wrap items-center gap-1">
@@ -231,7 +265,11 @@ export function ThemeGallery() {
   );
 }
 
-function ThemeSlot({
+/**
+ * One mode's theme: the person's own layout drawn in it, its name, and the
+ * controls that pick and edit it.
+ */
+function ThemeTile({
   appearance,
   active,
 }: {
@@ -247,38 +285,54 @@ function ThemeSlot({
       setDraft: state.setDraft,
     })),
   );
+  const layout = useLayoutSnapshot();
   const id = library.selected[appearance] ?? fallback;
   const saved = library.themes.find(
     (theme) => theme.id === id && theme.appearance === appearance,
   );
   const preset =
     THEME_PRESETS.find((theme) => theme.id === id) ?? findThemePreset(fallback);
-  const name = saved?.name ?? preset.label;
-  const colors = {
-    ...getBuiltinThemeColors(saved?.base ?? preset.id, appearance),
-    ...saved?.colors,
-  };
+  const colors = resolveThemeColors(
+    saved?.base ?? preset.id,
+    appearance,
+    saved?.colors,
+  );
+  const definition =
+    appearance === "light"
+      ? APPEARANCE.definitions.lightTheme
+      : APPEARANCE.definitions.darkTheme;
   return (
-    <SettingsRow
-      row={
-        appearance === "light"
-          ? APPEARANCE.definitions.lightTheme
-          : APPEARANCE.definitions.darkTheme
-      }
-      labelStatus={active ? "Active" : undefined}
-      controlSpansLine
-      control={
-        // A share of the panel beside the label; the whole line once the row
-        // has stacked, so the theme's name reads instead of being squeezed
-        // into the third of the row the label leaves. Both arms are scoped, so
-        // which width applies never depends on utility source order.
-        <div className="flex min-w-0 items-center gap-1 max-md:w-full md:w-[min(40cqw,24rem)]">
-          <ThemePicker
-            appearance={appearance}
-            id={id}
-            name={name}
-            colors={colors}
-          />
+    <div
+      data-settings-anchor={definition.anchor}
+      className={cn(
+        "flex min-w-0 flex-col rounded-lg border border-border p-1",
+        active && APPLIED_CARD_CLASS,
+      )}
+    >
+      <ThemePicker
+        appearance={appearance}
+        id={id}
+        name={saved?.name ?? preset.label}
+        colors={colors}
+        picture={
+          <ThemeScope appearance={appearance} colors={colors}>
+            <AppMiniature
+              values={effectiveLayoutValues(
+                layout.basePreset,
+                layout.overrides,
+              )}
+              arrangement={layout.arrangement}
+              frame={TILE_FRAME}
+            />
+          </ThemeScope>
+        }
+        label={
+          <span className="text-ui-sm font-medium">
+            {definition.label}
+            {active ? " · Active" : null}
+          </span>
+        }
+        action={
           <Button
             size="icon-sm"
             variant="ghost"
@@ -292,22 +346,34 @@ function ThemeSlot({
           >
             <Pencil className="size-3.5" />
           </Button>
-        </div>
-      }
-    />
+        }
+      />
+    </div>
   );
 }
 
+/**
+ * The theme's select and the picture above it, which are two ways into one
+ * list. Neither changes the mode in use.
+ */
 function ThemePicker({
   appearance,
   id,
   name,
   colors,
+  picture,
+  label,
+  action,
 }: {
   appearance: "light" | "dark";
   id: string;
   name: string;
-  colors: Partial<Record<ThemeToken, string>>;
+  colors: ThemeColors;
+  /** Drawn inert, under a button that opens the list. */
+  picture: ReactNode;
+  label: ReactNode;
+  /** Beside the select. */
+  action: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const pickerId = useId();
@@ -315,6 +381,7 @@ function ThemePicker({
     null,
   );
   const trigger = useRef<HTMLButtonElement>(null);
+  const pictureButton = useRef<HTMLButtonElement>(null);
   const { contentRef, onOpenAutoFocus } = useCoarsePointerOpenAutoFocus();
   const themes = useThemeLibraryStore((state) => state.themes);
   const selectTheme = useThemeLibraryStore((state) => state.selectTheme);
@@ -325,51 +392,80 @@ function ThemePicker({
       if (saved) setOpen(false);
     });
   };
+  // Both ways in, so the list keeps to its dialog's edges from either.
+  const changeOpen = (next: boolean) => {
+    if (next) {
+      // The list hangs from the select, which can be scrolled out of sight
+      // under the picture that was pressed.
+      trigger.current?.scrollIntoView({ block: "nearest" });
+      setDialogContainer(
+        trigger.current?.closest<HTMLElement>('[data-slot="dialog-content"]') ??
+          null,
+      );
+    }
+    setOpen(next);
+  };
   return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        if (next)
-          setDialogContainer(
-            trigger.current?.closest<HTMLElement>(
-              '[data-slot="dialog-content"]',
-            ) ?? null,
-          );
-        setOpen(next);
-      }}
-    >
-      <PopoverTrigger asChild>
+    <Popover open={open} onOpenChange={changeOpen}>
+      <div className="relative">
+        {picture}
         <button
-          ref={trigger}
+          ref={pictureButton}
           type="button"
-          aria-describedby={`${pickerId}-value`}
-          aria-label={appearance === "light" ? "Light theme" : "Dark theme"}
-          className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md border border-border/70 bg-foreground/3 px-2.5 py-2 text-ui-sm outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <PaletteSwatch colors={colors} />
-          {/* One line, ellipsed - a name is user input and can be a single
+          aria-label={`Choose the ${appearance} theme`}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          onClick={() => changeOpen(!open)}
+          className="absolute inset-0 cursor-default rounded outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        />
+      </div>
+      <div className="flex min-w-0 flex-col gap-2 px-2 pt-2.5 pb-2">
+        {label}
+        <div className="flex min-w-0 items-center gap-1">
+          <PopoverTrigger asChild>
+            <button
+              ref={trigger}
+              type="button"
+              aria-describedby={`${pickerId}-value`}
+              aria-label={appearance === "light" ? "Light theme" : "Dark theme"}
+              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md border border-border/70 bg-foreground/3 px-2.5 py-2 text-ui-sm outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <PaletteSwatch colors={colors} />
+              {/* One line, ellipsed - a name is user input and can be a single
               unbroken word, which wrapping would split letter by letter. What
               is ellipsed is still THERE: the whole name stays in the DOM, so
               the `aria-describedby` above reads it out in full, and the list
               this trigger opens shows every name on its own row. */}
-          <span
-            id={`${pickerId}-value`}
-            className="min-w-0 flex-1 truncate text-start"
-          >
-            {name}
-          </span>
-          <ChevronsUpDown
-            className="size-3.5 shrink-0 text-muted-foreground"
-            aria-hidden
-          />
-        </button>
-      </PopoverTrigger>
+              <span
+                id={`${pickerId}-value`}
+                className="min-w-0 flex-1 truncate text-start"
+              >
+                {name}
+              </span>
+              <ChevronsUpDown
+                className="size-3.5 shrink-0 text-muted-foreground"
+                aria-hidden
+              />
+            </button>
+          </PopoverTrigger>
+          {action}
+        </div>
+      </div>
       <PopoverContent
         layout="bare"
         ref={contentRef}
         align="end"
         collisionBoundary={dialogContainer ?? undefined}
         onOpenAutoFocus={onOpenAutoFocus}
+        onInteractOutside={(event) => {
+          // Its press closes the list itself, as the select's own does. Closed
+          // here first, the list would open again on the same press.
+          if (
+            event.target instanceof Node &&
+            pictureButton.current?.contains(event.target)
+          )
+            event.preventDefault();
+        }}
         className="w-[min(85vw,var(--container-sm))] max-h-(--radix-popover-content-available-height) overflow-hidden"
       >
         <Command
@@ -400,12 +496,13 @@ function ThemePicker({
                     onSelect={() => choose(theme.id)}
                   >
                     <PaletteSwatch
-                      colors={{
-                        ...getBuiltinThemeColors(theme.base, appearance),
-                        ...theme.colors,
-                      }}
+                      colors={resolveThemeColors(
+                        theme.base,
+                        appearance,
+                        theme.colors,
+                      )}
                     />
-                    <span className="min-w-0 flex-1 break-words">
+                    <span className="min-w-0 flex-1 overflow-hidden text-ellipsis">
                       {theme.name}
                     </span>
                   </CommandItem>
@@ -425,7 +522,7 @@ function ThemePicker({
                   <PaletteSwatch
                     colors={getBuiltinThemeColors(preset.id, appearance)}
                   />
-                  <span className="min-w-0 flex-1 break-words">
+                  <span className="min-w-0 flex-1 overflow-hidden text-ellipsis">
                     {preset.label}
                   </span>
                 </CommandItem>
@@ -443,11 +540,7 @@ function ThemePicker({
   );
 }
 
-function PaletteSwatch({
-  colors,
-}: {
-  colors: Partial<Record<ThemeToken, string>>;
-}) {
+function PaletteSwatch({ colors }: { colors: ThemeColors }) {
   return (
     <span aria-hidden className="flex shrink-0 -space-x-1">
       {paletteTokens.map((token) => (
@@ -593,10 +686,11 @@ function SavedThemeGroup({
             className="flex min-w-0 items-center gap-2.5 rounded-md px-2 py-2 text-start outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring"
           >
             <PaletteSwatch
-              colors={{
-                ...getBuiltinThemeColors(theme.base, theme.appearance),
-                ...theme.colors,
-              }}
+              colors={resolveThemeColors(
+                theme.base,
+                theme.appearance,
+                theme.colors,
+              )}
             />
             <span className="min-w-0 flex-1 break-words text-ui-sm">
               {theme.name}

@@ -38,7 +38,7 @@ export function StatusBarMiniBar(props: {
       data-testid="status-bar-provider-mini-bar"
       data-window-key={props.windowKey}
       className={cn(
-        "relative h-1 shrink-0 overflow-hidden rounded-xs bg-muted-foreground/35 dark:bg-muted-foreground/40",
+        "relative h-1 shrink-0 overflow-hidden rounded-xs bg-usage-track",
         props.size === "calm" ? "w-4" : "w-8",
       )}
     >
