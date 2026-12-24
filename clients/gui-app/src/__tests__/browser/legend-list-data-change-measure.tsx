@@ -16,6 +16,11 @@ import { createRoot } from "react-dom/client";
  * list was handed. `__sizesInShiftCommit` counts the sizes the list applied
  * in the commit that brought a new window, before that commit's layout effects
  * reached the harness.
+ *
+ * `?prepend` opens thirty rows down a longer window whose rows are as tall as
+ * the estimate, so measuring one lays nothing out again. The armed move then
+ * brings twenty earlier rows when the rows in view change, which the list
+ * reports from inside its layout for a scroll longer than the view.
  */
 
 declare global {
@@ -26,11 +31,41 @@ declare global {
 }
 
 const WINDOW_FIRST = 100;
-const duplicateCase = new URLSearchParams(window.location.search).has(
-  "duplicate",
-);
-const WINDOW_LENGTH = duplicateCase ? 24 : 19;
-const WINDOW_SHIFT = duplicateCase ? 4 : 3;
+const params = new URLSearchParams(window.location.search);
+const prependCase = params.has("prepend");
+
+interface HarnessCase {
+  readonly length: number;
+  readonly shift: number;
+  readonly estimatedItemSize: number;
+  readonly heightOf: (index: number) => number;
+}
+
+function harnessCase(): HarnessCase {
+  if (prependCase) {
+    return {
+      length: 60,
+      shift: -20,
+      estimatedItemSize: 100,
+      heightOf: () => 100,
+    };
+  }
+  if (params.has("duplicate")) {
+    return {
+      length: 24,
+      shift: 4,
+      estimatedItemSize: 200,
+      heightOf: (index) => 60 + ((index * 37) % 100),
+    };
+  }
+  return {
+    length: 19,
+    shift: 3,
+    estimatedItemSize: 150,
+    heightOf: (index) => 30 + ((index * 37) % 100),
+  };
+}
+const { length, shift, estimatedItemSize, heightOf } = harnessCase();
 
 interface Row {
   readonly index: number;
@@ -45,7 +80,7 @@ function renderRow({ item }: { readonly item: Row }) {
     <div
       data-row-key={rowKey(item)}
       className="box-border border-b border-foreground/20"
-      style={{ height: (duplicateCase ? 60 : 30) + ((item.index * 37) % 100) }}
+      style={{ height: heightOf(item.index) }}
     >
       {rowKey(item)}
     </div>
@@ -64,7 +99,7 @@ export function Harness() {
   const [first, setFirst] = useState(WINDOW_FIRST);
   const rows = useMemo(
     (): Row[] =>
-      Array.from({ length: WINDOW_LENGTH }, (_, offset) => ({
+      Array.from({ length }, (_, offset) => ({
         index: first + offset,
       })),
     [first],
@@ -75,24 +110,27 @@ export function Harness() {
   useLayoutEffect(() => {
     committedFirst.current = first;
   }, [first]);
+  const shiftIfArmed = () => {
+    if (!shiftArmed) return;
+    shiftArmed = false;
+    setFirst((value) => value + shift);
+  };
   return (
     <div data-window-first={first} style={{ width: 600, height: 700 }}>
       <LegendList<Row>
         data={rows}
         keyExtractor={rowKey}
         renderItem={renderRow}
-        estimatedItemSize={duplicateCase ? 200 : 150}
+        estimatedItemSize={estimatedItemSize}
+        initialScrollIndex={prependCase ? 30 : undefined}
         maintainVisibleContentPosition={{ data: true, size: true }}
         data-testid="list"
         style={{ height: 700 }}
         onItemSizeChanged={() => {
           if (committedFirst.current !== first) sizesInShiftCommit += 1;
         }}
-        onScroll={() => {
-          if (!shiftArmed) return;
-          shiftArmed = false;
-          setFirst((value) => value + WINDOW_SHIFT);
-        }}
+        onScroll={prependCase ? undefined : shiftIfArmed}
+        onViewableItemsChanged={prependCase ? shiftIfArmed : undefined}
       />
     </div>
   );

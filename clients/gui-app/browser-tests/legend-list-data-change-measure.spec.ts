@@ -15,6 +15,8 @@ declare global {
     __paintedFaults?: (list: Element) => string[];
     /** The faults of the first layout seen with the new window. */
     __faultsAtShift?: string[];
+    /** Where the list put the view when the new window arrived. */
+    __heldAt?: number;
   }
 }
 
@@ -142,4 +144,37 @@ test("the commit that brings a window lays out the sizes measured in it", async 
   await scrollAndShift(page, 103, 600);
 
   expect(await page.evaluate(() => window.__faultsAtShift)).toEqual([]);
+});
+
+test("a reader back at the top before the list's own move is reported still sees rows", async ({
+  page,
+}) => {
+  await openList(page, "?prepend");
+  const list = page.getByTestId("list");
+
+  // The first scroll since the load reads no scroll velocity, so no later pass
+  // for a scroll that settled redraws the rows. At the top the earlier rows
+  // arrive and the list moves the view down with the row in it. The observer
+  // runs once that commit is over and before the frame that reports the move,
+  // where a wheel on a busy page can take the view back.
+  await list.evaluate((node) => {
+    const pane = node.closest("[data-window-first]");
+    if (pane === null) throw new Error("the list has no window pane");
+    new MutationObserver((_records, observer) => {
+      observer.disconnect();
+      window.__heldAt = node.scrollTop;
+      node.scrollTop = 0;
+    }).observe(pane, { attributeFilter: ["data-window-first"] });
+    window.__shiftOnNextScroll?.();
+    node.scrollTop = 0;
+  });
+  await expect(page.locator("[data-window-first]")).toHaveAttribute(
+    "data-window-first",
+    "80",
+  );
+  await nextFrames(page, 8);
+
+  expect(await page.evaluate(() => window.__heldAt)).toBeGreaterThan(700);
+  expect(await list.evaluate((node) => node.scrollTop)).toBe(0);
+  expect(await paintedFaults(page)).toEqual([]);
 });
