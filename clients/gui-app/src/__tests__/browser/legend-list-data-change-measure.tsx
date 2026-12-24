@@ -1,5 +1,6 @@
-import { LegendList } from "@legendapp/list/react";
+import { LegendList, useSyncLayout } from "@legendapp/list/react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 
 /**
@@ -21,12 +22,16 @@ import { createRoot } from "react-dom/client";
  * the estimate, so measuring one lays nothing out again. The armed move then
  * brings twenty earlier rows when the rows in view change, which the list
  * reports from inside its layout for a scroll longer than the view.
+ *
+ * `__growDrawnRow` makes a drawn row a pixel taller, and the list measures it and
+ * lays its rows out again before the call returns.
  */
 
 declare global {
   interface Window {
     __shiftOnNextScroll?: () => void;
     __sizesInShiftCommit?: () => number;
+    __growDrawnRow?: (index: number) => void;
   }
 }
 
@@ -75,16 +80,38 @@ function rowKey(row: Row): string {
   return `message-${row.index}`;
 }
 
-function renderRow({ item }: { readonly item: Row }) {
+const growers = new Map<number, () => void>();
+window.__growDrawnRow = (index) => {
+  const grow = growers.get(index);
+  if (grow === undefined) throw new Error(`row ${index} is not drawn`);
+  flushSync(grow);
+};
+
+function RowView({ row }: { readonly row: Row }) {
+  const [grownBy, setGrownBy] = useState(0);
+  const measure = useSyncLayout();
+  useLayoutEffect(() => {
+    growers.set(row.index, () => setGrownBy((value) => value + 1));
+    return () => {
+      growers.delete(row.index);
+    };
+  }, [row.index]);
+  useLayoutEffect(() => {
+    if (grownBy > 0) measure();
+  }, [grownBy, measure]);
   return (
     <div
-      data-row-key={rowKey(item)}
+      data-row-key={rowKey(row)}
       className="box-border border-b border-foreground/20"
-      style={{ height: heightOf(item.index) }}
+      style={{ height: heightOf(row.index) + grownBy }}
     >
-      {rowKey(item)}
+      {rowKey(row)}
     </div>
   );
+}
+
+function renderRow({ item }: { readonly item: Row }) {
+  return <RowView row={item} />;
 }
 
 let shiftArmed = false;

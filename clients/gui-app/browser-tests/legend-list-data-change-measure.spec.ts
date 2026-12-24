@@ -12,6 +12,7 @@ declare global {
   interface Window {
     __shiftOnNextScroll?: () => void;
     __sizesInShiftCommit?: () => number;
+    __growDrawnRow?: (index: number) => void;
     __paintedFaults?: (list: Element) => string[];
     /** The faults of the first layout seen with the new window. */
     __faultsAtShift?: string[];
@@ -176,5 +177,34 @@ test("a reader back at the top before the list's own move is reported still sees
 
   expect(await page.evaluate(() => window.__heldAt)).toBeGreaterThan(700);
   expect(await list.evaluate((node) => node.scrollTop)).toBe(0);
+  expect(await paintedFaults(page)).toEqual([]);
+});
+
+test("a reader who goes to the top and back while a row above grows still sees rows", async ({
+  page,
+}) => {
+  await openList(page, "?prepend");
+  const list = page.getByTestId("list");
+  await list.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  await nextFrames(page, 8);
+  expect(await paintedFaults(page)).toEqual([]);
+
+  // Home, a row above the view growing with it, then End, all before the frame
+  // that reports a scroll: the list lays its rows out for the top, and the only
+  // offset it is then told of is a pixel from the last one it was told of.
+  await list.evaluate((node) => {
+    node.scrollTop = 0;
+    window.__growDrawnRow?.(150);
+    node.scrollTop = node.scrollHeight;
+  });
+  await nextFrames(page, 8);
+
+  expect(
+    await list.evaluate(
+      (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
+    ),
+  ).toBeLessThan(1);
   expect(await paintedFaults(page)).toEqual([]);
 });
