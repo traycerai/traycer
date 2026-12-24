@@ -730,7 +730,12 @@ describe("merged notifications feed", () => {
     expect(rowFromHostEntry(requestWaiting)).toMatchObject({
       title: "Checkout notifications",
       hostKind: "request.opened",
-      payload: { kind: "chat", epicId: "epic-1", chatId: "chat-1" },
+      payload: {
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        requestId: "request-1",
+      },
     });
     expect(rowFromHostEntry(approvalResolved)).toMatchObject({
       title: "Checkout notifications",

@@ -3351,8 +3351,14 @@ function navigationPayloadFromKnown(
   switch (known.kind) {
     case "chat":
       return navigationPayloadForChatStopped(known, readAt);
-    case "agent_stalled":
     case "agent_request":
+      return {
+        kind: "chat",
+        epicId: known.epicId,
+        chatId: known.chatId,
+        requestId: known.requestId,
+      };
+    case "agent_stalled":
     case "workspace_operation_failed":
     case "managed_command_delivery_parked":
       return { kind: "chat", epicId: known.epicId, chatId: known.chatId };
