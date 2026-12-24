@@ -207,6 +207,38 @@ export function hasActiveHistoryFilters(search: HistorySearchState): boolean {
   );
 }
 
+/**
+ * How many filters "Clear filters" would turn off. All / Tasks / Factories is a
+ * view of History, not a filter, so `taskKinds` is not counted; neither is the
+ * search text nor the sort.
+ */
+export function clearableHistoryFilterCount(
+  search: HistorySearchState,
+): number {
+  return (
+    (search.labelNames?.length ?? 0) +
+    (search.environmentIds?.length ?? 0) +
+    search.ownershipScopes.length +
+    search.chatHosts.length +
+    search.repos.length +
+    search.workspaces.length
+  );
+}
+
+/** Turns every filter off and every Any / All back to Any; keeps the view, the search text and the sort. */
+export const CLEARED_HISTORY_FILTERS: HistorySearchPatch = {
+  labelNames: [],
+  labelMode: "any",
+  environmentIds: [],
+  ownershipScopes: [],
+  chatHosts: [],
+  chatHostMode: "any",
+  repos: [],
+  repoMode: "any",
+  workspaces: [],
+  workspaceMode: "any",
+};
+
 const persistedHistorySearchSchema = z.object({
   taskKinds: tolerantEnumArraySchema(taskKindSchema),
   labelNames: tolerantStringArraySchema(),
