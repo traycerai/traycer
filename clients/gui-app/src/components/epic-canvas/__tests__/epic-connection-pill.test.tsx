@@ -357,6 +357,20 @@ describe("<EpicConnectionStatusReader />", () => {
     );
   });
 
+  it("says the task is loading again, quietly and with no claim about saving", () => {
+    renderStatus("reloading");
+
+    const status = readStatus();
+    expect(status.text).toBe("Loading the task again");
+    expect(status.severity).toBe("activity");
+    expect(status.sentences).toEqual(["Loading the task again"]);
+    expect(status.announcement).toBeNull();
+    expect(screen.queryByText("Saving changes")).toBeNull();
+    expect(screen.getByTestId("status-dot").className).toContain(
+      "bg-muted-foreground",
+    );
+  });
+
   it("keeps steady green severity for a task stored only on this host", () => {
     renderStatus("storedLocally");
 

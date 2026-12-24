@@ -390,12 +390,18 @@ describe("deriveEpicSyncPillState", () => {
       name: "synced",
       overrides: {},
       current: "synced",
-      reloading: "syncing",
+      reloading: "reloading",
     },
     {
       name: "stored locally",
       overrides: { durability: "local", localProtection: "armed" },
       current: "storedLocally",
+      reloading: "reloading",
+    },
+    {
+      name: "unsaved work",
+      overrides: { hasUnsyncedDocClassChanges: true },
+      current: "syncing",
       reloading: "syncing",
     },
     {

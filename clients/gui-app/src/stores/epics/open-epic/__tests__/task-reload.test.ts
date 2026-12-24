@@ -229,7 +229,7 @@ describe("a shown task loading again", () => {
 });
 
 describe("the sync light of a shown task loading again", () => {
-  it("reads syncing until the new records arrive", async () => {
+  it("reads reloading until the new records arrive", async () => {
     const session = await openShownTask();
     const wrapper = (props: { readonly children: ReactNode }): ReactNode =>
       createElement(
@@ -244,7 +244,7 @@ describe("the sync light of a shown task loading again", () => {
       announceAuthorityEpoch(session, "epoch-2", "editor");
       await settleSession(session);
     });
-    expect(light.result.current).toBe("syncing");
+    expect(light.result.current).toBe("reloading");
 
     await act(async () => {
       replaceRows(session, {

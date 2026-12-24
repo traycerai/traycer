@@ -27,6 +27,8 @@ export type EpicSyncPillState =
   | "synced"
   /** Work has not yet been acknowledged by the host. */
   | "syncing"
+  /** Nothing is waiting to be saved, and the task is loading again. */
+  | "reloading"
   /** The host reports pending work without asserting its durability stage. */
   | "hostPending"
   /** Cloud is down while renderer-only work still awaits host acknowledgement. */
@@ -369,7 +371,7 @@ export interface EpicSyncPillInputs {
  *    reporting the link.
  *
  * A task that is loading again is never at rest: `synced` and `storedLocally`
- * read `syncing` until its records are current.
+ * read `reloading` until its records are current.
  */
 export function deriveEpicSyncPillState(
   inputs: EpicSyncPillInputs,
@@ -391,7 +393,7 @@ export function deriveEpicSyncPillState(
   if (inputs.cloudSyncStatus !== "connected") return cloudDownState(inputs);
   const state = cloudUpState(inputs);
   const atRest = state === "synced" || state === "storedLocally";
-  return atRest && inputs.reloading === true ? "syncing" : state;
+  return atRest && inputs.reloading === true ? "reloading" : state;
 }
 
 function canReadCloudSync(inputs: EpicSyncPillInputs): boolean {
