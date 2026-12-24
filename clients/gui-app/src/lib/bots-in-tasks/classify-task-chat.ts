@@ -118,8 +118,9 @@ function settled(role: TaskChatRole): TaskChatReading {
  * computer states it. An artifact of the task, live or deleted, makes it an
  * artifact chat. A chat of this task as parent makes it a child. Any other
  * confirmed parent leaves it a bot that is not settled, since the parent may
- * be a chat of this task that has not arrived. A kind not confirmed yet is
- * not guessed: the bot it reads as is not settled.
+ * be a chat of this task that has not arrived. A kind not confirmed yet still
+ * places a parent already among this task's chats as a child; otherwise the bot
+ * it reads as is not settled.
  */
 function readTaskChat(
   record: ClassifiableTaskChat,
@@ -134,6 +135,7 @@ function readTaskChat(
     case "deleted-artifact":
       return settled("artifact-chat");
     case "unconfirmed":
+      if (census.chatIds.has(parentId)) return settled("agent");
       return { role: "bot", parentUnresolved: true };
     case "chat":
     case "none":
