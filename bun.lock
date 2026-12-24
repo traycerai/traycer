@@ -370,6 +370,7 @@
     "@tiptap/extension-code-block@3.31.4": "patches/@tiptap%2Fextension-code-block@3.31.4.patch",
     "@tanstack/router-core@1.171.15": "patches/@tanstack%2Frouter-core@1.171.15.patch",
     "@capacitor/android@8.4.3": "patches/@capacitor%2Fandroid@8.4.3.patch",
+    "@tanstack/react-query@5.101.4": "patches/@tanstack%2Freact-query@5.101.4.patch",
     "app-builder-lib@26.15.3": "patches/app-builder-lib@26.15.3.patch",
     "@capacitor/push-notifications@8.1.2": "patches/@capacitor%2Fpush-notifications@8.1.2.patch",
     "@radix-ui/react-tooltip@1.2.15": "patches/@radix-ui%2Freact-tooltip@1.2.15.patch",
