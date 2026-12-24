@@ -76,6 +76,27 @@ test("a box shows on hover, on focus and while selecting, and nothing moves", as
   expect(await partsOf(row)).toEqual(before);
 });
 
+test("a mouse press just beside a hovered box ticks it and opens no row", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 700 });
+  await open(page, 3);
+  const box = boxAt(page, "SERVICE_KEY_02");
+  const { x, y, width, height } = await boxOf(box);
+  for (const [pressX, pressY] of [
+    [x - 10, y + height / 2],
+    [x + width + 10, y + height / 2],
+    [x + width / 2, y - 12],
+    [x + width / 2, y + height + 12],
+  ] as const) {
+    await page.mouse.click(pressX, pressY);
+    await expect(box).toBeChecked();
+    await expect(page.getByTestId("secret-row-usage")).toHaveCount(0);
+    await page.getByTestId("secrets-select-cancel").click();
+    await expect(box).not.toBeChecked();
+  }
+});
+
 test("while selecting, a press anywhere on a row's line ticks it", async ({
   page,
 }) => {

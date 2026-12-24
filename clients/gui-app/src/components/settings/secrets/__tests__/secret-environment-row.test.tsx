@@ -115,8 +115,6 @@ interface HarnessState {
   servers: EnvironmentMcpServerDeclaration[];
   /** Answers to successive replaces; the last one repeats. */
   replaceAnswers: EnvironmentSecretsReplaceValueResponse[];
-  /** The versions read waits for this before it answers. */
-  versionsGate: Promise<void> | null;
   /** What the versions read says about a removal. */
   versionsRemoval: EnvironmentSecretRemovalV12 | null;
   /** Versions reads the host has answered. */
@@ -311,7 +309,6 @@ function mountSeededRow(
     replaceAnswers: [
       { outcome: "accepted", rotationId: "rot-1", versionId: VERSION_2_ID },
     ],
-    versionsGate: null,
     replaceGate: null,
     destroyGate: null,
     versionsRemoval: null,
@@ -346,8 +343,7 @@ function mountSeededRow(
         },
       ],
     }),
-    "environment.secrets.versions": async () => {
-      if (state.versionsGate !== null) await state.versionsGate;
+    "environment.secrets.versions": () => {
       state.versionsAnswered += 1;
       return { versions: [...state.versions], removal: state.versionsRemoval };
     },

@@ -61,6 +61,9 @@ export function SelectionCheckbox(props: {
       className={cn(
         "flex size-4 items-center justify-center rounded-sm border transition-[border-color,background-color,color,opacity] outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
         visibilityClass(props.atRest, checked, canSelect),
+        // Hard to aim at until it shows: a press just beside it counts.
+        props.atRest === "hidden" &&
+          "relative after:absolute after:-inset-x-3 after:-inset-y-3.5",
         canSelect ? "cursor-pointer" : "cursor-not-allowed",
         checked
           ? "border-foreground/70 bg-foreground text-background"

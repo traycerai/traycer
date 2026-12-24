@@ -214,8 +214,6 @@ export interface HarnessState {
   }>;
   /** What the versions read says about a removal. */
   versionsRemoval: EnvironmentSecretRemovalV12 | null;
-  /** The versions read waits for this before it answers. */
-  versionsGate: Promise<void> | null;
   /** The host's read of a change waits for this after receiving it. */
   readNowGate: Promise<void> | null;
   /** Reads of a change the host has received. */
@@ -422,7 +420,6 @@ export function mountSecretsPage(options: {
     putBodies: [],
     replaceBodies: [],
     versionsRemoval: null,
-    versionsGate: null,
     readNowGate: null,
     readNowReceived: 0,
   };
@@ -470,8 +467,7 @@ export function mountSecretsPage(options: {
         removed: state.removed,
       };
     },
-    "environment.secrets.versions": async () => {
-      if (state.versionsGate !== null) await state.versionsGate;
+    "environment.secrets.versions": () => {
       return { versions: [...state.versions], removal: state.versionsRemoval };
     },
     "environment.readNow": async () => {
