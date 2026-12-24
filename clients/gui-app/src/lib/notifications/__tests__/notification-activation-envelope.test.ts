@@ -99,6 +99,7 @@ describe("notification activation envelope", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       requestId: "request-1",
+      requestBlockId: "block-1",
     } as const;
     const envelope = buildNotificationActivationEnvelope({
       route,
