@@ -1,5 +1,11 @@
-import type { SandboxCreateAccepted } from "@traycer/protocol/host/sandbox-control";
+import { toast } from "sonner";
+import type {
+  SandboxCreateAccepted,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryService } from "@/lib/host";
+import { watchCreatedRow } from "@/lib/sandboxes/created-sandbox-row";
+import { sandboxFailedChatLine } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   toastWakeFailed,
   wakeBudgetMs,
@@ -12,6 +18,10 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 
 interface PoolSandboxStart {
   readonly accepted: SandboxCreateAccepted;
+  /** See `watchCreatedRow`. */
+  readonly readRow: () => Promise<SandboxSummary | null | undefined>;
+  /** The sandbox left `creating` awake: the directory has yet to show it. */
+  readonly onCreated: (row: SandboxSummary) => void;
   readonly directory: Pick<HostDirectoryService, "findById" | "onChange">;
   readonly current: () => boolean;
   readonly openTransport: (
@@ -55,6 +65,20 @@ export async function finishPoolSandboxStart(
   const startTimer = () =>
     window.setTimeout(() => failure.resolve(toastWakeFailed), budgetMs);
   let timer = startTimer();
+  // A sandbox that failed or is gone never gets a route, so only its row can
+  // end this wait.
+  const created = watchCreatedRow(sandbox, input.readRow);
+  void created.answer.then((row) => {
+    if (row?.state === "failed")
+      failure.resolve(() => toast.error(sandboxFailedChatLine(row)));
+    else if (
+      row === null ||
+      row.state === "destroying" ||
+      row.state === "destroyed"
+    )
+      failure.resolve(() => undefined);
+    else if (row.state === "awake") input.onCreated(row);
+  });
   const signInEnded = watch<"sign-in-ended">(
     () => (current() ? null : "sign-in-ended"),
     useAuthStore.subscribe,
@@ -134,6 +158,7 @@ export async function finishPoolSandboxStart(
     else outcome();
   } finally {
     signInEnded.stop();
+    created.stop();
     clearTimeout(timer);
     transport?.close();
   }

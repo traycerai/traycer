@@ -1,4 +1,4 @@
-import { useState, type ComponentProps, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   sandboxSetupVersionBuild,
   type SandboxSetupBuild,
@@ -9,6 +9,7 @@ import {
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { AskSandboxSetupBot } from "@/hooks/sandbox-setup/use-ask-bot-to-fix-setup";
 import { useSetupSandboxHere } from "@/hooks/sandbox-setup/use-sandbox-setup-sandboxes";
+import { useSetupTime } from "@/hooks/sandbox-setup/use-setup-time";
 import { useIsNarrowWindow } from "@/hooks/ui/use-narrow-window";
 import { useRelativeTimestamp } from "@/lib/relative-time";
 import type {
@@ -17,7 +18,6 @@ import type {
   SandboxSetupVersion,
   SandboxSetupVersionStatus,
 } from "./sandbox-setup-account";
-import { SandboxSetupBuildControls } from "./sandbox-setup-build-controls";
 import {
   sandboxSetupLineRepositories,
   sandboxSetupRepositoryWords,
@@ -25,14 +25,12 @@ import {
   sandboxSetupVersionName,
 } from "./sandbox-setup-card-model";
 import { SandboxSetupError } from "./sandbox-setup-cards";
-import { SandboxSetupImageRow } from "./sandbox-setup-image-row";
 import {
   sandboxSetupImageStatus,
   sandboxSetupUsualBuild,
   type SandboxSetupBuildRun,
   type SandboxSetupImageStatus,
 } from "./sandbox-setup-image-status";
-import { SandboxSetupLogDialog } from "./sandbox-setup-log-dialog";
 import { SandboxSetupSavedFooter } from "./sandbox-setup-saved-footer";
 import { SandboxSetupSavedLine } from "./sandbox-setup-saved-line";
 import {
@@ -44,6 +42,7 @@ import {
   SandboxSetupVersionCard,
   type SandboxSetupVersionPill,
 } from "./sandbox-setup-version-card";
+import { SandboxSetupVersionImage } from "./sandbox-setup-version-image";
 import {
   useSandboxSetupRunningChanges,
   type SandboxSetupRunningChangesInput,
@@ -135,6 +134,16 @@ function SavedSetup(
     build: standing.build,
   });
   const waiting = onSandbox && !standing.inUse ? "waiting" : null;
+  // Its sender waited for this, so the line says when it came.
+  const when = useSetupTime(
+    version.sentAt === undefined ? undefined : version.approvedAt,
+  );
+  const about = current
+    ? null
+    : sandboxSetupLineRepositories(
+        version,
+        sandboxSetupRepositoryWords(props.repositories, evidence),
+      );
   return (
     <SandboxSetupSavedLine
       verdict={sandboxSetupSavedVerdict(version, standing.mine)}
@@ -142,14 +151,7 @@ function SavedSetup(
       usual={standing.usual}
       here={standing.toolsHere === null ? waiting : "has-tools"}
       inUse={standing.inUse}
-      about={
-        current
-          ? null
-          : sandboxSetupLineRepositories(
-              version,
-              sandboxSetupRepositoryWords(props.repositories, evidence),
-            )
-      }
+      about={when === null ? about : `· ${when}`}
       details={
         evidence === null && image === null ? null : (
           <SavedSetupCard
@@ -176,64 +178,46 @@ function SavedSetupCard(
   const { versionNumber } = props.version;
   const name = sandboxSetupVersionName(versionNumber) ?? "this setup";
   const narrow = useIsNarrowWindow();
-  // Held here so a log being read stays open when a rebuild takes its button.
-  const [logBuildId, setLogBuildId] = useState<string | null>(null);
   return (
-    <>
-      <SandboxSetupVersionCard
-        environmentId={environmentId}
-        repositories={props.repositories}
-        version={evidence}
-        versionNumber={versionNumber}
-        badge={<SandboxSetupVersionBadge pill={savedPill(image, inUse)} />}
-        note=""
-        message={
-          current && image?.kind === "failed"
-            ? failureEffect(standing, narrow || props.settings.running === null)
-            : null
-        }
-        past={false}
-        lastRow={
-          image === null ? null : (
-            <SandboxSetupImageRow
-              image={image}
-              usual={usual}
-              effect={current ? imageEffect(image, standing, props) : null}
-              controls={imageControls({
-                build,
-                name,
-                image: image.kind,
-                actions,
-                inUse,
-                usual,
-                narrow,
-                openLog: setLogBuildId,
-              })}
-            />
-          )
-        }
-        footer={
-          actions === null ? null : (
-            <SandboxSetupSavedFooter
-              environmentId={environmentId}
-              actions={actions}
-              name={name}
-              inUseId={props.settings.running?.versionId ?? null}
-              usual={usual}
-              build={build}
-              ask={ask ?? null}
-            />
-          )
-        }
-      />
-      {logBuildId === null ? null : (
-        <SandboxSetupLogDialog
-          environmentId={environmentId}
-          buildId={logBuildId}
-          onClose={() => setLogBuildId(null)}
-        />
-      )}
-    </>
+    <SandboxSetupVersionCard
+      environmentId={environmentId}
+      repositories={props.repositories}
+      version={evidence}
+      versionNumber={versionNumber}
+      badge={<SandboxSetupVersionBadge pill={savedPill(image, inUse)} />}
+      note=""
+      message={
+        current && image?.kind === "failed"
+          ? failureEffect(standing, narrow || props.settings.running === null)
+          : null
+      }
+      past={false}
+      lastRow={
+        image === null ? null : (
+          <SandboxSetupVersionImage
+            environmentId={environmentId}
+            build={build}
+            image={image}
+            usual={usual}
+            effect={current ? imageEffect(image, standing, props) : null}
+            edit={actions === null ? null : { name, inUse, actions }}
+          />
+        )
+      }
+      footer={
+        actions === null ? null : (
+          <SandboxSetupSavedFooter
+            environmentId={environmentId}
+            actions={actions}
+            name={name}
+            inUseId={props.settings.running?.versionId ?? null}
+            usual={usual}
+            build={build}
+            ask={ask ?? null}
+          />
+        )
+      }
+    />
   );
 }
 
@@ -254,29 +238,6 @@ function savedPill(
   return image?.kind === "failed" || image?.kind === "replaced"
     ? image.kind
     : "saved";
-}
-
-/** `null` with neither a log to open nor anything to do about the image. */
-function imageControls({
-  build,
-  openLog,
-  ...props
-}: Omit<ComponentProps<typeof SandboxSetupBuildControls>, "onOpenLog"> & {
-  readonly build: SandboxSetupBuild | undefined;
-  readonly openLog: (buildId: string) => void;
-}): ReactNode {
-  if (build === undefined) return null;
-  const { image, actions } = props;
-  // A build that never started has written nothing.
-  const hasLog = build.startedAt !== null || image === "failed";
-  const settled = image === "ready" || image === "replaced";
-  if (!hasLog && (actions === null || settled)) return null;
-  return (
-    <SandboxSetupBuildControls
-      {...props}
-      onOpenLog={hasLog ? () => openLog(build.buildId) : null}
-    />
-  );
 }
 
 /** What an image that did not build leaves sandboxes with. */

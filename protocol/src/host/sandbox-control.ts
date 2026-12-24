@@ -226,7 +226,7 @@ export interface SandboxSummary {
   readonly rateLimit?: SandboxRateLimit;
   /** `null` = the default idle period (10 minutes). */
   readonly idleMinutes: number | null;
-  /** Created by an agent for one task; offered in no picker. */
+  /** Created by an agent for one task; a picker lists it after other hosts. */
   readonly burst: boolean;
   readonly createdByHostId: string | null;
   readonly createdByAgentId: string | null;

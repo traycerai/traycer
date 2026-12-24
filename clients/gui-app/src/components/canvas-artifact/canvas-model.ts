@@ -278,6 +278,19 @@ export function noteDimensions(note: CanvasNote): {
     height: Math.max(12, note.h ?? (note.type === "title" ? 64 : 160)),
   };
 }
+/**
+ * A mark that is ink alone: an outline, a line or a pen stroke. Only its ink
+ * takes the pointer, so what it is drawn around stays in reach.
+ */
+export function isInkNote(note: CanvasNote): boolean {
+  return (
+    note.type === "rect" ||
+    note.type === "oval" ||
+    note.type === "line" ||
+    note.type === "arrow" ||
+    note.type === "pen"
+  );
+}
 /** "boards/sign-in.html" reads as "sign-in" when the agent gave no title. */
 export function boardName(path: string): string {
   return (path.split("/").at(-1) ?? path).replace(/\.html?$/i, "");

@@ -26,7 +26,10 @@ import {
   sweepOldTrash,
 } from "./install";
 import { renameWithRetry } from "./rename-retry";
-import { restoreInstallFromAside } from "./restore-install";
+import {
+  restoreInstallFromAside,
+  type InstallRestoreOutcome,
+} from "./restore-install";
 
 // CLI-owned stage reconciliation - Host Update Layer Redesign Tech Plan,
 // "Stage lifecycle - CLI-owned reconciliation". Every locked mutating
@@ -109,18 +112,24 @@ async function recoverInstallTarget(
   environment: Environment,
   logger: ILogger,
   verifyMutationCapability: () => Promise<void>,
-): Promise<boolean> {
+): Promise<InstallRestoreOutcome["kind"]> {
   const restore = await restoreInstallFromAside(
     environment,
     verifyMutationCapability,
   );
-  if (restore.kind !== "restored") return false;
-  logger.info("Stage reconcile restored install/ from an aside copy", {
-    environment,
-    version: restore.version,
-    replacedVersion: restore.replacedVersion,
-  });
-  return true;
+  if (restore.kind === "restored") {
+    logger.info("Stage reconcile restored install/ from an aside copy", {
+      environment,
+      version: restore.version,
+      replacedVersion: restore.replacedVersion,
+    });
+  } else if (restore.kind === "unread") {
+    logger.warn(
+      "Stage reconcile left install/ and its aside copies as they are: a file in them could not be read",
+      { environment },
+    );
+  }
+  return restore.kind;
 }
 
 // Step 2.
@@ -342,16 +351,19 @@ async function reconcileHostStageWithVerifier(
   verifyMutationCapability: () => Promise<void>,
 ): Promise<StageReconcileResult> {
   const logger = createCliLogger(environment);
-  const targetMissingRecovered = await recoverInstallTarget(
+  const installRestore = await recoverInstallTarget(
     environment,
     logger,
     verifyMutationCapability,
   );
-  const installTrashSwept = await sweepInstallTrashIfTargetExists(
-    environment,
-    logger,
-    verifyMutationCapability,
-  );
+  const targetMissingRecovered = installRestore === "restored";
+  const installTrashSwept =
+    installRestore !== "unread" &&
+    (await sweepInstallTrashIfTargetExists(
+      environment,
+      logger,
+      verifyMutationCapability,
+    ));
   const installRecord = await readHostInstallRecord(environment);
   let stageDeletedReason = await evaluateStageForDeletion(
     environment,

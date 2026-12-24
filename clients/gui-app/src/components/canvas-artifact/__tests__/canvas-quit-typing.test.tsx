@@ -30,6 +30,7 @@ function OpenNote({ store }: { readonly store: RecordsCanvasLayoutStore }) {
   const [editing, setEditing] = useState(true);
   return (
     <CanvasNoteContent
+      inkGrabWidth={null}
       note={notes.n}
       imageSource={null}
       editing={editing}
