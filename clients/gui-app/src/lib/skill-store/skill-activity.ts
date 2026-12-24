@@ -6,7 +6,7 @@ import type {
   SkillActivity,
   SkillDecision,
 } from "./skill-store-answers";
-import { authorName } from "./skill-store-words";
+import { authorName, authorNameInLine } from "./skill-store-words";
 
 /** Activity's periods as its list offers them. */
 export const ACTIVITY_PERIODS = [
@@ -196,9 +196,9 @@ export function decidedBy({ by }: SkillDecision): Author {
 
 /** The whole decision, with whose change it was, which the row leaves out for the admin's name. */
 export function decisionSaid(decision: SkillDecision): string {
-  const asked = `${DECIDED_KINDS[decision.kind]} from ${authorName(decision.askedBy)}`;
+  const asked = `${DECIDED_KINDS[decision.kind]} from ${authorNameInLine(decision.askedBy)}`;
   const decided = decision.outcome === "accepted" ? "Accepted" : "Declined";
-  return `${asked} · ${decided} by ${authorName(decidedBy(decision))}`;
+  return `${asked} · ${decided} by ${authorNameInLine(decidedBy(decision))}`;
 }
 
 /** What a run of changes did to the skill. A save that edited it and moved it did both. */
