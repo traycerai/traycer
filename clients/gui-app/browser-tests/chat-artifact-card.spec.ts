@@ -245,11 +245,15 @@ function draftIn(page: Page, title: string): Locator {
   );
 }
 
-async function closeCard(page: Page, title: string): Promise<void> {
-  const close = raisedCard(page, title).getByRole("button", {
+function closeButton(page: Page, title: string): Locator {
+  return raisedCard(page, title).getByRole("button", {
     name: "Close",
     exact: true,
   });
+}
+
+async function closeCard(page: Page, title: string): Promise<void> {
+  const close = closeButton(page, title);
   await close.focus();
   await page.keyboard.press("Enter");
   await expect(raisedCard(page, title)).toHaveCount(0);
@@ -993,4 +997,86 @@ test("an empty parked draft is replaced without a question", async ({
   await closeCard(page, CARD_B);
   await expandCard(page, CARD_A);
   await expect(draftIn(page, CARD_A)).toHaveCount(0);
+});
+
+interface FieldFocusWindow extends Window {
+  __fieldFocus?: {
+    /** The requests for the keyboard made of a comment field so far. */
+    asked: number;
+    /** Lets every request after the first one land. */
+    readonly letThrough: () => void;
+  };
+}
+
+/**
+ * Lets a comment field take the keyboard the first time it is asked to, and
+ * holds every later request until `letThrough`, so the test says when a second
+ * one lands. A busy machine does that by chance.
+ */
+async function holdLaterFieldRequests(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const focus: unknown = Reflect.get(HTMLElement.prototype, "focus");
+    if (typeof focus !== "function") throw new Error("no focus to hold");
+    const held: (() => void)[] = [];
+    const state = {
+      asked: 0,
+      letThrough: (): void => {
+        for (const request of held.splice(0)) request();
+      },
+    };
+    HTMLElement.prototype.focus = function (
+      this: HTMLElement,
+      options: FocusOptions | undefined,
+    ) {
+      const request = (): void => {
+        Reflect.apply(focus, this, [options]);
+      };
+      if (this.dataset.slot !== "comment-composer-editor") {
+        request();
+        return;
+      }
+      state.asked += 1;
+      if (state.asked === 1) request();
+      else held.push(request);
+    };
+    (window as FieldFocusWindow).__fieldFocus = state;
+  });
+}
+
+/**
+ * Resolves once a field that is on screen has made its own request for the
+ * keyboard. The editor library makes it a timer and then a frame after the
+ * field mounts, so a timer and then a frame asked for now run after those.
+ */
+async function ownRequestMade(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        setTimeout(() => requestAnimationFrame(() => resolve()));
+      }),
+  );
+}
+
+test("Close keeps the keyboard it is given once a new comment's field has had it", async ({
+  page,
+}) => {
+  await open(page);
+  await bringIntoView(page, CARD_A);
+  await raiseCard(page, CARD_A);
+  await holdLaterFieldRequests(page);
+  await pickElement(page, CARD_A, "#known");
+  await expect(draftText(page)).toBeFocused();
+  await ownRequestMade(page);
+  // Without this the case would pass with nothing watched.
+  expect(
+    await page.evaluate(() => (window as FieldFocusWindow).__fieldFocus?.asked),
+  ).toBeGreaterThan(0);
+
+  await closeButton(page, CARD_A).focus();
+  await page.evaluate(() =>
+    (window as FieldFocusWindow).__fieldFocus?.letThrough(),
+  );
+  await page.keyboard.press("Enter");
+
+  await expect(raisedCard(page, CARD_A)).toHaveCount(0);
 });
