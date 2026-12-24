@@ -221,6 +221,28 @@ describe("BoardImages", () => {
     expect(new Set(read.mock.calls.map(([sha256]) => sha256)).size).toBe(64);
   });
 
+  it("gives a picture the place of a missing file that may be no picture", async () => {
+    const { images, read, said } = board();
+    for (let index = 0; index < 64; index++)
+      images.failed(`${SITE}/canvas/gone-${index}.js`, null);
+    images.failed(`${SITE}/canvas/gone-64.js`, null);
+    expect(said).toHaveLength(64);
+    said.length = 0;
+    images.failed(PLAN, FILE);
+    expect(said).toEqual([
+      {
+        src: `${SITE}/canvas/gone-0.js`,
+        words: UNAVAILABLE,
+        isThere: false,
+      },
+      { src: PLAN, words: LOADING, isThere: false },
+    ]);
+    await pass(1000);
+    expect(read).toHaveBeenCalled();
+    images.showAll();
+    expect(said.filter(({ src }) => src === PLAN).length).toBeGreaterThan(1);
+  });
+
   it("does not load a file over and over that is there and no picture", async () => {
     const { images, read, said, last } = board();
     there(read);

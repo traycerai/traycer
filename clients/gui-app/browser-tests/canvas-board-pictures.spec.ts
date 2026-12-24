@@ -7,11 +7,14 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // come back without a reload, and that none of it reaches the board's file.
 
 test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
+// A board can still ask for a file when its test ends.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: "ignoreErrors" }));
 
-type PictureState = "away" | "missing" | "broken" | "there";
+type PictureState = "away" | "missing" | "broken" | "held" | "there";
 interface PlayProbe {
   readonly ready: boolean;
   readonly setPicture: (state: PictureState) => void;
+  readonly heldPictures: () => number;
   readonly boardASources: () => {
     readonly first: string;
     readonly now: string;
@@ -68,9 +71,8 @@ async function open(page: Page, state: PictureState): Promise<void> {
         await route.abort();
         return;
       }
-      // Slow enough for a frame to show what a style file's absence would do.
-      if (served.mediaType.startsWith("text/css"))
-        await new Promise((resolve) => setTimeout(resolve, 100));
+      // Held for a few frames, which show what a style file's absence would do.
+      if (served.mediaType.startsWith("text/css")) await nextFrames(page, 6);
       await route.fulfill({
         status: served.status,
         contentType: served.mediaType,
@@ -216,6 +218,7 @@ function saying(words: string): Record<string, string | null> {
     icon: "",
     free: null,
     named: null,
+    set: words,
     madeimage: words,
   };
 }
@@ -274,6 +277,7 @@ test("a board says that its pictures are loading, and shows them without a reloa
       icon: null,
       free: null,
       named: null,
+      set: null,
       madeimage: null,
     });
   await expect
@@ -287,7 +291,7 @@ test("a board says that its pictures are loading, and shows them without a reloa
           images.map((image) => (image as HTMLImageElement).naturalWidth),
         ),
     )
-    .toEqual([40, 40, 40, 40, 40, 40]);
+    .toEqual([40, 40, 40, 40, 40, 40, 40]);
   expect(await stylesOf(page)).toEqual(styles);
   // Nothing that has a size of its own moved, before or after.
   expect(await placesOf(page)).toEqual(places);
@@ -379,6 +383,48 @@ test("a background that names its file in a shorthand with a variable comes on i
   await expect
     .poll(() => paintedIn(page, ["only"]), { timeout: 30_000 })
     .toEqual([GREEN]);
+});
+
+test("a board shows every picture, however many arrive at the same moment", async ({
+  page,
+}) => {
+  await open(page, "away");
+  await expect.poll(() => wordsOf(page)).toEqual(WAITING);
+  await board(page)
+    .locator("#pictures")
+    .evaluate((element) => {
+      element.innerHTML = Array.from(
+        { length: 40 },
+        (_, index) =>
+          `<img id="many-${index}" src="../assets/many-${index}.png" width="20" height="20" alt="">`,
+      ).join("");
+    });
+  await expect
+    .poll(async () => Object.values(await wordsOf(page)))
+    .toEqual(Array.from({ length: 40 }, () => ""));
+  await setPicture(page, "held");
+  // Board A's own picture is still asked for as well.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() =>
+          (window as ProbeWindow).__playProbe?.heldPictures(),
+        ),
+      { timeout: 30_000 },
+    )
+    .toBe(41);
+  await setPicture(page, "there");
+  await expect
+    .poll(() =>
+      board(page)
+        .locator("#pictures img")
+        .evaluateAll((images) =>
+          images
+            .filter((image) => (image as HTMLImageElement).naturalWidth !== 40)
+            .map((image) => image.id),
+        ),
+    )
+    .toEqual([]);
 });
 
 test("a board says that a deleted picture is unavailable", async ({ page }) => {

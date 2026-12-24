@@ -480,6 +480,45 @@ describe("canvas requests", () => {
     },
   );
 
+  it("tells the page of every picture, however many arrive together", async () => {
+    const harness = createHarness({ canvas: true, ready: true });
+    const image = (index: number, isThere: boolean) => ({
+      src: `picture-${index}`,
+      words: "Image unavailable",
+      isThere,
+    });
+    const requests = () =>
+      harness.sent.filter(
+        ({ method }) => method === "traycer/canvas/show-images",
+      );
+    for (let index = 0; index < 64; index++)
+      harness.host.showImages([image(index, false)]);
+    harness.host.showImages([image(63, true)]);
+    expect(requests()).toHaveLength(1);
+    expect(requests()[0].params).toEqual({
+      images: [image(0, false)],
+      nonce: NONCE,
+    });
+
+    harness.host.receive(respond(requests()[0], { nonce: NONCE }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests()).toHaveLength(2);
+    // The latest state of each, and once.
+    expect(requests()[1].params).toEqual({
+      images: [
+        ...Array.from({ length: 62 }, (_, index) => image(index + 1, false)),
+        image(63, true),
+      ],
+      nonce: NONCE,
+    });
+
+    // One lost answer does not hold up the next message for good.
+    harness.host.receive(respond(harness.requestOf("ping"), {}));
+    harness.host.showImages([image(1, true)]);
+    await vi.advanceTimersByTimeAsync(PING_TIMEOUT_MS);
+    expect(requests()).toHaveLength(3);
+  });
+
   it("ignores an answer with the wrong or missing nonce, then times out", async () => {
     const harness = createHarness({ canvas: true, ready: true });
     const answer = harness.host.hitTest({ x: 1, y: 1 });

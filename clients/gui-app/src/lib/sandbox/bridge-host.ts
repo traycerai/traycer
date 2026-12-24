@@ -559,6 +559,9 @@ export class SandboxBridgeHost {
       readonly settle: (result: Record<string, unknown> | null) => void;
     }
   >();
+  /** The latest state of each picture that the page has yet to hear. */
+  private readonly imagesToShow = new Map<string, CanvasImageState>();
+  private isSendingImages = false;
   /** What the app last asked of the current document through `setMode`. */
   private requestedMode: CanvasMode | null = null;
   private readonly pageActivityListeners = new Set<
@@ -731,8 +734,24 @@ export class SandboxBridgeHost {
     );
   }
 
+  /**
+   * One message at a time: many pictures can arrive together, and past the
+   * limit of open requests the page would never hear of the rest.
+   */
   showImages(images: readonly CanvasImageState[]): void {
-    void this.canvasRequest("show-images", { images });
+    for (const image of images) this.imagesToShow.set(image.src, image);
+    this.sendImages();
+  }
+
+  private sendImages(): void {
+    if (this.isSendingImages || this.imagesToShow.size === 0) return;
+    const images = [...this.imagesToShow.values()];
+    this.imagesToShow.clear();
+    this.isSendingImages = true;
+    void this.canvasRequest("show-images", { images }).then(() => {
+      this.isSendingImages = false;
+      this.sendImages();
+    });
   }
 
   /** A board is the canvas's own document: one page, never navigated. */

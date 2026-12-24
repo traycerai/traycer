@@ -620,7 +620,8 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   ): string => {
     const text = words.replace(/&/g, "&amp;").replace(/</g, "&lt;");
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="display:flex;height:100%;align-items:center;justify-content:center;text-align:center;font:13px/18px system-ui,sans-serif;color:${getComputedStyle(image).color}">${text}</div></foreignObject></svg>`;
-    return `${selectorOf(image)}[src="${CSS.escape(image.getAttribute("src") ?? "")}"]{${display}content:url("data:image/svg+xml,${encodeURIComponent(svg)}")!important}`;
+    const source = image.hasAttribute("src") ? "src" : "srcset";
+    return `${selectorOf(image)}[${source}="${CSS.escape(image.getAttribute(source) ?? "")}"]{${display}content:url("data:image/svg+xml,${encodeURIComponent(svg)}")!important}`;
   };
   const drawImageWords = (): void => {
     if (wordsSheet === null) return;
@@ -630,7 +631,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       if (
         words === undefined ||
         !image.isConnected ||
-        !image.hasAttribute("src")
+        !(image.hasAttribute("src") || image.hasAttribute("srcset"))
       )
         return [];
       // A failed picture in a line of text drops the size it declares.

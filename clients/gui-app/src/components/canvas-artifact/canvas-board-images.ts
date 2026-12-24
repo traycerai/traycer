@@ -46,7 +46,7 @@ export class BoardImages {
     if (entry !== null && !entry.mediaType.startsWith("image/")) return;
     const known = this.images.get(src);
     if (known !== undefined && known.asking !== null) return;
-    if (known === undefined && this.images.size >= MAX_IMAGES) return;
+    if (known === undefined && !this.makeRoomFor(entry)) return;
     const loads = known?.loads ?? 0;
     const words =
       loads < LOADS_BEFORE_UNAVAILABLE ? this.waitingText : IMAGE_UNAVAILABLE;
@@ -88,6 +88,23 @@ export class BoardImages {
   dispose(): void {
     for (const { asking } of this.images.values()) asking?.abort();
     this.images.clear();
+  }
+
+  /**
+   * A missing script or font has no entry either, so nothing says that it is no
+   * picture. Its place goes to a file that the canvas does have.
+   */
+  private makeRoomFor(entry: ArtifactManifestEntry | null): boolean {
+    if (this.images.size < MAX_IMAGES) return true;
+    if (entry === null) return false;
+    for (const [src, image] of this.images) {
+      if (image.entry !== null) continue;
+      image.asking?.abort();
+      this.images.delete(src);
+      this.show([{ src, words: IMAGE_UNAVAILABLE, isThere: false }]);
+      return true;
+    }
+    return false;
   }
 
   private ask(src: string, image: FailedImage): void {
