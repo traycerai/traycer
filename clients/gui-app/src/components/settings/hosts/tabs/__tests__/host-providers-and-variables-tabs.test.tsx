@@ -169,6 +169,8 @@ function storeSkillList(): SkillList {
     newSkillsMode: "self_evolving",
     newSkillsIn: null,
     followedSkillsPropose: false,
+    skillsOn: true,
+    laterTraycerSkillsOn: true,
     traycerSkills: [],
     skills: [
       {

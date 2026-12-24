@@ -95,6 +95,8 @@ Two rules for a stacked page:
 - **A group holds at least two rows.** A heading and a border around one row
   is a container, not a group, and a page of them reads as nested boxes with
   small titles. Danger Zone is the exception, because its tone is the point.
+  So are the Skills page's Settings tab's groups, whose rows come and go with
+  the repositories, and whose "Traycer's skills" says its count in its heading.
 - **Detail appears when a setting is being changed.** A long choice is a
   dropdown with a sentence per option (General ▸ When you quit Traycer), not a
   permanent block of radios.
@@ -1248,6 +1250,25 @@ moves nothing. Every row of a pull request names who proposed it, since nobody
 knows who merged or closed it. Needs approval
 (`skill-store/needs-approval.tsx`) holds no heading or count of its own: its tab
 says both.
+
+The Settings tab (`skill-store/skills-settings-tab.tsx`) starts with the switch
+for the environment's skills. Off locks what is under it (`inert`, as a
+read-only Personal page is locked) and nothing on the other tabs, which say so
+in one line (`skills-off-note.tsx`). Under the switch:
+
+- **New skills** (`new-skills-settings.tsx`): how one made here starts, and how
+  one that a followed repository adds does. The pull request choice, Folder and
+  the second line are there only while Traycer may raise pull requests in a
+  followed repository, or new skills already go to one.
+- **Traycer's skills**: how many are on, and whether one Traycer adds later
+  arrives on.
+- **Repositories** (`skill-repositories-settings.tsx`), not drawn with none: a
+  row each for those followed and imported. How a skill is set is changed on the
+  skill, never on its repository's row.
+
+Only an admin changes any of it; anyone else sees the values, off. A change sends
+only what the person changed, and changes go one after the other: a control stays
+on while it saves, so that it keeps the keyboard.
 
 Each provider keeps its MCP tab. On Personal or a team it switches the
 configuration's servers for that provider (an MCP server's `offFor`) and lists,
