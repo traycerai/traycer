@@ -114,6 +114,7 @@ class DragPage {
   sessionId: string | undefined = undefined;
   viewport: DesktopTouchViewportMetrics = ZOOMED;
   guestScale = 0.5;
+  densityScale = 1;
   touchApplied = true;
   refusedAtStart = false;
   refusedAtMove = false;
@@ -214,7 +215,7 @@ class DragPage {
           plan,
           Date.now() / 1000,
           this.guestScale,
-          1,
+          this.densityScale,
           1,
         ),
     };
@@ -873,7 +874,7 @@ describe("a finger that drags a zoomed page", () => {
       holdMs: 0,
     },
     {
-      when: "the page is drawn at full size",
+      when: "the window does not shrink the box",
       prepare: (page: DragPage) => {
         page.guestScale = 1;
       },
@@ -891,6 +892,18 @@ describe("a finger that drags a zoomed page", () => {
     expect(page.asked).toEqual([]);
     expect(page.cancels).toEqual([]);
     expect(page.wheels).toEqual([]);
+  });
+
+  it("takes the drag when the window shrinks a denser box to the phone's own size", async () => {
+    const page = new DragPage();
+    page.guestScale = 0.4;
+    page.densityScale = 2.5;
+    await page.start(300);
+    await page.move(280);
+
+    // Chromium's slop plus 2, at full size.
+    expect(page.heights()).toEqual([300, 283]);
+    expect(page.cancels).toEqual([undefined]);
   });
 
   /** A finger three embedded pages deep, each of another process. */

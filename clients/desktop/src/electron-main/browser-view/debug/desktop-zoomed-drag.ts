@@ -28,7 +28,7 @@ const JUDGE_SLOW_AFTER_DIP = 10;
 const SLOW_AFTER_MS = 400;
 /** Shared by all the questions of one drag. Without an answer it stays raw. */
 const ANSWER_LIMIT_MS = 100;
-/** A page drawn at its full size scrolls the right way by itself. */
+/** A box the window doesn't shrink scrolls the right way by itself. */
 const FULL_SIZE = 0.99;
 
 /** The phone app's own swipe: `screencast-controller.ts` in gui-app. */
@@ -457,7 +457,7 @@ export class DesktopZoomedDrag {
       under === null ||
       drag.aim === null ||
       !(drag.shownScale > 0) ||
-      drag.shownScale >= FULL_SIZE ||
+      drag.aim.guestScale >= FULL_SIZE ||
       // Held this long, Chromium selects or drags with it.
       heldMs >= LONG_PRESS_DELAY_MS
     ) {
