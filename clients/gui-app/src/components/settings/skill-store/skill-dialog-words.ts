@@ -6,7 +6,10 @@ import type {
   SkillWithCopy,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
-import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
+import {
+  frozenDescription,
+  skillModeLabel,
+} from "@/lib/skill-store/skill-store-words";
 
 /**
  * The sentences the skill and review dialogs build from values. Several were
@@ -86,7 +89,7 @@ export function skillModeOptions(
     return [
       option("self_evolving", "Agents change it at once."),
       option("supervised", `Nothing changes until ${acceptor} it.`),
-      option("frozen", "Agents can't change it."),
+      option("frozen", frozenDescription(source)),
     ];
   const waiter = personal ? "you" : "an admin";
   return [
@@ -102,10 +105,7 @@ export function skillModeOptions(
       "supervised",
       `Nothing changes until ${acceptor} it, an update from ${source.label} included.`,
     ),
-    option(
-      "frozen",
-      `Agents can't change it, and no update from ${source.label} arrives.`,
-    ),
+    option("frozen", frozenDescription(source)),
   ];
 }
 

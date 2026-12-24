@@ -47,6 +47,8 @@ const FIRST_INDEX = 2;
 /** Every skill of the environment, one row each, as the search, the ticks, the sort and the grouping leave them. */
 export function SkillTable(props: {
   readonly table: TableContents;
+  /** The rows the search and the ticks leave. */
+  readonly matching: readonly ListRow[];
   /** Its ticks are ones the table has (`ticksInTable`). */
   readonly view: SkillListView;
   readonly onView: ChangeSkillListView;
@@ -57,11 +59,7 @@ export function SkillTable(props: {
 }): ReactNode {
   const { table, view, onView } = props;
   const { search, ticks, sort, groupBy } = view;
-  const rows = sortedRows(
-    table,
-    matchingRows(table, search, ticks, null),
-    sort,
-  );
+  const rows = sortedRows(table, props.matching, sort);
   const justAdded = useJustAddedSkillStore((state) => state.skillIds);
   const firstAdded = rows.find(
     ({ skill }) => skill !== null && justAdded.has(skill.skillId),
@@ -69,7 +67,7 @@ export function SkillTable(props: {
   const groups =
     groupBy === null
       ? null
-      : listedGroups(groupedRows(table, rows, groupBy), view);
+      : listedGroups(groupedRows(table, rows, groupBy, ticks), view);
   const lastGroup = groups?.at(-1);
   const drawn = (
     listed: readonly ListRow[],

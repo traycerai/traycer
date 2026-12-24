@@ -40,6 +40,11 @@ export interface SkillListView {
   readonly ticks: SkillTicks;
   /** A task and a bot "Who gets it" offers though no skill may be set on them: the ones the list was opened for. */
   readonly offered: readonly TaskOrBotPlace[];
+  /** The bot whose settings opened the list, and what that ticked in "Who gets it"; null otherwise. */
+  readonly openedFor: {
+    readonly botName: string;
+    readonly who: ReadonlySet<string>;
+  } | null;
   readonly sort: SkillSort;
   readonly groupBy: ValueColumn | null;
   readonly folding: Folding;
@@ -54,6 +59,7 @@ export const OPENING_VIEW: SkillListView = {
   search: "",
   ticks: NO_TICKS,
   offered: [],
+  openedFor: null,
   sort: NEWEST_FIRST,
   groupBy: null,
   folding: AS_GROUPED,

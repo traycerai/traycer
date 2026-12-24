@@ -447,13 +447,21 @@ export interface RowGroup {
   readonly how: "Followed" | "Imported" | null;
 }
 
-/** The headings with rows, in their column's order; under "Who gets it", Everywhere comes last. */
+/**
+ * The headings with rows, in their column's order; under "Who gets it",
+ * Everywhere comes last. While the column has ticks, only ticked values are
+ * headings: the other places of a skill are not what was asked for.
+ */
 export function groupedRows(
   table: TableContents,
   rows: readonly ListRow[],
   column: ValueColumn,
+  ticks: SkillTicks,
 ): readonly RowGroup[] {
-  const values = table.values[column];
+  const ticked = ticks[column];
+  const values = table.values[column].filter(
+    (value) => ticked.size === 0 || tickState(value, ticked) !== false,
+  );
   const everywhere = (value: TableValue) => value.mark?.kind === "everywhere";
   return [
     ...values.filter((value) => !everywhere(value)),
@@ -490,19 +498,18 @@ export function isFolded(
 export function viewForBot(bot: BotPick): SkillListView {
   const place = botPlaceOf(bot);
   const offered = [taskOf(place), place];
+  const who = new Set(
+    [
+      { kind: "environment" } as const,
+      { kind: "all_users" } as const,
+      ...offered,
+    ].map(placeKey),
+  );
   return {
     ...OPENING_VIEW,
-    ticks: {
-      ...OPENING_VIEW.ticks,
-      who: new Set(
-        [
-          { kind: "environment" } as const,
-          { kind: "all_users" } as const,
-          ...offered,
-        ].map(placeKey),
-      ),
-    },
+    ticks: { ...OPENING_VIEW.ticks, who },
     offered,
+    openedFor: { botName: bot.name, who },
   };
 }
 
