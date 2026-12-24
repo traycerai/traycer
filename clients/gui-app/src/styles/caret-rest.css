@@ -1,0 +1,15 @@
+/**
+ * The caret of a window left untouched (`lib/dom/caret-rest.ts`): drawn solid,
+ * its blink timer stopped. The rule names the text boxes instead of setting the
+ * inherited property on the root, which would restyle the whole page at the
+ * next key.
+ */
+:root[data-caret-resting] :is(input, textarea, [contenteditable]) {
+  caret-animation: manual;
+}
+
+/* CodeMirror hides the engine's caret and blinks one of its own with an
+   animation it names inline on every move, hence `!important`. */
+:root[data-caret-resting] .cm-cursorLayer {
+  animation: none !important;
+}
