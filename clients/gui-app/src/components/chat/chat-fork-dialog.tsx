@@ -1481,6 +1481,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
           </p>
           <ActiveHostWorkspaceControls
             sandboxStaging={sandboxStaging}
+            folderless={false}
             // Locked while the create is in flight, like every other control in
             // this dialog. The host picker is LIVE here (`kind: "selected"`), so
             // an unlocked retarget would move `selectedHostId` out from under a

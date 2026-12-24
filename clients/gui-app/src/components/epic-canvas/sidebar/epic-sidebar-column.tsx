@@ -48,6 +48,7 @@ import { TaskBotsSearchDraftScope } from "@/components/task-bots/task-panel/task
 import { TaskRailScope } from "@/components/task-bots/task-panel/task-rail-scope";
 import { PanelTaskHeaderBody } from "@/components/epic-canvas/sidebar/panel-task-header-body";
 import { TeamTaskChip } from "@/components/epics/team-task-chip";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicOwningTeamId } from "@/hooks/epics/use-epic-owning-team";
 import { MonogramChip } from "@/components/layout/tabs/monogram-chip";
 import {
@@ -355,6 +356,7 @@ function PanelTaskHeaderRow(props: {
   const rename = usePanelTaskTitleRename(props.epicId, resolvedTabName);
   const titleGenerating = useRegisteredEpicTitleGenerating(props.epicId);
   const handoff = useNewTaskHandoff(props.epicId);
+  const assistantTask = useIsAssistantTask(props.epicId);
   const teamId = useEpicOwningTeamId(props.epicId);
   const appearance = tabAppearance(props.tab);
   const Icon = props.tab.icon;
@@ -392,7 +394,7 @@ function PanelTaskHeaderRow(props: {
       }
       titleAction={
         <>
-          {rename.canEdit || handoff !== null ? (
+          {!assistantTask && (rename.canEdit || handoff !== null) ? (
             <Button
               type="button"
               variant="ghost"

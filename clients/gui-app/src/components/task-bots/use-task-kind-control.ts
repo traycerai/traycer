@@ -5,7 +5,10 @@ import {
   factoryAppearance,
   type TaskListBadgeColor,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
-import { useEpicSetTaskKind } from "@/hooks/epic/use-epic-set-task-kind-mutation";
+import {
+  useEpicSetTaskKind,
+  type ChangeableTaskKind,
+} from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import { TASK_MOVING_REASON } from "@/lib/task-move/task-move-progress";
@@ -24,7 +27,7 @@ const KIND_READ_BACK_MS = 15_000;
 
 interface PendingKind {
   readonly token: number;
-  readonly kind: TaskKind;
+  readonly kind: ChangeableTaskKind;
   readonly written: boolean;
   readonly timerId: number | null;
 }
@@ -70,7 +73,7 @@ export interface TaskKindControlState {
   readonly disabled: boolean;
   readonly blocker: string | null;
   readonly badgeColor: TaskListBadgeColor | null;
-  readonly selectKind: (targetKind: TaskKind) => void;
+  readonly selectKind: (targetKind: ChangeableTaskKind) => void;
 }
 
 /**
@@ -113,7 +116,7 @@ export function useTaskKindControl(
     disabled: blocker !== null || busy,
     blocker,
     badgeColor: effectiveKind === "factory" ? (row?.badgeColor ?? null) : null,
-    selectKind: (targetKind: TaskKind): void => {
+    selectKind: (targetKind: ChangeableTaskKind): void => {
       if (
         blocker !== null ||
         busy ||

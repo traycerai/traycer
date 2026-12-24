@@ -83,6 +83,14 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   }) => options.select({ location: { pathname: "/epics" } }),
 }));
 
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: () => assistant.task,
+}));
+
 const EPIC_ID = "epic-tab-row";
 
 let queryClient: QueryClient;
@@ -135,6 +143,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  assistant.task = false;
   vi.restoreAllMocks();
   cleanup();
   coolAllEpics();
@@ -196,6 +205,47 @@ describe("the phone drawer's tab row", () => {
     renderPanel(vi.fn());
 
     expect(rowPanelIds().slice(0, 2)).toEqual(["artifacts", "bots"]);
+  });
+
+  it("offers no folder or sharing panel in the assistant task, as a tab or under More", async () => {
+    assistant.task = true;
+    for (const region of [
+      "railSimulators",
+      "railGitDiff",
+      "railPullRequests",
+      "railFileTree",
+    ] as const) {
+      useLayoutStore.getState().setRegionValues(region, { shown: "shown" });
+    }
+    // Browsers is a panel the task has, so More is there to read.
+    for (const region of ["railSharing", "railBrowsers"] as const) {
+      useLayoutStore.getState().setRegionValues(region, { shown: "hidden" });
+    }
+    renderPanel(vi.fn());
+    const missing = [
+      "simulators",
+      "git-diff",
+      "pull-requests",
+      "file-tree",
+      "sharing",
+    ];
+    expect(rowPanelIds().filter((id) => missing.includes(id))).toEqual([]);
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "More categories" }));
+    expect(
+      await screen.findByRole("menuitem", { name: "Browsers" }),
+    ).toBeTruthy();
+    for (const name of [
+      "Mobile simulators",
+      "Git Diff",
+      "Pull Requests",
+      "File Tree",
+      "Sharing",
+    ]) {
+      expect(screen.queryByRole("menuitem", { name })).toBeNull();
+    }
   });
 
   it("keeps a panel switched off in the layout out of the row and under More, where picking it shows its body", async () => {

@@ -240,6 +240,8 @@ type BoundOwnerSurface = {
   readonly onMoveToHost: ((targetHostId: string) => void) | null;
   /** The chat takes no person's message, so its folders are shown, not changed. */
   readonly readOnly: boolean;
+  /** The task has no folders, so only the computer is shown. */
+  readonly folderless: boolean;
 };
 
 /** The bound surface is always a chat's. */
@@ -421,6 +423,7 @@ function HomeSurface(props: HomeSurfaceProps) {
       workspaceSeed={null}
       seedIntent={null}
       seedIntentOverride={null}
+      folderless={false}
       hostScope={
         namedHostId === null
           ? { kind: "active" }
@@ -480,6 +483,8 @@ type ActiveHostWorkspaceControlsProps = {
    * host (the fork dialog).
    */
   readonly sandboxStaging: SandboxStagingSurface | null;
+  /** The chat starts with no folders, so only the computer is offered. */
+  readonly folderless: boolean;
 };
 
 type HostWorkspaceControlsLayout = "inline" | "stacked";
@@ -529,7 +534,9 @@ export function ActiveHostWorkspaceControls(
     memoryHostId: activeHostId,
     hosts: hostOptions.hosts,
   });
-  const sandboxStaged = sandboxIsStaged(staging);
+  const foldersHidden = [props.folderless, sandboxIsStaged(staging)].some(
+    Boolean,
+  );
   const visibleHostOptions = hostPickerOptionsForScope(
     props.hostScope,
     activeRows.selected,
@@ -649,7 +656,7 @@ export function ActiveHostWorkspaceControls(
           intent="pin"
         />
         <SandboxStagingExtras staging={staging} disabled={disabled} />
-        {sandboxStaged ? null : (
+        {foldersHidden ? null : (
           <section
             aria-label="Folders"
             data-testid="host-workspace-selector-folders-section"
@@ -667,7 +674,7 @@ export function ActiveHostWorkspaceControls(
               seedIntentOverride={props.seedIntentOverride}
               restingMode="rows"
               hostSlot={null}
-              sandboxStaged={false}
+              foldersHidden={false}
               disabled={disabled}
               disabledReason={disabledReason}
             />
@@ -715,7 +722,7 @@ export function ActiveHostWorkspaceControls(
         seedIntentOverride={props.seedIntentOverride}
         restingMode="summary"
         hostSlot={deviceSelect}
-        sandboxStaged={sandboxStaged}
+        foldersHidden={foldersHidden}
         disabled={disabled}
         disabledReason={disabledReason}
       />
@@ -990,8 +997,8 @@ function HomeWorkspaceRows(props: {
   readonly seedIntentOverride: SeedIntentOverride | null;
   readonly restingMode: "rows" | "summary";
   readonly hostSlot: ReactNode;
-  /** A sandbox is staged, so the summary shows no folder control. */
-  readonly sandboxStaged: boolean;
+  /** A sandbox is staged or the chat takes no folders: the summary shows no folder control. */
+  readonly foldersHidden: boolean;
   readonly disabled: boolean;
   readonly disabledReason: string | null;
 }) {
@@ -1547,7 +1554,7 @@ function HomeWorkspaceRows(props: {
         <HomeWorkspaceSummaryControl
           items={items}
           hostSlot={props.hostSlot}
-          sandboxStaged={props.sandboxStaged}
+          foldersHidden={props.foldersHidden}
           addFolderPending={addFolderPending}
           onAddFolder={addFolders}
           onEditEnvironment={handleEditEnvironment}
@@ -1594,7 +1601,7 @@ function HomeWorkspaceRows(props: {
 function HomeWorkspaceSummaryControl(props: {
   readonly items: ReadonlyArray<WorkspaceRunItem>;
   readonly hostSlot: ReactNode;
-  readonly sandboxStaged: boolean;
+  readonly foldersHidden: boolean;
   readonly addFolderPending: boolean;
   readonly onAddFolder: AddFolderHandler;
   readonly onEditEnvironment: (workspacePath: string) => void;
@@ -1628,7 +1635,7 @@ function HomeWorkspaceSummaryControl(props: {
           {props.hostSlot}
         </div>
       )}
-      {props.sandboxStaged ? null : (
+      {props.foldersHidden ? null : (
         <div className="min-w-0 flex-[1_1_auto] max-w-[min(100%,34rem)] overflow-hidden">
           <WorkspaceFolderSummaryControl
             onFirstTaskSetupComplete={
@@ -3283,35 +3290,39 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         >
           {hostSwitcherSlot}
         </div>
-        <div className="min-w-0 flex-[1_1_auto] max-w-[min(100%,34rem)] overflow-hidden">
-          <WorkspaceFolderSummaryControl
-            items={recentAwareWorkspaceRunItems}
-            readOnly={readOnly}
-            readOnlyNote={readOnlyNote}
-            bindingResolved={surface.bindingResolved}
-            addFolderPending={
-              folderActions.isPreparing || addFolderMutation.isPending
-            }
-            addFolderDisabled={bindingLocked}
-            addFolderDisabledReason={bindingLocked ? bindingLockNotice : null}
-            onAddFolder={addFoldersToOwnerBinding}
-            draftPending={hasStagedFolderChanges || pendingRemovedPath !== null}
-            onDiscardStaged={discardStagedFolders}
-            discardDisabled={commitRunPending || teardownCommitPending}
-            onEditEnvironment={handleEditEnvironment}
-            // Repository settings write the chat's checkout at once, which a
-            // cancelled edit could not take back.
-            environmentDisabledReason={
-              queueEditItemId === null ? null : QUEUE_EDIT_FOLDERS_FIXED_NOTE
-            }
-            refresh={summariesRefresh}
-            popoverTestId="workspace-rows-popover"
-            recentWorkspaces={recentWorkspacesSection}
-            recentWorkspaceCount={recentWorkspaces.entries.length}
-            moveToRecent={recentWorkspacesSupported}
-            popoverSide="top"
-          />
-        </div>
+        {surface.folderless ? null : (
+          <div className="min-w-0 flex-[1_1_auto] max-w-[min(100%,34rem)] overflow-hidden">
+            <WorkspaceFolderSummaryControl
+              items={recentAwareWorkspaceRunItems}
+              readOnly={readOnly}
+              readOnlyNote={readOnlyNote}
+              bindingResolved={surface.bindingResolved}
+              addFolderPending={
+                folderActions.isPreparing || addFolderMutation.isPending
+              }
+              addFolderDisabled={bindingLocked}
+              addFolderDisabledReason={bindingLocked ? bindingLockNotice : null}
+              onAddFolder={addFoldersToOwnerBinding}
+              draftPending={
+                hasStagedFolderChanges || pendingRemovedPath !== null
+              }
+              onDiscardStaged={discardStagedFolders}
+              discardDisabled={commitRunPending || teardownCommitPending}
+              onEditEnvironment={handleEditEnvironment}
+              // Repository settings write the chat's checkout at once, which a
+              // cancelled edit could not take back.
+              environmentDisabledReason={
+                queueEditItemId === null ? null : QUEUE_EDIT_FOLDERS_FIXED_NOTE
+              }
+              refresh={summariesRefresh}
+              popoverTestId="workspace-rows-popover"
+              recentWorkspaces={recentWorkspacesSection}
+              recentWorkspaceCount={recentWorkspaces.entries.length}
+              moveToRecent={recentWorkspacesSupported}
+              popoverSide="top"
+            />
+          </div>
+        )}
       </div>
       <WorktreeScriptsDialog
         open={scriptsTarget !== null}

@@ -112,6 +112,14 @@ const h = vi.hoisted(() => {
   return state;
 });
 
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: () => assistant.task,
+}));
+
 const viewport = vi.hoisted(() => ({ phone: false }));
 vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
@@ -361,6 +369,7 @@ afterEach(() => {
   };
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   viewport.phone = false;
+  assistant.task = false;
 });
 
 /**
@@ -1056,6 +1065,19 @@ describe("AgentHoverTooltip host section", () => {
     await userEvent.click(screen.getByRole("button", { name: "Files" }));
 
     expect(h.setPanel).toHaveBeenCalledWith("tab-1", "file-tree");
+  });
+
+  it("leaves a sandbox host's Files button out in the assistant task, which has no File Tree", () => {
+    assistant.task = true;
+    h.sandboxes = [sandboxRow({})];
+    renderAgent({
+      hostId: "host-sbx",
+      ownerKind: "chat",
+      ownerHostUnreachable: false,
+    });
+
+    expect(screen.queryByRole("button", { name: "Files" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open terminal" })).toBeDefined();
   });
 
   describe("a task-only host's task files button, by the Artifacts panel", () => {
