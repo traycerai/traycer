@@ -120,6 +120,7 @@ import {
 import {
   forgetSentText,
   laterEdit,
+  laterText,
   laterTextReader,
   laterTextToSave,
   noteSavedText,
@@ -647,8 +648,6 @@ async function adoptChat(input: AdoptChatInput): Promise<void> {
       current.revision === draft.revision &&
       (later === null || handOverLaterText(draft, chatId, later))
     ) {
-      // A fork's chat opens on its source's messages, not on this one alone.
-      if (draft.fork !== null) closeSentDraft(draft.id);
       openChatInDraftTabs(input);
       return null;
     }
@@ -664,12 +663,24 @@ async function adoptChat(input: AdoptChatInput): Promise<void> {
           selection: null,
         });
   });
-  if (remaining === undefined) forgetSentText(draft.id);
+  if (remaining !== undefined) return;
+  // Another window removed the draft first, so the step above never ran here.
+  if (
+    hasDraftTile(draft) &&
+    useAuthStore.getState().profile?.userId === draft.userId
+  ) {
+    const later = laterText(draft.id);
+    if (later !== null) handOverLaterText(draft, chatId, later);
+    openChatInDraftTabs(input);
+  }
+  forgetSentText(draft.id);
 }
 
 /** Puts the chat in place of every tab that shows the draft. */
 function openChatInDraftTabs(input: AdoptChatInput): void {
   const { draft, chatId, title, ownerUserId, sessionHostId } = input;
+  // A fork's chat opens on its source's messages, not on this one alone.
+  if (draft.fork !== null) closeSentDraft(draft.id);
   const canvasStore = useEpicCanvasStore.getState();
   for (const [tabId, canvas] of Object.entries(canvasStore.canvasByTabId)) {
     if (!canvas || canvasStore.tabsById[tabId]?.epicId !== draft.epicId)

@@ -273,18 +273,25 @@ function reloadPage(rig: MountedTileRig): void {
   rig.reload();
 }
 
-/** Saves an edit that this window's store and box never hear of. */
-async function editInAnotherWindow(
+/** Writes the draft without this window's store and box hearing of it. */
+async function inAnotherWindow(
   draftId: string,
-  content: JsonContent,
+  write: (row: MountedTileRig["draft"]) => Promise<unknown>,
 ): Promise<void> {
   const seen = useChatDrafts.getState();
   const row = seen.get(draftId);
   if (row === undefined) throw new Error("expected the draft");
   await act(async () => {
-    await editChatDraft(row, { content });
+    await write(row);
     useChatDrafts.setState(seen, true);
   });
+}
+
+async function editInAnotherWindow(
+  draftId: string,
+  content: JsonContent,
+): Promise<void> {
+  await inAnotherWindow(draftId, (row) => editChatDraft(row, { content }));
 }
 
 function signInAnotherAccount(): void {
@@ -992,5 +999,23 @@ describe("ChatDraftTile after Send", () => {
     await draftRemoved(draft.id);
 
     expect(atRemoval).toEqual(["chat"]);
+  });
+
+  it("becomes its chat, with the later text, when another window removed the draft first", async () => {
+    const { draft, tabId, creates } = await sendWords();
+    await answerCreated(creates.answers[0], draft.chatId);
+    await inAnotherWindow(draft.id, (row) => changeChatDraft(row, () => null));
+    expect(tilesOf(tabId)).toEqual([
+      expect.objectContaining({ type: "chat-draft", id: draft.id }),
+    ]);
+
+    type(doc("typed after"));
+    chatArrives(draft.chatId);
+    await draftRemoved(draft.id);
+
+    expect(tilesOf(tabId)).toEqual([
+      expect.objectContaining({ type: "chat", id: draft.chatId }),
+    ]);
+    expect(composerContent(draft.chatId)).toEqual(doc("typed after"));
   });
 });
