@@ -50,11 +50,11 @@ Traycer on native Windows and Traycer inside WSL are separate hosts, each with i
 
 ## Tabs And Their Host
 
-Agents, terminals, files and diffs stay on the host where you opened them, even when Traycer connects to another host.
+Terminals, files and diffs stay on the host where you opened them, even when Traycer connects to another host. An agent stays on its host until you move it.
 
 | Tab | Behavior |
 |---|---|
-| **Agent** | An agent using the Message interface can move: yours to another computer that runs Personal, a team's to another of the team's hosts. If its host is offline, click **Change host** in its tab. An agent using the Terminal interface stays on its computer. |
+| **Agent** | An agent using the Message interface can move: yours to another computer that runs Personal, a team's to another of the team's hosts. If its host is offline, click **Change host** in its tab; an agent with no published messages can't move then. An agent using the Terminal interface stays on its computer. |
 | **Terminal** | Wait for the computer to reconnect. If the terminal is permanently closed, start a new one. |
 | **File preview** and **Git diff** | Load again when their host comes back online. |
 
