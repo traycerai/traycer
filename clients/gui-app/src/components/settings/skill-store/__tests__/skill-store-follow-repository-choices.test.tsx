@@ -2,7 +2,7 @@ import "../../../../../__tests__/test-browser-apis";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast, Toaster } from "sonner";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   mountTeamPage,
   poolSource,
@@ -44,6 +44,7 @@ import {
 } from "./follow-repository-test-support";
 
 afterEach(() => {
+  vi.useRealTimers();
   unmountSkillsPage();
 });
 

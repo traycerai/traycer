@@ -1,7 +1,7 @@
 import { alwaysAvailable } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
-/** The Sandboxes page's search entry. */
+/** The Sandboxes page's search entries: the page, and one on each tab's trigger. */
 export const SANDBOXES = defineSettingsSection("sandboxes", {
   page: {
     availableWhen: alwaysAvailable,
@@ -18,6 +18,48 @@ export const SANDBOXES = defineSettingsSection("sandboxes", {
       "idle",
       "automations",
       "agent sandbox",
+    ],
+  },
+  listTab: {
+    kind: "group",
+    search: { anchor: "sandboxes-tab-list" },
+    label: "Your sandboxes",
+    description: "Which sandboxes are awake, and what they cost.",
+    breadcrumb: "Sandboxes",
+    availableWhen: alwaysAvailable,
+    keywords: ["awake", "asleep", "running", "cost", "credits today"],
+  },
+  setupTab: {
+    kind: "group",
+    search: { anchor: "sandboxes-tab-setup" },
+    label: "Setup",
+    description: "The script and repositories new sandboxes are set up with.",
+    breadcrumb: "Sandboxes",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "sandbox setup",
+      "setup script",
+      "script",
+      "repositories",
+      "image",
+      "build",
+      "install",
+    ],
+  },
+  defaultsTab: {
+    kind: "group",
+    search: { anchor: "sandboxes-tab-defaults" },
+    label: "Defaults",
+    description: "The size and idle times a new sandbox starts with.",
+    breadcrumb: "Sandboxes",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "sandbox defaults",
+      "default size",
+      "vcpu",
+      "memory",
+      "suspend when idle",
+      "destroy after",
     ],
   },
 });

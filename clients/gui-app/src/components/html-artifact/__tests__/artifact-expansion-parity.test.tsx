@@ -136,7 +136,7 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
       },
       [ref],
     );
-    useGuestFramePressRelay(own);
+    useGuestFramePressRelay(useCallback(() => own.current, []));
     return <iframe ref={setRef} data-testid="frame" title="frame" />;
   },
 }));
