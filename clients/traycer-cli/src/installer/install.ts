@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { access, mkdir, readFile, rm, stat } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { arch as osArch, platform as osPlatform } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import {
   type HostInstallArch,
@@ -38,6 +38,7 @@ import {
   requireDiskRoom,
 } from "../store/disk-room";
 import {
+  damagedProgramError,
   extractHostSource,
   isCompressedArchive,
   resolveHostExecutable,
@@ -350,6 +351,7 @@ export interface StagedHostInstallSource {
   readonly archiveIsTemporary: boolean;
   // Absolute path, INSIDE `stagingDir`, to the resolved host executable.
   readonly executablePath: string;
+  readonly executableSha256: string;
   readonly version: string;
   readonly runtimeVersion: string | null;
   // A signed bundle and a download have the same record provenance.
@@ -443,15 +445,16 @@ export async function stageHostInstallSource(
 
   try {
     await opts.verifyMutationCapability();
-    const { executablePath, runtimeVersion } = await stageVerifiedSource({
-      environment: opts.environment,
-      archivePath: staging.archivePath,
-      targetDir: staging.stagingDir,
-      version: staging.version,
-      extractMessage: `extracting host archive into ${staging.stagingDir}`,
-      onProgress: opts.onProgress,
-      beforeExtract: opts.beforeExtract,
-    });
+    const { executablePath, executableSha256, runtimeVersion } =
+      await stageVerifiedSource({
+        environment: opts.environment,
+        archivePath: staging.archivePath,
+        targetDir: staging.stagingDir,
+        version: staging.version,
+        extractMessage: `extracting host archive into ${staging.stagingDir}`,
+        onProgress: opts.onProgress,
+        beforeExtract: opts.beforeExtract,
+      });
     if (plan.kind === "bundled" && runtimeVersion !== plan.descriptor.version) {
       throw cliError({
         code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
@@ -475,6 +478,7 @@ export async function stageHostInstallSource(
       archivePath: staging.archivePath,
       archiveIsTemporary: staging.archiveIsTemporary,
       executablePath,
+      executableSha256,
       version: staging.version,
       runtimeVersion,
       acquiredFromLocalSource: plan.kind !== "registry",
@@ -555,6 +559,9 @@ export interface StageVerifiedSourceOptions {
 export interface StageVerifiedSourceResult {
   // Absolute path, INSIDE `targetDir`, to the resolved host executable.
   readonly executablePath: string;
+  // The archive's own checksum of it, which the file on the disk was found to
+  // have. Only a source that is no archive leaves the file to speak for itself.
+  readonly executableSha256: string;
   // The archive's own build stamp - the same value the running host will
   // publish in pid.json. The sidecar sits beside the executable (the build
   // emits it into the runtime dir root), so the read is anchored there
@@ -587,7 +594,7 @@ export async function stageVerifiedSource(
     totalBytes: null,
     workUnits: null,
   });
-  await extractHostSource({
+  const archivedSha256 = await extractHostSource({
     source: opts.archivePath,
     targetDir: opts.targetDir,
     onEntry: createExtractHeartbeat({
@@ -601,10 +608,17 @@ export async function stageVerifiedSource(
     opts.targetDir,
     osPlatform(),
   );
+  const executableSha256 = await hashFileSha256(executablePath, null);
+  if (
+    archivedSha256 !== null &&
+    archivedSha256.get(resolve(executablePath)) !== executableSha256
+  ) {
+    throw damagedProgramError(executablePath);
+  }
   const runtimeVersion = await readExtractedRuntimeVersion(
     dirname(executablePath),
   );
-  return { executablePath, runtimeVersion };
+  return { executablePath, executableSha256, runtimeVersion };
 }
 
 // Best-effort cleanup for a staged source the caller decided not to
@@ -696,6 +710,7 @@ export async function commitHostInstallSource(
       environment: opts.environment,
       sourceDir: opts.staged.stagingDir,
       executablePath: opts.staged.executablePath,
+      executableSha256: opts.staged.executableSha256,
       version: opts.staged.version,
       runtimeVersion: opts.staged.runtimeVersion,
       acquiredFromLocalSource: opts.staged.acquiredFromLocalSource,
@@ -849,6 +864,9 @@ export interface CommitInstallFromSourceOptions {
   readonly sourceDir: string;
   // Absolute path, INSIDE `sourceDir`, to the resolved host executable.
   readonly executablePath: string;
+  // The checksum it was staged with, or null for a stage whose record is older
+  // than the field.
+  readonly executableSha256: string | null;
   readonly version: string;
   readonly runtimeVersion: string | null;
   readonly acquiredFromLocalSource: boolean;
@@ -1113,7 +1131,8 @@ export async function commitInstallFromSource(
   // signed archive from which the source tree was extracted.  The record is
   // written inside that same source tree before the atomic swap, binding the
   // digest and bytes to one promoted generation.
-  const executableSha256 = await hashFileSha256(opts.executablePath, null);
+  const executableSha256 =
+    opts.executableSha256 ?? (await hashFileSha256(opts.executablePath, null));
   const record: HostInstallRecord = {
     installId: randomUUID(),
     version: opts.version,

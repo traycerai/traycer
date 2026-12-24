@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -11,11 +12,14 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { platform as osPlatform } from "node:os";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { c as tarCreate } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -677,6 +681,89 @@ describe("downloadAndStageHost", () => {
       expect(snapshotTree(installDirFor(ENV))).toEqual(installed);
     },
   );
+
+  it.each([
+    {
+      damage: "cut short",
+      apply: (program: string) => truncateSync(program, 1),
+      message: "(1 of ",
+    },
+    {
+      damage: "changed without a change of its length",
+      apply: (program: string) =>
+        writeFileSync(program, readFileSync(program).fill("#", 0, 1)),
+      message: "is not the one in the archive",
+    },
+  ])(
+    "stages nothing when the unpacked program is $damage before its checksum is taken",
+    async ({ apply, message }) => {
+      await writeInstall("1.0.0", {});
+      const realOpen = fsPromises.open;
+      let damaged = false;
+      const open = vi
+        .spyOn(fsPromises, "open")
+        .mockImplementation(async (path, flags, mode) => {
+          const handle = await realOpen(path, flags, mode);
+          if (!damaged && basename(String(path)) === executableBasename()) {
+            damaged = true;
+            const close = handle.close.bind(handle);
+            handle.close = async () => {
+              await close();
+              apply(String(path));
+            };
+          }
+          return handle;
+        });
+
+      try {
+        await expect(
+          downloadAndStageHost({
+            environment: ENV,
+            versionRequest: null,
+            automatic: false,
+            onProgress: noopProgress,
+            registryClient: compressedArchiveClient("1.5.0"),
+            onWillDownload: null,
+            // From here on, the next file opened is the one being unpacked. The
+            // library imports `open` by name; this hands it the stand-in.
+            beforeExtract: async () => syncBuiltinESMExports(),
+            ownAttempt: null,
+          }),
+        ).rejects.toMatchObject({
+          code: "E_HOST_INSTALL_FAILED",
+          message: expect.stringContaining(message),
+        });
+      } finally {
+        open.mockRestore();
+        syncBuiltinESMExports();
+      }
+
+      expect(damaged).toBe(true);
+      expect(existsSync(stagedDirFor(ENV))).toBe(false);
+    },
+  );
+
+  it("stages a compressed download with the checksum of its program", async () => {
+    await writeInstall("1.0.0", {});
+
+    await downloadAndStageHost({
+      environment: ENV,
+      versionRequest: null,
+      automatic: false,
+      onProgress: noopProgress,
+      registryClient: compressedArchiveClient("1.5.0"),
+      onWillDownload: null,
+      beforeExtract: async () => {},
+      ownAttempt: null,
+    });
+
+    expect(await readHostStagedRecordAt(stagedDirFor(ENV))).toMatchObject({
+      version: "1.5.0",
+      executableSha256: createHash("sha256")
+        .update(readFileSync(join(stagedDirFor(ENV), executableBasename())))
+        .digest("hex"),
+    });
+  });
 
   it("throws E_HOST_NOT_INSTALLED when no host is installed", async () => {
     const client = fakeRegistryClient({

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -576,6 +577,55 @@ describe("applyHost", () => {
         expect((await readHostInstallRecord(ENV))?.version).toBe(version);
       },
     );
+  });
+
+  describe("with the checksum its program was staged with", () => {
+    const attested = createHash("sha256").update("binary").digest("hex");
+
+    async function applyStaged(
+      onWillCommitStaged: (stagedVersion: string) => Promise<void>,
+    ) {
+      return applyHost({
+        environment: ENV,
+        command: "host apply",
+        force: false,
+        noService: false,
+        expectedStageFingerprint: null,
+        onProgress: () => {},
+        onWillCommitStaged,
+      });
+    }
+
+    it("refuses a program that has changed since, with the host still running, and removes the update", async () => {
+      const installed = await writeInstall("1.0.0", {});
+      await writeStaged("2.0.0", { executableSha256: attested });
+      writeFileSync(join(stagedDirFor(ENV), "traycer-host"), "binarz");
+      const onWillCommitStaged = vi.fn(async () => undefined);
+
+      await expect(applyStaged(onWillCommitStaged)).rejects.toMatchObject({
+        code: "E_HOST_INSTALL_FAILED",
+        message: expect.stringContaining("'traycer-host'"),
+      });
+
+      expect(onWillCommitStaged).not.toHaveBeenCalled();
+      expect(mocks.lifecycleCalls).toHaveLength(0);
+      expect(existsSync(stagedDirFor(ENV))).toBe(false);
+      expect(await readHostInstallRecord(ENV)).toEqual(installed);
+    });
+
+    it("installs with that checksum, not with one of what the disk holds by then", async () => {
+      await writeInstall("1.0.0", {});
+      await writeStaged("2.0.0", { executableSha256: attested });
+
+      await applyStaged(async () => {
+        writeFileSync(join(stagedDirFor(ENV), "traycer-host"), "binarz");
+      });
+
+      expect(await readHostInstallRecord(ENV)).toMatchObject({
+        version: "2.0.0",
+        executableSha256: attested,
+      });
+    });
   });
 
   it("no-ops when nothing is staged", async () => {

@@ -1,5 +1,5 @@
 import { execFile, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
@@ -33,11 +33,18 @@ function crc32(buf: Buffer): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
+interface PackedFile {
+  readonly name: string;
+  readonly data: string;
+}
+
+function sha256(data: string): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
 // Build a minimal ZIP archive whose entry names are exactly the given ones
 // (no normalisation), with the supplied stored (uncompressed) content.
-function buildZip(
-  files: readonly { readonly name: string; readonly data: string }[],
-): Buffer {
+function buildZip(files: readonly PackedFile[]): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
@@ -391,16 +398,67 @@ describe("extractHostSource (files that were not written)", () => {
     await tarAppend({ file: archive, cwd: sourceDir }, ["traycer-host"]);
     const targetDir = mkdtempSync(join(scratchRoot, "tgt-"));
 
-    await extractHostSource({
+    const checksums = await extractHostSource({
       source: archive,
       targetDir,
       onEntry: () => undefined,
     });
 
-    expect(await readFile(join(targetDir, "traycer-host"), "utf8")).toBe(
-      "later\n",
-    );
+    const program = join(targetDir, "traycer-host");
+    expect(await readFile(program, "utf8")).toBe("later\n");
+    expect(checksums).toEqual(new Map([[program, sha256("later\n")]]));
   });
+
+  // Longer than one read, so that the order of the parts counts.
+  it.each([
+    {
+      format: "tar",
+      pack: async (folder: string, files: readonly PackedFile[]) => {
+        const archive = join(folder, "programs.tar.gz");
+        await tarCreate(
+          { file: archive, cwd: folder, gzip: true },
+          files.map(({ name }) => name),
+        );
+        return archive;
+      },
+    },
+    {
+      format: "zip",
+      pack: async (folder: string, files: readonly PackedFile[]) => {
+        const archive = join(folder, "programs.zip");
+        writeFileSync(archive, buildZip(files));
+        return archive;
+      },
+    },
+  ])(
+    "takes the checksum of each host program from the $format",
+    async ({ pack }) => {
+      const folder = mkdtempSync(join(scratchRoot, "src-"));
+      const files = [
+        { name: "traycer-host", data: randomBytes(2_000_000).toString("hex") },
+        { name: "release/traycer-host.exe", data: "for Windows" },
+        { name: "release/addon.node", data: "addon" },
+      ];
+      mkdirSync(join(folder, "release"));
+      for (const { name, data } of files)
+        writeFileSync(join(folder, name), data);
+      const targetDir = mkdtempSync(join(scratchRoot, "tgt-"));
+
+      const checksums = await extractHostSource({
+        source: await pack(folder, files),
+        targetDir,
+        onEntry: () => undefined,
+      });
+
+      expect(checksums).toEqual(
+        new Map(
+          files
+            .slice(0, 2)
+            .map(({ name, data }) => [join(targetDir, name), sha256(data)]),
+        ),
+      );
+    },
+  );
 
   it("accepts a complete zip with folders and files", async () => {
     const archive = join(scratchRoot, "complete.zip");

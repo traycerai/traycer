@@ -63,7 +63,6 @@ import {
   flushRename,
   flushTree,
 } from "./flush-tree";
-import { hashFileSha256 } from "./sha256";
 import { installedFloorVersion } from "../host/store-format-floor";
 import { concludeDeliveredInterruptedAttempt } from "../host/update-delivered-close";
 import { refuseOlderHostWhileDataMoved } from "./moved-data-root-guard";
@@ -640,20 +639,20 @@ export async function downloadAndStageHostInSegment(
     // drift. The temp dir is created HERE and not inside it: the two paths
     // own their temps in different cleanup scopes (this one's `finally`
     // below, the other one's `catch`).
-    const { executablePath, runtimeVersion } = await stageVerifiedSource({
-      environment: opts.environment,
-      archivePath: verified.archivePath,
-      targetDir: tempPath,
-      version: entry.version,
-      extractMessage: `extracting host ${entry.version}`,
-      onProgress: opts.onProgress,
-      beforeExtract: opts.beforeExtract,
-    });
+    const { executablePath, executableSha256, runtimeVersion } =
+      await stageVerifiedSource({
+        environment: opts.environment,
+        archivePath: verified.archivePath,
+        targetDir: tempPath,
+        version: entry.version,
+        extractMessage: `extracting host ${entry.version}`,
+        onProgress: opts.onProgress,
+        beforeExtract: opts.beforeExtract,
+      });
     // The archive digest proves the fetched source.  Recovery also needs the
     // digest of the exact executable extracted from that verified archive,
     // so a stable but replaced staged file cannot be mistaken for a resumable
     // target generation.
-    const executableSha256 = await hashFileSha256(executablePath, null);
     const stagedRecord: HostStagedRecord = {
       schemaVersion: HOST_STAGED_RECORD_SCHEMA_VERSION,
       stageId: randomUUID(),

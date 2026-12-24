@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import type { PathLike, RmOptions } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -94,8 +94,9 @@ vi.mock("../extract", async (importOriginal) => {
     extractHostSource: async (
       opts: Parameters<typeof actual.extractHostSource>[0],
     ) => {
-      await actual.extractHostSource(opts);
+      const archivedSha256 = await actual.extractHostSource(opts);
       if (mocks.unpackFailure !== null) throw mocks.unpackFailure;
+      return archivedSha256;
     },
   };
 });
@@ -479,6 +480,7 @@ type CommitSourceOptions = Parameters<
 type CommitDefaultedOptions =
   | "verifyMutationCapability"
   | "onWillSwap"
+  | "executableSha256"
   | "targetRegistryEntry";
 const commitInstallFromSource = (
   options: Omit<CommitSourceOptions, CommitDefaultedOptions> &
@@ -489,6 +491,7 @@ const commitInstallFromSource = (
     verifyMutationCapability:
       options.verifyMutationCapability ?? testMutationVerifier,
     onWillSwap: options.onWillSwap ?? null,
+    executableSha256: options.executableSha256 ?? null,
     targetRegistryEntry: options.targetRegistryEntry ?? null,
   });
 type StageSourceOptions = Parameters<typeof stageHostInstallSourceRaw>[0];
@@ -2879,12 +2882,16 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
   function freshStagedSource(version: string): StagedHostInstallSource {
     const stagingDir = join(sandboxRoot, `fresh-staged-${version}`);
     writeLocalHostSource(stagingDir, version);
+    const executablePath = join(stagingDir, "traycer-host");
     return {
       stagingDir,
       archivePath: join(stagingDir, "archive.tar.gz"),
       archiveIsTemporary: false,
       acquiredFromLocalSource: true,
-      executablePath: join(stagingDir, "traycer-host"),
+      executablePath,
+      executableSha256: createHash("sha256")
+        .update(readFileSync(executablePath))
+        .digest("hex"),
       version,
       runtimeVersion: null,
       source: { kind: "local-file", value: stagingDir },
