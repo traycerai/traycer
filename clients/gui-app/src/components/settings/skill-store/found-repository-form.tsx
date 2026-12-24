@@ -123,6 +123,7 @@ export function FoundRepositoryForm(props: {
           />
           <RepositoryNotes
             found={found}
+            follows={follows}
             followedAlready={followedAlready}
             importIsFull={!follows && importIsFull(skills, ticked)}
           />
@@ -289,10 +290,16 @@ function FoundLine(props: {
 
 function RepositoryNotes(props: {
   readonly found: SkillRepositoryFound;
+  readonly follows: boolean;
   readonly followedAlready: boolean;
   readonly importIsFull: boolean;
 }): ReactNode {
-  const { source, truncated } = props.found;
+  const { source, skills, truncated } = props.found;
+  // A repository followed already has its own line for why nothing is left to add.
+  const allHere =
+    !props.followedAlready &&
+    !truncated &&
+    skills.every(({ alreadyHere }) => alreadyHere);
   return (
     <>
       {source.refKind === "pinned" ? (
@@ -303,6 +310,12 @@ function RepositoryNotes(props: {
       {props.followedAlready ? (
         <p className="text-ui-xs text-muted-foreground wrap-anywhere">
           {source.label} is followed already. Its new skills come by themselves.
+        </p>
+      ) : null}
+      {allHere ? (
+        <p className="text-ui-xs text-muted-foreground">
+          All its skills are here already.
+          {props.follows ? " Remove them first to follow it." : null}
         </p>
       ) : null}
       {truncated ? (
