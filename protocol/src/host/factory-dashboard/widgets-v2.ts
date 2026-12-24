@@ -11,7 +11,6 @@ import {
   factoryCustomWidgetVariant,
   factoryWidgetFields,
   factoryWorkWidgetVariant,
-  FACTORY_DASHBOARD_WIDGETS_MAX,
   FACTORY_ITEMS_WIDGET_LIMIT_MAX,
   type FactoryWidget,
 } from "@traycer/protocol/host/factory-dashboard/widgets";
@@ -289,6 +288,14 @@ export const factoryWidgetReadSchemaV2 = lazySchema(() =>
 );
 
 /**
+ * How many widgets a reader takes in one list of a tab. Above the
+ * `FACTORY_DASHBOARD_WIDGETS_MAX` a person or an agent may save
+ * (`too_many_widgets`): a Work tab saved before tabs keeps its overrides of
+ * defaults Work no longer has, and can resolve to more.
+ */
+export const FACTORY_DASHBOARD_WIDGETS_READ_MAX = 40;
+
+/**
  * A tab's widgets as a reader receives them. A widget whose source this
  * reader does not know is left out on its own; the rest of the tab parses.
  * Writers validate with `factoryWidgetSchemaV2`.
@@ -296,7 +303,7 @@ export const factoryWidgetReadSchemaV2 = lazySchema(() =>
 export const factoryWidgetListSchemaV2 = lazySchema(() =>
   z
     .array(factoryWidgetReadSchemaV2)
-    .max(FACTORY_DASHBOARD_WIDGETS_MAX)
+    .max(FACTORY_DASHBOARD_WIDGETS_READ_MAX)
     .transform((widgets) => widgets.filter(isKnownFactoryWidgetV2)),
 );
 
@@ -358,8 +365,14 @@ export function factoryWidgetV1FromV2(
       if (widget.visualization !== "table" || widget.query.state !== null) {
         return null;
       }
-      const { kinds, labels, limit } = widget.query;
-      return { ...widget, query: { kinds, labels, limit } };
+      const { kinds, labels, limit, sortBy } = widget.query;
+      // `@1` lists by last update, which a title given to a list by delivery
+      // would misname; its default title says what it shows there.
+      return {
+        ...widget,
+        title: sortBy === "delivered" ? null : widget.title,
+        query: { kinds, labels, limit },
+      };
     }
     case "agents":
     case "sandboxes":

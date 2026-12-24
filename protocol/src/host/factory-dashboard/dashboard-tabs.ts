@@ -9,6 +9,7 @@ import {
   FACTORY_DASHBOARD_WIDGETS_MAX,
 } from "@traycer/protocol/host/factory-dashboard/widgets";
 import {
+  FACTORY_DASHBOARD_WIDGETS_READ_MAX,
   factoryWidgetListSchemaV2,
   factoryWidgetReadSchemaV2,
   factoryWidgetRecordSchemaV2,
@@ -65,7 +66,7 @@ export const factoryDashboardTabSchema = lazySchema(() =>
       effective: factoryWidgetListSchemaV2,
       overriddenWidgetIds: z
         .array(factoryWidgetIdSchema)
-        .max(FACTORY_DASHBOARD_WIDGETS_MAX),
+        .max(FACTORY_DASHBOARD_WIDGETS_READ_MAX),
     })
     .superRefine((tab, ctx) => {
       if (tab.builtIn !== isFactoryBuiltInTabId(tab.tabId)) {
