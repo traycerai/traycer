@@ -41,8 +41,7 @@ import { NEW_FOLLOWED_SKILL_OPTIONS } from "./skill-dialog-words";
 import { SkillModeSelect } from "./skill-mode-select";
 import {
   repositoryName,
-  repositoryNameWithFolder,
-  repositoryRef,
+  repositoryNameAmong,
   takesPullRequests,
 } from "./skill-repository";
 
@@ -155,13 +154,14 @@ function nameAmong(
   offered: readonly SkillRepository[],
   repository: SkillRepository,
 ): string {
-  const isShared = (nameOf: (one: SkillRepository) => string): boolean =>
-    offered.filter((other) => nameOf(other) === nameOf(repository)).length > 1;
-  if (!isShared(repositoryName)) return repositoryName(repository);
-  const withFolder = repositoryNameWithFolder(repository);
-  return isShared(repositoryNameWithFolder)
-    ? `${withFolder} · ${repositoryRef(repository)}`
-    : withFolder;
+  const shared = offered.some(
+    (other) =>
+      other.sourceId !== repository.sourceId &&
+      repositoryName(other) === repositoryName(repository),
+  );
+  return shared
+    ? repositoryNameAmong(offered, repository)
+    : repositoryName(repository);
 }
 
 function raisedIn(

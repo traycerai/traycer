@@ -25,6 +25,7 @@ import type {
 import {
   isFollowed,
   repositoryLink,
+  repositoryNameAmong,
   repositoryNameWithFolder,
   repositoryRead,
   repositoryRef,
@@ -52,6 +53,7 @@ export function SkillRepositoriesSettings(props: {
           key={repository.sourceId}
           environmentId={props.environmentId}
           repository={repository}
+          name={repositoryNameAmong(props.repositories, repository)}
           reviewer={list.reviewer}
           followed={isFollowed(repository, props.repositories)}
           takesNewSkills={list.newSkillsIn?.sourceId === repository.sourceId}
@@ -65,6 +67,8 @@ export function SkillRepositoriesSettings(props: {
 function RepositoryRow(props: {
   readonly environmentId: string;
   readonly repository: SkillRepository;
+  /** What tells it apart from the other rows. */
+  readonly name: string;
   readonly reviewer: boolean;
   /** By this row, or by another one beside an earlier import. */
   readonly followed: boolean;
@@ -98,6 +102,7 @@ function RepositoryRow(props: {
           <RepositoryActions
             environmentId={props.environmentId}
             repository={repository}
+            name={props.name}
             takesNewSkills={props.takesNewSkills}
           />
         ) : null
@@ -199,11 +204,11 @@ function RepositoryMark(props: {
 function RepositoryActions(props: {
   readonly environmentId: string;
   readonly repository: SkillRepository;
+  readonly name: string;
   readonly takesNewSkills: boolean;
 }): ReactNode {
-  const { environmentId, repository } = props;
+  const { environmentId, repository, name } = props;
   const { sourceId, follow } = repository;
-  const name = repositoryNameWithFolder(repository);
   const check = useSkillRepositoryCheck(environmentId, { sourceId, name });
   const busy = useSkillRepositoryBusy(sourceId);
   const [stopping, setStopping] = useState(false);
@@ -241,6 +246,7 @@ function RepositoryActions(props: {
         <StopFollowingDialog
           environmentId={environmentId}
           repository={repository}
+          name={name}
           takesNewSkills={props.takesNewSkills}
           openedBy={menuButton}
           onClose={() => setStopping(false)}

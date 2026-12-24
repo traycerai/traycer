@@ -553,6 +553,33 @@ describe("the row's menu button", () => {
 });
 
 describe("Stop following", () => {
+  it("names the branch, on the button and in the question, where two branches of one repository are followed", async () => {
+    const shell = shellWith([
+      writableRepository(),
+      { ...writableRepository(), sourceId: "repo-next", ref: "next" },
+      readOnlyRepository(),
+    ]);
+    await openSettings(shell, "admin");
+    const user = userEvent.setup();
+    expect(
+      screen
+        .getAllByRole("button", { name: /^More actions for/ })
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual([
+      "More actions for acme/skills · main",
+      "More actions for acme/skills · next",
+      "More actions for acme/handbook",
+    ]);
+
+    const dialog = await askToStop(user, "acme/skills · next");
+    await user.click(confirmStop(dialog));
+
+    await findNotice("Stopped following acme/skills · next.");
+    expect(
+      shell.callsTo("repository/stop").map(({ body }) => body.sourceId),
+    ).toEqual(["repo-next"]);
+  });
+
   it.each([
     {
       asked: "a repository new skills do not go to",
