@@ -83,7 +83,11 @@ function mountMenu(snapshotLoaded: boolean): void {
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
         <EpicSessionContext value={handle}>
-          <TaskPanelMoreMenu epicId={EPIC_ID} tabId={TAB_ID} />
+          <TaskPanelMoreMenu
+            epicId={EPIC_ID}
+            tabId={TAB_ID}
+            renderTaskItems={null}
+          />
         </EpicSessionContext>
       </TooltipProvider>
     </QueryClientProvider>,

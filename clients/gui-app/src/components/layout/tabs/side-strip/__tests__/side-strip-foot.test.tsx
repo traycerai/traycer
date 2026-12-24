@@ -13,6 +13,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -331,6 +332,31 @@ describe("SideStripFoot", () => {
       screen.getByTestId("side-strip-host-health").getAttribute("data-health"),
     ).toBe("ready");
   });
+
+  it.each([false, true])(
+    "keeps Drafts out of the account menu, beside the tasks instead (collapsed: %s)",
+    async (collapsed) => {
+      useSideTabStripStore.setState({ collapsed });
+      renderStrip();
+      await screen.findByTestId("side-tab-strip");
+
+      expect(screen.getByRole("button", { name: "Drafts" })).toBeTruthy();
+      fireEvent.keyDown(screen.getByTestId("user-menu-trigger"), {
+        key: "Enter",
+      });
+      const menu = await screen.findByTestId("user-menu-content");
+      expect(
+        within(menu)
+          .getAllByRole("menuitem")
+          .map((item) => item.dataset.testid),
+      ).toEqual([
+        "user-menu-manage-hosts",
+        "user-menu-app-settings",
+        "user-menu-manage-subscription",
+        "user-menu-sign-out",
+      ]);
+    },
+  );
 
   it("keeps the pool label out of the real side strip while the pool serves", async () => {
     renderStrip();

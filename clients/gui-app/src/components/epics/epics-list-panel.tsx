@@ -308,8 +308,7 @@ export function PickerEpicsListPanel(
   const update = useCallback((patch: HistorySearchPatch) => {
     setSearch((previous) => patchHistorySearch(previous, patch));
   }, []);
-  const clear = useCallback(() => setSearch(DEFAULT_HISTORY_SEARCH), []);
-  const historySearch: HistorySearchController = { search, update, clear };
+  const historySearch: HistorySearchController = { search, update };
   return (
     <EpicsListPanelBody
       {...props}
@@ -459,22 +458,13 @@ function useHistoryDeleteConfirmation(
 
 /**
  * Not for a query alone, which its field clears, nor beside the same thing
- * under "No tasks match". Neither of those resets a sort the person chose, so
- * with one there is still something left for this to clear.
+ * under "No tasks match".
  */
-function offersClearAll(
+function offersClear(
   search: HistorySearchState,
   noMatchClears: HistoryNoMatchClear,
 ): boolean {
-  if (!hasActiveHistoryFilters(search)) return false;
-  return (
-    search.sortExplicit ||
-    hasActiveHistoryFilters({
-      ...search,
-      ...(noMatchClears === "filters" ? NO_HISTORY_FILTERS : {}),
-      query: "",
-    })
-  );
+  return noMatchClears !== "filters" && hasActiveHistoryTaskFilters(search);
 }
 
 function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
@@ -486,7 +476,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   // stable functions directly lets the compiler memoize the handlers, so
   // PanelChromeBar / PanelSearchInput / EpicsSortMenu bail unless their own
   // data actually changes.
-  const { search, update: updateSearch, clear: clearSearch } = historySearch;
+  const { search, update: updateSearch } = historySearch;
   const openInNewWindowFlow = useHistoryOpenInNewWindowFlow();
   const openEpicIds = useEpicCanvasStore(
     useShallow((state) =>
@@ -1252,11 +1242,13 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     />
   ) : null;
   const controls: HistoryTaskControlsProps = {
-    // The whole search: the query and the sort with the filters. The filter
-    // menu's own Clear filters is the one that keeps them.
+    // The query with the filters; the sort stays, as its own menu shows it.
+    // The filter menu's own Clear filters is the one that keeps the query.
     filters: {
-      active: offersClearAll({ ...search, sort }, noMatchClears),
-      onClear: clearSearch,
+      active: offersClear(search, noMatchClears),
+      onClear: () => {
+        updateSearch({ ...NO_HISTORY_FILTERS, query: "" });
+      },
     },
     showSelection: selectionEnabled,
     selection: selectionMode

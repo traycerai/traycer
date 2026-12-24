@@ -20,7 +20,7 @@ import type { TabRef } from "@/stores/tabs/types";
 export const TAB_SPLIT_COMMANDS = {
   add: {
     id: "add",
-    label: "Add tab to new split view",
+    label: "Split with…",
   },
   pair: {
     id: "pair",

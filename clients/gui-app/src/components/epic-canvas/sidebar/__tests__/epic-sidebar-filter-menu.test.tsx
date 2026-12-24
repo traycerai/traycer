@@ -19,14 +19,7 @@ afterEach(() => {
 
 describe("<ArtifactFilterMenu />", () => {
   function renderMenu(): void {
-    render(
-      <ArtifactFilterMenu
-        epicId={EPIC_ID}
-        tabId={TAB_ID}
-        onMarkAllRead={() => undefined}
-        markAllReadDisabled={false}
-      />,
-    );
+    render(<ArtifactFilterMenu epicId={EPIC_ID} tabId={TAB_ID} />);
   }
 
   it("summarizes active clauses on its persistent trigger", () => {
@@ -56,6 +49,7 @@ describe("<ArtifactFilterMenu />", () => {
     expect(screen.getByText("Type")).toBeTruthy();
     expect(screen.getByText("Read state")).toBeTruthy();
     expect(screen.queryByText("Collapse all")).toBeNull();
+    expect(screen.queryByText("Mark all as read")).toBeNull();
 
     const orderingRow = screen
       .getByText("Ordering")

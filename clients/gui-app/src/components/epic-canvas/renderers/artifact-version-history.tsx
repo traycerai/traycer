@@ -8,6 +8,7 @@ import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-re
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
+  ChevronRightIcon,
   HistoryIcon,
   InfoIcon,
   Maximize2Icon,
@@ -1011,15 +1012,32 @@ function phoneFormatChanged(
   );
 }
 
-function startsVersionDay(
-  day: string,
+/**
+ * The rows of the version list. On the desktop, consecutive autosaves of one
+ * day share a row; every other version has its own, and so does the newest,
+ * whatever saved it.
+ */
+function groupVersions(
   entries: readonly ArtifactVersionObservationEntry[],
-  index: number,
-): boolean {
-  const previousEntry = index === 0 ? undefined : entries.at(index - 1);
-  return (
-    previousEntry === undefined || day !== dayLabel(previousEntry.capturedAt)
-  );
+  phone: boolean,
+): readonly (readonly ArtifactVersionObservationEntry[])[] {
+  const groups: ArtifactVersionObservationEntry[][] = [];
+  entries.forEach((entry, index) => {
+    const run = groups.at(-1);
+    const previous = run?.at(-1);
+    if (
+      !phone &&
+      index > 1 &&
+      entry.provenance.kind === "system" &&
+      previous?.provenance.kind === "system" &&
+      dayLabel(previous.capturedAt) === dayLabel(entry.capturedAt)
+    ) {
+      run?.push(entry);
+    } else {
+      groups.push([entry]);
+    }
+  });
+  return groups;
 }
 
 function VersionObservationList(props: {
@@ -1030,110 +1048,197 @@ function VersionObservationList(props: {
   readonly onOpenChat: (chatId: string) => void;
 }): ReactNode {
   const phone = useIsMobileViewport();
-  const viewerId = useAuthStore((state) => state.profile?.userId ?? null);
-  return props.entries.map((entry, index) => {
-    const provenanceLabel = versionProvenanceLabel(
-      entry.provenance,
-      phone,
-      viewerId,
-    );
-    const olderEntry = props.entries.at(index + 1);
-    const badges: {
-      text: string;
-      variant: "info" | "destructive" | "success";
-    }[] = [];
-    const formatChanged = phoneFormatChanged(phone, entry, olderEntry);
-    if (entry.degraded) {
-      badges.push({
-        text: "Body only — images missing",
-        variant: "destructive",
-      });
-    }
-    if (props.outcome?.observationId === entry.observationId) {
-      switch (props.outcome.status) {
-        case "clean":
-          badges.push({ text: "Restored", variant: "success" });
-          break;
-        case "renormalized":
-          badges.push({
-            text: "re-normalized by a newer editor version — review",
-            variant: "info",
-          });
-          break;
-        case "degraded":
-          badges.push({
-            text: "Restored with missing image content",
-            variant: "destructive",
-          });
-          break;
-      }
-    }
-    const capturedAt = ACCESSIBLE_CAPTURED_AT_FORMATTER.format(
-      entry.capturedAt,
-    );
-    const versionName = [
-      provenanceLabel,
-      formatCapturedTime(entry.capturedAt),
-      ...(formatChanged ? ["Saved in a different format"] : []),
-      ...badges.map((badge) => badge.text),
-      capturedAt,
-    ].join(", ");
-    const chatName =
-      entry.provenance.kind === "agent"
-        ? `${entry.provenance.chatTitle?.trim() || "Untitled agent"}, ${capturedAt}`
-        : undefined;
-    const day = dayLabel(entry.capturedAt);
-    const showDay = startsVersionDay(day, props.entries, index);
+  // Every version of each open run, so a run stays open when a refresh or an
+  // older page changes where it starts or ends.
+  const [openIds, setOpenIds] = useState<ReadonlySet<string>>(new Set());
+  const groups = groupVersions(props.entries, phone);
+  return groups.map((group, index) => {
+    const day = dayLabel(group[0].capturedAt);
+    const previous = index === 0 ? undefined : groups[index - 1].at(-1);
+    const open = group.some((entry) => openIds.has(entry.observationId));
+    const rows = group.map((entry) => (
+      <VersionObservationRow
+        key={entry.observationId}
+        entry={entry}
+        phone={phone}
+        formatChanged={phoneFormatChanged(
+          phone,
+          entry,
+          props.entries.at(index + 1),
+        )}
+        selected={props.selectedId === entry.observationId}
+        outcome={
+          props.outcome?.observationId === entry.observationId
+            ? props.outcome.status
+            : null
+        }
+        onSelect={props.onSelect}
+        onOpenChat={props.onOpenChat}
+      />
+    ));
     return (
-      <div key={entry.observationId}>
-        {showDay ? (
+      <div key={group[0].observationId}>
+        {previous === undefined || day !== dayLabel(previous.capturedAt) ? (
           <p className="sticky top-0 z-1 border-b bg-background px-3 py-1.5 text-ui-xs font-medium text-muted-foreground">
             {day}
           </p>
         ) : null}
-        <div
-          className={cn(
-            "border-b border-l-2 border-l-transparent transition-colors hover:bg-foreground/5",
-            props.selectedId === entry.observationId &&
-              "border-l-primary bg-foreground/8",
-          )}
-        >
-          <button
-            type="button"
-            aria-label={versionName}
-            data-testid={`artifact-version-observation-${entry.observationId}`}
-            onClick={() => props.onSelect(entry.observationId)}
-            className="w-full px-3 py-2.5 text-left"
-          >
-            <span className="flex items-baseline justify-between gap-2">
-              <span className="text-ui-sm font-medium">{provenanceLabel}</span>
-              <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
-                {formatCapturedTime(entry.capturedAt)}
-              </span>
-            </span>
-            {formatChanged ? (
-              <span className="mt-1 block truncate text-ui-xs text-muted-foreground">
-                Saved in a different format
-              </span>
-            ) : null}
-            <span className="mt-1.5 flex flex-wrap gap-1 empty:hidden">
-              {badges.map((badge) => (
-                <Badge key={badge.text} variant={badge.variant}>
-                  {badge.text}
-                </Badge>
-              ))}
-            </span>
-          </button>
-          <ObservationProvenanceDetail
-            chatAccessibleName={chatName}
-            provenance={entry.provenance}
-            onOpenChat={props.onOpenChat}
-            phone={phone}
-          />
-        </div>
+        {group.length === 1 ? (
+          rows
+        ) : (
+          <>
+            <AutosaveRunRow
+              run={group}
+              open={open}
+              onToggle={() => {
+                setOpenIds((current) => {
+                  const next = new Set(current);
+                  for (const entry of group) {
+                    if (open) next.delete(entry.observationId);
+                    else next.add(entry.observationId);
+                  }
+                  return next;
+                });
+              }}
+            />
+            {open ? <div className="pl-4">{rows}</div> : null}
+          </>
+        )}
       </div>
     );
   });
+}
+
+function AutosaveRunRow(props: {
+  readonly run: readonly ArtifactVersionObservationEntry[];
+  readonly open: boolean;
+  readonly onToggle: () => void;
+}): ReactNode {
+  const newest = formatCapturedTime(props.run[0].capturedAt);
+  const oldest = formatCapturedTime(props.run[props.run.length - 1].capturedAt);
+  return (
+    <button
+      type="button"
+      aria-expanded={props.open}
+      data-testid="artifact-version-autosave-run"
+      onClick={props.onToggle}
+      className="flex w-full items-center justify-between gap-2 border-b px-3 py-2.5 text-left transition-colors hover:bg-foreground/5"
+    >
+      <span className="flex min-w-0 items-center gap-1.5 text-ui-sm font-medium">
+        <ChevronRightIcon
+          aria-hidden
+          className={cn(
+            "size-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none",
+            props.open && "rotate-90",
+          )}
+        />
+        {props.run.length} autosaves
+      </span>
+      <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
+        {oldest === newest ? newest : `${oldest} – ${newest}`}
+      </span>
+    </button>
+  );
+}
+
+function VersionObservationRow(props: {
+  readonly entry: ArtifactVersionObservationEntry;
+  readonly phone: boolean;
+  readonly formatChanged: boolean;
+  readonly selected: boolean;
+  readonly outcome: OutcomeNotice["status"] | null;
+  readonly onSelect: (observationId: string) => void;
+  readonly onOpenChat: (chatId: string) => void;
+}): ReactNode {
+  const { entry, phone, formatChanged } = props;
+  const viewerId = useAuthStore((state) => state.profile?.userId ?? null);
+  const provenanceLabel = versionProvenanceLabel(
+    entry.provenance,
+    phone,
+    viewerId,
+  );
+  const badges: {
+    text: string;
+    variant: "info" | "destructive" | "success";
+  }[] = [];
+  if (entry.degraded) {
+    badges.push({
+      text: "Body only — images missing",
+      variant: "destructive",
+    });
+  }
+  switch (props.outcome) {
+    case "clean":
+      badges.push({ text: "Restored", variant: "success" });
+      break;
+    case "renormalized":
+      badges.push({
+        text: "re-normalized by a newer editor version — review",
+        variant: "info",
+      });
+      break;
+    case "degraded":
+      badges.push({
+        text: "Restored with missing image content",
+        variant: "destructive",
+      });
+      break;
+    case null:
+      break;
+  }
+  const capturedAt = ACCESSIBLE_CAPTURED_AT_FORMATTER.format(entry.capturedAt);
+  const versionName = [
+    provenanceLabel,
+    formatCapturedTime(entry.capturedAt),
+    ...(formatChanged ? ["Saved in a different format"] : []),
+    ...badges.map((badge) => badge.text),
+    capturedAt,
+  ].join(", ");
+  const chatName =
+    entry.provenance.kind === "agent"
+      ? `${entry.provenance.chatTitle?.trim() || "Untitled agent"}, ${capturedAt}`
+      : undefined;
+  return (
+    <div
+      className={cn(
+        "border-b border-l-2 border-l-transparent transition-colors hover:bg-foreground/5",
+        props.selected && "border-l-primary bg-foreground/8",
+      )}
+    >
+      <button
+        type="button"
+        aria-label={versionName}
+        data-testid={`artifact-version-observation-${entry.observationId}`}
+        onClick={() => props.onSelect(entry.observationId)}
+        className="w-full px-3 py-2.5 text-left"
+      >
+        <span className="flex items-baseline justify-between gap-2">
+          <span className="text-ui-sm font-medium">{provenanceLabel}</span>
+          <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
+            {formatCapturedTime(entry.capturedAt)}
+          </span>
+        </span>
+        {formatChanged ? (
+          <span className="mt-1 block truncate text-ui-xs text-muted-foreground">
+            Saved in a different format
+          </span>
+        ) : null}
+        <span className="mt-1.5 flex flex-wrap gap-1 empty:hidden">
+          {badges.map((badge) => (
+            <Badge key={badge.text} variant={badge.variant}>
+              {badge.text}
+            </Badge>
+          ))}
+        </span>
+      </button>
+      <ObservationProvenanceDetail
+        chatAccessibleName={chatName}
+        provenance={entry.provenance}
+        onOpenChat={props.onOpenChat}
+        phone={phone}
+      />
+    </div>
+  );
 }
 
 function VersionDiffView(props: {

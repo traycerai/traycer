@@ -4711,7 +4711,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     `permissions-default-permission-mode`; General's search vocabulary came
     with it and General keeps no alias). It is the only writer of
     `settingsStore.defaultPermission`.
-    - It is a group of cards, one per mode in `PERMISSION_PICKER_OPTIONS`, each
+    - It is a group of cards, one per mode in `PERMISSION_OPTIONS`, each
       a toggle button and not a radio: a radio saves as an arrow key reaches it,
       and this default is saved only by Enter, Space or a click.
       Every mode is offered: no harness or host was asked, so neither can rule
@@ -4728,9 +4728,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       includes the status in its tooltip and accessible name. The mode card
       adds: "Auto mode is experimental. We’re still improving its reliability
       and speed."
-    - Desktop and mobile pickers show **Full access**, then **Auto**, using
-      `PERMISSION_PICKER_OPTIONS`; Supervised and Auto-accept edits were
-      removed. A saved default that names one rehydrates as Auto and sets
+    - The composer's picker shows **Auto**, then **Full access**, as the mode
+      cards do, and opens on the mode in force. The phone's options sheet keeps
+      **Full access** first (`PHONE_PERMISSION_OPTIONS`). Supervised and
+      Auto-accept edits were removed. A saved default that names one rehydrates as Auto and sets
       `defaultPermissionWasRemoved`, which shows a one-time notice above the
       mode cards and in a composer's picker until dismissed (the
       `permission-modes-removed` announcement). Only a host from before Auto

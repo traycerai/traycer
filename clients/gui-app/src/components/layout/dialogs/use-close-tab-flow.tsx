@@ -118,7 +118,7 @@ export function useCloseTabFlow(): CloseTabFlow {
     // only moves `routeBackingSide` onto the focused side when that side holds
     // a tab, so focusing the fillable half leaves the two diverged and the
     // focused ref reading `null` - which is exactly where `createEmptySplit`
-    // starts ("Add tab to new split view" focuses the empty side). Gating on
+    // starts ("Split with…" focuses the empty side). Gating on
     // the focused ref made Cmd+W silently do nothing there. Whenever the
     // focused side does hold a tab the two agree, so the route-backed tab is
     // the right target in both cases.

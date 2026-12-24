@@ -36,7 +36,10 @@ import {
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
 import { NewTerminalPicker } from "../new-terminal-picker";
-import { TerminalsPanelBody } from "../epic-terminal-sidebar";
+import {
+  TerminalsPanelActions,
+  TerminalsPanelBody,
+} from "../epic-terminal-sidebar";
 import { NewTerminalStagedHandoff } from "../new-terminal-staged-handoff";
 import { subscribeStagedTerminalLaunch } from "../new-terminal-staged-launch";
 import {
@@ -486,6 +489,26 @@ function launchedTerminalCwd(tile: EpicCanvasTileRef): string | undefined {
   return tile.legacyFallback.cwd;
 }
 
+function launchedCwds(tabId: string): ReadonlyArray<string | undefined> {
+  return tabTiles(tabId)
+    .filter((tile) => tile.type === "terminal")
+    .map(launchedTerminalCwd);
+}
+
+function renderPanelActions(): {
+  readonly tabId: string;
+  readonly redraw: () => void;
+} {
+  const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+  const tree = () => (
+    <TooltipProvider>
+      <TerminalsPanelActions epicId="epic-1" tabId={tabId} />
+    </TooltipProvider>
+  );
+  const view = renderWithClient(tree());
+  return { tabId, redraw: () => view.rerender(tree()) };
+}
+
 describe("<NewTerminalPicker />", () => {
   beforeEach(() => {
     cleanup();
@@ -529,29 +552,71 @@ describe("<NewTerminalPicker />", () => {
     );
     expect(screen.getByTestId("epic-terminal-sidebar-empty")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
-    fireEvent.click(screen.getByRole("button", { name: "Launch" }));
-    expect(
-      tabTiles(tabId)
-        .filter((tile) => tile.type === "terminal")
-        .map(launchedTerminalCwd),
-    ).toEqual(["/work/traycer"]);
+    expect(launchedCwds(tabId)).toEqual(["/work/traycer"]);
   });
 
-  it("opens the inline picker independently of the header picker", () => {
+  it("opens a terminal in the task's folder from the plus, with no picker", () => {
+    const { tabId } = renderPanelActions();
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+
+    expect(launchedCwds(tabId)).toEqual(["/work/traycer"]);
+    expect(screen.queryByTestId("new-terminal-picker-popover")).toBeNull();
+  });
+
+  it("opens the picker from the chevron beside the plus", () => {
+    const { tabId } = renderPanelActions();
+    fireEvent.click(screen.getByRole("button", { name: "New terminal in…" }));
+
+    expect(screen.getByTestId("new-terminal-picker-popover")).toBeTruthy();
+    expect(launchedCwds(tabId)).toEqual([]);
+  });
+
+  it("waits for the folders before the plus opens a terminal", () => {
+    bindingsQuery.current = {
+      data: undefined,
+      isPending: true,
+      isError: false,
+      isFetching: true,
+    };
+    const { tabId, redraw } = renderPanelActions();
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    expect(screen.getByTestId("new-terminal-launching")).toBeTruthy();
+    expect(launchedCwds(tabId)).toEqual([]);
+
+    stubLoadedBindings();
+    redraw();
+    expect(launchedCwds(tabId)).toEqual(["/work/traycer"]);
+    expect(screen.queryByTestId("new-terminal-launching")).toBeNull();
+  });
+
+  it("opens the picker from the plus when the folders could not be read", () => {
+    bindingsQuery.current = {
+      data: undefined,
+      isPending: false,
+      isError: true,
+      isFetching: false,
+    };
+    const { tabId } = renderPanelActions();
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+
+    expect(screen.getByTestId("new-terminal-picker-popover")).toBeTruthy();
+    expect(launchedCwds(tabId)).toEqual([]);
+  });
+
+  it("starts no sandbox from the plus: a staged one opens the picker", () => {
     const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+    useStagedSandboxStore
+      .getState()
+      .stage(tabSurfaceKey("new-terminal", tabId), PERSONAL_NEW);
     renderWithClient(
       <TooltipProvider>
-        <NewTerminalPicker
-          epicId="epic-1"
-          tabId={tabId}
-          onLaunched={null}
-          inline
-        />
+        <TerminalsPanelActions epicId="epic-1" tabId={tabId} />
       </TooltipProvider>,
     );
     fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
-    expect(screen.getByTestId("new-terminal-picker-popover")).not.toBeNull();
-    expect(usePanelHeaderMenuStore.getState().openBySurfaceKey).toEqual({});
+
+    expect(screen.getByTestId("new-terminal-picker-popover")).toBeTruthy();
+    expect(launchedCwds(tabId)).toEqual([]);
   });
 
   it("opens the staged sandbox's terminal in its own directory once it is ready, with the picker closed", () => {

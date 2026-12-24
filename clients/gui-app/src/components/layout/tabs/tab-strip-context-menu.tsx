@@ -1,3 +1,5 @@
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { DeleteDraftMenuItem } from "./delete-draft-menu-item";
 import { TabAppearanceMenu } from "./tab-appearance-menu";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -264,6 +266,8 @@ function resolveTaskListPinState(
  */
 interface EpicTabMenuItemsProps {
   readonly tab: Extract<HeaderTab, { kind: "epic" }>;
+  /** The kind of menu the rows are in, which picks their element. */
+  readonly menu: "context" | "dropdown";
   readonly canEditTitle: boolean;
   readonly renameDisabledReason?: string | null | undefined;
   readonly showUnavailableRename?: boolean | undefined;
@@ -311,10 +315,11 @@ function EpicTabMenuItems(
     pinReadingUnanswered,
   });
   const pinUnavailable = pinUnavailableReason !== null;
+  const PinItem = props.menu === "context" ? ContextMenuItem : DropdownMenuItem;
   return (
     <>
       <EpicRenameMenuItem {...props} />
-      <ContextMenuItem
+      <PinItem
         // Pin is a cloud-only personal preference. The get-task-contexts
         // cache cannot carry list preservation and is intentionally
         // infinitely fresh, so a live session's orphan-pause state is the
@@ -360,7 +365,7 @@ function EpicTabMenuItems(
             tone="muted"
           />
         ) : null}
-      </ContextMenuItem>
+      </PinItem>
     </>
   );
 }
@@ -535,10 +540,62 @@ function canDispatchAddressedPin(input: {
   );
 }
 
+function EpicTabMenu(
+  props: AddressedEpicTabMenuProps & {
+    readonly onSetTaskPinned: (pinned: boolean) => void;
+  },
+): ReactNode {
+  const { onSetTaskPinned, onSetAddressedTaskPinned } = props;
+  if (readProcessHostRpcTierPlan().pool !== null) {
+    return <AddressedEpicTabMenuItems {...props} />;
+  }
+  return (
+    <EpicTabMenuItems
+      {...props}
+      taskPinnedState={props.existingReading}
+      fallbackHostId={null}
+      onSetTaskPinned={(pinned, reading) => {
+        if (reading !== null && onSetAddressedTaskPinned !== undefined) {
+          onSetAddressedTaskPinned(pinned, reading);
+        } else {
+          onSetTaskPinned(pinned);
+        }
+      }}
+    />
+  );
+}
+
+/** A task's Pin row in a dropdown menu, as its tab's right-click menu has it. */
+export function TaskPinDropdownItem(props: {
+  readonly tab: Extract<HeaderTab, { kind: "epic" }>;
+  readonly reading: TaskPinnedState | null;
+  readonly pending: boolean;
+  readonly onSetPinned: (
+    pinned: boolean,
+    reading: TaskPinnedState | null,
+  ) => void;
+}): ReactNode {
+  const preservedOrphan = usePreservedOrphanSession(props.tab);
+  return (
+    <EpicTabMenu
+      tab={props.tab}
+      menu="dropdown"
+      canEditTitle={false}
+      isTaskPinPending={props.pending}
+      preservedOrphan={preservedOrphan}
+      onEditTitle={null}
+      existingReading={props.reading}
+      onSetTaskPinned={(pinned) => props.onSetPinned(pinned, null)}
+      onSetAddressedTaskPinned={props.onSetPinned}
+    />
+  );
+}
+
 export function TabContextMenuContent(
   props: TabContextMenuContentProps,
 ): React.ReactNode {
   const recovery = useTabRecovery();
+  const mobile = useIsMobileViewport();
   const reopenChord = useShownChord("tab.reopen");
   const duplicateChord = useShownChord("epic.duplicate-tab");
   // `epic.close` is the strip tab's chord. `tab.close` (⌘W) closes the active
@@ -566,40 +623,23 @@ export function TabContextMenuContent(
 
   const showDuplicate = tab.canDuplicate;
   const showOpenInNewWindow = tab.canOpenInNewWindow;
-  let epicMenu: ReactNode = null;
-  if (tab.kind === "epic") {
-    const epicMenuProps = {
-      tab,
-      canEditTitle,
-      renameDisabledReason: props.renameDisabledReason,
-      showUnavailableRename: props.showUnavailableRename,
-      isTaskPinPending,
-      preservedOrphan,
-      taskListPin,
-      onEditTitle,
-    };
-    epicMenu =
-      readProcessHostRpcTierPlan().pool === null ? (
-        <EpicTabMenuItems
-          {...epicMenuProps}
-          taskPinnedState={existingPinReading}
-          fallbackHostId={null}
-          onSetTaskPinned={(pinned, reading) => {
-            if (reading !== null && onSetAddressedTaskPinned !== undefined) {
-              onSetAddressedTaskPinned(pinned, reading);
-            } else {
-              onSetTaskPinned(pinned);
-            }
-          }}
-        />
-      ) : (
-        <AddressedEpicTabMenuItems
-          {...epicMenuProps}
-          existingReading={existingPinReading}
-          onSetAddressedTaskPinned={onSetAddressedTaskPinned}
-        />
-      );
-  }
+  const epicMenu =
+    tab.kind === "epic" ? (
+      <EpicTabMenu
+        tab={tab}
+        menu="context"
+        canEditTitle={canEditTitle}
+        renameDisabledReason={props.renameDisabledReason}
+        showUnavailableRename={props.showUnavailableRename}
+        isTaskPinPending={isTaskPinPending}
+        preservedOrphan={preservedOrphan}
+        taskListPin={taskListPin}
+        onEditTitle={onEditTitle}
+        existingReading={existingPinReading}
+        onSetTaskPinned={onSetTaskPinned}
+        onSetAddressedTaskPinned={onSetAddressedTaskPinned}
+      />
+    ) : null;
 
   return (
     <ContextMenuContent
@@ -686,6 +726,9 @@ export function TabContextMenuContent(
       ) : null}
       <CloseTabsAfterMenuItem tab={tab} />
       <TabSplitCloseItems tab={tab} onSplitCommand={onSplitCommand} />
+      {tab.kind === "draft" && !mobile ? (
+        <DeleteDraftMenuItem draftId={tab.id} />
+      ) : null}
     </ContextMenuContent>
   );
 }

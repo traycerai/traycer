@@ -179,7 +179,11 @@ function TaskPanelBody(props: {
         handle === null ? (
           <OpeningTaskMore />
         ) : (
-          <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
+          <TaskPanelMoreMenu
+            epicId={epicId}
+            tabId={tabId}
+            renderTaskItems={null}
+          />
         )
       }
     >
@@ -426,18 +430,28 @@ const DRAWER_HEAD_BUTTON_CLASS = "size-8.5";
 type TaskPanelDialog = "dashboard" | "usage" | "sweep" | "write-commands";
 
 /**
+ * The desktop column's rows on the task itself, over its upkeep. `afterClose`
+ * runs once the menu has closed, for a row that moves the focus: the closing
+ * menu would take it back.
+ */
+export type TaskPanelTaskItems = (
+  afterClose: (action: () => void) => void,
+) => ReactNode;
+
+/**
  * The task's menu, in the phone's drawer, at the top of the desktop column
  * and at the head of its collapsed strip: the task's own upkeep, in the panel
  * menu board's order: how its changes are syncing, first and read rather than
  * pressed, with outstanding changes and the paused export under it while
  * either applies; then, in the phone's drawer, the Detailed view of the chat
- * behind it; then Dashboard, Usage, the office and worktree cleanup; then the music. A
+ * behind it; on the desktop, Rename, Share and Pin; then Dashboard, Usage, the office and worktree cleanup; then the music. A
  * status that wants a person to look marks the button
  * ({@link useMenuMark}).
  */
 export function TaskPanelMoreMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
+  readonly renderTaskItems: TaskPanelTaskItems | null;
 }): ReactNode {
   // Usage and cleanup read host data the snapshot makes valid, and before it
   // loads the durability legs are unset: "Storage status unknown" for the
@@ -453,6 +467,7 @@ export function TaskPanelMoreMenu(props: {
         <TaskPanelMoreMenuBody
           epicId={props.epicId}
           tabId={props.tabId}
+          renderTaskItems={props.renderTaskItems}
           snapshotLoaded={snapshotLoaded}
           status={status}
         />
@@ -464,6 +479,7 @@ export function TaskPanelMoreMenu(props: {
 function TaskPanelMoreMenuBody(props: {
   readonly epicId: string;
   readonly tabId: string;
+  readonly renderTaskItems: TaskPanelTaskItems | null;
   readonly snapshotLoaded: boolean;
   readonly status: EpicConnectionStatus;
 }): ReactNode {
@@ -476,6 +492,7 @@ function TaskPanelMoreMenuBody(props: {
   // and hands the focus back there when it closes, not to the row, which is
   // gone by then.
   const chosenDialog = useRef<TaskPanelDialog | null>(null);
+  const chosenAction = useRef<(() => void) | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const mark = useMenuMark(status, inDrawer);
   const closeDialog = (open: boolean): void => {
@@ -485,7 +502,9 @@ function TaskPanelMoreMenuBody(props: {
     <>
       <DropdownMenu
         onOpenChange={(open) => {
-          if (open) chosenDialog.current = null;
+          if (!open) return;
+          chosenDialog.current = null;
+          chosenAction.current = null;
         }}
       >
         <TooltipWrapper
@@ -521,6 +540,13 @@ function TaskPanelMoreMenuBody(props: {
           align="end"
           className="w-max max-w-64"
           onCloseAutoFocus={(event) => {
+            const action = chosenAction.current;
+            if (action !== null) {
+              chosenAction.current = null;
+              event.preventDefault();
+              action();
+              return;
+            }
             const chosen = chosenDialog.current;
             if (chosen === null) return;
             chosenDialog.current = null;
@@ -545,6 +571,17 @@ function TaskPanelMoreMenuBody(props: {
           {snapshotLoaded ? (
             <>
               <DropdownMenuSeparator />
+              {props.renderTaskItems === null ? null : (
+                <>
+                  <TaskItems
+                    render={props.renderTaskItems}
+                    afterClose={(action) => {
+                      chosenAction.current = action;
+                    }}
+                  />
+                  <DropdownMenuSeparator />
+                </>
+              )}
               <TaskDashboardAction
                 surface="menu"
                 onSelect={() => {
@@ -601,6 +638,13 @@ function TaskPanelMoreMenuBody(props: {
       />
     </>
   );
+}
+
+function TaskItems(props: {
+  readonly render: TaskPanelTaskItems;
+  readonly afterClose: (action: () => void) => void;
+}): ReactNode {
+  return props.render(props.afterClose);
 }
 
 /** The dot on the "…" and the words that say it, where the button shows one. */

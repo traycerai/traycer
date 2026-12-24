@@ -54,6 +54,7 @@ import {
   SidebarGroupContent,
 } from "@/components/ui/sidebar";
 import type { LeftPanelSlotProps } from "@/components/epic-canvas/sidebar/left-panel-registry";
+import { NewTerminalButton } from "@/components/epic-canvas/sidebar/new-terminal-button";
 import { NewTerminalPicker } from "@/components/epic-canvas/sidebar/new-terminal-picker";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { SnapshotGate } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
@@ -227,18 +228,31 @@ function TerminalsPanelBodyLive(props: {
 }
 
 /**
- * Header "+" action for the "terminals" left panel - opens the host +
- * folder picker; selecting a folder opens a fresh raw terminal tab in
- * that directory. Subscribes to nothing but the open-action, so it does not
- * re-render on every host list update.
+ * Header actions for the "terminals" left panel: "+" opens a terminal in the
+ * task's folder, and the chevron beside it opens the host + folder picker,
+ * which is all the phone has. Subscribes to nothing but the open-action, so it
+ * does not re-render on every host list update.
  */
 export function TerminalsPanelActions(props: LeftPanelSlotProps) {
-  return (
+  const mobile = useIsMobileViewport();
+  const picker = (
     <NewTerminalPicker
       epicId={props.epicId}
       tabId={props.tabId}
       onLaunched={null}
+      besidePlus={!mobile}
     />
+  );
+  if (mobile) return picker;
+  return (
+    <div className="flex items-center">
+      <NewTerminalButton
+        epicId={props.epicId}
+        tabId={props.tabId}
+        inline={false}
+      />
+      {picker}
+    </div>
   );
 }
 
@@ -298,10 +312,9 @@ function TerminalSidebarBody(props: TerminalSidebarBodyProps) {
         <TerminalsEmptyState testIdPrefix={TERMINALS_TEST_ID_PREFIX} />
         {mobile ? null : (
           <div className="px-2 pb-2">
-            <NewTerminalPicker
+            <NewTerminalButton
               epicId={props.epicId}
               tabId={props.tabId}
-              onLaunched={null}
               inline
             />
           </div>

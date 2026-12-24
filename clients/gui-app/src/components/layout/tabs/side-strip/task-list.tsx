@@ -113,6 +113,7 @@ import {
   mergeVisibleSectionOrder,
   reorderGlobalCloudPinsForSection,
   type TaskListEnvironmentOption,
+  DEFAULT_TASK_LIST_SORT_BY,
   type TaskListGroupBy,
   type TaskListGroupInput,
   type TaskListHeading,
@@ -157,6 +158,8 @@ interface RowContext {
   readonly controller: TabStripController;
   readonly handlers: SideStripHandlers;
   readonly groupBy: TaskListGroupBy;
+  /** The rows are in an order of their own, which no drag can change. */
+  readonly sorted: boolean;
   readonly needsYouByEpic: ReadonlyMap<string, number>;
   readonly workingById: ReadonlyMap<string, number>;
   /** Tabs drawn before each item, for its Alt-digit badge. */
@@ -212,6 +215,7 @@ export function TaskList(props: {
   const { environments, answered: directoryLoaded } =
     useTaskListEnvironmentsRead();
   const groupBy = useSideTabStripStore((state) => state.groupBy);
+  const sortBy = useSideTabStripStore((state) => state.sortBy);
   const foldedSectionKeys = useSideTabStripStore(
     (state) => state.foldedSectionKeys,
   );
@@ -287,6 +291,7 @@ export function TaskList(props: {
         environments,
         viewerId: facts.viewerId,
         groupBy,
+        sortBy,
         directoryLoaded,
         sectionOrder: savedSectionOrder,
         pinnedOpenItemIds,
@@ -301,6 +306,7 @@ export function TaskList(props: {
       pinnedOpenItemIds,
       placedRows,
       savedSectionOrder,
+      sortBy,
     ],
   );
   const newTargets = useNewConversationTargets(model.environmentSections);
@@ -476,6 +482,7 @@ export function TaskList(props: {
     controller,
     handlers,
     groupBy,
+    sorted: sortBy !== DEFAULT_TASK_LIST_SORT_BY,
     needsYouByEpic,
     workingById,
     memberOffsets: offsets,
@@ -1896,7 +1903,9 @@ const DRAWER_SECTION_HEADER_CLASS = "mt-1.5 h-8.5";
 /**
  * One section's unpinned rows. A tab dragged inside the lane reorders among
  * the rows it draws, so its drop line counts them and no other lane shows one;
- * any other drag (a tile dropped on the list) lands by strip index.
+ * any other drag (a tile dropped on the list) lands by strip index. In a
+ * sorted list each row is a lane of its own: a drag still splits with another
+ * row or leaves the list, and reorders nothing.
  */
 function TaskListLaneRows(props: {
   readonly rows: readonly TaskListTabRow[];
@@ -1917,21 +1926,23 @@ function TaskListLaneRows(props: {
           controller.dropIndicatorIndex,
           draggedPosition,
         );
-  const dropIndicatorOfRow = (row: TaskListTabRow): DropIndicator =>
-    context.draggedItemId === null
+  const dropIndicatorOfRow = (row: TaskListTabRow): DropIndicator => {
+    if (context.sorted) return null;
+    return context.draggedItemId === null
       ? dropIndicatorOf(
           controller.dropIndicatorIndex,
           row.stripIndex,
           controller.headerItemIds.length - 1,
         )
       : rowDropSide(dropLine, laneRows.indexOf(row));
+  };
   return (
     <div data-strip-section className={TASK_LIST_SECTION_ROWS_CLASS}>
       {laneRows.map((row) => (
         <TaskListRowItem
           key={row.itemId}
           row={row}
-          lane={lane}
+          lane={context.sorted ? `${lane}/${row.itemId}` : lane}
           dropIndicator={dropIndicatorOfRow(row)}
           context={context}
         />

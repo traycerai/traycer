@@ -73,6 +73,12 @@ describe("selectWatchableDirectoryPaths", () => {
     expect(selectWatchableDirectoryPaths(["src/lib/"])).toEqual([]);
   });
 
+  it("does not watch a .git folder left expanded from before it was hidden", () => {
+    expect(
+      selectWatchableDirectoryPaths([".git/", ".git/refs/", "src/"]),
+    ).toEqual(["src/"]);
+  });
+
   it("never names the always-covered root", () => {
     expect(selectWatchableDirectoryPaths(["", "src/"])).toEqual(["src/"]);
   });
@@ -154,6 +160,31 @@ describe("projectWorkspaceFileList", () => {
     const projection = projectWorkspaceFileList(listings, new Set([""]));
 
     expect(projection.paths).toEqual(["src/"]);
+  });
+
+  it("leaves out .git, as a folder or as a worktree's file, and nothing like it", () => {
+    const projection = projectWorkspaceFileList(
+      new Map([
+        [
+          "",
+          listing(
+            [
+              directory(".git/", true),
+              directory(".github/", false),
+              directory("vendor/", false),
+              file(".gitignore", false),
+            ],
+            false,
+          ),
+        ],
+        ["vendor/", listing([file("vendor/.git", true)], false)],
+      ]),
+      new Set(["", "vendor/"]),
+    );
+
+    expect(projection.paths).toEqual([".github/", "vendor/", ".gitignore"]);
+    expect([...projection.fileNameByPath.keys()]).toEqual([".gitignore"]);
+    expect(projection.ignoredPaths).toEqual([]);
   });
 
   it("reports ignored entries without suppressing them", () => {

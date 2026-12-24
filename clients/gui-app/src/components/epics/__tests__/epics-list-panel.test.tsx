@@ -1531,7 +1531,7 @@ describe("<EpicsListPanel />", () => {
       fireEvent.click(screen.getByRole("button", { name: "Clear" }));
 
       expect((input as HTMLInputElement).value).toBe("");
-      expect(screen.getByRole("button", { name: "Last updated" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Title A → Z" })).toBeTruthy();
       expect(within(filter).queryByText("1")).toBeNull();
       expect(useHistorySearchStore.getState().search).toEqual({
         ...DEFAULT_HISTORY_SEARCH,
@@ -6175,54 +6175,33 @@ describe("<EpicsListPanel />", () => {
     },
   );
 
-  it("offers Clear for a sort alone, which puts the sort back", async () => {
+  it("keeps the chosen sort when Clear drops the search and the filters", async () => {
+    const sorted: HistorySearchState = {
+      ...DEFAULT_HISTORY_SEARCH,
+      sort: "title-asc",
+      sortExplicit: true,
+    };
     useHistorySearchStore.setState({
-      search: {
-        ...DEFAULT_HISTORY_SEARCH,
-        sort: "title-asc",
-        sortExplicit: true,
-      } satisfies HistorySearchState,
+      search: { ...sorted, query: "title", ownershipScopes: ["mine"] },
     });
 
     renderPanel("page", "/");
     fireEvent.click(await screen.findByRole("button", { name: "Clear" }));
 
     await waitFor(() => {
-      expect(useHistorySearchStore.getState().search).toEqual(
-        DEFAULT_HISTORY_SEARCH,
-      );
+      expect(useHistorySearchStore.getState().search).toEqual(sorted);
     });
+    // Nothing is left for Clear to do; the sort goes back in its own menu.
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Title A → Z" }));
+    await user.click(
+      screen.getByRole("menuitemradio", { name: "Last updated" }),
+    );
+    expect(useHistorySearchStore.getState().search.sort).toBe(
+      DEFAULT_HISTORY_SEARCH.sort,
+    );
   });
-
-  it.each([
-    ["a query", { query: "no-such-task" }, "Clear search"],
-    ["a filter", { labelNames: ["Review"] }, "Clear filters"],
-  ] as const)(
-    "also offers Clear where %s matches nothing under a sort the person chose",
-    async (_what, narrowed, name) => {
-      testState.items = [];
-      useHistorySearchStore.setState({
-        search: {
-          ...DEFAULT_HISTORY_SEARCH,
-          ...narrowed,
-          labelNames: "labelNames" in narrowed ? [...narrowed.labelNames] : [],
-          sort: "recent",
-          sortExplicit: true,
-        },
-      });
-
-      renderPanel("page", "/");
-      await screen.findByRole("button", { name });
-      fireEvent.click(screen.getByRole("button", { name: "Clear" }));
-
-      await waitFor(() => {
-        expect(useHistorySearchStore.getState().search).toEqual(
-          DEFAULT_HISTORY_SEARCH,
-        );
-      });
-    },
-  );
 
   it("does not mark message hits as filtered for the query alone", async () => {
     seedMessageHits([messageMatch("chat-hit")]);

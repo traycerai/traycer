@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -44,9 +44,9 @@ interface RevertOnEditDialogProps {
  * Shown when the owner submits an edit to a previous message that has file
  * edits below it. Both choices send the message and clear later ones; "Send
  * and undo files" also puts those files back to before the edited message.
- * From anywhere in the dialog, Enter sends and undoes files, Shift+Enter
- * sends and keeps them, and Esc cancels - matching the key hints in the
- * footer. Each action closes the dialog synchronously (the composer/message
+ * Enter sends and keeps the files, Shift+Enter sends and undoes them, and Esc
+ * cancels - matching the key hints in the footer. Enter on a footer button the
+ * person moved to presses that one. Each action closes the dialog synchronously (the composer/message
  * list reflects the result), so there is no in-dialog pending state.
  */
 export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
@@ -59,6 +59,7 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
     queuedCount,
     revertArtifacts,
   } = props;
+  const keepRef = useRef<HTMLButtonElement>(null);
   // A closed question plays out its exit animation still mounted, focus and
   // keys included: nothing in it may confirm or keep anything once it closed.
   const whileOpen = (act: () => void): void => {
@@ -72,15 +73,23 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
         style={{ maxWidth: "min(92vw, 34rem)" }}
         showCloseButton={false}
         data-testid="revert-on-edit-dialog"
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          keepRef.current?.focus();
+        }}
         onKeyDown={(event) => {
           if (event.key !== "Enter") return;
+          const onFooterButton =
+            event.target instanceof HTMLButtonElement &&
+            event.target.getAttribute("role") !== "checkbox";
+          if (onFooterButton && !event.shiftKey) return;
           event.preventDefault();
           whileOpen(() => {
             if (event.shiftKey) {
-              onDontRevert();
+              onRevert(revertArtifacts);
               return;
             }
-            onRevert(revertArtifacts);
+            onDontRevert();
           });
         }}
       >
@@ -121,8 +130,8 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
             </ShortcutHint>
           </Button>
           <Button
+            ref={keepRef}
             type="button"
-            variant="outline"
             size="sm"
             onClick={() => {
               whileOpen(onDontRevert);
@@ -131,11 +140,12 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
           >
             Send and keep files
             <ShortcutHint>
-              <Kbd>⇧↵</Kbd>
+              <Kbd>↵</Kbd>
             </ShortcutHint>
           </Button>
           <Button
             type="button"
+            variant="destructive"
             size="sm"
             onClick={() => {
               whileOpen(() => {
@@ -146,7 +156,7 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
           >
             Send and undo files
             <ShortcutHint>
-              <Kbd>↵</Kbd>
+              <Kbd>⇧↵</Kbd>
             </ShortcutHint>
           </Button>
         </DialogFooter>

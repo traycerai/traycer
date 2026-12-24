@@ -39,6 +39,7 @@ import {
 } from "@/components/ui/input-group";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useOpenLink } from "@/lib/links/open-link";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
@@ -608,6 +609,7 @@ function BrowserMoreMenu(props: {
   const { moreTrigger, addressFolded } = props;
   const choseAddress = useRef(false);
   const canOpenExternally = useCanOpenExternally(controller.url);
+  const mobile = useIsMobileViewport();
   // The menu portal is outside the tile's container queries. A navigation
   // can mount the external action while the menu is already open.
   const [folded, setFolded] = useState({
@@ -693,7 +695,7 @@ function BrowserMoreMenu(props: {
             loading={props.loading}
           />
         ) : null}
-        {folded.external && canOpenExternally ? (
+        {canOpenExternally && (folded.external || !mobile) ? (
           <BrowserOpenExternalButton url={controller.url} inMenu />
         ) : null}
         {folded.responsive && controller.viewport !== null ? (

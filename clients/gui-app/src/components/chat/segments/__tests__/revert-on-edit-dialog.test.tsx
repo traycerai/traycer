@@ -182,23 +182,42 @@ describe("<RevertOnEditDialog /> while its exit plays out", () => {
     },
   );
 
-  it("undoes files on Enter and keeps them on Shift+Enter, as its key hints say", async () => {
+  it("keeps files on Enter and undoes them on Shift+Enter, as its key hints say", async () => {
     const user = userEvent.setup();
     render(<TileQuestion />);
     openQuestion();
     expect(screen.getByTestId("revert-on-edit-confirm").textContent).toBe(
-      "Send and undo files↵",
+      "Send and undo files⇧↵",
     );
     expect(screen.getByTestId("revert-on-edit-keep").textContent).toBe(
-      "Send and keep files⇧↵",
+      "Send and keep files↵",
+    );
+    expect(document.activeElement).toBe(
+      screen.getByTestId("revert-on-edit-keep"),
     );
     await user.keyboard("{Enter}");
-    expect(onRevert).toHaveBeenCalledExactlyOnceWith(true);
-    expect(onDontRevert).not.toHaveBeenCalled();
+    expect(onDontRevert).toHaveBeenCalledOnce();
+    expect(onRevert).not.toHaveBeenCalled();
     openQuestion();
     await user.keyboard("{Shift>}{Enter}{/Shift}");
+    expect(onRevert).toHaveBeenCalledExactlyOnceWith(true);
     expect(onDontRevert).toHaveBeenCalledOnce();
-    expect(onRevert).toHaveBeenCalledOnce();
+  });
+
+  it("keeps files on Enter from the artifacts tick, and presses the footer button the person moved to", async () => {
+    const user = userEvent.setup();
+    render(<TileQuestion />);
+    openQuestion();
+    checkbox().focus();
+    await user.keyboard("{Enter}");
+    expect(onDontRevert).toHaveBeenCalledOnce();
+
+    openQuestion();
+    screen.getByRole("button", { name: /Cancel/ }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onDontRevert).toHaveBeenCalledOnce();
+    expect(onRevert).not.toHaveBeenCalled();
   });
 });
 

@@ -29,7 +29,13 @@ beforeEach(() => {
     collapsed: false,
     dragCollapsed: null,
     groupBy: "kind",
-    sectionOrderByGroup: { kind: [], ownership: [], environment: [] },
+    sortBy: "tabs",
+    sectionOrderByGroup: {
+      kind: [],
+      ownership: [],
+      environment: [],
+      ungrouped: [],
+    },
     foldedSectionKeys: [],
   });
 });
@@ -41,7 +47,13 @@ afterEach(() => {
     collapsed: false,
     dragCollapsed: null,
     groupBy: "kind",
-    sectionOrderByGroup: { kind: [], ownership: [], environment: [] },
+    sortBy: "tabs",
+    sectionOrderByGroup: {
+      kind: [],
+      ownership: [],
+      environment: [],
+      ungrouped: [],
+    },
     foldedSectionKeys: [],
   });
 });
@@ -120,6 +132,26 @@ describe("groupBy", () => {
   });
 });
 
+describe("sortBy", () => {
+  it("saves the chosen sort and restores it", async () => {
+    useSideTabStripStore.getState().setSortBy("title");
+    expect(JSON.parse(window.localStorage.getItem(KEY) ?? "{}")).toMatchObject({
+      state: { sortBy: "title" },
+    });
+
+    writeRecord({ widthPx: 280, collapsed: false, sortBy: "recent" });
+    await useSideTabStripStore.persist.rehydrate();
+    expect(useSideTabStripStore.getState().sortBy).toBe("recent");
+  });
+
+  it("reads a sort this build has no name for as tab order", async () => {
+    useSideTabStripStore.setState({ sortBy: "title" });
+    writeRecord({ widthPx: 280, collapsed: false, sortBy: "size" });
+    await useSideTabStripStore.persist.rehydrate();
+    expect(useSideTabStripStore.getState().sortBy).toBe("tabs");
+  });
+});
+
 describe("sectionOrderByGroup", () => {
   it("persists section order independently for each grouping", () => {
     useSideTabStripStore
@@ -130,6 +162,7 @@ describe("sectionOrderByGroup", () => {
       kind: ["tasks", "factories"],
       ownership: ["others"],
       environment: [],
+      ungrouped: [],
     });
     expect(JSON.parse(window.localStorage.getItem(KEY) ?? "{}")).toMatchObject({
       state: {

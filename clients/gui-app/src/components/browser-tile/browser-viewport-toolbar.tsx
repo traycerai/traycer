@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   ChevronDown,
   Ellipsis,
@@ -89,6 +89,7 @@ function ExpandedViewportToolbar({
   const cancelled = useRef(false);
   const generation = useRef(0);
   const inputFocused = useRef(false);
+  const besideButtons = useRef<HTMLSpanElement>(null);
   const size = controller.size;
   const values = draft ?? dimensionDraft(size);
   const action = (run: () => Promise<void>): void => {
@@ -170,6 +171,7 @@ function ExpandedViewportToolbar({
         </span>
         <ViewportPresetMenu
           controller={controller}
+          besideButtons={besideButtons}
           onSelect={(width, height) => action(() => selectSize(width, height))}
           onReset={() => {
             // Choosing Fit explicitly can take another viewer's Fit.
@@ -230,7 +232,10 @@ function ExpandedViewportToolbar({
             />
           </span>
         ))}
-        <span className="ml-1 hidden shrink-0 items-center gap-0.5 @[36rem]/viewport:flex">
+        <span
+          ref={besideButtons}
+          className="ml-1 hidden shrink-0 items-center gap-0.5 @[36rem]/viewport:flex"
+        >
           <TooltipWrapper
             side="bottom"
             sideOffset={undefined}
@@ -351,11 +356,14 @@ function dimensionDraft(
 
 function ViewportPresetMenu({
   controller,
+  besideButtons,
   onSelect,
   onReset,
   onRotate,
 }: {
   readonly controller: BrowserViewportController;
+  /** The lock and rotate buttons, shown with the scale one at a wide width. */
+  readonly besideButtons: RefObject<HTMLElement | null>;
   readonly onSelect: (width: number, height: number) => void;
   readonly onReset: () => void;
   readonly onRotate: () => void;
@@ -364,8 +372,19 @@ function ViewportPresetMenu({
   const preset = PRESETS.find(
     (entry) => entry[1] === size?.width && entry[2] === size.height,
   );
+  // The menu opens outside the toolbar's container query, so it asks which
+  // side of the breakpoint the toolbar is on as it opens.
+  const [actionsBeside, setActionsBeside] = useState(false);
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        const buttons = besideButtons.current;
+        if (open)
+          setActionsBeside(
+            buttons !== null && getComputedStyle(buttons).display !== "none",
+          );
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <Button
           type="button"
@@ -405,32 +424,34 @@ function ViewportPresetMenu({
             Fit to pane
           </DropdownMenuRadioItem>
           <DropdownMenuSeparator />
-          <div>
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>Preview scale</DropdownMenuSubTrigger>
-              <DropdownMenuSubContent
-                data-viewport-controls={controller.controlsId}
-                className="w-max"
+          {actionsBeside ? null : (
+            <>
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>Preview scale</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent
+                  data-viewport-controls={controller.controlsId}
+                  className="w-max"
+                >
+                  <ViewportScaleOptions controller={controller} />
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+              <DropdownMenuItem
+                onSelect={() =>
+                  controller.setRatioLocked(!controller.ratioLocked)
+                }
               >
-                <ViewportScaleOptions controller={controller} />
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-            <DropdownMenuItem
-              onSelect={() =>
-                controller.setRatioLocked(!controller.ratioLocked)
-              }
-            >
-              {controller.ratioLocked ? <Link2 /> : <Unlink2 />}
-              {controller.ratioLocked ? "Unlock" : "Lock"} aspect ratio
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              disabled={controller.disabled || size === null}
-              onSelect={onRotate}
-            >
-              <RotateViewportIcon /> Rotate
-            </DropdownMenuItem>
-          </div>
-          <DropdownMenuSeparator />
+                {controller.ratioLocked ? <Link2 /> : <Unlink2 />}
+                {controller.ratioLocked ? "Unlock" : "Lock"} aspect ratio
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={controller.disabled || size === null}
+                onSelect={onRotate}
+              >
+                <RotateViewportIcon /> Rotate
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
           <DropdownMenuLabel>Devices</DropdownMenuLabel>
           {PRESETS.map(([name, width, height]) => (
             <DropdownMenuRadioItem
