@@ -1646,7 +1646,6 @@ describe("draft blob transport: dispatch shape and positive controls", () => {
     expect(
       z
         .strictObject({
-          sha256: z.literal(hash),
           bytes: z.literal(pngBytes().byteLength),
           readMs: z.number(),
           encodeMs: z.number(),

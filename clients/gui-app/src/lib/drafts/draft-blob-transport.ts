@@ -779,7 +779,6 @@ async function uploadOneDraftBlob(
     }
     recordConfirmedBlob(hostId, sha256, ownerUserId);
     appLogger.info("[draft-blobs] putBlob stored", {
-      sha256,
       bytes: bytes.byteLength,
       readMs: Math.round(readAt - startedAt),
       encodeMs: Math.round(encodedAt - readAt),

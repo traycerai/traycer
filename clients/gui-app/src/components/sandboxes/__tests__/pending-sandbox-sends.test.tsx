@@ -2138,16 +2138,51 @@ describe("a send opened in two windows", () => {
 });
 
 describe("the delivery timing line of a held message", () => {
+  // The line's state is kept by send id for the whole file, so each case has
+  // its own.
+  const readingMs = 3_600_000;
+  const imageBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 11]);
+
+  beforeEach(() => {
+    installFreshIndexedDb();
+  });
+
+  afterEach(() => {
+    resetDraftBlobTransportForTests();
+  });
+
+  function seedTimed(sendId: string): void {
+    seed({ ...SEEDED, send: { id: sendId } });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+  }
+
+  /** The line's Retry, pressed an hour after it came up. */
+  async function retryLater(
+    spend: (ms: number) => void,
+    lines: () => unknown[],
+  ): Promise<void> {
+    spend(readingMs);
+    fireEvent.click(
+      within(screen.getByTestId("sandbox-refusal-line")).getByRole("button", {
+        name: "Retry",
+      }),
+    );
+    await untilLanded(() => lines().length === 2);
+    expect(lines()[1]).toMatchObject({ outcome: "delivered" });
+    expect(
+      z.object({ totalMs: z.number() }).parse(lines()[1]).totalMs,
+    ).toBeLessThan(readingMs);
+  }
+
   it("logs one delivered line with each step in order and no account, host or message text", async () => {
     const { lines } = deliveryLines();
-    seed(SEEDED);
-    answerHost(SANDBOX_HOST, CODEX_READY);
+    seedTimed("send-timing-delivered");
     mount();
 
     await waitFor(() => {
       expect(lines()).toHaveLength(1);
     });
-    expectDeliveredLine(lines()[0], SEND_ID);
+    expectDeliveredLine(lines()[0], "send-timing-delivered");
   });
 
   it("logs a refused create once, and the Retry that delivers on its own line", async () => {
@@ -2157,17 +2192,18 @@ describe("the delivery timing line of a held message", () => {
       message: "The local store is busy.",
       remedy: "Try again after the other window closes.",
     };
-    seed(SEEDED);
-    answerHost(SANDBOX_HOST, CODEX_READY);
+    seedTimed("send-timing-refused");
     mount();
 
     await screen.findByTestId("sandbox-refusal-line");
     expect(lines()).toEqual([
-      expect.objectContaining({ pendingId: SEND_ID, outcome: "refused" }),
+      expect.objectContaining({
+        pendingId: "send-timing-refused",
+        outcome: "refused",
+      }),
     ]);
 
     // The person leaves the refusal up for an hour before pressing.
-    const readingMs = 3_600_000;
     spend(readingMs);
     mocks.createChatRefusal = null;
     fireEvent.click(screen.getByTestId("sandbox-refusal-send-again"));
@@ -2178,6 +2214,147 @@ describe("the delivery timing line of a held message", () => {
     const retried = z.object({ totalMs: z.number() }).parse(lines()[1]);
     expect(lines()[1]).toMatchObject({ outcome: "delivered" });
     expect(retried.totalMs).toBeLessThan(readingMs);
+  });
+
+  it("ends the line when an image cannot be prepared, so a later Retry is timed on its own", async () => {
+    const { lines, spend } = deliveryLines();
+    const hash = await landingImageStore.sha256Hex(imageBytes);
+    seed({
+      ...SEEDED,
+      send: {
+        id: "send-timing-upload",
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "imageAttachment",
+              attrs: { hash, byHashEligible: true, mimeType: "image/png" },
+            },
+          ],
+        },
+      },
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await untilLanded(() => lines().length === 1);
+    expect(lines()[0]).toMatchObject({
+      pendingId: "send-timing-upload",
+      outcome: "not-sent",
+    });
+    expect(lines()[0]).toHaveProperty("prepareMs");
+    expect(lines()[0]).not.toHaveProperty("contentMs");
+
+    await putAndEnd(landingImageStore.startImageWrite(), imageBytes);
+    await retryLater(spend, lines);
+  });
+
+  it("ends the line when the claim cannot be saved, so a later Retry is timed on its own", async () => {
+    const { lines, spend } = deliveryLines();
+    const real = usePendingSandboxSendStore.getState().beginDispatch;
+    usePendingSandboxSendStore.setState({
+      beginDispatch: vi.fn(real).mockReturnValueOnce(false),
+    });
+    onTestFinished(() => {
+      usePendingSandboxSendStore.setState({ beginDispatch: real });
+    });
+    seedTimed("send-timing-claim");
+    mount();
+
+    await untilLanded(() => lines().length === 1);
+    expect(lines()[0]).toMatchObject({
+      pendingId: "send-timing-claim",
+      outcome: "not-sent",
+    });
+    expect(lines()[0]).toHaveProperty("contentMs");
+    expect(lines()[0]).not.toHaveProperty("claimedMs");
+
+    await retryLater(spend, lines);
+  });
+
+  it.each([
+    {
+      outcome: "refused",
+      error: new HostRpcError({
+        code: "FORBIDDEN",
+        message: "the host's sentence",
+        requestId: "request-1",
+        method: "epic.createChat",
+        fatalDetails: null,
+      }),
+    },
+    { outcome: "failed", error: new Error("The reply was lost.") },
+  ])(
+    "calls a create that threw $outcome, by whether the host definitely refused it",
+    async ({ outcome, error }) => {
+      const { lines } = deliveryLines();
+      mocks.createChatError = error;
+      seedTimed(`send-timing-thrown-${outcome}`);
+      mount();
+
+      await untilLanded(() => lines().length > 0);
+      await settleAsyncWork();
+      expect(lines()).toEqual([
+        expect.objectContaining({
+          pendingId: `send-timing-thrown-${outcome}`,
+          outcome,
+        }),
+      ]);
+    },
+  );
+
+  it("logs one withdrawn line for a message given back while it waits for its agent", async () => {
+    const restoreLocks = await installLocksAndHydrateComposer();
+    onTestFinished(restoreLocks);
+    const { lines } = deliveryLines();
+    seed({ ...SEEDED, send: { id: "send-timing-withdrawn" } });
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mount();
+    await screen.findByTestId("sandbox-setup-line");
+    await settleAsyncWork();
+    expect(lines()).toEqual([]);
+
+    const gone = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "destroying",
+    });
+    mocks.listSandboxes.mockResolvedValue(listAnswers([gone]));
+    answerSandboxRows([gone], Date.now() + 120_000);
+
+    await waitFor(() => {
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        pendingId: "send-timing-withdrawn",
+        outcome: "withdrawn",
+      }),
+    ]);
+  });
+
+  it("logs one withdrawn line for a message the person stops while it waits for its agent", async () => {
+    const restoreLocks = await installLocksAndHydrateComposer();
+    onTestFinished(restoreLocks);
+    const { lines } = deliveryLines();
+    seed({ ...SEEDED, send: { id: "send-timing-stopped" } });
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mount();
+    await screen.findByTestId("sandbox-setup-line");
+    await settleAsyncWork();
+    expect(lines()).toEqual([]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+
+    await waitFor(() => {
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        pendingId: "send-timing-stopped",
+        outcome: "withdrawn",
+      }),
+    ]);
   });
 });
 
@@ -4986,11 +5163,11 @@ describe("a message for an existing chat whose sandbox rests", () => {
       sessionBridge.handle = null;
     });
 
-    function seedAwakeMessage(): void {
+    function seedAwakeMessage(sendId: string): void {
       seed({
         ...SEEDED,
         target: RESUME_TARGET,
-        send: { request: MESSAGE_REQUEST },
+        send: { id: sendId, request: MESSAGE_REQUEST },
         phase: "handoff",
         created: true,
       });
@@ -5012,7 +5189,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     }
 
     it("does not send a claimed chat message when a live negative settings receipt arrives before the session opens", async () => {
-      seedAwakeMessage();
+      seedAwakeMessage(SEND_ID);
       mount();
 
       await waitFor(() => {
@@ -5077,8 +5254,43 @@ describe("a message for an existing chat whose sandbox rests", () => {
       expect(createChatCalls()).toEqual([]);
     });
 
+    it.each([
+      {
+        outcome: "delivered",
+        answer: (actionId: string) => session.acknowledgeSend(actionId),
+      },
+      {
+        outcome: "refused",
+        answer: (actionId: string) =>
+          session.rejectSend(actionId, "the host refused it", null),
+      },
+    ])(
+      "logs one $outcome line for a held message, timed from when the chat issued it",
+      async ({ outcome, answer }) => {
+        const { lines } = deliveryLines();
+        const sendId = `send-timing-message-${outcome}`;
+        seedAwakeMessage(sendId);
+        session.openAsOwner();
+        mount();
+        await waitFor(() => {
+          expect(sendFrames()).toHaveLength(1);
+        });
+
+        act(() => answer(onlyPendingActionId()));
+
+        await waitFor(() => {
+          expect(lines()).toHaveLength(1);
+        });
+        await settleAsyncWork();
+        expect(lines()).toEqual([
+          expect.objectContaining({ pendingId: sendId, outcome }),
+        ]);
+        expect(lines()[0]).toHaveProperty("issueMs");
+      },
+    );
+
     it("sends the one message through the chat's own session and keeps the record until the host accepts it", async () => {
-      seedAwakeMessage();
+      seedAwakeMessage(SEND_ID);
       session.openAsOwner();
       mount();
 
@@ -5103,7 +5315,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
 
     it("sends nothing while the dispatch host's context is another account's, and sends once it is the owner's", async () => {
-      seedAwakeMessage();
+      seedAwakeMessage(SEND_ID);
       mocks.requestContextUserId = "user-other";
       session.openAsOwner();
       mount();
@@ -5129,7 +5341,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
 
     it("owns a rejection of its message: one staged Not sent, no automatic second send, and the composer is not restored behind it", async () => {
-      seedAwakeMessage();
+      seedAwakeMessage(SEND_ID);
       session.openAsOwner();
       mountInChat();
 
@@ -5179,7 +5391,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
           warning.mockRestore();
           useDesktopDialogStore.setState({ reportIssueAvailable: reportable });
         });
-        seedAwakeMessage();
+        seedAwakeMessage(SEND_ID);
         session.openAsOwner();
         mountInChat();
 
@@ -5245,7 +5457,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
               reportIssueAvailable: reportable,
             });
           });
-          seedAwakeMessage();
+          seedAwakeMessage(SEND_ID);
           session.openAsOwner();
           mountInChat();
 
@@ -5268,7 +5480,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       );
 
       it("names it in the older-computer toast", async () => {
-        seedAwakeMessage();
+        seedAwakeMessage(SEND_ID);
         recordNegotiatedHostManifest(
           SANDBOX_HOST,
           manifestOf(BASE_COMPUTER_METHODS, {
@@ -5292,7 +5504,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
 
     it("holds a message to a chat on a computer running an older Traycer: Not sent, nothing sent, the message kept, and says why", async () => {
-      seedAwakeMessage();
+      seedAwakeMessage(SEND_ID);
       recordNegotiatedHostManifest(
         SANDBOX_HOST,
         manifestOf(BASE_COMPUTER_METHODS, {
@@ -5320,7 +5532,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
 
     it("keeps its own rejection when an ordinary send already holds the restoration slot: one Not sent, no retry, the first send's restoration untouched, no duplicate recovery copy", async () => {
-      seedAwakeMessage();
+      seedAwakeMessage(SEND_ID);
       session.openAsOwner();
       const ordinary = session.handle.store.getState().sendMessage({
         content: MESSAGE_CONTENT,
@@ -5432,7 +5644,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
 
     it("keeps the same message and action ids when the driver mounts again before any acknowledgement", async () => {
-      seedAwakeMessage();
+      seedAwakeMessage(SEND_ID);
       session.openAsOwner();
       const first = mount();
 

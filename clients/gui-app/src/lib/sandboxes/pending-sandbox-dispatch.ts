@@ -61,6 +61,8 @@ interface PendingDispatchExecution {
   readonly register: () => void;
   readonly refuse: () => void;
   readonly finish: (response: CreateChatResponseV17) => void;
+  /** Whether a thrown create definitely refused the message. */
+  readonly refusal: (error: unknown) => boolean;
   readonly fail: (error: unknown, boundary: number) => void;
 }
 
@@ -115,7 +117,10 @@ export async function runPendingDispatch(
         );
       });
     } catch (error: unknown) {
-      finishSandboxDelivery(send.id, "failed");
+      finishSandboxDelivery(
+        send.id,
+        execution.refusal(error) ? "refused" : "failed",
+      );
       execution.fail(error, boundary);
       return;
     }
@@ -680,9 +685,10 @@ async function recordMarkedCreateReceipt(
       return;
     }
     latch.mayHaveLeft = false;
-    await usePendingSandboxSendStore.persist.rehydrate();
+    // Before the reload, which takes the delivered send's driver away.
     markSandboxDelivery(send.id, "receipt");
     finishSandboxDelivery(send.id, "delivered");
+    await usePendingSandboxSendStore.persist.rehydrate();
     const receipt = transitionPendingSend(
       { ...plan.state, phase: "accepted" },
       "receipt-saved",

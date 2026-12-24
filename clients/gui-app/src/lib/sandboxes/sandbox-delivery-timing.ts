@@ -1,7 +1,9 @@
 import { appLogger } from "@/lib/logger";
 import type { PendingSendFacts } from "@/lib/sandboxes/pending-sandbox-send-transition";
-import type { StagedSandbox } from "@/stores/composer/staged-sandbox-store";
-import { readPendingSandboxSend } from "@/stores/sandboxes/pending-sandbox-send-store";
+import type {
+  StagedSandbox,
+  StagedSandboxLineage,
+} from "@/stores/composer/staged-sandbox-store";
 
 /**
  * What a held message reaches on its way from the sandbox's hand-off to the
@@ -20,7 +22,19 @@ type SandboxDeliveryStep =
   | "answer"
   | "receipt";
 
-type SandboxDeliveryOutcome = "delivered" | "refused" | "failed" | "unrecorded";
+/**
+ * `failed`: the create or message left and nothing says whether it arrived.
+ * `withdrawn`: given back or stopped before it was delivered. The kind of a
+ * line's failure: the attempt stopped there for the person, `not-sent` for an
+ * upload or a claim that failed.
+ */
+export type SandboxDeliveryOutcome =
+  | "delivered"
+  | "refused"
+  | "failed"
+  | "unrecorded"
+  | "withdrawn"
+  | NonNullable<StagedSandbox["failure"]>["kind"];
 
 interface SandboxDelivery {
   readonly startedAt: number;
@@ -30,17 +44,17 @@ interface SandboxDelivery {
 
 const deliveries = new Map<string, SandboxDelivery>();
 
+/** This module's own clock: a test that moves it leaves React's scheduler alone. */
+export const sandboxDeliveryClock = { now: () => performance.now() };
+
 /** The first step a send reaches starts its clock; a step reached again keeps its first time. */
 export function markSandboxDelivery(
   pendingId: string,
   step: SandboxDeliveryStep,
 ): void {
-  const now = performance.now();
+  const now = sandboxDeliveryClock.now();
   let delivery = deliveries.get(pendingId);
   if (delivery === undefined) {
-    // A send given back or stopped never finishes; its clock goes with it.
-    for (const id of deliveries.keys())
-      if (readPendingSandboxSend(id) === null) deliveries.delete(id);
     delivery = { startedAt: now, reached: new Map() };
     deliveries.set(pendingId, delivery);
   }
@@ -60,7 +74,8 @@ export function markSandboxDeliveryReadiness(
 
 /**
  * One line per attempt: the ms from its first step to each step it reached.
- * The pending id is its only identifier, as in `landing-send-log.ts`.
+ * Nothing for a send with no attempt open, so the first ending is the one
+ * said. The pending id is its only identifier, as in `landing-send-log.ts`.
  */
 export function finishSandboxDelivery(
   pendingId: string,
@@ -72,7 +87,7 @@ export function finishSandboxDelivery(
   appLogger.info("[sandbox-delivery]", {
     pendingId,
     outcome,
-    totalMs: Math.round(performance.now() - delivery.startedAt),
+    totalMs: Math.round(sandboxDeliveryClock.now() - delivery.startedAt),
     ...Object.fromEntries(
       [...delivery.reached].map(([step, ms]) => [`${step}Ms`, ms]),
     ),
@@ -80,23 +95,36 @@ export function finishSandboxDelivery(
 }
 
 /**
+ * The hand-offs already sent on once: a send after that is a person's Retry.
+ * Kept by the lineage's preparation, which a failed send passes on.
+ */
+const resubmitted = new WeakSet<StagedSandboxLineage["preparation"]>();
+
+/**
  * The delivery with no held message: a draft its own composer sends again on
- * the ready sandbox. `submitMs` is the wait from the hand-off to that send,
- * and the rest of `totalMs` its uploads and its create.
+ * the ready sandbox. `sendMs` is its uploads and its create. `waitedMs` is the
+ * wait from the hand-off to that send, and null where the time between them is
+ * the person's: a Retry, or a hand-off from before this page loaded.
  */
 export function stagedResubmitTiming(
-  stage: Pick<StagedSandbox, "clientRequestId" | "stepAt">,
-  retry: boolean,
+  stage: Pick<StagedSandbox, "stepAt">,
+  lineage: StagedSandboxLineage,
+  retryPressed: boolean,
 ): (outcome: boolean | "not-sent" | "stale") => void {
+  const retry = retryPressed || resubmitted.has(lineage.preparation);
+  resubmitted.add(lineage.preparation);
   const issuedAt = Date.now();
-  const handedOffAt = stage.stepAt ?? issuedAt;
+  const { stepAt } = stage;
+  const waitedMs =
+    retry || stepAt === null || stepAt < performance.timeOrigin
+      ? null
+      : issuedAt - stepAt;
   return (outcome) => {
     appLogger.info("[sandbox-delivery] resubmit", {
-      clientRequestId: stage.clientRequestId,
       retry,
       sent: outcome === true,
-      totalMs: Date.now() - handedOffAt,
-      submitMs: issuedAt - handedOffAt,
+      waitedMs,
+      sendMs: Date.now() - issuedAt,
     });
   };
 }

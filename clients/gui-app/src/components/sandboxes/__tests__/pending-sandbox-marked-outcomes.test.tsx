@@ -119,6 +119,7 @@ describe("a marked claimed row's create outcome, recorded by main", () => {
     seed({
       ...SEEDED,
       send: {
+        id: "send-marked-timing",
         landingSource: {
           draftId: "draft-1",
           windowId: "window-1",
@@ -136,7 +137,7 @@ describe("a marked claimed row's create outcome, recorded by main", () => {
     await runsSettled();
     // Main wrote this claim: the marked path, not the window's own store.
     expect(syncCount("record-driver-receipt")).toBe(1);
-    expectDeliveredLine(lines()[0], "send-1");
+    expectDeliveredLine(lines()[0], "send-marked-timing");
   });
 
   it("refuses a create answered with a refusal, on the same line a legacy row shows", async () => {

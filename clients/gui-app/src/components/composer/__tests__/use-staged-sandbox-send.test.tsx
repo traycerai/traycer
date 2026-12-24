@@ -3719,10 +3719,12 @@ function AdmittedDraftComposer(props: {
 }
 
 describe("useStagedSandboxSend's resubmit timing line", () => {
-  const HANDED_OFF_AT = 1_791_100_000_000;
+  /** After this page loaded, so a wait measured from it is this page's own. */
+  const HANDED_OFF_AT = Math.ceil(performance.timeOrigin) + 60_000;
+  const BEFORE_LOAD = Math.floor(performance.timeOrigin) - 1_000;
 
-  /** The hand-off is at `HANDED_OFF_AT`, on a clock only the test moves. */
-  function timingRig() {
+  /** The hand-off was at `handedOffAt`, on a clock only the test moves. */
+  function timingRig(handedOffAt: number) {
     let now = HANDED_OFF_AT;
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
     const info = vi.spyOn(appLogger, "info");
@@ -3731,7 +3733,6 @@ describe("useStagedSandboxSend's resubmit timing line", () => {
       info.mockRestore();
     });
     handoffWaitingOn("draft-a");
-    // The send that took the stage started it, under its own request id.
     const store = useStagedSandboxStore.getState();
     store.begin(SURFACE, false, now, false);
     store.report(SURFACE, {
@@ -3739,13 +3740,10 @@ describe("useStagedSandboxSend's resubmit timing line", () => {
       createdHostId: NEW_HOST,
       ownerId: "draft-a",
       sendTaken: true,
-      stepAt: now,
+      step: "delivering",
+      stepAt: handedOffAt,
     });
-    const clientRequestId = readStagedSandbox(SURFACE)?.clientRequestId;
-    if (typeof clientRequestId !== "string")
-      throw new Error("expected a started hand-off");
     return {
-      clientRequestId,
       spend: (ms: number) => {
         now += ms;
       },
@@ -3756,8 +3754,19 @@ describe("useStagedSandboxSend's resubmit timing line", () => {
     };
   }
 
-  it("times a sent resubmit from the hand-off", async () => {
-    const { clientRequestId, spend, lines } = timingRig();
+  it.each([
+    {
+      name: "with its wait from the hand-off",
+      handedOffAt: HANDED_OFF_AT,
+      waitedMs: 500,
+    },
+    {
+      name: "with no wait for a hand-off from before this page loaded",
+      handedOffAt: BEFORE_LOAD,
+      waitedMs: null,
+    },
+  ])("times a sent resubmit $name", async ({ handedOffAt, waitedMs }) => {
+    const { spend, lines } = timingRig(handedOffAt);
     const answer = Promise.withResolvers<boolean>();
     const submit = vi.fn(() => answer.promise);
     spend(500);
@@ -3779,18 +3788,87 @@ describe("useStagedSandboxSend's resubmit timing line", () => {
     });
 
     expect(lines()).toEqual([
-      {
-        clientRequestId,
-        retry: false,
-        sent: true,
-        totalMs: 1_200,
-        submitMs: 500,
-      },
+      { retry: false, sent: true, waitedMs, sendMs: 700 },
     ]);
   });
 
+  it("times a Retry with no wait, the time before the press being the person's", async () => {
+    const previousAuth = useAuthStore.getState();
+    const previousTarget = boundAccountPreferences();
+    const binding = await createRealSignInBinding();
+    const client = new QueryClient();
+    onTestFinished(() => {
+      cleanup();
+      client.clear();
+      binding.dispose();
+      bindAccountPreferences(previousTarget);
+      useAuthStore.setState(previousAuth, true);
+    });
+    bindAccountPreferences({
+      accountId: "user-a",
+      legacyEmail: "user-a@example.com",
+    });
+    const { spend, lines } = timingRig(HANDED_OFF_AT);
+    const submit = vi
+      .fn<() => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true);
+    render(
+      <HostRuntimeContext.Provider value={binding.binding}>
+        <QueryClientProvider client={client}>
+          <AuthDraftComposer
+            draftId="draft-a"
+            auth={binding.auth}
+            submit={submit}
+          />
+        </QueryClientProvider>
+      </HostRuntimeContext.Provider>,
+    );
+    const retry = await screen.findByTestId("sandbox-refusal-send-again");
+
+    spend(3_600_000);
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(lines()).toHaveLength(2));
+    expect(lines()[1]).toEqual({
+      retry: true,
+      sent: true,
+      waitedMs: null,
+      sendMs: 0,
+    });
+  });
+
+  it("times Send again as a Retry on a composer that captures no authority for it", async () => {
+    const { spend, lines } = timingRig(HANDED_OFF_AT);
+    const submit = vi
+      .fn<() => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <DraftComposer
+          draftId="draft-a"
+          submit={submit}
+          onSend={() => undefined}
+        />
+      </QueryClientProvider>,
+    );
+    const retry = await screen.findByTestId("sandbox-refusal-send-again");
+
+    spend(3_600_000);
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(lines()).toHaveLength(2));
+    expect(lines()[1]).toEqual({
+      retry: true,
+      sent: true,
+      waitedMs: null,
+      sendMs: 0,
+    });
+  });
+
   it("logs a resubmit that rejects under landing admission as not sent", async () => {
-    const { lines } = timingRig();
+    const { lines } = timingRig(HANDED_OFF_AT);
     const answer = Promise.withResolvers<boolean>();
     const submit = vi.fn(() => answer.promise);
     render(

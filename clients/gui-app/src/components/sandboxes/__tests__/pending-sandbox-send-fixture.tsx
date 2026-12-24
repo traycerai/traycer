@@ -49,6 +49,7 @@ import { resetEpicTerminalDurableCreatesForTests } from "@/lib/terminals/epic-te
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { appLogger } from "@/lib/logger";
+import { sandboxDeliveryClock } from "@/lib/sandboxes/sandbox-delivery-timing";
 import type {
   GuiHarnessOption,
   HostRpcRegistry,
@@ -1555,18 +1556,20 @@ export const SEEDED: SeedOptions = {
 
 /** A message handed to its task, its create `phase` along. */
 export function seed(options: SeedOptions): void {
+  const sendId = options.send.id ?? SEND_ID;
+  const surfaceKey = pendingSendSurfaceKey(sendId);
   usePendingSandboxSendStore
     .getState()
-    .add(pendingSend({ id: SEND_ID, ...options.send }));
+    .add(pendingSend({ ...options.send, id: sendId }));
   const store = useStagedSandboxStore.getState();
-  store.stage(SURFACE, options.target);
+  store.stage(surfaceKey, options.target);
   store.begin(
-    SURFACE,
+    surfaceKey,
     false,
     Date.now() - options.elapsedSeconds * 1000,
     false,
   );
-  store.report(SURFACE, {
+  store.report(surfaceKey, {
     ownerId: null,
     sendTaken: true,
     step: options.phase === "handoff" ? "delivering" : "booting",
@@ -1590,7 +1593,9 @@ export function deliveryLines(): {
   readonly spend: (ms: number) => void;
 } {
   let now = 0;
-  const clock = vi.spyOn(performance, "now").mockImplementation(() => ++now);
+  const clock = vi
+    .spyOn(sandboxDeliveryClock, "now")
+    .mockImplementation(() => ++now);
   const info = vi.spyOn(appLogger, "info");
   onTestFinished(() => {
     clock.mockRestore();
@@ -1610,17 +1615,17 @@ export function deliveryLines(): {
 const deliveredLineSchema = z.strictObject({
   pendingId: z.string(),
   outcome: z.literal("delivered"),
-  totalMs: z.number(),
-  handoffMs: z.number(),
-  settingsMs: z.number(),
-  agentMs: z.number(),
-  modelMs: z.number(),
-  prepareMs: z.number(),
-  contentMs: z.number(),
-  claimedMs: z.number(),
-  issueMs: z.number(),
-  answerMs: z.number(),
-  receiptMs: z.number(),
+  totalMs: z.number().nonnegative(),
+  handoffMs: z.number().nonnegative(),
+  settingsMs: z.number().nonnegative(),
+  agentMs: z.number().nonnegative(),
+  modelMs: z.number().nonnegative(),
+  prepareMs: z.number().nonnegative(),
+  contentMs: z.number().nonnegative(),
+  claimedMs: z.number().nonnegative(),
+  issueMs: z.number().nonnegative(),
+  answerMs: z.number().nonnegative(),
+  receiptMs: z.number().nonnegative(),
 });
 
 /**

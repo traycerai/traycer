@@ -1524,7 +1524,11 @@ function issueResubmit(
   const detachClaimant = hasLandingAdmission
     ? attachResubmitClaimant(pass, invocation)
     : () => {};
-  const logSettled = stagedResubmitTiming(pass.stage, retryAuthority !== null);
+  const logSettled = stagedResubmitTiming(
+    pass.stage,
+    lineage,
+    retryAuthority !== null,
+  );
   const settle = (outcome: boolean | "not-sent" | "stale"): void => {
     logSettled(outcome);
     if (!currentResubmit(surfaceKey, lineage, invocation)) {
