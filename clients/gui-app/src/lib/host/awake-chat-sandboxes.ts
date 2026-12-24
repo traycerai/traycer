@@ -14,7 +14,7 @@ import {
 /** The awake sandboxes that have a chat open in a tab of this app. */
 export interface AwakeChatSandboxes {
   readonly read: () => ReadonlySet<string>;
-  /** Calls `listener` when a tab or the sandbox list changes them. */
+  /** Calls `listener` when a tab, the sandbox list or the host list changes them. */
   readonly subscribe: (listener: () => void) => () => void;
 }
 
@@ -61,11 +61,12 @@ export function createAwakeChatSandboxes(input: {
       };
       const stopList = queryClient.getQueryCache().subscribe((event) => {
         if (
-          event.type === "updated" &&
+          (event.type === "updated" || event.type === "removed") &&
           matchQuery({ queryKey: sandboxQueryKeys.listAll() }, event.query)
         )
           check();
       });
+      const hostList = directory.onChange(check);
       const stopCanvas = useEpicCanvasStore.subscribe((state, previous) => {
         if (
           state.canvasByTabId !== previous.canvasByTabId ||
@@ -75,6 +76,7 @@ export function createAwakeChatSandboxes(input: {
       });
       return () => {
         stopList();
+        hostList.dispose();
         stopCanvas();
       };
     },

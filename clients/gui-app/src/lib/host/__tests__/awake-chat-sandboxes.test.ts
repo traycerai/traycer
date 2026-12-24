@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
@@ -8,7 +16,10 @@ import type {
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { AuthService } from "@/lib/auth/auth-service";
 import { createAwakeChatSandboxes } from "@/lib/host/awake-chat-sandboxes";
-import { HostDirectoryService } from "@/lib/host/host-directory-service";
+import {
+  HostDirectoryService,
+  type HostDirectoryListener,
+} from "@/lib/host/host-directory-service";
 import { createAppQueryClient } from "@/lib/query-client";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
@@ -93,12 +104,22 @@ function createHarness() {
   vi.spyOn(directory, "findById").mockImplementation(
     (hostId) => rows.get(hostId) ?? null,
   );
+  const hostListListeners = new Set<HostDirectoryListener>();
+  vi.spyOn(directory, "onChange").mockImplementation((listener) => {
+    hostListListeners.add(listener);
+    return { dispose: () => hostListListeners.delete(listener) };
+  });
   const queryClient = createAppQueryClient();
   const listKey = sandboxQueryKeys.list(auth, USER_ID);
   return {
     queryClient,
     listKey,
     rows,
+    changeHostList(entry: RemoteHostDirectoryEntry): void {
+      rows.set(entry.hostId, entry);
+      for (const listener of hostListListeners)
+        listener([...rows.values()], null);
+    },
     awake: createAwakeChatSandboxes({ queryClient, auth, directory }),
     list(sandboxes: ReadonlyArray<SandboxSummary>): void {
       queryClient.setQueryData<SandboxListResponse>(listKey, {
@@ -267,6 +288,37 @@ describe("which sandboxes are awake with a chat open here", () => {
     harness.list([listed(SANDBOX, "awake")]);
     expect([...harness.awake.read()]).toEqual([SANDBOX]);
     expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it("calls back when the host list moves a sandbox no sandbox list speaks of", () => {
+    const harness = createHarness();
+    harness.changeHostList(row(SANDBOX, "awake"));
+    openTiles([chatTile(SANDBOX)]);
+    const listener = vi.fn();
+    const stop = harness.awake.subscribe(listener);
+
+    harness.changeHostList(row(SANDBOX, "suspended"));
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    stop();
+    harness.changeHostList(row(SANDBOX, "awake"));
+    expect([...harness.awake.read()]).toEqual([SANDBOX]);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("calls back when the sandbox list is dropped and the host list decides otherwise", async () => {
+    const harness = createHarness();
+    harness.changeHostList(row(SANDBOX, "suspended"));
+    harness.list([listed(SANDBOX, "awake")]);
+    openTiles([chatTile(SANDBOX)]);
+    const listener = vi.fn();
+    const stop = harness.awake.subscribe(listener);
+    onTestFinished(stop);
+
+    harness.queryClient.removeQueries({ queryKey: harness.listKey });
+
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
+    expect([...harness.awake.read()]).toEqual([]);
   });
 
   it("leaves out a chat of a closed task tab, until the tab is opened again", () => {
