@@ -7,12 +7,18 @@ import {
   type ReactNode,
 } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { FactoryDashboard } from "@/components/factory-dashboard/factory-dashboard";
+import { useSandboxUsageNavigation } from "@/stores/sandboxes/sandbox-usage-navigation";
+import { TaskUsageTab } from "@/components/epic-canvas/panels/epic-usage-dialog";
+import { useUsageSummarySupported } from "@/hooks/usage-analytics/use-usage-summary-support";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import {
-  UsageDialogFrame,
-  USAGE_DIALOG_SHEET_CLASSES,
-} from "@/components/usage-analytics/usage-dialog-frame";
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
+import { FactoryDashboard } from "@/components/factory-dashboard/factory-dashboard";
+import { USAGE_DIALOG_SHEET_CLASSES } from "@/components/usage-analytics/usage-dialog-frame";
 import { UsageWindowPicker } from "@/components/usage-analytics/usage-window-picker";
 import { useFactoryDashboardQuery } from "@/hooks/factory-dashboard/use-factory-dashboard-query";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
@@ -73,6 +79,25 @@ export function TaskDashboardDialog(
   return <DashboardSurface {...props} />;
 }
 
+function useReportTabs(epicId: string, open: boolean, usageSupported: boolean) {
+  const [showUsage, setShowUsage] = useState(false);
+  const usage = usageSupported && showUsage;
+  const sandboxRequest = useSandboxUsageNavigation((state) =>
+    state.request?.epicId === epicId ? state.request : null,
+  );
+  // Retain only the drill-in we left. A new sandbox link while Dashboard
+  // is visible must still open its own dialog.
+  const [pausedRequest, setPausedRequest] =
+    useState<typeof sandboxRequest>(null);
+  const keepSandbox =
+    open && sandboxRequest !== null && sandboxRequest === pausedRequest;
+  function selectReport(value: string) {
+    setPausedRequest(value === "dashboard" ? sandboxRequest : null);
+    setShowUsage(value === "usage");
+  }
+  return { usage, keepSandbox, selectReport };
+}
+
 function DashboardSurface({
   epicId,
   viewTabId,
@@ -86,6 +111,12 @@ function DashboardSurface({
   const navigation = useEpicTileNavigation();
 
   const [windowDays, setWindowDays] = useState<UsageSummaryWindowDays>(7);
+  const usageSupported = useUsageSummarySupported(hostId);
+  const { usage, keepSandbox, selectReport } = useReportTabs(
+    epicId,
+    open,
+    usageSupported,
+  );
   const configSupported = useHostSupportsMethod(
     hostId,
     "host.factory.dashboard.get",
@@ -99,13 +130,17 @@ function DashboardSurface({
   const query = useFactoryDashboardQuery({
     client,
     epicId,
-    enabled: open && configSupported,
+    enabled: open && !usage && configSupported,
   });
   const config = configSupported ? (query.data ?? null) : null;
   const widgets = useMemo(() => visibleFactoryWidgets(config), [config]);
 
   const [selecting, setSelecting] = useState(false);
   const tool = useRef<HTMLButtonElement>(null);
+  const startSelection = useCallback(() => {
+    setSelecting(true);
+    tool.current?.focus();
+  }, []);
   const cancelSelection = useCallback(() => {
     setSelecting(false);
     tool.current?.focus();
@@ -132,10 +167,19 @@ function DashboardSurface({
       windowDays,
       selecting,
       tool,
+      startSelection,
       cancelSelection,
       onLeave: onOpenChange === null ? null : () => onOpenChange(false),
     }),
-    [epicId, viewTabId, windowDays, onOpenChange, selecting, cancelSelection],
+    [
+      epicId,
+      viewTabId,
+      windowDays,
+      onOpenChange,
+      selecting,
+      startSelection,
+      cancelSelection,
+    ],
   );
   const controls = (
     <div className="flex max-w-full flex-wrap items-center gap-1">
@@ -147,24 +191,6 @@ function DashboardSurface({
         triggerClassName="pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2.5"
       />
 
-      <TooltipWrapper
-        label="Comment on the dashboard or a widget"
-        side="bottom"
-        align={undefined}
-        sideOffset={undefined}
-      >
-        <Button
-          ref={tool}
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          aria-label="Comment on the dashboard or a widget"
-          aria-pressed={selecting}
-          onClick={() => setSelecting((value) => !value)}
-        >
-          <MessageSquarePlus />
-        </Button>
-      </TooltipWrapper>
       {onOpenChange !== null ? (
         <TooltipWrapper
           label="Open as tile"
@@ -202,31 +228,106 @@ function DashboardSurface({
       client={client}
       hostId={hostId}
       epicId={epicId}
-      open={open}
+      open={open ? !usage : false}
       windowDays={windowDays}
       config={config}
       widgets={widgets}
+      requestTool={
+        <Button
+          ref={tool}
+          type="button"
+          size="sm"
+          variant="outline"
+          aria-pressed={selecting}
+          data-testid="factory-dashboard-ask-bot"
+          onClick={() => setSelecting((value) => !value)}
+        >
+          <MessageSquarePlus />
+          Ask a bot to change this
+        </Button>
+      }
       itemsSupported={itemsSupported}
       readSupported={readSupported}
       customSupported={customSupported}
     />
   );
+  const reports = usageSupported ? (
+    <Tabs
+      value={usage ? "usage" : "dashboard"}
+      className="min-h-0 flex-1"
+      onValueChange={(value) => {
+        setSelecting(false);
+        selectReport(value);
+      }}
+    >
+      <div
+        className={cn(
+          "flex flex-wrap items-center justify-between gap-2",
+          onOpenChange !== null && "pr-8",
+        )}
+      >
+        <TabsList aria-label="Task reports">
+          <TabsTrigger value="dashboard">Work</TabsTrigger>
+          <TabsTrigger value="usage">Usage</TabsTrigger>
+        </TabsList>
+
+        {controls}
+      </div>
+      <TabsContent
+        value="dashboard"
+        forceMount
+        hidden={usage}
+        className="@container min-h-0 overflow-y-auto"
+      >
+        <div className="max-[28rem]:pb-safe-bottom">{content}</div>
+      </TabsContent>
+      <TabsContent
+        value="usage"
+        forceMount
+        hidden={!usage}
+        className="@container min-h-0 overflow-y-auto"
+      >
+        <div className="max-[28rem]:pb-safe-bottom">
+          <TaskUsageTab
+            epicId={epicId}
+            client={client}
+            open={open ? usage : false}
+            keepSandbox={keepSandbox}
+            onOpenChange={onOpenChange}
+            windowDays={windowDays}
+            setWindowDays={setWindowDays}
+          />
+        </div>
+      </TabsContent>
+    </Tabs>
+  ) : (
+    <>
+      <div
+        className={cn(
+          "flex flex-wrap items-center justify-between gap-2",
+          onOpenChange !== null && "pr-8",
+        )}
+      >
+        <span className="font-medium">Dashboard</span>
+        {controls}
+      </div>
+      <div className="@container min-h-0 overflow-y-auto pb-safe-bottom">
+        {content}
+      </div>
+    </>
+  );
   return (
     <DashboardRequestContext value={target}>
       {onOpenChange === null ? (
         <div
-          className="@container h-full min-w-0 overflow-auto p-4"
+          className="@container flex h-full min-w-0 flex-col overflow-auto p-4"
           data-testid="task-dashboard-tile"
           role="region"
           aria-label="Dashboard"
           tabIndex={-1}
           ref={tile}
         >
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-medium">Dashboard</h2>
-            {controls}
-          </div>
-          {content}
+          {reports}
         </div>
       ) : (
         <Dialog
@@ -252,19 +353,12 @@ function DashboardSurface({
               }
             }}
           >
-            <UsageDialogFrame
-              title="Dashboard"
-              description={
-                <span className="sr-only">
-                  Ask a bot to add charts, change filters or rearrange this
-                  dashboard.
-                </span>
-              }
-              footer={null}
-              headerControls={controls}
-            >
-              {content}
-            </UsageDialogFrame>
+            <DialogTitle className="sr-only">Dashboard</DialogTitle>
+            <DialogDescription className="sr-only">
+              Ask a bot to add charts, change filters or rearrange this
+              dashboard.
+            </DialogDescription>
+            {reports}
           </DialogContent>
         </Dialog>
       )}
