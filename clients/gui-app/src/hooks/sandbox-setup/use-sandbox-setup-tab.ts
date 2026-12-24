@@ -4,6 +4,7 @@ import {
   editSandboxSetupScript,
   SandboxSetupAccountError,
   type SandboxSetupOs,
+  type SandboxSetupTarget,
 } from "@/components/sandbox-setup/sandbox-setup-account";
 import {
   platformSetupSettings,
@@ -20,6 +21,7 @@ import { useWriteSlot } from "@/hooks/use-write-slot";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 
 interface ScriptDraft {
+  readonly environmentId: string;
   readonly script: string;
   /** The approved version the edit started from, and the one it replaces. */
   readonly baseVersionId: string;
@@ -45,17 +47,22 @@ export interface SandboxSetupTab {
   readonly selectedOs: SandboxSetupOs;
   readonly selectOs: (os: SandboxSetupOs) => void;
   readonly edits: Readonly<Record<SandboxSetupOs, SandboxSetupScriptEdit>>;
+  /** Some platform's script has text that is not saved. */
+  readonly unsaved: boolean;
 }
 
 /**
- * What the Setup section shows and what a person has typed into it. A caller
- * holds it above anything that unmounts the section, so an unsaved script
- * lasts as long as the page. The state is one environment's: a caller whose
- * environment changes keys the component that holds it.
+ * What the Setup tab shows and what a person has typed into it. The page holds
+ * it above its tabs, so an unsaved script lasts as long as the page. The state
+ * is one configuration's: a caller whose configuration changes keys the
+ * component that holds it. `environmentId` is null while that configuration's
+ * environment is unread: nothing is read, and an unsaved script is kept.
  */
-export function useSandboxSetupTab(environmentId: string): SandboxSetupTab {
-  const linux = useSandboxSetupData({ environmentId, os: "linux" });
-  const windows = useSandboxSetupData({ environmentId, os: "windows" });
+export function useSandboxSetupTab(
+  environmentId: string | null,
+): SandboxSetupTab {
+  const linux = useSandboxSetupData(setupTarget(environmentId, "linux"));
+  const windows = useSandboxSetupData(setupTarget(environmentId, "windows"));
   const linuxPlatform = shownPlatform(linux);
   const windowsPlatform = shownPlatform(windows);
   const [selectedOs, selectOs] = useState<SandboxSetupOs>("linux");
@@ -69,7 +76,15 @@ export function useSandboxSetupTab(environmentId: string): SandboxSetupTab {
     selectedOs,
     selectOs,
     edits: { linux: linuxEdit, windows: windowsEdit },
+    unsaved: linuxEdit.draft !== null || windowsEdit.draft !== null,
   };
+}
+
+function setupTarget(
+  environmentId: string | null,
+  os: SandboxSetupOs,
+): SandboxSetupTarget | null {
+  return environmentId === null ? null : { environmentId, os };
 }
 
 /** A failed check keeps the last answer on screen, with the error beside it. */
@@ -79,7 +94,7 @@ function shownPlatform(data: SandboxSetupData): PlatformSetupSettings | null {
 }
 
 function useScriptEdit(
-  environmentId: string,
+  environmentId: string | null,
   os: SandboxSetupOs,
   platform: PlatformSetupSettings | null,
 ): SandboxSetupScriptEdit {
@@ -92,8 +107,14 @@ function useScriptEdit(
   const current = editableScript(platform);
   // A draft holds only while the shown answer still lets the person edit the
   // setup it began on. An answer of off, of no edit or of a new turn-on drops
-  // it, so a later editable answer does not bring it back.
-  if (draft !== null && current?.turnOnCount !== draft.turnOnCount)
+  // it, so a later editable answer does not bring it back. An unread
+  // environment has no answer, so the draft waits for one.
+  if (
+    draft !== null &&
+    environmentId !== null &&
+    (current?.environmentId !== draft.environmentId ||
+      current.turnOnCount !== draft.turnOnCount)
+  )
     setDraft(null);
 
   const refresh = () =>
@@ -110,7 +131,7 @@ function useScriptEdit(
       mutationFn: (
         input: ScriptDraft & { readonly needsSecrets: boolean },
         cloud,
-      ) => editSandboxSetupScript(cloud, { environmentId, os, ...input }),
+      ) => editSandboxSetupScript(cloud, { os, ...input }),
       onSuccess: refresh,
       onError: (error) => {
         if (isStaleEdit(error)) return refresh();
@@ -167,6 +188,7 @@ function editableScript(
   const { approved, canEdit, setup } = platform.settings;
   if (!canEdit || approved === null || approved.script === null) return null;
   return {
+    environmentId: platform.target.environmentId,
     script: approved.script,
     baseVersionId: approved.versionId,
     turnOnCount: setup.turnOnCount,

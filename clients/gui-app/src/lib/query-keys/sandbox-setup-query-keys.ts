@@ -57,7 +57,7 @@ export const sandboxSetupQueryKeys = {
       "offer",
       input,
     ] as const,
-  action: (environmentId: string, action: string) =>
+  action: (environmentId: string | null, action: string) =>
     ["mutation", "sandbox-setup", environmentId, action] as const,
   recordTaskStarted: () =>
     ["mutation", "sandbox-setup", "record-task-started"] as const,

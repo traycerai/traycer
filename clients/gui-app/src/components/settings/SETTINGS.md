@@ -1092,10 +1092,12 @@ sandboxes** or **{team}'s sandboxes**, whose badge counts every listed row. A
 link to a row, or a search result on a tab, selects its tab first
 (`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
 **Setup**. Every tab stays mounted, so a row's result, the filter and an unsaved
-edit survive a look at another tab. On **Defaults**, editors see the **Size**,
-**Suspend when idle for** and **Destroy when asleep for** rows with **Save
-defaults**; viewers see the same rows read-only. Viewers see the named editors
-and admins, with loading, failure and retry states, plus **Members**.
+edit survive a look at another tab; picking another configuration or leaving the
+page drops them. A dot on **Setup** says a script there is unsaved. On
+**Defaults**, editors see the **Size**, **Suspend when idle for** and **Destroy
+when asleep for** rows with **Save defaults**; viewers see the same rows
+read-only. Viewers see the named editors and admins, with loading, failure and
+retry states, plus **Members**.
 
 Above the list, a strip answers what is awake and what it costs (an empty
 Personal list that cost nothing today has none): **Awake now**; **Costing**, the

@@ -55,9 +55,11 @@ import {
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
+  setTeamEnvironmentCloudOverride,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import userEvent from "@testing-library/user-event";
+import { EditorView } from "@uiw/react-codemirror";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import type { ReactElement, ReactNode } from "react";
 import type {
@@ -229,6 +231,8 @@ const mocks = vi.hoisted(() => ({
   realActions: false,
   /** The Automations read and open run through their real hooks and query. */
   realAutomation: false,
+  /** The Setup reads run through their real hook and queries. */
+  realSetupReads: false,
   configurations: [{ kind: "personal" }] as SandboxPageConfiguration[],
   personalEnvironmentId: null as string | null,
   catalogue: null as SandboxCatalogue | null,
@@ -374,8 +378,14 @@ vi.mock(
       useSandboxSetupData: (
         target: SandboxSetupTarget | null,
       ): SandboxSetupData => {
+        const real = original.useSandboxSetupData(
+          mocks.realSetupReads ? target : null,
+        );
+        if (mocks.realSetupReads) return real;
         if (target === null) return { kind: "idle" };
-        const data = mocks.setupDataByOs.get(target.os);
+        const data =
+          mocks.setupDataByOs.get(`${target.environmentId}/${target.os}`) ??
+          mocks.setupDataByOs.get(target.os);
         return data === undefined
           ? { kind: "idle" }
           : { kind: "active", target, ...data };
@@ -889,6 +899,7 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.personalEnvironmentId = null;
     mocks.catalogue = null;
     mocks.setupDataByOs.clear();
+    mocks.realSetupReads = false;
     mocks.report = { kind: "unknown" };
     mocks.reports.clear();
     useSettingsSearchStore.getState().clearReveal();
@@ -4629,6 +4640,164 @@ describe("<SandboxesSettingsPanel />", () => {
       });
 
       expect(tab("Setup").getAttribute("aria-selected")).toBe("true");
+    });
+
+    const SETUP_TAB = /^Setup/;
+    const PERSONAL_SCRIPT = "echo personal";
+    const TYPED_SCRIPT = "echo typed";
+
+    function approvedLinuxScript(script: string) {
+      return {
+        settings: {
+          ...setupSettings,
+          approved: {
+            versionId: "11111111-1111-4111-8111-111111111111",
+            approvalNumber: 1,
+            approvedAt: "2026-11-28T00:00:00.000Z",
+            approver: null,
+            repositories: [],
+            script,
+          },
+        },
+        builds: [],
+      };
+    }
+
+    async function scriptEditor(): Promise<EditorView> {
+      const view = EditorView.findFromDOM(
+        await screen.findByRole("textbox", { name: "Setup script (Linux)" }),
+      );
+      if (view === null) throw new Error("expected a CodeMirror editor");
+      return view;
+    }
+
+    function typeScript(view: EditorView, script: string): void {
+      act(() => {
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: script },
+        });
+      });
+    }
+
+    async function scriptText(): Promise<string> {
+      return (await scriptEditor()).state.doc.toString();
+    }
+
+    function unsavedMark(): HTMLElement | null {
+      return within(tab(SETUP_TAB)).queryByRole("img", { name: "Unsaved" });
+    }
+
+    it("keeps an unsaved script through a visit to another tab, and marks Setup until it is put back", async () => {
+      mocks.catalogue = CATALOGUE;
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      mocks.setupDataByOs.set("linux", approvedLinuxScript(PERSONAL_SCRIPT));
+      renderPanel([]);
+      openTab(SETUP_TAB);
+      const editor = await scriptEditor();
+      expect(unsavedMark()).toBeNull();
+
+      typeScript(editor, TYPED_SCRIPT);
+      expect(unsavedMark()).not.toBeNull();
+      openTab("Defaults");
+      expect(unsavedMark()).not.toBeNull();
+      openTab(SETUP_TAB);
+      expect(await scriptText()).toBe(TYPED_SCRIPT);
+
+      typeScript(await scriptEditor(), PERSONAL_SCRIPT);
+      expect(unsavedMark()).toBeNull();
+    });
+
+    it("drops an unsaved script when another configuration is picked", async () => {
+      mocks.catalogue = CATALOGUE;
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      mocks.configurations = [
+        { kind: "personal" },
+        {
+          kind: "team",
+          teamId: "team-acme",
+          teamName: "Acme",
+          environmentId: TEAM_ENV,
+        },
+      ];
+      host.environments = [
+        descriptor(PERSONAL_ENV, "user", "u1", "owner"),
+        descriptor(TEAM_ENV, "organization", "team-acme", "editor"),
+      ];
+      mocks.setupDataByOs.set("linux", approvedLinuxScript(PERSONAL_SCRIPT));
+      mocks.setupDataByOs.set(
+        `${TEAM_ENV}/linux`,
+        approvedLinuxScript("echo acme"),
+      );
+      renderPanel([]);
+      openTab(SETUP_TAB);
+      typeScript(await scriptEditor(), TYPED_SCRIPT);
+
+      act(() => {
+        useSettingsEnvironmentPickStore.setState({
+          pick: { kind: "team", environmentId: TEAM_ENV },
+        });
+      });
+      expect(unsavedMark()).toBeNull();
+      expect(await scriptText()).toBe("echo acme");
+
+      act(() => {
+        useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
+      });
+      expect(unsavedMark()).toBeNull();
+      expect(await scriptText()).toBe(PERSONAL_SCRIPT);
+    });
+
+    it("keeps an unsaved script while the Personal environment is briefly unread", async () => {
+      mocks.catalogue = CATALOGUE;
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      mocks.setupDataByOs.set("linux", approvedLinuxScript(PERSONAL_SCRIPT));
+      const view = renderUi(<SandboxesSettingsPanel />);
+      openTab(SETUP_TAB);
+      typeScript(await scriptEditor(), TYPED_SCRIPT);
+
+      mocks.personalEnvironmentId = null;
+      view.rerender(<SandboxesSettingsPanel />);
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      view.rerender(<SandboxesSettingsPanel />);
+
+      expect(await scriptText()).toBe(TYPED_SCRIPT);
+      expect(unsavedMark()).not.toBeNull();
+    });
+
+    it("reads Setup with the page, before its tab is opened, once the environment is known", async () => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-me", username: "me" },
+      });
+      mocks.realSetupReads = true;
+      hostPage();
+      const cloud =
+        requireTeamEnvironmentAuthnBinding().auth.environmentCloud();
+      const settingsReads: unknown[] = [];
+      setTeamEnvironmentCloudOverride({
+        ...cloud,
+        bearer: { kind: "cloud", getBearerToken: () => "setup-token" },
+        onOriginSignIn: () => true,
+        transport: (request) => {
+          if (!request.url.endsWith("/api/v3/sandbox-setup/settings"))
+            return cloud.transport(request);
+          settingsReads.push(request.body);
+          return Promise.resolve({ status: 404, text: "{}" });
+        },
+      });
+      const view = renderUi(<SandboxesSettingsPanel />);
+      expect(settingsReads).toEqual([]);
+
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      view.rerender(<SandboxesSettingsPanel />);
+
+      await waitFor(() => {
+        expect(settingsReads).toEqual([
+          { environmentId: PERSONAL_ENV, os: "linux" },
+          { environmentId: PERSONAL_ENV, os: "windows" },
+        ]);
+      });
+      expect(tab(LIST_TAB).getAttribute("aria-selected")).toBe("true");
     });
   });
 
