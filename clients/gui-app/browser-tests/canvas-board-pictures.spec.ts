@@ -359,6 +359,28 @@ test("a style block with an import keeps the rule that the board's script added"
   ).toBe("SecurityError");
 });
 
+test("a background that names its file in a shorthand with a variable comes on its own", async ({
+  page,
+}) => {
+  await open(page, "away");
+  await expect.poll(() => wordsOf(page)).toEqual(WAITING);
+  // Any other style that is set again could refresh this one along with it.
+  await board(page)
+    .locator("html")
+    .evaluate((html) => {
+      for (const node of html.querySelectorAll("link, style")) node.remove();
+      const pictures = html.querySelector("#pictures");
+      if (pictures !== null)
+        pictures.innerHTML = `<style>.only{--at:center;background:url(../assets/plan.png) var(--at)}</style><i class="only" id="only" style="display:block;width:20px;height:20px"></i>`;
+    });
+  await nextFrames(page, 6);
+  expect(await paintedIn(page, ["only"])).not.toEqual([GREEN]);
+  await setPicture(page, "there");
+  await expect
+    .poll(() => paintedIn(page, ["only"]), { timeout: 30_000 })
+    .toEqual([GREEN]);
+});
+
 test("a board says that a deleted picture is unavailable", async ({ page }) => {
   await open(page, "missing");
   await expect.poll(() => wordsOf(page)).toEqual(saying(UNAVAILABLE));
