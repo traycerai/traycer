@@ -112,6 +112,7 @@ import {
   type AgentRow,
 } from "@/hooks/agent/use-agent-stop-controls";
 import { useAgentStop } from "@/hooks/agent/use-stop-agent-mutation";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { StopChildrenDialog } from "@/components/chat/chat-stop-children-dialog";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -2309,6 +2310,7 @@ function ViewerComposerSurface(props: {
   readonly layout: ComposerSurfaceLayout;
 }): ReactNode {
   const { model, layout } = props;
+  const assistantTask = useIsAssistantTask(model.composer.currentEpicId);
   // An agent's chat has no message box for anyone, its owner included: a
   // viewer gets the same notice, not the viewer's.
   if (!model.access.messageInput) {
@@ -2337,14 +2339,16 @@ function ViewerComposerSurface(props: {
         <ReadOnlyComposerNotice
           notice={model.access.readOnlyNotice}
           actions={
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={model.composer.onClone}
-            >
-              Clone
-            </Button>
+            assistantTask ? null : (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={model.composer.onClone}
+              >
+                Clone
+              </Button>
+            )
           }
         />
         {model.access.isCopy ? null : (

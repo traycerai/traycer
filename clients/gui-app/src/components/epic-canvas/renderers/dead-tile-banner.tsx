@@ -560,7 +560,12 @@ export interface ChatDeadTileBannerProps {
   readonly continueTargetLabel: string | null;
   /** The chat's kind, which the sentence names it by ("this bot"). */
   readonly chatKind: ChatTitleKind;
-  readonly onAction: () => void;
+  /**
+   * The reason's action, or `null` where it isn't offered: a clone in the
+   * assistant task, which holds one bot. The own-chat copy then says nothing
+   * of cloning.
+   */
+  readonly onAction: (() => void) | null;
   readonly actionPending: boolean;
   readonly actionUnavailable?: boolean;
   readonly extraActions?: ReactNode;
@@ -572,8 +577,9 @@ export interface ChatDeadTileBannerProps {
  * A reason's copy, keyed on whether it ends in an action the reader can take.
  *
  * Each sentence takes the host as `bannerHostName` names it: quoted, or "the
- * host" while no label has resolved; and the sandbox a removed sandbox's agent
- * continues on, which only that reason names.
+ * host" while no label has resolved; the sandbox a removed sandbox's agent
+ * continues on, which only that reason names; and whether a clone is offered,
+ * which the sentence then says the result of.
  */
 type ChatDeadTileBannerCopy =
   | {
@@ -581,6 +587,7 @@ type ChatDeadTileBannerCopy =
         host: string,
         target: string,
         noun: string,
+        clones: boolean,
       ) => ReactNode;
       readonly reportTitle: string;
       readonly reportMessage: string;
@@ -591,6 +598,7 @@ type ChatDeadTileBannerCopy =
         host: string,
         target: string,
         noun: string,
+        clones: boolean,
       ) => ReactNode;
       readonly reportTitle: string;
       readonly reportMessage: string;
@@ -617,11 +625,16 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
     actionLabel: () => "Change host",
   },
   "chat-not-visible": {
-    message: (host, _target, noun) => (
+    message: (host, _target, noun, clones) => (
       <>
-        This {noun}&apos;s history isn&apos;t available on {host}. Continuing
-        here creates a new bot on the connected computer. This one stays on{" "}
-        {host}.
+        This {noun}&apos;s history isn&apos;t available on {host}.
+        {clones ? (
+          <>
+            {" "}
+            Continuing here creates a new bot on the connected computer. This
+            one stays on {host}.
+          </>
+        ) : null}
       </>
     ),
     reportTitle: "Agent history unavailable",
@@ -634,10 +647,10 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
   // ("mac-mini", the raw id) reads as somewhere else. Nor does it offer to
   // wait - the host already answered, so there is nothing to come back.
   "chat-not-on-this-host": {
-    message: (_host, _target, noun) => (
+    message: (_host, _target, noun, clones) => (
       <>
         This {noun}&apos;s history is no longer on this host. Showing the last
-        published copy; cloning creates a new bot from it.
+        published copy{clones ? "; cloning creates a new bot from it" : null}.
       </>
     ),
     reportTitle: "Agent history missing on this host",
@@ -854,6 +867,7 @@ export function ChatDeadTileBanner(props: ChatDeadTileBannerProps): ReactNode {
   const swapped = ownerSwappedCopy(props);
   const report = swapped === null ? copy : swapped.report;
   const target = continueTargetName(props.continueTargetLabel);
+  const onAction = copy.offersAction ? props.onAction : null;
   return (
     // A live region, like the other two chat banners: which of the three
     // truths above is on screen is carried ONLY by this sentence, and the
@@ -876,20 +890,21 @@ export function ChatDeadTileBanner(props: ChatDeadTileBannerProps): ReactNode {
               bannerHostName(props.reason, props.hostLabel, props.chatKind),
               target,
               chatNoun(props.chatKind),
+              onAction !== null,
             )
           : swapped.message}
       </span>
       {(props.extraActions !== undefined && props.extraActions !== null) ||
-      copy.offersAction ? (
+      onAction !== null ? (
         <div className="flex shrink-0 items-center gap-2">
           {props.extraActions}
-          {copy.offersAction ? (
+          {copy.offersAction && onAction !== null ? (
             <Button
               type="button"
               variant="outline"
               size="sm"
               disabled={props.actionPending || props.actionUnavailable}
-              onClick={props.onAction}
+              onClick={onAction}
             >
               {props.reason === "host-offline" &&
               !canChangeOfflineHost(props.reason, props)

@@ -24,6 +24,7 @@ import {
   OverlayAnchorHoldContext,
   useOverlayAnchorHold,
 } from "@/components/ui/overlay-anchor-hold";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { EPIC_NODE_SENTENCE_NOUNS } from "@/lib/artifacts/node-display";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
@@ -248,6 +249,7 @@ function ThreadRowMenuContent(props: {
 }): ReactNode {
   const { epicId, chatId, canMutate, manage } = props;
   const supported = useThreadPlacementSupported(manage.ownerHostId);
+  const assistantTask = useIsAssistantTask(epicId);
   const movable = useEpicStore((state) => {
     const chat = state.chats.byId[chatId];
     return (
@@ -298,7 +300,7 @@ function ThreadRowMenuContent(props: {
           notificationMenuEntry({ epicId, chatId, hostId: manage.ownerHostId }),
         ],
         beforeDelete:
-          movable && supported
+          movable && supported && !assistantTask
             ? [
                 {
                   kind: "item",

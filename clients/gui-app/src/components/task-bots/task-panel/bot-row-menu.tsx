@@ -11,6 +11,7 @@ import {
   type BotPrivacyControl,
 } from "@/components/task-bots/use-bot-privacy-control";
 import { useBotArchiveSupported } from "@/hooks/epic/use-chat-archive-support";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { startFreshThread } from "@/lib/bots-in-tasks";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
@@ -38,7 +39,8 @@ export interface BotRowMenuTarget {
  * mascot and connectors are. Archive and Delete are offered where the settings
  * offer them (to the bot's owner, with an editor role) and open the confirms
  * the settings open, which say why one cannot run now and keep it from
- * running. The privacy entry is the row's own control. Nothing here reads the
+ * running. The assistant task never loses its bot, so it offers no Delete. The
+ * privacy entry is the row's own control. Nothing here reads the
  * rest of the task, so a list of many bots pays nothing for its menus.
  */
 export function BotRowMenuContent(props: {
@@ -48,6 +50,7 @@ export function BotRowMenuContent(props: {
   const { target } = props;
   const { epicId, bot } = target;
   const canEditTask = isEditableRole(useEpicPermissionRole());
+  const assistantTask = useIsAssistantTask(epicId);
   const archiveSupported = useBotArchiveSupported(
     bot.hostId ?? target.sessionHostId,
   );
@@ -85,27 +88,32 @@ export function BotRowMenuContent(props: {
         },
       ]
     : [];
+  const deletion: ReadonlyArray<SidebarRowMenuEntry> = assistantTask
+    ? []
+    : [
+        { kind: "separator", id: "before-delete" },
+        {
+          kind: "item",
+          id: "delete-bot",
+          label: "Delete",
+          icon: <Trash2 className="size-3.5" />,
+          disabled: false,
+          disabledTooltip: null,
+          variant: "destructive",
+          testIds: {
+            dropdown: `task-panel-bot-delete-${bot.id}`,
+            context: `task-panel-bot-context-delete-${bot.id}`,
+          },
+          onSelect: () => {
+            confirm("delete");
+          },
+        },
+      ];
   return props.render([
     ...leading,
     ...archive,
     ...botPrivacyMenuEntries(bot.id, target.privacy, target.opener),
-    { kind: "separator", id: "before-delete" },
-    {
-      kind: "item",
-      id: "delete-bot",
-      label: "Delete",
-      icon: <Trash2 className="size-3.5" />,
-      disabled: false,
-      disabledTooltip: null,
-      variant: "destructive",
-      testIds: {
-        dropdown: `task-panel-bot-delete-${bot.id}`,
-        context: `task-panel-bot-context-delete-${bot.id}`,
-      },
-      onSelect: () => {
-        confirm("delete");
-      },
-    },
+    ...deletion,
   ]);
 }
 
