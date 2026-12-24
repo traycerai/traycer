@@ -4513,6 +4513,32 @@ export function tagMatchedChatTile(input: {
   readonly isCurrent: () => boolean;
 }): boolean {
   const { address, token, instanceId, ownerUserId, isCurrent } = input;
+  return tagChatTile({ address, instanceId, ownerUserId }, () =>
+    isCurrent() ? { address, token, instanceId, isCurrent } : null,
+  );
+}
+
+/**
+ * Tags the untagged chat tile `instanceId` with the owner its chat's own record
+ * names, while no open by address expects anything of that chat.
+ */
+export function tagRecordedChatTile(input: {
+  readonly address: ChatPlacementReceipt["address"];
+  readonly instanceId: string;
+  readonly ownerUserId: string;
+}): boolean {
+  return tagChatTile(input, undefined);
+}
+
+function tagChatTile(
+  input: {
+    readonly address: ChatPlacementReceipt["address"];
+    readonly instanceId: string;
+    readonly ownerUserId: string;
+  },
+  authorize: AuthorizeChatPlacement | undefined,
+): boolean {
+  const { address, instanceId, ownerUserId } = input;
   const state = useEpicCanvasStore.getState();
   const tabId = Object.keys(state.canvasByTabId).find(
     (id) =>
@@ -4546,7 +4572,7 @@ export function tagMatchedChatTile(input: {
         };
       }),
     undefined,
-    () => (isCurrent() ? { address, token, instanceId, isCurrent } : null),
+    authorize,
   );
 }
 

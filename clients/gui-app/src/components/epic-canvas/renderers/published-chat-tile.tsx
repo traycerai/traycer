@@ -384,6 +384,7 @@ function copyOwnerLabel(
     case "destroyed":
       return state.ended.name;
     case "moving":
+    case "connecting":
     case "failed":
     case "released":
     case "resting":

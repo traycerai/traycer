@@ -31,8 +31,8 @@ import { useOpenLink } from "@/lib/links/open-link";
 
 /**
  * The resolver's footer line under a chat: a resting sandbox whose
- * configuration is known, one on its way that the message box waits for, or
- * an awake one that cannot be reached.
+ * configuration is known, one on its way or not connected yet that the message
+ * box waits for, or an awake one that cannot be reached.
  */
 export function ChatSandboxFooter(props: {
   readonly line: ChatSandboxLine | null;
@@ -41,7 +41,9 @@ export function ChatSandboxFooter(props: {
   const state = props.line.state;
   if (state.kind === "unreachable")
     return <UnreachableSandboxFooter state={state} />;
-  if (state.kind === "moving")
+  if (state.kind === "connecting" && state.late)
+    return <UnreachableSandboxFooter state={state} />;
+  if (state.kind === "moving" || state.kind === "connecting")
     return (
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground">
         <p className="min-w-0 flex-1">{props.line.text}</p>
@@ -146,7 +148,10 @@ function FrozenSandboxFooter(props: {
 }
 
 function UnreachableSandboxFooter(props: {
-  readonly state: Extract<ChatSandboxState, { readonly kind: "unreachable" }>;
+  readonly state: Pick<
+    Extract<ChatSandboxState, { readonly kind: "unreachable" }>,
+    "sandbox" | "lastSeenAt"
+  >;
 }): ReactNode {
   const { sandbox, lastSeenAt } = props.state;
   const now = useSampledNow();

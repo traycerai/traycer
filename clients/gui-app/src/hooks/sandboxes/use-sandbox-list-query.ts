@@ -28,6 +28,7 @@ import * as setup from "./use-sandbox-setup-held";
 import { releaseAnsweredDestroysCoveredByList } from "@/hooks/sandboxes/record-answered-destroy-state";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { recordListedDestroys } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+import { recordSandboxWakes } from "@/stores/sandboxes/woken-sandbox-store";
 
 // A retry can resume after the account has changed and changed back.
 // TanStack keeps this failure only until the next independent fetch.
@@ -109,6 +110,7 @@ export async function recordSandboxRowAnswer(
       updatedAt: current.query.state.dataUpdatedAt,
     });
   }
+  recordSandboxWakes([row]);
 }
 
 export function sandboxListQueryOptions(
@@ -166,8 +168,10 @@ export function sandboxListQueryOptions(
           const rows = result.response.sandboxes;
           releaseAnsweredDestroysCoveredByList(rows, read.sequence);
           setup.recordSetupRead(rows, read.sequence);
-          if (read.current() && userId === signedInUserId())
+          if (read.current() && userId === signedInUserId()) {
             recordListedDestroys(rows);
+            recordSandboxWakes(rows);
+          }
         }
         return result.response;
       }

@@ -8,6 +8,7 @@ import {
 } from "@/lib/chats/chat-tab-ownership";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
 import { useChatTileComposing } from "@/components/chat/composer/composer-composition";
+import { useChatTileKeepsScreen } from "@/lib/chats/chat-tile-flag";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { tabRemoval, useArtifactTabAnswer } from "./use-artifact-tab-answer";
@@ -2190,6 +2191,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
   const tabServing = useChatTabServing(activeTab, epicId);
   const identity = useFallbackIdentity(args, tabServing.servingUnreachable);
   const holdingForLiveMove = useTabLiveMoveHold(activeTab, epicId);
+  const liveTileKeepsScreen = useChatTileKeepsScreen(activeTab.instanceId);
   const suppressNotVisibleForMove = useMovedChatRedirectOnNotVisible({
     activeTab,
     epicId,
@@ -2252,6 +2254,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
     isChat,
     isSameHost,
     holdingForLiveMove,
+    liveTileKeepsScreen,
     suppressNotVisibleForMove,
     servingHostId,
     handshake,
@@ -2288,6 +2291,7 @@ function decidePublishedFallback(input: {
   readonly isChat: boolean;
   readonly isSameHost: boolean;
   readonly holdingForLiveMove: boolean;
+  readonly liveTileKeepsScreen: boolean;
   readonly suppressNotVisibleForMove: boolean;
   readonly servingHostId: string | null;
   readonly handshake: PoolChatStreamHandshake | null;
@@ -2301,7 +2305,8 @@ function decidePublishedFallback(input: {
   return resolveChatFallbackDecision({
     isChat: input.isChat,
     isSameHost: input.isSameHost,
-    hostUnreachable: allowFallback && identity.hostUnreachable,
+    hostUnreachable:
+      allowFallback && identity.hostUnreachable && !input.liveTileKeepsScreen,
     poolReady: input.servingHostId === POOL_HOST_ID || input.handshake !== null,
     confirmedAbsent:
       identity.confirmedAbsent &&

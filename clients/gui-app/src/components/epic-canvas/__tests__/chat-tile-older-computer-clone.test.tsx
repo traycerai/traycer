@@ -128,13 +128,10 @@ vi.mock(
     return {
       ...actual,
       useLiveChatSandboxState: (
-        epicId: string,
-        chatId: string,
-        hostId: string,
-        reachable: boolean,
+        input: Parameters<typeof actual.useLiveChatSandboxState>[0],
       ) =>
         liveSandbox.state === null
-          ? actual.useLiveChatSandboxState(epicId, chatId, hostId, reachable)
+          ? actual.useLiveChatSandboxState(input)
           : { state: liveSandbox.state, reachable: false },
     };
   },

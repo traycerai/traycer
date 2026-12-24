@@ -1747,7 +1747,8 @@ function ComposerSurface(props: {
     underDock: boolean,
   ): ReactNode {
     return (
-      <ComposerCompositionContext value={composition.report}>
+      // The same box with and without a card above it.
+      <ComposerCompositionContext key="message-box" value={composition.report}>
         <ComposerTopJoinContext
           value={underDock && escapeHatch === null ? topJoin : null}
         >
@@ -2366,7 +2367,8 @@ function ViewerComposerSurface(props: {
 /**
  * Whether the composer's send is blocked, and the tooltip saying why. A
  * resting sandbox's message and an evicted chat's parked one are taken even
- * though the serving session cannot act.
+ * though the serving session cannot act. Over an open edit of a waiting
+ * message, Send starts the resting sandbox and leaves the edit open.
  */
 function composerSendGate(
   model: ComposerSurfaceModel,
@@ -2378,7 +2380,7 @@ function composerSendGate(
 } {
   if (heldForComposition) return { disabled: true, hint: null };
   const editing = model.queue.editingItem !== null;
-  const restingMessage = model.access.restingSandbox !== undefined && !editing;
+  const overSandbox = model.access.restingSandbox !== undefined;
   const evictedMessage = model.access.parksEvictedSend === true && !editing;
   // Before the chat can take it, a message queues behind the first one.
   const openingMessage = model.runtime.opening === true && !editing;
@@ -2386,11 +2388,11 @@ function composerSendGate(
     disabled:
       model.access.isViewer ||
       (!sendOpen(model.access) &&
-        !restingMessage &&
+        !overSandbox &&
         !evictedMessage &&
         !openingMessage),
     hint:
-      restingMessage || evictedMessage || openingMessage
+      overSandbox || evictedMessage || openingMessage
         ? null
         : chatSendDisabledHint(model.access, chatKind),
   };

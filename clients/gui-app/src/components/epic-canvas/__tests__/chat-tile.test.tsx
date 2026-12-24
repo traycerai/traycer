@@ -1670,6 +1670,12 @@ import { buildComposerClipboardHtml } from "@/lib/composer/composer-clipboard";
 import { fileTransfer } from "@/lib/composer/__tests__/file-drop-fixtures";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  isRemoteHostDirectoryEntry,
+  type RemoteHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
+import { useWokenSandboxStore } from "@/stores/sandboxes/woken-sandbox-store";
+import type { FakeStreamSession } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 
 const EPIC_ID = "epic-chat-tile";
 const CHAT_TILE_TAB_ID = "tab-test";
@@ -6962,7 +6968,9 @@ describe("<ChatTile />", () => {
       .find((handle) => handle.servingHostId === POOL_HOST_ID);
     expect(secondPoolHandle).toBeDefined();
     expect(secondPoolHandle).not.toBe(poolHandle);
-    expectMountedChatTileHandle(CHAT_ARTIFACT.instanceId, secondPoolHandle);
+    // The computer's screen stays until the cloud's copy is there.
+    expectMountedChatTileHandle(CHAT_ARTIFACT.instanceId, ownerHandle);
+    expect(screen.getByText("Host chat content")).toBeTruthy();
     await waitFor(() => {
       expect(chatHarness.streamCreations()).toBe(streamsBeforeSecondLoss + 1);
     });
@@ -9297,7 +9305,7 @@ describe("<ChatTile />", () => {
         )}
       </ChatServingWitnessContext>,
     );
-    return { opened, view, authority, setTeamServing };
+    return { opened, view, authority, setTeamServing, queryClient };
   }
 
   it("keeps the ownerless reference's pool acquisition closed when the pool takes over", async () => {
@@ -23271,6 +23279,506 @@ describe("<ChatTile />", () => {
       await listAnswers(mounted.queryClient, boxRow({ state: "suspending" }));
       return mounted;
     }
+
+    describe("one message box through a sandbox's sleep and wake", () => {
+      const TEAM_ENVIRONMENT = "team-env";
+
+      function teamRow(state: SandboxSummary["state"]): SandboxSummary {
+        return boxRow({ state, environmentId: TEAM_ENVIRONMENT });
+      }
+
+      const CONNECTING = `Connecting to ${SANDBOX_NAME}…`;
+      const ONCE_CONNECTED = `You can send once Traycer is connected to ${SANDBOX_NAME}.`;
+
+      /** The list's answers: `answer` replaces the rows, `hold` keeps one read open. */
+      function sandboxList(first: SandboxSummary) {
+        taskSandboxTestState.sandboxes = [first];
+        const { listSandboxes } = poolComposerActionsTestState.auth;
+        const rows = () =>
+          Promise.resolve({
+            kind: "ok" as const,
+            response: { sandboxes: taskSandboxTestState.sandboxes ?? [] },
+          });
+        listSandboxes.mockImplementation(rows);
+        return {
+          hold: () => {
+            const held = Promise.withResolvers<void>();
+            listSandboxes.mockImplementation(() => held.promise.then(rows));
+            return {
+              answer: (next: SandboxSummary) => {
+                taskSandboxTestState.sandboxes = [next];
+                held.resolve();
+              },
+              fail: () => held.reject(new Error("the list read failed")),
+            };
+          },
+        };
+      }
+
+      /**
+       * The creator's chat on a team sandbox, served by Traycer cloud while the
+       * sandbox rests and by the sandbox while the server calls it live.
+       */
+      async function mountTeamSandboxChat(first: SandboxSummary) {
+        installResolvedToolbarCatalog();
+        setLegendListScrollContainerScrollHeightOverride(700);
+        const list = sandboxList(first);
+        const { listSandboxes, getTeamEnvironment } =
+          poolComposerActionsTestState.auth;
+        getTeamEnvironment.mockResolvedValue({
+          kind: "ok",
+          environmentId: TEAM_ENVIRONMENT,
+        });
+        usePendingSandboxSendStore.setState({ sends: {} });
+        useStagedSandboxStore.getState().clearAll();
+        onTestFinished(() => {
+          listSandboxes.mockReset();
+          usePendingSandboxSendStore.setState({ sends: {} });
+          useStagedSandboxStore.getState().clearAll();
+          useWokenSandboxStore.setState({ byHostId: {} });
+        });
+        sandboxCatalogueTestState.catalogue = { providers: [] };
+        poolComposerActionsTestState.account.user = userWith(
+          userSubscription({
+            totalPlanCredits: 100,
+            consumedFromPlan: 0,
+            bonusCredits: 0,
+            consumedFromBonus: 0,
+            bundleRemaining: 100,
+          }),
+          [teamSubscription(100)],
+        );
+        cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+        cloudChatListTestState.creatorUserId = "owner-1";
+        cloudChatListTestState.ownerUserId = "env_team";
+        const mounted = mountedPoolWire(
+          { ...CHAT_ARTIFACT, ownerUserId: "env_team" },
+          true,
+          null,
+          null,
+        );
+        const sessionOf = (hostId: string): FakeStreamSession => {
+          const open = mounted.opened.findLast((o) => o.hostId === hostId);
+          if (open === undefined) throw new Error(`no session with ${hostId}`);
+          return open.session;
+        };
+        const emit = async (
+          hostId: string,
+          frame: Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0],
+        ): Promise<void> => {
+          act(() => sessionOf(hostId).emit(frame, null));
+          await settleLegendList();
+        };
+        const serves = async (state: "at-rest" | "live"): Promise<void> => {
+          act(() => mounted.setTeamServing(state));
+          await advanceLegendListTime(0);
+        };
+        const cloudFrame = () => {
+          const frame = poolWindowedSnapshot({
+            ownerUserId: "env_team",
+            messageText: "Cloud copy",
+          });
+          return {
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              access: {
+                role: "viewer" as const,
+                ownerUserId: "env_team",
+                canAct: false,
+              },
+            },
+          };
+        };
+        const hostFrame = () => {
+          const frame = poolWindowedSnapshot({
+            ownerUserId: "env_team",
+            hostId: HOST_ID,
+            messageText: "Host copy",
+            canAct: true,
+          });
+          // A chat's own folder binding: the send gate reads it.
+          return {
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              worktreeBinding: testWorktreeBinding(),
+            },
+          };
+        };
+        const cloudCopy = () => emit(POOL_HOST_ID, cloudFrame());
+        const hostCopy = () => emit(HOST_ID, hostFrame());
+        await advanceLegendListTime(0);
+        return {
+          ...mounted,
+          list,
+          sessionOf,
+          emit,
+          serves,
+          cloudFrame,
+          hostFrame,
+          cloudCopy,
+          hostCopy,
+          rows: (row: SandboxSummary) => listAnswers(mounted.queryClient, row),
+        };
+      }
+
+      interface TeamSandboxChat {
+        readonly sessionOf: (hostId: string) => FakeStreamSession;
+        readonly emit: (
+          hostId: string,
+          frame: Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0],
+        ) => Promise<void>;
+        readonly serves: (state: "at-rest" | "live") => Promise<void>;
+        readonly rows: (row: SandboxSummary) => Promise<void>;
+        readonly cloudFrame: () => Parameters<
+          ChatStreamCallbacks["onWindowedSnapshot"]
+        >[0];
+        readonly cloudCopy: () => Promise<void>;
+        readonly hostCopy: () => Promise<void>;
+      }
+
+      /** The chat of an awake sandbox, with the host's copy on screen. */
+      async function mountAwakeChat() {
+        const chat = await mountTeamSandboxChat(teamRow("awake"));
+        await chat.serves("live");
+        await chat.hostCopy();
+        return chat;
+      }
+
+      const box = (): HTMLElement => screen.getByTestId("composer-editor");
+      const boxText = (): string => box().textContent;
+      const sendIsOff = (): boolean =>
+        sendButton().getAttribute("aria-disabled") === "true";
+
+      async function refusalShown(): Promise<string> {
+        fireEvent.keyDown(box(), { key: "Enter", code: "Enter" });
+        return (await screen.findByRole("tooltip")).textContent;
+      }
+
+      it("keeps one box, with its text and undo, from the cloud's copy to the host's", async () => {
+        const chat = await mountTeamSandboxChat(teamRow("suspended"));
+        await chat.cloudCopy();
+        const editor = box();
+        // Send stays on over the sleeping sandbox, and this wake is not its
+        // own: a message held here would keep Send off after it.
+        expect(sendIsOff()).toBe(false);
+        const before = boxText();
+        const typed = () => boxText().slice(before.length);
+        pasteIntoBox("a");
+
+        await chat.rows(teamRow("resuming"));
+        pasteIntoBox("b");
+        await chat.rows(teamRow("awake"));
+        pasteIntoBox("c");
+        expect(screen.getByText(CONNECTING)).toBeTruthy();
+        expect(sendIsOff()).toBe(true);
+        expect(await refusalShown()).toContain(ONCE_CONNECTED);
+        await chat.serves("live");
+        pasteIntoBox("d");
+        expect(screen.getByText("Cloud copy")).toBeTruthy();
+        const caret = boxSelection();
+        await chat.hostCopy();
+        expect(boxSelection()).toEqual(caret);
+        pasteIntoBox("e");
+
+        expect(screen.getByText("Host copy")).toBeTruthy();
+        expect(screen.queryByText("Cloud copy")).toBeNull();
+        expect(box()).toBe(editor);
+        expect(typed()).toBe("abcde");
+        expect(screen.queryByText(CONNECTING)).toBeNull();
+        expect(sendIsOff()).toBe(false);
+        fireEvent.keyDown(editor, { key: "z", code: "KeyZ", ctrlKey: true });
+        expect(typed()).not.toBe("abcde");
+        expect("abcde".startsWith(typed())).toBe(true);
+      });
+
+      it.each(["the server's answer", "a dropped connection"] as const)(
+        "keeps the box when %s says the sandbox sleeps before the list does",
+        async (first) => {
+          const chat = await mountAwakeChat();
+          const editor = box();
+          pasteIntoBox("half a thought");
+          const written = boxText();
+          const read = chat.list.hold();
+
+          if (first === "a dropped connection")
+            act(() => chat.sessionOf(HOST_ID).emitStatus("reconnecting"));
+          else await chat.serves("at-rest");
+          await advanceLegendListTime(0);
+
+          expect(box()).toBe(editor);
+          expect(screen.getByText(CONNECTING)).toBeTruthy();
+          expect(sendIsOff()).toBe(true);
+
+          read.answer(teamRow("suspended"));
+          await advanceLegendListTime(0);
+          if (first === "a dropped connection") await chat.serves("at-rest");
+          await chat.cloudCopy();
+
+          expect(box()).toBe(editor);
+          expect(boxText()).toBe(written);
+          expect(screen.getByText("Cloud copy")).toBeTruthy();
+          expect(screen.queryByText(CONNECTING)).toBeNull();
+          expect(sendIsOff()).toBe(false);
+        },
+      );
+
+      it("says it is connecting only until a list read that fails has failed", async () => {
+        const chat = await mountAwakeChat();
+        const read = chat.list.hold();
+        act(() => chat.sessionOf(HOST_ID).emitStatus("reconnecting"));
+        await advanceLegendListTime(0);
+        expect(screen.getByText(CONNECTING)).toBeTruthy();
+
+        read.fail();
+        await advanceLegendListTime(60_000);
+
+        expect(screen.queryByText(CONNECTING)).toBeNull();
+      });
+
+      /** A chat whose sandbox is awake, with the cloud's copy still on screen. */
+      async function mountWakingChat() {
+        const chat = await mountTeamSandboxChat(teamRow("suspended"));
+        await chat.cloudCopy();
+        await chat.rows(teamRow("awake"));
+        await chat.serves("live");
+        return chat;
+      }
+
+      async function sandboxGoesToSleep(chat: TeamSandboxChat): Promise<void> {
+        await chat.rows(teamRow("suspended"));
+        await chat.serves("at-rest");
+      }
+
+      function composeWord(word: string): () => Promise<void> {
+        const editor = box();
+        const paragraph = editor.querySelector("p");
+        if (paragraph === null) throw new Error("expected a paragraph");
+        fireEvent.compositionStart(editor);
+        paragraph.appendChild(document.createTextNode(word));
+        return async () => {
+          fireEvent.compositionEnd(editor);
+          await settleLegendList();
+        };
+      }
+
+      it("waits for a word being composed before it shows the host's copy, and has that word once", async () => {
+        const chat = await mountWakingChat();
+        const editor = box();
+        const endWord = composeWord("composedword");
+
+        await chat.hostCopy();
+
+        expect(screen.getByText("Cloud copy")).toBeTruthy();
+        await endWord();
+        expect(screen.getByText("Host copy")).toBeTruthy();
+        expect(box()).toBe(editor);
+        expect(boxText().split("composedword")).toHaveLength(2);
+      });
+
+      it("stops waiting for a word that has been composed for 30 seconds", async () => {
+        const chat = await mountWakingChat();
+        composeWord("composedword");
+        await chat.hostCopy();
+
+        await advanceLegendListTime(29_000);
+        expect(screen.getByText("Cloud copy")).toBeTruthy();
+        await advanceLegendListTime(2_000);
+
+        expect(screen.getByText("Host copy")).toBeTruthy();
+      });
+
+      it.each([
+        {
+          menu: "the model picker",
+          open: () => {
+            fireEvent.click(
+              screen.getByRole("button", {
+                name: /^(gpt-5-codex|queued-model)/,
+              }),
+            );
+          },
+          shown: () => screen.getByLabelText("Select model"),
+        },
+        {
+          menu: "the @ menu",
+          open: () => pasteIntoBox(" @"),
+          shown: () => screen.getByRole("listbox"),
+        },
+      ])(
+        "keeps $menu open from the cloud's copy to the host's",
+        async ({ open, shown }) => {
+          const chat = await mountWakingChat();
+          open();
+          await advanceLegendListTime(0);
+          const menu = shown();
+
+          await chat.hostCopy();
+
+          expect(screen.getByText("Host copy")).toBeTruthy();
+          expect(shown()).toBe(menu);
+        },
+      );
+
+      it("keeps a file that waits for the sandbox from the cloud's copy to the host's", async () => {
+        const chat = await mountWakingChat();
+        attachToBox([
+          new File(["%PDF"], "report.pdf", { type: "application/pdf" }),
+        ]);
+        const file = await screen.findByLabelText("Attached file report.pdf");
+
+        await chat.hostCopy();
+
+        expect(screen.getByText("Host copy")).toBeTruthy();
+        expect(screen.getByLabelText("Attached file report.pdf")).toBe(file);
+      });
+
+      it("keeps a file that is uploading from the host's copy to the cloud's", async () => {
+        const chat = await mountAwakeChat();
+        attachToBox([
+          new File(["%PDF"], "report.pdf", { type: "application/pdf" }),
+        ]);
+        const file = await screen.findByLabelText("Attached file report.pdf");
+
+        await sandboxGoesToSleep(chat);
+        await chat.cloudCopy();
+
+        expect(screen.getByText("Cloud copy")).toBeTruthy();
+        expect(screen.getByLabelText("Attached file report.pdf")).toBe(file);
+      });
+
+      function cloudReadOfWriters(fetchStatus: "idle" | "fetching"): void {
+        act(() => {
+          cloudChatListTestState.fetchStatus = fetchStatus;
+          cloudChatListTestState.revision += 1;
+          for (const listener of cloudChatListTestState.listeners) listener();
+        });
+      }
+
+      it("keeps the host's copy and the creator's box while who may write is still being read", async () => {
+        const chat = await mountAwakeChat();
+        const editor = box();
+        cloudReadOfWriters("fetching");
+
+        await sandboxGoesToSleep(chat);
+        await chat.cloudCopy();
+
+        expect(screen.getByText("Host copy")).toBeTruthy();
+        expect(box()).toBe(editor);
+
+        cloudReadOfWriters("idle");
+        await advanceLegendListTime(0);
+
+        expect(screen.getByText("Cloud copy")).toBeTruthy();
+        expect(box()).toBe(editor);
+      });
+
+      it("keeps the cloud's copy until the host has said the chat may be written", async () => {
+        const chat = await mountWakingChat();
+        const editor = box();
+        const frame = chat.hostFrame();
+
+        await chat.emit(HOST_ID, {
+          ...frame,
+          snapshot: {
+            ...frame.snapshot,
+            access: { role: "owner", ownerUserId: "env_team", canAct: false },
+            accessVerdict: {
+              kind: "unavailable",
+              reason: "task-role-unconfirmed",
+            },
+          },
+        });
+
+        expect(screen.getByText("Cloud copy")).toBeTruthy();
+        expect(box()).toBe(editor);
+
+        await chat.hostCopy();
+
+        expect(screen.getByText("Host copy")).toBeTruthy();
+        expect(box()).toBe(editor);
+      });
+
+      it.each([
+        {
+          end: "the host refuses the next session",
+          happen: async (chat: TeamSandboxChat) => {
+            act(() =>
+              chat
+                .sessionOf(HOST_ID)
+                .emitFatalWithCode("CHAT_NOT_VISIBLE", "not visible"),
+            );
+            await settleLegendList();
+          },
+        },
+        {
+          end: "the account changes",
+          happen: async () => {
+            const { profile } = useAuthStore.getState();
+            if (profile === null) throw new Error("expected a signed-in user");
+            act(() =>
+              useAuthStore.setState({
+                profile: { ...profile, userId: "another-viewer" },
+                contextMetadata: {
+                  userId: "another-viewer",
+                  username: "Other viewer",
+                },
+              }),
+            );
+            await advanceLegendListTime(0);
+          },
+        },
+        {
+          end: "the shown session loses the task",
+          happen: async (chat: TeamSandboxChat) => {
+            const frame = chat.cloudFrame();
+            await chat.emit(POOL_HOST_ID, {
+              ...frame,
+              snapshot: {
+                ...frame.snapshot,
+                accessVerdict: { kind: "refused", code: "task-denied" },
+              },
+            });
+          },
+        },
+        {
+          end: "the host comes back under another key",
+          happen: async () => {
+            const entry = poolComposerActionsTestState.directoryEntry;
+            if (entry === null || !isRemoteHostDirectoryEntry(entry))
+              throw new Error("expected the sandbox's host entry");
+            const rekeyed: RemoteHostDirectoryEntry = {
+              ...entry,
+              publicKey: "another-key",
+            };
+            poolComposerActionsTestState.directoryEntry = rekeyed;
+            act(() => {
+              for (const listener of poolDirectoryListeners) listener();
+            });
+            await advanceLegendListTime(0);
+          },
+        },
+      ])("drops the old transcript at once when $end", async ({ happen }) => {
+        const chat = await mountWakingChat();
+        expect(screen.getByText("Cloud copy")).toBeTruthy();
+
+        await happen(chat);
+
+        expect(screen.queryByText("Cloud copy")).toBeNull();
+      });
+
+      it("shows today's screen 10 seconds after the sandbox sleeps with no cloud copy", async () => {
+        const chat = await mountAwakeChat();
+        await sandboxGoesToSleep(chat);
+
+        await advanceLegendListTime(9_000);
+        expect(screen.getByText("Host copy")).toBeTruthy();
+        await advanceLegendListTime(2_000);
+
+        expect(screen.queryByText("Host copy")).toBeNull();
+      });
+    });
 
     it("keeps one box, with its text and caret, from the press until the sandbox is awake", async () => {
       const { queryClient } = await mountOverSandbox(
