@@ -46,6 +46,7 @@ import {
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { openSentDraft } from "@/stores/epics/initial-chat-handoff-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
@@ -309,6 +310,38 @@ export function botRow(id: string): HTMLElement {
     .find((candidate) => candidate.getAttribute("data-chat-id") === id);
   if (row === undefined) throw new Error(`no row for ${id}`);
   return row;
+}
+
+/** A New bot or New thread tab's first message, shown as sent. */
+export function openSentFirstMessage(sent: {
+  readonly draftId: string;
+  readonly chatId: string;
+}): void {
+  act(() => {
+    openSentDraft({
+      draftId: sent.draftId,
+      chatId: sent.chatId,
+      userId: OWNER,
+      hostId: HOST,
+      epicId: EPIC_ID,
+      messageId: `message-${sent.draftId}`,
+      clientActionId: `action-${sent.draftId}`,
+      content: { type: "doc", content: [] },
+      browserAnnotations: [],
+      settings: {
+        harnessId: "claude",
+        model: "claude-sonnet",
+        permissionMode: "supervised",
+        reasoningEffort: null,
+        serviceTier: null,
+        agentMode: "regular",
+        profileId: null,
+        ultracode: false,
+      },
+      worktreeIntent: null,
+      createdAt: 1,
+    });
+  });
 }
 
 /** The host reports these chats as running a turn. */

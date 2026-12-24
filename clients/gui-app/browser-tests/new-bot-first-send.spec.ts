@@ -50,6 +50,8 @@ interface FrameSample {
   readonly start: boolean;
   readonly waitText: boolean;
   readonly focusInBox: boolean;
+  /** How opaque the box's settings buttons are, such as the model's. */
+  readonly settingsOpacity: ReadonlyArray<string>;
 }
 
 /** Samples every painted frame from the next one on. */
@@ -94,6 +96,12 @@ async function recordFrames(page: Page): Promise<void> {
           document
             .querySelector("[data-chat-composer]")
             ?.contains(document.activeElement) === true,
+        settingsOpacity: Array.from(
+          document.querySelectorAll(
+            "[data-chat-composer] button[aria-haspopup]",
+          ),
+          (button) => getComputedStyle(button).opacity,
+        ),
       });
     };
     const tick = (): void => {
@@ -136,6 +144,12 @@ async function answerCreate(page: Page): Promise<void> {
   await page.waitForFunction("window.__newBotProbe.streamConnected()");
 }
 
+/** Until the chat draws the message from its own records. */
+async function deliverFirstSnapshot(page: Page): Promise<void> {
+  await page.evaluate("window.__newBotProbe.deliverFirstSnapshot()");
+  await page.waitForFunction("window.__newBotProbe.openingRetired()");
+}
+
 test("nothing moves from the press through the running bot's first snapshot", async ({
   page,
 }) => {
@@ -148,7 +162,7 @@ test("nothing moves from the press through the running bot's first snapshot", as
   await nextFrames(page, 5);
   await answerCreate(page);
   await nextFrames(page, 5);
-  await page.evaluate("window.__newBotProbe.deliverFirstSnapshot()");
+  await deliverFirstSnapshot(page);
   await nextFrames(page, 10);
 
   const all = await framesOf(page);
@@ -171,6 +185,10 @@ test("nothing moves from the press through the running bot's first snapshot", as
     );
     expect(frame.waitText, `wait text in frame ${String(index)}`).toBe(false);
     expect(frame.focusInBox, `focus in frame ${String(index)}`).toBe(true);
+    expect(
+      new Set(frame.settingsOpacity),
+      `settings buttons in frame ${String(index)}`,
+    ).toEqual(new Set(["1"]));
   });
 });
 
@@ -182,7 +200,7 @@ test("text typed while the bot is being created is in the running bot's box", as
   await expect(page.locator(EDITOR)).toHaveText("");
   await page.keyboard.type(LATER_TEXT);
   await answerCreate(page);
-  await page.evaluate("window.__newBotProbe.deliverFirstSnapshot()");
+  await deliverFirstSnapshot(page);
 
   await expect(page.locator(BUBBLE)).toHaveCount(1);
   await expect(page.locator(EDITOR)).toHaveText(LATER_TEXT);
@@ -201,7 +219,7 @@ test("a message whose bot could not be created goes back in the box", async ({
   await expect(page.locator(BUBBLE)).toHaveCount(0);
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   await answerCreate(page);
-  await page.evaluate("window.__newBotProbe.deliverFirstSnapshot()");
+  await deliverFirstSnapshot(page);
   await expect(page.locator(BUBBLE)).toContainText(FIRST_MESSAGE);
   await expect(page.locator(EDITOR)).toHaveText("");
 });

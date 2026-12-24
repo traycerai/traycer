@@ -13,6 +13,7 @@ import {
   botsListState,
   cleanupBotsListAfterEach,
   mountBotsList,
+  openSentFirstMessage,
   resetBotsListBeforeEach,
   type MountedPanel,
 } from "@/components/task-bots/task-panel/__tests__/task-panel-bots-list-test-fixture";
@@ -23,10 +24,10 @@ import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import {
   closeSentDraft,
-  openSentDraft,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { projectTreeSlice } from "@/stores/epics/open-epic/projection-helpers";
+import { useSidebarNodeRevealStore } from "@/stores/epics/sidebar-node-reveal-store";
 import {
   createChatDraft,
   useChatDrafts,
@@ -118,31 +119,7 @@ function draftRow(): HTMLElement {
 }
 
 function send(draft: ChatDraft): void {
-  act(() => {
-    openSentDraft({
-      draftId: draft.id,
-      userId: OWNER,
-      hostId: HOST,
-      epicId: EPIC_ID,
-      chatId: draft.chatId,
-      messageId: draft.messageId,
-      clientActionId: draft.clientActionId,
-      content: { type: "doc", content: [] },
-      browserAnnotations: [],
-      settings: {
-        harnessId: "claude",
-        model: "claude-sonnet",
-        permissionMode: "supervised",
-        reasoningEffort: null,
-        serviceTier: null,
-        agentMode: "regular",
-        profileId: null,
-        ultracode: false,
-      },
-      worktreeIntent: null,
-      createdAt: 1,
-    });
-  });
+  openSentFirstMessage({ draftId: draft.id, chatId: draft.chatId });
 }
 
 function recordArrives(chatId: string): void {
@@ -295,5 +272,32 @@ describe("a New bot tab's row in the Bots list", () => {
 
     const row = await screen.findByTestId("task-panel-draft-bot-row");
     expect(row.dataset.chatId).toBe(draft.chatId);
+  });
+
+  it("is revealed for a tab opened now, not for a saved one read after the list mounts", async () => {
+    const { view, panelTree } = mountPanel([]);
+    const saved = await createDraft({});
+    useChatDrafts.setState(new Map(), true);
+    view.rerender(panelTree("unmounted"));
+    openDraftTab(saved);
+    /** The row the panel was last asked to reveal, served or not. */
+    const revealed = () => {
+      const { requestsByViewTabId, visibleByViewTabId } =
+        useSidebarNodeRevealStore.getState();
+      return (
+        requestsByViewTabId[botsListState.tabId] ??
+        visibleByViewTabId[botsListState.tabId]
+      )?.nodeId;
+    };
+
+    view.rerender(panelTree("visible"));
+    await screen.findByTestId("task-panel-draft-bot-row");
+
+    expect(revealed()).toBeUndefined();
+
+    const opened = await createDraft({});
+    openDraftTab(opened);
+
+    expect(revealed()).toBe(opened.chatId);
   });
 });

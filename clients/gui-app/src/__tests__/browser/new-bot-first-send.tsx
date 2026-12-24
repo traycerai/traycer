@@ -60,6 +60,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useTabsStore } from "@/stores/tabs/store";
 import { createChatDraft } from "@/stores/task-bots/chat-draft-store";
@@ -81,6 +82,8 @@ interface NewBotProbe {
   readonly refuseCreate: () => void;
   readonly streamConnected: () => boolean;
   readonly deliverFirstSnapshot: () => void;
+  /** The chat draws the message from its own records, not as just sent. */
+  readonly openingRetired: () => boolean;
 }
 
 declare global {
@@ -462,4 +465,6 @@ window.__newBotProbe = {
   },
   streamConnected: () => liveCallbacks !== null,
   deliverFirstSnapshot,
+  openingRetired: () =>
+    useInitialChatHandoffStore.getState().sentDrafts.size === 0,
 };

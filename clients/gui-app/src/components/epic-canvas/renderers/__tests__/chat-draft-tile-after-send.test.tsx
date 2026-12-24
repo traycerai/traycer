@@ -24,11 +24,19 @@ import { untilClockless } from "@/__tests__/until-clockless";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { forgetSentText } from "@/lib/bots-in-tasks/sent-draft-box";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __setHostAgentActivityHealthForTests,
+  useAgentActivityStore,
+} from "@/stores/agent-activity-store";
 import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
-import { closeSentDraft } from "@/stores/epics/initial-chat-handoff-store";
 import {
+  closeSentDraft,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
+import {
+  changeChatDraft,
   editChatDraft,
   readChatDraft,
   useChatDrafts,
@@ -169,8 +177,91 @@ async function saveDebounce(): Promise<void> {
   });
 }
 
-/** A page reload forgets the send this window had under way. */
+function closeTab(tabId: string): void {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  const pane = collectPanes(canvas?.root ?? null)[0];
+  act(() => {
+    useEpicCanvasStore
+      .getState()
+      .closeCanvasTab(tabId, pane.id, pane.tabInstanceIds[0]);
+  });
+}
+
+/** Waits for a closed draft to have handed `text` to its chat's box. */
+async function handedToChat(
+  draft: MountedTileRig["draft"],
+  text: JsonContent,
+): Promise<void> {
+  await act(async () => {
+    await untilClockless(() => {
+      const row = useChatDrafts.getState().get(draft.id);
+      return row?.destination === draft.chatId && (row.later ?? null) === null;
+    });
+  });
+  expect(composerContent(draft.chatId)).toEqual(text);
+  const kept = await readChatDraft(USER, draft.id);
+  expect(kept?.destination).toBe(draft.chatId);
+  expect(kept?.later ?? null).toBeNull();
+}
+
+/** The host reports these chats of the task as running a turn. */
+function reportTurns(chatIds: ReadonlyArray<string>): void {
+  const working = new Set(chatIds);
+  act(() => {
+    __setHostAgentActivityHealthForTests(HOST, {
+      byEpic: new Map([[EPIC, { working, turn: working, doing: new Map() }]]),
+    });
+  });
+}
+
+/** Makes the thread draft a fork of its bot's chat. */
+async function makeFork(created: MountedTileRig["draft"]): Promise<void> {
+  await changeChatDraft(created, (current) => ({
+    ...current,
+    fork: {
+      forkSource: {
+        boundary: "assistantMessage",
+        sourceChatId: BOT,
+        assistantMessageId: "a-1",
+        interviewBlockId: null,
+        carriedInterviews: "settled",
+        sourceOwnerUserId: null,
+      },
+      worktreeIntent: null,
+      titlePrefix: null,
+    },
+  }));
+}
+
+/** Holds the draft's lock, as another window sending it does. */
+function holdDraftLock(draftId: string): () => void {
+  const held = Promise.withResolvers<void>();
+  void navigator.locks.request(draftId, () => held.promise);
+  return () => {
+    held.resolve();
+  };
+}
+
+/** A draft another window is sending, with text typed after its Send. */
+async function mountSentElsewhere() {
+  const other: { release: () => void } = { release: () => undefined };
+  const rig = await mountDraftTile(
+    async (created) => {
+      await editChatDraft(created, {
+        content: doc("sent words"),
+        later: doc("typed after"),
+      });
+      other.release = holdDraftLock(created.id);
+    },
+    [],
+    {},
+  );
+  return { ...rig, releaseOther: () => other.release() };
+}
+
+/** A page reload forgets the send this window had under way, and its locks. */
 function reloadPage(rig: MountedTileRig): void {
+  locks?.release([rig.draft.id]);
   forgetSentText(rig.draft.id);
   act(() => {
     closeSentDraft(rig.draft.id);
@@ -182,7 +273,11 @@ beforeEach(() => {
   startDraftTileCase();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 });
-afterEach(endDraftTileCase);
+afterEach(() => {
+  endDraftTileCase();
+  useAgentActivityStore.getState().resetHost(HOST);
+  useInitialChatHandoffStore.getState().resetForTests();
+});
 
 describe("ChatDraftTile after Send", () => {
   it("draws the message as sent at the press and gives text typed after it to the new chat's box", async () => {
@@ -231,35 +326,35 @@ describe("ChatDraftTile after Send", () => {
     expect(await readChatDraft(USER, draft.id)).toBeUndefined();
   });
 
-  it("carries text typed while the draft's removal is being saved into the new chat's box", async () => {
-    const { draft, creates } = await sendWords();
-    type(doc("first later text"));
+  it.each([
+    ["text typed", doc("final later text")],
+    ["the box cleared", { type: "doc", content: [{ type: "paragraph" }] }],
+  ])(
+    "gives the new chat's box %s while the draft's removal is being saved",
+    async (_name, last) => {
+      const { draft, tabId, creates } = await sendWords();
+      type(doc("first later text"));
 
-    let typedDuringRemoval = false;
-    const unsubscribe = useChatDrafts.subscribe((state) => {
-      if (typedDuringRemoval || state.get(draft.id) !== undefined) return;
-      typedDuringRemoval = true;
-      expect(composerContent(draft.chatId)).toEqual(doc("first later text"));
-      bodySeam.latestProps?.onDocumentChange(doc("final later text"), {
-        from: 1,
-        to: 1,
+      let changedDuringRemoval = false;
+      const unsubscribe = useChatDrafts.subscribe((state) => {
+        if (changedDuringRemoval || state.get(draft.id) !== undefined) return;
+        changedDuringRemoval = true;
+        expect(composerContent(draft.chatId)).toEqual(doc("first later text"));
+        bodySeam.latestProps?.onDocumentChange(last, { from: 1, to: 1 });
       });
-    });
-    try {
-      chatArrives(draft.chatId);
-      await answerCreated(creates.answers[0], draft.chatId);
-      await draftRemoved(draft.id);
-    } finally {
-      unsubscribe();
-    }
+      try {
+        chatArrives(draft.chatId);
+        await answerCreated(creates.answers[0], draft.chatId);
+        await draftRemoved(draft.id);
+      } finally {
+        unsubscribe();
+      }
 
-    expect(typedDuringRemoval).toBe(true);
-    await untilClockless(
-      () =>
-        JSON.stringify(composerContent(draft.chatId)) ===
-        JSON.stringify(doc("final later text")),
-    );
-  });
+      expect(changedDuringRemoval).toBe(true);
+      await untilClockless(() => tilesOf(tabId)[0]?.type === "chat");
+      expect(composerContent(draft.chatId)).toEqual(last);
+    },
+  );
 
   it("puts a refused message back above the text typed since, and Retry sends the original again", async () => {
     const { draft, tabId, creates } = await sendWords();
@@ -335,7 +430,9 @@ describe("ChatDraftTile after Send", () => {
     // one create lane, so it is ended as a lost connection ends it.
     await act(async () => {
       creates.answers[0].reject(new Error("the page went"));
-      await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
+      await untilClockless(
+        () => useChatDrafts.getState().get(draft.id)?.issue?.code !== undefined,
+      );
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -370,25 +467,216 @@ describe("ChatDraftTile after Send", () => {
     expect(await readChatDraft(USER, draft.id)).toBeUndefined();
   });
 
-  it("finishes a draft whose tab was closed before the create was answered", async () => {
+  it("hands over the later text of a draft whose tab was closed before the create was answered, and keeps the way to its chat", async () => {
     const { draft, tabId, creates } = await sendWords();
     type(doc("typed after"));
 
-    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-    const pane = collectPanes(canvas?.root ?? null)[0];
-    act(() => {
-      useEpicCanvasStore
-        .getState()
-        .closeCanvasTab(tabId, pane.id, pane.tabInstanceIds[0]);
-    });
+    closeTab(tabId);
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
 
     await answerCreated(creates.answers[0], draft.chatId);
-    await draftRemoved(draft.id);
-
-    expect(composerContent(draft.chatId)).toEqual(doc("typed after"));
-    expect(await readChatDraft(USER, draft.id)).toBeUndefined();
+    await handedToChat(draft, doc("typed after"));
     expect(tilesOf(tabId)).toEqual([]);
+
+    act(() => {
+      useEpicCanvasStore.getState().openTileInTab(tabId, {
+        type: "chat-draft",
+        id: draft.id,
+        instanceId: `instance-${draft.id}`,
+        hostId: HOST,
+        name: "New thread",
+      });
+    });
+    chatArrives(draft.chatId);
+    await draftRemoved(draft.id);
+    await untilClockless(() => tilesOf(tabId)[0]?.type === "chat");
+    expect(composerContent(draft.chatId)).toEqual(doc("typed after"));
+  });
+
+  it.each([
+    ["was saved already", true],
+    ["is still waiting to be saved", false],
+  ])(
+    "hands over later text that %s when the tab closes before the chat's row arrives",
+    async (_name, saved) => {
+      const { draft, tabId, creates } = await sendWords();
+      await answerCreated(creates.answers[0], draft.chatId);
+      type(doc("typed after"));
+      if (saved) {
+        await saveDebounce();
+        await untilClockless(
+          () =>
+            (useChatDrafts.getState().get(draft.id)?.later ?? null) !== null,
+        );
+      }
+
+      closeTab(tabId);
+
+      await handedToChat(draft, doc("typed after"));
+    },
+  );
+
+  it("sends the message of a tab closed before the send is claimed, keeping the draft for it", async () => {
+    const creates = heldCreates();
+    const { draft, tabId } = await mountDraftTile(
+      (created) => editChatDraft(created, { content: doc("sent words") }),
+      [],
+      creates.handlers,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    closeTab(tabId);
+    expect(creates.requests).toHaveLength(0);
+
+    await untilClockless(() => creates.requests.length === 1);
+    expect(creates.requests[0].initialMessage?.content).toEqual(
+      doc("sent words"),
+    );
+    expect((await readChatDraft(USER, draft.id))?.submission).not.toBeNull();
+    await answerCreated(creates.answers[0], draft.chatId);
+  });
+
+  it("leaves a thread setting picked after Send out of the draft, so the message is not left unsent", async () => {
+    const { draft, creates } = await sendWords();
+    const before = await readChatDraft(USER, draft.id);
+
+    act(() => {
+      bodySeam.latestProps?.toolbarStore
+        .getState()
+        .onExplicitPick?.({ permissionMode: "full_access" });
+    });
+
+    expect(await readChatDraft(USER, draft.id)).toEqual(before);
+    chatArrives(draft.chatId);
+    await answerCreated(creates.answers[0], draft.chatId);
+    await draftRemoved(draft.id);
+    expect(composerContent(draft.chatId)).toEqual({
+      type: "doc",
+      content: [{ type: "paragraph" }],
+    });
+  });
+
+  it("says a draft held by another send is being sent, and leaves it as it was", async () => {
+    const creates = heldCreates();
+    const { draft } = await mountDraftTile(
+      (created) => editChatDraft(created, { content: doc("sent words") }),
+      [],
+      creates.handlers,
+    );
+    const before = await readChatDraft(USER, draft.id);
+    const release = holdDraftLock(draft.id);
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    type(doc("typed after"));
+
+    await act(async () => {
+      await untilClockless(
+        () => screen.queryByText("This draft is already being sent.") !== null,
+      );
+    });
+    expect(boxes()).toEqual([
+      JSON.stringify(blocks("sent words", "typed after")),
+    ]);
+    expect(creates.requests).toHaveLength(0);
+    expect(await readChatDraft(USER, draft.id)).toEqual(before);
+    release();
+  });
+
+  it("folds another window's later text under the message only once that window lets go of the draft", async () => {
+    const { draft, releaseOther } = await mountSentElsewhere();
+    await expect(navigator.locks.query()).resolves.toMatchObject({
+      pending: [{ name: draft.id }],
+    });
+    expect(await readChatDraft(USER, draft.id)).toEqual(draft);
+
+    await act(async () => {
+      releaseOther();
+      await untilClockless(
+        () => useChatDrafts.getState().get(draft.id)?.later === null,
+      );
+    });
+
+    expect(await readChatDraft(USER, draft.id)).toMatchObject({
+      content: blocks("sent words", "typed after"),
+      later: null,
+    });
+  });
+
+  it("does not fold the later text of a draft that has its destination by then", async () => {
+    const { draft, releaseOther } = await mountSentElsewhere();
+
+    await act(async () => {
+      await changeChatDraft(draft, (current) => ({
+        ...current,
+        destination: current.chatId,
+      }));
+      releaseOther();
+      await untilClockless(() => locks?.heldNames().length === 0);
+    });
+
+    expect(await readChatDraft(USER, draft.id)).toMatchObject({
+      content: doc("sent words"),
+      later: doc("typed after"),
+    });
+  });
+
+  it.each([["succeeds"], ["is refused"]])(
+    "takes later text once when another window already put it in the draft and the create %s",
+    async (outcome) => {
+      const { draft, creates } = await sendWords();
+      type(doc("typed after"));
+      await saveDebounce();
+      await untilClockless(
+        () => (useChatDrafts.getState().get(draft.id)?.later ?? null) !== null,
+      );
+      const row = useChatDrafts.getState().get(draft.id);
+      if (row === undefined) throw new Error("expected the draft");
+      await act(async () => {
+        await editChatDraft(row, {
+          content: blocks("sent words", "typed after"),
+          later: null,
+        });
+      });
+
+      if (outcome === "succeeds") {
+        chatArrives(draft.chatId);
+        await answerCreated(creates.answers[0], draft.chatId);
+        await draftRemoved(draft.id);
+        expect(composerContent(draft.chatId)).toEqual(doc("typed after"));
+      } else {
+        await answerRefused(creates.answers[0], draft.chatId);
+        const restored = blocks("sent words", "typed after");
+        expect((await readChatDraft(USER, draft.id))?.content).toEqual(
+          restored,
+        );
+        expect(boxes()).toEqual([JSON.stringify(restored)]);
+      }
+    },
+  );
+
+  it("gives the chat the whole text once when its create is refused as a mismatch with that chat", async () => {
+    const { draft, tabId, creates } = await sendWords();
+    type(doc("typed after"));
+    chatArrives(draft.chatId);
+
+    await act(async () => {
+      creates.answers[0].resolve({
+        chatId: draft.chatId,
+        refusal: {
+          kind: "mismatch",
+          message: "That chat has another message.",
+          remedy: "Send it again.",
+          destination: { epicId: EPIC, chatId: draft.chatId },
+        },
+      });
+      await untilClockless(() => locks?.heldNames().length === 0);
+    });
+    await draftRemoved(draft.id);
+    await untilClockless(() => tilesOf(tabId)[0]?.type === "chat");
+
+    expect(composerContent(draft.chatId)).toEqual(
+      blocks("sent words", "typed after"),
+    );
   });
 
   it("keeps another window's edit, and this window's later text, when the create succeeds", async () => {
@@ -411,6 +699,33 @@ describe("ChatDraftTile after Send", () => {
     );
     expect(tilesOf(tabId)[0]?.type).toBe("chat");
   });
+
+  it.each([
+    ["with text typed since", "typed after"],
+    ["with nothing typed since", null],
+  ])(
+    "keeps another window's edit in a refused message put back %s",
+    async (_name, later) => {
+      const { draft, creates } = await sendWords();
+      const row = useChatDrafts.getState().get(draft.id);
+      if (row === undefined) throw new Error("expected the draft");
+      await act(async () => {
+        await editChatDraft(row, {
+          content: blocks("sent words", "from elsewhere"),
+        });
+      });
+      if (later !== null) type(doc(later));
+
+      await answerRefused(creates.answers[0], draft.chatId);
+
+      const restored =
+        later === null
+          ? blocks("sent words", "from elsewhere")
+          : blocks("sent words", "from elsewhere", later);
+      expect((await readChatDraft(USER, draft.id))?.content).toEqual(restored);
+      expect(boxes()).toEqual([JSON.stringify(restored)]);
+    },
+  );
 
   it("keeps what was typed just before Retry, ahead of its save", async () => {
     const { draft, creates } = await sendWords();
@@ -449,5 +764,96 @@ describe("ChatDraftTile after Send", () => {
 
     await answerRefused(creates.answers[0], draft.chatId);
     expect(boxes()).toEqual([written, written]);
+  });
+
+  it("locks the toolbar's settings from Send on, a refused send included", async () => {
+    const creates = heldCreates();
+    const { draft } = await mountDraftTile(
+      (created) => editChatDraft(created, { content: doc("sent words") }),
+      [],
+      creates.handlers,
+    );
+    expect(bodySeam.latestProps?.settingsLocked).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(bodySeam.latestProps?.settingsLocked).toBe(true);
+
+    await untilClockless(() => creates.requests.length === 1);
+    await answerRefused(creates.answers[0], draft.chatId);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
+    expect(bodySeam.latestProps?.settingsLocked).toBe(true);
+  });
+
+  it("keeps text added before Retry for the chat's box through a reload after the answer", async () => {
+    const rig = await sendWords();
+    const { draft, creates } = rig;
+    await answerRefused(creates.answers[0], draft.chatId);
+    const added = blocks("sent words", "added");
+    type(added);
+    await saveDebounce();
+    await untilClockless(
+      () =>
+        useChatDrafts.getState().get(draft.id)?.content.content?.length === 2,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await untilClockless(() => creates.requests.length === 2);
+    await answerCreated(creates.answers[1], draft.chatId);
+
+    reloadPage(rig);
+    await untilClockless(
+      () => screen.queryByText("Opening conversation\u2026") !== null,
+    );
+    chatArrives(draft.chatId);
+    await draftRemoved(draft.id);
+
+    expect(composerContent(draft.chatId)).toEqual(doc("added"));
+  });
+
+  it.each([
+    ["before its create is answered", true],
+    ["after it, before the chat's row arrives", false],
+  ])(
+    "stops drawing a fork's message as sent when its tab closes %s",
+    async (_name, closesFirst) => {
+      const creates = heldCreates();
+      const { draft, tabId } = await mountDraftTile(
+        async (created) => {
+          await makeFork(created);
+          await editChatDraft(created, { content: doc("sent words") });
+        },
+        [],
+        creates.handlers,
+      );
+      const drawnAsSent = () =>
+        useInitialChatHandoffStore.getState().sentDrafts.has(draft.id);
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await untilClockless(() => creates.requests.length === 1);
+      if (closesFirst) closeTab(tabId);
+      expect(drawnAsSent()).toBe(true);
+
+      await answerCreated(creates.answers[0], draft.chatId);
+      if (!closesFirst) {
+        expect(drawnAsSent()).toBe(true);
+        closeTab(tabId);
+      }
+
+      await untilClockless(() => !drawnAsSent());
+    },
+  );
+
+  it("keeps another chat's message delivered with the tab closed, until its turn ends", async () => {
+    const { draft, tabId, creates } = await sendWords();
+    closeTab(tabId);
+
+    await answerCreated(creates.answers[0], draft.chatId);
+
+    const sent = () =>
+      useInitialChatHandoffStore.getState().sentDrafts.get(draft.id);
+    expect(sent()?.status).toBe("sending");
+    reportTurns([draft.chatId]);
+    expect(sent()?.status).toBe("sending");
+    reportTurns([]);
+    expect(sent()).toBeUndefined();
   });
 });

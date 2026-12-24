@@ -137,27 +137,47 @@ export function forgetSentText(draftId: string): void {
 
 /**
  * The edit the draft saves with its send's outcome (`FirstSend.readPendingEdit`)
- * when the later text is not handed to the chat it creates. `pressed` is the
- * draft as it was sent.
+ * when the later text is not handed to the chat it creates: what was typed
+ * since the press, after another window's edit, and both after the message
+ * when that did not go. `pressed` is the draft as it was sent.
  */
 export function laterEdit(
   pressed: ChatDraft,
   current: ChatDraft,
   destination: string | null,
 ): PendingLocalDraftEdit | null {
-  const later = laterText(pressed.id);
-  if (later === null) return null;
-  const content =
+  const box = boxes.get(pressed.id);
+  if (box === undefined) return null;
+  const elsewhere = editedElsewhere(pressed, current);
+  // The other window may have opened the draft with the later text under it.
+  const later =
+    textAfter(elsewhere, box.later) === null ? box.later : EMPTY_BOX;
+  if (
+    isEmptyLandingDraftContent(later) &&
+    isEmptyLandingDraftContent(elsewhere)
+  )
+    return null;
+  const taken =
     destination === null
-      ? unsentText(pressed.id)
-      : joined(editedElsewhere(pressed, current), later);
-  if (content === null) return null;
+      ? joined(box.taken ?? EMPTY_BOX, elsewhere)
+      : elsewhere;
   return {
-    content,
+    content: joined(taken, later),
     selection: null,
-    markSaved: () => {
-      // The draft holds it now, so its chat must not be given it again.
-      if (destination !== null) forgetSentText(pressed.id);
+    markSaved: (saved) => {
+      // The draft holds it now, so the chat it leads to must not be given it again.
+      if (saved.destination !== null) {
+        forgetSentText(pressed.id);
+        return;
+      }
+      // The box gets back what the draft now holds.
+      const latest = boxes.get(pressed.id);
+      if (latest !== undefined)
+        boxes.set(pressed.id, {
+          ...latest,
+          taken,
+          later: latest.later === box.later ? later : latest.later,
+        });
     },
   };
 }
@@ -165,8 +185,5 @@ export function laterEdit(
 /** What another window left in the draft while its message was on its way. */
 function editedElsewhere(pressed: ChatDraft, current: ChatDraft): JsonContent {
   if (current.revision === pressed.revision) return EMPTY_BOX;
-  const typed = current.submission?.typed;
-  return typed === undefined
-    ? current.content
-    : (textAfter(current.content, typed) ?? current.content);
+  return textAfter(current.content, pressed.content) ?? current.content;
 }

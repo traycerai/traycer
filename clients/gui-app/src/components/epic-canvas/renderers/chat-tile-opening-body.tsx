@@ -28,6 +28,7 @@ import {
   useCourierChatSkin,
   useIsCourierChat,
 } from "@/components/courier/use-courier-chat";
+import { STARTING_CONTROLS_CLASS } from "@/components/chat/composer/composer-frame";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ChatDockWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import {
@@ -265,28 +266,30 @@ export function OpeningWorkspaceControls(props: {
   return (
     <ChatDockWorkspaceControls
       hostWorkspaceSelector={
-        <HostWorkspaceSelector
-          disabled={false}
-          surface={{
-            kind: "chat",
-            hostId: chat.hostId,
-            epicId: chat.epicId,
-            tabId: viewTabId,
-            ownerId: chat.chatId,
-            binding,
-            isOwnerActive: true,
-            hasActiveTurn: true,
-            ownerLabel: "",
-            inFlightWorktreeIntent,
-            failedWorktreePaths: [],
-            queueEdit: null,
-            missingWorktreePaths: [],
-            bindingResolved: binding !== null,
-            onBindingCommitted: null,
-            onMoveToHost: null,
-            readOnly: false,
-          }}
-        />
+        <div className={cn("contents", STARTING_CONTROLS_CLASS)}>
+          <HostWorkspaceSelector
+            disabled={false}
+            surface={{
+              kind: "chat",
+              hostId: chat.hostId,
+              epicId: chat.epicId,
+              tabId: viewTabId,
+              ownerId: chat.chatId,
+              binding,
+              isOwnerActive: true,
+              hasActiveTurn: true,
+              ownerLabel: "",
+              inFlightWorktreeIntent,
+              failedWorktreePaths: [],
+              queueEdit: null,
+              missingWorktreePaths: [],
+              bindingResolved: binding !== null,
+              onBindingCommitted: null,
+              onMoveToHost: null,
+              readOnly: false,
+            }}
+          />
+        </div>
       }
       usageChip={null}
     />

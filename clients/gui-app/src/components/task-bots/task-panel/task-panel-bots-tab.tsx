@@ -118,6 +118,7 @@ import { useSampledNow } from "@/lib/relative-time";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { sessionDrawsOpening } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useFirstMessageHandoff } from "@/stores/epics/use-new-task-handoff";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -880,12 +881,23 @@ function useRevealAddedDraft(
   tabId: string,
   drafts: ReadonlyArray<DraftTaskBot>,
 ): void {
-  const shown = useRef<ReadonlySet<string> | null>(null);
+  const seen = useRef<{
+    readonly tabId: string;
+    readonly tileIds: ReadonlySet<string>;
+  } | null>(null);
   useEffect(() => {
-    const before = shown.current;
-    shown.current = new Set(drafts.map((bot) => bot.tile.id));
-    if (before === null) return;
-    const added = drafts.findLast((bot) => !before.has(bot.tile.id));
+    const before = seen.current;
+    // Every open tab, because a tab's draft can load long after it opened.
+    const { canvasByTabId } = useEpicCanvasStore.getState();
+    const tiles = canvasByTabId[tabId]?.tilesByInstanceId ?? {};
+    seen.current = {
+      tabId,
+      tileIds: new Set(
+        Object.values(tiles).flatMap((ref) => (ref ? [ref.id] : [])),
+      ),
+    };
+    if (before?.tabId !== tabId) return;
+    const added = drafts.findLast((bot) => !before.tileIds.has(bot.tile.id));
     if (added !== undefined) requestPanelChatReveal(tabId, added.chatId);
   }, [drafts, tabId]);
 }

@@ -54,7 +54,8 @@ export class FirstSendValidationError extends Error {
 export interface PendingLocalDraftEdit {
   readonly content: JsonContent;
   readonly selection: ChatDraft["selection"];
-  readonly markSaved: () => void;
+  /** Called with the draft that now holds the edit. */
+  readonly markSaved: (saved: ChatDraft) => void;
 }
 
 export interface RecoverChatDraftOptions {
@@ -87,11 +88,11 @@ interface FirstSend {
       ) => PendingLocalDraftEdit | null)
     | null;
   /**
-   * Whether the sender keeps what was typed since the press and hands it to
-   * the chat this draft creates. The draft then owes that chat only an edit
-   * made elsewhere, such as in another window.
+   * What was typed since the press, from a sender that hands it to the chat
+   * this draft creates. It is saved as the draft's `later` until then, and the
+   * draft owes that chat only an edit made elsewhere, such as in another window.
    */
-  keepsLaterEdit?: boolean;
+  readLaterText?: () => JsonContent | null;
   onFlushError: (() => void) | null;
   dispatch: (
     request: CreateChatRequestV18,
@@ -432,6 +433,7 @@ export async function sendChatDraft(
     outcome = failure(error);
   }
   const flushFailed = await tryFlushLocalDraft(input.flushLocalDraft);
+  const { readLaterText } = input;
   const folded: { edit: PendingLocalDraftEdit | null } = { edit: null };
   const saved = await changeChatDraft(pending, (current) => {
     if (current.token !== pending.token) {
@@ -439,7 +441,7 @@ export async function sendChatDraft(
       return current;
     }
     const handsOver =
-      input.keepsLaterEdit === true &&
+      readLaterText !== undefined &&
       mismatch === null &&
       outcome.destination === current.chatId &&
       current.revision === draft.revision &&
@@ -449,7 +451,7 @@ export async function sendChatDraft(
         ? null
         : input.readPendingEdit(current, outcome.destination);
     return handsOver
-      ? { ...current, ...outcome }
+      ? { ...current, ...outcome, later: readLaterText() }
       : recordOutcome(
           withFoldedEdit({ ...current, later: null }, folded.edit),
           outcome,
@@ -457,7 +459,7 @@ export async function sendChatDraft(
         );
   });
   if (saved !== undefined && folded.edit !== null) {
-    folded.edit.markSaved();
+    folded.edit.markSaved(saved);
   } else if (flushFailed) {
     input.onFlushError?.();
   }
@@ -622,10 +624,10 @@ export async function recoverChatDraft(
       readPendingEdit: options ? options.readPendingEdit : null,
       edit: null,
     };
-    await changeChatDraft(draft, (current) =>
+    const saved = await changeChatDraft(draft, (current) =>
       commitRecoveredDraft(current, context),
     );
-    context.edit?.markSaved();
+    if (saved !== undefined) context.edit?.markSaved(saved);
   } catch {
     // The durable unsent state offers another transfer, including after restart.
     return;

@@ -113,11 +113,15 @@ import {
   useOlderTraycerHostIds,
 } from "@/lib/bots-in-tasks/older-computer";
 import {
+  finishClosedDraft,
+  handOverLaterText,
+  textToHandOver,
+} from "@/lib/bots-in-tasks/finish-closed-draft";
+import {
   forgetSentText,
   handedOverText,
   laterEdit,
   laterText,
-  markHandedOver,
   openedText,
   restoredText,
   restoreSentText,
@@ -125,6 +129,7 @@ import {
   takeSentText,
   writeLaterText,
 } from "@/lib/bots-in-tasks/sent-draft-box";
+import { retireSentDraftAfterTurn } from "@/lib/bots-in-tasks/retire-sent-draft";
 import {
   placesThreads,
   type ThreadStartMessage,
@@ -140,10 +145,7 @@ import {
   fallbackSeedSource,
   type ComposerSeedSource,
 } from "@/lib/composer/composer-seed-source";
-import {
-  containsFileAttachments,
-  containsPendingFileAttachment,
-} from "@/lib/composer/file-attachments";
+import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import {
@@ -182,7 +184,6 @@ import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  retainUnsentOpening,
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -213,6 +214,7 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import {
+  awaitsHandOver,
   changeChatDraft,
   choosesPlace,
   editChatDraft,
@@ -618,22 +620,16 @@ function hasDraftTile(draft: ChatDraft): boolean {
 }
 
 /**
- * Puts what was typed after Send in the new chat's message box. Text with a
- * file, or a box that cannot take it, is saved as the draft's unsent edit
- * instead, which uploads the file and offers a retry.
+ * Whether the new chat has all that was typed after Send, so the draft can go.
+ * Text its box could not take is saved as the draft's unsent edit instead,
+ * which uploads a file and offers a retry.
  */
-async function handOverLaterText(
+async function passOnLaterText(
   draft: ChatDraft,
   chatId: string,
-  later: JsonContent,
 ): Promise<boolean> {
-  if (
-    !containsFileAttachments(later) &&
-    retainUnsentOpening({ epicId: draft.epicId, chatId }, later, [])
-  ) {
-    markHandedOver(draft.id, later);
-    return true;
-  }
+  const later = textToHandOver(draft);
+  if (later === null || handOverLaterText(draft, chatId, later)) return true;
   await editChatDraft(draft, {
     content: later,
     later: null,
@@ -644,32 +640,6 @@ async function handOverLaterText(
   forgetSentText(draft.id);
   closeSentDraft(draft.id);
   return false;
-}
-
-/** Whether the new chat has all that was typed after Send, so the draft can go. */
-async function passOnLaterText(
-  draft: ChatDraft,
-  chatId: string,
-): Promise<boolean> {
-  if (handedOverText(draft.id) !== null) return true;
-  const later =
-    sentBoxText(draft.id) === null ? draft.later : laterText(draft.id);
-  return (
-    later === null ||
-    later === undefined ||
-    handOverLaterText(draft, chatId, later)
-  );
-}
-
-/** Finishes a sent draft whose tab was closed before its message arrived. */
-async function finishClosedDraft(draft: ChatDraft): Promise<void> {
-  if (!(await passOnLaterText(draft, draft.chatId))) return;
-  forgetSentText(draft.id);
-  await changeChatDraft(draft, (current) =>
-    current.destination === draft.chatId && current.issue === null
-      ? null
-      : current,
-  );
 }
 
 interface AdoptChatInput {
@@ -693,8 +663,13 @@ async function adoptChat(input: AdoptChatInput): Promise<void> {
   );
   if (remaining !== undefined) return;
   // Typed while the draft's removal was being saved.
-  const latest = laterText(draft.id);
-  if (latest !== null && latest !== handedOverText(draft.id))
+  const latest = sentBoxText(draft.id);
+  const handedOver = handedOverText(draft.id);
+  if (
+    latest !== null &&
+    latest !== handedOver &&
+    (handedOver !== null || !isEmptyLandingDraftContent(latest))
+  )
     useComposerDraftStore
       .getState()
       .replaceDraft({ epicId: draft.epicId, chatId }, latest, null);
@@ -1493,6 +1468,21 @@ function useDraftWorkspace(input: {
   };
 }
 
+/** Puts text a send left apart from its message back under it. */
+async function foldLaterText(draft: ChatDraft): Promise<void> {
+  await changeChatDraft(draft, (current) =>
+    current.destination !== null || (current.later ?? null) === null
+      ? current
+      : {
+          ...current,
+          content: openedText(current),
+          selection: null,
+          later: null,
+          revision: current.revision + 1,
+        },
+  );
+}
+
 /** Cursor movement alone never rewrites a document and its attachments. The
  * editor stays live while persistence coalesces a burst of keystrokes. */
 function useLocalDocument(initial: ChatDraft, saveFailed: () => void) {
@@ -1603,9 +1593,18 @@ function useLocalDocument(initial: ChatDraft, saveFailed: () => void) {
     // A send this window no longer has left text apart from its message.
     if (sentBoxText(initial.id) !== null || (initial.later ?? null) === null)
       return;
-    if (dirty.current === null) dirty.current = openedText(initial);
-    save();
-  }, [initial, save]);
+    // Another window may still be sending the message, and holds the draft
+    // until its send has an answer.
+    const waiting = new AbortController();
+    void navigator.locks
+      .request(initial.id, { signal: waiting.signal }, () =>
+        foldLaterText(initial),
+      )
+      .catch(() => {
+        if (!waiting.signal.aborted) saveFailed();
+      });
+    return () => waiting.abort();
+  }, [initial, saveFailed]);
   return {
     content,
     /** The document as last typed, ahead of the render that shows it. */
@@ -2320,7 +2319,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         flushLocalDraft: local.flush,
         readPendingEdit: (latest, destination) =>
           laterEdit(current, latest, destination),
-        keepsLaterEdit: true,
+        readLaterText: () => laterText(current.id),
         onFlushError: saveFailed,
         dispatch: async (request, files) => {
           const targetHostId = request.hostId;
@@ -2368,9 +2367,11 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         }
       });
     };
+    let held = false;
     void navigator.locks
       .request(draft.id, { ifAvailable: true }, async (lock) => {
-        if (lock) await submitDraft();
+        held = lock !== null;
+        if (held) await submitDraft();
         else setProblem("This draft is already being sent.");
       })
       .catch((error: unknown) =>
@@ -2382,7 +2383,8 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       )
       .finally(() => {
         started?.close();
-        settleSentDraft(draft, saveFailed);
+        if (held) settleSentDraft(draft, saveFailed);
+        else returnSentText(draft.id);
         release();
       });
   };
@@ -2435,6 +2437,8 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         workspaceDisabledHint={workspaceDisabledHint}
         placeholder={thread === null ? BOT_PLACEHOLDER : THREAD_PLACEHOLDER}
         turnStarting={sent}
+        // A retry sends the first press's message again, as it was set then.
+        settingsLocked={sent || draft.submission !== null}
         header={null}
         topBanner={
           sent ? null : (
@@ -2516,6 +2520,13 @@ const THREAD_PLACEHOLDER = {
   narrow: NARROW_THREAD_PLACEHOLDER,
 };
 
+/** Puts a message that did not go back in the box, and says what it now holds. */
+function returnSentText(draftId: string): JsonContent | null {
+  const content = restoreSentText(draftId);
+  closeSentDraft(draftId);
+  return content;
+}
+
 /**
  * Ends a send's press: a message its chat now has is left drawn for the chat
  * to take over, and any other goes back in the box.
@@ -2525,23 +2536,20 @@ function settleSentDraft(
   saveFailed: () => void,
 ): void {
   const draft = useChatDrafts.getState().get(id);
-  // A tab that already turned into its chat has no draft left.
-  if (
-    draft === undefined ||
-    (draft.destination === draft.chatId && draft.issue === null)
-  ) {
+  // A tab that already turned into its chat has neither draft nor box left.
+  if (draft === undefined ? sentBoxText(id) === null : awaitsHandOver(draft)) {
     markSentDraftDelivered(id);
-    if (draft !== undefined && !hasDraftTile(draft))
-      void finishClosedDraft(draft).catch(saveFailed);
+    retireSentDraftAfterTurn(id);
+    if (draft === undefined || hasDraftTile(draft)) return;
+    void finishClosedDraft(draft).catch(saveFailed);
     return;
   }
-  if (draft.destination !== null) {
+  if (draft === undefined || draft.destination !== null) {
     forgetSentText(id);
     closeSentDraft(id);
     return;
   }
-  const content = restoreSentText(id);
-  closeSentDraft(id);
+  const content = returnSentText(id);
   if (content === null) return;
   void changeChatDraft({ id, userId }, (current) =>
     current.destination !== null ||

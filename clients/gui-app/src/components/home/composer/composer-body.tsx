@@ -21,6 +21,8 @@ import { useIsComposerNarrow } from "@/components/home/composer/composer-narrow-
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
 import { ComposerToolbar } from "@/components/home/toolbar/composer-toolbar";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
+import { STARTING_CONTROLS_CLASS } from "@/components/chat/composer/composer-frame";
+import { cn } from "@/lib/utils";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 
@@ -61,6 +63,8 @@ export interface ComposerBodyProps {
    * its chat's will, and the box takes the next message.
    */
   readonly turnStarting: boolean;
+  /** Whether the message already has the settings it goes with. */
+  readonly settingsLocked: boolean;
   readonly header: ReactNode;
   /**
    * Rendered between `header` and the composer card (`ComposerShell`) - the
@@ -138,6 +142,7 @@ export function ComposerBody({
   workspaceDisabledHint,
   placeholder,
   turnStarting,
+  settingsLocked,
   header,
   topBanner,
   toolbarLayout,
@@ -176,7 +181,7 @@ export function ComposerBody({
     composerDisabledHint: workspaceDisabledHint,
     dictation: dictationControl,
     dictationPreparing,
-    settingsLocked: isSubmitting,
+    settingsLocked: isSubmitting || settingsLocked,
     settingsPending: settingsPending === true,
     createProfileHostId: hostId,
     runTargetHostId: hostId,
@@ -231,11 +236,18 @@ export function ComposerBody({
         }
         toolbar={
           <ComposerTileIdProvider tileId="landing">
-            {toolbarLayout === "collapsed" ? (
-              <ComposerMobileToolbar {...sharedToolbarProps} />
-            ) : (
-              <ComposerToolbar {...sharedToolbarProps} />
-            )}
+            <div
+              className={cn(
+                "contents",
+                turnStarting && STARTING_CONTROLS_CLASS,
+              )}
+            >
+              {toolbarLayout === "collapsed" ? (
+                <ComposerMobileToolbar {...sharedToolbarProps} />
+              ) : (
+                <ComposerToolbar {...sharedToolbarProps} />
+              )}
+            </div>
           </ComposerTileIdProvider>
         }
       />

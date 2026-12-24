@@ -13,6 +13,13 @@ export const COMPOSER_COLUMN_CLASS =
   "pointer-events-auto relative mx-auto w-full bg-canvas after:pointer-events-none after:absolute after:inset-x-0 after:-bottom-px after:h-px after:bg-canvas after:content-['']";
 
 /**
+ * Around a box's buttons while its chat starts: those that open a menu are
+ * drawn as they will be a moment later, though they cannot be used yet.
+ */
+export const STARTING_CONTROLS_CLASS =
+  "[&_button[aria-haspopup]:disabled]:opacity-100";
+
+/**
  * A desktop grows it to about 12 lines before it scrolls and offers the expand
  * sheet; a phone keeps its keyboard-aware cap.
  */
