@@ -1167,11 +1167,11 @@ function AutosaveRunRow(props: {
       data-testid="artifact-version-autosave-run"
       onClick={props.onToggle}
       className={cn(
-        "flex w-full items-center justify-between gap-2 border-b px-3 py-2.5 text-left transition-colors hover:bg-foreground/5",
+        "flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 border-b px-3 py-2.5 text-left transition-colors hover:bg-foreground/5",
         selected && "bg-foreground/8",
       )}
     >
-      <span className="flex min-w-0 items-center gap-1.5 text-ui-sm font-medium">
+      <span className="flex shrink-0 items-center gap-1.5 text-ui-sm font-medium">
         <ChevronRightIcon
           aria-hidden
           className={cn(
@@ -1181,7 +1181,7 @@ function AutosaveRunRow(props: {
         />
         <span className="whitespace-nowrap">{run.length} autosaves</span>
       </span>
-      <span className="text-right text-ui-xs text-muted-foreground tabular-nums">
+      <span className="ml-auto text-right text-ui-xs text-muted-foreground tabular-nums">
         {from === to ? to : `${from} – ${to}`}
       </span>
     </button>
