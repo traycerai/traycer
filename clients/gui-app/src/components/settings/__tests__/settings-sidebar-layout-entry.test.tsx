@@ -55,6 +55,7 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
 // client. "No host has answered" is the honest empty answer; the picker's own
 // rows are covered by environment-picker.test.tsx.
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
+  useRegisteredHostEnvironmentAnswers: () => new Map(),
   useRegisteredHostEnvironmentStatuses: () => ({
     statuses: new Map(),
     failedHostIds: new Set(),

@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import {
   queryOptions,
   useQueries,
@@ -49,8 +49,13 @@ function movePollWanted(status: StatusAnswer | undefined): boolean {
   );
 }
 
+interface StatusHost {
+  readonly hostId: string;
+  readonly connectable: boolean;
+}
+
 /**
- * `environment.status` for each host in `hostIds`, one Query per host
+ * `environment.status` for each host in `hosts`, one Query per host
  * through that host's own requester, unpolled. The key is the one
  * `useHostQuery` files the same read under, so a page that polls one host's
  * status (the Personal frame, the Overview) keeps that host's row current
@@ -59,23 +64,39 @@ function movePollWanted(status: StatusAnswer | undefined): boolean {
  * A computer is polled, on the status policy's own lanes, only while its
  * cached status says its move is running or its Local row is still standing
  * after the move is done; a computer at rest is read once.
- *
- * Map entries are `null` until a host answers, and for a host that cannot
- * (`connectable` false is never dialled).
  */
-export function useRegisteredHostEnvironmentStatuses(
-  hosts: ReadonlyArray<{
-    readonly hostId: string;
-    readonly connectable: boolean;
-  }>,
-): {
-  readonly statuses: ReadonlyMap<string, EnvironmentStatusResponseV12 | null>;
-  readonly failedHostIds: ReadonlySet<string>;
-} {
+function useStatusQueries(hosts: ReadonlyArray<StatusHost>) {
   useEnvironmentStatusLifecycle(hosts.map((host) => host.hostId));
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const coordinator = getConditionPollEpisodeCoordinator(queryClient);
+  return hosts.map((host) => {
+    const options = environmentStatusQueryOptions(
+      binding,
+      host.hostId,
+      host.connectable && binding !== null,
+    );
+    const key: QueryKey = options.queryKey;
+    const cached = queryClient.getQueryData<StatusAnswer>(key);
+    const polling = movePollWanted(cached)
+      ? coordinator.pollOptionsFor(METHOD, true)
+      : {};
+    return { ...options, ...polling };
+  });
+}
+
+/**
+ * Each host's status, and which hosts could not be read. Map entries are
+ * `null` until a host answers, and for a host that cannot (`connectable`
+ * false is never dialled).
+ */
+export function useRegisteredHostEnvironmentStatuses(
+  hosts: ReadonlyArray<StatusHost>,
+): {
+  readonly statuses: ReadonlyMap<string, EnvironmentStatusResponseV12 | null>;
+  readonly failedHostIds: ReadonlySet<string>;
+} {
+  const queries = useStatusQueries(hosts);
   const combine = useCallback(
     (
       results: Array<
@@ -93,22 +114,28 @@ export function useRegisteredHostEnvironmentStatuses(
     },
     [hosts],
   );
-  return useQueries({
-    queries: hosts.map((host) => {
-      const options = environmentStatusQueryOptions(
-        binding,
-        host.hostId,
-        host.connectable && binding !== null,
-      );
-      const key: QueryKey = options.queryKey;
-      const cached = queryClient.getQueryData<StatusAnswer>(key);
-      const polling = movePollWanted(cached)
-        ? coordinator.pollOptionsFor(METHOD, true)
-        : {};
-      return { ...options, ...polling };
-    }),
-    combine,
+  return useQueries({ queries, combine });
+}
+
+/**
+ * The answers alone, for a reader that draws nothing from a failed read. A
+ * host asked again after a failure moves between "failed" and "pending" with
+ * no answer in either, so the map keeps its identity until an answer or the
+ * list of hosts changes, and its readers do not render.
+ */
+export function useRegisteredHostEnvironmentAnswers(
+  hosts: ReadonlyArray<StatusHost>,
+): ReadonlyMap<string, EnvironmentStatusResponseV12 | null> {
+  // Plain answers by host, which the query library keeps while each is equal.
+  // Reading any other field would wake the reader when that field moves.
+  const answers = useQueries({
+    queries: useStatusQueries(hosts),
+    combine: (results) =>
+      Object.fromEntries(
+        hosts.map(({ hostId }, index) => [hostId, results[index].data ?? null]),
+      ),
   });
+  return useMemo(() => new Map(Object.entries(answers)), [answers]);
 }
 
 /**
