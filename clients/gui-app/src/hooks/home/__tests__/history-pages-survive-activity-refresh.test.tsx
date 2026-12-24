@@ -211,6 +211,7 @@ async function mountHistory() {
       const history = useHistoryQuery({
         search: DEFAULT_HISTORY_SEARCH,
         nowMs: null,
+        filterOptions: true,
       });
       const items = useOptimisticActivityHistoryItems({
         items: history.data?.items ?? [],
@@ -703,6 +704,7 @@ describe("history in a hidden window across an activity refresh", () => {
         const history = useHistoryQuery({
           search: DEFAULT_HISTORY_SEARCH,
           nowMs: null,
+          filterOptions: true,
         });
         const items = useOptimisticActivityHistoryItems({
           items: history.data?.items ?? [],

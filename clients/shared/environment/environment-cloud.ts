@@ -63,6 +63,15 @@ export const NEEDS_CONNECTION_MESSAGE: Readonly<
   secrets: "Connect to manage secrets.",
 };
 
+/**
+ * A secrets request the app gave up on, or whose answer was lost. It may have
+ * reached the server, so a change is neither confirmed nor refused.
+ */
+export const SECRETS_NO_ANSWER_MESSAGE = {
+  change: "Couldn't confirm this change. Try again.",
+  check: "Couldn't check. Try again.",
+} as const;
+
 export const SIGN_IN_AGAIN_MESSAGE: Readonly<
   Record<EnvironmentPurpose, string>
 > = {
@@ -220,6 +229,16 @@ export function sendEnvironmentRequestWithBearer(
   return sendWithHeaders(cloud, purpose, method, path, body, {}, null);
 }
 
+function noAnswerMessage(
+  purpose: EnvironmentPurpose,
+  method: EnvironmentHttpMethod,
+): string {
+  if (purpose === "settings") return NEEDS_CONNECTION_MESSAGE.settings;
+  return method === "GET"
+    ? SECRETS_NO_ANSWER_MESSAGE.check
+    : SECRETS_NO_ANSWER_MESSAGE.change;
+}
+
 async function sendWithHeaders(
   cloud: EnvironmentCloud,
   purpose: EnvironmentPurpose,
@@ -272,7 +291,7 @@ async function sendWithHeaders(
     };
   } catch (error) {
     throw new EnvironmentTransportError(
-      NEEDS_CONNECTION_MESSAGE[purpose],
+      noAnswerMessage(purpose, method),
       error,
     );
   } finally {
