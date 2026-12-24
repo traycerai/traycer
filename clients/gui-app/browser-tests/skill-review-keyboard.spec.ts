@@ -22,6 +22,7 @@ function rowOf(waiting: Locator, name: string): Locator {
 }
 
 async function press(page: Page, control: Locator): Promise<void> {
+  await expect(control).toBeEnabled();
   await control.focus();
   await page.keyboard.press("Enter");
 }

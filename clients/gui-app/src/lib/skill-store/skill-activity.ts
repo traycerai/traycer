@@ -162,12 +162,13 @@ function isPlainEdit({ change }: ActivityChange): boolean {
  * Who made a change, to know their next one by. Null for a repository, whose
  * updates are each a version of its own, and for a maker whose name the reader
  * is not told: joining would tell them which of the unnamed ones are the same.
+ * The answer has no id of a person, so two are told apart by name and picture.
  */
 function knownMaker({ by }: ActivityChange): string | null {
   if (by.source !== null) return null;
   if (by.agent !== null) return by.agent.name === null ? null : by.agent.chatId;
   if (by.bot !== null) return by.bot.name === null ? null : by.bot.chatId;
-  return by.person;
+  return by.person === null ? null : JSON.stringify([by.person, by.avatarUrl]);
 }
 
 /** What was decided on. A change of where a skill applies is a Change. */

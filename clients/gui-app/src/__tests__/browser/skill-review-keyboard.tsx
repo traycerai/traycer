@@ -224,7 +224,7 @@ function SignedInSettings(): ReactNode {
     <DialogPrimitive.Root open>
       <DialogPrimitive.Content
         aria-describedby={undefined}
-        className="h-dvh overflow-auto bg-background p-4 text-foreground"
+        className="h-safe-dvh overflow-auto bg-background p-4 text-foreground"
       >
         <DialogPrimitive.Title>Settings</DialogPrimitive.Title>
         <SkillsPage environment={ENVIRONMENT} canAdd={false} />
