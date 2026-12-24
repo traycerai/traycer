@@ -22,6 +22,7 @@ import {
   type SkillsPick,
   type SkillsPickEnvironment,
 } from "@/lib/skill-store/skills-pick";
+import type { SkillTicks } from "./skill-list-view";
 import type { OpenOverList } from "./skill-open-selection";
 
 export type SkillListsStatus = "reading" | "ready" | "failed";
@@ -160,17 +161,6 @@ export function listRows(
   ];
 }
 
-/** What a pick lists, and Needs approval's rows for it, one per skill. */
-export interface PickListing {
-  readonly groups: PickList;
-  readonly waiting: readonly WaitingRow[];
-}
-
-export function pickListing(pick: SkillsPick, list: SkillList): PickListing {
-  const groups = pickList(pick, listRows(pick.environment, list));
-  return { groups, waiting: waitingRowsFor(pick, groups, list.skills) };
-}
-
 function rowInUse(
   skill: ListedSkill,
   inUse: SkillInUse,
@@ -219,6 +209,62 @@ function traycerRow(skill: TraycerSkill, owner: SkillOwner): ListRow {
     notInUse: null,
     opens: { kind: "traycer-skill", name: skill.name },
   };
+}
+
+/** The key of Traycer's skills among the values of "Source". */
+export const TRAYCER_SOURCE = "traycer";
+
+/**
+ * Where a skill comes from, as "Source" tells it: Traycer, the team whose skill
+ * reaches Personal, its repository, or none of these, made here.
+ */
+export function sourceKey(
+  environment: SkillsPickEnvironment,
+  row: ListRow,
+): string {
+  if (row.skill === null) return TRAYCER_SOURCE;
+  if (!ownedHere(environment, row.owner))
+    return `team:${row.owner.environmentId ?? ""}`;
+  return row.source === null ? "here" : `repository:${row.source.label}`;
+}
+
+/** Who gets a skill, a key for each of its places. */
+export function whoKeys(row: ListRow): readonly string[] {
+  return [...new Set(row.places.map(placeKey))];
+}
+
+/**
+ * The tasks this person cannot open share one key, and so do such bots of one
+ * task: nothing tells them apart on screen.
+ */
+export function placeKey(place: SkillPlace): string {
+  switch (place.kind) {
+    case "all_users":
+      return "everywhere";
+    case "environment":
+    case "all_environments":
+      return "environment";
+    case "factory":
+      return taskKey(place.taskId, place.name);
+    case "bot":
+      return `bot:${taskKey(place.taskId, place.taskName)}:${place.name === null ? "" : place.chatId}`;
+  }
+}
+
+function taskKey(taskId: string | null, name: string | null): string {
+  return `task:${name === null || taskId === null ? "" : taskId}`;
+}
+
+/** The ticks let the row through: any ticked value of a filter, in both filters. */
+export function rowTicked(
+  environment: SkillsPickEnvironment,
+  row: ListRow,
+  { who, source }: SkillTicks,
+): boolean {
+  return (
+    (who.size === 0 || whoKeys(row).some((key) => who.has(key))) &&
+    (source.size === 0 || source.has(sourceKey(environment, row)))
+  );
 }
 
 function environmentOwner(environment: SkillsPickEnvironment): SkillOwner {
@@ -393,15 +439,6 @@ function byName(rows: readonly ListRow[]): readonly ListRow[] {
   return [...rows].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Whether the Skills tab lists a skill with these places and owner for the pick. */
-export function listedForPick(
-  pick: SkillsPick,
-  places: readonly SkillPlace[],
-  owner: SkillOwner,
-): boolean {
-  return slotsOf(pick, places, owner).length > 0;
-}
-
 /** Where a skill with these places is listed for the pick; nowhere when it reaches no agent of it. */
 function slotsOf(
   pick: SkillsPick,
@@ -413,7 +450,7 @@ function slotsOf(
       place.kind === "factory" || place.kind === "bot",
   );
   if (tasksAndBots.length < places.length) {
-    if (pick.kind === "environment" && ownedHere(pick, owner))
+    if (pick.kind === "environment" && ownedHere(pick.environment, owner))
       return [{ group: "own" }];
     return [{ group: "outside", from: { kind: "environment", owner } }];
   }
@@ -439,8 +476,11 @@ function slotsOf(
 }
 
 /** In Personal, a team's skill arrives from outside; a team's environment lists only its own. */
-function ownedHere(pick: SkillsPick, owner: SkillOwner): boolean {
-  return !pick.environment.personal || owner.kind === "user";
+function ownedHere(
+  environment: SkillsPickEnvironment,
+  owner: SkillOwner,
+): boolean {
+  return !environment.personal || owner.kind === "user";
 }
 
 /** A sub-heading before its rows, with where it sorts. */
@@ -525,7 +565,7 @@ function outsideGroupOf(pick: SkillsPick, from: Source): Placed {
 
 /** Where skills of a whole environment come from: the pick's own, or in Personal, a team's. */
 function environmentGroupOf(pick: SkillsPick, owner: SkillOwner): Placed {
-  if (ownedHere(pick, owner))
+  if (ownedHere(pick.environment, owner))
     return {
       key: "from-environment",
       heading: `From ${pick.environment.name}`,
@@ -583,8 +623,8 @@ export function orderedWaitingChanges(
 }
 
 /**
- * One row of Needs approval: one per skill with waiting changes in the current
- * pick, matching backend reconciliation where one decision settles the skill.
+ * One row of Needs approval: one per skill with waiting changes, matching
+ * backend reconciliation where one decision settles the skill.
  */
 export interface WaitingRow {
   readonly skill: ListedSkill;
@@ -601,51 +641,32 @@ export interface WaitingRow {
 }
 
 /**
- * Needs approval for a pick, one row per skill, longest-waiting first: the
- * skills it lists that belong to its environment (a team's skill in Personal
- * is that team's to decide), and rowless skills (a new one that only waits, or
- * a removed one whose restore waits) whose waiting change reaches the pick.
+ * Needs approval, one row per skill, longest waiting first: every skill of the
+ * environment with a change waiting, also a new one and a removed one whose
+ * restore waits. A team's skill in Personal is that team's to decide.
  */
-export function waitingRowsFor(
-  pick: SkillsPick,
-  list: PickList,
+export function waitingRows(
+  environment: SkillsPickEnvironment,
   skills: readonly ListedSkill[],
 ): readonly WaitingRow[] {
-  const listedHere = new Set(
-    listedRows(list).flatMap((row) =>
-      row.skill !== null && ownedHere(pick, row.owner)
-        ? [row.skill.skillId]
-        : [],
-    ),
-  );
-  const result: WaitingRow[] = [];
-  for (const skill of skills) {
-    if (skill.waiting.length === 0 || !ownedHere(pick, skill.owner)) continue;
-    const included =
-      listedHere.has(skill.skillId) ||
-      (skill.inUse === null &&
-        (pick.kind === "environment" ||
-          skill.waiting.some((change) =>
-            listedForPick(pick, change.places, skill.owner),
-          )));
-    if (!included) continue;
-    const ordered = orderedWaitingChanges(skill.waiting);
-    if (ordered.length === 0) continue;
-    const [first, ...rest] = ordered;
-    const changes: readonly [WaitingChange, ...WaitingChange[]] = [
-      first,
-      ...rest,
-    ];
-    result.push({
-      skill,
-      changes,
-      descriptionLine: waitingRowDescription(skill, changes),
-      places: waitingRowPlaces(skill, changes, pick),
-      oldestAt: Math.min(...changes.map((change) => change.at)),
-      latestAt: first.at,
-    });
-  }
-  return result.sort(waitingRowOrder);
+  return skills
+    .filter((skill) => ownedHere(environment, skill.owner))
+    .flatMap((skill): WaitingRow[] => {
+      if (skill.waiting.length === 0) return [];
+      const [first, ...rest] = orderedWaitingChanges(skill.waiting);
+      const changes = [first, ...rest] as const;
+      return [
+        {
+          skill,
+          changes,
+          descriptionLine: waitingRowDescription(skill, changes),
+          places: waitingRowPlaces(skill, changes),
+          oldestAt: Math.min(...changes.map((change) => change.at)),
+          latestAt: first.at,
+        },
+      ];
+    })
+    .sort(waitingRowOrder);
 }
 
 function waitingRowDescription(
@@ -667,7 +688,6 @@ function waitingRowDescription(
 function waitingRowPlaces(
   skill: ListedSkill,
   changes: readonly [WaitingChange, ...WaitingChange[]],
-  pick: SkillsPick,
 ): readonly SkillPlace[] {
   if (changes.length === 1) {
     const [only] = changes;
@@ -675,13 +695,6 @@ function waitingRowPlaces(
     return skill.inUse?.places ?? [];
   }
   if (skill.inUse !== null) return skill.inUse.places;
-  if (pick.kind !== "environment") {
-    const forPick = changes.find(
-      (change) =>
-        !change.gone && listedForPick(pick, change.places, skill.owner),
-    );
-    if (forPick !== undefined) return forPick.places;
-  }
   const withPlaces = changes.find(
     (change) => !change.gone && change.places.length > 0,
   );

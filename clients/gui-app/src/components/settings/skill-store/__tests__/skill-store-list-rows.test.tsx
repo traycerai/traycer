@@ -43,6 +43,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type Author,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
@@ -362,7 +363,7 @@ describe("a row's author cell", () => {
     mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     const knownRow = needsApprovalRowOf(strip, "notes");
     expect(within(knownRow).getByText("Release bot")).toBeTruthy();
     expect(spriteIn(knownRow, "chat-release")).toBe(

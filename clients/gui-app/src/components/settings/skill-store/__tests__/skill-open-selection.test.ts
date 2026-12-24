@@ -3,11 +3,11 @@ import {
   skillListSchema,
   type ListedSkill as AnsweredSkill,
 } from "@/lib/skill-store/skill-store-answers";
-import { pickListing, type WaitingRow } from "../skill-list-model";
+import { waitingRows, type WaitingRow } from "../skill-list-model";
 import { reviewPositionOf, reviewSteps } from "../skill-open-selection";
 import {
+  TEAM_ENVIRONMENT,
   TEAM_OWNER,
-  TEAM_PICK,
   WHOLE_ENVIRONMENT,
   skillOn,
   withWaiting,
@@ -31,12 +31,7 @@ function answered(skills: readonly ListedSkill[]): readonly AnsweredSkill[] {
 function needsApproval(
   skills: readonly AnsweredSkill[],
 ): readonly WaitingRow[] {
-  return pickListing(TEAM_PICK, {
-    reviewer: true,
-    newSkillsMode: "self_evolving",
-    traycerSkills: [],
-    skills: [...skills],
-  }).waiting;
+  return waitingRows(TEAM_ENVIRONMENT, skills);
 }
 
 describe("reviewSteps", () => {
