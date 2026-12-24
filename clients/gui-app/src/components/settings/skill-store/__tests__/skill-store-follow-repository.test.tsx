@@ -328,11 +328,15 @@ describe("Follow or Import", () => {
       ),
     ).toBeTruthy();
     expect(addButton(dialog, 0).hasAttribute("disabled")).toBe(true);
+    // Nothing can come, so the header of the found skills has no number.
+    const found = within(dialog).getByRole("group", { name: "Skills found" });
+    expect(within(found).queryByText(/^\d/)).toBeNull();
 
     await user.click(choice(dialog, "Import"));
     expect(
       within(dialog).getByText("All its skills are here already."),
     ).toBeTruthy();
+    expect(within(found).queryByText(/^\d/)).toBeNull();
   });
 
   it.each<{
