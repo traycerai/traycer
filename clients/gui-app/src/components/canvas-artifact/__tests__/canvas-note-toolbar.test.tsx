@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
@@ -62,8 +68,58 @@ const SIZE_BUTTONS = [
   "Large text",
   "Extra large text",
 ] as const;
+const INK_SWATCHES = ["Default", "Grey", "Red", "Blue", "Green", "Purple"];
+const NOTE_SWATCHES = ["Default", "Yellow", "Pink", "Blue", "Green", "Purple"];
 
 afterEach(cleanup);
+
+describe("CanvasNoteToolbar controls", () => {
+  const noteBar = { bar: "Note formatting", sizes: SIZE_BUTTONS };
+  const drawingBar = {
+    bar: "Drawing formatting",
+    sizes: [],
+    colourGroup: "Drawing colour",
+    swatches: INK_SWATCHES,
+  };
+
+  it.each([
+    {
+      ...noteBar,
+      type: "sticky",
+      colourGroup: "Note colour",
+      swatches: NOTE_SWATCHES,
+    },
+    {
+      ...noteBar,
+      type: "title",
+      colourGroup: "Text colour",
+      swatches: INK_SWATCHES,
+    },
+    { ...drawingBar, type: "rect" },
+    { ...drawingBar, type: "oval" },
+    { ...drawingBar, type: "line" },
+    { ...drawingBar, type: "arrow" },
+    { ...drawingBar, type: "pen" },
+  ] as const)(
+    "$type gets the $bar bar",
+    ({ type, bar, sizes, colourGroup, swatches }) => {
+      mountToolbar({ type });
+      const toolbar = screen.getByRole("toolbar", { name: bar });
+
+      expect(
+        within(toolbar)
+          .getAllByRole("button")
+          .map((button) => button.getAttribute("aria-label")),
+      ).toEqual([
+        ...sizes,
+        ...swatches.map((swatch) => `${colourGroup}: ${swatch}`),
+      ]);
+      expect(
+        within(toolbar).getByRole("group", { name: colourGroup }),
+      ).toBeTruthy();
+    },
+  );
+});
 
 describe("CanvasNoteToolbar text size", () => {
   it.each([
@@ -92,6 +148,7 @@ describe("CanvasNoteToolbar colour", () => {
   it.each([
     ["sticky", "Note colour", "var(--card)"],
     ["title", "Text colour", "var(--foreground)"],
+    ["rect", "Drawing colour", "var(--foreground)"],
   ] as const)(
     "labels a %s's swatches %s and writes only the colour",
     (type, role, defaultColor) => {
