@@ -66,6 +66,7 @@ import {
   observeDesktopLandingRoute,
   shouldApplyDesktopTabsSnapshot,
   type DesktopPendingBind,
+  type DesktopTabsHydration,
 } from "@/stores/tabs/desktop-tabs-persistence";
 import { readPersistedCurrentRoute } from "@/lib/persistent-history";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
@@ -201,43 +202,56 @@ export function WindowsBridgeProvider(
     hydrationRequest === null
       ? browserHydrated
       : completedRequest === hydrationRequest;
-  const [restoredChat, setRestoredChat] = useState<{
+  // Two facts that arrive in either order: the chat in front comes with the
+  // saved tasks, this computer's id from its own read.
+  const [restoredTile, setRestoredTile] = useState<{
     readonly request: WindowsBridgeHydrationRequest;
-    readonly chat: RestoredWindowChat;
+    readonly tile: StartupChatTile;
+  } | null>(null);
+  const [knownLocalHost, setKnownLocalHost] = useState<{
+    readonly request: WindowsBridgeHydrationRequest;
+    readonly hostId: string;
   } | null>(null);
 
   useLayoutEffect(() => {
     if (bridge === null) return installMissingDesktopWindowsBridge();
     if (hydrationRequest === null) return;
-    return installDesktopWindowsBridge(
+    const uninstall = installDesktopWindowsBridge(
       bridge,
       hydrationRequest,
-      (tile, isCancelled) => {
-        if (!runnerHost.hasLocalHost) return;
-        return runnerHost
-          .getLastKnownLocalHostId()
-          .then((localHostId) => {
-            if (localHostId === null || isCancelled()) return;
-            setRestoredChat({
-              request: hydrationRequest,
-              chat: { tile, localHostId },
-            });
-          })
-          .catch(() => undefined);
+      (tile) => {
+        setRestoredTile({ request: hydrationRequest, tile });
       },
     );
+    let cancelled = false;
+    // Asked for now, not once the chat is known: the message box can open
+    // early only until the chat's own body mounts.
+    if (runnerHost.hasLocalHost)
+      void runnerHost
+        .getLastKnownLocalHostId()
+        .then((hostId) => {
+          if (hostId === null || cancelled) return;
+          setKnownLocalHost({ request: hydrationRequest, hostId });
+        })
+        .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      uninstall();
+    };
   }, [bridge, hydrationRequest, runnerHost]);
 
+  const restoredChat = useMemo<RestoredWindowChat | null>(
+    () =>
+      hasHydrated &&
+      restoredTile?.request === hydrationRequest &&
+      knownLocalHost?.request === hydrationRequest
+        ? { tile: restoredTile.tile, localHostId: knownLocalHost.hostId }
+        : null,
+    [hasHydrated, hydrationRequest, knownLocalHost, restoredTile],
+  );
   const value = useMemo<WindowsBridgeContextValue>(
-    () => ({
-      bridge,
-      hasHydrated,
-      restoredChat:
-        hasHydrated && restoredChat?.request === hydrationRequest
-          ? restoredChat.chat
-          : null,
-    }),
-    [bridge, hasHydrated, hydrationRequest, restoredChat],
+    () => ({ bridge, hasHydrated, restoredChat }),
+    [bridge, hasHydrated, restoredChat],
   );
   return (
     <WindowsBridgeContext.Provider value={value}>
@@ -279,10 +293,7 @@ function installMissingDesktopWindowsBridge(): () => void {
 function installDesktopWindowsBridge(
   bridge: DesktopWindowsBridge,
   hydrationRequest: WindowsBridgeHydrationRequest,
-  onRestoredChat: (
-    tile: StartupChatTile,
-    isCancelled: () => boolean,
-  ) => void | Promise<void>,
+  onRestoredChat: (tile: StartupChatTile) => void,
 ): () => void {
   const lifecycle = { cancelled: false };
   let tabsCompatible = false;
@@ -485,17 +496,64 @@ function installDesktopWindowsBridge(
         snapshot.landingDraftsRemoved === undefined &&
         shouldApplyDesktopTabsSnapshot(snapshot)));
 
+  let restoredChatNamed = false;
+  /**
+   * Name the chat the window restored in front, once: the message box opens
+   * early for it, and text typed while the window starts is kept for it. A
+   * load that still waits for its account shows no task and names nothing.
+   */
+  const nameRestoredChat = (route: string, compatible: boolean): void => {
+    if (restoredChatNamed) return;
+    // Without tab support the first load is the only one.
+    if (compatible && accountScopedLanding && appliedLandingAdmission === null)
+      return;
+    restoredChatNamed = true;
+    const tile = restoredChatTile(route);
+    bindStartupKeysToChat(tile);
+    if (tile !== null && compatible) onRestoredChat(tile);
+  };
+
+  /**
+   * Load the saved tabs into the strip; null when the snapshot lost its
+   * admission meanwhile. Every load goes through here, because the first one
+   * and a later one can each be the one that brings the tasks.
+   */
+  const loadSavedTabs = (input: {
+    readonly snapshot: DesktopPerWindowSnapshot;
+    readonly compatible: boolean;
+    readonly historyRoute: string | null;
+    readonly stillAdmitted: () => boolean;
+  }): DesktopTabsHydration | null => {
+    const { snapshot, compatible, historyRoute, stillAdmitted } = input;
+    const pending = snapshotObservation.pendingBind;
+    if (pending !== null && desktopPendingBindHasLiveProof(pending))
+      pendingBindBeingHydrated = pending;
+    const hydration =
+      pending === null
+        ? hydrateDesktopTabs(snapshot, compatible, historyRoute)
+        : hydrateDesktopTabsDuringPendingBind(
+            snapshot,
+            pending,
+            compatible,
+            historyRoute,
+          );
+    if (!stillAdmitted()) return null;
+    nameRestoredChat(hydration.route, compatible);
+    return hydration;
+  };
+
   /** Hydrate the strip; false when the snapshot lost its admission meanwhile. */
   const hydrateTabsFromSnapshot = (
     snapshot: DesktopPerWindowSnapshot,
     stillAdmitted: () => boolean,
   ): boolean => {
-    const pending = snapshotObservation.pendingBind;
-    if (pending !== null && desktopPendingBindHasLiveProof(pending))
-      pendingBindBeingHydrated = pending;
-    if (pending === null) hydrateDesktopTabs(snapshot, true, null);
-    else hydrateDesktopTabsDuringPendingBind(snapshot, pending, true, null);
-    if (!stillAdmitted()) return false;
+    const hydration = loadSavedTabs({
+      snapshot,
+      compatible: true,
+      historyRoute: null,
+      stillAdmitted,
+    });
+    if (hydration === null) return false;
     snapshotObservation.pendingBind = null;
     commitAppliedDesktopTabsSnapshot(snapshot);
     return true;
@@ -648,7 +706,12 @@ function installDesktopWindowsBridge(
           if (current()) applyNewestSnapshot(snapshot, "read");
         })
         .catch(() => {
-          if (!current() || attempt >= ADMISSION_REFRESH_ATTEMPTS) return;
+          if (!current()) return;
+          if (attempt >= ADMISSION_REFRESH_ATTEMPTS) {
+            // The tasks are not coming, so no chat will take the kept text.
+            bindStartupKeysToChat(null);
+            return;
+          }
           admissionRefreshRetry = setTimeout(
             () => {
               admissionRefreshRetry = null;
@@ -668,14 +731,6 @@ function installDesktopWindowsBridge(
   const stopAuthProjection = useAuthStore.subscribe(refreshAccountProjection);
 
   const isCancelled = (): boolean => lifecycle.cancelled;
-
-  // The chat tile the restored layout focuses is the one text typed while
-  // the window starts is kept for.
-  const bindRestoredChat = (route: string): void => {
-    const tile = restoredChatTile(route);
-    bindStartupKeysToChat(tile);
-    if (tile !== null && tabsCompatible) void onRestoredChat(tile, isCancelled);
-  };
 
   void (async () => {
     if (isCancelled()) return;
@@ -703,44 +758,31 @@ function installDesktopWindowsBridge(
         const previousAdmission = appliedLandingAdmission;
         return withSnapshotBoundary(() => {
           admissionBeingApplied = previousAdmission;
-          const pendingBind = snapshotObservation.pendingBind;
-          if (
-            pendingBind !== null &&
-            desktopPendingBindHasLiveProof(pendingBind)
-          )
-            pendingBindBeingHydrated = pendingBind;
-          const hydrated =
-            pendingBind === null
-              ? hydrateDesktopTabs(
-                  hydrationSnapshot,
-                  bootstrapCompatible,
-                  historyRoute,
-                )
-              : hydrateDesktopTabsDuringPendingBind(
-                  hydrationSnapshot,
-                  pendingBind,
-                  bootstrapCompatible,
-                  historyRoute,
-                );
-          if (
-            (accountScopedLanding &&
-              previousAdmission !== null &&
-              agreedDesktopLandingAdmission(previousAdmission) !==
-                previousAdmission) ||
-            (pendingBindBeingHydrated !== null &&
-              !desktopPendingBindHasLiveProof(pendingBindBeingHydrated))
-          )
-            deferredAdmissionReset = true;
-          return { tabs: hydrated, invalidated: deferredAdmissionReset };
+          return loadSavedTabs({
+            snapshot: hydrationSnapshot,
+            compatible: bootstrapCompatible,
+            historyRoute,
+            stillAdmitted: () => {
+              if (
+                (accountScopedLanding &&
+                  previousAdmission !== null &&
+                  agreedDesktopLandingAdmission(previousAdmission) !==
+                    previousAdmission) ||
+                (pendingBindBeingHydrated !== null &&
+                  !desktopPendingBindHasLiveProof(pendingBindBeingHydrated))
+              )
+                deferredAdmissionReset = true;
+              return !deferredAdmissionReset;
+            },
+          });
         });
       };
-      let hydration = hydrateCurrent();
-      while (hydration.invalidated && !isCancelled()) {
+      let hydratedTabs = hydrateCurrent();
+      while (hydratedTabs === null && !isCancelled()) {
         hydrationSnapshot = snapshotObservation.latest ?? snapshot;
-        hydration = hydrateCurrent();
+        hydratedTabs = hydrateCurrent();
       }
-      const hydratedTabs = hydration.tabs;
-      if (isCancelled()) return;
+      if (hydratedTabs === null || isCancelled()) return;
       tabsCompatible = bootstrapCompatible;
       snapshotObservation.pendingBind = null;
       if (tabsCompatible && verification.acknowledgedRevision !== null) {
@@ -753,7 +795,6 @@ function installDesktopWindowsBridge(
         hydrationSnapshot.epicTabs.length > 0 ||
           hydrationSnapshot.landingDrafts.length > 0,
       );
-      bindRestoredChat(hydratedTabs.route);
       cleanUpClosedDrafts();
     } catch (error) {
       if (isCancelled()) return;
