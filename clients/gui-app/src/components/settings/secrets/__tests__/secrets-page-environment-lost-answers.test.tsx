@@ -34,6 +34,7 @@ import {
   settled,
   typeNameAndValue,
 } from "./secrets-page-environment-test-support";
+import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   act,
   fireEvent,
@@ -699,5 +700,106 @@ describe("edit rights lost while a lost answer is being settled", () => {
     expect(
       secretRequests(harness).filter((request) => !request.startsWith("GET ")),
     ).toEqual([DESTROY]);
+  });
+});
+
+const unavailable = () =>
+  authnAnswer(503, { code: "unavailable", error: "Unavailable" });
+const forbidden = () =>
+  authnAnswer(403, { code: "forbidden", error: "Forbidden" });
+const NEEDS_PERMISSION = "This change needs permission.";
+
+/** Draws OTHER_KEY and saves FRESH_KEY, which authn answers with `answer`. */
+async function addAnswered(
+  answer: () => EnvironmentTransportAnswer,
+): Promise<MountedPage & { readonly editor: HTMLElement }> {
+  const user = userEvent.setup();
+  const mounted = mountSecretsPage({
+    source: personalPoolSource(),
+    secrets: [OTHER],
+  });
+  await environmentRow("OTHER_KEY");
+  const editor = await typeAdd(user);
+  await settled(mounted.harness);
+  mounted.harness.cloudResponses.set(CREATE_KEY, answer);
+  await user.click(within(editor).getByTestId("secret-editor-submit"));
+  await within(editor).findByTestId("secret-editor-problem");
+  await settled(mounted.harness);
+  return { ...mounted, editor };
+}
+
+describe("a write authn answers with an error", () => {
+  it("says it couldn't confirm a Remove answered by a server failure", async () => {
+    const user = userEvent.setup();
+    const { harness } = mountSecretsPage({
+      source: personalPoolSource(),
+      secrets: [STRIPE],
+    });
+    await openRowMenuAction(
+      user,
+      await environmentRow("STRIPE_KEY"),
+      "secret-row-remove",
+    );
+    const confirm = await screen.findByTestId("secret-remove-confirm");
+    await settled(harness);
+    harness.cloudResponses.set(STRIPE_DESTROY, unavailable);
+
+    await user.click(confirm);
+
+    const error = await screen.findByTestId("secret-remove-error");
+    expect(error.textContent).toBe(REMOVE_UNCONFIRMED);
+  });
+
+  it("says it couldn't confirm an Add answered by a server failure", async () => {
+    const { editor } = await addAnswered(unavailable);
+
+    expect(
+      within(editor).getByTestId("secret-editor-problem").textContent,
+    ).toContain(ADD_UNCONFIRMED);
+  });
+
+  it("says why an Add was refused, and doesn't follow it as a write", async () => {
+    servingComputer.serves = true;
+
+    const { editor, state } = await addAnswered(forbidden);
+
+    const problem = within(editor).getByTestId("secret-editor-problem");
+    expect(problem.textContent).toContain(NEEDS_PERMISSION);
+    expect(problem.textContent).not.toContain("Couldn't confirm");
+    expect(state.readNowReceived).toBe(0);
+  });
+
+  it.each([
+    {
+      failure: "a server failure",
+      answer: unavailable,
+      line: "Couldn't confirm the new value was saved. Try again.",
+    },
+    {
+      failure: "an ended sign-in",
+      answer: () =>
+        authnAnswer(401, { code: "unauthorized", error: "Unauthorized" }),
+      line: "Sign in again to manage secrets.",
+    },
+  ])("words a Replace answered by $failure", async ({ answer, line }) => {
+    const user = userEvent.setup();
+    const { harness } = mountSecretsPage({
+      source: personalPoolSource(),
+      secrets: [STRIPE],
+    });
+    const row = await environmentRow("STRIPE_KEY");
+    await openRowMenuAction(user, row, "secret-row-replace");
+    const form = await within(row).findByTestId("secret-row-replace-form");
+    await user.type(
+      within(form).getByTestId("secret-editor-value"),
+      TYPED_SECRET,
+    );
+    await settled(harness);
+    harness.cloudResponses.set(`PATCH ${BASE_PATH}/${SECRET_1_ID}`, answer);
+
+    await user.click(within(form).getByTestId("secret-editor-submit"));
+
+    const problem = await within(form).findByTestId("secret-editor-problem");
+    expect(problem.textContent).toBe(line);
   });
 });

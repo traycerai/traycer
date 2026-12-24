@@ -234,10 +234,27 @@ describe("Secrets page where the environment takes keys by name", () => {
 
       expect(
         (await within(panel).findByTestId("secret-access-error")).textContent,
-      ).toContain("Couldn't save domain limits.");
+      ).toContain("Couldn't confirm this change. Try again.");
       expect(
         within(row).queryByTestId("secret-row-delivery-failed"),
       ).toBeNull();
+    });
+
+    it("keeps the editor open with the refusal's own words when authn refuses the save", async () => {
+      const user = userEvent.setup();
+      const { harness } = mountOne(["a.example"]);
+      const row = await environmentRow("API_KEY");
+      harness.cloudResponses.set(accessPutKey(SECRET_1_ID), () =>
+        authnAnswer(403, { code: "forbidden", error: "Forbidden" }),
+      );
+
+      const panel = await openLimitsEditor(user, row);
+      await editFirstPattern(user, panel, "b.example");
+      await user.click(within(panel).getByTestId("secret-access-save"));
+
+      expect(
+        (await within(panel).findByTestId("secret-access-error")).textContent,
+      ).toBe("This change needs permission.");
     });
 
     it("says limits don't apply when the key turns out to be fixed", async () => {

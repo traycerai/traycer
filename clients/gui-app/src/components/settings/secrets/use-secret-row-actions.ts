@@ -1,7 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { SecretsList } from "@traycer-clients/shared/environment/configuration-secrets";
-import { EnvironmentTransportError } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   EnvironmentSecret,
@@ -23,7 +22,10 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
-import { mayHaveLanded } from "@/lib/environment/environment-cloud-calls";
+import {
+  failedWriteLine,
+  mayHaveLanded,
+} from "@/lib/environment/environment-cloud-calls";
 import { settingsDetailsMutationKeys } from "@/lib/query-keys/settings-details-query-keys";
 import { secretRemoveUnconfirmedMessage } from "@/lib/sandboxes/secrets-page-copy";
 
@@ -124,11 +126,13 @@ export function useSecretRemove() {
   });
 }
 
-/** What a failed Remove says: a lost answer names the key it left unconfirmed. */
-export function secretRemoveErrorLine(error: Error, name: string): string {
-  return error.cause instanceof EnvironmentTransportError
-    ? secretRemoveUnconfirmedMessage(name)
-    : error.message;
+/** What a failed Remove says: one that may have landed names the key. */
+export function secretRemoveErrorLine(error: unknown, name: string): string {
+  return failedWriteLine(
+    error,
+    secretRemoveUnconfirmedMessage(name),
+    REMOVE_FAILED,
+  );
 }
 
 export function useSecretRowActions(props: Omit<SecretRowTarget, "reads">) {

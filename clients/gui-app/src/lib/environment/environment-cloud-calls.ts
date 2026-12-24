@@ -46,11 +46,13 @@ import {
 } from "@traycer-clients/shared/environment/configuration-secrets";
 import {
   HostRpcError,
+  mayHaveReachedHost,
   type RequestOfMethod,
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
 import { askSecretsList } from "@/lib/environment/secrets-list-asks";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import type { HostRpcRegistry } from "@/lib/host";
 
 /** Reads: each answers what authn holds and changes nothing. */
@@ -234,14 +236,33 @@ export function environmentCloudHostError(
 
 /**
  * Whether authn may have carried out the call that failed: its answer never
- * came, or what came was not authn's own refusal.
+ * came, what came was not authn's own refusal, or the press's sign-in ended
+ * once its requests may have gone out.
  */
 export function mayHaveLanded(error: unknown): boolean {
+  if (error instanceof SettingsSaveSignInEndedError) {
+    return mayHaveReachedHost(error);
+  }
   const failure = error instanceof HostRpcError ? error.cause : error;
   return (
     failure instanceof EnvironmentTransportError ||
     (failure instanceof EnvironmentCloudError && failure.kind === "unavailable")
   );
+}
+
+/**
+ * What a page says of a write that failed: `unconfirmed` when it may have
+ * landed, else the failure's own words, or `failed` when it has none.
+ */
+export function failedWriteLine(
+  error: unknown,
+  unconfirmed: string,
+  failed: string,
+): string {
+  if (mayHaveLanded(error)) return unconfirmed;
+  return error instanceof Error && error.message.length > 0
+    ? error.message
+    : failed;
 }
 
 /**

@@ -511,8 +511,8 @@ type SecretWriteEffect = "wrote" | "listed" | "conflict" | "nothing";
  * A Secrets press: its own sign-in and an `invalid` refusal as an outcome. The
  * answer settles the press; the computers and the list catch up after it, each
  * on its own, so a slow or failed refresh never holds Applying or touches the
- * answer. A thrown answer may have landed, so it is followed as a write; with
- * a `settle`, the list is asked first and may say what it did. Nothing is
+ * answer. A failure that may have landed is followed as a write; with a
+ * `settle`, the list is asked first and may say what it did. Nothing is
  * sent once the press's owner has unmounted or lost the right to change keys,
  * by role or by the server's answer, however soon after the press.
  */
@@ -576,7 +576,9 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
             effect = input.effect(outcome);
             return outcome;
           } catch (error) {
-            if (input.settle !== null && mayHaveLanded(error)) {
+            const unconfirmed = mayHaveLanded(error);
+            if (!unconfirmed) effect = "nothing";
+            if (input.settle !== null && unconfirmed) {
               const answer = await listNow.readNow(envId, () =>
                 askSecretsList(cloud, envId),
               );

@@ -61,6 +61,7 @@ import {
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
+  authnAnswer,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { SecretsPage } from "@/components/settings/secrets/secrets-page";
@@ -910,6 +911,20 @@ describe("a released form's write whose answer is lost", () => {
       );
     });
     expect(screen.getByTestId("add-secret-dialog")).toBeTruthy();
+  });
+
+  it("says Save is unconfirmed when authn answers 503 and the list doesn't name the key", async () => {
+    const host = buildSecretsHost({ secrets: [] });
+    renderPage(host);
+    host.harness.cloudResponses.set(`POST ${SECRETS_PATH}`, () =>
+      authnAnswer(503, { code: "unavailable", error: "Unavailable" }),
+    );
+
+    await saveApiKey();
+
+    expect((await screen.findByTestId("secret-save-note")).textContent).toBe(
+      "Couldn't confirm this change. Try again.",
+    );
   });
 
   it("closes Add on the key the page's list already names when the read after it fails", async () => {

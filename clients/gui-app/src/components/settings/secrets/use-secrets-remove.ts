@@ -23,10 +23,7 @@ import { useSecretsListNow } from "@/hooks/environment/team/use-secrets-query";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
-import {
-  environmentCloudHostError,
-  mayHaveLanded,
-} from "@/lib/environment/environment-cloud-calls";
+import { mayHaveLanded } from "@/lib/environment/environment-cloud-calls";
 import { askSecretsList } from "@/lib/environment/secrets-list-asks";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { settingsDetailsMutationKeys } from "@/lib/query-keys/settings-details-query-keys";
@@ -68,16 +65,6 @@ function lineOf(result: SecretRemoveResult): string | null {
   }
 }
 
-function failureLine(error: unknown, name: string): string {
-  const failure = environmentCloudHostError(
-    "environment.secrets.destroy",
-    error,
-  );
-  return failure instanceof Error
-    ? secretRemoveErrorLine(failure, name)
-    : REMOVE_FAILED;
-}
-
 /**
  * Starts removing the confirmed secrets; nothing while the environment has a
  * run in flight. A confirmed run finishes: `max` secrets to a request, one
@@ -90,10 +77,11 @@ function failureLine(error: unknown, name: string): string {
  * no other read of the page can end early, else by the page's own once that one
  * failed, and the next request waits for it. Just before each is sent, the
  * right to change keys is asked again: as the open page has it, else as the
- * last one had it. Each stands on its own: one that fails leaves its own
- * secrets with why, and the next is still sent. A lost answer calls nothing
- * removed: its secrets are left with why, and the page draws only those the
- * list still names.
+ * last one had it. Once the sign-in the run began on has ended, nothing more is
+ * sent and the secrets not yet sent get no line. Each request stands on its
+ * own: one that fails leaves its own secrets with why, and the next is still
+ * sent. A lost answer calls nothing removed: its secrets are left with why, and
+ * the page draws only those the list still names.
  */
 export function useSecretsRemove(): (removal: SecretsRemoval) => void {
   const press = useCloudSavePress();
@@ -146,8 +134,10 @@ export function useSecretsRemove(): (removal: SecretsRemoval) => void {
           const removeBatch = async (
             batch: readonly SecretToRemove[],
           ): Promise<void> => {
-            // The selection ended with the right: nothing says why.
-            if (!mayRemoveNow(environmentId)) return;
+            // The selection ended with the sign-in or the right: nothing
+            // says why. `mayRemoveNow` reads the run by the sign-in it began
+            // on, so only `cloud` knows whether that one is still current.
+            if (!cloud.onOriginSignIn() || !mayRemoveNow(environmentId)) return;
             try {
               const results = await removeSecrets(cloud, environmentId, batch);
               for (const result of results) {
@@ -156,7 +146,7 @@ export function useSecretsRemove(): (removal: SecretsRemoval) => void {
               }
             } catch (error) {
               for (const { secretId, name } of batch) {
-                lines.set(secretId, failureLine(error, name));
+                lines.set(secretId, secretRemoveErrorLine(error, name));
               }
               if (!mayHaveLanded(error)) return;
             }

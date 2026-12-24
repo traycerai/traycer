@@ -437,6 +437,35 @@ describe("a confirmed run whose page goes away", () => {
 });
 
 describe("runs of one sign-in and of the next", () => {
+  it("says nothing of the keys it had not sent when its sign-in ends on the open page", async () => {
+    const user = userEvent.setup();
+    const mounted = await mountBulk({
+      secrets: [STRIPE, OTHER],
+      max: 1,
+      roleStore: undefined,
+    });
+    const signIn = controlTeamSignIn(mounted.harness);
+    mounted.remount();
+    await environmentRow("STRIPE_KEY");
+    await settled(mounted.harness);
+    await tick(user, "STRIPE_KEY", "OTHER_KEY");
+    const held = holdRemoves(mounted.harness);
+    await removeSelected(user);
+    await waitFor(() => {
+      expect(held).toHaveLength(1);
+    });
+
+    signIn.reenter();
+    held[0]();
+    await waitFor(() => {
+      expect(rowOf("OTHER_KEY").textContent).not.toContain("Removing");
+    });
+    await settled(mounted.harness);
+
+    expect(held).toHaveLength(1);
+    expect(rowAlert("OTHER_KEY")).toBeNull();
+  });
+
   it("end only with an answer to their own sign-in's run", async () => {
     const user = userEvent.setup();
     const { harness, state, remount } = await mountBulk({

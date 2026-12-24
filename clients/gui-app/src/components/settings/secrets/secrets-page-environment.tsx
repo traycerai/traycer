@@ -49,6 +49,7 @@ import {
 import { ignoreHeldEnter } from "@/components/settings/secrets/use-secret-value-draft";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
+import { failedWriteLine } from "@/lib/environment/environment-cloud-calls";
 import type { HostRpcRegistry } from "@/lib/host";
 import { SECRET_DUPLICATE_NAME_MESSAGE } from "@/lib/sandboxes/secret-value-editor-model";
 import {
@@ -470,8 +471,8 @@ export function EnvironmentSecretsPage(props: {
         valueId: input.valueId,
         destinationPatterns: input.destinationPatterns,
       });
-    } catch {
-      // The create may still have landed: the list didn't name the key, or
+    } catch (error) {
+      // A create that may still have landed: the list didn't name the key, or
       // couldn't be read. A retry then answers that the name is taken, and
       // the form offers Replace instead of saving a second copy.
       if (addLife.current === life) {
@@ -480,7 +481,11 @@ export function EnvironmentSecretsPage(props: {
           problem: {
             kind: "validation",
             field: null,
-            message: secretCreateUnconfirmedMessage(input.name),
+            message: failedWriteLine(
+              error,
+              secretCreateUnconfirmedMessage(input.name),
+              "Couldn't save this secret.",
+            ),
           },
         });
       }

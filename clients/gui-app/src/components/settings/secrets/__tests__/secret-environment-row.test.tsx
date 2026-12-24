@@ -1344,7 +1344,7 @@ describe("SecretEnvironmentRow for a fixed key", () => {
     },
   );
 
-  it("says it could not save when a delivery Retry throws", async () => {
+  it("says it couldn't confirm when a delivery Retry throws", async () => {
     const user = userEvent.setup();
     const mounted = mountRow(environmentView({ deliveryFailed: true }));
     mounted.harness.cloudResponses.set(PUT_KEY, () => {
@@ -1356,7 +1356,7 @@ describe("SecretEnvironmentRow for a fixed key", () => {
     );
 
     expect((await within(theRow()).findByRole("alert")).textContent).toBe(
-      "Couldn't save domain limits.",
+      "Couldn't confirm this change. Try again.",
     );
     expect(
       within(theRow()).getByTestId("secret-row-delivery-failed"),

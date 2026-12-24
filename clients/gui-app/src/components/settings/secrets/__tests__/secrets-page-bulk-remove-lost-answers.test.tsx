@@ -28,12 +28,19 @@ import {
   isChecked,
   mountBulk,
   openConfirmation,
+  removeSelected,
   rowAlert,
   selectAll,
   selectedLine,
   tick,
 } from "./secrets-bulk-remove-test-support";
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { authnAnswer } from "@/components/settings/environment/__tests__/team-configuration-test-support";
@@ -173,5 +180,30 @@ describe("a bulk Remove whose answer is lost", () => {
     expect(rowAlert("STRIPE_KEY")).toBe(unconfirmed("STRIPE_KEY"));
     expect(rowAlert("OTHER_KEY")).toBe(unconfirmed("OTHER_KEY"));
     expect(screen.queryByText("UNLISTED_KEY")).toBeNull();
+  });
+});
+
+describe("a bulk Remove answered by a server failure", () => {
+  it("leaves each key selected, saying it couldn't confirm", async () => {
+    const user = userEvent.setup();
+    const { harness } = await mountBulk({
+      secrets: [STRIPE, OTHER],
+      max: 100,
+      roleStore: undefined,
+    });
+    await tick(user, "STRIPE_KEY", "OTHER_KEY");
+    harness.cloudResponses.set(REMOVE_KEY, () =>
+      authnAnswer(503, { code: "unavailable", error: "Unavailable" }),
+    );
+
+    await removeSelected(user);
+    await waitFor(() => {
+      expect(rowAlert("STRIPE_KEY")).toBe(unconfirmed("STRIPE_KEY"));
+    });
+    await settled(harness);
+
+    expect(rowAlert("OTHER_KEY")).toBe(unconfirmed("OTHER_KEY"));
+    expect(isChecked(boxOf("STRIPE_KEY"))).toBe(true);
+    expect(isChecked(boxOf("OTHER_KEY"))).toBe(true);
   });
 });

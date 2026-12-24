@@ -2,6 +2,7 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { EnvironmentSecretRemoval } from "@traycer/protocol/host/environment-schemas";
 import type { SecretsList } from "@traycer-clients/shared/environment/configuration-secrets";
+import { SECRETS_NO_ANSWER_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
 import type { DetailsItemRetry } from "@/components/settings/details/details-drawer";
 import {
   ENVIRONMENT_CLOUD_QUERY_SCOPE,
@@ -10,6 +11,7 @@ import {
 import { useSecretsOperationMutation } from "@/hooks/environment/use-environment-secrets-calls";
 import { useSecretsMayWriteNow } from "@/hooks/environment/team/use-environment-secret-access";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
+import { failedWriteLine } from "@/lib/environment/environment-cloud-calls";
 import { hostQueryKeys } from "@/lib/query-keys";
 import {
   settingsDetailsMutationKeys,
@@ -19,6 +21,8 @@ import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-c
 import { removalWithFailures } from "@/components/settings/secrets/secret-removal-lines";
 import type { DetailsSubject } from "@/lib/settings-details-entry";
 import { useWriteSlot } from "@/hooks/use-write-slot";
+
+const RETRY_FAILED = "That didn't go through.";
 
 /** Pending host copies only: broker cleanup slots are not hosts. */
 function waitingHosts(
@@ -80,7 +84,7 @@ export function useSecretRemovalRetry(): DetailsItemRetry {
   // pending/refusal state.
   const retry = useSecretsOperationMutation<string | null, DetailsSubject>({
     mutationKey: settingsDetailsMutationKeys.secretRemovalRetry(),
-    failedText: "That didn't go through.",
+    failedText: RETRY_FAILED,
     mutationFn: async (subject, send) => {
       const versions = await send("environment.secrets.versions", {
         environmentId: subject.environmentId,
@@ -101,11 +105,19 @@ export function useSecretRemovalRetry(): DetailsItemRetry {
         environmentId: subject.environmentId,
         secretId: subject.key,
         versionId: current.versionId,
+      }).catch((error: unknown) => {
+        // Worded here: a failed read before it left nothing unconfirmed.
+        throw new Error(
+          failedWriteLine(
+            error,
+            SECRETS_NO_ANSWER_MESSAGE.change,
+            RETRY_FAILED,
+          ),
+        );
       });
       if (answer.outcome === "refused") {
         throw new Error(
-          secretChangeRefusalLine("destroy", answer.code) ??
-            "That didn't go through.",
+          secretChangeRefusalLine("destroy", answer.code) ?? RETRY_FAILED,
         );
       }
       if (before.size === 0) return null;

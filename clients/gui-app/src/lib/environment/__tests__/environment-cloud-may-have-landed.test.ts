@@ -4,9 +4,14 @@ import {
   EnvironmentTransportError,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import {
+  markMayHaveReachedHost,
+  markRequestNotSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
   environmentCloudHostError,
   mayHaveLanded,
 } from "@/lib/environment/environment-cloud-calls";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 
 describe("mayHaveLanded", () => {
   it.each([
@@ -39,6 +44,24 @@ describe("mayHaveLanded", () => {
           environmentCloudHostError("environment.secrets.destroy", error),
         ),
       ).toBe(landed);
+    },
+  );
+
+  it.each([
+    { marked: "may have gone out", mark: markMayHaveReachedHost, landed: true },
+    { marked: "was never sent", mark: markRequestNotSent, landed: false },
+  ])(
+    "is $landed for an ended sign-in whose request $marked",
+    ({ mark, landed }) => {
+      const error = new SettingsSaveSignInEndedError(
+        "environment.secrets.destroy",
+        { shows: () => true, hold: () => undefined },
+        null,
+        null,
+      );
+      mark(error);
+
+      expect(mayHaveLanded(error)).toBe(landed);
     },
   );
 });

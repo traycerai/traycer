@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { SECRETS_NO_ANSWER_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
 import type { AuthnSecretsCreateResponse } from "@traycer-clients/shared/environment/configuration-secrets";
 import { SecretIntakeFields } from "@/components/settings/secrets/secret-intake-fields";
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
@@ -18,6 +19,7 @@ import {
   useEnvironmentSecretsCreateMutation,
   useEnvironmentSecretsVerifyCandidateMutation,
 } from "@/hooks/environment/team/use-secret-value-mutations";
+import { failedWriteLine } from "@/lib/environment/environment-cloud-calls";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   secretChangeRefusalLine,
@@ -90,12 +92,6 @@ const NOTE_TONE: Readonly<Record<SecretVerifyLine["tone"], string>> = {
   success: "text-success-foreground",
   warning: "text-warning-foreground",
 };
-
-function errorText(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message.length > 0
-    ? error.message
-    : fallback;
-}
 
 function createOutcomeNote(
   outcome: AuthnSecretsCreateResponse,
@@ -337,7 +333,10 @@ export function AddSecretDialog(props: {
         return;
       setVerifyNote({
         tone: "warning",
-        text: errorText(error, "Couldn't check."),
+        text:
+          error instanceof Error && error.message.length > 0
+            ? error.message
+            : "Couldn't check.",
       });
     }
   };
@@ -363,7 +362,11 @@ export function AddSecretDialog(props: {
         return;
       setSaveNote({
         tone: "warning",
-        text: errorText(error, "Couldn't save this secret."),
+        text: failedWriteLine(
+          error,
+          SECRETS_NO_ANSWER_MESSAGE.change,
+          "Couldn't save this secret.",
+        ),
       });
     }
   };

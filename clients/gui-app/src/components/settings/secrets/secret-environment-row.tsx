@@ -15,6 +15,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import type { ListedSecret } from "@traycer-clients/shared/environment/configuration-secrets";
+import { SECRETS_NO_ANSWER_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { SandboxSecretDelivery } from "@traycer/protocol/host/sandbox-secrets-human-routes";
@@ -60,6 +61,7 @@ import {
   type SecretAccessFields,
 } from "@/hooks/environment/team/use-environment-secret-access";
 import { useSecretMcpServerNames } from "@/hooks/environment/team/use-mcp-servers";
+import { failedWriteLine } from "@/lib/environment/environment-cloud-calls";
 import type { HostRpcRegistry } from "@/lib/host";
 import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-copy";
 import {
@@ -761,7 +763,14 @@ function KeyRow(props: {
           dismissLine();
           if (fromEditor) closePanel();
         },
-        () => setAccessError("Couldn't save domain limits."),
+        (error: unknown) =>
+          setAccessError(
+            failedWriteLine(
+              error,
+              SECRETS_NO_ANSWER_MESSAGE.change,
+              "Couldn't save domain limits.",
+            ),
+          ),
       )
       .finally(release);
   };
