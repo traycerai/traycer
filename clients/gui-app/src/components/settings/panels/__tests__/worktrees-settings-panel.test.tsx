@@ -3304,20 +3304,31 @@ describe("WorktreesList confirm-time re-check", () => {
       );
     };
 
+    const customDays = (): HTMLElement =>
+      screen.getByRole("textbox", { name: "Custom inactivity days" });
+    const refuseNumber = (): void => {
+      fireEvent.change(customDays(), { target: { value: "400" } });
+      fireEvent.blur(customDays());
+      expect(customDays().getAttribute("aria-invalid")).toBe("true");
+    };
+    const expectEmptyField = (): void => {
+      expect(customDays().getAttribute("aria-invalid")).toBe("false");
+      expect(customDays().getAttribute("value")).toBe("");
+    };
+
     fireEvent.click(screen.getByTestId("worktrees-inactive-trigger"));
+    // Clearing drops a refused number, with a threshold set or without one.
+    refuseNumber();
+    fireEvent.click(screen.getByTestId("worktrees-inactive-clear"));
+    expectEmptyField();
+
     chooseThirtyDays();
     expect(visible()).toEqual(["feat-old"]);
 
-    // Clearing drops a rejected number too, not only the saved one.
-    const customDays = (): HTMLElement =>
-      screen.getByRole("textbox", { name: "Custom inactivity days" });
-    fireEvent.change(customDays(), { target: { value: "400" } });
-    fireEvent.blur(customDays());
-    expect(customDays().getAttribute("aria-invalid")).toBe("true");
+    refuseNumber();
     fireEvent.click(screen.getByTestId("worktrees-inactive-clear"));
     expect(visible()).toEqual(["feat-old", "feat-recent", "feat-unknown"]);
-    expect(customDays().getAttribute("aria-invalid")).toBe("false");
-    expect(customDays().getAttribute("value")).toBe("");
+    expectEmptyField();
 
     chooseThirtyDays();
     fireEvent.click(screen.getByTestId("worktrees-select-all"));

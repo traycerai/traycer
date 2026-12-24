@@ -541,7 +541,6 @@ function WorktreeInactivityFilter(props: {
           variant="ghost"
           size="sm"
           className="self-start"
-          disabled={inactiveDays === null}
           onClick={() => {
             onInactiveDaysChange(null);
             setClearCount((count) => count + 1);
