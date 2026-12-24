@@ -55,6 +55,7 @@ import {
 } from "@/components/chat/segments/request-look";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useMessageTime } from "@/lib/relative-time";
 import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
@@ -888,11 +889,18 @@ function OtherAnswer(props: {
   );
 }
 
-/** "Recommended" next to the option or answer the agent recommends. */
+/**
+ * "Recommended" at the far end of the row of the option or answer the agent
+ * recommends, wherever that row's text ends.
+ */
 function RecommendedTag(): ReactNode {
   return (
-    <span className="pointer-events-none relative z-10 shrink-0 text-ui-xs text-muted-foreground">
+    <Badge
+      variant="outline"
+      size="xs"
+      className="pointer-events-none relative z-10 ml-auto"
+    >
       Recommended
-    </span>
+    </Badge>
   );
 }
