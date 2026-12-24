@@ -34,6 +34,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
 import {
   joinBoardOrder,
+  noteMissedRevision,
   noteSavedTid,
   savedTid,
   type BoardFile,
@@ -831,6 +832,13 @@ function fail(delivery: Delivery, reason: PendingCommentFailure): void {
     reason: isUnconfirmed ? "unconfirmed" : reason,
   });
   abandonBoard(delivery);
+  const { board, insertion } = delivery;
+  if (
+    reason === "E_COMMENT_BOARD_STALE" &&
+    board !== null &&
+    insertion !== null
+  )
+    noteMissedRevision(board, insertion.insert.servedSha256);
 }
 
 /** With no server known, any open comment list may be the one to read. */

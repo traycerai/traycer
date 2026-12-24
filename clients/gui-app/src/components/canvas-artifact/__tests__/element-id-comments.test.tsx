@@ -499,27 +499,40 @@ describe("an element whose file cannot take an id", () => {
     expect(session.sends).toHaveLength(0);
   });
 
-  it("fails without asking for a new pick when the text arrives after the box closed", async () => {
-    const boards = await openLiveBoards(session, { [BOARD]: MISNESTED });
-    const read = createDeferred<void>();
-    boards.files.beforeRead = () => read.promise;
-    await boards.comment(BOARD, 1, "Needs attention");
+  it.each([
+    { refusal: "unsafe-context", html: MISNESTED, index: 1 },
+    {
+      refusal: "already-has-tid, its script having taken the id off the page",
+      html: '<main><p data-tid="own">One</p><p>Two</p></main>',
+      index: 0,
+    },
+  ])(
+    "fails without asking for a new pick when the text arrives after the box closed: $refusal",
+    async ({ html, index }) => {
+      const boards = await openLiveBoards(session, { [BOARD]: html });
+      boards.page(BOARD).elements[index].tid = null;
+      const read = createDeferred<void>();
+      boards.files.beforeRead = () => read.promise;
+      await boards.comment(BOARD, index, "Needs attention");
 
-    read.resolve();
-    await boards.until(() =>
-      expect(pinNames()).toEqual([
-        "Open comment 1. The comment could not be saved. Try again.",
-      ]),
-    );
-    expect(boards.page(BOARD).elements[1].tid).toBeNull();
-    expect(session.sends).toHaveLength(0);
+      read.resolve();
+      await boards.until(() =>
+        expect(pinNames()).toEqual([
+          "Open comment 1. The comment could not be saved. Try again.",
+        ]),
+      );
+      expect(boards.page(BOARD).elements[index].tid).toBeNull();
+      expect(session.sends).toHaveLength(0);
 
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    await boards.until(() => expect(screen.getByRole("dialog")).toBeDefined());
-    expect(
-      useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.selectAgain,
-    ).toBe(false);
-  });
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      await boards.until(() =>
+        expect(screen.getByRole("dialog")).toBeDefined(),
+      );
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.selectAgain,
+      ).toBe(false);
+    },
+  );
 });
 
 describe("an id the file never got", () => {
@@ -854,6 +867,239 @@ describe("a comment and an element edit on one board", () => {
     expect(boards.files.text(BOARD)).toBe(
       `<main><p data-tid="${elementId}">One</p><p class="edited">Two</p></main>`,
     );
+  });
+});
+
+/** Each pending comment in the order pressed: its state, or why it failed. */
+const pendingStates = (): string[] =>
+  Object.values(usePendingCommentStore.getState().byEpicId[EPIC_ID] ?? {}).map(
+    ({ status }) => (status.state === "failed" ? status.reason : status.state),
+  );
+
+/** `BOARD_HTML` with these ids on its two elements. */
+function boardWith(one: string | null, two: string | null): string {
+  const tag = (id: string | null) =>
+    id === null ? "<p>" : `<p data-tid="${id}">`;
+  return `<main>${tag(one)}One</p>${tag(two)}Two</p></main>`;
+}
+
+const sentId = (index: number): string =>
+  elementAnchor(session.sends[index]).elementId;
+
+/** Comments, and waits for the computer's answer to be taken. */
+async function commentAndSave(
+  boards: LiveBoards,
+  index: number,
+  text: string,
+): Promise<void> {
+  const sends = session.sends.length;
+  await boards.comment(BOARD, index, text);
+  await boards.until(() => expect(session.sends).toHaveLength(sends + 1));
+  await boards.settle();
+}
+
+/** The computer writes this file, and the tile's page is replaced with it. */
+async function replaceFile(boards: LiveBoards, text: string): Promise<void> {
+  boards.files.write(BOARD, text);
+  await boards.show(BOARD);
+  await boards.serveReplacement(BOARD);
+}
+
+describe("a board whose file was put back", () => {
+  it.each(["both versions shown", "only the last shown"])(
+    "takes comments on the elements that had ids, with %s",
+    async (shown) => {
+      const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+      await commentAndSave(boards, 0, "one");
+      if (shown === "both versions shown") await boards.show(BOARD);
+      await commentAndSave(boards, 1, "two");
+      await boards.show(BOARD);
+      await replaceFile(boards, BOARD_HTML);
+
+      await commentAndSave(boards, 0, "three");
+      await commentAndSave(boards, 1, "four");
+
+      expect(boards.files.text(BOARD)).toBe(boardWith(sentId(2), sentId(3)));
+      expect(pendingStates()).toEqual(["saved", "saved", "saved", "saved"]);
+    },
+  );
+
+  it("takes comments after something else wrote it over an id no page was served", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    await commentAndSave(boards, 0, "one");
+    await replaceFile(boards, "<main><p>One</p><p>Other</p></main>");
+    await replaceFile(boards, BOARD_HTML);
+
+    await commentAndSave(boards, 0, "two");
+    expect(boards.files.text(BOARD)).toBe(boardWith(sentId(1), null));
+    await commentAndSave(boards, 1, "three");
+
+    expect(boards.files.text(BOARD)).toBe(boardWith(sentId(1), sentId(2)));
+    expect(pendingStates()).toEqual(["saved", "saved", "saved"]);
+  });
+
+  it("asks for a new pick once when nothing showed it, and saves that pick", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    const page = onScreen(titleOf(BOARD));
+    await commentAndSave(boards, 0, "one");
+    boards.files.write(BOARD, BOARD_HTML);
+
+    await boards.comment(BOARD, 1, "two");
+    await boards.until(() => expect(framesOf(BOARD)).not.toEqual([page]));
+    expect(pendingStates()).toEqual(["saved", "E_COMMENT_BOARD_STALE"]);
+    expect(
+      within(screen.getAllByRole("article")[1]).getByText(SELECT_AGAIN),
+    ).toBeDefined();
+    await boards.serveReplacement(BOARD);
+    await commentAndSave(boards, 1, "again");
+
+    expect(boards.files.text(BOARD)).toBe(boardWith(null, sentId(2)));
+    expect(pendingStates()).toEqual([
+      "saved",
+      "E_COMMENT_BOARD_STALE",
+      "saved",
+    ]);
+  });
+});
+
+describe("two tiles commenting on one board", () => {
+  const open = () => openTwoSurfaces(session, { [BOARD]: BOARD_HTML });
+
+  it.each(["the new file", "the answer"])(
+    "saves both pressed in quick succession when %s arrives first",
+    async (arrives) => {
+      const [first, second] = await open();
+      const { held } = holdAnswers(first);
+      await first.comment(BOARD, 0, "one");
+      await first.until(() => expect(held).toHaveLength(1));
+      await second.comment(BOARD, 1, "two");
+      if (arrives === "the new file") {
+        // The computer has written the file, and its answer is still out.
+        first.files.save(session.sends[0].request);
+        await first.show(BOARD);
+      }
+
+      held[0]();
+      await second.until(() => expect(held).toHaveLength(2));
+      held[1]();
+      await second.settle();
+
+      expect(first.files.text(BOARD)).toBe(boardWith(sentId(0), sentId(1)));
+      expect(pendingStates()).toEqual(["saved", "saved"]);
+    },
+  );
+
+  it("saves from the second tile's old page after the first was served the new file", async () => {
+    const [first, second] = await open();
+    await commentAndSave(first, 0, "one");
+    await first.show(BOARD);
+
+    await commentAndSave(second, 1, "two");
+
+    expect(first.files.text(BOARD)).toBe(boardWith(sentId(0), sentId(1)));
+    expect(pendingStates()).toEqual(["saved", "saved"]);
+  });
+
+  /** The second tile comments on the element the first one's id is on. */
+  async function commentOnTheSameElement(putBack: boolean) {
+    const [first, second] = await open();
+    await commentAndSave(first, 0, "one");
+    if (putBack) first.files.write(BOARD, BOARD_HTML);
+
+    await second.comment(BOARD, 0, "two");
+
+    await second.until(() =>
+      expect(pendingStates()).toEqual(["saved", "page-changed"]),
+    );
+    expect(
+      within(screen.getAllByRole("article")[1]).getByText(SELECT_AGAIN),
+    ).toBeDefined();
+    expect(session.sends).toHaveLength(1);
+    return second;
+  }
+
+  it("asks for a new pick of the same element, and saves it on the page on screen when the file was put back", async () => {
+    const second = await commentOnTheSameElement(true);
+
+    await commentAndSave(second, 0, "again");
+
+    expect(second.files.text(BOARD)).toBe(boardWith(sentId(1), null));
+    expect(pendingStates()).toEqual(["saved", "page-changed", "saved"]);
+  });
+
+  it("asks for a new pick of the same element, and sends it under the first id once the new file is on screen", async () => {
+    const second = await commentOnTheSameElement(false);
+    await second.show(BOARD);
+    await second.serveReplacement(BOARD);
+
+    await commentAndSave(second, 0, "again");
+
+    expect(sentId(1)).toBe(sentId(0));
+    expect(elementAnchor(session.sends[1]).insert).toBeUndefined();
+    expect(second.files.text(BOARD)).toBe(boardWith(sentId(0), null));
+    expect(pendingStates()).toEqual(["saved", "page-changed", "saved"]);
+  });
+});
+
+describe("an element edit on an element a comment gave its id", () => {
+  const change = {
+    kind: "set-attribute",
+    name: "class",
+    value: "edited",
+  } as const;
+
+  it("goes by that id once the comment is saved", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    await commentAndSave(boards, 1, "one");
+
+    await boards.edit(boards.selectionOf(BOARD, 1), change);
+
+    expect(session.edits.map(({ locator }) => locator)).toEqual([
+      { kind: "tid", tid: sentId(0) },
+    ]);
+  });
+
+  /** The computer writes the comment, and the app cannot confirm that it did. */
+  async function saveUnconfirmed(): Promise<LiveBoards> {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    const page = onScreen(titleOf(BOARD));
+    session.answer = (request) => {
+      boards.files.save(request);
+      return { threadId: "other", commentId: "other" };
+    };
+    await boards.comment(BOARD, 1, "one");
+    await boards.until(() => expect(framesOf(BOARD)).not.toEqual([page]));
+    await boards.show(BOARD);
+    await boards.serveReplacement(BOARD);
+    return boards;
+  }
+
+  it("goes by place until an edit's answer names the id, then by the id", async () => {
+    const boards = await saveUnconfirmed();
+    const selection = boards.selectionOf(BOARD, 1);
+
+    await boards.edit(selection, change);
+    await boards.edit(selection, change);
+
+    expect(session.edits.map(({ locator }) => locator.kind)).toEqual([
+      "position",
+      "tid",
+    ]);
+    expect(boards.files.text(BOARD)).toContain(
+      `<p data-tid="${sentId(0)}" class="edited">Two</p>`,
+    );
+  });
+
+  it("goes by the id once another comment found it in the file", async () => {
+    const boards = await saveUnconfirmed();
+    session.answer = () => new Promise(() => undefined);
+    await boards.comment(BOARD, 1, "two");
+
+    await boards.edit(boards.selectionOf(BOARD, 1), change);
+
+    expect(session.edits.map(({ locator }) => locator)).toEqual([
+      { kind: "tid", tid: sentId(0) },
+    ]);
   });
 });
 

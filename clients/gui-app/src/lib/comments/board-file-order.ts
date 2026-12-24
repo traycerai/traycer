@@ -147,8 +147,12 @@ interface InsertedId {
 }
 
 interface KnownInsertedId extends InsertedId {
+  /** Whether a page was served the file with the id. */
   readonly served: boolean;
-  /** The file's text with the id, until a page can be served it. */
+  /**
+   * The file's text with the id. A view can still show an older page once
+   * another was served this one, so only a newer one lets it go.
+   */
   readonly textAfter: string | null;
 }
 
@@ -196,26 +200,40 @@ export function forgetInsertedId(file: BoardFile, sha256Before: string): void {
 
 /**
  * Takes the revision a file was served as. One from before an id that was
- * served already is a file put back, which does not have the id any more.
+ * served already is a file put back, and one no id led to was made by
+ * something else. The known ids lead nowhere from either.
  */
 export function noteServedRevision(file: BoardFile, sha256: string): void {
-  const known = insertedIds.get(fileKey(file));
+  const key = fileKey(file);
+  const known = insertedIds.get(key);
   if (known === undefined) return;
-  if (known.get(sha256)?.served === true) known.delete(sha256);
-  // Newest first: each id was written on the file the one before it left.
   let after = sha256;
+  // Newest first: each id was written on the file the one before it left.
   for (const [before, inserted] of [...known].reverse()) {
     if (inserted.sha256After !== after) continue;
     known.set(before, {
       ...inserted,
-      served: inserted.served || after === sha256,
-      textAfter: null,
+      served: true,
+      textAfter: after === sha256 ? inserted.textAfter : null,
     });
     after = before;
   }
+  const next = known.get(sha256);
+  if (next === undefined ? after === sha256 : next.served)
+    insertedIds.delete(key);
 }
 
-/** The file's text at a revision this app made that no page was served yet. */
+/**
+ * Takes that a file is not at `sha256`. When that is the newest revision known,
+ * the file was put back or changed with no page served in between.
+ */
+export function noteMissedRevision(file: BoardFile, sha256: string): void {
+  const key = fileKey(file);
+  const newest = [...(insertedIds.get(key)?.values() ?? [])].at(-1);
+  if (newest?.sha256After === sha256) insertedIds.delete(key);
+}
+
+/** The file's text at a revision this app made, while a view may need it. */
 export function insertedText(file: BoardFile, sha256: string): string | null {
   for (const inserted of insertedIds.get(fileKey(file))?.values() ?? [])
     if (inserted.sha256After === sha256) return inserted.textAfter;

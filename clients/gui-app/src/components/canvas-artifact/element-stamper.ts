@@ -5,6 +5,7 @@ import {
   followInsertedIds,
   forgetInsertedId,
   insertedText,
+  noteMissedRevision,
   noteStampedTid,
   recordInsertedId,
 } from "@/lib/comments/board-file-order";
@@ -198,6 +199,16 @@ function stampOf(
       current = tryInsertion(read, before, startTagOffset, elementId);
     }
     const inserted = current.result;
+    // The page picked in shows no id there. Either it is behind the file, or
+    // the file was put back and what is known of it no longer holds.
+    if (
+      !inserted.ok &&
+      inserted.reason === "already-has-tid" &&
+      servedSha256 !== picked.servedSha256
+    ) {
+      noteMissedRevision(before, servedSha256);
+      return "page-changed";
+    }
     if (!inserted.ok)
       return NEEDS_NEW_PICK.has(inserted.reason)
         ? "page-changed"

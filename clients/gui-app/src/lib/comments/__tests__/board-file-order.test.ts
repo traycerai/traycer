@@ -3,8 +3,10 @@ import { canvasElement } from "@/components/canvas-artifact/__tests__/canvas-edi
 import {
   clearCommentIds,
   followInsertedIds,
+  forgetInsertedId,
   insertedText,
   joinBoardOrder,
+  noteMissedRevision,
   noteServedRevision,
   noteStampedTid,
   recordInsertedId,
@@ -134,23 +136,85 @@ describe("how long the ids written to a file are kept", () => {
     expect(savedTid("stamped")).toBe("stamped");
   });
 
+  const recordSecondId = () =>
+    recordInsertedId(file, SECOND, {
+      at: 20,
+      length: 7,
+      sha256After: THIRD,
+      textAfter: "third",
+    });
+
   it.each([
-    { served: "that revision", sha256: SECOND },
-    { served: "a later one", sha256: THIRD },
+    { served: "that very revision", sha256: SECOND, text: "second" },
+    { served: "a later one", sha256: THIRD, text: null },
   ])(
-    "lets a revision's text go once a page was served $served",
-    ({ sha256 }) => {
-      recordInsertedId(file, SECOND, {
-        at: 20,
-        length: 7,
-        sha256After: THIRD,
-        textAfter: "third",
-      });
-      expect(insertedText(file, SECOND)).toBe("second");
+    "keeps a revision's text only until a page is served a later one: $served",
+    ({ sha256, text }) => {
+      recordSecondId();
 
       noteServedRevision(file, sha256);
 
-      expect(insertedText(file, SECOND)).toBeNull();
+      expect(insertedText(file, SECOND)).toBe(text);
     },
   );
+
+  it("still has the text of the revision before an id that was taken back", () => {
+    recordSecondId();
+    noteServedRevision(file, SECOND);
+
+    forgetInsertedId(file, SECOND);
+
+    expect(insertedText(file, SECOND)).toBe("second");
+  });
+
+  /** Whether any id is still known, from the first revision or the second. */
+  const knownFrom = () => [
+    followInsertedIds(file, SECOND) !== null,
+    followInsertedIds({ ...file, servedSha256: SECOND }, THIRD) !== null,
+  ];
+
+  it.each([
+    {
+      when: "the first revision is served again after the last",
+      take: () => {
+        noteServedRevision(file, THIRD);
+        noteServedRevision(file, FIRST);
+      },
+      kept: false,
+    },
+    {
+      when: "a revision no id led to is served",
+      take: () => noteServedRevision(file, "d".repeat(64)),
+      kept: false,
+    },
+    {
+      when: "the first revision is served again before any later one",
+      take: () => {
+        noteServedRevision(file, FIRST);
+        noteServedRevision(file, FIRST);
+      },
+      kept: true,
+    },
+    {
+      when: "the file is not at the newest revision",
+      take: () => noteMissedRevision(file, THIRD),
+      kept: false,
+    },
+    {
+      when: "the file is not at a revision a later id was written on",
+      take: () => noteMissedRevision(file, SECOND),
+      kept: true,
+    },
+    {
+      when: "the file is not at a revision nobody knows",
+      take: () => noteMissedRevision(file, "d".repeat(64)),
+      kept: true,
+    },
+  ])("keeps the ids: $kept, when $when", ({ take, kept }) => {
+    recordSecondId();
+
+    take();
+
+    expect(knownFrom()).toEqual([kept, kept]);
+  });
 });
