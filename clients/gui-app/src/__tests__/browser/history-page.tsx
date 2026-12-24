@@ -68,9 +68,8 @@ import "@/index.css";
  * parameter of an `/epics` link sets the search it opens with.
  *
  * `rows=1` adds what History's rows draw: two pinned tasks, labels on tasks, a
- * view-only task shared with the person, a branch and a pull request, and an
- * agent working on the third task. `status=idle` or `status=needs-you` puts
- * that task in another state.
+ * branch and a pull request, and an agent working on the third task.
+ * `status=idle` or `status=needs-you` puts that task in another state.
  */
 const params = new URLSearchParams(window.location.search);
 const USER_ID = FIXTURE_ORGANIZATION_OWNER_ID;
@@ -155,12 +154,11 @@ const TASKS: ReadonlyArray<FixtureTask> =
 
 const taskId = (task: FixtureTask): string => `fixture-${task.title}`;
 
-const PINNED: ReadonlySet<string> = new Set(
+const PINNED = new Set<string>(
   WITH_ROW_DATA ? TASKS.slice(0, 2).map(taskId) : [],
 );
 const WORKTREE_TASK = WITH_ROW_DATA ? TASKS.at(0) : undefined;
 const STATUS_TASK = WITH_ROW_DATA ? TASKS.at(2) : undefined;
-const VIEW_ONLY_TASK = WITH_ROW_DATA ? TASKS.at(3) : undefined;
 
 function wireRow(task: FixtureTask): ListTaskLight {
   const updatedAt = NOW - task.ageDays * DAY_MS;
@@ -182,8 +180,6 @@ function wireRow(task: FixtureTask): ListTaskLight {
     ...row,
     epic: {
       ...row.epic,
-      // No grant at all is what a task the person may only view reads as.
-      ...(task === VIEW_ONLY_TASK ? { permission: null } : {}),
       repos: [
         {
           task: null,
@@ -433,6 +429,11 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
+      "epic.setPinned": (request) => {
+        if (request.pinned) PINNED.add(request.epicId);
+        else PINNED.delete(request.epicId);
+        return { pinned: request.pinned, home: "cloud" };
+      },
       "worktree.listAllForHost": () => ({
         worktrees:
           WORKTREE_TASK === undefined

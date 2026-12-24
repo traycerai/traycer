@@ -171,6 +171,7 @@ function RowAction(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const off = props.unavailable !== null;
+  const inert = off || props.busy;
   return (
     <TooltipWrapper
       label={props.unavailable ?? props.tooltip}
@@ -186,12 +187,15 @@ function RowAction(props: {
         aria-label={props.label}
         aria-pressed={props.pressed}
         aria-haspopup={props.opensDialog ? "dialog" : undefined}
-        // Not `disabled`, which would swallow the hover its reason needs.
-        aria-disabled={off || undefined}
-        disabled={props.busy}
+        // Not `disabled`, which would swallow the hover its reason needs and
+        // drop the keyboard's place in the list while the press is saved.
+        aria-disabled={inert || undefined}
         data-testid={props.testId}
-        className={cn(off && "cursor-not-allowed opacity-40")}
-        onClick={off ? undefined : props.onPress}
+        className={cn(
+          off && "cursor-not-allowed opacity-40",
+          props.busy && "opacity-50",
+        )}
+        onClick={inert ? undefined : props.onPress}
       >
         {props.children}
       </Button>

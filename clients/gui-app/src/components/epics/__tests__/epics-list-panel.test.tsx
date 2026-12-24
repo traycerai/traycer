@@ -1773,9 +1773,15 @@ describe("<EpicsListPanel />", () => {
       name: "Pin Third history item to top",
     });
 
-    expect(pendingPinOne.hasAttribute("disabled")).toBe(true);
-    expect(pendingPinTwo.hasAttribute("disabled")).toBe(true);
-    expect(idlePin.hasAttribute("disabled")).toBe(false);
+    for (const pending of [pendingPinOne, pendingPinTwo]) {
+      expect(pending.getAttribute("aria-disabled")).toBe("true");
+      // `disabled` would take the keyboard off the button that was pressed.
+      expect(pending.hasAttribute("disabled")).toBe(false);
+      fireEvent.click(pending);
+    }
+    expect(testState.setPinnedMutate).not.toHaveBeenCalled();
+    fireEvent.click(idlePin);
+    expect(testState.setPinnedMutate).toHaveBeenCalledOnce();
 
     expect(pendingPinOne.querySelector("svg")).not.toBeNull();
     expect(pendingPinTwo.querySelector("svg")).not.toBeNull();

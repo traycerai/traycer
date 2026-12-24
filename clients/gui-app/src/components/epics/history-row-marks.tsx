@@ -14,7 +14,6 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useOrganization } from "@/hooks/organization/organization-context";
 import { collaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
-import { isEditableRole } from "@/lib/epic-permissions";
 import { cn } from "@/lib/utils";
 
 /** What is true of the task, after its title and always in this order. */
@@ -72,9 +71,6 @@ export function HistoryRowMarks(props: {
       {item.ownership === "shared" && teamId === null ? (
         <HistoryRowShared item={item} reached={props.reached} />
       ) : null}
-      {provenance !== null || isEditableRole(item.permissionRole) ? null : (
-        <span>View only</span>
-      )}
     </span>
   );
 }

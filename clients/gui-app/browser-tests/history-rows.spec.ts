@@ -285,6 +285,31 @@ test("hover and keyboard focus show the actions where the repository was, withou
   await expectShown();
 });
 
+test("pinning from the keyboard keeps its place, under the fold too", async ({
+  page,
+}) => {
+  await open(page, WIDE, "");
+  // Two are pinned already and three are shown, so the second goes under.
+  for (const title of [
+    "Billing export retry fix",
+    "Release train for the desktop app",
+  ]) {
+    const task = row(page, title);
+    await task.getByRole("link", { name: /^Open task / }).focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(
+      task.getByRole("button", { name: `Pin ${title} to top` }),
+    ).toBeFocused();
+    await page.keyboard.press("Enter");
+
+    const unpin = task.getByRole("button", { name: `Unpin ${title} from top` });
+    // Enabled again once the pin is saved.
+    await expect(unpin).toBeEnabled();
+    await expect(unpin).toBeFocused();
+    await expect(task).toBeInViewport();
+  }
+});
+
 test("a task going idle, working and needing you moves neither its icon nor its title", async ({
   page,
 }) => {

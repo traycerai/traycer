@@ -260,15 +260,17 @@ export const HistoryPageRow = memo(function HistoryPageRow(
             onSetPinned={props.onSetPinned}
             onOpenInNewWindow={
               props.openInNewWindowAvailable
-                ? () => props.onOpenInNewWindow(item)
+                ? menu.afterClose(() => props.onOpenInNewWindow(item))
                 : null
             }
             onSweep={
               canSweepHistoryRow(props)
-                ? () => props.onRequestSweep(item.epicId)
+                ? menu.afterClose(() => props.onRequestSweep(item.epicId))
                 : null
             }
-            onDelete={() => props.onRequestDelete([item.epicId])}
+            onDelete={menu.afterClose(() =>
+              props.onRequestDelete([item.epicId]),
+            )}
           />
         </ContextMenuContent>
       </ContextMenu>
@@ -356,14 +358,25 @@ function useHistoryRowMenuFocus(rowRef: RefObject<HTMLLIElement | null>): {
   readonly isOpen: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onCloseAutoFocus: (event: Event) => void;
+  /**
+   * For an action that opens a dialog: runs it once the menu has given focus
+   * back. The dialog returns focus to what held it as it opened, and a menu
+   * item is gone by then.
+   */
+  readonly afterClose: (action: () => void) => () => void;
 } {
   const [isOpen, setIsOpen] = useState(false);
   const openerRef = useRef<HTMLElement | null>(null);
+  const actionRef = useRef<(() => void) | null>(null);
   return {
     isOpen,
+    afterClose: (action) => () => {
+      actionRef.current = action;
+    },
     onOpenChange: (open) => {
       setIsOpen(open);
       if (!open) return;
+      actionRef.current = null;
       const active = document.activeElement;
       openerRef.current =
         active instanceof HTMLElement && rowRef.current?.contains(active)
@@ -373,12 +386,16 @@ function useHistoryRowMenuFocus(rowRef: RefObject<HTMLLIElement | null>): {
     onCloseAutoFocus: (event) => {
       event.preventDefault();
       const opener = openerRef.current;
+      const action = actionRef.current;
       openerRef.current = null;
+      actionRef.current = null;
       // The chosen action may have moved focus itself, to the title's editor
       // or a dialog; a right click never had any to give back.
-      if (opener === null || document.activeElement !== document.body) return;
-      if (opener.isConnected) opener.focus();
-      else focusRowTarget(rowRef.current);
+      if (opener !== null && document.activeElement === document.body) {
+        if (opener.isConnected) opener.focus();
+        else focusRowTarget(rowRef.current);
+      }
+      action?.();
     },
   };
 }

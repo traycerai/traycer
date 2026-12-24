@@ -96,6 +96,8 @@ const testState = vi.hoisted(() => ({
   activity: new Map<string, "turn">(),
   indicators: {} as SurfaceNotificationIndicators["epics"],
   rename: vi.fn<(epicId: string, title: string) => void>(),
+  setPinned: vi.fn<(variables: { readonly epicId: string }) => void>(),
+  pinPending: new Set<string>(),
   listeners: new Set<() => void>(),
 }));
 
@@ -192,8 +194,9 @@ vi.mock("@/components/epics/history-title-rename", async (importOriginal) => ({
 }));
 
 vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", () => ({
-  useEpicSetPinned: () => ({ mutate: vi.fn() }),
-  usePendingSetPinnedEpicIds: () => new Set<string>(),
+  useEpicSetPinned: () => ({ mutate: testState.setPinned }),
+  usePendingSetPinnedEpicIds: () =>
+    useSyncExternalStore(subscribe, () => testState.pinPending),
 }));
 
 vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
@@ -320,6 +323,8 @@ describe("History's page list", () => {
     testState.activity.clear();
     testState.indicators = {};
     testState.rename.mockReset();
+    testState.setPinned.mockReset();
+    testState.pinPending = new Set();
     people = createPersonAvatarHarness();
     historyFilterSources.organization.client = people.hostClient;
     __resetTabNavigationControllerForTesting();
@@ -456,7 +461,7 @@ describe("History's page list", () => {
       expect(row.querySelector("svg.lucide-layers")).toBe(icon);
     });
 
-    it("puts the status, Open, Shared and View only after the title in that order", async () => {
+    it("puts the status, Open and Shared after the title in that order", async () => {
       testState.items = [
         historyItem({ ownership: "shared", permissionRole: null }),
       ];
@@ -481,14 +486,13 @@ describe("History's page list", () => {
         row.getByText("Failed"),
         row.getByTestId("task-history-open-epic-from-history"),
         row.getByText("Shared"),
-        row.getByText("View only"),
       ];
       expect(
         inOrder.slice(1).every((mark, index) => follows(inOrder[index], mark)),
       ).toBe(true);
     });
 
-    it("refuses Rename and both Deletes on a view-only task, saying why", async () => {
+    it("refuses Rename and both Deletes on a task the person has no role in, saying why", async () => {
       testState.items = [
         historyItem({ ownership: "shared", permissionRole: null }),
       ];
@@ -652,6 +656,54 @@ describe("History's page list", () => {
       expect(testState.rename).toHaveBeenCalledWith("epic-1", "Renamed");
       expect(document.activeElement).toBe(linkOf(1));
     });
+
+    it("pins once, and can stay on Pin while that is saved", async () => {
+      const user = userEvent.setup();
+      renderHistory();
+      await tabIntoList(user);
+      await user.keyboard("{ArrowRight}{Enter}");
+      const pin = screen.getByRole("button", { name: "Pin Task 0 to top" });
+      expect(document.activeElement).toBe(pin);
+
+      publish(() => {
+        testState.pinPending = new Set(["epic-0"]);
+      });
+      await user.keyboard("{Enter}");
+
+      expect(testState.setPinned).toHaveBeenCalledTimes(1);
+      expect(pin.getAttribute("aria-disabled")).toBe("true");
+      // A disabled button would drop the focus it holds.
+      expect(pin.hasAttribute("disabled")).toBe(false);
+    });
+
+    it.each([
+      { item: "Delete", dialog: "delete-tasks-dialog" },
+      { item: "Sweep Worktrees…", dialog: "sweep-worktrees-dialog" },
+    ])("returns to the row when $item is cancelled", async (action) => {
+      testState.items = [
+        task(0, false),
+        { ...task(1, false), chatHostIds: ["host-elsewhere"] },
+      ];
+      const user = userEvent.setup();
+      renderHistory();
+      await tabIntoList(user);
+      await user.keyboard("{ArrowDown}");
+      const row = await rowNamed("Task 1");
+      const more = within(row).getByRole("button", {
+        name: "More actions for Task 1",
+      });
+      act(() => more.focus());
+      await user.keyboard("{Enter}");
+      await screen.findByRole("menu");
+
+      act(() => screen.getByRole("menuitem", { name: action.item }).focus());
+      await user.keyboard("{Enter}");
+      await screen.findByTestId(action.dialog);
+      await user.keyboard("{Escape}");
+
+      await waitFor(() => expect(document.activeElement).toBe(more));
+      expect(screen.queryByTestId(action.dialog)).toBeNull();
+    });
   });
 
   it("offers the same menu from ⋯ and from a right click", async () => {
@@ -755,16 +807,15 @@ describe("History's page list", () => {
       expect(input).toHaveProperty("value", "Half typed");
     });
 
-    it("keeps its open menu when it moves to another group", async () => {
-      testState.items = [...neighbours, worked(400, false)];
+    it("keeps its open menu when it is pinned below the fold", async () => {
+      testState.items = [...pinned, worked(400, false)];
       renderHistory();
       const menu = await openMenuOf("Task 1");
 
       publish(() => {
-        testState.items = [...neighbours, worked(400, true)];
+        testState.items = [...pinned, worked(400, true)];
       });
 
-      expect(screen.getByTestId("history-group-pinned")).toBeDefined();
       expect(screen.getByRole("menu")).toBe(menu);
     });
 
