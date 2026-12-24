@@ -14,12 +14,15 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   editInBoardOrder,
   followInsertedIds,
+  noteSavedTid,
+  savedTid,
 } from "@/lib/comments/board-file-order";
 import {
   sameCanvasElement,
   useCanvasSelectionStore,
   type CanvasSelection,
 } from "./canvas-selection-store";
+import { MAY_BE_IN_FILE } from "./artboard-edit-refusals";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 
@@ -88,9 +91,11 @@ export function useArtboardEdit(artifactId: string) {
       const current = useCanvasSelectionStore.getState().selection;
       // A previous queued edit may have inserted its tid. Reuse that identity,
       // but never borrow a new selection's offset or its served revision.
-      const tid =
+      // An id only the live page has finds nothing in the file.
+      const tid = savedTid(
         selection.element.tid ??
-        (canReuseSelection(current, selection) ? current.element.tid : null);
+          (canReuseSelection(current, selection) ? current.element.tid : null),
+      );
       let locator: ArtboardElementLocator | null = null;
       if (tid !== null) locator = { kind: "tid", tid };
       else if (selection.element.marker !== null)
@@ -121,6 +126,7 @@ export function useArtboardEdit(artifactId: string) {
       onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),
       onSuccess: (result, { selection }, context) => {
         if (!result.ok || context.hostId !== client?.getActiveHostId()) return;
+        if (result.tid !== null) noteSavedTid(result.tid);
         const state = useCanvasSelectionStore.getState();
         if (
           result.tid !== null &&
@@ -155,7 +161,13 @@ export function useArtboardEdit(artifactId: string) {
           selection: followInsertedIds(selection, null) ?? selection,
           edit,
         }),
-      (answer) => answer.ok && answer.splices.length > 0,
+      (outcome) => {
+        if (outcome.status === "rejected") return mayBeSaved(outcome.reason);
+        const answer = outcome.value;
+        return answer.ok
+          ? answer.splices.length > 0
+          : MAY_BE_IN_FILE.has(answer.reason);
+      },
     ).finally(() => setWaiting((count) => count - 1));
   };
   return {

@@ -215,6 +215,20 @@ export function CanvasCommentPins(props: {
   const { bridge, page } = entry;
   const served = entry.sha256 !== null;
   const { registry, boardPath } = props;
+  const { epicId } = props.scope;
+  // A pending comment knows its element's place while the page is still the
+  // one it was picked in, as after a failed save.
+  const locateWithoutId = useCallback(
+    (threadId: string): CanvasElementLocator | null => {
+      const { sha256 } = registry.get(boardPath);
+      const picked = readPendingComment(epicId, threadId)?.draft.selection;
+      if (sha256 === null || picked === undefined || picked === null)
+        return null;
+      const marker = followInsertedIds(picked, sha256)?.element.marker ?? null;
+      return marker === null ? null : { marker };
+    },
+    [registry, boardPath, epicId],
+  );
   // An opened thread brings its element into view wherever its pin shows.
   // Comment mode also selects the element, which it draws as an outline;
   // outside comment mode a selection would raise the edit bar over the board,
@@ -229,12 +243,19 @@ export function CanvasCommentPins(props: {
       useCanvasSelectionStore.getState().clear();
     let active = true;
     const selectRevealed = async (): Promise<void> => {
-      await bridge.revealElement({ tid: targetId });
+      let locator: CanvasElementLocator = { tid: targetId };
+      if (!(await bridge.revealElement(locator))) {
+        const place =
+          activeThreadId === null ? null : locateWithoutId(activeThreadId);
+        if (place === null) return;
+        locator = place;
+        await bridge.revealElement(locator);
+      }
       if (!commenting) return;
       // The revision the page describes the element on. An id it adopts in
       // place changes it, and must not bring the element into view again.
       const { sha256 } = registry.get(boardPath);
-      const element = await bridge.describeElement({ tid: targetId });
+      const element = await bridge.describeElement(locator);
       if (!active || element === null || sha256 === null) return;
       useCanvasSelectionStore.getState().select({
         artifactId: props.scope.artifactId,
@@ -253,6 +274,8 @@ export function CanvasCommentPins(props: {
     shown,
     commenting,
     targetId,
+    activeThreadId,
+    locateWithoutId,
     bridge,
     served,
     page,
@@ -260,20 +283,6 @@ export function CanvasCommentPins(props: {
     boardPath,
     props.scope.artifactId,
   ]);
-  const { epicId } = props.scope;
-  // A pending comment knows its element's place while the page is still the
-  // one it was picked in, as after a failed save.
-  const locateWithoutId = useCallback(
-    (threadId: string): CanvasElementLocator | null => {
-      const { sha256 } = registry.get(boardPath);
-      const picked = readPendingComment(epicId, threadId)?.draft.selection;
-      if (sha256 === null || picked === undefined || picked === null)
-        return null;
-      const marker = followInsertedIds(picked, sha256)?.element.marker ?? null;
-      return marker === null ? null : { marker };
-    },
-    [registry, boardPath, epicId],
-  );
   if (!shown) return null;
   return (
     <FrameCommentPins

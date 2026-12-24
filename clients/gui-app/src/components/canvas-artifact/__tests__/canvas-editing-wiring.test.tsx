@@ -8,13 +8,25 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Fragment, type ComponentType, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { NodeProps } from "@xyflow/react";
 import { parseHtmlSource } from "@traycer/html-source";
 import type { EpicEditArtboardResponse } from "@traycer/protocol/host/epic/artboard-edit";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type { SandboxFrameProps } from "@/components/sandbox/sandbox-frame";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  clearCommentIds,
+  noteStampedTid,
+} from "@/lib/comments/board-file-order";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type {
   CanvasElement,
@@ -456,6 +468,24 @@ describe("the editing stack over a real canvas document", () => {
         boardPath: HOME,
         servedSha256: SHA,
         element: { tid: "headline" },
+      });
+    });
+
+    it("asks the page for the text by place while the element's id is only live", async () => {
+      noteStampedTid("headline");
+      onTestFinished(clearCommentIds);
+      const { describeElement } = await selectedAndLoaded();
+      await doubleClick(headline());
+      const field = await screen.findByRole("textbox", {
+        name: "Edit element text",
+      });
+      describeElement.mockClear();
+      fireEvent.change(field, { target: { value: "Hello there" } });
+      fireEvent.keyDown(field, { code: "Enter" });
+      await waitFor(() => expect(pendingSaves).toHaveLength(1));
+
+      expect(describeElement).toHaveBeenCalledWith({
+        marker: headline().marker,
       });
     });
 

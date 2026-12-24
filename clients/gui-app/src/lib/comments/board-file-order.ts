@@ -46,9 +46,15 @@ function mayStart(place: Place, ahead: readonly Place[]): boolean {
     : ahead.length === 0;
 }
 
-function setQueue(key: string, places: readonly Place[]): void {
-  if (places.length === 0) queues.delete(key);
-  else queues.set(key, places);
+function setQueue(
+  { artifactId, boardPath }: BoardFile,
+  places: readonly Place[],
+): void {
+  const key = fileKey({ artifactId, boardPath });
+  if (places.length === 0) {
+    queues.delete(key);
+    releaseUnused(artifactId);
+  } else queues.set(key, places);
   places.forEach((place, index) => {
     if (place.started || !mayStart(place, places.slice(0, index))) return;
     place.started = true;
@@ -73,13 +79,13 @@ export function joinBoardOrder(
     started: false,
     reloads: Promise.withResolvers(),
   };
-  setQueue(key, [...(queues.get(key) ?? []), place]);
+  setQueue(file, [...(queues.get(key) ?? []), place]);
   return (changed) => {
     const places = queues.get(key);
     if (places?.includes(place) !== true) return;
     place.reloads.resolve(changed && work !== "save");
     setQueue(
-      key,
+      file,
       places.filter((other) => other !== place),
     );
   };
@@ -105,12 +111,12 @@ export async function boardIsReloading(file: BoardFile): Promise<boolean> {
 
 /**
  * Runs an element edit once the comments before it on its file have settled.
- * `changed` tells from its answer whether the file is another one now.
+ * `changed` tells from how it ended whether the file can be another one now.
  */
 export async function editInBoardOrder<T>(
   file: BoardFile,
   edit: () => Promise<T>,
-  changed: (answer: T) => boolean,
+  changed: (outcome: PromiseSettledResult<T>) => boolean,
 ): Promise<T> {
   let leave: (changed: boolean) => void = () => undefined;
   let changedFile = false;
@@ -125,9 +131,10 @@ export async function editInBoardOrder<T>(
         resolve();
       });
     });
-    const answer = await edit();
-    changedFile = changed(answer);
-    return answer;
+    const answer = edit();
+    const [outcome] = await Promise.allSettled([answer]);
+    changedFile = changed(outcome);
+    return await answer;
   } finally {
     leave(changedFile);
   }
@@ -141,15 +148,41 @@ interface InsertedId {
 
 interface KnownInsertedId extends InsertedId {
   readonly served: boolean;
+  /** The file's text with the id, until a page can be served it. */
+  readonly textAfter: string | null;
 }
 
 /** The ids this app writes, by file and by the hash each was written on. */
 const insertedIds = new Map<string, Map<string, KnownInsertedId>>();
+/** How many surfaces show each artifact. */
+const surfaces = new Map<string, number>();
+
+/** Lets go of an artifact's ids once no surface shows it and nothing waits. */
+function releaseUnused(artifactId: string): void {
+  const isOfArtifact = (key: string): boolean =>
+    key.startsWith(fileKey({ artifactId, boardPath: "" }));
+  if (surfaces.has(artifactId) || [...queues.keys()].some(isOfArtifact)) return;
+  for (const key of insertedIds.keys())
+    if (isOfArtifact(key)) insertedIds.delete(key);
+}
+
+/** Keeps the artifact's ids known while a surface shows it. */
+export function showBoardFiles(artifactId: string): () => void {
+  surfaces.set(artifactId, (surfaces.get(artifactId) ?? 0) + 1);
+  return () => {
+    const others = (surfaces.get(artifactId) ?? 1) - 1;
+    if (others > 0) surfaces.set(artifactId, others);
+    else {
+      surfaces.delete(artifactId);
+      releaseUnused(artifactId);
+    }
+  };
+}
 
 export function recordInsertedId(
   file: BoardFile,
   sha256Before: string,
-  inserted: InsertedId,
+  inserted: InsertedId & { readonly textAfter: string },
 ): void {
   const key = fileKey(file);
   const known = insertedIds.get(key) ?? new Map<string, KnownInsertedId>();
@@ -169,9 +202,24 @@ export function noteServedRevision(file: BoardFile, sha256: string): void {
   const known = insertedIds.get(fileKey(file));
   if (known === undefined) return;
   if (known.get(sha256)?.served === true) known.delete(sha256);
-  for (const [before, inserted] of known)
-    if (inserted.sha256After === sha256)
-      known.set(before, { ...inserted, served: true });
+  // Newest first: each id was written on the file the one before it left.
+  let after = sha256;
+  for (const [before, inserted] of [...known].reverse()) {
+    if (inserted.sha256After !== after) continue;
+    known.set(before, {
+      ...inserted,
+      served: inserted.served || after === sha256,
+      textAfter: null,
+    });
+    after = before;
+  }
+}
+
+/** The file's text at a revision this app made that no page was served yet. */
+export function insertedText(file: BoardFile, sha256: string): string | null {
+  for (const inserted of insertedIds.get(fileKey(file))?.values() ?? [])
+    if (inserted.sha256After === sha256) return inserted.textAfter;
+  return null;
 }
 
 /**
@@ -202,4 +250,26 @@ export function followInsertedIds(
         servedSha256,
         element: { ...selection.element, marker },
       };
+}
+
+/** The ids put on live elements that no file is known to have. */
+const unsavedTids = new Set<string>();
+
+export function noteStampedTid(tid: string): void {
+  unsavedTids.add(tid);
+}
+
+export function noteSavedTid(tid: string): void {
+  unsavedTids.delete(tid);
+}
+
+/** The id its file can be asked for an element by. */
+export function savedTid(tid: string | null): string | null {
+  return tid !== null && unsavedTids.has(tid) ? null : tid;
+}
+
+/** Drops what the comments of the account that signed out left here. */
+export function clearCommentIds(): void {
+  insertedIds.clear();
+  unsavedTids.clear();
 }

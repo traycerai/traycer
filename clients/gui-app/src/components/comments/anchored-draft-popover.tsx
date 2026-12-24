@@ -18,6 +18,7 @@ import {
   holdTranscriptRow,
   transcriptRowKeyOf,
 } from "@/lib/sandbox/overlay-owner";
+import { NEEDS_NEW_PICK } from "@/components/canvas-artifact/artboard-edit-refusals";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { appLogger } from "@/lib/logger";
@@ -102,21 +103,6 @@ function useDiscardForReplacement(
 
 const CONNECTION_CHANGED =
   "The connection changed before the comment was saved. Try again.";
-
-/**
- * The refusals after which only a new pick helps: the page no longer has the
- * element, or may have an id for it that this app was not told.
- */
-const NEEDS_NEW_PICK: ReadonlySet<string> = new Set([
-  "stale",
-  "not-found",
-  "not-unique",
-  "ambiguous",
-  "tag-mismatch",
-  "superseded",
-  "accepted-pending",
-  "outcome-unknown",
-]);
 
 function preparedCommentIsCurrent(
   epicId: string,

@@ -1,4 +1,3 @@
-import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   toHostRpcError,
@@ -33,7 +32,12 @@ import {
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
-import { joinBoardOrder, type BoardFile } from "./board-file-order";
+import {
+  joinBoardOrder,
+  noteSavedTid,
+  savedTid,
+  type BoardFile,
+} from "./board-file-order";
 import type {
   ElementStamp,
   ElementStamper,
@@ -123,7 +127,7 @@ interface Delivery {
 }
 
 const deliveries = new Map<string, Delivery>();
-/** The comment that last wrote each element id no file is known to have. */
+/** The pending comment that last wrote each element id. */
 const idWriters = new Map<string, Delivery>();
 
 function currentClient(
@@ -186,18 +190,21 @@ export function savesInBackground(epicId: string): boolean {
   return readPeer(epicId, null) !== null;
 }
 
-function withElementId(
-  selection: CanvasSelection | null,
-  tid: string | null,
-): CanvasSelection | null {
-  return selection === null || tid === null
-    ? selection
-    : { ...selection, element: { ...selection.element, tid } };
+/** Whether the board's file has the id, so nothing has to be written there. */
+async function isIdInFile(
+  { boardPath }: BoardFile,
+  elementId: string,
+  stamper: ElementStamper | null,
+): Promise<boolean> {
+  if (savedTid(elementId) !== null) return true;
+  if ((await stamper?.isInFile(boardPath, elementId)) !== true) return false;
+  noteSavedTid(elementId);
+  return true;
 }
 
 /**
  * The draft's anchor with an id for its element, which is put on the live one
- * when its file has none. `null` for an element that cannot take an id.
+ * when its file has none. `null` for an element that cannot take an id there.
  */
 async function placeAnchor(
   { anchor, artifactId, selection }: AnchoredCommentDraft,
@@ -212,13 +219,8 @@ async function placeAnchor(
     const writer = idWriters.get(elementId);
     if (writer !== undefined && isUnsettled(writer))
       return { anchor: placed, board, stamp: null };
-    if (
-      writer === undefined ||
-      (await stamper?.isInFile(anchor.artboard, elementId)) === true
-    ) {
-      idWriters.delete(elementId);
+    if (await isIdInFile(board, elementId, stamper))
       return { anchor: placed, board: null, stamp: null };
-    }
   }
   if (
     stamper === null ||
@@ -228,7 +230,11 @@ async function placeAnchor(
   )
     return anchor.elementId === null ? null : "page-changed";
   const stamp = await stamper.stamp(selection, elementId);
-  return stamp === null ? "page-changed" : { anchor: placed, board, stamp };
+  // Its own box can still save it: the server writes the id by itself.
+  if (stamp === "refused" && anchor.elementId === null) return null;
+  return typeof stamp === "string"
+    ? "page-changed"
+    : { anchor: placed, board, stamp };
 }
 
 /** The anchor as a saved thread stores it. */
@@ -265,8 +271,8 @@ function storedAnchor(
  * Shows a draft's comment as a thread at once and saves it from here on, with
  * no component involved. `"page-changed"` when the element is not where it was
  * picked any more. `null` when this draft has to be saved by its own box: the
- * server is older than 1.4, the element cannot take an id, or the box already
- * sent it, without ids.
+ * server is older than 1.4, the element cannot take an id on its page, or the
+ * box already sent it, without ids.
  */
 export async function savePendingComment(
   epicId: string,
@@ -286,10 +292,12 @@ export async function savePendingComment(
     return null;
   const placed = await placeAnchor(draft, stamper);
   if (placed === null || placed === "page-changed") return placed;
-  // Nothing of an account outlives its sign-out.
-  if (useAuthStore.getState().contextMetadata?.userId !== author.userId)
-    return "page-changed";
   const { anchor, board, stamp } = placed;
+  // Nothing of an account outlives its sign-out.
+  if (useAuthStore.getState().contextMetadata?.userId !== author.userId) {
+    stamp?.disown();
+    return "page-changed";
+  }
   const elementId = "elementId" in anchor ? anchor.elementId : null;
   const { artifactId, artifactType, quotedText } = draft;
   const ids = {
@@ -327,14 +335,8 @@ export async function savePendingComment(
         ...storedAnchor(anchor),
       },
     },
-    // Edit opens the box on the same live element, which has the id by now.
-    draft: {
-      ...draft,
-      anchor,
-      selection: withElementId(draft.selection, elementId),
-      content,
-      selectAgain: undefined,
-    },
+    // As it was picked: by the time Edit opens it, the page has lost the id.
+    draft: { ...draft, content, selectAgain: undefined },
     status: { state: "saving" },
   });
   const delivery: Delivery = {
@@ -451,13 +453,14 @@ async function takeTurn(delivery: Delivery): Promise<void> {
   send(delivery);
 }
 
-/** The board's file has the element's id, as its live page does. */
-function settleBoard(delivery: Delivery): void {
-  const { elementId } = delivery;
-  if (elementId !== null && idWriters.get(elementId) === delivery)
-    idWriters.delete(elementId);
+/**
+ * The board's file has the element's id, as its live page does. `written` tells
+ * whether this very save put it there.
+ */
+function settleBoard(delivery: Delivery, written: boolean): void {
+  if (delivery.elementId !== null) noteSavedTid(delivery.elementId);
   delivery.stamp = null;
-  delivery.leaveBoard(true);
+  delivery.leaveBoard(written);
 }
 
 /**
@@ -534,8 +537,11 @@ function watch(delivery: Delivery): () => void {
 }
 
 function stop(delivery: Delivery): void {
+  const { elementId } = delivery;
   deliveries.delete(delivery.threadId);
   abandonBoard(delivery);
+  if (elementId !== null && idWriters.get(elementId) === delivery)
+    idWriters.delete(elementId);
   delivery.stopWatching();
   [
     delivery.resendTimer,
@@ -551,7 +557,7 @@ function settle(epicId: string, threadId: string): void {
   const delivery = deliveries.get(threadId);
   if (delivery !== undefined) {
     recordCreated(delivery);
-    settleBoard(delivery);
+    settleBoard(delivery, false);
   }
   usePendingCommentStore.getState().remove(epicId, threadId);
 }
@@ -671,11 +677,11 @@ function onAnswer(
     response.board.sha256After !== insertion?.sha256After
   )
     stamp?.disown();
+  settleBoard(delivery, response.board !== undefined);
   if (isInPushedList(delivery)) {
     settle(delivery.epicId, threadId);
     return;
   }
-  settleBoard(delivery);
   setStatus(delivery, { state: "saved" });
   recordCreated(delivery);
   delivery.refreshTimers.push(

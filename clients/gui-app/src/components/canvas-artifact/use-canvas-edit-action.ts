@@ -4,6 +4,7 @@ import type {
   EpicEditArtboardResponse,
 } from "@traycer/protocol/host/epic/artboard-edit";
 import { BoardStillSavingError } from "@/lib/comments/board-file-order";
+import { MAY_BE_IN_FILE } from "./artboard-edit-refusals";
 import { useArtboardEdit } from "./use-artboard-edit";
 import {
   isSelectedOnCanvas,
@@ -17,11 +18,6 @@ export function canvasSelectionIsCurrent(target: CanvasSelection): boolean {
     isSelectedOnCanvas(target)
   );
 }
-
-const MAY_BE_IN_FILE: ReadonlySet<string> = new Set([
-  "outcome-unknown",
-  "accepted-pending",
-]);
 
 type SavedCanvasEdit = Extract<EpicEditArtboardResponse, { ok: true }>;
 

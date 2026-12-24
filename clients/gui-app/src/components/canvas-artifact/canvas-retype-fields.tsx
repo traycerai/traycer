@@ -1,4 +1,5 @@
 import { useState, useSyncExternalStore } from "react";
+import { savedTid } from "@/lib/comments/board-file-order";
 import type { CanvasElementLocator } from "@/lib/sandbox/canvas-bridge";
 import { cn } from "@/lib/utils";
 import {
@@ -68,7 +69,9 @@ async function readRetypeText(
     const entry = registry.get(selection.boardPath);
     return entry.bridge === request.bridge && entry.sha256 === request.sha256;
   };
-  const { tid, marker } = request.element;
+  const { marker } = request.element;
+  // A comment that failed takes the id it had put on the element with it.
+  const tid = savedTid(request.element.tid);
   let locator: CanvasElementLocator;
   if (tid !== null) locator = { tid };
   else if (marker !== null) locator = { marker };

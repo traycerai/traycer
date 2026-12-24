@@ -76,6 +76,8 @@ interface CanvasSelectionState {
     marker: number | null,
     tid: string,
   ) => void;
+  /** Takes an id the file never got off the selected element. */
+  readonly dropTid: (tid: string) => void;
 }
 
 /** Window-local selection, never written to the artifact or sent to an agent. */
@@ -190,6 +192,14 @@ export const useCanvasSelectionStore = create<CanvasSelectionState>(
           return state;
         return {
           selection: { ...current, element: { ...current.element, tid } },
+        };
+      }),
+    dropTid: (tid) =>
+      set((state) => {
+        const current = state.selection;
+        if (current?.element.tid !== tid) return state;
+        return {
+          selection: { ...current, element: { ...current.element, tid: null } },
         };
       }),
   }),

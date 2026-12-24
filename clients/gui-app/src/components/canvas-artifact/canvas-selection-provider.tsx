@@ -15,6 +15,7 @@ import {
 import {
   followInsertedIds,
   noteServedRevision,
+  showBoardFiles,
 } from "@/lib/comments/board-file-order";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
@@ -182,6 +183,7 @@ export function CanvasSelectionProvider(
   );
   const [selectionOwner] = useState(() => Symbol("canvas-selection"));
   const [revisions] = useState(() => new LiveBoardRevisions(registry));
+  useEffect(() => showBoardFiles(artifactId), [artifactId]);
   const [stamper] = useState(() =>
     createElementStamper({ registry, revisions, queryClient }),
   );

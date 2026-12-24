@@ -34,6 +34,7 @@ export type PendingCommentFailure =
   | PendingCommentRefusal
   | "page-changed"
   | "page-unreadable"
+  | "not-insertable"
   | "unsent"
   | "unconfirmed";
 

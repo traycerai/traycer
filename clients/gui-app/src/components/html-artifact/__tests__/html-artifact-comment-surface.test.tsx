@@ -451,7 +451,7 @@ describe("<HtmlArtifactCommentSurface /> keeping the page through a first commen
         "comment-id",
       ),
     );
-    if (stamp === null || stamp === undefined) throw new Error("not stamped");
+    if (typeof stamp !== "object") throw new Error("not stamped");
 
     const insertion = await act(async () => stamp.insertion());
     if (typeof insertion === "string") throw new Error(insertion);

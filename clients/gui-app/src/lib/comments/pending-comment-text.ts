@@ -24,6 +24,7 @@ function failureText(reason: PendingCommentFailure): string {
     case "page-unreadable":
       return "The page could not be read. Try again.";
     case "unsent":
+    case "not-insertable":
     case "E_INVALID_ARGUMENT":
     case "E_COMMENT_BOARD_UNAVAILABLE":
     case "E_COMMENT_TID_COLLISION":

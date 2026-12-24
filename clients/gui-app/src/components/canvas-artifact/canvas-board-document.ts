@@ -10,6 +10,7 @@ import {
 } from "@traycer/protocol/host/epic/artifact-objects";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { canvasQueryKeys } from "@/lib/query-keys/canvas-query-keys";
+import { savedTid } from "@/lib/comments/board-file-order";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import type { CanvasSelectionFrame } from "./canvas-frame-registry";
 import type { CanvasSelection } from "./canvas-selection-store";
@@ -64,29 +65,48 @@ export async function readCanvasBoardDocument(
   return { sha256: entry.sha256, text, parsed: parseHtmlSource(text) };
 }
 
+type BoardTextFrame = Pick<CanvasSelectionFrame, "adoptedText" | "source">;
+
+function boardSourceKey(
+  { artifactId, boardPath, servedSha256 }: CanvasSelection,
+  source: SandboxSource,
+) {
+  return canvasQueryKeys.source(artifactId, boardPath, servedSha256, source);
+}
+
+/** The text {@link readBoardText} answers, when it needs no reading. */
+export function loadedBoardText(
+  queryClient: QueryClient,
+  selection: CanvasSelection,
+  { adoptedText, source }: BoardTextFrame,
+): string | null {
+  if (adoptedText?.sha256 === selection.servedSha256) return adoptedText.text;
+  if (source === null) return null;
+  return (
+    queryClient.getQueryData<CanvasBoardDocument>(
+      boardSourceKey(selection, source),
+    )?.text ?? null
+  );
+}
+
 /**
  * The board's text as the selection's revision has it: what a frame adopted in
  * place, else its file. Throws when no frame has that revision.
  */
 export async function readBoardText(
   queryClient: QueryClient,
-  { artifactId, boardPath, servedSha256 }: CanvasSelection,
-  frames: readonly Pick<CanvasSelectionFrame, "adoptedText" | "source">[],
+  selection: CanvasSelection,
+  frames: readonly BoardTextFrame[],
 ): Promise<string> {
   for (const { adoptedText, source } of frames) {
-    if (adoptedText?.sha256 === servedSha256) return adoptedText.text;
+    if (adoptedText?.sha256 === selection.servedSha256) return adoptedText.text;
     if (
       source?.kind !== "artifact" ||
-      source.manifest.files[source.entryPath]?.sha256 !== servedSha256
+      source.manifest.files[source.entryPath]?.sha256 !== selection.servedSha256
     )
       continue;
     const document = await queryClient.fetchQuery({
-      queryKey: canvasQueryKeys.source(
-        artifactId,
-        boardPath,
-        servedSha256,
-        source,
-      ),
+      queryKey: boardSourceKey(selection, source),
       staleTime: Infinity,
       retry: false,
       queryFn: ({ signal }) => readCanvasBoardDocument(source, signal),
@@ -112,9 +132,10 @@ export function canvasSourceElement(
   element: CanvasElement,
 ): HtmlElement | null {
   if (element.generated) return null;
+  const tid = savedTid(element.tid);
   const matches = document.parsed.elements.filter((candidate) =>
-    element.tid !== null
-      ? candidate.effectiveTid === element.tid
+    tid !== null
+      ? candidate.effectiveTid === tid
       : candidate.startTag?.start === element.marker &&
         candidate.tagName === element.tagName,
   );

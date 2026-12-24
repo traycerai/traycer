@@ -1,18 +1,26 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { insertTid } from "@traycer/html-source";
+import { insertTid, type EditResult } from "@traycer/html-source";
 import {
   boardIsReloading,
   followInsertedIds,
   forgetInsertedId,
+  insertedText,
+  noteStampedTid,
   recordInsertedId,
 } from "@/lib/comments/board-file-order";
 import type {
   ElementStamp,
   ElementStamper,
+  StampFailure,
   StampInsertion,
 } from "@/lib/comments/element-stamp";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
-import { boardTextSha256, readBoardText } from "./canvas-board-document";
+import { NEEDS_NEW_PICK } from "./artboard-edit-refusals";
+import {
+  boardTextSha256,
+  loadedBoardText,
+  readBoardText,
+} from "./canvas-board-document";
 import type {
   CanvasFrameRegistry,
   CanvasSelectionFrame,
@@ -86,6 +94,29 @@ function moveSelection(
   if (moved !== null) replace(selection, moved);
 }
 
+/** The change that puts an id on an element of one revision of its file. */
+interface TriedInsertion {
+  readonly servedSha256: string;
+  readonly result: EditResult;
+}
+
+function tryInsertion(
+  text: string,
+  { servedSha256, element }: CanvasSelection,
+  startTagOffset: number,
+  elementId: string,
+): TriedInsertion {
+  const { tagName } = element;
+  return {
+    servedSha256,
+    result: insertTid(
+      text,
+      { kind: "position", startTagOffset, tagName },
+      elementId,
+    ),
+  };
+}
+
 function stampOf(
   { registry, revisions, queryClient }: ElementStamperSurface,
   stamped: {
@@ -93,21 +124,36 @@ function stampOf(
     readonly elementId: string;
     readonly pressed: CanvasSelectionFrame;
     readonly page: LivePage;
+    /** Worked out at the press already, when the text was there. */
+    readonly tried: TriedInsertion | null;
   },
 ): ElementStamp {
-  const { picked, elementId, pressed, page } = stamped;
+  const { picked, elementId, pressed, page, tried } = stamped;
   const { boardPath } = picked;
   let disowned = false;
   let insertedOn: string | null = null;
-  /** `null` once anything but this app's own ids changed the page. */
+  /**
+   * The element in the file as this app last wrote it, which a page of another
+   * surface may not show yet. `null` once anything else changed the page.
+   */
   const target = (): CanvasSelection | null =>
-    disowned ? null : followInsertedIds(picked, registry.get(boardPath).sha256);
+    disowned ||
+    followInsertedIds(picked, registry.get(boardPath).sha256) === null
+      ? null
+      : followInsertedIds(picked, null);
   const disown = (): void => {
     if (disowned) return;
     disowned = true;
-    if (insertedOn === null) return;
-    forgetInsertedId(picked, insertedOn);
-    if (isLive(page, registry.get(boardPath))) revisions.disown(boardPath);
+    const live = isLive(page, registry.get(boardPath));
+    if (insertedOn !== null) {
+      forgetInsertedId(picked, insertedOn);
+      if (live) revisions.disown(boardPath);
+      return;
+    }
+    // The page is still its file but for this id.
+    if (live)
+      void page.bridge.unstampTid({ tid: elementId }).catch(() => false);
+    useCanvasSelectionStore.getState().dropTid(elementId);
   };
   /** Makes the live page the file that has the id, in one step. */
   const adopt = (
@@ -119,6 +165,7 @@ function stampOf(
     recordInsertedId(before, before.servedSha256, {
       ...splice,
       sha256After: after.sha256,
+      textAfter: after.text,
     });
     const frame = registry.get(boardPath);
     if (frame.sha256 !== before.servedSha256 || !isLive(page, frame)) return;
@@ -133,25 +180,28 @@ function stampOf(
     revisions.adopt(boardPath, after);
     moveSelection(before, after.sha256);
   };
-  const insertion = async (): Promise<
-    StampInsertion | "page-changed" | "page-unreadable"
-  > => {
+  const insertion = async (): Promise<StampInsertion | StampFailure> => {
     const before = target();
     if (before === null || before.element.marker === null)
       return "page-changed";
     const { servedSha256 } = before;
     const { marker: startTagOffset, tagName } = before.element;
-    const read = await readBoardText(queryClient, before, [
-      registry.get(boardPath),
-      pressed,
-    ]).catch(() => null);
-    if (read === null) return "page-unreadable";
-    const inserted = insertTid(
-      read,
-      { kind: "position", startTagOffset, tagName },
-      elementId,
-    );
-    if (!inserted.ok) return "page-changed";
+    let current = tried;
+    if (current?.servedSha256 !== servedSha256) {
+      const read =
+        insertedText(before, servedSha256) ??
+        (await readBoardText(queryClient, before, [
+          registry.get(boardPath),
+          pressed,
+        ]).catch(() => null));
+      if (read === null) return "page-unreadable";
+      current = tryInsertion(read, before, startTagOffset, elementId);
+    }
+    const inserted = current.result;
+    if (!inserted.ok)
+      return NEEDS_NEW_PICK.has(inserted.reason)
+        ? "page-changed"
+        : "not-insertable";
     const sha256After = await boardTextSha256(inserted.text);
     if (target()?.servedSha256 !== servedSha256) return "page-changed";
     const [splice] = inserted.splices;
@@ -174,8 +224,19 @@ function stampOf(
 export function createElementStamper(
   surface: ElementStamperSurface,
 ): ElementStamper {
-  const { registry } = surface;
-  const stampedPages = new Map<string, LivePage>();
+  const { registry, queryClient } = surface;
+  /** The ids put on the elements of each bridge's page. */
+  const stampedTids = new WeakMap<
+    SandboxBridgeHost,
+    { readonly page: LivePage; readonly tids: Set<string> }
+  >();
+  const stampedOn = (frame: CanvasSelectionFrame): Set<string> | null => {
+    const stamped =
+      frame.bridge === null ? undefined : stampedTids.get(frame.bridge);
+    return stamped !== undefined && isLive(stamped.page, frame)
+      ? stamped.tids
+      : null;
+  };
   return {
     stamp: async (picked, elementId) => {
       const { artifactId, boardPath } = picked;
@@ -184,7 +245,7 @@ export function createElementStamper(
       // picked again there, once there is a page to pick it in.
       if (shown !== null && (await boardIsReloading(picked))) {
         await pageReplaced(registry, boardPath, shown);
-        return null;
+        return "page-changed";
       }
       const pressed = registry.get(boardPath);
       const page = readLivePage(pressed);
@@ -195,27 +256,39 @@ export function createElementStamper(
         target === null ||
         target.element.marker === null
       )
-        return null;
+        return "page-changed";
       const { marker, tagName } = target.element;
+      const text = loadedBoardText(queryClient, target, pressed);
+      const tried =
+        text === null ? null : tryInsertion(text, target, marker, elementId);
+      if (tried?.result.ok === false)
+        return NEEDS_NEW_PICK.has(tried.result.reason)
+          ? "page-changed"
+          : "refused";
       const stamped = await page.bridge
         .stampTid({ marker, tagName, tid: elementId })
         .catch(() => false);
       const frame = registry.get(boardPath);
       const current = followInsertedIds(target, frame.sha256);
-      if (!stamped || current === null || !isLive(page, frame)) return null;
-      stampedPages.set(elementId, page);
+      if (current === null || !isLive(page, frame)) return "page-changed";
+      if (!stamped) return "refused";
+      const others = stampedOn(frame) ?? new Set<string>();
+      stampedTids.set(page.bridge, { page, tids: others.add(elementId) });
+      noteStampedTid(elementId);
       useCanvasSelectionStore
         .getState()
         .updateTid(artifactId, boardPath, current.element.marker, elementId);
-      return stampOf(surface, { picked: current, elementId, pressed, page });
+      return stampOf(surface, {
+        picked: current,
+        elementId,
+        pressed,
+        page,
+        tried,
+      });
     },
     isInFile: async (boardPath, elementId) => {
       const frame = registry.get(boardPath);
-      const stampedPage = stampedPages.get(elementId);
-      if (
-        frame.bridge === null ||
-        (stampedPage !== undefined && isLive(stampedPage, frame))
-      )
+      if (frame.bridge === null || stampedOn(frame)?.has(elementId) === true)
         return false;
       const element = await frame.bridge
         .describeElement({ tid: elementId })

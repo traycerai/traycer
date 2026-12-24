@@ -479,7 +479,12 @@ describe.each([
 describe("an element edit while a comment is being saved into its board", () => {
   const FILE = { artifactId: ARTIFACT_ID, boardPath: HOME };
   /** The id a comment writes above the headline, on the served revision. */
-  const INSERTED = { at: 20, length: 17, sha256After: "c".repeat(64) };
+  const INSERTED = {
+    at: 20,
+    length: 17,
+    sha256After: "c".repeat(64),
+    textAfter: "",
+  };
   let leave: (changed: boolean) => void;
 
   beforeEach(() => {

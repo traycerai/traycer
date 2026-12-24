@@ -8,7 +8,16 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import type { EpicEditArtboardResponse } from "@traycer/protocol/host/epic/artboard-edit";
 import type { CreateCommentThreadResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   iframesIn,
@@ -18,27 +27,38 @@ import {
 import {
   answerError,
   answerLost,
+  answerSaved,
   ARTIFACT_ID,
   closeCommentSession,
   EPIC_ID,
+  lostAnswer,
   openCommentSession,
   recordCommentVersion,
   type CommentSession,
   type SentCreate,
 } from "@/lib/comments/__tests__/pending-comment-test-support";
 import { clearCommentEditorRegistryForTests } from "@/lib/comments/comment-editor-registry";
-import { createDeferred } from "@/components/comments/__tests__/comment-submit-test-support";
+import {
+  composerEditorAt,
+  createDeferred,
+  typeIntoEditor,
+} from "@/components/comments/__tests__/comment-submit-test-support";
 import { editInBoardOrder } from "@/lib/comments/board-file-order";
 import { SELECT_AGAIN } from "@/lib/comments/pending-comment-text";
 import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
-import { useCanvasSelectionStore } from "../canvas-selection-store";
+import {
+  useCanvasSelectionStore,
+  type CanvasSelection,
+} from "../canvas-selection-store";
 import {
   BOARD,
   BOARD_HTML,
   openLiveBoards,
+  openTwoSurfaces,
+  sha256,
   type LiveBoards,
 } from "./live-board-test-support";
 import { titleOf } from "./live-board-title";
@@ -79,6 +99,11 @@ function elementAnchor(sent: SentCreate) {
   const { anchor } = sent.request;
   if (anchor?.kind !== "element") throw new Error("not an element comment");
   return anchor;
+}
+
+interface Deferred<T> {
+  readonly resolve: (value: T) => void;
+  readonly reject: (error: Error) => void;
 }
 
 /** The computer holds each answer until the test lets it go. */
@@ -143,17 +168,39 @@ describe("a comment on an element without an id", () => {
     await boards.until(() => expect(session.sends).toHaveLength(1));
   });
 
-  it("keeps the box and its text when the page refuses the id, and sends nothing", async () => {
+  it("is saved the older way when the page's script has copied the element", async () => {
     const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
-    boards.page(BOARD).refused.add("traycer/canvas/stamp-tid");
+    boards.page(BOARD).clone(1);
 
+    await boards.comment(BOARD, 1, "Needs attention");
+    await boards.until(() => expect(session.sends).toHaveLength(1));
+
+    expect(session.edits.map(({ edit }) => edit.kind)).toEqual([
+      "insert-tid-only",
+    ]);
+    const anchor = elementAnchor(session.sends[0]);
+    expect(session.sends[0].request.ids).toBeUndefined();
+    expect(anchor.insert).toBeUndefined();
+    expect(boards.files.text(BOARD)).toBe(
+      `<main><p>One</p><p data-tid="${anchor.elementId}">Two</p></main>`,
+    );
+  });
+
+  it("keeps the box and its text when the page is replaced during the press, and sends nothing", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    boards.page(BOARD).silent.add("traycer/canvas/stamp-tid");
     await boards.press(BOARD, 1, "Needs attention");
+
+    boards.files.write(BOARD, "<main><p>One</p><p>Changed</p></main>");
+    await boards.show(BOARD);
+    await boards.serveReplacement(BOARD);
 
     await boards.until(() =>
       expect(screen.getByRole("alert").textContent).toBe(SELECT_AGAIN),
     );
     expect(screen.getByRole("dialog").textContent).toContain("Needs attention");
     expect(usePendingCommentStore.getState().byEpicId).toEqual({});
+    expect(session.edits).toEqual([]);
     expect(session.sends).toHaveLength(0);
   });
 
@@ -179,12 +226,14 @@ describe("a comment on an element without an id", () => {
     await boards.press(BOARD, 1, "Needs attention");
 
     // The older way asks the computer to write the id first, as its own edit.
-    await boards.until(() => expect(session.edits).toHaveLength(1));
-    expect(session.sends).toHaveLength(0);
-    expect(boards.page(BOARD).elements.map(({ tid }) => tid)).toEqual([
-      null,
-      null,
-    ]);
+    await boards.until(() => expect(session.sends).toHaveLength(1));
+    expect(session.edits).toHaveLength(1);
+    expect(session.sends[0].request.ids).toBeUndefined();
+    const anchor = elementAnchor(session.sends[0]);
+    expect(anchor.insert).toBeUndefined();
+    expect(boards.files.text(BOARD)).toBe(
+      `<main><p>One</p><p data-tid="${anchor.elementId}">Two</p></main>`,
+    );
   });
 });
 
@@ -406,7 +455,7 @@ describe("a lost save the board later refuses", () => {
       ),
     );
     const reopened = draft()?.draftId;
-    boards.pointAt(BOARD, 1);
+    boards.pointAt(BOARD, 2);
     await boards.until(() => expect(draft()?.draftId).not.toBe(reopened));
     fireEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", {
@@ -428,6 +477,383 @@ describe("a lost save the board later refuses", () => {
       `<main><h1>Title</h1><p>One</p><p data-tid="${elementAnchor(sent).elementId}">Two</p></main>`,
     );
     expect(screen.getAllByRole("article")).toHaveLength(1);
+  });
+});
+
+/** `<p><b>…` markup whose first `<b>` cannot take an attribute. */
+const MISNESTED = "<p><b><b><b><b>one</p>two";
+
+describe("an element whose file cannot take an id", () => {
+  it("shows the computer's reason in the box when the text is there at the press", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: MISNESTED });
+
+    await boards.press(BOARD, 1, "Needs attention");
+
+    await boards.until(() =>
+      expect(screen.getByRole("alert").textContent).toBe(
+        "The computer refused: unsafe-context.",
+      ),
+    );
+    expect(screen.getByRole("dialog").textContent).toContain("Needs attention");
+    expect(usePendingCommentStore.getState().byEpicId).toEqual({});
+    expect(session.sends).toHaveLength(0);
+  });
+
+  it("fails without asking for a new pick when the text arrives after the box closed", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: MISNESTED });
+    const read = createDeferred<void>();
+    boards.files.beforeRead = () => read.promise;
+    await boards.comment(BOARD, 1, "Needs attention");
+
+    read.resolve();
+    await boards.until(() =>
+      expect(pinNames()).toEqual([
+        "Open comment 1. The comment could not be saved. Try again.",
+      ]),
+    );
+    expect(boards.page(BOARD).elements[1].tid).toBeNull();
+    expect(session.sends).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    await boards.until(() => expect(screen.getByRole("dialog")).toBeDefined());
+    expect(
+      useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.selectAgain,
+    ).toBe(false);
+  });
+});
+
+describe("an id the file never got", () => {
+  const offsetOfTwo = (text: string): number => text.indexOf("<p>Two");
+
+  /** The canvas's selection on the second element, as a pick leaves it. */
+  function selectSecond(boards: LiveBoards): void {
+    useCanvasSelectionStore.getState().select(boards.selectionOf(BOARD, 1));
+  }
+
+  /** The selection as it is while the page has the comment's id. */
+  function stampedSelection(): CanvasSelection {
+    const { selection } = useCanvasSelectionStore.getState();
+    if (selection?.element.tid === null || selection === null)
+      throw new Error("the selection has no id");
+    return selection;
+  }
+
+  const tidsOnPage = (boards: LiveBoards) =>
+    boards.page(BOARD).elements.map(({ tid }) => tid);
+
+  /** `text` is the file the edit is made on. */
+  async function expectEditByPosition(
+    boards: LiveBoards,
+    text: string,
+    edited: Promise<unknown>,
+  ): Promise<void> {
+    await boards.until(() => expect(session.edits).toHaveLength(1));
+    expect(session.edits[0]).toMatchObject({
+      locator: {
+        kind: "position",
+        startTagOffset: offsetOfTwo(text),
+        tagName: "p",
+      },
+      fallbackTid: null,
+      servedSha256: sha256(text),
+    });
+    await edited;
+  }
+
+  const editOf = (boards: LiveBoards, selection: CanvasSelection) =>
+    boards.edit(selection, { kind: "insert-tid-only" });
+
+  it.each(["after", "before"] as const)(
+    "is not used by an edit made %s the failed read",
+    async (when) => {
+      const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+      const read = createDeferred<void>();
+      boards.files.beforeRead = () => read.promise;
+      selectSecond(boards);
+      await boards.comment(BOARD, 1, "Needs attention");
+      const stamped = stampedSelection();
+      const waiting = when === "before" ? editOf(boards, stamped) : null;
+      await boards.settle();
+      expect(session.edits).toEqual([]);
+
+      read.reject(new Error("offline"));
+      await boards.until(() =>
+        expect(pinNames()).toEqual([
+          "Open comment 1. The page could not be read. Try again.",
+        ]),
+      );
+      if (when === "after") {
+        expect(tidsOnPage(boards)).toEqual([null, null]);
+        expect(
+          useCanvasSelectionStore.getState().selection?.element.tid,
+        ).toBeNull();
+        // A pick the page answered before it lost the id can arrive now.
+        useCanvasSelectionStore.getState().select(stamped);
+      }
+
+      await expectEditByPosition(
+        boards,
+        BOARD_HTML,
+        waiting ?? editOf(boards, stamped),
+      );
+    },
+  );
+
+  it("is written by a comment whose box was open when the first one failed", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    const read = createDeferred<void>();
+    boards.files.beforeRead = () => read.promise;
+    const draft = () => useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
+    await boards.comment(BOARD, 1, "first words");
+    boards.pointAt(BOARD, 1);
+    await boards.until(() => expect(draft()).toBeDefined());
+
+    boards.files.beforeRead = () => Promise.resolve();
+    read.reject(new Error("offline"));
+    await boards.until(() =>
+      expect(boards.page(BOARD).elements[1].tid).toBeNull(),
+    );
+    typeIntoEditor(composerEditorAt(0), "second words");
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: /^Comment/,
+      }),
+    );
+    await boards.until(() => expect(session.sends).toHaveLength(1));
+
+    const anchor = elementAnchor(session.sends[0]);
+    expect(anchor.insert).toBeDefined();
+    expect(boards.files.text(BOARD)).toBe(
+      `<main><p>One</p><p data-tid="${anchor.elementId}">Two</p></main>`,
+    );
+  });
+
+  it.each(["Discard", "Edit"])(
+    "is taken back by %s on a comment queued behind another",
+    async (button) => {
+      const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+      const { held } = holdAnswers(boards);
+      await boards.comment(BOARD, 0, "first words");
+      selectSecond(boards);
+      await boards.comment(BOARD, 1, "second words");
+      const stamped = stampedSelection();
+      // Still saving after 30 s, and never sent: it can be edited.
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      const card = () => screen.getAllByRole("article")[1];
+      await boards.until(() =>
+        expect(
+          within(card()).getByRole("button", { name: button }),
+        ).toBeDefined(),
+      );
+
+      fireEvent.click(within(card()).getByRole("button", { name: button }));
+
+      await boards.settle();
+      expect(tidsOnPage(boards)[1]).toBeNull();
+      expect(
+        useCanvasSelectionStore.getState().selection?.element.tid,
+      ).toBeNull();
+      held[0]();
+      await boards.settle();
+      expect(session.sends).toHaveLength(1);
+      const afterFirst = boards.files.text(BOARD);
+      await expectEditByPosition(boards, afterFirst, editOf(boards, stamped));
+    },
+  );
+});
+
+describe("a comment on an element whose id was just adopted", () => {
+  it("is one card and one pin before its answer, after it, and once listed", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    const { held } = holdAnswers(boards);
+    const count = () =>
+      `${document.querySelectorAll('[data-slot="comment-thread-card"]').length} card, ${pinNames().length} pin`;
+    await boards.comment(BOARD, 1, "Needs attention");
+    await boards.until(() => expect(count()).toBe("1 card, 1 pin"));
+    const pending = usePendingCommentStore.getState().byEpicId[EPIC_ID];
+    const [{ thread }] = Object.values(pending ?? {});
+    const shown: string[] = [];
+    const observer = new MutationObserver(() => shown.push(count()));
+    observer.observe(document.body, { childList: true, subtree: true });
+    onTestFinished(() => observer.disconnect());
+
+    /** Time passes with the page answering, as a measurement expects. */
+    const pass = async (ms: number) => {
+      for (let passed = 0; passed < ms; passed += 100) {
+        await act(() => vi.advanceTimersByTimeAsync(100));
+        await boards.settle();
+      }
+    };
+
+    held[0]();
+    await pass(500);
+    session.list = () => ({ threads: [thread] });
+    await pass(10_500);
+
+    expect(usePendingCommentStore.getState().byEpicId).toEqual({});
+    expect(new Set([...shown, count()])).toEqual(new Set(["1 card, 1 pin"]));
+  });
+});
+
+describe("two tiles of one canvas", () => {
+  it("saves a comment from the tile whose page is behind the file", async () => {
+    const [first, second] = await openTwoSurfaces(session, {
+      [BOARD]: BOARD_HTML,
+    });
+    await first.comment(BOARD, 0, "first words");
+    await first.until(() => expect(session.sends).toHaveLength(1));
+    await first.settle();
+    const between = first.files.text(BOARD);
+
+    await second.comment(BOARD, 1, "second words");
+    await second.until(() => expect(session.sends).toHaveLength(2));
+    await second.settle();
+
+    const [one, two] = session.sends.map(elementAnchor);
+    expect(two.insert).toMatchObject({
+      servedSha256: sha256(between),
+      startTagOffset: between.indexOf("<p>Two"),
+    });
+    expect(second.files.text(BOARD)).toBe(
+      `<main><p data-tid="${one.elementId}">One</p><p data-tid="${two.elementId}">Two</p></main>`,
+    );
+  });
+});
+
+describe("a press that waits on an element edit", () => {
+  const changedByEdit = "<main><p>One</p><p>Edited</p></main>";
+
+  /** Sends an edit the computer answers when told, then presses Comment. */
+  async function pressDuringEdit() {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    const answer = createDeferred<EpicEditArtboardResponse>();
+    session.editAnswer = () => answer.promise;
+    const edited = boards
+      .edit(boards.selectionOf(BOARD, 0), { kind: "insert-tid-only" })
+      .catch(() => null);
+    await boards.until(() => expect(session.edits).toHaveLength(1));
+    await boards.press(BOARD, 1, "Needs attention");
+    const draft = () => useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
+    expect(draft()?.submitting).toBe(true);
+    return { boards, answer, edited, draft };
+  }
+
+  it.each([
+    {
+      how: "accepted-pending",
+      end: (answer: Deferred<EpicEditArtboardResponse>) =>
+        answer.resolve({ ok: false, reason: "accepted-pending", detail: "" }),
+    },
+    {
+      how: "outcome-unknown",
+      end: (answer: Deferred<EpicEditArtboardResponse>) =>
+        answer.resolve({ ok: false, reason: "outcome-unknown", detail: "" }),
+    },
+    {
+      how: "a lost answer",
+      end: (answer: Deferred<EpicEditArtboardResponse>) =>
+        answer.reject(lostAnswer()),
+    },
+  ])(
+    "asks for a new pick once the edited page is on screen, after $how",
+    async ({ end }) => {
+      const { boards, answer, edited, draft } = await pressDuringEdit();
+
+      end(answer);
+      await edited;
+      await boards.settle();
+      expect(draft()?.submitting).toBe(true);
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      boards.files.write(BOARD, changedByEdit);
+      await boards.show(BOARD);
+      await boards.serveReplacement(BOARD);
+
+      await boards.until(() =>
+        expect(screen.getByRole("alert").textContent).toBe(SELECT_AGAIN),
+      );
+      expect(usePendingCommentStore.getState().byEpicId).toEqual({});
+    },
+  );
+
+  it("goes ahead on the same page after a plain refusal", async () => {
+    const { boards, answer, edited, draft } = await pressDuringEdit();
+
+    answer.resolve({ ok: false, reason: "stale", detail: "" });
+    await edited;
+
+    await boards.until(() => expect(draft()).toBeUndefined());
+    await boards.until(() => expect(session.sends).toHaveLength(1));
+    expect(framesOf(BOARD)).toHaveLength(1);
+  });
+
+  it("goes ahead at once when a Retry succeeds without writing the board", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    session.answer = () => ({ threadId: "other", commentId: "other" });
+    await boards.comment(BOARD, 0, "first words");
+    await boards.until(() =>
+      expect(screen.getByRole("button", { name: "Retry" })).toBeDefined(),
+    );
+    await boards.until(() => expect(framesOf(BOARD)).toHaveLength(2));
+    await boards.serveReplacement(BOARD);
+    const held = createDeferred<CreateCommentThreadResponse>();
+    session.answer = () => held.promise;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await boards.until(() => expect(session.sends).toHaveLength(2));
+    await boards.press(BOARD, 1, "second words");
+    const draft = () => useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
+    expect(draft()?.submitting).toBe(true);
+
+    held.resolve(answerSaved(session.sends[1].request));
+
+    // No timer is advanced: nothing here waits for a new page.
+    await boards.until(() => expect(draft()).toBeUndefined());
+  });
+});
+
+describe("the send that asks whether a saved comment was deleted", () => {
+  it.each(["list already on screen", "list shown later"])(
+    "repeats the first send's insert, with a %s",
+    async (list) => {
+      const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+      await boards.comment(BOARD, 1, "Needs attention");
+      await boards.until(() => expect(session.sends).toHaveLength(1));
+      await boards.settle();
+      if (list === "list shown later") session.list = () => ({ threads: [] });
+
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      await boards.until(() => expect(session.sends).toHaveLength(2));
+
+      const [first, again] = session.sends;
+      expect(elementAnchor(again).insert).toBeDefined();
+      expect(again.request).toEqual(first.request);
+    },
+  );
+});
+
+describe("a comment and an element edit on one board", () => {
+  it("sends the edit after the comment, on the element at its new offset", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    const { held } = holdAnswers(boards);
+    const second = boards.selectionOf(BOARD, 1);
+    await boards.comment(BOARD, 0, "Needs attention");
+    await boards.until(() => expect(session.sends).toHaveLength(1));
+
+    const edited = boards.edit(second, {
+      kind: "set-attribute",
+      name: "class",
+      value: "edited",
+    });
+    await boards.settle();
+    expect(session.edits).toEqual([]);
+    held[0]();
+    await boards.until(() => expect(session.edits).toHaveLength(1));
+    await edited;
+
+    const { elementId } = elementAnchor(session.sends[0]);
+    expect(boards.files.text(BOARD)).toBe(
+      `<main><p data-tid="${elementId}">One</p><p class="edited">Two</p></main>`,
+    );
   });
 });
 

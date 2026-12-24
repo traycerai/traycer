@@ -4,8 +4,13 @@
 import { createHash } from "node:crypto";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { expect, vi } from "vitest";
-import { insertTid } from "@traycer/html-source";
+import { expect, onTestFinished, vi } from "vitest";
+import { insertTid, setAttribute } from "@traycer/html-source";
+import type {
+  ArtboardEdit,
+  EpicEditArtboardRequest,
+  EpicEditArtboardResponse,
+} from "@traycer/protocol/host/epic/artboard-edit";
 import type { RpcErrorCode } from "@traycer/protocol/framework/versioned-rpc-types";
 import type {
   CreateCommentThreadAnchor,
@@ -15,7 +20,6 @@ import type {
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import {
-  onScreen,
   pageIn,
   runnerHost,
   type PageRequest,
@@ -33,7 +37,7 @@ import {
   HOST_ID,
   type CommentSession,
 } from "@/lib/comments/__tests__/pending-comment-test-support";
-import { createAppQueryClient } from "@/lib/query-client";
+import { queryClient } from "@/lib/query-client";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
@@ -42,10 +46,14 @@ import {
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import type { CanvasFrameEvents } from "../canvas-frame";
+import type { CanvasSelection } from "../canvas-selection-store";
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { canvasElement } from "./canvas-edit-test-support";
-import { LiveBoardStage } from "./live-board-stage";
-import { titleOf } from "./live-board-title";
+import {
+  EditProbe,
+  LiveBoardStage,
+  type ArtboardEditSend,
+} from "./live-board-stage";
 
 export const BOARD = "boards/a.html";
 /** A board whose elements have no ids yet. */
@@ -118,6 +126,33 @@ export class BoardFiles {
 
   private readonly threads = new Map<string, CreateCommentThreadResponse>();
 
+  /** What the computer does with an element edit. */
+  readonly edit = (
+    request: EpicEditArtboardRequest,
+  ): EpicEditArtboardResponse => {
+    const { boardPath, servedSha256, locator, edit } = request;
+    const text = this.text(boardPath);
+    if (locator.kind === "position" && sha256(text) !== servedSha256)
+      return { ok: false, reason: "stale", detail: "The artboard changed." };
+    const tid = crypto.randomUUID();
+    const result =
+      edit.kind === "set-attribute"
+        ? setAttribute(text, locator, edit.name, edit.value)
+        : insertTid(text, locator, tid);
+    if (!result.ok)
+      return {
+        ok: false,
+        reason: result.reason,
+        detail: `The computer refused: ${result.reason}.`,
+      };
+    return {
+      ok: true,
+      tid: result.element.effectiveTid ?? tid,
+      sha256After: this.write(boardPath, result.text),
+      splices: result.splices,
+    };
+  };
+
   /** Writes the anchor's id into its board, as strictly as the computer. */
   private insert(
     request: CreateCommentThreadRequest,
@@ -148,7 +183,7 @@ export class BoardFiles {
       ids === undefined ? undefined : this.threads.get(ids.threadId);
     if (stored !== undefined) return stored;
     let saved: CreateCommentThreadResponse = {
-      threadId: ids?.threadId ?? "",
+      threadId: ids?.threadId ?? "thread-without-ids",
       commentId: ids?.commentId ?? "",
     };
     if (
@@ -173,6 +208,7 @@ function refuse(
 interface PageElement {
   marker: number;
   tid: string | null;
+  readonly tagName: string;
 }
 
 /** A board's page: the elements of the file it was served, and their markers. */
@@ -180,6 +216,8 @@ export class LivePage {
   readonly elements: PageElement[];
   /** The page answers these that it did not do them. */
   readonly refused = new Set<string>();
+  /** The page never answers these. */
+  readonly silent = new Set<string>();
   private handled: number;
 
   constructor(
@@ -187,8 +225,12 @@ export class LivePage {
     html: string,
   ) {
     this.elements = Array.from(
-      html.matchAll(/<p(?: data-tid="([^"]*)")?>/g),
-      (match) => ({ marker: match.index, tid: match.at(1) ?? null }),
+      html.matchAll(/<(p|b|h1)(?: data-tid="([^"]*)")?(?: [^>]*)?>/g),
+      (match) => ({
+        marker: match.index,
+        tid: match.at(2) ?? null,
+        tagName: match[1],
+      }),
     );
     this.handled = served.requests.length;
   }
@@ -201,12 +243,19 @@ export class LivePage {
     }
   }
 
+  /** The page's script copies an element, its marker with it. */
+  clone(index: number): void {
+    this.elements.push({ ...this.elements[index] });
+  }
+
+  /** As in the page's own script, two matches are none. */
   private find(params: Record<string, unknown>): PageElement | undefined {
-    return this.elements.find((element) =>
+    const found = this.elements.filter((element) =>
       typeof params.tid === "string" && params.marker === undefined
         ? element.tid === params.tid
         : element.marker === params.marker,
     );
+    return found.length === 1 ? found[0] : undefined;
   }
 
   private describe(element: PageElement | undefined) {
@@ -214,6 +263,7 @@ export class LivePage {
     return canvasElement({
       marker: element.marker,
       tid: element.tid,
+      tagName: element.tagName,
       box: this.box(element),
     });
   }
@@ -236,12 +286,15 @@ export class LivePage {
         return { box: element === undefined ? null : this.box(element) };
       }
       case "traycer/canvas/stamp-tid": {
-        const element = this.elements.find(
-          ({ marker }) => marker === params.marker,
-        );
+        const element = this.find({ marker: params.marker });
         if (element === undefined) return { stamped: false };
         element.tid = String(params.tid);
         return { stamped: true };
+      }
+      case "traycer/canvas/unstamp-tid": {
+        for (const element of this.elements)
+          if (element.tid === params.tid) element.tid = null;
+        return { unstamped: true };
       }
       case "traycer/canvas/shift-markers": {
         for (const element of this.elements)
@@ -255,6 +308,7 @@ export class LivePage {
   }
 
   private answer({ id, method, params }: PageRequest): void {
+    if (this.silent.has(method)) return;
     if (method === "ping") {
       this.served.reply(id);
       return;
@@ -290,6 +344,13 @@ export interface LiveBoards {
     index: number,
     text: string,
   ) => Promise<void>;
+  /** The element as a pick on the board's file as it is now selects it. */
+  readonly selectionOf: (path: string, index: number) => CanvasSelection;
+  /** An element edit through the app's edit hook. */
+  readonly edit: (
+    selection: CanvasSelection,
+    edit: ArtboardEdit,
+  ) => Promise<EpicEditArtboardResponse>;
 }
 
 /** Mounts one board per path, each with its page served. */
@@ -297,6 +358,27 @@ export async function openLiveBoards(
   session: CommentSession,
   boards: Readonly<Record<string, string>>,
 ): Promise<LiveBoards> {
+  const [only] = await openSurfaces(session, boards, ["tile-1"]);
+  return only;
+}
+
+/** The same boards in two tiles, each with pages of its own. */
+export async function openTwoSurfaces(
+  session: CommentSession,
+  boards: Readonly<Record<string, string>>,
+): Promise<readonly [LiveBoards, LiveBoards]> {
+  const [first, second] = await openSurfaces(session, boards, [
+    "tile-1",
+    "tile-2",
+  ]);
+  return [first, second];
+}
+
+async function openSurfaces(
+  session: CommentSession,
+  boards: Readonly<Record<string, string>>,
+  tiles: readonly string[],
+): Promise<LiveBoards[]> {
   // Without layout every box is zero-sized and no pin is placed.
   vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
   vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
@@ -305,6 +387,7 @@ export async function openLiveBoards(
   );
   const files = new BoardFiles();
   session.answer = files.save;
+  session.editAnswer = files.edit;
   const heads = new Map(
     Object.entries(boards).map(([path, text]) => [
       path,
@@ -312,56 +395,71 @@ export async function openLiveBoards(
     ]),
   );
   const pages = new Map<string, LivePage>();
+  const pageKey = (tile: string, path: string): string => `${tile} ${path}`;
   const host = runnerHost();
-  const queryClient = createAppQueryClient();
-  let events: CanvasFrameEvents | null = null;
-  const onEvents = (next: CanvasFrameEvents): void => {
-    events = next;
+  // The sender reads lists again in the app's own client.
+  onTestFinished(() => queryClient.clear());
+  const events = new Map<string, CanvasFrameEvents>();
+  const onEvents = new Map(
+    tiles.map((tile) => [
+      tile,
+      (next: CanvasFrameEvents): void => {
+        events.set(tile, next);
+      },
+    ]),
+  );
+  let sendEdit: ArtboardEditSend | null = null;
+  const onSend = (next: ArtboardEditSend): void => {
+    sendEdit = next;
   };
-  const tree = (paths: readonly string[]) => (
+  const paths = Object.keys(boards);
+  const tree = (shown: ReadonlyMap<string, readonly string[]>) => (
     <QueryClientProvider client={queryClient}>
       <RunnerHostContext.Provider value={host}>
         <EpicSessionContext.Provider
           value={getOpenEpicRegistry().peek(EPIC_ID)}
         >
           <EpicSessionHostClientContext.Provider value={session.client}>
-            <CanvasSelectionProvider
+            {tiles.map((tile) => (
+              <div key={tile} data-surface={tile}>
+                <CanvasSelectionProvider
+                  epicId={EPIC_ID}
+                  artifactId={ARTIFACT_ID}
+                  artifactTitle="Canvas"
+                  artifactType="canvas"
+                  hostId={HOST_ID}
+                  viewTabId="tab-1"
+                  draftOwner={tile}
+                >
+                  <LiveBoardStage
+                    paths={shown.get(tile) ?? []}
+                    sourceOf={(path) =>
+                      files.source(path, heads.get(path) ?? "")
+                    }
+                    onEvents={onEvents.get(tile) ?? (() => undefined)}
+                  />
+                </CanvasSelectionProvider>
+              </div>
+            ))}
+            <EditProbe onSend={onSend} />
+            <CommentSidebar
               epicId={EPIC_ID}
-              artifactId={ARTIFACT_ID}
-              artifactTitle="Canvas"
+              hostClient={session.client}
               artifactType="canvas"
-              hostId={HOST_ID}
-              viewTabId="tab-1"
-              draftOwner="tile-1"
-            >
-              <LiveBoardStage
-                paths={paths}
-                sourceOf={(path) => files.source(path, heads.get(path) ?? "")}
-                onEvents={onEvents}
-              />
-              <CommentSidebar
-                epicId={EPIC_ID}
-                hostClient={session.client}
-                artifactType="canvas"
-                artifactId={ARTIFACT_ID}
-                laneThreads={null}
-                laneDroppedAt={null}
-                commentRoomAvailability={{ kind: "available" }}
-                anchorPositions={{ positions: new Map() }}
-                currentUserId="viewer"
-                canModerate
-                onActivateThread={() => undefined}
-              />
-            </CanvasSelectionProvider>
+              artifactId={ARTIFACT_ID}
+              laneThreads={null}
+              laneDroppedAt={null}
+              commentRoomAvailability={{ kind: "available" }}
+              anchorPositions={{ positions: new Map() }}
+              currentUserId="viewer"
+              canModerate
+              onActivateThread={() => undefined}
+            />
           </EpicSessionHostClientContext.Provider>
         </EpicSessionContext.Provider>
       </RunnerHostContext.Provider>
     </QueryClientProvider>
   );
-  const currentEvents = (): CanvasFrameEvents => {
-    if (events === null) throw new Error("the provider gave no frame events");
-    return events;
-  };
   const settle = async (): Promise<void> => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
@@ -377,88 +475,122 @@ export async function openLiveBoards(
       { interval: 5 },
     );
   };
-  const paths = Object.keys(boards);
-  const view = render(tree([]));
+  const boardOf = (tile: string, path: string): Element => {
+    const board = document.querySelector(
+      `[data-surface="${tile}"] [data-board="${path}"]`,
+    );
+    if (board === null) throw new Error(`no board ${path} in ${tile}`);
+    return board;
+  };
+  const shown = new Map<string, readonly string[]>();
+  const view = render(tree(shown));
   // One board at a time: a page is proven by the newest mount's nonce.
-  for (const [index, path] of paths.entries()) {
-    view.rerender(tree(paths.slice(0, index + 1)));
-    await settle();
-    const served = pageIn(onScreen(titleOf(path)));
-    await served.serve();
-    pages.set(path, new LivePage(served, files.text(path)));
+  for (const tile of tiles) {
+    for (const [index, path] of paths.entries()) {
+      shown.set(tile, paths.slice(0, index + 1));
+      view.rerender(tree(shown));
+      await settle();
+      const frame = boardOf(tile, path).querySelector("iframe[title]");
+      if (!(frame instanceof HTMLIFrameElement))
+        throw new Error(`no page of ${path}`);
+      const served = pageIn(frame);
+      await served.serve();
+      pages.set(pageKey(tile, path), new LivePage(served, files.text(path)));
+    }
   }
-  act(() => {
-    currentEvents().onCanvasView?.({
-      tool: "comment",
-      play: false,
-      playedBoard: null,
-      commenting: true,
-      setCommenting: () => undefined,
-      order: paths,
-      sourceForBoard: (path) => files.source(path, heads.get(path) ?? ""),
-      revealBoard: () => true,
-      revealCanvasPoint: () => true,
-      clearNodeSelection: () => undefined,
-    });
-  });
-  const page = (path: string): LivePage => {
-    const found = pages.get(path);
-    if (found === undefined) throw new Error(`no page for ${path}`);
+  const eventsOf = (tile: string): CanvasFrameEvents => {
+    const found = events.get(tile);
+    if (found === undefined) throw new Error("no frame events");
     return found;
   };
-  const pointAt = (path: string, index: number): void => {
+  for (const tile of tiles)
     act(() => {
-      currentEvents().onEditPointer(path, { x: index * 100, y: 0 });
+      eventsOf(tile).onCanvasView?.({
+        tool: "comment",
+        play: false,
+        playedBoard: null,
+        commenting: true,
+        setCommenting: () => undefined,
+        order: paths,
+        sourceForBoard: (path) => files.source(path, heads.get(path) ?? ""),
+        revealBoard: () => true,
+        revealCanvasPoint: () => true,
+        clearNodeSelection: () => undefined,
+      });
     });
-  };
-  const pick = async (path: string, index: number): Promise<void> => {
-    pointAt(path, index);
-    await until(() => expect(screen.getByRole("dialog")).toBeDefined());
-  };
-  const press = async (
-    path: string,
-    index: number,
-    text: string,
-  ): Promise<void> => {
-    await pick(path, index);
-    typeIntoEditor(composerEditorAt(0), text);
-    fireEvent.click(
-      within(screen.getByRole("dialog")).getByRole("button", {
-        name: /^Comment/,
-      }),
-    );
-  };
-  const serveReplacement = async (path: string): Promise<void> => {
-    const board = document.querySelector(`[data-board="${path}"]`);
-    const waiting = Array.from(board?.querySelectorAll("iframe") ?? []).find(
-      (frame) => !frame.hasAttribute("title"),
-    );
-    if (waiting === undefined) throw new Error(`${path} is not being replaced`);
-    const served = pageIn(waiting);
-    await served.serve();
-    pages.set(path, new LivePage(served, files.text(path)));
-    await settle();
-  };
-  return {
-    pointAt,
-    press,
-    serveReplacement,
-    files,
-    page,
-    settle,
-    until,
-    show: async (path) => {
-      heads.set(path, sha256(files.text(path)));
-      view.rerender(tree(paths));
-      await settle();
-    },
-    comment: async (path, index, text) => {
-      await press(path, index, text);
-      await until(() =>
-        expect(
-          useAnchoredDraftStore.getState().byEpicId[EPIC_ID],
-        ).toBeUndefined(),
+  const surface = (tile: string): LiveBoards => {
+    const page = (path: string): LivePage => {
+      const found = pages.get(pageKey(tile, path));
+      if (found === undefined) throw new Error(`no page for ${path}`);
+      return found;
+    };
+    const pointAt = (path: string, index: number): void => {
+      act(() => {
+        eventsOf(tile).onEditPointer(path, { x: index * 100, y: 0 });
+      });
+    };
+    const press = async (
+      path: string,
+      index: number,
+      text: string,
+    ): Promise<void> => {
+      pointAt(path, index);
+      await until(() => expect(screen.getByRole("dialog")).toBeDefined());
+      typeIntoEditor(composerEditorAt(0), text);
+      fireEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: /^Comment/,
+        }),
       );
-    },
+    };
+    const serveReplacement = async (path: string): Promise<void> => {
+      const waiting = Array.from(
+        boardOf(tile, path).querySelectorAll("iframe"),
+      ).find((frame) => !frame.hasAttribute("title"));
+      if (waiting === undefined)
+        throw new Error(`${path} is not being replaced`);
+      const served = pageIn(waiting);
+      await served.serve();
+      pages.set(pageKey(tile, path), new LivePage(served, files.text(path)));
+      await settle();
+    };
+    return {
+      pointAt,
+      press,
+      serveReplacement,
+      files,
+      page,
+      settle,
+      until,
+      show: async (path) => {
+        heads.set(path, sha256(files.text(path)));
+        view.rerender(tree(shown));
+        await settle();
+      },
+      comment: async (path, index, text) => {
+        await press(path, index, text);
+        await until(() =>
+          expect(
+            useAnchoredDraftStore.getState().byEpicId[EPIC_ID],
+          ).toBeUndefined(),
+        );
+      },
+      selectionOf: (path, index) => {
+        const { marker, tid, tagName } = page(path).elements[index];
+        return {
+          artifactId: ARTIFACT_ID,
+          boardPath: path,
+          page: null,
+          servedSha256: sha256(files.text(path)),
+          element: canvasElement({ marker, tid, tagName }),
+          textRange: null,
+        };
+      },
+      edit: (selection, edit) => {
+        if (sendEdit === null) throw new Error("no edit hook");
+        return sendEdit({ selection, edit });
+      },
+    };
   };
+  return tiles.map(surface);
 }
