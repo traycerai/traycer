@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
+  boxSandboxOf,
+  footerReplacesBox,
   resolveChatSandbox,
+  sandboxSendRefusal,
   type ChatSandboxState,
   type ChatSandboxViewer,
   type SandboxMovingState,
@@ -20,6 +23,7 @@ const ROLES: ReadonlyArray<readonly [string, ChatSandboxViewer]> = [
       reachable: false,
       ownedByViewer: true,
       environmentOwned: false,
+      startAsked: false,
     },
   ],
   [
@@ -28,6 +32,7 @@ const ROLES: ReadonlyArray<readonly [string, ChatSandboxViewer]> = [
       reachable: false,
       ownedByViewer: false,
       environmentOwned: true,
+      startAsked: false,
     },
   ],
   [
@@ -36,9 +41,33 @@ const ROLES: ReadonlyArray<readonly [string, ChatSandboxViewer]> = [
       reachable: false,
       ownedByViewer: false,
       environmentOwned: false,
+      startAsked: false,
     },
   ],
 ];
+
+const PERSONAL = { kind: "personal" } as const;
+
+function roleOf(role: string): ChatSandboxViewer {
+  const viewer = ROLES.find(([name]) => name === role)?.[1];
+  if (viewer === undefined) throw new Error(`no role ${role}`);
+  return viewer;
+}
+
+function moving(
+  state: SandboxMovingState,
+  configuration: Extract<
+    ChatSandboxState,
+    { readonly kind: "moving" }
+  >["configuration"],
+): ChatSandboxState {
+  return {
+    kind: "moving",
+    sandbox: { ...SANDBOX, state },
+    state,
+    configuration,
+  };
+}
 
 function resting(
   configuration: Extract<
@@ -72,21 +101,74 @@ describe("resolveChatSandbox", () => {
 
   it.each([
     ["creating", "Creating e2e-sbx-p1 · pending"],
-    ["starting", "Starting e2e-sbx-p1 · pending"],
-    ["resuming", "Resuming e2e-sbx-p1 · pending"],
-    ["suspending", "Suspending e2e-sbx-p1 · pending"],
-    ["stopping", "Stopping e2e-sbx-p1 · pending"],
     ["destroying", "Destroying e2e-sbx-p1 · pending"],
   ] as const satisfies ReadonlyArray<readonly [SandboxMovingState, string]>)(
-    "says a %s sandbox as its row does, in the composer's place",
+    "says a %s sandbox as its row does, in the composer's place, to everybody",
     (state, text) => {
+      for (const [, viewer] of ROLES) {
+        const view = resolveChatSandbox(moving(state, PERSONAL), viewer);
+
+        expect(view.line).toMatchObject({ place: "slot", text });
+        expect(view.composer).toEqual({ kind: "line" });
+      }
+    },
+  );
+
+  it.each([
+    ["starting", "Starting e2e-sbx-p1 · pending", "awake"],
+    ["resuming", "Resuming e2e-sbx-p1 · pending", "awake"],
+    ["suspending", "Suspending e2e-sbx-p1 · pending", "settled"],
+    ["stopping", "Stopping e2e-sbx-p1 · pending", "settled"],
+  ] as const satisfies ReadonlyArray<
+    readonly [SandboxMovingState, string, string]
+  >)(
+    "keeps the box over a %s sandbox for whoever may wake it, with its row's words under the chat",
+    (state, text, until) => {
+      for (const role of ["owner", "team member"]) {
+        const view = resolveChatSandbox(moving(state, PERSONAL), roleOf(role));
+
+        expect(view.line).toMatchObject({ place: "footer", text });
+        expect(view.composer).toMatchObject({
+          kind: "waiting",
+          sandbox: { configuration: PERSONAL, until },
+        });
+        expect(footerReplacesBox(view)).toBe(false);
+      }
+    },
+  );
+
+  it.each(["starting", "resuming", "suspending", "stopping"] as const)(
+    "says a %s sandbox in the box's place to a viewer, and to anybody before its payer is known",
+    (state) => {
+      const unwoken = resolveChatSandbox(
+        moving(state, PERSONAL),
+        roleOf("collaborator"),
+      );
+      const unpaid = resolveChatSandbox(moving(state, null), roleOf("owner"));
+
+      for (const view of [unwoken, unpaid]) {
+        expect(view.line).toMatchObject({ place: "slot" });
+        expect(view.composer).toEqual({ kind: "line" });
+      }
+    },
+  );
+
+  it.each([
+    [false, "waiting"],
+    [true, "wake"],
+  ] as const)(
+    "waits on a resting sandbox with a start just asked (frozen: %s gives the %s composer)",
+    (frozen, composer) => {
       const view = resolveChatSandbox(
-        { kind: "moving", sandbox: { ...SANDBOX, state }, state },
-        ROLES[0][1],
+        {
+          kind: "resting",
+          sandbox: { ...SANDBOX, state: "suspended", frozen },
+          configuration: PERSONAL,
+        },
+        { ...roleOf("owner"), startAsked: true },
       );
 
-      expect(view.line).toMatchObject({ place: "slot", text });
-      expect(view.composer).toEqual({ kind: "line" });
+      expect(view.composer.kind).toBe(composer);
     },
   );
 
@@ -138,10 +220,7 @@ describe("resolveChatSandbox", () => {
   ] as const)(
     "puts a resting sandbox with its configuration in the footer, and gives the %s the %s composer",
     (role, composer) => {
-      const viewer = ROLES.find(([name]) => name === role)?.[1];
-      if (viewer === undefined) throw new Error(`no role ${role}`);
-
-      const view = resolveChatSandbox(resting({ kind: "personal" }), viewer);
+      const view = resolveChatSandbox(resting(PERSONAL), roleOf(role));
 
       expect(view.line).toMatchObject({
         place: "footer",
@@ -150,4 +229,48 @@ describe("resolveChatSandbox", () => {
       expect(view.composer.kind).toBe(composer);
     },
   );
+
+  it.each([
+    ["resuming", "none", "You can send once e2e-sbx-p1 is awake."],
+    [
+      "suspending",
+      "none",
+      "e2e-sbx-p1 is suspending. You can send again in a moment.",
+    ],
+    [
+      "stopping",
+      "none",
+      "e2e-sbx-p1 is stopping. You can send again in a moment.",
+    ],
+  ] as const)(
+    "refuses Send over a %s sandbox, saying when it comes back",
+    (state, held, sentence) => {
+      const view = resolveChatSandbox(moving(state, PERSONAL), roleOf("owner"));
+
+      expect(sandboxSendRefusal(boxSandboxOf(view), held)).toBe(sentence);
+    },
+  );
+
+  it.each([
+    ["none", null],
+    [
+      "starting",
+      "Your last message is still waiting. See its line in the chat.",
+    ],
+    [
+      "waiting",
+      "Your last message is still waiting. See its line in the chat.",
+    ],
+  ] as const)(
+    "over a sleeping sandbox with a held message %s, says %s",
+    (held, sentence) => {
+      const view = resolveChatSandbox(resting(PERSONAL), roleOf("owner"));
+
+      expect(sandboxSendRefusal(boxSandboxOf(view), held)).toBe(sentence);
+    },
+  );
+
+  it("refuses nothing where no box stands over a sandbox", () => {
+    expect(sandboxSendRefusal(undefined, "waiting")).toBeNull();
+  });
 });

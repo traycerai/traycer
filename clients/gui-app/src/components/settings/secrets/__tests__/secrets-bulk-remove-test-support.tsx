@@ -47,8 +47,19 @@ export function boxOf(name: string): HTMLElement {
   return within(rowOf(name)).getByRole("checkbox", { name: `Select ${name}` });
 }
 
+/** The header's Select, which starts selecting. */
+export function selectButton(): HTMLElement {
+  return screen.getByRole("button", { name: "Select secrets" });
+}
+
+/** The header's Select all, there only while the list is being selected from. */
 export function selectAll(): HTMLElement {
-  return screen.getByRole("checkbox", { name: "Select all secrets" });
+  return screen.getByTestId("secrets-select-all");
+}
+
+/** Whether the row's box is drawn without a pointer or the focus on it. */
+export function boxShows(name: string): boolean {
+  return !boxOf(name).classList.contains("opacity-0");
 }
 
 export function isChecked(box: HTMLElement): boolean {

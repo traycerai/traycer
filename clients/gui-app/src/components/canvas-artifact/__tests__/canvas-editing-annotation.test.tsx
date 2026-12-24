@@ -33,6 +33,8 @@ import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { CanvasEditingOverlay } from "../canvas-editing-overlay";
+import { CanvasFrameRegistry } from "../canvas-frame-registry";
+import { CanvasSelectionOverlay } from "../canvas-selection-overlay";
 import { LiveBoardRevisions } from "../live-board-revisions";
 import {
   useCanvasSelectionStore,
@@ -135,6 +137,8 @@ const readSpan: ArtifactReadSpan = (_hash, offset, length, signal) => {
 
 /** The stage the action bar portals into: the pane the frame sits in. */
 let stage: HTMLElement | null = null;
+/** What the mounted overlay reads its board and the canvas view from. */
+let registry = new CanvasFrameRegistry();
 
 /** The main part of the button, which names the one bot the task holds. */
 const SEND_TO_CHAT_ONE = { name: /^Send to\s*Chat one$/ };
@@ -169,7 +173,7 @@ function mountOverlayOver(chats: ReadonlyArray<ChatProjection>) {
       useCanvasSelectionStore.getState().selection?.element ?? null,
     ),
   );
-  const registry = registryServing(bridge, SHA);
+  registry = registryServing(bridge, SHA);
   // The overlay measures the frame it sits over, and the action bar portals
   // into the pane around it, so the frame must live in one.
   stage = document.createElement("div");
@@ -411,6 +415,91 @@ describe("a selected range's action bar", () => {
     });
     expect(bar()?.classList.contains("invisible")).toBe(false);
     expect(screen.getByRole("button", SEND_TO_CHAT_ONE)).toBeDefined();
+  });
+});
+
+describe("a change that only the registry tells", () => {
+  const sendTo = (): HTMLElement | null =>
+    screen.queryByRole("button", SEND_TO_CHAT_ONE);
+
+  it("takes the action bar away while comment mode is on", async () => {
+    mountOverlay();
+    select(LITERAL);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    const setCommenting = (commenting: boolean): void =>
+      act(() =>
+        registry.setView({
+          tool: commenting ? "comment" : "select",
+          play: false,
+          playedBoard: null,
+          commenting,
+          setCommenting: () => undefined,
+          order: [BOARD_PATH],
+          drawn: { pages: [""], boards: [] },
+          sourceForBoard: () => null,
+          revealBoard: () => true,
+          notePages: new Map(),
+          placedNotesOn: () => new Map(),
+          revealCanvasPin: () => true,
+          clearNodeSelection: () => undefined,
+        }),
+      );
+
+    setCommenting(true);
+    expect(sendTo()).toBeNull();
+
+    setCommenting(false);
+    expect(sendTo()).not.toBeNull();
+  });
+
+  it("takes the action bar away while the board's text is retyped", async () => {
+    const bridge = mountOverlay();
+    select(LITERAL);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+
+    act(() =>
+      registry.update(BOARD_PATH, {
+        retype: {
+          id: "retype-1",
+          generation: useCanvasSelectionStore.getState().generation,
+          sha256: SHA,
+          bridge,
+          element: LITERAL.element,
+        },
+      }),
+    );
+    expect(sendTo()).toBeNull();
+
+    act(() => registry.update(BOARD_PATH, { retype: null }));
+    expect(sendTo()).not.toBeNull();
+  });
+
+  it("outlines the selection once the board's frame is there", () => {
+    registry = new CanvasFrameRegistry();
+    select(LITERAL);
+    // On its own: under the editing overlay, that one's draws would hide it.
+    render(
+      <CanvasSelectionOverlay
+        scope={SCOPE}
+        boardPath={BOARD_PATH}
+        registry={registry}
+        hideAction
+        pointerInPage={false}
+        onPick={() => undefined}
+        onRetire={() => undefined}
+        onEscape={() => undefined}
+        onSelectParent={null}
+      />,
+    );
+    const outline = (): Element | null =>
+      document.querySelector("[data-canvas-selection-outline]");
+    expect(outline()).toBeNull();
+
+    const frame = document.createElement("iframe");
+    Object.defineProperty(frame, "clientWidth", { value: 640 });
+    Object.defineProperty(frame, "clientHeight", { value: 360 });
+    act(() => registry.update(BOARD_PATH, { frame }));
+    expect(outline()).not.toBeNull();
   });
 });
 

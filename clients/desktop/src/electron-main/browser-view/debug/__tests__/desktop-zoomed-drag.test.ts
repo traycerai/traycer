@@ -114,6 +114,7 @@ class DragPage {
   sessionId: string | undefined = undefined;
   viewport: DesktopTouchViewportMetrics = ZOOMED;
   guestScale = 0.5;
+  densityScale = 1;
   touchApplied = true;
   refusedAtStart = false;
   refusedAtMove = false;
@@ -214,7 +215,7 @@ class DragPage {
           plan,
           Date.now() / 1000,
           this.guestScale,
-          1,
+          this.densityScale,
           1,
         ),
     };
@@ -569,6 +570,29 @@ describe("a finger that drags a zoomed page", () => {
     expect(scrolled).toBe(23);
   });
 
+  it("scrolls all of the way, and sends the page no more, when the finger lifts while the cancel is unanswered", async () => {
+    const page = new DragPage();
+    const cancel = Promise.withResolvers<void>();
+    page.cancelAnswer = cancel.promise;
+    await page.start(300);
+    const judged = await page.dispatch("touchMove", [at(280)]);
+    const waited = page.move(250);
+    await vi.advanceTimersByTimeAsync(0);
+    const taking = judged.answered();
+    await page.cancelAsked.promise;
+    await vi.advanceTimersByTimeAsync(0);
+
+    const lifted = page.lift();
+    await vi.advanceTimersByTimeAsync(0);
+    cancel.resolve();
+    await Promise.all([taking, waited, lifted]);
+
+    expect(page.heights()).toEqual([300, 268]);
+    // 50px of finger less the first 15, at half size: 17.5 in whole pixels.
+    const scrolled = page.wheels.reduce((sum, wheel) => sum + wheel.deltaY, 0);
+    expect(scrolled).toBe(18);
+  });
+
   it("stays raw over a list with room that way, and no place goes back", async () => {
     const page = new DragPage();
     page.under = child(scroller(document.body, LIST, 0));
@@ -770,6 +794,35 @@ describe("a finger that drags a zoomed page", () => {
     expect(page.wheels).toEqual([]);
   });
 
+  it.each([
+    { px: 11, heldMs: 399, asked: [] },
+    { px: 11, heldMs: 400, asked: [undefined] },
+    { px: 9, heldMs: 450, asked: [] },
+  ])(
+    "judges a finger $px px from its start, $heldMs ms after its landing, by asking $asked.length pages",
+    async ({ px, heldMs, asked }) => {
+      const page = new DragPage();
+      await page.start(300);
+      await vi.advanceTimersByTimeAsync(heldMs);
+      await page.move(300 - px);
+
+      expect(page.asked).toEqual(asked);
+    },
+  );
+
+  it("turns no wheel the other way for a slow finger whose drag is taken 11 px from its start", async () => {
+    const page = new DragPage();
+    await page.start(300);
+    await vi.advanceTimersByTimeAsync(400);
+    await page.move(289);
+
+    expect(page.cancels).toEqual([undefined]);
+    expect(page.wheels).toEqual([]);
+
+    await page.move(279);
+    expect(page.wheels).toEqual([{ x: 416, y: 616, deltaX: 0, deltaY: 5 }]);
+  });
+
   it("leaves the page the finger when it does not say in 100 ms whether it refused, whatever it says later", async () => {
     const page = new DragPage();
     page.silent.add("refusal");
@@ -821,7 +874,7 @@ describe("a finger that drags a zoomed page", () => {
       holdMs: 0,
     },
     {
-      when: "the page is drawn at full size",
+      when: "the window does not shrink the box",
       prepare: (page: DragPage) => {
         page.guestScale = 1;
       },
@@ -839,6 +892,18 @@ describe("a finger that drags a zoomed page", () => {
     expect(page.asked).toEqual([]);
     expect(page.cancels).toEqual([]);
     expect(page.wheels).toEqual([]);
+  });
+
+  it("takes the drag when the window shrinks a denser box to the phone's own size", async () => {
+    const page = new DragPage();
+    page.guestScale = 0.4;
+    page.densityScale = 2.5;
+    await page.start(300);
+    await page.move(280);
+
+    // Chromium's slop plus 2, at full size.
+    expect(page.heights()).toEqual([300, 283]);
+    expect(page.cancels).toEqual([undefined]);
   });
 
   /** A finger three embedded pages deep, each of another process. */
