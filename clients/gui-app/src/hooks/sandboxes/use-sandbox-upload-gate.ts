@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { hashKey, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   hasReadyRemoteSession,
   subscribeRemoteSessionReadiness,
@@ -25,11 +25,12 @@ export function useSandboxUploadGate(
   const listed = useSandboxHostListed(hostId);
   const auth = useHostBinding()?.auth ?? null;
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const cache = useQueryClient().getQueryCache();
+  const queryClient = useQueryClient();
   return useMemo(() => {
     if (!listed) return undefined;
     const { queryKey } = sandboxListQueryOptions(auth, userId, false);
-    const queryHash = hashKey(queryKey);
+    const { queryHash } = queryClient.defaultQueryOptions({ queryKey });
+    const cache = queryClient.getQueryCache();
     return {
       read: () => {
         const list =
@@ -52,5 +53,5 @@ export function useSandboxUploadGate(
         };
       },
     };
-  }, [auth, cache, hostId, listed, userId]);
+  }, [auth, hostId, listed, queryClient, userId]);
 }

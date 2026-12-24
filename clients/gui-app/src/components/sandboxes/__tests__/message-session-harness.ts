@@ -17,6 +17,12 @@ type ChatSnapshot = Parameters<
   ChatStreamCallbacks["onSnapshot"]
 >[0]["snapshot"];
 
+/** A person's or an agent's message; the answers are rows of their own. */
+export type MessageSessionChatRow = Extract<
+  ChatSnapshot["chat"]["messages"][number],
+  { readonly role: "user" }
+>;
+
 /** The parts of a chat's snapshot a case chooses. */
 export interface MessageSessionChatView {
   readonly settings: ChatRunSettings;
@@ -25,7 +31,20 @@ export interface MessageSessionChatView {
   readonly activeTurn: ChatSnapshot["activeTurn"];
   readonly turnInProgress: boolean;
   readonly pendingApprovals: ChatSnapshot["pendingApprovals"];
+  readonly messages: ChatSnapshot["chat"]["messages"];
+  /** At or after the time of every row in `messages`. */
+  readonly updatedAt: number;
+  readonly messageDelivery: ChatSnapshot["messageDelivery"] | null;
+  readonly canAct: boolean;
 }
+
+/** The record of a chat that nothing has been said in. */
+export const EMPTY_CHAT_RECORD = {
+  messages: [],
+  updatedAt: 1,
+  messageDelivery: null,
+  canAct: true,
+} satisfies Partial<MessageSessionChatView>;
 
 /**
  * A real chat session store over a fake stream: what a pending message's
@@ -37,6 +56,18 @@ export interface MessageSessionHarness {
   openAsOwner(): void;
   /** The owner's snapshot of the chat in this state. */
   showChat(view: MessageSessionChatView): void;
+  /** Before the first snapshot: the host's stream has no Auto. */
+  useHostWithoutAuto(): void;
+  acceptMessage(message: MessageSessionChatRow): void;
+  changeTurn(
+    turn: Pick<
+      MessageSessionChatView,
+      "runStatus" | "activeTurn" | "turnInProgress"
+    >,
+  ): void;
+  changeQueue(queue: MessageSessionChatView["queue"]): void;
+  /** The host closes the chat's stream with this code. */
+  refuse(code: string): void;
   answerAction(
     clientActionId: string,
     action: Parameters<ChatStreamCallbacks["onActionAck"]>[0]["action"],
@@ -70,6 +101,7 @@ export function createMessageSessionHarness(input: {
 }): MessageSessionHarness {
   const sent: ChatSubscribeClientFrame[] = [];
   let callbacks: ChatStreamCallbacks | null = null;
+  let autoSupported = true;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId: input.hostId,
@@ -89,7 +121,7 @@ export function createMessageSessionHarness(input: {
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
         accessPublicationProtocolSupported: () => true,
-        autoPermissionModeProtocolSupported: () => true,
+        autoPermissionModeProtocolSupported: () => autoSupported,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
         heldRecordsLine: () => null,
@@ -125,12 +157,12 @@ export function createMessageSessionHarness(input: {
           hostId: input.hostId,
           title: "Existing chat",
           createdAt: 1,
-          updatedAt: 1,
+          updatedAt: view.updatedAt,
           isTitleEditedByUser: false,
           settings: view.settings,
           activeSessionChain: null,
           claudePendingWakes: [],
-          messages: [],
+          messages: view.messages,
           events: [],
           archivedAt: null,
           pinnedUserProviderHandle: null,
@@ -138,12 +170,15 @@ export function createMessageSessionHarness(input: {
         access: {
           role,
           ownerUserId: input.userId,
-          canAct: role === "owner",
+          canAct: role === "owner" && view.canAct,
         },
         chatRole,
         accessVerdict,
         publication,
         queue: view.queue,
+        ...(view.messageDelivery === null
+          ? {}
+          : { messageDelivery: view.messageDelivery }),
         runStatus: view.runStatus,
         activeTurn: view.activeTurn,
         turnInProgress: view.turnInProgress,
@@ -167,6 +202,7 @@ export function createMessageSessionHarness(input: {
     activeTurn: null,
     turnInProgress: false,
     pendingApprovals: [],
+    ...EMPTY_CHAT_RECORD,
   };
   const owner = {
     role: "owner",
@@ -179,6 +215,55 @@ export function createMessageSessionHarness(input: {
     sent,
     showChat: (view) => {
       emitSnapshot(view, owner);
+    },
+    useHostWithoutAuto: () => {
+      autoSupported = false;
+    },
+    acceptMessage: (message) => {
+      live().onMessageAccepted({
+        kind: "messageAccepted",
+        hasBinaryPayload: false,
+        epicId: input.epicId,
+        chatId: input.chatId,
+        message,
+      });
+    },
+    changeTurn: (turn) => {
+      live().onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: input.epicId,
+        chatId: input.chatId,
+        runStatus: turn.runStatus,
+        activeTurn: turn.activeTurn,
+        turnInProgress: turn.turnInProgress,
+      });
+    },
+    changeQueue: (queue) => {
+      live().onQueueChanged({
+        kind: "queueChanged",
+        hasBinaryPayload: false,
+        epicId: input.epicId,
+        chatId: input.chatId,
+        queue,
+      });
+    },
+    refuse: (code) => {
+      live().onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code,
+            reason: "The chat could not be opened.",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        },
+        null,
+        null,
+      );
     },
     answerAction: (clientActionId, action, status) => {
       live().onActionAck({

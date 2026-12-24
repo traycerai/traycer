@@ -1,5 +1,9 @@
 import type { StoreApi } from "zustand";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  CHAT_SET_ASIDE_CODE,
+  type ChatRunSettings,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import type { UserMessage } from "@traycer/protocol/persistence/epic/schemas";
 import {
   harnessHonorsPermissionMode,
   type HarnessOption,
@@ -9,14 +13,12 @@ import { chatRunSettingsSeedKey } from "@/lib/composer/chat-run-settings";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 import {
-  agentOf,
   readKeptPicks,
   sameAgent,
   useKeptPicksStore,
-  withPick,
-  type KeptAgent,
   type KeptPicks,
   type KeptPicksChat,
+  type KeptPicksSentMessage,
 } from "@/stores/composer/kept-picks-store";
 import {
   holdsMessageForChat,
@@ -37,11 +39,20 @@ interface KeptPicksSettlement {
   readonly onSettled: (settled: boolean) => void;
 }
 
+/** Any other close can pass, and Auto is still to be in force after it. */
+const LASTING_REFUSALS: ReadonlySet<string> = new Set([
+  "CHAT_NOT_VISIBLE",
+  "EPIC_NOT_FOUND",
+  "CHAT_STORE_UNUSABLE",
+  CHAT_SET_ASIDE_CODE,
+]);
+
 /**
- * Ends each kept pick once the chat itself has it, and puts a kept Auto in
- * force: on the chat's settings, on its waiting messages and on the turn that
- * runs. A refused write is tried again on a new connection or for a new turn.
- * Full access is never written here: it needs the person's press.
+ * Ends each kept pick once the chat itself has it or was given another value
+ * after it, and puts a kept Auto in force: on the chat's settings, on its
+ * waiting messages and on the turn that runs, each with the agent it has. A
+ * refused write is tried again on a new connection or after a new message. Full
+ * access is never written here: it needs the person's press.
  */
 export function settleKeptPicks(input: KeptPicksSettlement): {
   readonly step: () => void;
@@ -55,8 +66,12 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
   // The host sends no snapshot for a settings write, so its answer stands for
   // the chat's settings until the next snapshot.
   let written: {
-    readonly over: ChatSessionState["chat"];
+    readonly over: ChatRunSettings;
     readonly settings: ChatRunSettings;
+  } | null = null;
+  let read: {
+    readonly chat: ChatSessionState["chat"];
+    readonly started: string | null;
   } | null = null;
   const askedItems = new Set<string>();
   let turn: {
@@ -66,54 +81,89 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
     readonly accepted: boolean;
   } | null = null;
 
-  const chatSettings = (state: ChatSessionState): ChatRunSettings | null =>
-    written !== null && written.over === state.chat
-      ? written.settings
-      : (state.chat?.settings ?? null);
+  const chatSettings = (
+    state: ChatSessionState,
+    kept: KeptPicks,
+  ): ChatRunSettings | null => {
+    const own =
+      startedMessageSettings(state, kept) ?? state.chat?.settings ?? null;
+    return written?.over === own ? written.settings : own;
+  };
+
+  const noteShownMessage = (
+    state: ChatSessionState,
+    kept: KeptPicks,
+  ): KeptPicks => {
+    const { sentMessage } = kept;
+    if (sentMessage === null || sentMessage.shownIn !== null) return kept;
+    const shownIn = whereShown(state, sentMessage);
+    if (shownIn === null) return kept;
+    useKeptPicksStore.getState().messageShown(chat, shownIn);
+    const noted = { ...kept, sentMessage: { ...sentMessage, shownIn } };
+    // The box goes on from the settings the message brought, as after a Send
+    // of its own, unless the person has picked in it since.
+    const before = chatSettings(state, kept);
+    const { currentComposerSettings: current } = state;
+    if (
+      chatSettings(state, noted) === sentMessage.settings &&
+      before !== null &&
+      current !== null &&
+      chatRunSettingsSeedKey(current) === chatRunSettingsSeedKey(before)
+    )
+      state.setCurrentComposerSettings(sentMessage.settings);
+    return noted;
+  };
+
+  // Any other message that starts can make settings the chat's that only the
+  // chat's next snapshot tells.
+  const settingsUnseen = (
+    state: ChatSessionState,
+    kept: KeptPicks,
+  ): boolean => {
+    const started = startedSinceSnapshot(state);
+    if (read === null || read.chat !== state.chat)
+      read = { chat: state.chat, started };
+    return (
+      started !== null &&
+      started !== read.started &&
+      startedMessageSettings(state, kept) === null
+    );
+  };
 
   const settingsOnAuto = (
     state: ChatSessionState,
-    target: (settings: ChatRunSettings) => ChatRunSettings | null,
+    own: ChatRunSettings | null,
+    unseen: boolean,
     knowsAuto: (harnessId: ProviderId) => boolean | null,
   ): boolean => {
-    const own = chatSettings(state);
-    const next = own === null ? null : target(own);
-    if (next === null) {
-      // On full access with an unlisted provider: wait for the catalog.
-      return (
-        own === null ||
-        own.permissionMode !== "full_access" ||
-        knowsAuto(own.harnessId) !== null
-      );
-    }
+    if (own === null || own.permissionMode !== "full_access") return true;
+    const knows = knowsAuto(own.harnessId);
+    if (knows !== true) return knows === false;
     const attempt = JSON.stringify([
       state.connectionEpoch,
-      state.activeTurn?.turnId ?? null,
-      chatRunSettingsSeedKey(next),
+      lastPersonMessage(state)?.messageId ?? null,
+      chatRunSettingsSeedKey(own),
     ]);
-    // A message on its way makes its own settings the chat's: the full set is
-    // built from what the chat has after it.
-    if (writing || attempt === refusedWrite || sendUnanswered(state))
+    // The write is a full set, built from what the chat has: a message on its
+    // way makes its own settings the chat's.
+    if (writing || attempt === refusedWrite || sendUnanswered(state) || unseen)
       return false;
     writing = true;
-    const over = state.chat;
-    const overAgent = own === null ? null : agentOf(own);
-    void writeSettings(next).then((settings) => {
+    void writeSettings({ ...own, permissionMode: "auto" }).then((settings) => {
       writing = false;
       if (disposed) return;
       if (settings === null) {
         refusedWrite = attempt;
       } else {
-        written = { over, settings };
-        const current = session.getState().currentComposerSettings;
+        written = { over: own, settings };
+        const { currentComposerSettings: current, setCurrentComposerSettings } =
+          session.getState();
         if (
           current !== null &&
-          overAgent !== null &&
-          sameAgent(overAgent, agentOf(current)) &&
-          current.permissionMode === "full_access"
-        ) {
-          session.getState().setCurrentComposerSettings(settings);
-        }
+          sameAgent(current, own) &&
+          current.permissionMode === own.permissionMode
+        )
+          setCurrentComposerSettings({ ...current, permissionMode: "auto" });
       }
       step();
     });
@@ -122,7 +172,6 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
 
   const queueOnAuto = (
     state: ChatSessionState,
-    target: (settings: ChatRunSettings) => ChatRunSettings | null,
     knowsAuto: (harnessId: ProviderId) => boolean | null,
   ): boolean => {
     let onAuto = true;
@@ -130,27 +179,29 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
       if (
         item.kind !== "prompt" ||
         item.sender.type === "agent" ||
-        item.status !== "pending"
+        item.status !== "pending" ||
+        item.settings.permissionMode !== "full_access"
       )
         continue;
-      const next = target(item.settings);
-      if (next === null) {
-        if (
-          item.settings.permissionMode === "full_access" &&
-          knowsAuto(item.settings.harnessId) === null
-        )
-          onAuto = false;
-        continue;
-      }
+      const knows = knowsAuto(item.settings.harnessId);
+      if (knows === false) continue;
       onAuto = false;
       const attempt = JSON.stringify([
         state.connectionEpoch,
         item.queueItemId,
         item.updatedAt,
       ]);
-      if (isOptimisticQueuedItem(item) || askedItems.has(attempt)) continue;
+      if (
+        knows === null ||
+        isOptimisticQueuedItem(item) ||
+        askedItems.has(attempt)
+      )
+        continue;
       askedItems.add(attempt);
-      state.queueSettingsUpdate(item.queueItemId, next);
+      state.queueSettingsUpdate(item.queueItemId, {
+        ...item.settings,
+        permissionMode: "auto",
+      });
     }
     return onAuto;
   };
@@ -162,7 +213,7 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
     knowsAuto: (harnessId: ProviderId) => boolean | null,
   ): boolean => {
     const { activeTurn } = state;
-    if (activeTurn === null) return state.turnInProgress !== true;
+    if (activeTurn === null) return true;
     const knows = knowsAuto(activeTurn.harnessId);
     if (knows === null) return false;
     if (!knows) return true;
@@ -192,42 +243,44 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
     const state = session.getState();
     const found = readKeptPicks(chat);
     if (found === null) return true;
-    if (state.snapshotLoaded && state.access !== null && !state.access.canAct) {
-      const store = useKeptPicksStore.getState();
-      if (found.agent !== null) store.end(chat, "agent");
-      if (found.permissionMode !== null) store.end(chat, "permissionMode");
+    if (accessEnded(state)) {
+      useKeptPicksStore.getState().drop(chat);
       return true;
     }
-    if (!answersNow(state)) return false;
-    const kept = noteShownMessage(state, chat, found);
+    if (
+      state.connectionStatus !== "open" ||
+      !hasOwnSnapshot(state) ||
+      state.chat === found.writtenOver
+    )
+      return false;
+    const kept = noteShownMessage(state, found);
     const messageWaits = messageOnItsWay(
       usePendingSandboxSendStore.getState().sends,
       chat,
       kept,
     );
-    if (kept.permissionMode !== "auto") {
-      if (!messageWaits) endWhatTheChatHas(chatSettings(state), chat, kept);
-      return !messageWaits;
-    }
+    const own = chatSettings(state, kept);
+    const unseen = settingsUnseen(state, kept);
+    if (!messageWaits) endWhatTheChatHas(own, chat, kept);
+    if (kept.permissionMode !== "auto") return !messageWaits;
     const knowsAuto = input.knowsAuto();
     if (
       knowsAuto === null ||
       state.autoPermissionModeProtocolSupported !== true
     )
       return false;
-    const target = (settings: ChatRunSettings): ChatRunSettings | null =>
-      autoInPlaceOf(settings, kept.agent, knowsAuto);
-    const settled = [
-      settingsOnAuto(state, target, knowsAuto),
-      queueOnAuto(state, target, knowsAuto),
-      turnOnAuto(state, knowsAuto),
-    ].every(Boolean);
-    if (!messageWaits) {
-      endWhatTheChatHas(chatSettings(state), chat, kept);
-      if (settled && !turnOnItsWay(state))
-        useKeptPicksStore.getState().end(chat, "permissionMode");
-    }
-    return settled && !messageWaits;
+    const settled =
+      [
+        settingsOnAuto(state, own, unseen, knowsAuto),
+        queueOnAuto(state, knowsAuto),
+        turnOnAuto(state, knowsAuto),
+      ].every(Boolean) &&
+      !messageWaits &&
+      !unseen &&
+      !turnOnItsWay(state);
+    if (settled && !autoGoesWithAgent(own, chat))
+      useKeptPicksStore.getState().end(chat, "permissionMode");
+    return settled;
   };
 
   const step = (): void => {
@@ -255,27 +308,7 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
   };
 }
 
-/**
- * `settings` on Auto, or `null` when they are not on Full access or stay on a
- * provider that does not know Auto. The kept agent goes in only when the host
- * lists it and its provider knows Auto.
- */
-function autoInPlaceOf(
-  settings: ChatRunSettings,
-  agent: KeptAgent | null,
-  knowsAuto: (harnessId: ProviderId) => boolean | null,
-): ChatRunSettings | null {
-  if (settings.permissionMode !== "full_access") return null;
-  const picked =
-    agent !== null &&
-    agent.model.length > 0 &&
-    knowsAuto(agent.harnessId) === true
-      ? agent
-      : null;
-  const next = withPick(settings, { agent: picked, permissionMode: "auto" });
-  return knowsAuto(next.harnessId) === true ? next : null;
-}
-
+/** A value the chat had neither at a pick nor from the sent message is newer. */
 function endWhatTheChatHas(
   own: ChatRunSettings | null,
   chat: KeptPicksChat,
@@ -283,21 +316,36 @@ function endWhatTheChatHas(
 ): void {
   if (own === null) return;
   const { end } = useKeptPicksStore.getState();
-  if (kept.agent !== null) {
-    if (sameAgent(kept.agent, own)) {
-      end(chat, "agent");
-    } else if (
-      kept.replaced.agent !== null &&
-      !sameAgent(kept.replaced.agent, agentOf(own))
-    ) {
-      end(chat, "agent");
-    }
-  }
+  const sent = kept.sentMessage?.settings ?? null;
+  if (
+    kept.agent !== null &&
+    (sameAgent(kept.agent, own) ||
+      ![...kept.replaced.agent, ...(sent === null ? [] : [sent])].some(
+        (agent) => sameAgent(agent, own),
+      ))
+  )
+    end(chat, "agent");
   if (
     kept.permissionMode === "full_access" &&
-    own.permissionMode === "full_access"
+    (own.permissionMode === "full_access" ||
+      !(
+        kept.replaced.permissionMode.includes(own.permissionMode) ||
+        sent?.permissionMode === own.permissionMode
+      ))
   )
     end(chat, "permissionMode");
+}
+
+/**
+ * A chat on a provider without Auto stays on Full access: Auto goes with the
+ * kept agent, once the box picks that again.
+ */
+function autoGoesWithAgent(
+  own: ChatRunSettings | null,
+  chat: KeptPicksChat,
+): boolean {
+  const agent = readKeptPicks(chat)?.agent ?? null;
+  return own?.permissionMode === "full_access" && agent !== null;
 }
 
 /** `null` for a provider the host has not listed. */
@@ -319,33 +367,19 @@ export function messageOnItsWay(
   chat: KeptPicksChat,
   kept: KeptPicks,
 ): boolean {
-  return kept.sentMessage?.shown === false || holdsMessageForChat(sends, chat);
+  return kept.sentMessage?.shownIn === null || holdsMessageForChat(sends, chat);
 }
 
-function noteShownMessage(
+/**
+ * In the queue, or as a message whose turn has started. The host gives a
+ * message its place before it answers for it, so one that a later record of the
+ * chat comes without is over: removed, failed, given back or not loaded.
+ */
+function whereShown(
   state: ChatSessionState,
-  chat: KeptPicksChat,
-  kept: KeptPicks,
-): KeptPicks {
-  const { sentMessage } = kept;
-  if (sentMessage === null || sentMessage.shown) return kept;
-  if (chatShowsMessage(state, sentMessage.messageId)) {
-    useKeptPicksStore.getState().messageShown(chat);
-    return { ...kept, sentMessage: { ...sentMessage, shown: true } };
-  }
-  if (
-    state.snapshotLoaded &&
-    state.messageDelivery !== null &&
-    state.messageDelivery.messageId !== sentMessage.messageId
-  ) {
-    useKeptPicksStore.getState().messageShown(chat);
-    return { ...kept, sentMessage: { ...sentMessage, shown: true } };
-  }
-  return kept;
-}
-
-/** As a message whose turn has started, or in the queue. */
-function chatShowsMessage(state: ChatSessionState, messageId: string): boolean {
+  sent: KeptPicksSentMessage,
+): KeptPicksSentMessage["shownIn"] {
+  const { messageId, answeredOver } = sent;
   if (
     state.queue.items.some(
       (item) =>
@@ -354,10 +388,44 @@ function chatShowsMessage(state: ChatSessionState, messageId: string): boolean {
         !isOptimisticQueuedItem(item),
     )
   )
-    return true;
-  return state.messageDelivery?.messageId === messageId
-    ? !beingPrepared(state)
-    : state.messages.some((message) => message.messageId === messageId);
+    return "queue";
+  if (state.messageDelivery?.messageId === messageId && beingPrepared(state))
+    return null;
+  return state.chat !== answeredOver ||
+    state.messages.some((message) => message.messageId === messageId)
+    ? "chat"
+    : null;
+}
+
+function lastPersonMessage(state: ChatSessionState): UserMessage | undefined {
+  return state.messages.findLast(
+    (message): message is UserMessage =>
+      message.role === "user" && message.sender.type !== "agent",
+  );
+}
+
+/**
+ * The person's message that started last, if the chat's record is from before
+ * it: the host does not send the settings it made the chat's.
+ */
+function startedSinceSnapshot(state: ChatSessionState): string | null {
+  const last = lastPersonMessage(state);
+  return last !== undefined &&
+    state.chat !== null &&
+    last.timestamp > state.chat.updatedAt
+    ? last.messageId
+    : null;
+}
+
+/** The sent message's, while the chat's record is from before it started. */
+function startedMessageSettings(
+  state: ChatSessionState,
+  { sentMessage }: KeptPicks,
+): ChatRunSettings | null {
+  return sentMessage?.shownIn === "chat" &&
+    startedSinceSnapshot(state) === sentMessage.messageId
+    ? sentMessage.settings
+    : null;
 }
 
 function beingPrepared(state: ChatSessionState): boolean {
@@ -380,12 +448,19 @@ function sendUnanswered(state: ChatSessionState): boolean {
   );
 }
 
-/** The host's own snapshot of this connection is in, and it takes actions. */
-function answersNow(state: ChatSessionState): boolean {
+/** The host refuses the chat for good, or lets the person only read it. */
+function accessEnded(state: ChatSessionState): boolean {
   return (
-    state.connectionStatus === "open" &&
+    (state.fatalClose !== null &&
+      LASTING_REFUSALS.has(state.fatalClose.code)) ||
+    (hasOwnSnapshot(state) && state.access?.canAct === false)
+  );
+}
+
+/** This connection's own snapshot is in, not only an earlier one's. */
+function hasOwnSnapshot(state: ChatSessionState): boolean {
+  return (
     state.snapshotLoaded &&
-    state.transcriptBaselineEpoch === state.connectionEpoch &&
-    state.access?.canAct === true
+    state.transcriptBaselineEpoch === state.connectionEpoch
   );
 }

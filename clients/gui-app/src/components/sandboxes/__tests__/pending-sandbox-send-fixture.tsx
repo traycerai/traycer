@@ -292,15 +292,36 @@ const toastSpies = vi.hoisted(() => {
 // The existing chat's session, handed to the message dispatch driver: a real
 // session store over a fake stream (message-session-harness.ts), or none.
 const sessionBridge = vi.hoisted(
-  (): { handle: ChatSessionStoreHandle | null } => ({ handle: null }),
+  (): { handle: ChatSessionStoreHandle | null; holds: number } => ({
+    handle: null,
+    holds: 0,
+  }),
 );
 
-vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/lib/registries/chat-session-registry")
-  >()),
-  useChatSessionHandleForContainer: () => sessionBridge.handle,
-}));
+vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
+  const { useEffect } = await import("react");
+  return {
+    ...(await importOriginal<
+      typeof import("@/lib/registries/chat-session-registry")
+    >()),
+    // `holds` counts who keeps the session open now.
+    useChatSessionHandleForContainer: (
+      _epicId: string,
+      _chatId: string,
+      _hostId: string,
+      enabled: boolean,
+    ) => {
+      useEffect(() => {
+        if (!enabled) return;
+        sessionBridge.holds += 1;
+        return () => {
+          sessionBridge.holds -= 1;
+        };
+      }, [enabled]);
+      return sessionBridge.handle;
+    },
+  };
+});
 
 // The unrecorded-prompt handoff, held open on request: the one place a Cancel
 // of a message to an existing chat can stay "returning" long enough to read.

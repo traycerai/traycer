@@ -500,7 +500,11 @@ import {
   useKeepExplicitPick,
   useKeptPicksSettingsChange,
 } from "@/components/epic-canvas/renderers/use-chat-tile-kept-picks";
-import { withPick, type KeptPick } from "@/stores/composer/kept-picks-store";
+import {
+  readKeptPicks,
+  withPick,
+  type KeptPick,
+} from "@/stores/composer/kept-picks-store";
 import {
   NO_LOCAL_SLASH_COMMANDS,
   useSlashCommands,
@@ -4622,7 +4626,6 @@ function useStartSideChatFromComposer(tile: {
   readonly dispatchUi: Dispatch<ChatTileUiAction>;
   readonly activeEditingQueueItemId: string | null;
   readonly queueEditWorkspace: QueueEditWorkspace | null;
-  readonly sandboxSendRefusalNow: () => string | null;
 }): (input: ChatComposerSideChatInput) => boolean | Promise<boolean> {
   const {
     epicId,
@@ -4638,7 +4641,6 @@ function useStartSideChatFromComposer(tile: {
     dispatchUi,
     activeEditingQueueItemId,
     queueEditWorkspace,
-    sandboxSendRefusalNow,
   } = tile;
   const sideChatCancelsRef = useRef(new Set<CancelFn>());
   // A side chat whose create is still out. Its question stays in the box until
@@ -4654,12 +4656,7 @@ function useStartSideChatFromComposer(tile: {
   }, []);
   return useCallback(
     (input: ChatComposerSideChatInput): boolean | Promise<boolean> => {
-      if (
-        profile === null ||
-        sideChatOutRef.current ||
-        sandboxSendRefusalNow() !== null
-      )
-        return false;
+      if (profile === null || sideChatOutRef.current) return false;
       const side = sideConversationOf(epicId, chatId, hostId);
       if (side.kind === "refused") {
         toast.error(side.message);
@@ -4781,7 +4778,6 @@ function useStartSideChatFromComposer(tile: {
       chat?.userId,
       worktreeBinding,
       viewTabId,
-      sandboxSendRefusalNow,
     ],
   );
 }
@@ -5877,10 +5873,11 @@ function useChatTileSessionViewModel(
   const keptPicks = useChatTileKeptPicks({
     chat: { epicId: currentEpicId, chatId: node.id, hostId: chatHostId },
     own: ownComposerSettings,
-    // With a sandbox's session down it may be going to sleep, and a write to
-    // it not arrive.
+    // A write to a sandbox that is going to sleep, or whose session is down,
+    // may not arrive.
     keeps:
       overCopy ||
+      props.restingSandbox !== undefined ||
       (props.onSandbox === true && state.connectionStatus !== "open"),
     autoLate: props.keptAutoLate === true,
     harnesses: displayCatalog,
@@ -6711,7 +6708,7 @@ function useChatTileSessionViewModel(
       : cloudChatBelongsToViewer(cloudChat, profile.userId));
   const submitMessage = useCallback(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {
-      if (profile === null || sandboxSendRefusalNow() !== null) return false;
+      if (profile === null) return false;
       const liveState = handle.store.getState();
       if (openingHoldsMessage(opening, liveState, activeEditingQueueItemId)) {
         return queueOpeningFollowUp(
@@ -6829,7 +6826,6 @@ function useChatTileSessionViewModel(
       opening,
       openingChat,
       steerByDefault,
-      sandboxSendRefusalNow,
     ],
   );
   // A terminal refusal retires parked sends even during hydration or when a
@@ -6915,10 +6911,9 @@ function useChatTileSessionViewModel(
     dispatchUi,
     activeEditingQueueItemId,
     queueEditWorkspace,
-    sandboxSendRefusalNow,
   });
   const agentInstallRefusal = agentInstall.refusal;
-  const { agentModelUnresolved } = keptPicks;
+  const { chat: keptPicksChat, agentModelUnresolved } = keptPicks;
   const canSendNextStep =
     canAct &&
     !inputClosed &&
@@ -6966,13 +6961,13 @@ function useChatTileSessionViewModel(
     }
     const sandboxRefusal = sandboxSendRefusalNow();
     if (sandboxRefusal !== null) return sandboxRefusal;
-    if (agentModelUnresolved)
+    if (readKeptPicks(keptPicksChat)?.agent?.model === "")
       return "The agent's model is loading — try again in a moment.";
     return agentInstallRefusal();
   }, [
     agentInstallRefusal,
-    agentModelUnresolved,
     handle.store,
+    keptPicksChat,
     personWriteRefusal,
     sandboxSendRefusalNow,
   ]);
@@ -7640,6 +7635,7 @@ function useChatTileSessionViewModel(
     chat: keptPicks.chat,
     keeps: keptPicks.keeps,
     own: ownComposerSettings,
+    record: overCopy ? null : state.chat,
   });
   const { inBox: keptInBox, repick } = keptPicks;
   const composerKeptPicks = useMemo(
