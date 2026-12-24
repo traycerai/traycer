@@ -13,6 +13,7 @@ import {
   readComposerDraftSnapshot,
   replaceForeignComposerDraft,
   useComposerDraftStore,
+  type DraftSelection,
 } from "@/stores/composer/composer-draft-store";
 import {
   prepareGuardedEpicTab,
@@ -60,6 +61,42 @@ function reportFollowUpNotSaved(options: ExternalToast | undefined): void {
       source: "Task creation",
     },
   );
+}
+
+/** Adds `typed` below the chat's draft, on the computer the chat runs on. */
+function addTypedToChatDraft(
+  chat: {
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly hostId: string;
+    readonly userId: string | null;
+  },
+  typed: JsonContent,
+  selection: DraftSelection | null,
+): void {
+  if (!contentHasInput(typed)) return;
+  const address = { epicId: chat.epicId, chatId: chat.chatId };
+  const prior = readComposerDraftSnapshot(address);
+  const joined = draftWithBoxBelow(prior.content, typed, selection);
+  try {
+    const store = useComposerDraftStore.getState();
+    const replace = () => {
+      if (
+        prior.draftId !== null &&
+        composerDraftRowIsForeign(prior, chat.hostId)
+      )
+        replaceForeignComposerDraft(address, joined.content, joined.selection);
+      else store.replaceDraft(address, joined.content, joined.selection);
+    };
+    if (chat.userId === null) replace();
+    else
+      withFollowUpNotice(chat.userId, address, reportFollowUpNotSaved, replace);
+  } catch {
+    // The task exists, so a storage error must not undo its placement. The
+    // draft's row in memory is written before it is stored, so the box
+    // still shows the text; only a reload would lose it.
+    reportFollowUpNotSaved(undefined);
+  }
 }
 
 /** Withdraws the record of a task that does not exist, and its names' marks. */
@@ -134,38 +171,16 @@ export const pendingTaskStores: TaskReservationStores = {
     forgetTask(task);
   },
   keepTyped: (task, typed, selection) => {
-    if (!contentHasInput(typed)) return;
-    const address = { epicId: task.ids.epicId, chatId: task.ids.chatId };
-    const prior = readComposerDraftSnapshot(address);
-    const joined = draftWithBoxBelow(prior.content, typed, selection);
-    try {
-      const store = useComposerDraftStore.getState();
-      const replace = () => {
-        if (
-          prior.draftId !== null &&
-          composerDraftRowIsForeign(prior, task.hostId)
-        )
-          replaceForeignComposerDraft(
-            address,
-            joined.content,
-            joined.selection,
-          );
-        else store.replaceDraft(address, joined.content, joined.selection);
-      };
-      if (task.userId === null) replace();
-      else
-        withFollowUpNotice(
-          task.userId,
-          address,
-          reportFollowUpNotSaved,
-          replace,
-        );
-    } catch {
-      // The task exists, so a storage error must not undo its placement. The
-      // draft's row in memory is written before it is stored, so the box
-      // still shows the text; only a reload would lose it.
-      reportFollowUpNotSaved(undefined);
-    }
+    addTypedToChatDraft(
+      {
+        epicId: task.ids.epicId,
+        chatId: task.ids.chatId,
+        hostId: task.hostId,
+        userId: task.userId,
+      },
+      typed,
+      selection,
+    );
   },
   retireOpening: retireNewTaskOpening,
   isTabOpen: (tabId) =>
