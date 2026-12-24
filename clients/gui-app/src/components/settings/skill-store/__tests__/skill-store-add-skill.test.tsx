@@ -997,7 +997,6 @@ describe("Add skill, whatever the store answers to Add", () => {
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "team", environmentId: ENVIRONMENT_ID },
     });
-    useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
     mountSkillsPageInApp(shell, "admin");
     const user = userEvent.setup();
     const dialog = await giveDeployNotes(user);
