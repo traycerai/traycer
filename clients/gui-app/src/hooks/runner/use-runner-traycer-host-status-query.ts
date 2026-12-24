@@ -116,7 +116,7 @@ function traycerHostStatusQueryOptions(
  * Reads `traycer host status` through the runner-host CLI bridge. Host-
  * independent: works whether the host is up, starting, or wedged.
  * Consumers:
- *   - `BootstrapLogDisclosure` (every boot card's `Show details`) - polls only
+ *   - `BootstrapLogDisclosure` (a failed start's `Show details`) - polls only
  *     while the disclosure is open, so the live bootstrap.log tail stays
  *     fresh while a user watches.
  *   - `LocalBootstrapAttempts` (the narrator's settled arm and the gate's

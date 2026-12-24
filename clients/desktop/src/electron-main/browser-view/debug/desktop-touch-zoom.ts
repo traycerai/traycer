@@ -41,8 +41,10 @@ export interface DesktopTouchZoomPort {
   readonly onBindingCalled: (
     listener: (params: Record<string, unknown>) => void,
   ) => () => void;
-  /** Cancels the touch for the tab's page. */
-  readonly cancelTouch: () => Promise<void>;
+  /** Cancels the touch for the page of `sessionId`, or the tab's own. */
+  readonly cancelTouch: (sessionId: string | undefined) => Promise<void>;
+  /** Whether the embedded page under both fingers leaves a pinch to the tab. */
+  readonly isEmbedPinchFree: () => boolean;
   readonly onRenewed: (listener: (attached: boolean) => void) => () => void;
   readonly now: () => number;
 }
@@ -252,7 +254,7 @@ function desktopTouchZoomSource(): string {
   };
 
   globalThis.traycerDesktopTouchZoom = {
-    pinchPolicy: (x0, y0, x1, y1, canFit) =>
+    pinchPolicy: (x0, y0, x1, y1, canFit, isEmbedded) =>
       new Promise((resolve) =>
         setTimeout(() => {
           const v = view();
@@ -263,7 +265,8 @@ function desktopTouchZoomSource(): string {
           const allowed =
             vp.userScalable &&
             vp.maxScale - minScale >= 0.005 &&
-            !multiPrevented &&
+            // This page hears no finger on an embedded one.
+            (isEmbedded || !multiPrevented) &&
             checkTouchAction(p0.x, p0.y, "pinch") &&
             checkTouchAction(p1.x, p1.y, "pinch");
           resolve({
@@ -520,7 +523,7 @@ export class DesktopTouchZoom {
     input: DesktopTouchInput,
     plan: DesktopTouchPlan,
   ): Promise<{ readonly suppressRawTouch: boolean }> {
-    if (!this.port.isTouchApplied() || plan.recipient.kind !== "top") {
+    if (!this.port.isTouchApplied()) {
       this.pinchConsumedGesture = false;
       return { suppressRawTouch: false };
     }
@@ -547,7 +550,7 @@ export class DesktopTouchZoom {
     densityScale: number,
     phoneLayout: boolean,
   ): Promise<DesktopTouchDispatchOutcome> {
-    if (!this.port.isTouchApplied() || plan.recipient.kind !== "top") {
+    if (!this.port.isTouchApplied()) {
       this.clearGestureState();
       return {};
     }
@@ -583,7 +586,11 @@ export class DesktopTouchZoom {
       input.touchPoints.length === 1
     ) {
       const pt = input.touchPoints[0];
-      if (pt !== undefined) {
+      // A tap on an embedded page is that page's own.
+      if (plan.recipient.kind === "oopif") {
+        this.singleTrack = null;
+        this.lastCompletedTap = null;
+      } else if (pt !== undefined) {
         const tx = pt.x * scale;
         const ty = pt.y * scale;
         this.singleTrack = {
@@ -695,13 +702,21 @@ export class DesktopTouchZoom {
           const gesture = this.gestureGeneration;
           const stepCurrent = (): boolean =>
             this.pinch === activePinch && this.gestureCurrent(gesture);
+          const isEmbedded = plan.recipient.kind === "oopif";
           if (!activePinch.zoomed && contacts === 2) {
+            if (
+              isEmbedded &&
+              !this.pinchConsumedGesture &&
+              !this.port.isEmbedPinchFree()
+            )
+              return {};
             const policy = await this.evaluatePinchPolicy(
               x0,
               y0,
               x1,
               y1,
               phoneLayout,
+              isEmbedded,
             );
             if (policy === null || !policy.allowed) {
               if (this.pinch === activePinch) activePinch.disallowed = true;
@@ -735,7 +750,9 @@ export class DesktopTouchZoom {
             this.awaitingZoomEndLift = true;
             if (!this.pinchConsumedGesture) {
               this.pinchConsumedGesture = true;
-              await this.port.cancelTouch();
+              const cancelled = this.port.cancelTouch(plan.sessionId);
+              // An embedded page's process may be too busy to answer.
+              if (!isEmbedded) await cancelled;
             }
             const freshVp = await this.port.readViewportMetrics();
             if (freshVp !== null && stepCurrent()) {
@@ -1112,6 +1129,7 @@ export class DesktopTouchZoom {
     x1: number,
     y1: number,
     canFit: boolean,
+    isEmbedded: boolean,
   ): Promise<{
     readonly allowed: boolean;
     readonly minScale: number;
@@ -1124,7 +1142,7 @@ export class DesktopTouchZoom {
         "Runtime.evaluate",
         {
           contextId,
-          expression: `globalThis.traycerDesktopTouchZoom?.pinchPolicy(${x0}, ${y0}, ${x1}, ${y1}, ${canFit}) ?? null`,
+          expression: `globalThis.traycerDesktopTouchZoom?.pinchPolicy(${x0}, ${y0}, ${x1}, ${y1}, ${canFit}, ${isEmbedded}) ?? null`,
           awaitPromise: true,
           returnByValue: true,
         },

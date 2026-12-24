@@ -1,11 +1,18 @@
 import { useLayoutEffect } from "react";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  SANDBOX_ROW_FILTER_NONE,
+  type SandboxPageConfiguration,
+} from "@/lib/sandboxes/sandbox-row-lines";
 import { useApplyRequestedSandboxesConfiguration } from "@/hooks/sandboxes/use-apply-requested-sandboxes-configuration";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import {
+  filterSandboxesList,
   requestSandboxesPageConfiguration,
+  resetSandboxesPage,
+  selectSandboxesListPage,
+  selectSandboxesTab,
   useSandboxesPageStore,
 } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -42,7 +49,7 @@ afterEach(() => {
   cleanup();
   reads.configurations = [];
   reads.complete = false;
-  useSandboxesPageStore.setState({ requestedConfiguration: null });
+  resetSandboxesPage();
   useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
 });
 
@@ -103,5 +110,33 @@ describe("useApplyRequestedSandboxesConfiguration", () => {
       environmentId: "env-b",
     });
     expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
+  });
+
+  it("opens the requested configuration on its list, leaving the rest of its view and other configurations", () => {
+    reads.configurations = [TEAM];
+    reads.complete = true;
+    const filter = {
+      ...SANDBOX_ROW_FILTER_NONE,
+      segment: "awake",
+      kind: "sandbox",
+      search: "api",
+    } as const;
+    selectSandboxesTab("personal", "setup");
+    selectSandboxesTab("team:team-a", "setup");
+    filterSandboxesList("team:team-a", filter);
+    selectSandboxesListPage("team:team-a", 2);
+    renderHook(() => useApplyRequestedSandboxesConfiguration());
+
+    act(() => {
+      requestSandboxesPageConfiguration({ kind: "team", teamId: "team-a" });
+    });
+
+    const { views } = useSandboxesPageStore.getState();
+    expect(views.get("team:team-a")).toEqual({
+      tab: "list",
+      filter,
+      page: 2,
+    });
+    expect(views.get("personal")?.tab).toBe("setup");
   });
 });

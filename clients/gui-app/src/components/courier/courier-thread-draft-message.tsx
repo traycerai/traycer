@@ -6,14 +6,8 @@ import {
 } from "@/components/chat/quote/quote-sink-context";
 import { clearBrowserSelection } from "@/components/chat/quote/quote-snapshot-into-draft";
 import type { QuoteTextSnapshot } from "@/components/chat/quote/append-quote-to-draft";
-import { TextSegment } from "@/components/chat/segments/text-segment";
-import {
-  COURIER_PERSON_BUBBLE_WIDTH,
-  COURIER_PERSON_FILL,
-  CourierBotBubble,
-} from "@/components/courier/courier-cards";
-import type { ThreadStartMessage } from "@/lib/bots-in-tasks/start-thread";
-import { cn } from "@/lib/utils";
+import { CourierThreadStartMessage } from "@/components/courier/courier-thread-start-message";
+import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 
 /**
  * The message a new thread starts from, over the draft's box and scrolling on
@@ -39,38 +33,11 @@ export function CourierThreadDraftMessage(props: {
   );
   return (
     <>
-      <section
+      <CourierThreadStartMessage
         ref={regionRef}
-        aria-label="Message this thread starts from"
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto"
-      >
-        {message.from === "bot" ? (
-          <CourierBotBubble
-            ref={null}
-            focusable={false}
-            pointerBubbles
-            fills={false}
-          >
-            <TextSegment
-              findUnitId={null}
-              markdown={message.text}
-              isStreaming={false}
-              nextStepActions={null}
-            />
-          </CourierBotBubble>
-        ) : (
-          <div
-            data-quotable="true"
-            className={cn(
-              "w-fit self-end rounded-4xl px-4 py-3 text-ui leading-normal whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]",
-              COURIER_PERSON_BUBBLE_WIDTH,
-              COURIER_PERSON_FILL,
-            )}
-          >
-            {message.text}
-          </div>
-        )}
-      </section>
+        message={message}
+        className="min-h-0 flex-1 overflow-y-auto"
+      />
       <QuoteSinkContext value={sink}>
         <QuoteArea
           epicId={epicId}

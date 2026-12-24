@@ -168,6 +168,9 @@ function storeSkillList(): SkillList {
     reviewer: false,
     newSkillsMode: "self_evolving",
     newSkillsIn: null,
+    followedSkillsPropose: false,
+    skillsOn: true,
+    laterTraycerSkillsOn: true,
     traycerSkills: [],
     skills: [
       {
@@ -2429,6 +2432,7 @@ describe("Hosts overview settings links", () => {
         isLocalSettingsHost={false}
         retryInventory={null}
         sandbox={null}
+        sessions={null}
         inventoryBinding={null}
         about={null}
         installInfoDegrade={null}

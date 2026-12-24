@@ -1394,7 +1394,7 @@ describe("a landing composer with a sandbox staged", () => {
   }
 
   it.each(["sends on", "picks"] as const)(
-    "keeps A's suggested sandbox when draft B %s the returning computer",
+    "leaves A's suggested sandbox alone when draft B %s this computer, and moves A here once it opens",
     async (action) => {
       const { authority, auth } = await prepareCloudLanding();
       const create = vi
@@ -1475,13 +1475,12 @@ describe("a landing composer with a sandbox staged", () => {
       }
       second.unmount();
       expect(draftById(a)?.closedOnThisDevice).toBe(true);
+      const ownKey = landingDraftOwnSurfaceKey(a);
+      expect(readStagedSandbox(ownKey)?.target).toBe(original);
       useLandingDraftStore.getState().openDraft(a);
       mount(a, draftSettings(a));
-      const picker = renderHook(() =>
-        useLandingDraftSandboxSurfaceKey(a, null),
-      );
-      expect(readStagedSandbox(picker.result.current)?.target).toBe(original);
-      expect(picker.result.current).toBe(landingDraftOwnSurfaceKey(a));
+      expect(readStagedSandbox(ownKey)).toBeNull();
+      expect(readStagedSandbox(SURFACE)).toBeNull();
       expect(create).not.toHaveBeenCalled();
     },
   );

@@ -208,6 +208,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // reads - see PRINTABLE_CHARACTER_MATCHES - plus the session's Escape, which
   // pops one inspector level or closes the editor. Escape is a named key.
   "gui-app/src/components/layout-editor/layout-editor.tsx": 2,
+  // Tab goes round the window past a part that is locked: a named key, not a
+  // registered chord.
+  "gui-app/src/components/layout/dialogs/promotable-modal-frame.tsx": 1,
   "gui-app/src/components/layout/find-in-page-bar.tsx": 2,
   "gui-app/src/components/layout/header/desktop-menu-buttons.tsx": 3,
   // Escape cancels a two-finger history swipe preview in flight: a named key,

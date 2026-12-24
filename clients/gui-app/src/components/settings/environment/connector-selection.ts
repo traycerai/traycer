@@ -7,6 +7,7 @@ import {
   connectorServiceConnection,
   type ConnectorServiceActionSnapshot,
   type EnvironmentConnectorSummary,
+  type GithubConnectorAccount,
   type GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import {
@@ -50,6 +51,23 @@ export function ownedCatalogueId(
     return catalogueId;
   }
   return null;
+}
+
+/**
+ * The workspace name a service's row shows: its connected bot's. A search
+ * finds the row by this name and by no other the service once had.
+ */
+export function connectorShownAccount(
+  service: EnvironmentConnectorSummary | undefined,
+): string | null {
+  if (service?.events?.status !== "connected") return null;
+  return (
+    service.events.installs.find(
+      (install) =>
+        install.id === service.actionSnapshot.install?.installKey &&
+        install.status === "connected",
+    )?.vendorAccountLabel ?? null
+  );
 }
 
 export function isManagedElsewhere(
@@ -279,10 +297,12 @@ export function githubChoiceMatches(
   );
 }
 
+/** `account` is the one on whose own line somebody pressed, null for any. */
 export function githubSelection(
   row: GithubConnectorSummary,
   fresh: EnvironmentConnectorSummary | undefined,
   purpose: "install" | "person-link",
+  account: Pick<GithubConnectorAccount, "linkId"> | null,
 ): ConnectorReturnSelection {
   if (!fresh || !("github" in fresh))
     throw new SetupRefusal("connector_return_unavailable", null);
@@ -299,5 +319,7 @@ export function githubSelection(
     serverId: null,
     offer: { tools: null, events: fresh.events.status },
     actionSnapshot: fresh.actionSnapshot,
+    ...(account !== null &&
+      fresh.github.connectsAccount && { githubLinkId: account.linkId }),
   };
 }

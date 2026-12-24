@@ -282,4 +282,29 @@ describe("the accounting seam", () => {
       seam.books.calls.filter((call) => call.member === "unregisterBooks"),
     ).toHaveLength(1);
   });
+
+  it("retires the port once however many teardowns reach it, with books registered or not", () => {
+    const unregistered = createSeam();
+    unregistered.main.dispose();
+    unregistered.main.dispose();
+
+    // The main thread charges through the port before the worker has said
+    // anything, so a worker that died first still ends that charge.
+    expect(
+      unregistered.books.calls.filter(
+        (call) => call.member === "unregisterBooks",
+      ),
+    ).toHaveLength(1);
+
+    const registered = createSeam();
+    registered.worker.port.registerBooks(createSource({}));
+    registered.main.dispose();
+    registered.main.dispose();
+
+    expect(
+      registered.books.calls.filter(
+        (call) => call.member === "unregisterBooks",
+      ),
+    ).toHaveLength(1);
+  });
 });

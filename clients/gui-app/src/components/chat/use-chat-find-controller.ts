@@ -62,10 +62,18 @@ interface FindOpenedTargetState {
 
 interface ChatFindControllerArgs {
   readonly instanceId: string;
-  /** Live transcript; drives the notify-rows-changed lifecycle. */
+  /**
+   * The messages the list DRAWS (a bot conversation draws a projection of the
+   * transcript); drives the notify-rows-changed lifecycle.
+   */
   readonly messages: ReadonlyArray<ChatMessageModel>;
-  /** Latest transcript, read lazily by the adapter's getRows supplier. */
+  /** The latest drawn messages, read lazily by the adapter's getRows supplier. */
   readonly messagesRef: RefObject<ReadonlyArray<ChatMessageModel>>;
+  /**
+   * The whole transcript, which an open card's conversation is drawn from in
+   * every view: a bot conversation draws no card in its list.
+   */
+  readonly transcriptRef: RefObject<ReadonlyArray<ChatMessageModel>>;
   /**
    * Live background-tool promotion set. Drives the notify-rows-changed
    * lifecycle alongside `messages`: promotion changes which runs group
@@ -85,6 +93,8 @@ interface ChatFindControllerArgs {
   readonly splitLongTurns: boolean;
   /** How this transcript draws a reply's quote (`useDrawnReplyQuoteReader`). */
   readonly drawnReplyQuote: DrawnReplyQuoteReader | null;
+  /** See `ChatFindRendering.isBotConversationRow`. */
+  readonly isBotConversationRow: (message: ChatMessageModel) => boolean;
   /**
    * Caveat describing the rows `messagesRef` does NOT contain, read lazily
    * beside it.
@@ -182,10 +192,12 @@ export function useChatFindController(
     instanceId,
     messages,
     messagesRef,
+    transcriptRef,
     backgroundToolBlockIds,
     backgroundToolBlockIdsRef,
     splitLongTurns,
     drawnReplyQuote,
+    isBotConversationRow,
     getFindCoverageMessage,
     getFindPlacement,
     requestIndexJump,
@@ -254,6 +266,11 @@ export function useChatFindController(
   useLayoutEffect(() => {
     drawnReplyQuoteRef.current = drawnReplyQuote;
   }, [drawnReplyQuote]);
+
+  const isBotConversationRowRef = useRef(isBotConversationRow);
+  useLayoutEffect(() => {
+    isBotConversationRowRef.current = isBotConversationRow;
+  }, [isBotConversationRow]);
 
   const chatFindAdapterRef = useRef<ChatFindAdapter | null>(null);
   const activeFindRevealRef = useRef<ChatFindRevealTarget | null>(null);
@@ -680,6 +697,7 @@ export function useChatFindController(
   }, [
     backgroundToolBlockIds,
     drawnReplyQuote,
+    isBotConversationRow,
     messages,
     queuePauseReasonSupport,
     thinkingShown,
@@ -707,7 +725,7 @@ export function useChatFindController(
         const openId = openSubagentIdRef.current;
         if (openId !== null) {
           return buildSubagentChatFindRows(
-            subagentCardPath(messagesRef.current, openId)?.at(-1) ?? null,
+            subagentCardPath(transcriptRef.current, openId)?.at(-1) ?? null,
             instanceId,
           );
         }
@@ -721,6 +739,7 @@ export function useChatFindController(
               queuePauseReasonSupportRef.current,
             splitLongTurns,
             drawnReplyQuote: drawnReplyQuoteRef.current,
+            isBotConversationRow: isBotConversationRowRef.current,
           },
         );
       },
@@ -770,6 +789,7 @@ export function useChatFindController(
     requestFindReveal,
     splitLongTurns,
     tileFindContext,
+    transcriptRef,
   ]);
 
   const setIndexAnswer = useCallback((answer: ChatFindIndexAnswer): void => {

@@ -300,7 +300,8 @@ export async function openConnectionBlinkRig(
   const releaseLease = handle.store
     .getState()
     .acquireArtifactBodyLease(artifactId);
-  const unmount = handle.observeMountedBody?.(artifactId);
+  // The tile shows the seeded spec as a spec.
+  const unmount = handle.observeMountedBody?.(artifactId, "spec");
   const stopWriter = handle.registerBodyWriter?.(artifactId, () => undefined);
   onTestFinished(() => {
     stopWriter?.();

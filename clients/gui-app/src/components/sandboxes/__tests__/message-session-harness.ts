@@ -33,6 +33,7 @@ export interface MessageSessionHarness {
     publication: ChatPublicationFact,
   ): void;
   emitConnectionOpen(): void;
+  dropConnection(): void;
   reconnect(): void;
   acknowledgeSend(clientActionId: string): void;
   startDelivery(messageId: string): void;
@@ -159,6 +160,9 @@ export function createMessageSessionHarness(input: {
     },
     emitConnectionOpen: () => {
       live().onConnectionStatus("open", null, null, null);
+    },
+    dropConnection: () => {
+      live().onConnectionStatus("reconnecting", null, null, null);
     },
     reconnect: () => {
       live().onConnectionStatus("reconnecting", null, null, null);

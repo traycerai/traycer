@@ -71,6 +71,19 @@ export class TouchFingers {
     return [nudge, step];
   }
 
+  /**
+   * As `take` for a finger that lands, but the page hears all of `points` land,
+   * after a cancel of those it has.
+   */
+  landAnew(points: readonly DesktopTouchPoint[]): readonly DesktopTouchInput[] {
+    const before = points.filter(({ id }) => this.down.has(id));
+    return [
+      ...this.take("touchCancel", []),
+      ...this.take("touchStart", before),
+      ...this.take("touchStart", points),
+    ];
+  }
+
   /** Returns what puts the fingers back for a step Chromium refused. */
   undo(): () => void {
     const { down, lastUp } = this;

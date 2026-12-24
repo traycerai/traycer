@@ -49,7 +49,10 @@ vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => testState.mobile,
 }));
 
-vi.mock("@/lib/epics/epic-parking", () => ({
+vi.mock("@/lib/epics/epic-parking", async () => ({
+  ...(
+    await import("@/lib/registries/test-support/session-controller-load-stubs")
+  ).EPIC_PARKING_LOAD_STUBS,
   useEpicParked: () => testState.parked,
 }));
 

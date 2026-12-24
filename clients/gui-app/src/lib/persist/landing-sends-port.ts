@@ -313,20 +313,6 @@ export function acknowledgeDesktopDraftRestore(
     callLandingRetirement({ kind: "acknowledge-draft-restore", claim });
 }
 
-export function occupyDesktopDraftSlot(
-  address: DraftTakeAddress,
-  clearRevision: number,
-  accountId: string,
-): void {
-  if (bridge !== null)
-    callLandingRetirement({
-      kind: "occupy-draft-slot",
-      address,
-      clearRevision,
-      accountId,
-    });
-}
-
 /** A host delete took `draftId` off the address's row. */
 export function releaseDesktopDraftSlot(
   address: DraftTakeAddress,

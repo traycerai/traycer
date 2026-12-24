@@ -11,6 +11,7 @@ import { logBrowserOpenSpan } from "@/lib/browser-view/sessions/browser-open-per
 import {
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -30,6 +31,10 @@ import {
 } from "./browser-native-elsewhere-surface";
 import { offersContinueHere } from "./browser-native-elsewhere";
 import {
+  BrowserTileRebuildContext,
+  useBrowserTileRebuild,
+} from "./browser-tile-rebuild";
+import {
   BrowserPeekTile,
   type BrowserPeekCompleteMeaning,
   type BrowserPeekNode,
@@ -42,6 +47,7 @@ import {
 } from "./browser-tile-placement";
 import { useBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { Button } from "@/components/ui/button";
 import {
   useElectronTabBindingOnHost,
@@ -564,6 +570,28 @@ function BrowserTabTileSurface(props: BrowserTabTileSurfaceProps) {
   );
   if (!loss && !sameStreamedTab(current, retained)) setRetained(current);
   const retainedOnLoss = retainedStreamOnLoss(retained, props, loss);
+  const paneFocused = usePaneFocused();
+  const rebuild = useBrowserTileRebuild({
+    activation: JSON.stringify([
+      browserPeekFrameKey(props.node),
+      props.visible,
+      paneFocused,
+    ]),
+    shown: !loss && (current !== null || props.binding !== null),
+    loss,
+  });
+  return (
+    <BrowserTileRebuildContext.Provider value={rebuild}>
+      {renderTabTile(props, current, retainedOnLoss)}
+    </BrowserTileRebuildContext.Provider>
+  );
+}
+
+function renderTabTile(
+  props: BrowserTabTileSurfaceProps,
+  current: StreamedTabPresentation | null,
+  retainedOnLoss: StreamedTabPresentation | null,
+) {
   // A held frame bridges a loss that may recover; a host that serves no
   // browsers will not, so its message wins over the frame.
   if (retainedOnLoss !== null && props.unsupportedReason === null)
@@ -664,6 +692,8 @@ function BrowserTabMissingBindingSurface(props: {
   readonly wakeRequested: boolean;
   readonly wakeExpired: boolean;
 }) {
+  // Both presses open the tab here, whatever the lost connection left.
+  const { end: endRebuild } = useContext(BrowserTileRebuildContext);
   // Below the `canMaterializeElectron` gate above, so a remote viewer never
   // reaches it - a viewer has no window for the tab to be "elsewhere" from,
   // and its own branch already says `native-elsewhere`. Before the wait
@@ -700,11 +730,21 @@ function BrowserTabMissingBindingSurface(props: {
   if (
     tabBoundInAnotherWindow(props.session, props.tab, props.desktopWindowId)
   ) {
-    return <BrowserTabOtherWindowNote onShowHere={props.onShowHere} />;
+    return (
+      <BrowserTabOtherWindowNote
+        onShowHere={() => {
+          endRebuild();
+          return props.onShowHere();
+        }}
+      />
+    );
   }
   return (
     <BrowserTabRebindWait
-      onWake={props.onRequestWake}
+      onWake={() => {
+        endRebuild();
+        props.onRequestWake();
+      }}
       wakeRequested={props.wakeRequested}
       wakeExpired={props.wakeExpired}
     />

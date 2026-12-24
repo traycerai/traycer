@@ -4,10 +4,13 @@ import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   applyIndexChange,
+  applyRangeResponse,
   applySkeletonChunk,
   applyWindowedSnapshot,
   emptyTranscriptWindow,
   hydratedRecords,
+  streamWindowMessage,
+  updateWindowMessage,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 
@@ -330,4 +333,156 @@ describe("the turn a client holds active keeps its own copy of the turn's record
     );
     expect(usageHeld(afterEnd)).toBe(99);
   });
+});
+
+describe("a turn's held message against the parts a host answers with", () => {
+  const TURN = "turn-long";
+  const HELD_BLOCKS = ["b1", "b2", "b3", "b4", "b5", "b6"];
+
+  function part(messageId: string, blockIds: readonly string[]): Message {
+    return {
+      role: "assistant",
+      messageId,
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId: "agent-1",
+        displayName: null,
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      blocks: blockIds.map((blockId) => ({
+        blockId,
+        status: "completed",
+        timestamp: 5,
+        type: "text",
+        text: blockId,
+        providerNotice: null,
+      })),
+      startedAt: 5,
+      timestamp: 5,
+      turnId: TURN,
+      usage: null,
+      reasoningEffort: null,
+      serviceTier: null,
+      envCredentialVar: null,
+      imageResolutions: [],
+      blocksVersion: blockIds.length,
+    };
+  }
+
+  function answer(
+    window: TranscriptWindow,
+    messages: Message[],
+    activeTurnId: string | null,
+  ): TranscriptWindow {
+    return applyWindowedSnapshot(
+      window,
+      {
+        epoch: EPOCH,
+        rowCount: 1,
+        indexRevision: HELD_REVISION,
+        tail: {
+          fromOrdinal: 0,
+          rowIds: [`assistant:${TURN}`],
+          messages,
+          events: [],
+        },
+      },
+      activeTurnId,
+      null,
+    );
+  }
+
+  function holdingWholeMessage(activeTurnId: string | null): TranscriptWindow {
+    return answer(
+      emptyTranscriptWindow(),
+      [part("a-long", HELD_BLOCKS)],
+      activeTurnId,
+    );
+  }
+
+  function shownBlockIds(window: TranscriptWindow): string[] {
+    return hydratedRecords(window).messages.flatMap((message) =>
+      message.role === "assistant"
+        ? message.blocks.map((block) => block.blockId)
+        : [],
+    );
+  }
+
+  it.each([
+    { state: "settled", activeTurnId: null },
+    { state: "active", activeTurnId: TURN },
+  ])(
+    "shows each block once when the $state turn's message comes back in parts",
+    ({ activeTurnId }) => {
+      const served = answer(
+        holdingWholeMessage(activeTurnId),
+        [
+          part("a-long", ["b1", "b2"]),
+          part("a-long:cont:2", ["b3", "b4"]),
+          part("a-long:cont:3", ["b5", "b6"]),
+        ],
+        activeTurnId,
+      );
+
+      expect(shownBlockIds(served)).toEqual(HELD_BLOCKS);
+    },
+  );
+
+  it("keeps the held message over a shorter copy that comes back alone", () => {
+    const served = answer(
+      holdingWholeMessage(null),
+      [part("a-long", ["b1", "b2"])],
+      null,
+    );
+
+    expect(shownBlockIds(served)).toEqual(HELD_BLOCKS);
+  });
+
+  it.each([
+    { state: "settled", activeTurnId: null, write: updateWindowMessage },
+    { state: "active", activeTurnId: TURN, write: streamWindowMessage },
+  ])(
+    "keeps a block the $state turn added to its first part over a delayed answer in parts",
+    ({ activeTurnId, write }) => {
+      const parts = [
+        part("a-long", ["b1", "b2"]),
+        part("a-long:cont:2", ["b3", "b4"]),
+      ];
+      const written = write(
+        answer(emptyTranscriptWindow(), parts, activeTurnId),
+        "a-long",
+        () => part("a-long", ["b1", "b2", "b2-late"]),
+        null,
+      );
+      expect(written.held).toBe(true);
+
+      const delayed = applyRangeResponse(
+        written.window,
+        {
+          requestId: "req-delayed",
+          epoch: EPOCH,
+          fromOrdinal: 0,
+          rowIds: [`assistant:${TURN}`],
+          incompleteRowIds: [],
+          messages: parts,
+          events: [],
+          rowContext: {},
+          reachedStart: true,
+          reachedEnd: true,
+        },
+        activeTurnId,
+        null,
+      );
+
+      expect(shownBlockIds(delayed)).toEqual([
+        "b1",
+        "b2",
+        "b2-late",
+        "b3",
+        "b4",
+      ]);
+    },
+  );
 });

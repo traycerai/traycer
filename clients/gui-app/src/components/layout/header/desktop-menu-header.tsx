@@ -29,7 +29,7 @@ const BAR_SURFACE_CLASS =
  * desktop menu bar where the shell has one.
  *
  * As `"boot"`, shells without in-window menus get an empty slot of the header's
- * height, so the boot card does not move when the header replaces it;
+ * height, so the boot mark does not move when the header replaces it;
  * standalone routes only mount it when desktop menus are active. As
  * `"title-band"`, shells without in-window menus get an empty drag band that
  * exists only under a window-controls overlay, to sit beneath the macOS

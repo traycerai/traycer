@@ -313,10 +313,10 @@ describe("a row's last change", () => {
       "Last changed by Integration head, 8h ago. Release bot's worker, in Release 2.1.",
     );
     expect(await tooltipOf(within(closedChat).getByText("3h"))).toBe(
-      "Last changed by A bot, 3h ago. In a chat you can't open.",
+      "Last changed by a bot, 3h ago. In a chat you can't open.",
     );
     expect(await tooltipOf(within(erasedAccount).getByText("5h"))).toBe(
-      "Last changed by Someone, 5h ago. A deleted account.",
+      "Last changed by someone, 5h ago. A deleted account.",
     );
     // A worker's picture is the mark the app gives a worker, and an agent in a
     // chat nobody can open the bot mark; a deleted account has initials.
@@ -535,6 +535,79 @@ describe("what marks a row", () => {
   });
 });
 
+describe("a row under a task's heading", () => {
+  async function groupByWho(): Promise<void> {
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /^Group by/ }));
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "Who gets it" }),
+    );
+  }
+
+  it("says Whole task or Whole factory where the skill is for all of it, and nothing under the environment's or Everywhere's", async () => {
+    mountListOf([
+      skillOn(TEAM_OWNER, "for-the-task", [RELEASE_TASK]),
+      skillOn(TEAM_OWNER, "for-the-factory", [FACTORY]),
+      skillOn(TEAM_OWNER, "for-everyone", [WHOLE_ENVIRONMENT]),
+      skillOn(TEAM_OWNER, "everywhere", [EVERYWHERE]),
+      skillOn(TEAM_OWNER, "for-both", [RELEASE_TASK, RELEASE_BOT_IN_TASK]),
+    ]);
+    await findListRow("for-the-task");
+    expect(screen.queryByText(/^Whole /)).toBeNull();
+
+    await groupByWho();
+
+    await waitFor(async () => {
+      expect(
+        within(await findListRow("for-the-task")).getByText("Whole task"),
+      ).toBeTruthy();
+    });
+    expect(
+      within(await findListRow("for-the-factory")).getByText("Whole factory"),
+    ).toBeTruthy();
+    for (const name of ["for-everyone", "everywhere"])
+      expect(within(await findListRow(name)).queryByText(/^Whole /)).toBeNull();
+    // Both of its places are under the one heading, which cannot say them all.
+    const both = await findListRow("for-both");
+    expect(drawnIn(both, "Release 2.1")).toBeTruthy();
+    expect(drawnIn(both, "Release bot")).toBeTruthy();
+    expect(within(both).queryByText(/^Whole /)).toBeNull();
+  });
+});
+
+describe("the lock on a Frozen skill", () => {
+  it("says that updates stop too for one that takes a branch's, and not for a pinned one", async () => {
+    const pinned = {
+      kind: "repo",
+      label: "acme/pinned",
+      refKind: "pinned",
+      ref: "4f2a9c1000000000000000000000000000000000",
+      commitSha: "4f2a9c1000000000000000000000000000000000",
+      subpath: "",
+      settled: "v1",
+    } as const;
+    mountListOf([
+      {
+        ...skillOn(TEAM_OWNER, "from-a-branch", [WHOLE_ENVIRONMENT]),
+        mode: "frozen",
+        source: { kind: "repo", label: "acme/skills", home: "git" },
+      },
+      {
+        ...skillOn(TEAM_OWNER, "from-a-commit", [WHOLE_ENVIRONMENT]),
+        mode: "frozen",
+        source: pinned,
+      },
+    ]);
+    const lock = async (name: string) =>
+      tooltipOf(within(await findListRow(name)).getByLabelText("Frozen"));
+
+    expect(await lock("from-a-branch")).toBe(
+      "Frozen. Agents can't change it, and no update from acme/skills arrives.",
+    );
+    expect(await lock("from-a-commit")).toBe("Frozen. Agents can't change it.");
+  });
+});
+
 describe("pressing a row", () => {
   it.each(["admin", "editor"] as const)(
     "opens its skill for an %s and reads the list again, so it opens on the newest there is",
@@ -556,49 +629,56 @@ describe("pressing a row", () => {
 });
 
 describe("a skill a computer sets differently", () => {
-  it("keeps its Differs on link beside its row, and no other row has one", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      skillOn(TEAM_OWNER, "deploy", [WHOLE_ENVIRONMENT]),
-      skillOn(TEAM_OWNER, "notes", [WHOLE_ENVIRONMENT]),
-    ];
-    const { harness } = mountSkillsPageWithHandlers(shell, "team", "admin", {
-      "environment.host.list": () => ({ hosts: [reachableHost] }),
-    });
-    vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
-      hosts: [
-        {
-          ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
-          hostId: reachableHost.hostId,
-          displayName: "Mac mini",
-        },
-      ],
-    });
-    harness.cloudResponses.set(
-      "GET /api/v3/environments/env-a/host-overrides/summary",
-      () =>
-        authnAnswer(200, {
-          hosts: [
-            {
-              hostId: reachableHost.hostId,
-              overrideRevision: "1",
-              entries: [
-                {
-                  kind: "skill_provider_toggle",
-                  key: "claude:store:deploy",
-                  effectiveEnvOs: null,
-                },
-              ],
-            },
-          ],
-        }),
-    );
+  it.each([
+    ["the whole environment", WHOLE_ENVIRONMENT],
+    ["everywhere", EVERYWHERE],
+    ["one bot", RELEASE_BOT],
+  ])(
+    "on %s keeps its Differs on link beside its row, and no other row has one",
+    async (_, place) => {
+      const shell = new SkillStoreShell();
+      shell.skills = [
+        skillOn(TEAM_OWNER, "deploy", [place]),
+        skillOn(TEAM_OWNER, "notes", [place]),
+      ];
+      const { harness } = mountSkillsPageWithHandlers(shell, "team", "admin", {
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
+      });
+      vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
+        hosts: [
+          {
+            ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
+            hostId: reachableHost.hostId,
+            displayName: "Mac mini",
+          },
+        ],
+      });
+      harness.cloudResponses.set(
+        "GET /api/v3/environments/env-a/host-overrides/summary",
+        () =>
+          authnAnswer(200, {
+            hosts: [
+              {
+                hostId: reachableHost.hostId,
+                overrideRevision: "1",
+                entries: [
+                  {
+                    kind: "skill_provider_toggle",
+                    key: "claude:store:deploy",
+                    effectiveEnvOs: null,
+                  },
+                ],
+              },
+            ],
+          }),
+      );
 
-    const link = await screen.findByTestId("differs-on-link");
+      const link = await screen.findByTestId("differs-on-link");
 
-    expect(link.textContent).toContain("Differs on Mac mini");
-    const row = link.closest('[role="row"]');
-    expect(row?.textContent).toContain("deploy");
-    expect(screen.getAllByTestId("differs-on-link")).toHaveLength(1);
-  });
+      expect(link.textContent).toContain("Differs on Mac mini");
+      const row = link.closest('[role="row"]');
+      expect(row?.textContent).toContain("deploy");
+      expect(screen.getAllByTestId("differs-on-link")).toHaveLength(1);
+    },
+  );
 });

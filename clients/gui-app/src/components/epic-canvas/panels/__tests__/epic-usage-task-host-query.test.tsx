@@ -15,9 +15,11 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   HostRpcError,
+  type RequestOfMethod,
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
+import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -77,6 +79,16 @@ const sandbox = sandboxSummaryFixture({
   state: "suspended",
 });
 
+type SandboxUsageRequest = RequestOfMethod<
+  HostRpcRegistry,
+  "host.usage.sandboxSummary"
+>;
+
+const FIRST_PAGE: Pick<SandboxUsageRequest, "page" | "sandboxId"> = {
+  page: { limit: 10, cursor: null },
+  sandboxId: null,
+};
+
 afterEach(() => {
   cleanup();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
@@ -130,11 +142,12 @@ it("holds one real task-host query across overview, selected detail and return",
       requestId: () => "req-task-hosts",
       handlers: {
         "epic.listTaskHosts": hostCalls,
-        "host.usage.sandboxSummary": () => ({
-          window: { fromAtMs: 0, toAtMs: 1 },
-          coverage: "partial",
-          sandboxes: [],
-        }),
+        "host.usage.sandboxSummary": (request: SandboxUsageRequest) =>
+          taskSandboxUsageAnswer(request, {
+            window: { fromAtMs: 0, toAtMs: 1 },
+            coverage: "partial",
+            sandboxes: [],
+          }),
       },
     }),
   });
@@ -298,11 +311,13 @@ it.each(["authorized", "denied"] as const)(
       ).not.toBeNull();
       expect(screen.queryByText("Sandbox usage unavailable.")).toBeNull();
       await act(async () => {
-        report.resolve({
-          window: { fromAtMs: 0, toAtMs: 1 },
-          coverage: "complete",
-          sandboxes: [],
-        });
+        report.resolve(
+          taskSandboxUsageAnswer(FIRST_PAGE, {
+            window: { fromAtMs: 0, toAtMs: 1 },
+            coverage: "complete",
+            sandboxes: [],
+          }),
+        );
         await report.promise;
       });
       await waitFor(() =>

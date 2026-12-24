@@ -66,6 +66,12 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => ({ getActiveHostId: () => null }),
 }));
+// The task hover card reads its host's client through this module. The real
+// `@/lib/host` index imports it too, so whether it sees the mock above depends
+// on which module loads `@/lib/host` first; mocking it directly does not.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
 vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/stores/tabs/use-header-tabs")>();
@@ -137,21 +143,21 @@ describe("grouped by Task / Factory", () => {
     { title: "Tasks", key: "tasks", listed: mine("a") },
     { title: "Factories", key: "factories", listed: mineFactory("a") },
   ])(
-    "names a lone $title section once, on the line over the list, and shows its rows whatever fold is stored",
+    "draws a lone $title section under its own heading, which folds it",
     async ({ title, key, listed }) => {
       openTabs([epicTab("a")], [listed], "a");
-      useSideTabStripStore.setState({ foldedSectionKeys: [key] });
       await renderList();
 
-      expect(screen.getByTestId("task-list-header").textContent).toBe(
-        `${title}1`,
-      );
-      expect(document.querySelector("[data-section-fold]")).toBeNull();
+      expect(screen.getByTestId("task-list-header").textContent).toBe("Tabs1");
+      const toggle = screen.getByRole("button", { name: `${title}, 1` });
       expect(rowsOf(key)).toEqual([[key, "tab-epic-a"]]);
+
+      fireEvent.click(toggle);
+      expect(rowsOf(key)).toEqual([]);
     },
   );
 
-  it("says Tabs over both headings, and keeps a focused row's node as the second kind comes and goes", async () => {
+  it("keeps a focused row's node as the second kind comes and goes", async () => {
     openTabs([epicTab("t1")], [mine("t1")], "t1");
     const { rerender } = render(<Mount />);
     await screen.findByRole("tablist", { name: "Open tabs" });
@@ -167,7 +173,6 @@ describe("grouped by Task / Factory", () => {
     });
     rerender(<Mount />);
 
-    expect(screen.getByTestId("task-list-header").textContent).toBe("Tabs2");
     expect(toggleOf("Factories")).toBeTruthy();
     expect(toggleOf("Tasks")).toBeTruthy();
     expect(screen.getByTestId("tab-epic-t1")).toBe(row);
@@ -178,7 +183,6 @@ describe("grouped by Task / Factory", () => {
     });
     rerender(<Mount />);
 
-    expect(screen.getByTestId("task-list-header").textContent).toBe("Tasks1");
     expect(screen.getByTestId("tab-epic-t1")).toBe(row);
     expect(document.activeElement).toBe(row);
   });

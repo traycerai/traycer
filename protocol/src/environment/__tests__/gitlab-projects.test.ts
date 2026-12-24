@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   GITLAB_PROJECT_CHOICES_LIMIT,
   GITLAB_PROJECT_LIMIT,
+  GITLAB_PROJECT_SEARCH_LIMIT,
   gitlabProjectChoicesResponseReaderSchema,
   gitlabProjectChoicesResponseSchema,
+  gitlabProjectSearchBodySchema,
+  gitlabProjectSearchResponseReaderSchema,
+  gitlabProjectSearchResponseSchema,
   gitlabProjectsResponseReaderSchema,
   gitlabProjectsResponseSchema,
   gitlabProjectsSaveBodySchema,
@@ -224,5 +228,47 @@ describe("the answer to a GitLab projects save", () => {
     expect(
       gitlabProjectsSaveResponseReaderSchema.safeParse(answer).success,
     ).toBe(false);
+  });
+});
+
+describe("the GitLab project search", () => {
+  const body = (length: number) => ({
+    handle: HANDLE,
+    search: "a".repeat(length),
+  });
+
+  it.each([
+    { title: "1 character", sent: body(1), accepted: false },
+    { title: "2 characters", sent: body(2), accepted: true },
+    { title: "255 characters", sent: body(255), accepted: true },
+    { title: "256 characters", sent: body(256), accepted: false },
+    {
+      title: "a foreign field",
+      sent: { ...body(2), extra: true },
+      accepted: false,
+    },
+  ])("answers $accepted to a body of $title", ({ sent, accepted }) => {
+    expect(gitlabProjectSearchBodySchema.safeParse(sent).success).toBe(
+      accepted,
+    );
+  });
+
+  it("answers up to the limit from the server, and past it to the reader", () => {
+    const answerOf = (count: number) => ({
+      projects: ids(count).map((id) => ({ id, name: "acme/web" })),
+    });
+    const longer = answerOf(GITLAB_PROJECT_SEARCH_LIMIT + 1);
+
+    expect(
+      gitlabProjectSearchResponseSchema.safeParse(
+        answerOf(GITLAB_PROJECT_SEARCH_LIMIT),
+      ).success,
+    ).toBe(true);
+    expect(gitlabProjectSearchResponseSchema.safeParse(longer).success).toBe(
+      false,
+    );
+    expect(gitlabProjectSearchResponseReaderSchema.parse(longer)).toEqual(
+      longer,
+    );
   });
 });

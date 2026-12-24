@@ -28,6 +28,7 @@
  */
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { ChatFindCorpus } from "@traycer/protocol/host/chat-find/schemas";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
@@ -146,6 +147,8 @@ export type ChatFindIndexAnswer =
       readonly kind: "ready";
       /** The search these hits answer; any other search ignores them. */
       readonly search: ChatFindSearch;
+      /** Which of the chat's text was searched. */
+      readonly corpus: ChatFindCorpus;
       readonly hits: ReadonlyArray<ChatFindIndexHit>;
       /** Pages read so far. */
       readonly pages: number;
@@ -503,7 +506,8 @@ export function olderChatFindIndexHits(input: {
  * read. It replaces the "not loaded" caveat. "May" because an unread hit is a
  * candidate, not a match: the host matches text the transcript does not paint.
  * The tail still has a job: the host does not read every kind of text, so the
- * count is over a narrower corpus than the loaded rows were scanned in.
+ * count is over a narrower corpus than the loaded rows were scanned in. A
+ * bot's conversation draws none of those kinds, so it has no tail there.
  *
  * `more` is "the index has pages past the last one read": the count is then
  * a floor, and says so.
@@ -511,10 +515,12 @@ export function olderChatFindIndexHits(input: {
 export function chatFindIndexCoverageMessage(
   olderMessages: number,
   more: boolean,
+  corpus: ChatFindCorpus,
 ): string {
   const count = olderMessages.toLocaleString();
   const noun = olderMessages === 1 ? "message" : "messages";
   const lead = more ? `At least ${count}` : count;
+  if (corpus === "conversation") return `${lead} older ${noun} may match.`;
   return `${lead} older ${noun} may match; older reasoning, subagent and tool output are not searched.`;
 }
 

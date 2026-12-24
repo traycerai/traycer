@@ -499,14 +499,6 @@ export function sentenceCase(clause: string): string {
   return clause.charAt(0).toUpperCase() + clause.slice(1);
 }
 
-/** `Suspends after 10 idle min · destroyed after 7 days suspended or stopped`. */
-export function idleAndRestingLine(
-  idleMinutes: number,
-  destroyAfterRestingMinutes: number | null,
-): string {
-  return `${idleLine(idleMinutes)} · ${restingClause(destroyAfterRestingMinutes)}`;
-}
-
 /** `destroyed after 7 days suspended or stopped`, or `kept until you destroy it`. */
 export function restingClause(
   destroyAfterRestingMinutes: number | null,
@@ -551,7 +543,6 @@ export function restingPeriodLabel(minutes: number): string {
 }
 
 export const KEPT_UNTIL_YOU_DESTROY_IT = "kept until you destroy it";
-export const CHANGE_LABEL = "Change";
 
 // ── Chip ──────────────────────────────────────────────────────────────────
 
@@ -598,10 +589,32 @@ export const SANDBOX_SIZES_NOT_LOADED = "Sizes and regions couldn't be loaded.";
 
 // ── Shape sheet ───────────────────────────────────────────────────────────
 
-export const SHAPE_SHEET_DESCRIPTION =
-  "Used for this sandbox and remembered for your next one.";
-export const SANDBOX_REGION_LABEL = "Sandbox region";
-export const USE_THIS_SHAPE = "Use this shape";
+export const SHAPE_SHEET_NOTE =
+  "Created when you send your message. Remembered for your next sandbox.";
+export const USE_THESE_SETTINGS = "Use these settings";
+/** {@link WINDOWS_SANDBOX_LIMITATION}, under the switch that says Windows. */
+export const NO_DESKTOP_ON_WINDOWS = "No desktop or Computer Use on Windows.";
+export const DISK_SET_BY_SIZE = "Set by the size.";
+
+/** `Between 10 and 200 GB.`: a disk outside what the provider offers. */
+export function diskOutOfRangeLine(minGb: number, maxGb: number): string {
+  return `Between ${minGb} and ${maxGb} GB.`;
+}
+
+/** Whose credits pay, as a value: `Your credits`, `Acme's credits`. */
+export function paidFromLabel(configuration: SandboxConfigurationCopy): string {
+  return configuration.kind === "personal"
+    ? "Your credits"
+    : `${teamPossessive(configuration.teamName)} credits`;
+}
+
+/** `$0.03`, or `under $0.01` where that would read `$0.00`. */
+export function restingRateDollars(mcPerHour: number): string {
+  const dollars = formatSandboxDollars(mcPerHour);
+  return mcPerHour > 0 && dollars === formatSandboxDollars(0)
+    ? UNDER_A_CENT
+    : dollars;
+}
 
 // ── Refusals at send ──────────────────────────────────────────────────────
 

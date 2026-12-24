@@ -926,40 +926,54 @@ describe("useNotificationActivation", () => {
     ).toEqual({ kind: "approval", approvalId: "approval-1" });
   });
 
-  it("opens a request's chat on the host that raised it, at the request", () => {
-    const hook = renderHook(() => useNotificationActivation(), {
-      wrapper: createWrapper(),
-    });
-
-    act(() => {
-      hook.result.current.activate({
-        payload: {
-          kind: "chat",
-          epicId: "epic-request",
-          chatId: "chat-request",
-          requestId: "request-1",
-        },
-        // Not the host this window addresses, as on a phone.
-        originHostId: "other-host",
-        receivedAt: 905,
-        feedId: "cloud:request",
-        onResult: null,
+  it.each([
+    {
+      row: "names its block",
+      anchor: { requestId: "request-1", requestBlockId: "block-1" },
+      target: { kind: "block", blockId: "block-1" },
+    },
+    {
+      row: "names only the request",
+      anchor: { requestId: "request-1" },
+      target: { kind: "request", requestId: "request-1" },
+    },
+  ])(
+    "opens a request's chat on the host that raised it, at the request, when the row $row",
+    ({ anchor, target }) => {
+      const hook = renderHook(() => useNotificationActivation(), {
+        wrapper: createWrapper(),
       });
-    });
 
-    const { openTabOrder, canvasByTabId } = useEpicCanvasStore.getState();
-    const tiles = openTabOrder.flatMap((tabId) =>
-      Object.values(canvasByTabId[tabId]?.tilesByInstanceId ?? {}),
-    );
-    expect(tiles).toEqual([
-      expect.objectContaining({ id: "chat-request", hostId: "other-host" }),
-    ]);
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("other-host", "chat-request")
-      ]?.target,
-    ).toEqual({ kind: "request", requestId: "request-1" });
-  });
+      act(() => {
+        hook.result.current.activate({
+          payload: {
+            kind: "chat",
+            epicId: "epic-request",
+            chatId: "chat-request",
+            ...anchor,
+          },
+          // Not the host this window addresses, as on a phone.
+          originHostId: "other-host",
+          receivedAt: 905,
+          feedId: "cloud:request",
+          onResult: null,
+        });
+      });
+
+      const { openTabOrder, canvasByTabId } = useEpicCanvasStore.getState();
+      const tiles = openTabOrder.flatMap((tabId) =>
+        Object.values(canvasByTabId[tabId]?.tilesByInstanceId ?? {}),
+      );
+      expect(tiles).toEqual([
+        expect.objectContaining({ id: "chat-request", hostId: "other-host" }),
+      ]);
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[
+          chatTranscriptJumpKey("other-host", "chat-request")
+        ]?.target,
+      ).toEqual(target);
+    },
+  );
 
   it("parks an anchored jump while opening a fresh chat", () => {
     const hook = renderHook(() => useNotificationActivation(), {

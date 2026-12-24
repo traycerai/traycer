@@ -26,7 +26,7 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxRowPod } from "@/lib/sandboxes/sandbox-row-lines";
-import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-actions";
+import { DrawnSandboxRowActions } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
 import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
 import {
   SandboxCreateError,
@@ -75,6 +75,8 @@ const verbMutate = vi.hoisted(() => vi.fn());
 
 // The auth service is the network boundary of the Automations open and read.
 const automation = vi.hoisted(() => ({
+  chosenSignIn: () => ({ userId: null }),
+  signInCurrent: () => true,
   openSandboxAutomation: vi.fn(),
   getSandboxAutomation: vi.fn(),
   close: vi.fn(),
@@ -195,7 +197,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => ({
     auth: automation,
-    directory: { refresh: vi.fn() },
+    directory: { refresh: vi.fn(), findById: () => null },
   }),
 }));
 vi.mock("@/providers/use-runner-host", () => ({
@@ -393,8 +395,8 @@ describe("<SandboxRowActions />", () => {
     };
     renderRow(
       <>
-        <SandboxRowActions summary={alpha} {...props} />
-        <SandboxRowActions summary={beta} {...props} />
+        <DrawnSandboxRowActions summary={alpha} {...props} />
+        <DrawnSandboxRowActions summary={beta} {...props} />
       </>,
     );
 
@@ -425,7 +427,7 @@ describe("<SandboxRowActions />", () => {
       wakeString: null,
     });
     renderRow(
-      <SandboxRowActions
+      <DrawnSandboxRowActions
         pod={null}
         summary={sandboxSummaryFixture({
           id: "sbx-build",
@@ -508,7 +510,7 @@ describe("<SandboxRowActions />", () => {
         return retired;
       });
       renderRow(
-        <SandboxRowActions
+        <DrawnSandboxRowActions
           pod={null}
           summary={sandboxSummaryFixture({
             id: selectedSandboxId,
@@ -561,7 +563,7 @@ describe("<SandboxRowActions />", () => {
 
   it("stages a suspended sandbox to resume when a row opens it there, so the first send wakes it", async () => {
     renderRow(
-      <SandboxRowActions
+      <DrawnSandboxRowActions
         pod={null}
         summary={sandboxSummaryFixture({
           id: "sbx-build",
@@ -609,7 +611,7 @@ describe("<SandboxRowActions />", () => {
       // An earlier press's ask that was never served; this one replaces it.
       useLandingPanelStore.getState().requestTerminal(SURFACE, "host-earlier");
       renderRow(
-        <SandboxRowActions
+        <DrawnSandboxRowActions
           pod={null}
           summary={sandboxSummaryFixture({
             id: "sbx-build",
@@ -643,7 +645,7 @@ describe("<SandboxRowActions />", () => {
   it("wakes a suspended sandbox from Open terminal at once, marked to open its terminal and send nothing", async () => {
     useLandingPanelStore.getState().requestTerminal(SURFACE, "host-earlier");
     renderRow(
-      <SandboxRowActions
+      <DrawnSandboxRowActions
         pod={null}
         summary={sandboxSummaryFixture({
           id: "sbx-build",
@@ -696,7 +698,7 @@ describe("<SandboxRowActions />", () => {
     store.begin(SURFACE, false, 1_000, false);
     store.report(SURFACE, { ownerId: "draft-1", sendTaken: true });
     renderRow(
-      <SandboxRowActions
+      <DrawnSandboxRowActions
         pod={null}
         summary={sandboxSummaryFixture({
           id: "sbx-build",
@@ -737,7 +739,7 @@ describe("<SandboxRowActions />", () => {
     "retries a failed create with its resting period ($period rests for $sent)",
     async ({ period, sent }) => {
       renderRow(
-        <SandboxRowActions
+        <DrawnSandboxRowActions
           pod={null}
           summary={sandboxSummaryFixture({
             state: "failed",
@@ -786,7 +788,7 @@ describe("<SandboxRowActions />", () => {
     );
     const summary = sandboxSummaryFixture({ state: "failed" });
     renderRow(
-      <SandboxRowActions
+      <DrawnSandboxRowActions
         pod={null}
         summary={summary}
         configuration={{ kind: "personal" }}
@@ -936,12 +938,12 @@ describe("<SandboxRowActions />", () => {
       client: QueryClient,
       summary: SandboxSummary,
       configuration: React.ComponentProps<
-        typeof SandboxRowActions
+        typeof DrawnSandboxRowActions
       >["configuration"],
     ): void {
       renderRowIn(
         client,
-        <SandboxRowActions
+        <DrawnSandboxRowActions
           pod={null}
           summary={summary}
           configuration={configuration}
@@ -1420,7 +1422,7 @@ describe("<SandboxRowActions />", () => {
       .getState()
       .setSelection(SURFACE, "host-composer");
     renderRow(
-      <SandboxRowActions
+      <DrawnSandboxRowActions
         pod={null}
         summary={sandboxSummaryFixture({
           id: "sbx-build",
@@ -1461,7 +1463,7 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
     settingsFailed: boolean,
   ): void {
     renderRow(
-      <SandboxRowActions
+      <DrawnSandboxRowActions
         pod={null}
         summary={sandboxSummaryFixture({
           id: "sbx-failed",
@@ -1728,7 +1730,7 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
 
     it("keeps Stop as the primary of an unreachable awake sandbox", () => {
       renderRow(
-        <SandboxRowActions
+        <DrawnSandboxRowActions
           pod={null}
           summary={sandboxSummaryFixture({
             id: "sbx-unreachable",
@@ -1777,7 +1779,7 @@ describe("<SandboxRowActions /> a team pod's row", () => {
   ): void {
     renderRowIn(
       client,
-      <SandboxRowActions
+      <DrawnSandboxRowActions
         summary={summary}
         pod={rowPod}
         configuration={TEAM}
@@ -1818,7 +1820,7 @@ describe("<SandboxRowActions /> a team pod's row", () => {
     async ({ settingsFailed, guestConfigured }) => {
       renderRowIn(
         new QueryClient(),
-        <SandboxRowActions
+        <DrawnSandboxRowActions
           summary={{ ...pod("awake"), guestConfigured }}
           pod={{ name: LABEL, lifecycle: true }}
           configuration={TEAM}

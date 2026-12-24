@@ -212,10 +212,7 @@ function artifactFolderKeysForPath(path: string | null): readonly string[] {
   );
 }
 
-/**
- * The key of every folder the task's root artifacts sit in, whatever a
- * filter keeps.
- */
+/** The keys of the folders containing the task's root artifacts. */
 export function artifactFolderKeysIn(
   artifacts: ArtifactsSlice,
 ): readonly string[] {
@@ -245,21 +242,14 @@ interface ArtifactRootGrouping {
   /** The folder a root sits directly in, for each root that has one. */
   readonly folderPaths: Readonly<Record<string, string>>;
   readonly folders: readonly FolderGroup[];
-  /** The key of every folder row the grouping draws. */
-  readonly folderKeys: readonly string[];
 }
 
 const NO_GROUPING: ArtifactRootGrouping = Object.freeze({
   folderPaths: NO_FOLDER_PATHS,
   folders: [],
-  folderKeys: [],
 });
 
-/**
- * Sort the panel's roots into folders. Takes the roots the panel shows (its
- * kinds, its filter), so a folder holds only what the filter keeps and a
- * folder holding nothing visible does not exist.
- */
+/** Group the panel's root artifacts into folders. */
 export function groupArtifactRootsByFolder(
   rootIds: readonly string[],
   rootFolderPaths: Readonly<Record<string, string>>,
@@ -297,7 +287,6 @@ export function groupArtifactRootsByFolder(
   return {
     folderPaths: rootFolderPaths,
     folders: topFolders,
-    folderKeys: [...byPath.values()].map((folder) => folder.key),
   };
 }
 
@@ -413,7 +402,6 @@ export interface ArtifactTreeRowsInput {
   readonly nodeById: Readonly<Record<string, TreeNode>>;
   readonly childrenByParent: Readonly<Record<string, readonly string[]>>;
   readonly expandedIds: ReadonlySet<string>;
-  readonly visibleIds: ReadonlySet<string> | null;
   /** The panel's sort, `null` for the default one; `sortField` is its key. */
   readonly comparator: NodeComparator | null;
   readonly sortField: SortField;
@@ -461,11 +449,7 @@ function firstShownChild(
 ): string | null {
   const shown = childIds.find((childId) => {
     const child = read(childId);
-    return (
-      child !== undefined &&
-      input.treeFilter(child.type) &&
-      (input.visibleIds === null || input.visibleIds.has(childId))
-    );
+    return child !== undefined && input.treeFilter(child.type);
   });
   return shown ?? null;
 }
@@ -550,7 +534,6 @@ export function flattenArtifactTree(
     for (const childId of childIds) read(childId);
     const shown = filterPanelChildIds(childIds, input.nodeById, {
       treeFilter: input.treeFilter,
-      visibleIds: input.visibleIds,
       comparator: input.comparator,
       clock: null,
     });
@@ -726,7 +709,6 @@ function childListsHold(
         drawn,
         filterPanelChildIds(now, input.nodeById, {
           treeFilter: input.treeFilter,
-          visibleIds: input.visibleIds,
           comparator: null,
           clock: null,
         }),
@@ -782,7 +764,6 @@ function sameSettledInputs(
     before.pendingRoots === input.pendingRoots &&
     before.grouping === input.grouping &&
     before.expandedIds === input.expandedIds &&
-    before.visibleIds === input.visibleIds &&
     before.comparator === input.comparator &&
     before.sortField === input.sortField &&
     before.folderDirection === input.folderDirection &&

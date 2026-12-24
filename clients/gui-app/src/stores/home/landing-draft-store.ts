@@ -267,7 +267,7 @@ export interface LandingDraftTab {
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
   /**
    * The list's New task or New factory this draft is: present only on such a
-   * draft, which stays on this device (`isDeviceOnlyLandingDraft`). Stored,
+   * draft. The marker stays on this device; the draft syncs without it. Stored,
    * restored and projected with the draft's text, by the same writes.
    */
   readonly intro?: LandingDraftIntro;
@@ -674,30 +674,20 @@ const appliedLandingRecoveries = new Map<
 const imageAdoptionAttemptedDraftIds = new Set<string>();
 
 /**
- * Drafts that stay on this device: the list's New task and New factory drafts
- * (`intro`). Persisted and projected to this device's windows like any draft,
- * but never adopted or written through by the mirror, so no other device
- * shows them. A row the mirror never adopted is never foreign, so it is never
- * forked either.
- */
-function isDeviceOnlyLandingDraft(draft: {
-  readonly intro?: LandingDraftIntro;
-}): boolean {
-  return draft.intro !== undefined;
-}
-
-/**
- * Whether a marker may be written on `draft`: only on a row the mirror never
- * took. A mirrored row is the host's, and the host's next copy of it replaces
- * the row whole, marker and all, so the marker would be lost and what the
- * person adds to it offered to that host. A New task opened over a mirrored
- * draft takes a fresh draft instead.
+ * Whether `draft` may be the New task a press opens: one already marked,
+ * synced or not, or one the mirror never took. An unmarked mirrored draft may
+ * be open on another device as well, so a New task opened over it takes a
+ * fresh draft instead.
  */
 export function landingDraftMayTakeMarker(draft: {
+  readonly intro?: LandingDraftIntro;
   readonly adoption: LandingDraftAdoption;
   readonly origin: "own" | "replica" | null;
 }): boolean {
-  return draft.adoption.state === "unadopted" && draft.origin !== "replica";
+  return (
+    draft.intro !== undefined ||
+    (draft.adoption.state === "unadopted" && draft.origin !== "replica")
+  );
 }
 
 /**
@@ -747,10 +737,10 @@ function introFieldOf(
 }
 
 /**
- * Where this device keeps its device-only drafts: a key of their own beside
- * the drafts' key, which no build that predates them reads or rewrites. Such
- * a build shows none of them and can hand none to the mirror; this build
- * finds them there again.
+ * Where this device keeps its marked drafts (`intro`): a key of their own
+ * beside the drafts' key, which no build that predates them reads or
+ * rewrites, so such a build cannot drop a marker; this build finds them there
+ * again.
  */
 function deviceOnlyDraftsKey(name: string): string {
   return `${name}:device-only`;
@@ -796,9 +786,8 @@ function rowId(row: unknown): string | null {
 
 /**
  * The drafts' payload with the device-only rows put back in its list. A draft
- * in both keys (a write that stopped half way) is a device-only one: its
- * private copy wins and the shared copy is dropped, so it is never offered to
- * the mirror.
+ * in both keys (a write that stopped half way) is a marked one: its private
+ * copy wins and the shared copy is dropped, so it keeps its marker.
  */
 function joinDeviceOnlyDrafts(
   shared: string | null,
@@ -2586,14 +2575,6 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
       },
 
       forkDraft: (sourceId, nextId) => {
-        // A device-only draft is never adopted, so never foreign: never forked.
-        if (
-          get().drafts.some(
-            (draft) => draft.id === sourceId && isDeviceOnlyLandingDraft(draft),
-          )
-        ) {
-          return false;
-        }
         if (!landingDraftMayRestore(nextId)) return false;
         if (get().drafts.some((draft) => draft.id === nextId)) return false;
         // The runtime debounces edits; the copy must carry the keystroke
@@ -2627,8 +2608,9 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           returnedSandbox: source.returnedSandbox,
           accountFollowsDefault: source.accountFollowsDefault,
           // The fork is the same draft to the person: a host its opener
-          // named stays named.
+          // named stays named, and a New task stays one.
           namedHostId: source.namedHostId,
+          ...introFieldOf(source.intro),
         };
         set((state) => ({
           drafts: [...uniqueLandingDrafts(state.drafts), next],
@@ -5030,6 +5012,46 @@ function runSettingsKeyForHostDocument(
   );
 }
 
+/**
+ * Markers of rows a host delete removed, by draft id, for a re-mint whose
+ * document arrives after its ancestor's delete. Bounded, oldest out first.
+ */
+const introsOfHostDeletedDrafts = new Map<string, LandingDraftIntro>();
+const INTROS_OF_HOST_DELETED_DRAFTS_CAP = 64;
+
+function rememberIntroOfHostDeletedDraft(
+  draftId: string,
+  intro: LandingDraftIntro,
+): void {
+  introsOfHostDeletedDrafts.delete(draftId);
+  introsOfHostDeletedDrafts.set(draftId, intro);
+  for (const key of introsOfHostDeletedDrafts.keys()) {
+    if (introsOfHostDeletedDrafts.size <= INTROS_OF_HOST_DELETED_DRAFTS_CAP)
+      break;
+    introsOfHostDeletedDrafts.delete(key);
+  }
+}
+
+/**
+ * The marker a host document's row keeps: this device's own, which no
+ * document carries. A re-mint is the same draft under a new id, so it takes
+ * its ancestor's.
+ */
+function introForHostDocument(
+  document: Extract<DraftDocument, { kind: "landing" }>,
+  existing: LandingDraftTab | undefined,
+): LandingDraftIntro | undefined {
+  if (existing !== undefined) return existing.intro;
+  const previous = document.supersedes;
+  if (previous === null) return undefined;
+  const ancestor = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === previous);
+  return ancestor === undefined
+    ? introsOfHostDeletedDrafts.get(previous)
+    : ancestor.intro;
+}
+
 /** The row a host document makes, over this window's row of its id. */
 function landingRowFromHostDocument({
   document,
@@ -5084,6 +5106,7 @@ function landingRowFromHostDocument({
       ...incomingLandingView(document, existing, omitted),
       returnedSandbox: keptReturnedSandbox(existing),
       namedHostId: keptNamedHostId(existing),
+      ...introFieldOf(introForHostDocument(document, existing)),
       // This device's own close by the one-draft-tab rule: the host's
       // `closed` above is the host's, and does not reopen the draft here.
       ...closedOnThisDeviceField(existing?.closedOnThisDevice),
@@ -5554,6 +5577,8 @@ export function applyLandingHostDelete(draftId: string): void {
     !recordDesktopLandingDraftRetirement(draftId, null, true)
   )
     return;
+  if (prior?.intro !== undefined)
+    rememberIntroOfHostDeletedDraft(draftId, prior.intro);
   store.applyHostDelete(draftId);
   if (
     (prior !== undefined || landingDraftIsRetired(draftId)) &&
@@ -5574,7 +5599,7 @@ export function collectLandingDirtyWrites(hostId: string): ReadonlyArray<{
     .drafts.filter((draft) => {
       if (draft.generation <= draft.syncedGeneration) return false;
       if (draft.adoption.state === "unadopted") return false;
-      if (isDeviceOnlyLandingDraft(draft)) return false;
+      if (!landingDraftShownNow(draft)) return false;
       // A replica is never written through the owner's session: an edit
       // forks it first, so a dirty replica is a row the fork already copied.
       if (draft.origin === "replica") return false;
@@ -5609,7 +5634,8 @@ export function collectUnadoptedLandingDrafts(): ReadonlyArray<LandingDraftTab> 
       // A named draft stays on this device: another device would open it
       // without its host and place it wherever that window points.
       draft.namedHostId === null &&
-      !isDeviceOnlyLandingDraft(draft) &&
+      // Another account's draft is hidden here and never uploaded to this one.
+      landingDraftShownNow(draft) &&
       !landingDraftHoldsSetupState(draft) &&
       draft.generation > draft.syncedGeneration &&
       landingDraftMayRestore(draft.id),
@@ -5687,10 +5713,12 @@ function persistedLandingMirrors({
 } {
   // Only confirmed own mirrors count. A restored replica knows its host
   // before the listing supplies its origin and must not displace an own row.
+  // A marked draft is always written whole: no host can give its marker back.
   const adopted = drafts.filter(
     (draft) =>
       draft.adoption.state === "adopted" &&
       draft.origin === "own" &&
+      draft.intro === undefined &&
       draft.id !== activeDraftId &&
       (draft.id !== resumeDraftId || !landingDraftOpenHere(draft)) &&
       draft.generation <= draft.syncedGeneration,

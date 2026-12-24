@@ -1,8 +1,4 @@
-import {
-  chatDraftKey,
-  type ChatDraftAddress,
-} from "@/lib/drafts/chat-draft-address";
-import { occupyComposerDraft } from "@/lib/persist/draft-take-source";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   useCallback,
   useEffect,
@@ -38,6 +34,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import {
   EMPTY_COMPOSER_DRAFT,
+  recordComposerAuthoredEdit,
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -657,6 +654,9 @@ export function useChatQueueActions(
       // Nothing to transfer custody TO - the draft is being discarded - so the
       // clear and the release are simply ordered, not paired.
       clearDraftContent(draftAddress);
+      // The queued text stands announced in the desktop's main process, whose
+      // next record would put it back over a clear it was not told of.
+      recordComposerAuthoredEdit(draftAddress);
       dropQueuedEditSnapshot();
       return;
     }
@@ -733,10 +733,6 @@ export function useChatQueueActions(
         queuedEditRestoreDraftRef.current = { ...current, loaded };
       }
       inheritQueuedItemImageCustody(item.message.content);
-      occupyComposerDraft({
-        kind: "chat-composer",
-        key: chatDraftKey(draftAddress),
-      });
       replaceDraftContent(draftAddress, loaded.content, null);
       dispatchUi({
         type: "beginQueueEdit",

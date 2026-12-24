@@ -10,6 +10,7 @@ import {
 import {
   commitHeaderStripDrop,
   commitResolvedCanvasDrop,
+  resolveOverlayTileForSource,
   sourceToTileRef,
 } from "@/components/epic-canvas/dnd/root-dnd-commits";
 import type {
@@ -534,6 +535,87 @@ describe("committing a task chat row onto the canvas", () => {
       expect(beforeHeaderDrop).toEqual(before);
     },
   );
+});
+
+describe("an artifact row dragged on a task with no index session", () => {
+  const ARTIFACT_ID = "projected-spec";
+  const source: EpicCanvasDragSourceData = {
+    kind: "sidebar-node",
+    epicId: EPIC_ID,
+    viewTabId: "tab-projected-artifact",
+    hostId: HOST_ID,
+    nodeId: ARTIFACT_ID,
+    ownerUserId: null,
+    chatRow: false,
+    mentionOnly: false,
+    rowKind: null,
+    title: null,
+  };
+
+  beforeEach(() => {
+    openTaskSession().store.setState((state) => ({
+      artifacts: {
+        byId: {
+          ...state.artifacts.byId,
+          [ARTIFACT_ID]: {
+            id: ARTIFACT_ID,
+            kind: "spec",
+            title: "Projected spec",
+            folderName: ARTIFACT_ID,
+            parentId: null,
+            artifactRoomId: null,
+            createdAt: 1,
+            updatedAt: 1,
+            status: null,
+            createdManually: false,
+          },
+        },
+        allIds: [...state.artifacts.allIds, ARTIFACT_ID],
+      },
+    }));
+  });
+
+  it("resolves its overlay chip from the projected row, with the drag's host, and opens its tile on a canvas drop", () => {
+    expect(resolveOverlayTileForSource(source)).toMatchObject({
+      id: ARTIFACT_ID,
+      type: "spec",
+      name: "Projected spec",
+      hostId: HOST_ID,
+    });
+    const canvasStore = useEpicCanvasStore.getState();
+    const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
+    canvasStore.openTileInTab(tabId, tile("anchor"));
+    const paneId = paneAt(tabId, 0).id;
+
+    expect(
+      commitResolvedCanvasDrop(
+        {
+          source: { ...source, viewTabId: tabId },
+          target: {
+            kind: "artifact-tab-group-body",
+            viewTabId: tabId,
+            groupId: paneId,
+            tabCount: 1,
+          },
+          preview: {
+            kind: "artifact-tab-group-body",
+            groupId: paneId,
+            position: "center",
+          },
+        },
+        rawNestedFocus,
+      ),
+    ).toBe(true);
+    expect(
+      paneAt(tabId, 0).tabInstanceIds.map((id) => {
+        const ref = tileForInstance(tabId, id);
+        return [ref.id, ref.hostId];
+      }),
+    ).toEqual([
+      ["anchor", HOST_ID],
+      [ARTIFACT_ID, HOST_ID],
+    ]);
+  });
 });
 
 const AT_A_MESSAGE: ChatNameJump = { kind: "message", messageId: "m-1" };

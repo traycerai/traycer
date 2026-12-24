@@ -1,4 +1,4 @@
-import type { ListChatRecordsResponseV113 } from "@traycer/protocol/host/epic/chat-records";
+import type { ListChatRecordsResponseV116 } from "@traycer/protocol/host/epic/chat-records";
 import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import {
@@ -788,7 +788,7 @@ function registerResumedOpenings(
   it.each(cases)(
     "resolves a resumed %s opening at its saved deadline while %s (%s)",
     async (surface, status, timing) => {
-      const { main, ledger, renderer } = await start();
+      const { main, ledger } = await start();
       const destination = { ...target, ...address, chatId: "pending-opening" };
       const actionId = crypto.randomUUID();
       const messageId = crypto.randomUUID();
@@ -818,8 +818,12 @@ function registerResumedOpenings(
           fs: new FaultyLandingSendsFs(),
         });
       const sends = await attachHandoffs(main, ledger.clock);
-      const undelivered = await import("@/lib/persist/undelivered-sends-port");
-      undelivered.installDesktopUndeliveredSends(sends.bridgeFor("w1"));
+      const renderer = await openRendererBeforeSnapshot(
+        main,
+        ledger,
+        "opening",
+        sends,
+      );
       const { registerInitialChatHandoff } =
         await import("@/stores/epics/initial-chat-handoff-store");
       expect(registerInitialChatHandoff(handoff)).toBe(true);
@@ -885,10 +889,12 @@ function registerResumedOpenings(
         new ManualSendsClock(),
       );
       harness.retirements = reopened;
-      const reader = await openRenderer(
+      const afterSends = await attachHandoffs(restarted, reopened.clock);
+      const reader = await openRendererBeforeSnapshot(
         restarted,
         reopened,
         "after-opening-restart",
+        afterSends,
       );
       const { window: recoveryWindow, landing } = await openRecoveryDrafts(
         reopened,
@@ -912,12 +918,6 @@ function registerResumedOpenings(
           },
         });
       }
-      const afterSends = await attachHandoffs(restarted, reopened.clock);
-      const afterUndelivered =
-        await import("@/lib/persist/undelivered-sends-port");
-      afterUndelivered.installDesktopUndeliveredSends(
-        afterSends.bridgeFor("after-opening-restart"),
-      );
       const afterHandoff =
         await import("@/stores/epics/initial-chat-handoff-store");
       await afterHandoff.useInitialChatHandoffStore.persist.rehydrate();
@@ -935,7 +935,7 @@ function registerResumedOpenings(
         chats: [],
         publicationRedirectRevision: null,
       };
-      const late = Promise.withResolvers<ListChatRecordsResponseV113>();
+      const late = Promise.withResolvers<ListChatRecordsResponseV116>();
       const readySibling = timing === "with a dialable sibling";
       const refusedReturn = timing === "after an unavailable return";
       const twoWindows = [
@@ -948,8 +948,8 @@ function registerResumedOpenings(
       ].includes(timing);
       const list = vi.fn(
         ():
-          | ListChatRecordsResponseV113
-          | Promise<ListChatRecordsResponseV113> => {
+          | ListChatRecordsResponseV116
+          | Promise<ListChatRecordsResponseV116> => {
           if (
             timing === "after a slow reply" ||
             timing === "after a transport timeout"
@@ -967,6 +967,7 @@ function registerResumedOpenings(
                 title: "",
                 isTitleEditedByUser: false,
                 parentChatId: null,
+                parentKind: "none",
                 createdAt: sentAt,
                 updatedAt: sentAt,
                 archived: false,

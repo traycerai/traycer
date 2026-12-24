@@ -35,7 +35,17 @@ import type {
   ReplicaTransitionToken,
   RuntimeEnvironment,
 } from "@traycer-clients/shared/replica-runtime";
-import { authorityEpochTransition } from "@traycer-clients/shared/replica-runtime";
+import {
+  authorityEpochTransition,
+  compareLaneCursors,
+} from "@traycer-clients/shared/replica-runtime";
+import {
+  EPIC_ARTIFACT_PAIR_NOT_SELECTED_CODE,
+  type EpicArtifactPair,
+} from "@traycer/protocol/host/epic/artifact-pair";
+import type { EpicStatusArtifactPairEvent } from "@traycer-clients/shared/epic-lanes/epic-status-lane-adapter";
+import { EPIC_STATE_V2_LANE_ID } from "@traycer-clients/shared/epic-lanes/lane-events";
+import type { ArtifactRecordMode } from "./epic-runtime-projection";
 import type {
   ArtifactStreamClientFactory,
   EpicStateLaneAdapter,
@@ -65,8 +75,26 @@ import {
   type EpicLaneStateSlices,
 } from "./epic-lane-state-replica";
 import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
+import type { EpicStateTaskSelection } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
+import {
+  STATE_STREAM_VERSION_UNAVAILABLE,
+  STREAM_DECLARATION_REQUIRES_SELECTION,
+} from "@traycer/protocol/host-transport/remote/stream-codec";
+
+type MatchedArtifactRecords = Omit<ArtifactRecordMode, "replicaGeneration">;
 
 export interface EpicLaneArmSources {
+  readonly onArtifactRecordMode?: (mode: MatchedArtifactRecords | null) => void;
+  readonly hasFreshStatusSnapshot?: () => boolean;
+  readonly needsLegacyRecordsProof?: () => boolean;
+  readonly onLegacyRecordsResumed?: (authorityEpoch: string) => void;
+  readonly taskSelectedState?:
+    | {
+        readonly hasReadGrant: () => boolean;
+        readonly servesIndex: () => boolean;
+        readonly hasDeclarationProof: () => boolean;
+      }
+    | undefined;
   readonly onRetainedRowsChanged?: (size: RetainedValueSize) => void;
   readonly epicId: string;
   readonly environment: RuntimeEnvironment;
@@ -167,6 +195,8 @@ export interface EpicLaneArm {
   openTransport(): void;
   /** Re-open only the records subscription under the current resume policy. */
   reopenRecordsTransport(): void;
+  /** Re-evaluate a selected state line when the effective offer changes. */
+  syncTaskStateSelection(): void;
   /**
    * The epoch a body lane must attach under, or `null` before the first status
    * snapshot. Read from the STATUS adapter rather than from the records lane's
@@ -176,6 +206,7 @@ export interface EpicLaneArm {
   observedAuthorityEpoch(): string | null;
   /** The records lane's applied watermark - what a resume may offer. */
   appliedCursor(): LaneCursor | null;
+  requiresMatchedArtifactMode(): boolean;
   /** The records lane's populations, as last recomputed. */
   stateSlices(): EpicLaneStateSlices;
   artifactRevision(artifactId: string): number | null;
@@ -299,6 +330,345 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     reportReplacementRequested(reason, transition);
   }
 
+  let statusAttestedPair: EpicStatusArtifactPairEvent | null = null;
+  let legacyStatusEpoch: string | null = null;
+  let pickedPair: {
+    readonly authorityEpoch: string;
+    readonly pair: EpicArtifactPair;
+  } | null = null;
+  let statusServesPair: boolean | null = null;
+  let stateMajor: number | null = null;
+  let statusOpen = false;
+  let statusHeld = false;
+  let recordsOpen = false;
+  let recordsLead: LaneCursor | null = null;
+  let cycle = 0;
+  let publishedMode: MatchedArtifactRecords | null = null;
+  let activeTaskSelection: EpicStateTaskSelection | null = null;
+  let statusCycle = 0;
+  let attemptStatusCycle = 0;
+  const refusedVersionPairs = new Set<EpicArtifactPair>();
+
+  let recordsAttempt = 0;
+  let attemptEpoch: string | null = null;
+  // A refusal is charged to the open's epoch, never to the next status frame.
+  let refusedEpoch: string | null = null;
+  let refusedAttempt = false;
+  let missedLead = false;
+  let queuedReopen: number | null = null;
+
+  function requiresMatchedArtifactMode(): boolean {
+    return (
+      sources.taskSelectedState !== undefined ||
+      statusServesPair === true ||
+      stateMajor === 2 ||
+      (statusServesPair === null && stateMajor === 1)
+    );
+  }
+
+  function readAttestedTaskState(): EpicStateTaskSelection | null {
+    if (sources.taskSelectedState?.hasReadGrant() !== true) return null;
+    if (statusServesPair === false && legacyStatusEpoch !== null)
+      return { pair: "state1", authorityEpoch: legacyStatusEpoch };
+    const selected = statusAttestedPair;
+    if (selected?.pair === "state1" || selected?.pair === "state2Index1")
+      return { pair: selected.pair, authorityEpoch: selected.authorityEpoch };
+    return null;
+  }
+
+  function readTaskStateSelection(): EpicStateTaskSelection | null {
+    if (!statusOpen) return null;
+    const selected = readAttestedTaskState();
+    return selected?.pair === "state2Index1" &&
+      sources.taskSelectedState?.servesIndex() !== true
+      ? null
+      : selected;
+  }
+
+  function hasActiveTaskSelection(selection: EpicStateTaskSelection): boolean {
+    return (
+      activeTaskSelection?.pair === selection.pair &&
+      activeTaskSelection.authorityEpoch === selection.authorityEpoch
+    );
+  }
+
+  function recordsSelection():
+    | EpicStateTaskSelection
+    | EpicStatusArtifactPairEvent
+    | null {
+    if (sources.taskSelectedState === undefined) return statusAttestedPair;
+    const selected = readTaskStateSelection();
+    return selected !== null && hasActiveTaskSelection(selected)
+      ? selected
+      : null;
+  }
+
+  function publishArtifactMode(): void {
+    const status = recordsSelection();
+    const pair = status?.pair;
+    const lead = recordsLead;
+    let next: MatchedArtifactRecords | null = null;
+    if (
+      statusOpen &&
+      recordsOpen &&
+      status !== null &&
+      lead !== null &&
+      lead.authorityEpoch === status.authorityEpoch &&
+      pair === (lead.lane === EPIC_STATE_V2_LANE_ID ? "state2Index1" : "state1")
+    ) {
+      next = { pair, authorityEpoch: status.authorityEpoch, cycle };
+    }
+    if (next?.cycle === publishedMode?.cycle) return;
+    publishedMode = next;
+    sources.onArtifactRecordMode?.(next);
+  }
+
+  function forgetRecordsLead(): void {
+    cycle += 1;
+    recordsLead = null;
+    publishArtifactMode();
+  }
+
+  function forgetStatusCycle(): void {
+    statusCycle += 1;
+    refusedVersionPairs.clear();
+    statusAttestedPair = null;
+    legacyStatusEpoch = null;
+    statusServesPair = null;
+    cycle += 1;
+    publishArtifactMode();
+  }
+
+  function recordsStatusEpoch(): string | null {
+    const selected = statusAttestedPair;
+    return selected?.pair === "state1" || selected?.pair === "state2Index1"
+      ? selected.authorityEpoch
+      : legacyStatusEpoch;
+  }
+
+  function canOpenRecords(): boolean {
+    const epoch = recordsStatusEpoch();
+    const selection = readAttestedTaskState();
+    return (
+      (selection === null || !refusedVersionPairs.has(selection.pair)) &&
+      (!refusedAttempt || (epoch !== null && epoch !== refusedEpoch))
+    );
+  }
+
+  function beginRecordsAttempt(): void {
+    recordsAttempt += 1;
+    attemptEpoch = recordsStatusEpoch();
+    attemptStatusCycle = statusCycle;
+    refusedAttempt = false;
+    missedLead = false;
+    recordsOpen = false;
+    forgetRecordsLead();
+  }
+
+  function refreshRecordsTransport(): void {
+    if (!stateAttached || isDisposed() || !canOpenRecords()) return;
+    const selected = readTaskStateSelection();
+    if (
+      sources.taskSelectedState !== undefined &&
+      (selected === null || !sources.taskSelectedState.hasDeclarationProof())
+    )
+      return;
+    stateAdapter.closeTransport();
+    activeTaskSelection = selected;
+    beginRecordsAttempt();
+    stateAdapter.openTransport();
+  }
+
+  function syncTaskStateSelection(): void {
+    if (
+      sources.taskSelectedState === undefined ||
+      !stateAttached ||
+      isDisposed()
+    )
+      return;
+    const selected = statusHeld
+      ? readAttestedTaskState()
+      : readTaskStateSelection();
+    if (selected !== null && hasActiveTaskSelection(selected)) return;
+    if (activeTaskSelection !== null) {
+      activeTaskSelection = null;
+      recordsOpen = false;
+      stateAdapter.closeTransport();
+      forgetRecordsLead();
+    }
+    if (
+      !statusHeld &&
+      selected !== null &&
+      sources.taskSelectedState.hasDeclarationProof() &&
+      canOpenRecords()
+    )
+      scheduleRecordsReopen();
+  }
+
+  function recoverAfterSecurityChange(): void {
+    const attempt = recordsAttempt;
+    environment.scheduler.scheduleMicrotask(() => {
+      if (isDisposed() || !statusAttached || recordsAttempt !== attempt) return;
+      if (sources.hasFreshStatusSnapshot?.() === false) {
+        statusOpen = false;
+        forgetStatusCycle();
+        statusAdapter.closeTransport();
+        statusAdapter.openTransport();
+      }
+      refreshRecordsTransport();
+    });
+  }
+
+  function scheduleRecordsReopen(): void {
+    const attempt = recordsAttempt;
+    if (queuedReopen === attempt) return;
+    queuedReopen = attempt;
+    environment.scheduler.scheduleMicrotask(() => {
+      if (queuedReopen !== attempt) return;
+      queuedReopen = null;
+      if (recordsAttempt === attempt) refreshRecordsTransport();
+    });
+  }
+
+  function noteStatusPair(event: EpicStatusArtifactPairEvent): void {
+    statusServesPair = true;
+    if (
+      event.kind === "selected" &&
+      (statusAttestedPair?.authorityEpoch !== event.authorityEpoch ||
+        statusAttestedPair.pair !== null)
+    )
+      return;
+    const previous = pickedPair;
+    if (event.pair === null || event.pair === "none") {
+      statusAttestedPair = event;
+      syncTaskStateSelection();
+      publishArtifactMode();
+      return;
+    }
+    if (
+      previous?.authorityEpoch === event.authorityEpoch &&
+      previous.pair !== event.pair
+    ) {
+      statusAttestedPair = null;
+      syncTaskStateSelection();
+      publishArtifactMode();
+      return;
+    }
+    statusAttestedPair = event;
+    pickedPair = { pair: event.pair, authorityEpoch: event.authorityEpoch };
+    if (sources.taskSelectedState === undefined)
+      reopenForSelection(
+        event.authorityEpoch,
+        previous?.authorityEpoch ?? null,
+      );
+    else syncTaskStateSelection();
+    publishArtifactMode();
+  }
+
+  function reopenForSelection(
+    epoch: string,
+    previousEpoch: string | null,
+  ): void {
+    const replacesEpoch = previousEpoch !== null && previousEpoch !== epoch;
+    if (
+      stateAttached &&
+      (missedLead ||
+        (attemptEpoch !== epoch && (refusedAttempt || replacesEpoch)))
+    )
+      scheduleRecordsReopen();
+  }
+
+  function matchesStatePair(cursor: LaneCursor): boolean {
+    // In-flight frames, including a lead, can arrive while status is held.
+    // The adapter generation and attestation still fence this subscription.
+    const continuing = statusHeld ? readAttestedTaskState() : null;
+    const selected =
+      continuing !== null && hasActiveTaskSelection(continuing)
+        ? continuing
+        : recordsSelection();
+    return (
+      selected !== null &&
+      selected.authorityEpoch === cursor.authorityEpoch &&
+      selected.pair ===
+        (cursor.lane === EPIC_STATE_V2_LANE_ID ? "state2Index1" : "state1")
+    );
+  }
+
+  function noteRecordsLead(cursor: LaneCursor): void {
+    recordsLead = cursor;
+    publishArtifactMode();
+  }
+
+  let replayFrom: LaneCursor | null = null;
+
+  function acceptStateFrame(
+    cursor: LaneCursor,
+    kind: "snapshot" | "resumed" | "delta" | "trustChanged",
+  ): boolean {
+    if (cursor.lane === EPIC_STATE_V2_LANE_ID) stateMajor = 2;
+    const requiresPair = requiresMatchedArtifactMode();
+    if (!requiresPair && sources.needsLegacyRecordsProof?.() !== true)
+      return true;
+    const matchesStatus = requiresPair
+      ? matchesStatePair(cursor)
+      : legacyStatusEpoch === cursor.authorityEpoch;
+    if (!matchesStatus) {
+      if (sources.taskSelectedState !== undefined) return false;
+      if (kind === "snapshot" || kind === "resumed") missedLead = true;
+      forgetRecordsLead();
+      return false;
+    }
+    return acceptMatchedFrame(cursor, kind);
+  }
+
+  function acceptMatchedFrame(
+    cursor: LaneCursor,
+    kind: "snapshot" | "resumed" | "delta" | "trustChanged",
+  ): boolean {
+    if (kind === "snapshot") {
+      replayFrom = null;
+      return true;
+    }
+    const held = stateReplica.appliedCursor();
+    const sameDomain =
+      held !== null && compareLaneCursors(held, cursor) !== "incomparable"
+        ? held
+        : null;
+    if (kind === "resumed") return acceptRecordsResume(cursor, sameDomain);
+    if (recordsLead === null || sameDomain === null) return false;
+    return kind !== "delta" || acceptRecordSequence(cursor, sameDomain);
+  }
+
+  function acceptRecordsResume(
+    cursor: LaneCursor,
+    held: LaneCursor | null,
+  ): boolean {
+    if (held !== null && cursor.position <= held.position) return true;
+    if (stateReplica.appliedCursor() !== null) {
+      forgetRecordsLead();
+      stateReplica.reset({
+        origin: "client",
+        intent: "fresh-snapshot-requested",
+      });
+      scheduleRecordsReopen();
+    }
+    return false;
+  }
+
+  function acceptRecordSequence(cursor: LaneCursor, held: LaneCursor): boolean {
+    if (
+      cursor.lane !== EPIC_STATE_V2_LANE_ID ||
+      cursor.position <= held.position + 1
+    )
+      return true;
+    forgetRecordsLead();
+    if (replayFrom !== held) {
+      replayFrom = held;
+      scheduleRecordsReopen();
+    }
+    return false;
+  }
+
   const stateReplica: EpicLaneStateReplica = createEpicLaneStateReplica({
     getCurrentUserId,
     isDisposed,
@@ -316,6 +686,25 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     streamClientFactory: stateStreamClientFactory,
     // Obligation 1: the REPLICA's watermark, never a counter.
     readAppliedCursor: () => stateReplica.appliedCursor(),
+    readTaskSelection:
+      sources.taskSelectedState === undefined
+        ? undefined
+        : () => activeTaskSelection,
+    acceptsFrame: acceptStateFrame,
+    onResumeApplied: (cursor) => {
+      // A resume proves the matched subscription. Only a complete snapshot can
+      // supply the full records answer used when adopting pool writes.
+      if (requiresMatchedArtifactMode()) {
+        noteRecordsLead(cursor);
+      } else if (sources.needsLegacyRecordsProof?.() === true) {
+        noteRecordsLead(cursor);
+        sources.onLegacyRecordsResumed?.(cursor.authorityEpoch);
+      }
+    },
+    onRedeclare: beginRecordsAttempt,
+    onNegotiatedMajor: (major) => {
+      stateMajor = major;
+    },
     isDisposed,
   });
 
@@ -323,6 +712,29 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     epicId,
     environment,
     streamClientFactory: statusStreamClientFactory,
+    onPairSupport: (servesPair) => {
+      statusServesPair = servesPair;
+      if (
+        !servesPair &&
+        stateMajor === 1 &&
+        missedLead &&
+        sources.needsLegacyRecordsProof?.() !== true
+      )
+        scheduleRecordsReopen();
+    },
+    onArtifactPair: noteStatusPair,
+    onLegacySnapshot: (authorityEpoch) => {
+      legacyStatusEpoch = authorityEpoch;
+      if (sources.taskSelectedState !== undefined) {
+        syncTaskStateSelection();
+        return;
+      }
+      if (
+        (missedLead && sources.needsLegacyRecordsProof?.() === true) ||
+        (refusedAttempt && canOpenRecords())
+      )
+        scheduleRecordsReopen();
+    },
     isDisposed,
   });
 
@@ -368,8 +780,10 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         // AFTER the replica applied it, so the loaded flag never leads the rows
         // it claims are loaded. A reseed lands here too and re-publishes, which
         // is harmless and honest: the answer really was replaced.
-        if (event.kind === "record-snapshot")
+        if (event.kind === "record-snapshot" && outcome.kind === "applied") {
           onStateLeadSnapshot(event.watermark.authorityEpoch, false);
+          noteRecordsLead(event.watermark);
+        }
       },
       // Only a guarded acknowledgement of the replica's own cursor
       // re-establishes retained rows on a new records connection.
@@ -387,6 +801,38 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       // auth cascade) - so it is routed as a control event rather than acted on
       // here, exactly as the `@1` arm routes it.
       reportStatus: (status) => {
+        recordsOpen = status.connection === "open";
+        if (status.continuity === null) forgetRecordsLead();
+        publishArtifactMode();
+        const fatalCode =
+          status.closeReason?.kind === "fatalError"
+            ? status.closeReason.details.code
+            : null;
+        if (fatalCode === STREAM_DECLARATION_REQUIRES_SELECTION) {
+          activeTaskSelection = null;
+          stateAdapter.closeTransport();
+          syncTaskStateSelection();
+          return;
+        }
+        if (
+          fatalCode === EPIC_ARTIFACT_PAIR_NOT_SELECTED_CODE ||
+          fatalCode === STATE_STREAM_VERSION_UNAVAILABLE
+        ) {
+          if (fatalCode === EPIC_ARTIFACT_PAIR_NOT_SELECTED_CODE) {
+            refusedAttempt = true;
+            refusedEpoch = attemptEpoch;
+          } else if (
+            activeTaskSelection !== null &&
+            attemptStatusCycle === statusCycle
+          ) {
+            // The same offer may still serve another selected line.
+            refusedVersionPairs.add(activeTaskSelection.pair);
+          }
+          activeTaskSelection = null;
+          stateAdapter.closeTransport();
+          if (canOpenRecords()) scheduleRecordsReopen();
+          if (fatalCode === EPIC_ARTIFACT_PAIR_NOT_SELECTED_CODE) return;
+        }
         // The records lane is REQUIRED. A host that served status and refuses
         // this one renders no records at all, and on a forever-unknown remote
         // connection nothing else would ever say so - the manifest never
@@ -467,7 +913,19 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         // permission role is re-parsed), so folding the translated event would
         // hand the policy a different set of facts than its contract names.
         workspaceContext.noteControlEvent(event);
+        if (
+          (event.kind === "permission-changed" && event.role === null) ||
+          event.kind === "epic-deleted"
+        ) {
+          statusAttestedPair = null;
+          forgetRecordsLead();
+        }
         onControlEvent(legacyControlEventOf(event));
+        if (
+          event.kind === "permission-changed" ||
+          event.kind === "epic-deleted"
+        )
+          syncTaskStateSelection();
         // The status snapshot is the frame that first names an epoch, and a
         // later one arrives whenever the authority reissues it. Reconciling
         // here rather than detecting the change means a body that mounted
@@ -479,6 +937,14 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       // to report - its whole state is one snapshot frame.
       reportResume: () => {},
       reportStatus: (status) => {
+        statusOpen = status.connection === "open";
+        statusHeld = status.continuity === "held";
+        if (status.continuity === null) {
+          forgetStatusCycle();
+          syncTaskStateSelection();
+        }
+        publishArtifactMode();
+        if (status.continuity === "continued") syncTaskStateSelection();
         const reason = status.closeReason;
         if (
           reason?.kind === "fatalError" &&
@@ -565,11 +1031,32 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       // replacement costs nothing; the epoch trigger is what refreshes there.
       workspaceContext.start();
       if (stateAttached) return;
-      attachState();
       stateAttached = true;
+      activeTaskSelection =
+        sources.taskSelectedState?.hasDeclarationProof() === true
+          ? readTaskStateSelection()
+          : null;
+      if (
+        sources.taskSelectedState === undefined ||
+        activeTaskSelection !== null
+      )
+        beginRecordsAttempt();
+      attachState();
     },
 
     detach(reason: AdapterDetachReason): void {
+      statusOpen = false;
+      statusHeld = false;
+      recordsOpen = false;
+      statusAttestedPair = null;
+      activeTaskSelection = null;
+      pickedPair = null;
+      refusedVersionPairs.clear();
+      refusedEpoch = null;
+      stateMajor = null;
+      statusServesPair = null;
+      recordsAttempt += 1;
+      forgetRecordsLead();
       // Guarded per lane so this also retires a bare probe - the runtime calls
       // it on the legacy install to close the status stream the probe opened,
       // and on teardown with no arm installed at all.
@@ -588,6 +1075,13 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     },
 
     closeTransport(): void {
+      statusOpen = false;
+      statusHeld = false;
+      recordsOpen = false;
+      forgetStatusCycle();
+      activeTaskSelection = null;
+      recordsAttempt += 1;
+      forgetRecordsLead();
       if (statusAttached) statusAdapter.closeTransport();
       if (stateAttached) stateAdapter.closeTransport();
       bodies.closeTransport();
@@ -595,15 +1089,18 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
 
     openTransport(): void {
       if (statusAttached) statusAdapter.openTransport();
-      if (stateAttached) stateAdapter.openTransport();
+      if (sources.taskSelectedState !== undefined) syncTaskStateSelection();
+      else if (stateAttached && canOpenRecords()) {
+        beginRecordsAttempt();
+        stateAdapter.openTransport();
+      }
       bodies.openTransport();
     },
 
-    reopenRecordsTransport(): void {
-      if (!stateAttached) return;
-      stateAdapter.closeTransport();
-      stateAdapter.openTransport();
-    },
+    reopenRecordsTransport: refreshRecordsTransport,
+    syncTaskStateSelection,
+
+    requiresMatchedArtifactMode,
 
     bodies,
 
@@ -613,7 +1110,23 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     artifactRevision: (artifactId) => stateReplica.artifactRevision(artifactId),
 
     reset(cause: ReplicaResetCause): void {
+      forgetRecordsLead();
+      if (
+        cause.origin === "authority" &&
+        (cause.reason === "authority-epoch-changed" ||
+          cause.reason === "migration-completed")
+      ) {
+        statusAttestedPair = null;
+        legacyStatusEpoch = null;
+      }
       stateReplica.reset(cause);
+      if (
+        cause.origin === "authority" &&
+        cause.reason === "security-epoch-changed" &&
+        (requiresMatchedArtifactMode() ||
+          sources.needsLegacyRecordsProof?.() === true)
+      )
+        recoverAfterSecurityChange();
     },
 
     /**

@@ -12,13 +12,14 @@ import {
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { apiKeyState } from "@/components/settings/panels/__tests__/provider-api-key-section-fixture";
 import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-tab";
-import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
+import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   PERSONAL_PICK,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 const ONLINE_HEALTH: HostHealth = {
@@ -192,7 +193,7 @@ function renderWithProviders(ui: React.ReactNode): void {
   );
 }
 
-describe("Local environment skills panel & shared-folder badge", () => {
+describe("the shared-folder badge on a computer's folder skills", () => {
   beforeEach(() => {
     harnessState = makeInitialState();
     useSettingsEnvironmentPickStore.setState(
@@ -210,22 +211,22 @@ describe("Local environment skills panel & shared-folder badge", () => {
     vi.clearAllMocks();
   });
 
-  it("mounts SkillsLocalSettingsPanel via SkillsSettingsPage under a local pick and labels shared skills Local", async () => {
+  it("labels shared folder skills Local on a provider's Skills tab under Providers, on a local pick", async () => {
     setEnvironmentPick({
       kind: "local",
       hostId: "host-local",
       hostName: "Local Mac",
     });
+    // Opened straight on Skills: the other tabs need a host runtime this file has none of.
+    useProvidersFocusStore.getState().setFocusHarnessId("claude");
+    useProvidersFocusStore.getState().setFocusTab("skills");
 
-    renderWithProviders(<SkillsSettingsPage />);
+    renderWithProviders(<ProvidersSettingsPanel />);
 
     expect(await screen.findByText("shared-deploy-check")).not.toBeNull();
     expect(screen.getByText("claude-specific-lint")).not.toBeNull();
-
     expect(screen.getByText("Local")).not.toBeNull();
-    expect(screen.getAllByText("Claude Code").length).toBeGreaterThan(0);
     expect(screen.queryByText("Shared")).toBeNull();
-    expect(screen.queryByTestId("skill-store-page")).toBeNull();
   });
 
   it("labels shared folder skills Shared when active pick is personal or team", async () => {

@@ -233,25 +233,16 @@ export const PROVIDER_DESCRIPTIONS: Record<ProviderId, string> = {
 
 /**
  * Which page the provider rail and tabs are drawn for. Providers keeps every
- * tab the provider has. A Local computer's Connectors or Skills page is the
- * same rail narrowed to that one tab (`mcp` or `skills`). The `supportedTabs`
- * wire is unchanged; the narrowing is here.
+ * tab the provider has. A Local computer's Connectors page is the same rail
+ * narrowed to that one tab (`mcp`). The `supportedTabs` wire is unchanged; the
+ * narrowing is here.
  */
-export type ProvidersPanelView = "providers" | "mcp-servers" | "skills";
-
-const VIEW_TAB: Readonly<
-  Record<Exclude<ProvidersPanelView, "providers">, ProviderTabKey>
-> = {
-  "mcp-servers": "mcp",
-  skills: "skills",
-};
+export type ProvidersPanelView = "providers" | "mcp-servers";
 
 /** `tabs` as `view` shows them. */
 export function tabsForView(
   tabs: readonly ProviderTabKey[],
   view: ProvidersPanelView,
 ): readonly ProviderTabKey[] {
-  if (view === "providers") return tabs;
-  const only = VIEW_TAB[view];
-  return tabs.filter((tab) => tab === only);
+  return view === "providers" ? tabs : tabs.filter((tab) => tab === "mcp");
 }

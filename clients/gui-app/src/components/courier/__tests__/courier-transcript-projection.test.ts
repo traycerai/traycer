@@ -16,6 +16,7 @@ import {
   courierSegmentTime,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
+import { setupRow } from "@/components/courier/__tests__/courier-setup-row-fixture";
 import {
   choiceField,
   questionInput,
@@ -741,5 +742,37 @@ describe("projectCourierTranscript: a person's reaction", () => {
         (row) => row.content,
       ),
     ).toEqual(["thanks"]);
+  });
+});
+
+describe("projectCourierTranscript: the worktree setup line", () => {
+  it.each([
+    ["a failed setup", ["failed"]],
+    [
+      "one repository failed and one still setting up",
+      ["failed", "setting-up"],
+    ],
+    ["a retry running after a failure", ["retrying"]],
+  ] as const)("keeps the live line whole for %s", (_name, states) => {
+    const row = setupRow(true, states);
+
+    const result = projectCourierTranscript({
+      exchangePeers: NO_EXCHANGE_PEERS,
+      messages: [row],
+      judgingApprovalIds: new Set(),
+    });
+
+    expect(result).toHaveLength(1);
+    expect(result[0]).toBe(row);
+  });
+
+  it.each([
+    ["a live setup script that never failed", true, "setting-up"],
+    ["a live finished setup", true, "ready"],
+    ["a live cancelled setup", true, "cancelled"],
+    ["a closed window's failure", false, "failed"],
+    ["a closed window's retry", false, "retrying"],
+  ] as const)("drops %s", (_name, isActive, state) => {
+    expect(drawn([setupRow(isActive, [state])])).toEqual([]);
   });
 });

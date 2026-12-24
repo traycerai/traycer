@@ -25,16 +25,15 @@ export function environmentPickFor(
 }
 
 /**
- * The cloud environment a sidebar pick shows on the Skills page, or `null` when
- * the pick is unresolved, a Local computer (which shows local provider-folder
- * skills instead of Personal's cloud store), or not yet resolved in the list.
+ * The cloud environment a sidebar pick shows on the Skills page, Personal for a
+ * Local computer, or `null` while the pick or its environment is not known.
  */
 export function environmentShownBy(
   sidebarPick: EnvironmentPick,
   personalId: string | null,
   environments: EnvironmentListResponseV11["environments"] | undefined,
 ): SkillsPickEnvironment | null {
-  if (sidebarPick.kind === "unresolved" || sidebarPick.kind === "local") {
+  if (sidebarPick.kind === "unresolved") {
     return null;
   }
   if (sidebarPick.kind === "team") {

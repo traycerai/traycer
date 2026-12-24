@@ -424,3 +424,87 @@ export async function rereadServices(harness: TeamPageHarness): Promise<void> {
     }),
   );
 }
+
+export const HELD_INSTALL_SNAPSHOT = {
+  tools: null,
+  install: {
+    installKey: "ee0a1111-2222-4333-8444-555566667777",
+    ownershipGeneration: "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b",
+    credentialRevision: 7,
+  },
+} as const;
+
+export function disconnectRoute(provider: string): string {
+  return `POST /api/v3/environments/env-a/connector-services/${provider}/disconnect`;
+}
+
+/** A service's row holding one install, until its disconnect lands. */
+export function mountHeldServiceRow(options: {
+  readonly provider: "discord" | "sentry" | "teams";
+  readonly status: "connected" | "awaiting_approval";
+  readonly teamsAddUrl: string | null;
+  readonly role: "editor" | "viewer";
+}): {
+  readonly harness: TeamPageHarness;
+  readonly connect: () => void;
+  readonly leave: () => void;
+} {
+  negotiateMethods(ALL_METHODS);
+  const { provider, teamsAddUrl } = options;
+  let status = options.status;
+  let held = true;
+  const harness = mountSignedInTeamPage(
+    poolSource(options.role),
+    handlers({ servers: () => [], hostServers: [] }),
+  );
+  const heldRow = () => ({
+    catalogueId: provider,
+    tools: null,
+    events: {
+      status,
+      installs: [
+        {
+          id: HELD_INSTALL_SNAPSHOT.install.installKey,
+          environmentId: "env-a",
+          provider,
+          vendorAccountId: "tenant-1",
+          vendorAccountLabel: null,
+          botAddress: null,
+          status,
+          statusReason: null,
+        },
+      ],
+    },
+    actionSnapshot: HELD_INSTALL_SNAPSHOT,
+    ...(teamsAddUrl === null ? {} : { teamsAddUrl }),
+  });
+  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+    status: 200,
+    text: JSON.stringify({
+      connectors: [
+        held
+          ? heldRow()
+          : {
+              catalogueId: provider,
+              tools: null,
+              events: { status: "disconnected", installs: [] },
+              actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+            },
+      ],
+    }),
+  }));
+  harness.cloudResponses.set(disconnectRoute(provider), () => {
+    held = false;
+    return { status: 200, text: JSON.stringify({ status: "disconnected" }) };
+  });
+  const view = render(createElement(EnvironmentMcpServersPage), {
+    wrapper: harness.Wrapper,
+  });
+  return {
+    harness,
+    leave: view.unmount,
+    connect: () => {
+      status = "connected";
+    },
+  };
+}

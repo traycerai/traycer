@@ -18,8 +18,16 @@ export function ThreadStartTileScope(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { taskId, chatId, tile, visible } = props;
-  const start = useThreadStartRead({ taskId, chatId, tile, visible });
-  const answer = useMemo(() => ({ chatId, start }), [chatId, start]);
+  const { start, message } = useThreadStartRead({
+    taskId,
+    chatId,
+    tile,
+    visible,
+  });
+  const answer = useMemo(
+    () => ({ chatId, start, message }),
+    [chatId, message, start],
+  );
   return (
     <ThreadStartAnswerContext value={answer}>
       {props.children}

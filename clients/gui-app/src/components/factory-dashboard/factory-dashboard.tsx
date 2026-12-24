@@ -30,12 +30,7 @@ import {
 } from "@/lib/factory-dashboard/factory-dashboard-model";
 import type { MetricsWindow } from "@/lib/factory-dashboard/factory-work-figures";
 
-import {
-  factoryWidgetSpanClass,
-  type DashboardWidgetConfig,
-} from "@/lib/factory-dashboard/factory-dashboard-layout";
-import { cn } from "@/lib/utils";
-import { MessageSquarePlus } from "lucide-react";
+import type { DashboardWidgetConfig } from "@/lib/factory-dashboard/factory-dashboard-layout";
 
 interface FactoryDashboardProps {
   readonly epicId: string;
@@ -159,32 +154,6 @@ export function FactoryDashboard(props: FactoryDashboardProps): ReactNode {
             }
           />
         ))}
-        {target === null || target.selecting ? null : (
-          <section
-            className={cn(
-              "flex min-w-0 flex-col items-start gap-2 rounded-lg border border-dashed border-border/60 p-3",
-              factoryWidgetSpanClass(4),
-            )}
-            aria-label="Change this dashboard"
-            data-testid="factory-dashboard-ask-slot"
-          >
-            <h3 className="text-ui-sm font-medium text-foreground">
-              Want a different chart?
-            </h3>
-            <p className="text-ui-xs text-muted-foreground">
-              A bot can add, change, resize or remove any chart here.
-            </p>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={target.startSelection}
-            >
-              <MessageSquarePlus />
-              Ask a bot
-            </Button>
-          </section>
-        )}
       </div>
     </div>
   );
@@ -245,6 +214,7 @@ function DashboardWidget(
           window={props.metricsWindow}
           failed={props.metricsFailed}
           tooManyLabels={plan.tooManyLabels.has(widget.widgetId)}
+          hiddenByLabels={plan.hiddenByLabels.has(widget.widgetId)}
           labelFilterActive={labelFilterActive}
         />
       );

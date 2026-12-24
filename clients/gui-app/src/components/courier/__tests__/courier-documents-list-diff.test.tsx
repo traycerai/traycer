@@ -68,6 +68,11 @@ describe("document list diffs", () => {
         dragData: null,
       }),
       cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
+      text: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
       hash,
     };
     const session = openDocumentTask([
@@ -119,6 +124,11 @@ describe("document list diffs", () => {
         dragData: null,
       }),
       cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
+      text: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
       hash: () => ({
         onClick: vi.fn(),
         onDoubleClick: vi.fn(),
@@ -192,6 +202,11 @@ describe("document list diffs", () => {
         dragData: null,
       }),
       cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
+      text: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
       hash,
     };
     const session = openDocumentTask([

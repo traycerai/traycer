@@ -200,11 +200,13 @@ export interface SandboxSetupAnswer {
 }
 
 /**
+ * `unread` is no answer yet, and `idle` an answer with no setup to show.
  * `error` is a failed check after an answer said setup is on. It carries the
  * last answer (`last`), so a surface already showing it keeps it, with the
  * error beside it, until a later check answers.
  */
 export type SandboxSetupData =
+  | { readonly kind: "unread" }
   | { readonly kind: "idle" }
   | { readonly kind: "error"; readonly last: SandboxSetupAnswer | null }
   | ({ readonly kind: "active" } & SandboxSetupAnswer);
@@ -230,16 +232,13 @@ export function useSandboxSetupData(
     // Setup appears, and its read failures show, only once an answer said it
     // is on: a failure with no answer yet, or after "no such route" or "off",
     // cannot tell a person without setup from one with it.
-    if (
-      target === null ||
-      settings === undefined ||
-      settings === null ||
-      !isSandboxSetupOn(settings)
-    )
+    if (target === null || settings === undefined) return { kind: "unread" };
+    if (settings === null || !isSandboxSetupOn(settings))
       return { kind: "idle" };
     const last = Array.isArray(builds) ? { target, settings, builds } : null;
     if (settingsFailed || buildsFailed) return { kind: "error", last };
-    if (last === null) return { kind: "idle" };
+    if (last === null)
+      return { kind: builds === undefined ? "unread" : "idle" };
     return { kind: "active", ...last };
   }, [builds, buildsFailed, settings, settingsFailed, target]);
 }

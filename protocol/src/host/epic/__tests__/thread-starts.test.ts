@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { epicReadThreadStartsV10 } from "@traycer/protocol/host/epic/contracts";
+import {
+  epicReadThreadStartsV10,
+  epicReadThreadStartsV11,
+} from "@traycer/protocol/host/epic/contracts";
 import {
   THREAD_STARTS_READ_MAX_THREADS,
   readThreadStartsRequestSchema,
@@ -169,15 +172,32 @@ describe("epic.readThreadStarts", () => {
     ).toBe(true);
   });
 
-  it("registers epic.readThreadStarts as an optional 1.0 method off the released floor", () => {
+  it("registers epic.readThreadStarts as an optional 1.1 method off the released floor", () => {
     const entry = hostRpcRegistry["epic.readThreadStarts"];
     expect(entry.degrade).toEqual({ kind: "unsupported" });
-    expect(entry[1].latestMinor).toBe(0);
+    expect(entry[1].latestMinor).toBe(1);
+    expect(entry[1].versions[1].contract).toBe(epicReadThreadStartsV11);
     expect(entry[1].versions[0].contract).toBe(epicReadThreadStartsV10);
     expect(entry[1].versions[0].contract.schemaVersion).toEqual({
       major: 1,
       minor: 0,
     });
     expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain("epic.readThreadStarts");
+  });
+
+  it("carries the start's message from 1.1, and drops it for a 1.0 caller", () => {
+    const reply = {
+      threads: [
+        {
+          ...validThread,
+          start: "present" as const,
+          message: { from: "bot" as const, text: "Done" },
+        },
+      ],
+    };
+    expect(epicReadThreadStartsV11.responseSchema.parse(reply)).toEqual(reply);
+    expect(epicReadThreadStartsV10.responseSchema.parse(reply)).toEqual({
+      threads: [{ ...validThread, start: "present" }],
+    });
   });
 });

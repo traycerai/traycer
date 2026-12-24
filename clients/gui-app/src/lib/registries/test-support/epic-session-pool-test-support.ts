@@ -58,7 +58,10 @@ import {
   type ArtifactPlacing,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import * as Y from "yjs";
-import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
+import {
+  epicStatusSubscribeServerFrameSchemaV11,
+  epicStatusSubscribeV13,
+} from "@traycer/protocol/host/epic/status-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import type { ArtifactLaneStreamClient } from "@traycer-clients/shared/epic-lanes";
@@ -780,7 +783,11 @@ export class FakePoolEndpoint {
     this.omittedStreamMethodsByBackend =
       options.omittedStreamMethodsByBackend ?? {};
     this.statusSnapshotsByBackend = options.statusSnapshotsByBackend ?? {};
-    this.streamVersionOverrides = options.streamVersionOverrides ?? {};
+    this.streamVersionOverrides = {
+      // The scripted status snapshots predate task pair selection.
+      [epicStatusSubscribeV13.method]: epicStatusSubscribeV13.schemaVersion,
+      ...options.streamVersionOverrides,
+    };
     this.omittedRpcMethodsByBackend = options.omittedRpcMethodsByBackend ?? {};
     this.acknowledgeOpen = options.acknowledgeOpen;
     const advertised =

@@ -52,7 +52,7 @@ export interface NewChatLaunch {
 }
 
 /** The ids a Send creates its chat with, and the early agent's stream close. */
-interface NewChatLaunchIds {
+export interface NewChatLaunchIds {
   readonly epicId: string;
   readonly chatId: string;
   /**
@@ -171,6 +171,11 @@ export interface NewChatPrestartDraft {
    * Send would not be allowed, or what it would launch is not known yet.
    */
   readonly launch: NewChatLaunch | null;
+  /**
+   * The chat id the draft already shows, for its first stream. An id names
+   * one launch only, so a stream after that one takes a new id.
+   */
+  readonly chatId?: string;
 }
 
 /** A stream client for `hostId`, and what it knows of the host's method. */
@@ -186,6 +191,8 @@ interface SlotInputs extends NewChatPrestartDraft {
 
 /** Streams whose ids a Send took; each closes when its create settles. */
 const handedStreams = new Set<PrestartStream>();
+/** The ids of drafts whose first stream has opened. */
+const openedChatIds = new Set<string>();
 /** Each mounted composer's slot, by its draft key. */
 const slotsByDraftKey = new Map<string, NewChatPrestartSlot>();
 
@@ -243,17 +250,23 @@ class NewChatPrestartSlot {
    * agent for a create naming those ids if the stream's open reached it
    * first, and its id check refuses the open otherwise, so the chat gets one
    * agent either way. A stream opened for other inputs closes, and the Send
-   * gets fresh ids.
+   * gets fresh ids. `null` when no agent was ever started for the draft, so
+   * an id it already shows is still its own to use.
    */
   take(
     draftKey: string,
     hostId: string,
     launch: NewChatLaunch,
-  ): NewChatLaunchIds {
+  ): NewChatLaunchIds | null {
     const stream = this.stream;
     this.stream = null;
     this.setGate(AWAITING_EDIT);
-    if (stream === null) return freshLaunchIds(launch.target);
+    if (stream === null) {
+      const { chatId } = this.inputs;
+      return chatId !== undefined && openedChatIds.has(chatId)
+        ? freshLaunchIds(launch.target)
+        : null;
+    }
     if (stream.identity !== identityOf(draftKey, hostId, launch)) {
       stream.close();
       return freshLaunchIds(launch.target);
@@ -298,6 +311,13 @@ class NewChatPrestartSlot {
     this.stream = this.open(client.binding, identity, launch);
   }
 
+  private unusedChatId(): string {
+    const { chatId } = this.inputs;
+    if (chatId === undefined || openedChatIds.has(chatId)) return uuidv4();
+    openedChatIds.add(chatId);
+    return chatId;
+  }
+
   private open(
     binding: StreamRuntimeBinding,
     identity: string,
@@ -305,7 +325,7 @@ class NewChatPrestartSlot {
   ): PrestartStream {
     const epicId =
       launch.target.kind === "task_chat" ? launch.target.epicId : uuidv4();
-    const chatId = uuidv4();
+    const chatId = this.unusedChatId();
     // The stream may outlive the composer that opened it (a Send hands it to
     // the create), so it holds its own reference on the transport.
     const releaseTransport = binding.retain?.() ?? null;
@@ -443,7 +463,7 @@ export function useNewChatPrestart(
   draft: NewChatPrestartDraft,
 ): ReactNode {
   const { slot, edited } = state;
-  const { draftKey, hostId, eligible, launch } = draft;
+  const { draftKey, hostId, eligible, launch, chatId } = draft;
   const [client, setClient] = useState<SlotClient | null>(null);
   const connectTo = edited && eligible ? hostId : null;
   useEffect(() => {
@@ -456,8 +476,8 @@ export function useNewChatPrestart(
     };
   }, [draftKey, slot]);
   useEffect(() => {
-    slot.update({ draftKey, hostId, eligible, launch, client });
-  }, [client, draftKey, eligible, hostId, launch, slot]);
+    slot.update({ draftKey, hostId, eligible, launch, chatId, client });
+  }, [chatId, client, draftKey, eligible, hostId, launch, slot]);
   useEffect(() => () => slot.release(), [slot]);
   // Keyed by host: a client is only ever reported for the host it was built
   // for, never a previous host's while the next one's is acquired.
@@ -523,10 +543,19 @@ export function takeNewChatLaunchIds(
   hostId: string,
   launch: NewChatLaunch,
 ): NewChatLaunchIds {
-  const slot = slotsByDraftKey.get(draftKey);
-  return slot === undefined
-    ? freshLaunchIds(launch.target)
-    : slot.take(draftKey, hostId, launch);
+  return (
+    takeNewChatPrestart(draftKey, hostId, launch) ??
+    freshLaunchIds(launch.target)
+  );
+}
+
+/** As {@link takeNewChatLaunchIds}, or `null` when no agent was started for the draft. */
+export function takeNewChatPrestart(
+  draftKey: string,
+  hostId: string,
+  launch: NewChatLaunch,
+): NewChatLaunchIds | null {
+  return slotsByDraftKey.get(draftKey)?.take(draftKey, hostId, launch) ?? null;
 }
 
 /**

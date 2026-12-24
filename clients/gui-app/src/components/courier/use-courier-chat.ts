@@ -39,6 +39,10 @@ import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 
 export { OpeningBotContext, type OpeningBot };
 
+/** The prompts of a box too narrow for the full one: a thread's, and an unnamed bot's. */
+export const NARROW_THREAD_PLACEHOLDER = "Reply in this thread…";
+export const NARROW_BOT_PLACEHOLDER = "Message this bot…";
+
 /**
  * Whether this task's GUI chat is drawn as a conversation: a bot's chat or a
  * thread of one. A child agent's chat keeps the full transcript, and so does
@@ -97,10 +101,10 @@ export function useIsCourierChat(chatId: string): boolean {
 export function useCourierNarrowPlaceholder(chatId: string): string | null {
   return useMaybeEpicStore((s) => {
     const role = taskChatRole(s, chatId);
-    if (role === "thread") return "Reply in this thread…";
+    if (role === "thread") return NARROW_THREAD_PLACEHOLDER;
     if (role !== "bot") return null;
     const title = s.chats.byId[chatId].title;
-    return title.length === 0 ? "Message this bot…" : `Message ${title}…`;
+    return title.length === 0 ? NARROW_BOT_PLACEHOLDER : `Message ${title}…`;
   }, null);
 }
 

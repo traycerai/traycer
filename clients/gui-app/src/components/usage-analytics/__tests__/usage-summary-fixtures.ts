@@ -1,3 +1,4 @@
+import type { HostSandboxUsageSummaryRequest } from "@traycer/protocol/host/usage-analytics/schemas";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -117,7 +118,9 @@ export function response(input: {
 export function createUsageHostClient(
   respond: (request: UsageSummaryRequest) => UsageSummaryResponse,
   environmentStatus: (() => EnvironmentStatusResult) | null,
-  sandboxSummary: (() => SandboxSummaryResult) | null,
+  sandboxSummary:
+    | ((request: HostSandboxUsageSummaryRequest) => SandboxSummaryResult)
+    | null,
 ): {
   readonly client: HostClient<HostRpcRegistry>;
   readonly requests: UsageSummaryRequest[];

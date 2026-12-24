@@ -98,6 +98,15 @@ vi.mock("@/lib/host/stream-runtime-context", () => ({
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => state.defaultHostId,
 }));
+// The index-lane lookup needs a QueryClient this isolated suite never mounts;
+// the real query is covered by files-artifacts-index-lane.test.tsx.
+vi.mock("@/hooks/epic/use-epic-index-resolve-paths-query", () => ({
+  useEpicIndexResolvePaths: () => ({
+    paths: new Map(),
+    pending: false,
+    readCurrent: () => null,
+  }),
+}));
 vi.mock("@/hooks/ui/use-debounced-value", () => ({
   useDebouncedValue: (value: unknown) => value,
 }));

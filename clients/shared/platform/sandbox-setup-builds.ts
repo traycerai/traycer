@@ -36,6 +36,10 @@ export const sandboxSetupApprovalSchema = z.object({
   approvalNumber: sequenceSchema,
 });
 
+const workStageSchema = z.enum(["installing-tools", "storing"]);
+/** The two stages in which a build is at work, and can fail. */
+export type SandboxSetupWorkStage = z.infer<typeof workStageSchema>;
+
 const buildFields = sandboxSetupApprovalSchema.extend({
   buildId: idSchema,
   versionId: idSchema,
@@ -47,6 +51,11 @@ const buildFields = sandboxSetupApprovalSchema.extend({
   imageCreatedAt: z.int().nonnegative().nullable(),
   costMillicredits: z.int().nonnegative(),
   payer: z.object({ kind: z.string(), id: idSchema }).nullable(),
+  // `null` from a server too old to send it, and for a stage a later one adds.
+  stage: z
+    .enum(["queued", ...workStageSchema.options, "ready", "failed"])
+    .nullable()
+    .catch(null),
 });
 
 const sandboxSetupFailureKindSchema = z.enum([
@@ -77,6 +86,10 @@ const buildSchema = z.discriminatedUnion("state", [
     // A kind a later server adds is read, not refused, and drawn as an
     // ordinary failure; `knownSandboxSetupFailureKind` names the known ones.
     failureKind: z.string(),
+    /** The stage it failed in, read as `stage` is. */
+    failedStage: workStageSchema.nullable().catch(null),
+    /** Why it failed; `null` from a server too old to send it. */
+    failureMessage: z.string().nullable().default(null),
   }),
 ]);
 

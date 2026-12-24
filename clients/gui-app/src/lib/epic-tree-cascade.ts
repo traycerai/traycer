@@ -3,7 +3,15 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { TreeSlice } from "@/stores/epics/open-epic/types";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 
-type CascadeCounts = Record<EpicArtifactKind, number>;
+/**
+ * A selection's live artifact descendants by kind, every kind present, the
+ * selected rows themselves not counted: what deleting it also deletes. Read
+ * off the projected tree ({@link selectionDescendantCounts}) or, for a task
+ * read through the index lane, answered by `epic.index.summarizeSubtrees`.
+ */
+export type ArtifactDescendantCounts = Readonly<
+  Record<EpicArtifactKind, number>
+>;
 
 /**
  * What a whole SELECTION destroys BEYOND the rows the reader picked: every
@@ -32,11 +40,11 @@ type CascadeCounts = Record<EpicArtifactKind, number>;
  * disclosure a question about doc-sourced records only; the kind check below
  * narrows the node type and turns nothing away.
  */
-function computeSelectionCascadeCounts(
+export function selectionDescendantCounts(
   tree: TreeSlice,
   nodeIds: readonly string[],
-): CascadeCounts {
-  const counts: CascadeCounts = {
+): ArtifactDescendantCounts {
+  const counts: Record<EpicArtifactKind, number> = {
     spec: 0,
     ticket: 0,
     story: 0,
@@ -86,7 +94,7 @@ const CASCADE_LABELS: ReadonlyArray<{
  * "3 specs, 2 tickets, and 1 story". Returns null when there are no
  * descendants (the confirm dialog omits the cascade line).
  */
-function formatCascadeSummary(counts: CascadeCounts): string | null {
+function formatCascadeSummary(counts: ArtifactDescendantCounts): string | null {
   const parts = CASCADE_LABELS.flatMap((label) => {
     const n = counts[label.key];
     if (n <= 0) return [];
@@ -176,11 +184,10 @@ export interface TreeDeleteDisclosure {
  * Deleting an AGENT keeps its nested agents by default; callers offering a
  * subtree delete can opt in to counting every descendant instead. Those rows
  * come from the chat record plane, so whether they have all
- * arrived is a real question. Deleting an ARTIFACT takes its subtree with it.
- * The projected tree is family-separated, so that subtree holds only
- * doc-sourced artifacts.
- * There is no artifact record plane to lag behind, so the artifact arm has no
- * readiness input to take and always states its exact count.
+ * arrived is a real question. Deleting an ARTIFACT takes its subtree with it,
+ * which holds only artifacts, and the artifact arm takes its counts already
+ * made: read off the projected tree, or asked of the computer that serves a
+ * task read through the index lane, where they are unknown until it answers.
  */
 export type TreeDeleteDisclosureInput =
   | {
@@ -205,10 +212,13 @@ export type TreeDeleteDisclosureInput =
       readonly nestedAgentsKnown: boolean;
     }
   | {
-      readonly tree: TreeSlice;
       readonly kind: "artifact";
-      /** Read as a set, so a repeated id cannot count a child twice. */
-      readonly nodeIds: readonly string[];
+      readonly selectedCount: number;
+      /**
+       * What deleting the selection also deletes, or `null` while that is not
+       * known: the dialog then states no count and no caveat about one.
+       */
+      readonly descendantsByKind: ArtifactDescendantCounts | null;
       /**
        * Whether this host serves Deleted artifacts, the gate the tile and its
        * menu item read (`useDeletedArtifactsAvailable`). Without it nothing
@@ -248,13 +258,17 @@ export function selectNestedAgentsKnown(
 export function describeTreeDeleteDisclosure(
   input: TreeDeleteDisclosureInput,
 ): TreeDeleteDisclosure {
-  const nodeIds = new Set(input.nodeIds);
-  const nestedUnder = nodeIds.size === 1 ? "it" : "them";
+  const selectedCount =
+    input.kind === "artifact"
+      ? input.selectedCount
+      : new Set(input.nodeIds).size;
+  const nestedUnder = selectedCount === 1 ? "it" : "them";
   if (
     input.kind === "agent" &&
     input.includeNestedAgents &&
     input.nestedAgentsKnown
   ) {
+    const nodeIds = new Set(input.nodeIds);
     const allIds = new Set(
       [...nodeIds].flatMap((id) => agentSubtreeDeleteIds(input.tree, id)),
     );
@@ -265,8 +279,8 @@ export function describeTreeDeleteDisclosure(
       cascadeNestedUnder: nestedUnder,
     };
   }
-  const nested = describeNestedRows(input, nodeIds.size, nestedUnder);
-  const cost = describeDeleteCost(input, nodeIds.size);
+  const nested = describeNestedRows(input, selectedCount, nestedUnder);
+  const cost = describeDeleteCost(input, selectedCount);
   // The one place the opening sentence is joined to anything. Two call sites
   // each joining it their own way is what let the dialogs drift apart.
   return {
@@ -323,9 +337,10 @@ function describeNestedRows(
 ): NestedRowsDisclosure {
   if (selectedCount === 0) return NOTHING_NESTED;
   if (input.kind === "artifact") {
-    const cascadeSummary = formatCascadeSummary(
-      computeSelectionCascadeCounts(input.tree, input.nodeIds),
-    );
+    const cascadeSummary =
+      input.descendantsByKind === null
+        ? null
+        : formatCascadeSummary(input.descendantsByKind);
     return {
       sentence:
         input.restoreAvailable && cascadeSummary !== null

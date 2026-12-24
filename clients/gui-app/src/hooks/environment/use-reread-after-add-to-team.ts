@@ -5,7 +5,7 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
 /**
  * While `active`, rereads the services each time the person returns to the app.
- * One reread isn't enough: the server can hear of a new team after the person
+ * One reread isn't enough: the server can hear of the change after the person
  * is back.
  */
 export function useRereadOnReturn(

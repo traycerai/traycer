@@ -832,6 +832,15 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.getTaskContexts": "addressed-peer",
   "epic.getWorkspaceContext": "target-host",
   "epic.grantAccess": "addressed-peer",
+  // The artifact index questions and the checked delete follow the computer
+  // serving the task's index lane (`epic.index.subscribe`), which answers them
+  // from the same index and honours the subtree tokens it minted.
+  "epic.index.canExportSelection": "addressed-peer",
+  "epic.index.deleteSubtree": "addressed-peer",
+  "epic.index.firstOpenable": "addressed-peer",
+  "epic.index.resolvePaths": "addressed-peer",
+  "epic.index.searchTitles": "addressed-peer",
+  "epic.index.summarizeSubtrees": "addressed-peer",
   // On the chat's own host: the pool holds the copy, never the records.
   "epic.hydrateChat": "target-host",
   // Kept files are on the computer that kept them.
@@ -1141,6 +1150,8 @@ export const HOST_STREAM_RPC_ROUTES = {
   "drafts.subscribe": "target-host",
   "epic.communicationGraph.subscribe": "target-host",
   "epic.create.subscribe": "target-host",
+  "epic.index.exportSelection": "addressed-peer",
+  "epic.index.subscribe": "addressed-peer",
   "epic.state.subscribe": "addressed-peer",
   "epic.status.subscribe": "addressed-peer",
   "epic.subscribe": "target-host",

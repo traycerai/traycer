@@ -56,7 +56,7 @@ interface TextFieldSelection {
   readonly selectionEnd: number;
 }
 
-interface TextFieldRead {
+export interface TextFieldRead {
   readonly kind: "textRead";
   readonly editSeq: number;
   readonly documentToken: string;
@@ -618,6 +618,28 @@ export class TextFieldMirror {
     return snapshot.refusedSeq === null
       ? this.typedAfter(this.sentThrough(lastSentSequence))
       : this.refusalDropsTyping(snapshot.appliedSeq);
+  }
+
+  /**
+   * Whether `snapshot` shows exactly what the pending work through `editSeq`
+   * was predicted to leave.
+   */
+  showsThrough(editSeq: number, snapshot: TextFieldSnapshot): boolean {
+    const count =
+      this.pending.findLastIndex((operation) => operation.editSeq <= editSeq) +
+      1;
+    return (
+      count !== 0 &&
+      !this.awaitingSnapshot &&
+      this.premiseHolds(count, snapshot)
+    );
+  }
+
+  /** The text pending operation `seq` inserts, if it is a plain insertion. */
+  insertedText(seq: number): string | null {
+    return this.plainInsertion(seq)
+      ? (this.predictions.get(seq)?.text ?? null)
+      : null;
   }
 
   /** The first caret read still waiting for the page, or `null`. */
