@@ -12,7 +12,7 @@ import {
 import type { PathLike, RmOptions } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DataRootResolution } from "@traycer/protocol/config/data-root";
 import type { BundledHostDescriptor } from "../bundled-descriptor";
@@ -81,6 +81,8 @@ const mocks = vi.hoisted(() => ({
   forceSyncFailureForPath: null as string | null,
   // Runs before each rename that is let through, with its destination.
   onRename: null as ((to: string) => void) | null,
+  // What the volume says is free; `null` leaves the real answer.
+  freeBytes: null as number | null,
 }));
 
 // Paths whose bytes the disk refuses to give, as a program holding one does.
@@ -132,6 +134,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       };
       return handle;
     },
+    statfs: async (path: string) =>
+      mocks.freeBytes === null
+        ? actual.statfs(path)
+        : { bavail: mocks.freeBytes, bsize: 1 },
     unlink: async (path: PathLike) => {
       if (path === mocks.forceUnlinkFailureForPath) {
         throw Object.assign(new Error("simulated unlink failure"), {
@@ -2163,6 +2169,95 @@ describe("stageHostInstallSource", () => {
     expect(readdirSync(stagingRootFor(ENV))).toEqual([]);
     // Falsification: swallow the hook's rejection in `stageVerifiedSource`
     // and this resolves with `extractProgressSeen` true.
+  });
+});
+
+describe("installHost on a full disk", () => {
+  beforeEach(() => {
+    sandboxRoot = mkdtempSync(join(tmpdir(), "traycer-install-test-"));
+    osHome.current = sandboxRoot;
+  });
+
+  afterEach(() => {
+    mocks.freeBytes = null;
+    mocks.registryClient = null;
+    rmSync(sandboxRoot, { recursive: true, force: true });
+  });
+
+  // A registry whose download is a compressed archive, as a release is.
+  function compressedDownload(onArchive: (archivePath: string) => void) {
+    const base = fakeRegistryClient({
+      version: "3.0.0",
+      onDownloadStart: () => undefined,
+      downloadGate: Promise.resolve(),
+      onArchiveWritten: () => undefined,
+    });
+    const client: RegistryClient = {
+      ...base,
+      async downloadAndVerify(entry, asset, onProgress) {
+        const downloaded = await base.downloadAndVerify(
+          entry,
+          asset,
+          onProgress,
+        );
+        const dir = dirname(downloaded.archivePath);
+        const archivePath = join(dir, "host.tar.gz");
+        execFileSync("tar", ["-czf", archivePath, "-C", dir, "traycer-host"]);
+        writeFileSync(
+          `${archivePath}.owner`,
+          JSON.stringify({ pid: process.pid, startedAtMs: null }),
+        );
+        onArchive(archivePath);
+        return { ...downloaded, archivePath };
+      },
+    };
+    return client;
+  }
+
+  it("refuses before unpacking, and leaves the install, no temp folder and no archive", async () => {
+    const source = join(sandboxRoot, "installed");
+    writeLocalHostSource(source, "v1");
+    await installHost({
+      environment: ENV,
+      source: { kind: "local-file", path: source },
+      onProgress: () => undefined,
+      lifecycle: null,
+      recordVersionOverride: null,
+      storeFormatFloor: ungatedStoreFormatFloorEvidence("host install", false),
+    });
+    const installed = readFileSync(
+      join(installDirFor(ENV), "install.json"),
+      "utf8",
+    );
+    let archive = "";
+    mocks.registryClient = compressedDownload((archivePath) => {
+      archive = archivePath;
+    });
+    mocks.freeBytes = 0;
+
+    await expect(
+      installHost({
+        environment: ENV,
+        source: { kind: "registry", versionRequest: "3.0.0" },
+        onProgress: () => undefined,
+        lifecycle: null,
+        recordVersionOverride: null,
+        storeFormatFloor: ungatedStoreFormatFloorEvidence(
+          "host install",
+          false,
+        ),
+      }),
+    ).rejects.toMatchObject({ code: "E_HOST_DISK_FULL" });
+
+    expect(archive).not.toBe("");
+    expect(existsSync(archive)).toBe(false);
+    expect(readdirSync(stagingRootFor(ENV))).toEqual([]);
+    expect(readFileSync(join(installDirFor(ENV), "install.json"), "utf8")).toBe(
+      installed,
+    );
+    expect(readFileSync(join(installDirFor(ENV), "traycer-host"), "utf8")).toBe(
+      "binary-v1",
+    );
   });
 });
 

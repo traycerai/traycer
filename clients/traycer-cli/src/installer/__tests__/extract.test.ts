@@ -1,3 +1,5 @@
+import { execFile, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
@@ -5,15 +7,18 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { readdir, readFile, stat } from "node:fs/promises";
+import fsPromises, { readdir, readFile, stat } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir, platform as osPlatform } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { c as tarCreate } from "tar";
+import { promisify } from "node:util";
+import { build } from "esbuild";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { c as tarCreate, r as tarAppend } from "tar";
 import { extractHostSource } from "../extract";
 import { CliError } from "../../runner/errors";
 
-// CRC32 used by buildZipWithEntry below. Inlined so the test stays
+// CRC32 used by buildZip below. Inlined so the test stays
 // self-contained (we don't depend on `archiver` or a CRC helper from a
 // runtime dep - the zip-write path in production never builds archives,
 // only consumes them).
@@ -28,57 +33,49 @@ function crc32(buf: Buffer): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-// Build a minimal single-entry ZIP archive whose entry name is exactly
-// `entryName` (no normalisation), with the supplied stored (uncompressed)
-// content. Used to exercise the zip traversal rejection path.
-function buildZipWithEntry(entryName: string, data: string): Buffer {
-  const nameBuf = Buffer.from(entryName, "utf8");
-  const dataBuf = Buffer.from(data, "utf8");
-  const crc = crc32(dataBuf);
-  const lfh = Buffer.alloc(30);
-  lfh.writeUInt32LE(0x04034b50, 0);
-  lfh.writeUInt16LE(20, 4);
-  lfh.writeUInt16LE(0, 6);
-  lfh.writeUInt16LE(0, 8);
-  lfh.writeUInt16LE(0, 10);
-  lfh.writeUInt16LE(0, 12);
-  lfh.writeUInt32LE(crc, 14);
-  lfh.writeUInt32LE(dataBuf.length, 18);
-  lfh.writeUInt32LE(dataBuf.length, 22);
-  lfh.writeUInt16LE(nameBuf.length, 26);
-  lfh.writeUInt16LE(0, 28);
-  const localChunk = Buffer.concat([lfh, nameBuf, dataBuf]);
+// Build a minimal ZIP archive whose entry names are exactly the given ones
+// (no normalisation), with the supplied stored (uncompressed) content.
+function buildZip(
+  files: readonly { readonly name: string; readonly data: string }[],
+): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const file of files) {
+    const nameBuf = Buffer.from(file.name, "utf8");
+    const dataBuf = Buffer.from(file.data, "utf8");
+    const crc = crc32(dataBuf);
+    const lfh = Buffer.alloc(30);
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(20, 4);
+    lfh.writeUInt32LE(crc, 14);
+    lfh.writeUInt32LE(dataBuf.length, 18);
+    lfh.writeUInt32LE(dataBuf.length, 22);
+    lfh.writeUInt16LE(nameBuf.length, 26);
+    const localChunk = Buffer.concat([lfh, nameBuf, dataBuf]);
 
-  const cdh = Buffer.alloc(46);
-  cdh.writeUInt32LE(0x02014b50, 0);
-  cdh.writeUInt16LE(20, 4);
-  cdh.writeUInt16LE(20, 6);
-  cdh.writeUInt16LE(0, 8);
-  cdh.writeUInt16LE(0, 10);
-  cdh.writeUInt16LE(0, 12);
-  cdh.writeUInt16LE(0, 14);
-  cdh.writeUInt32LE(crc, 16);
-  cdh.writeUInt32LE(dataBuf.length, 20);
-  cdh.writeUInt32LE(dataBuf.length, 24);
-  cdh.writeUInt16LE(nameBuf.length, 28);
-  cdh.writeUInt16LE(0, 30);
-  cdh.writeUInt16LE(0, 32);
-  cdh.writeUInt16LE(0, 34);
-  cdh.writeUInt16LE(0, 36);
-  cdh.writeUInt32LE(0, 38);
-  cdh.writeUInt32LE(0, 42);
-  const centralChunk = Buffer.concat([cdh, nameBuf]);
+    const cdh = Buffer.alloc(46);
+    cdh.writeUInt32LE(0x02014b50, 0);
+    cdh.writeUInt16LE(20, 4);
+    cdh.writeUInt16LE(20, 6);
+    cdh.writeUInt32LE(crc, 16);
+    cdh.writeUInt32LE(dataBuf.length, 20);
+    cdh.writeUInt32LE(dataBuf.length, 24);
+    cdh.writeUInt16LE(nameBuf.length, 28);
+    cdh.writeUInt32LE(offset, 42);
+    locals.push(localChunk);
+    centrals.push(Buffer.concat([cdh, nameBuf]));
+    offset += localChunk.length;
+  }
+  const centralChunk = Buffer.concat(centrals);
 
   const eocd = Buffer.alloc(22);
   eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(1, 8);
-  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
   eocd.writeUInt32LE(centralChunk.length, 12);
-  eocd.writeUInt32LE(localChunk.length, 16);
-  eocd.writeUInt16LE(0, 20);
-  return Buffer.concat([localChunk, centralChunk, eocd]);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, centralChunk, eocd]);
 }
 
 // Verifies the in-process tar/zip extraction enforces path-traversal
@@ -238,7 +235,7 @@ describe("extractHostSource (tar)", () => {
     // library's own `validateName()` reject such names - either path is
     // an acceptable failure mode (the install path is closed in both).
     const archive = join(scratchRoot, "evil.zip");
-    writeFileSync(archive, buildZipWithEntry("../escape", "evil"));
+    writeFileSync(archive, buildZip([{ name: "../escape", data: "evil" }]));
     const targetDir = mkdtempSync(join(scratchRoot, "tgt-"));
     let caught: unknown = null;
     try {
@@ -267,8 +264,7 @@ describe("extractHostSource (tar)", () => {
 // `onEntry` is the only liveness signal during an extract that can run for
 // minutes: Desktop SIGKILLs a CLI whose NDJSON stream goes quiet, and the
 // download cache hands a slot whose archive stopped being touched to another
-// process. A callback that silently never fires - a mistyped `zip.on(...)`
-// event being the easiest way to get there - restores both failures with
+// process. A callback that silently never fires restores both failures with
 // every other test still green, so each unpack shape asserts it directly.
 describe("extractHostSource (onEntry liveness)", () => {
   it("fires once per entry while unpacking a tar", async () => {
@@ -300,10 +296,8 @@ describe("extractHostSource (onEntry liveness)", () => {
   });
 
   it("fires while unpacking a zip", async () => {
-    // Guards the `zip.on("extract", ...)` wiring specifically - the event
-    // name is a string the compiler cannot check.
     const archive = join(scratchRoot, "ticks.zip");
-    writeFileSync(archive, buildZipWithEntry("host.txt", "host\n"));
+    writeFileSync(archive, buildZip([{ name: "host.txt", data: "host\n" }]));
     const targetDir = mkdtempSync(join(scratchRoot, "tgt-"));
     let ticks = 0;
     await extractHostSource({
@@ -358,4 +352,238 @@ describe("extractHostSource (onEntry liveness)", () => {
       "binary\n",
     );
   });
+});
+
+// A folder with something in it lies where the archive has a file, so the
+// library really fails to write it.
+function targetWithFolderInTheWay(): string {
+  const targetDir = mkdtempSync(join(scratchRoot, "tgt-"));
+  mkdirSync(join(targetDir, "traycer-host", "kept"), { recursive: true });
+  return targetDir;
+}
+
+describe("extractHostSource (files that were not written)", () => {
+  it("rejects a tar with a file the library could not write, and names it", async () => {
+    const sourceDir = mkdtempSync(join(scratchRoot, "src-"));
+    writeFileSync(join(sourceDir, "traycer-host"), "binary\n");
+    const archive = join(scratchRoot, "in-the-way.tar");
+    await tarCreate({ file: archive, cwd: sourceDir }, ["traycer-host"]);
+
+    await expect(
+      extractHostSource({
+        source: archive,
+        targetDir: targetWithFolderInTheWay(),
+        onEntry: () => undefined,
+      }),
+    ).rejects.toMatchObject({
+      code: "E_HOST_INSTALL_FAILED",
+      message: expect.stringContaining("'traycer-host'"),
+    });
+  });
+
+  it("holds a path that is in a tar twice to the later size", async () => {
+    const sourceDir = mkdtempSync(join(scratchRoot, "src-"));
+    const file = join(sourceDir, "traycer-host");
+    writeFileSync(file, "the earlier, longer one\n");
+    const archive = join(scratchRoot, "twice.tar");
+    await tarCreate({ file: archive, cwd: sourceDir }, ["traycer-host"]);
+    writeFileSync(file, "later\n");
+    await tarAppend({ file: archive, cwd: sourceDir }, ["traycer-host"]);
+    const targetDir = mkdtempSync(join(scratchRoot, "tgt-"));
+
+    await extractHostSource({
+      source: archive,
+      targetDir,
+      onEntry: () => undefined,
+    });
+
+    expect(await readFile(join(targetDir, "traycer-host"), "utf8")).toBe(
+      "later\n",
+    );
+  });
+
+  it("accepts a complete zip with folders and files", async () => {
+    const archive = join(scratchRoot, "complete.zip");
+    writeFileSync(
+      archive,
+      buildZip([
+        { name: "lib/", data: "" },
+        { name: "lib/addon.node", data: "addon" },
+        { name: "traycer-host", data: "binary\n" },
+      ]),
+    );
+    const targetDir = mkdtempSync(join(scratchRoot, "tgt-"));
+
+    await extractHostSource({
+      source: archive,
+      targetDir,
+      onEntry: () => undefined,
+    });
+
+    expect(await readFile(join(targetDir, "lib", "addon.node"), "utf8")).toBe(
+      "addon",
+    );
+  });
+
+  it("rejects a zip with a folder in the way of a file", async () => {
+    const archive = join(scratchRoot, "in-the-way.zip");
+    writeFileSync(
+      archive,
+      buildZip([{ name: "traycer-host", data: "binary\n" }]),
+    );
+
+    await expect(
+      extractHostSource({
+        source: archive,
+        targetDir: targetWithFolderInTheWay(),
+        onEntry: () => undefined,
+      }),
+    ).rejects.toThrow("traycer-host");
+  });
+
+  it("rejects a zip with a file shorter than its header says", async () => {
+    const name = "traycer-host";
+    const bytes = buildZip([{ name, data: "binary\n" }]);
+    // A header that announces its sizes afterwards (bit 3) is one the library
+    // does not check, so only the comparison after the unpacking is left.
+    const central = bytes.length - 22 - 46 - name.length;
+    bytes.writeUInt32LE(0, 22);
+    bytes.writeUInt16LE(8, central + 8);
+    bytes.writeUInt32LE("binary\n".length + 1, central + 24);
+    const archive = join(scratchRoot, "short.zip");
+    writeFileSync(archive, bytes);
+
+    await expect(
+      extractHostSource({
+        source: archive,
+        targetDir: mkdtempSync(join(scratchRoot, "tgt-")),
+        onEntry: () => undefined,
+      }),
+    ).rejects.toMatchObject({
+      code: "E_HOST_INSTALL_FAILED",
+      message: expect.stringContaining("7 of 8 bytes"),
+    });
+  });
+
+  // Every write to /dev/full fails with ENOSPC.
+  it.skipIf(process.platform !== "linux")(
+    "rejects a zip with a file the disk has no room for",
+    async () => {
+      const archive = join(scratchRoot, "no-room.zip");
+      writeFileSync(
+        archive,
+        buildZip([{ name: "traycer-host", data: "binary\n" }]),
+      );
+      const targetDir = mkdtempSync(join(scratchRoot, "tgt-"));
+      symlinkSync("/dev/full", join(targetDir, "traycer-host"));
+
+      await expect(
+        extractHostSource({
+          source: archive,
+          targetDir,
+          onEntry: () => undefined,
+        }),
+      ).rejects.toMatchObject({ code: "ENOSPC" });
+    },
+  );
+
+  it("rejects a tar with ENOSPC when a write of the library finds no room", async () => {
+    const sourceDir = mkdtempSync(join(scratchRoot, "src-"));
+    writeFileSync(join(sourceDir, "traycer-host"), "binary\n");
+    const archive = join(scratchRoot, "no-room.tar");
+    await tarCreate({ file: archive, cwd: sourceDir }, ["traycer-host"]);
+    const targetDir = mkdtempSync(join(scratchRoot, "tgt-"));
+    const realOpen = fsPromises.open;
+    const open = vi
+      .spyOn(fsPromises, "open")
+      .mockImplementation(async (path, flags, mode) => {
+        const handle = await realOpen(path, flags, mode);
+        if (String(path).startsWith(targetDir)) {
+          vi.spyOn(handle, "write").mockRejectedValue(
+            Object.assign(new Error("ENOSPC: simulated"), { code: "ENOSPC" }),
+          );
+        }
+        return handle;
+      });
+    // The library imports `open` by name; this hands it the stand-in.
+    syncBuiltinESMExports();
+
+    try {
+      await expect(
+        extractHostSource({
+          source: archive,
+          targetDir,
+          onEntry: () => undefined,
+        }),
+      ).rejects.toMatchObject({ code: "ENOSPC" });
+    } finally {
+      open.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+});
+
+// Mounting a disk needs a user namespace of one's own. Where the system gives
+// none (every system but Linux, and Linux with them turned off) this skips.
+const canMountSmallDisk =
+  process.platform === "linux" &&
+  spawnSync("unshare", ["-rm", "mount", "-t", "tmpfs", "tmpfs", tmpdir()])
+    .status === 0;
+
+describe.skipIf(!canMountSmallDisk)("extractHostSource (a full disk)", () => {
+  const FILE_BYTES = 4_000_000;
+
+  async function tooBigTar(): Promise<string> {
+    const sourceDir = mkdtempSync(join(scratchRoot, "src-"));
+    writeFileSync(join(sourceDir, "traycer-host"), randomBytes(FILE_BYTES));
+    const archive = join(scratchRoot, "too-big.tar");
+    await tarCreate({ file: archive, cwd: sourceDir }, ["traycer-host"]);
+    return archive;
+  }
+
+  function tooBigZip(): string {
+    const archive = join(scratchRoot, "too-big.zip");
+    writeFileSync(
+      archive,
+      buildZip([{ name: "traycer-host", data: "x".repeat(FILE_BYTES) }]),
+    );
+    return archive;
+  }
+
+  it.each([
+    { kind: "tar", makeArchive: tooBigTar },
+    { kind: "zip", makeArchive: tooBigZip },
+  ])(
+    "rejects a $kind with ENOSPC when the disk really fills up",
+    async ({ makeArchive }) => {
+      const worker = join(scratchRoot, "extract-worker.cjs");
+      await build({
+        entryPoints: [
+          join(import.meta.dirname, "fixtures", "extract-worker.ts"),
+        ],
+        outfile: worker,
+        bundle: true,
+        platform: "node",
+        format: "cjs",
+        logLevel: "silent",
+      });
+      const archive = await makeArchive();
+      const disk = mkdtempSync(join(scratchRoot, "disk-"));
+
+      const { stdout } = await promisify(execFile)("unshare", [
+        "-rm",
+        "sh",
+        "-c",
+        'mount -t tmpfs -o size=1m tmpfs "$1" && exec "$2" "$3" "$4" "$1"',
+        "sh",
+        disk,
+        process.execPath,
+        worker,
+        archive,
+      ]);
+
+      expect(JSON.parse(stdout)).toEqual({ rejected: true, code: "ENOSPC" });
+    },
+    60_000,
+  );
 });

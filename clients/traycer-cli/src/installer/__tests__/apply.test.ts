@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -34,6 +35,8 @@ function stagedDirFor(environment: Environment): string {
 const mocks = vi.hoisted(() => ({
   platformOverride: null as "win32" | null,
   busyOverride: null as "busy" | null,
+  // Runs inside the busy check: after the reconcile, before the commit path.
+  onBusyCheck: null as (() => void) | null,
   readHostPidMetadata: vi.fn(
     async (): Promise<
       import("../../host/pid-metadata").HostPidMetadata | null
@@ -82,6 +85,19 @@ const mocks = vi.hoisted(() => ({
   assertHostStoreFormatFloorMock: vi.fn(),
   serviceManagerMayRespawnMock: vi.fn(),
 }));
+
+// What the volume says is free; `null` leaves the real answer.
+const diskMock = vi.hoisted(() => ({ freeBytes: null as number | null }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    statfs: async (path: string) =>
+      diskMock.freeBytes === null
+        ? actual.statfs(path)
+        : { bavail: diskMock.freeBytes, bsize: 1 },
+  };
+});
 
 vi.mock("../../host/pid-metadata", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../host/pid-metadata")>()),
@@ -160,6 +176,7 @@ mocks.serviceManagerMayRespawnMock.mockResolvedValue(false);
 vi.mock("../../host/busy-check", () => ({
   assertHostNotBusy: async () => {
     mocks.callOrder.push("busy-check");
+    mocks.onBusyCheck?.();
     if (mocks.busyOverride === "busy") {
       throw Object.assign(new Error("host is busy"), { code: "E_HOST_BUSY" });
     }
@@ -459,6 +476,7 @@ describe("applyHost", () => {
   afterEach(() => {
     mocks.platformOverride = null;
     mocks.busyOverride = null;
+    mocks.onBusyCheck = null;
     mocks.lifecycleCalls = [];
     mocks.lifecycleBeforeSwapShouldThrow = false;
     mocks.lifecyclePostSwapAction = "restart";
@@ -469,7 +487,95 @@ describe("applyHost", () => {
     mocks.verifyCapabilityCalls = 0;
     mocks.hostStartAdoptionPublisher = null;
     mocks.assertHostStoreFormatFloorMock.mockReset();
+    diskMock.freeBytes = null;
     rmSync(sandboxRoot, { recursive: true, force: true });
+  });
+
+  // A stage of a 100 MB download needs 125 MB to take over, and 625 MB for a
+  // whole new try.
+  describe("on a disk that filled up after the update was prepared", () => {
+    const ARCHIVE_BYTES = 100_000_000;
+
+    function fileBytes(dir: string): Record<string, string> {
+      return Object.fromEntries(
+        readdirSync(dir).map((name) => [
+          name,
+          readFileSync(join(dir, name)).toString("base64"),
+        ]),
+      );
+    }
+
+    async function applyStaged(
+      onWillCommitStaged: (stagedVersion: string) => Promise<void>,
+    ) {
+      return applyHost({
+        environment: ENV,
+        command: "host apply",
+        force: false,
+        noService: false,
+        expectedStageFingerprint: null,
+        onProgress: () => {},
+        onWillCommitStaged,
+      });
+    }
+
+    it("refuses with the host still running, and removes only the prepared update", async () => {
+      await writeInstall("1.0.0", {});
+      await writeStaged("2.0.0", { sizeBytes: ARCHIVE_BYTES });
+      const running = fileBytes(installDirFor(ENV));
+      // An earlier install, put there once the reconcile has had its turn: it
+      // drops those beside a complete install itself.
+      const older = `${installDirFor(ENV)}.old-1000`;
+      const olderFiles = {
+        "install.json": "older record",
+        "traycer-host": "older binary",
+      };
+      mocks.onBusyCheck = () => {
+        mkdirSync(older);
+        for (const [name, content] of Object.entries(olderFiles)) {
+          writeFileSync(join(older, name), content);
+        }
+      };
+      diskMock.freeBytes = 100_000_000;
+      const onWillCommitStaged = vi.fn(async () => undefined);
+
+      await expect(applyStaged(onWillCommitStaged)).rejects.toMatchObject({
+        code: "E_HOST_DISK_FULL",
+        message: "Not enough disk space. Free up at least 530 MB.",
+      });
+
+      expect(onWillCommitStaged).not.toHaveBeenCalled();
+      // Stopping the host and swapping both go through the lifecycle.
+      expect(mocks.lifecycleCalls).toHaveLength(0);
+      expect(existsSync(stagedDirFor(ENV))).toBe(false);
+      expect(fileBytes(installDirFor(ENV))).toEqual(running);
+      expect(fileBytes(older)).toEqual(
+        Object.fromEntries(
+          Object.entries(olderFiles).map(([name, content]) => [
+            name,
+            Buffer.from(content).toString("base64"),
+          ]),
+        ),
+      );
+    });
+
+    it.each([
+      { freeBytes: 124_999_999, outcome: "refuses", version: "1.0.0" },
+      { freeBytes: 125_000_000, outcome: "switches", version: "2.0.0" },
+    ])(
+      "$outcome with $freeBytes bytes free",
+      async ({ freeBytes, version }) => {
+        await writeInstall("1.0.0", {});
+        await writeStaged("2.0.0", { sizeBytes: ARCHIVE_BYTES });
+        diskMock.freeBytes = freeBytes;
+
+        await applyStaged(async () => undefined).catch((err: unknown) => {
+          expect(err).toMatchObject({ code: "E_HOST_DISK_FULL" });
+        });
+
+        expect((await readHostInstallRecord(ENV))?.version).toBe(version);
+      },
+    );
   });
 
   it("no-ops when nothing is staged", async () => {

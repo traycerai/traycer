@@ -1,5 +1,15 @@
+import { createWriteStream } from "node:fs";
 import { copyFile, cp, lstat, mkdir, readdir, stat } from "node:fs/promises";
-import { basename, extname, isAbsolute, join, normalize, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  normalize,
+  sep,
+} from "node:path";
+import { pipeline } from "node:stream/promises";
 import { x as tarExtract, type ReadEntry } from "tar";
 import StreamZip from "node-stream-zip";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
@@ -223,7 +233,6 @@ async function extractZipArchive(
   onEntry: () => void,
 ): Promise<void> {
   const zip = new StreamZip.async({ file: source });
-  zip.on("extract", () => onEntry());
   try {
     const entries = await zip.entries();
     for (const entry of Object.values(entries)) {
@@ -237,11 +246,18 @@ async function extractZipArchive(
         });
       }
     }
-    // node-stream-zip extracts every entry under the target dir; its
-    // internal path joiner uses Node `path.resolve`, which together with
-    // the pre-flight scan above is enough to keep traversal-shaped names
-    // from escaping.
-    await zip.extract(null, targetDir);
+    // File by file, because the library's own `extract` listens for no error
+    // on the files it writes: on a full disk that ends the whole process.
+    for (const entry of Object.values(entries)) {
+      const path = join(targetDir, entry.name);
+      if (entry.isDirectory) {
+        await mkdir(path, { recursive: true });
+        continue;
+      }
+      await mkdir(dirname(path), { recursive: true });
+      await pipeline(await zip.stream(entry), createWriteStream(path));
+      onEntry();
+    }
     await assertFilesComplete(
       source,
       new Map(
