@@ -1,8 +1,18 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { expect } from "vitest";
+import {
+  WHOLE_ENVIRONMENT,
+  listedSkill,
+  minutesAgo,
+  type ListedSkill,
+  type SkillMode,
+  type SkillSourceRef,
+} from "./skill-store-test-support";
 
 export const BRANCH_COMMIT = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+
+export const PINNED_COMMIT = "1234567890abcdef1234567890abcdef12345678";
 
 export const BRANCH_SCAN_SOURCE = {
   label: "acme/skills",
@@ -38,4 +48,52 @@ export async function submitRepoInput(
   await user.clear(input);
   await user.paste(value);
   await user.click(within(dialog).getByRole("button", { name: "Find skills" }));
+}
+
+export function branchSkillSource(settled: string): SkillSourceRef {
+  return {
+    label: "acme/skills",
+    refKind: "branch",
+    ref: "main",
+    commitSha: BRANCH_COMMIT,
+    subpath: "",
+    settled,
+  };
+}
+
+export function pinnedSkillSource(settled: string): SkillSourceRef {
+  return {
+    label: "acme/skills",
+    refKind: "pinned",
+    ref: PINNED_COMMIT,
+    commitSha: PINNED_COMMIT,
+    subpath: "",
+    settled,
+  };
+}
+
+export function importedSkill(fields: {
+  readonly skillId: string;
+  readonly name: string;
+  readonly version: string;
+  readonly mode: SkillMode;
+  readonly customized: boolean;
+  readonly source: SkillSourceRef;
+  readonly waiting: ListedSkill["waiting"];
+}): ListedSkill {
+  return listedSkill({
+    skillId: fields.skillId,
+    mode: fields.mode,
+    customized: fields.customized,
+    source: fields.source,
+    shared: fields.version,
+    inUse: {
+      version: fields.version,
+      name: fields.name,
+      description: `Instructions for ${fields.name}.`,
+      places: [WHOLE_ENVIRONMENT],
+      changedAt: minutesAgo(10),
+    },
+    waiting: fields.waiting,
+  });
 }
