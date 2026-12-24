@@ -30,6 +30,14 @@ interface ReactCompilerPluginInput {
   keyFiles: string[];
 }
 
+function removeIfPossible(file: string): void {
+  try {
+    rmSync(file, { force: true });
+  } catch {
+    // Nothing reads it, and the folder's clean-up by age takes it later.
+  }
+}
+
 /**
  * The React Compiler as a Babel transform, optionally keeping each module's
  * compiled output so a build compiles only the modules that changed.
@@ -76,15 +84,15 @@ export async function reactCompilerPlugin(
       .update(code)
       .digest("hex");
     const entry = join(dir, `${key}.json`);
-    let stored: string | undefined;
     try {
-      stored = readFileSync(entry, "utf8");
+      const stored = JSON.parse(readFileSync(entry, "utf8"));
       const now = new Date();
       utimesSync(entry, now, now);
+      return stored;
     } catch {
-      // Nothing is stored, or a clean-up removed the entry right after the read.
+      // Nothing is stored, a clean-up removed the entry right after the read,
+      // or the entry is damaged. Compiling writes it again.
     }
-    if (stored !== undefined) return JSON.parse(stored);
     const result = await compile.call(this, code, id, options);
     if (result !== undefined && result !== null && typeof result === "object") {
       const partial = `${entry}.${process.pid}`;
@@ -93,7 +101,7 @@ export async function reactCompilerPlugin(
         renameSync(partial, entry);
       } catch {
         // A full disk costs the next build this module, not this one.
-        rmSync(partial, { force: true });
+        removeIfPossible(partial);
       }
     }
     return result;
