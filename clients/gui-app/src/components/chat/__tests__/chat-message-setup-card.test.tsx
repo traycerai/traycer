@@ -54,6 +54,7 @@ const SETUP_MODEL: SetupCardViewModel = {
       workspacePath: "/repo",
       label: "repo",
       state: "setting-up",
+      failureUnsettled: false,
       setupExitCode: null,
       terminalSessionId: "term-1",
       worktreePath: "/worktrees/repo/feature",

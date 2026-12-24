@@ -22,9 +22,8 @@ const pills = {
   waiting: { label: "Waiting for an editor", variant: "warning" },
   changed: { label: "Setup changed", variant: "warning" },
   replaced: { label: "Replaced", variant: "secondary" },
-  building: { label: "Building", variant: "secondary" },
-  built: { label: "Image ready", variant: "success" },
-  failed: { label: "Build failed", variant: "destructive" },
+  saved: { label: "Saved", variant: "success" },
+  failed: { label: "Image did not build", variant: "destructive" },
 } as const;
 
 export type SandboxSetupVersionPill = keyof typeof pills;
@@ -68,11 +67,15 @@ export function SandboxSetupVersionCard(props: {
   /** `null` where the viewer cannot read what the setup holds. */
   readonly version: SandboxSetupVersion | null;
   readonly badge: ReactNode;
-  /** Said in place of the setup's own summary. */
+  /** Said in place of the setup's own summary; empty to say neither. */
   readonly note: string | null;
+  /** A paragraph of its own, above the rows. */
+  readonly message: string | null;
+  /** Drawn under the setup's own rows. */
+  readonly lastRow: ReactNode;
   readonly footer: ReactNode;
 }) {
-  const { version } = props;
+  const { version, message, lastRow } = props;
   const environment = useSandboxSetupEnvironment(props.environmentId);
   const title = `Setup for ${sandboxSetupRepositoryWords(props.repositories, version?.content.repositories ?? [])}`;
   const about = [
@@ -98,16 +101,22 @@ export function SandboxSetupVersionCard(props: {
           {about.join(" · ")}
         </p>
       )}
-      {version === null ? null : (
+      {message === null ? null : <p className="wrap-anywhere">{message}</p>}
+      {version === null && lastRow === null ? null : (
         // The chevron says a row opens, so it shows at rest: a finger has no
         // hover to bring it up.
         <div className="-mx-1 flex min-w-0 flex-col [&_[data-row-caret]]:translate-x-0 [&_[data-row-caret]]:opacity-100">
-          <SandboxSetupInstallsRow
-            environmentId={props.environmentId}
-            version={version}
-          />
-          <SandboxSetupChecksRow content={version.content} />
-          <SandboxSetupScriptRow version={version} />
+          {version === null ? null : (
+            <>
+              <SandboxSetupInstallsRow
+                environmentId={props.environmentId}
+                version={version}
+              />
+              <SandboxSetupChecksRow content={version.content} />
+              <SandboxSetupScriptRow version={version} />
+            </>
+          )}
+          {lastRow}
         </div>
       )}
       {props.footer}
