@@ -92,6 +92,48 @@ describe("text typed before the chat's host answers", () => {
     expect(answers.authoredEdits).toEqual([address]);
   });
 
+  it("becomes the chat's draft before the app is told it may quit", async () => {
+    const asks: Array<(request: { requestId: string }) => void> = [];
+    const answered = Promise.withResolvers<string>();
+    Reflect.set(window, "runnerHost", {
+      appLifecycle: {
+        setUnsyncedEditsSnapshot: () => Promise.resolve(),
+        onQuitRequested: () => ({ dispose: () => undefined }),
+        respondToQuitRequest: () => Promise.resolve(),
+        onGetFreshUnsyncedSnapshot: (ask: (typeof asks)[number]) => {
+          asks.push(ask);
+          return { dispose: () => undefined };
+        },
+        respondFreshUnsyncedSnapshot: () => {
+          answered.resolve(savedText());
+          return Promise.resolve();
+        },
+      },
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(window, "runnerHost");
+    });
+    const { QuitInterceptBridge } =
+      await import("@/components/layout/bridges/quit-intercept-bridge");
+    const user = userEvent.setup();
+    render(
+      <>
+        {restoredPlacementUi("pending", false, null)}
+        <QuitInterceptBridge />
+      </>,
+    );
+    await user.click(await screen.findByRole("textbox"));
+    await user.keyboard("typed before quitting");
+    expect(savedDraft()).toBeUndefined();
+
+    act(() => {
+      for (const ask of asks) ask({ requestId: "quit-1" });
+    });
+
+    expect(await answered.promise).toContain("typed before quitting");
+    expect(answers.authoredEdits).toEqual([address]);
+  });
+
   it("is dropped when the account changed before the chat answered", async () => {
     const mayKeep = vi.spyOn(RESTORED_BINDING, "mayKeep");
     onTestFinished(() => mayKeep.mockRestore());

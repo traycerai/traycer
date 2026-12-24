@@ -157,6 +157,7 @@ import {
   type ComposerStartupText,
 } from "./composer-startup-text-context";
 import { takeStartupKeys } from "@/lib/composer/startup-keys";
+import { onWindowGoing } from "@/lib/windows/window-going";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   ComposerSendNoticeContext,
@@ -1277,18 +1278,18 @@ function ChatComposerImpl(
       }),
     [pickerStore, restoredDraft, storePendingEdit],
   );
-  // The waiting can end with no answer: the chat is gone or closed to
-  // messages, its tab closes, the window quits. What the person typed is
-  // stored then too, so it stays among their drafts.
+  // The waiting can end with no answer: the chat is closed to messages, its
+  // tab closes, the window quits. What the person typed is stored then too, as
+  // the chat's draft.
   useLayoutEffect(() => {
     const mayKeep = restoredDraft?.mayKeep;
     if (mayKeep === undefined) return;
     const keep = (): void => {
       if (mayKeep()) storePendingEdit();
     };
-    window.addEventListener("pagehide", keep);
+    const stay = onWindowGoing(keep);
     return () => {
-      window.removeEventListener("pagehide", keep);
+      stay();
       keep();
     };
   }, [restoredDraft, storePendingEdit]);
