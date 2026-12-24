@@ -191,12 +191,16 @@ export function HistoryBrowseList(props: HistoryBrowseListProps): ReactNode {
       variant="embedded"
       selection="flat"
       shouldFilter={false}
-      className="h-auto min-h-0"
+      className="h-auto min-h-0 grow"
     >
+      {/* Focusable, so a press on a heading or on blank space keeps the
+          keyboard in here. `Command` would take it otherwise, and it must not
+          see these keys: it cancels Enter, Home and End. */}
       <div
         ref={root}
         role="presentation"
-        className="contents"
+        tabIndex={-1}
+        className="flex min-h-0 grow flex-col outline-none"
         onKeyDown={handleKeys}
       >
         <BrowseHeading

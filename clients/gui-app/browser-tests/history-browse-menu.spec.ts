@@ -236,7 +236,13 @@ test("over a drawer the list covers it, and leaving hands focus back a level at 
   await page.keyboard.press("Shift+Tab");
   await expect(last).toBeFocused();
 
-  await menu.getByRole("button", { name: "Back" }).click();
+  // Home moves the caret in the search, and Enter on Back leaves the list.
+  const search = menu.getByRole("combobox");
+  await search.pressSequentially("bc");
+  await page.keyboard.press("Home");
+  await page.keyboard.type("a");
+  await expect.soft(search).toHaveValue("abc");
+  await back.press("Enter");
   await expect(menu).toBeHidden();
   await expect(trigger).toBeFocused();
 
@@ -249,9 +255,48 @@ test("over a drawer the list covers it, and leaving hands focus back a level at 
   await expect(drawer).toHaveAttribute("data-state", "open");
   expect(await reachable()).toBe(true);
 
+  // A press on the heading keeps the keyboard in the list.
+  await trigger.click();
+  await menu.getByRole("heading").click();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(drawer).toHaveAttribute("data-state", "open");
+
   await page.keyboard.press("Escape");
   await expect(drawer).toBeHidden();
   await expect(filters).toBeFocused();
+});
+
+test("Escape after a press under a short list goes back to the drawer", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("history-page")}?frame=700`);
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  const drawer = page.getByTestId("history-filter-drawer");
+  await drawer
+    .getByRole("button", { name: "Browse all labels", exact: true })
+    .click();
+  const menu = page.getByRole("dialog", { name: "Labels" });
+  const rows = menu.getByRole("option");
+  await expect(rows).toHaveCount(7);
+  await settledBox(page, drawer);
+  const cover = await settledBox(page, menu);
+  const last = await boxOf(rows.last());
+  const manage = await boxOf(
+    menu.getByRole("button", { name: "Manage labels" }),
+  );
+  const blank = {
+    x: cover.x + cover.width / 2,
+    y: cover.y + cover.height - 20,
+  };
+  expect(blank.y).toBeGreaterThan(last.y + last.height);
+  expect(blank.y).toBeGreaterThan(manage.y + manage.height);
+
+  await page.mouse.click(blank.x, blank.y);
+  await page.keyboard.press("Escape");
+
+  await expect(menu).toBeHidden();
+  await expect(drawer).toHaveAttribute("data-state", "open");
 });
 
 test("narrowing History until its sidebar goes closes the menu beside it", async ({

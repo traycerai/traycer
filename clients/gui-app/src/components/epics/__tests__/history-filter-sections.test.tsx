@@ -37,6 +37,12 @@ vi.mock("@/lib/host", async (load) => ({
   useOptionalHostClient: () => null,
 }));
 
+// The account's computers have been read: those the directory lists.
+vi.mock("@/hooks/host/use-known-host-ids", () => ({
+  useKnownHostIds: () =>
+    historyFilterSources.directory.map((entry) => entry.hostId),
+}));
+
 const NO_FACETS: HistoryFacets = {
   repos: [],
   workspaces: [],
