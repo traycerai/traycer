@@ -196,6 +196,7 @@ describe("useChatFindController - chain-open on reveal", () => {
           requestIndexJump: () => undefined,
           requestIndexRead: () => undefined,
           rowIndexByKeyRef,
+          getFirstRowKey: () => null,
           revealRowInSlice: NOTHING_OUTSIDE_THE_LIST,
           openFoldOverRow: () => undefined,
           getScroller,
@@ -634,6 +635,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
           requestIndexJump: () => undefined,
           requestIndexRead: () => undefined,
           rowIndexByKeyRef,
+          getFirstRowKey: () => null,
           revealRowInSlice:
             sliceOptions?.revealRowInSlice ?? NOTHING_OUTSIDE_THE_LIST,
           openFoldOverRow: () => undefined,

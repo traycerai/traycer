@@ -4,6 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { displayTitle } from "@/lib/display-title";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
+import { courierThreadFindUnitId } from "@/components/courier/courier-find-units";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
@@ -87,7 +88,10 @@ function ThreadChip(props: {
     jump: null,
   });
   return (
-    <div className={cn("flex w-full min-w-0 items-start", side.row)}>
+    <div
+      data-chat-find-unit={courierThreadFindUnitId(thread.id)}
+      className={cn("flex w-full min-w-0 items-start", side.row)}
+    >
       <span
         aria-hidden
         className={cn(
@@ -103,6 +107,7 @@ function ThreadChip(props: {
         size="thread-chip"
         className={cn("w-fit max-w-lg min-w-0 shrink", side.chip, cursorClass)}
         data-testid="courier-thread-chip"
+        data-find-include="true"
         aria-current={inFront ? "true" : undefined}
         onClick={() => {
           openThread(scope.taskId, thread.id, null);
@@ -113,7 +118,10 @@ function ThreadChip(props: {
             <span className="min-w-0 truncate font-semibold text-foreground">
               {displayTitle(thread.title, "thread")}
             </span>
-            <span className="flex shrink-0 items-center gap-0.5 text-ui-sm font-semibold text-info-foreground">
+            <span
+              data-find-skip=""
+              className="flex shrink-0 items-center gap-0.5 text-ui-sm font-semibold text-info-foreground"
+            >
               {count === null || count === 0 ? null : messageCountLabel(count)}
               <ChevronRight className="size-3.5" aria-hidden />
             </span>
@@ -142,7 +150,10 @@ function ThreadChipNewest(props: {
   );
   if (newest === null) {
     return props.summary.count === 0 ? (
-      <span className="truncate text-ui-xs text-muted-foreground">
+      <span
+        data-find-skip=""
+        className="truncate text-ui-xs text-muted-foreground"
+      >
         Started by you. No replies yet.
       </span>
     ) : null;
@@ -154,7 +165,7 @@ function ThreadChipNewest(props: {
         {threadPreviewTitle(newestLine)}
       </span>
       {newest.at === null ? null : (
-        <span className="shrink-0 tabular-nums">
+        <span data-find-skip="" className="shrink-0 tabular-nums">
           {courierClockLabel(newest.at)}
         </span>
       )}
@@ -210,11 +221,15 @@ function viewerAsSender(
 
 /**
  * Who wrote last, kept to half the line so a long bot name truncates rather
- * than pushing the line past the chip.
+ * than pushing the line past the chip. Find leaves it out, as it does the
+ * name above a message: it would match on every chip the bot wrote last in.
  */
 function ThreadChipName(props: { readonly name: string }): ReactNode {
   return (
-    <b className="min-w-0 max-w-1/2 truncate font-semibold text-foreground/80">
+    <b
+      data-find-skip=""
+      className="min-w-0 max-w-1/2 truncate font-semibold text-foreground/80"
+    >
       {props.name}
     </b>
   );

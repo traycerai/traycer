@@ -181,6 +181,7 @@ function SkillCardFrame(props: {
   if (props.look === "line")
     return (
       <SkillChangeLine
+        findUnitId={props.findUnitId}
         name={state.name}
         words={lineWords(change, state, props.declined)}
         onOpen={onOpen}
@@ -233,6 +234,7 @@ function SkillCardFrame(props: {
  * line never wraps: the name shortens instead.
  */
 function SkillChangeLine(props: {
+  readonly findUnitId: string | null;
   readonly name: string;
   readonly words: string;
   readonly onOpen: (() => void) | null;
@@ -261,12 +263,15 @@ function SkillChangeLine(props: {
           />
         )}
         <p
+          data-chat-find-unit={props.findUnitId ?? undefined}
           className={cn(
             "m-0 flex max-w-full min-w-0 items-center justify-center gap-x-1 text-center text-ui-xs whitespace-nowrap text-muted-foreground",
             onOpen !== null && "pointer-events-none",
           )}
         >
-          <span className="shrink-0">{props.words}</span>
+          <span data-find-skip="" className="shrink-0">
+            {props.words}
+          </span>
           <span className="inline-flex max-w-80 min-w-0 shrink items-center gap-1">
             <Sparkles className="size-3.5 shrink-0" aria-hidden />
             <span className="min-w-0 truncate text-foreground/75">

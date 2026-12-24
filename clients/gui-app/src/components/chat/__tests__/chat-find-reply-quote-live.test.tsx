@@ -125,6 +125,7 @@ function FindChild(props: {
     requestIndexJump: NO_INDEX_JUMP,
     requestIndexRead: NO_INDEX_READ,
     rowIndexByKeyRef,
+    getFirstRowKey: () => null,
     revealRowInSlice: NO_SLICE_CHANGE,
     openFoldOverRow: () => undefined,
     getScroller: GET_SCROLLER,

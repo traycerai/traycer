@@ -1,7 +1,4 @@
-import {
-  drawnMarkdownText,
-  PLAIN_FIND_RENDERING,
-} from "@/components/chat/__tests__/chat-find-rendering-fixture";
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { answerRow } from "@/components/chat/__tests__/request-answer-fixtures";
 import {
   questionInput,
@@ -64,9 +61,8 @@ import {
 
 const TILE_INSTANCE_ID = "chat-find-test-tile";
 const SUBAGENT_READING = {
+  ...PLAIN_FIND_RENDERING,
   tileInstanceId: TILE_INSTANCE_ID,
-  markdownText: drawnMarkdownText,
-  shownPath: (path: string) => path,
 };
 
 describe("chat find projection of a drawn reply quote", () => {

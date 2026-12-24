@@ -7,6 +7,7 @@ import {
   queryMountedChatMessageRoot,
   queryMountedChatMessageRoots,
   subagentChatFindRowId,
+  threadOpeningFindRow,
   type ChatFindAdapter,
   type ChatFindLandingOutcome,
   type ChatFindReconcileTarget,
@@ -35,6 +36,9 @@ import {
 import { useScopedChatSession } from "@/components/chat/use-open-chat-requests";
 import { useReferenceChipLabels } from "@/components/chat/use-reference-chip-labels";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
+import { THREAD_OPENING_FIND_ID } from "@/components/courier/courier-find-units";
+import { useCourierNames } from "@/components/courier/use-courier-names";
+import { useThreadOpening } from "@/components/courier/use-thread-opening";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
 import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
@@ -123,6 +127,11 @@ interface ChatFindControllerArgs {
    */
   readonly requestIndexRead: (read: ChatFindIndexRead | null) => void;
   readonly rowIndexByKeyRef: RefObject<ReadonlyMap<string, number>>;
+  /**
+   * The chat's first row, in the list's slice or not, or `null` with none: a
+   * match in the thread's opening, above the rows, is reached by it.
+   */
+  readonly getFirstRowKey: () => string | null;
   /**
    * Brings a chat row the list does not hold into it (the list holds a slice
    * of the chat) and calls `then` once it does.
@@ -214,6 +223,7 @@ export function useChatFindController(
     requestIndexJump,
     requestIndexRead,
     rowIndexByKeyRef,
+    getFirstRowKey,
     revealRowInSlice,
     openFoldOverRow,
     getScroller,
@@ -240,6 +250,7 @@ export function useChatFindController(
   const getNavigationGenerationRef = useRef(getNavigationGeneration);
   const getSubagentViewRootRef = useRef(getSubagentViewRoot);
   const openFoldOverRowRef = useRef(openFoldOverRow);
+  const getFirstRowKeyRef = useRef(getFirstRowKey);
   // How much of that generation find's own scrolls account for: the rest is
   // the reader moving, which a read in flight has to yield to.
   const findNavigationBumpsRef = useRef(0);
@@ -253,8 +264,10 @@ export function useChatFindController(
     getNavigationGenerationRef.current = getNavigationGeneration;
     getSubagentViewRootRef.current = getSubagentViewRoot;
     openFoldOverRowRef.current = openFoldOverRow;
+    getFirstRowKeyRef.current = getFirstRowKey;
   }, [
     getFindPlacement,
+    getFirstRowKey,
     getNavigationGeneration,
     getSubagentViewRoot,
     openFoldOverRow,
@@ -292,6 +305,18 @@ export function useChatFindController(
   useLayoutEffect(() => {
     readChipLabelsRef.current = readChipLabels;
   }, [readChipLabels]);
+
+  const readCourierNames = useCourierNames();
+  const readCourierNamesRef = useRef(readCourierNames);
+  useLayoutEffect(() => {
+    readCourierNamesRef.current = readCourierNames;
+  }, [readCourierNames]);
+
+  const threadOpening = useThreadOpening();
+  const threadOpeningRef = useRef(threadOpening);
+  useLayoutEffect(() => {
+    threadOpeningRef.current = threadOpening;
+  }, [threadOpening]);
 
   const session = useScopedChatSession();
   const sessionRef = useRef(session);
@@ -451,7 +476,9 @@ export function useChatFindController(
       }
       const scroller = getScroller();
       if (scroller === null) return null;
-      return queryMountedChatMessageRoot(scroller, messageId);
+      return messageId === THREAD_OPENING_FIND_ID
+        ? queryMountedChatFindUnit(scroller, THREAD_OPENING_FIND_ID)
+        : queryMountedChatMessageRoot(scroller, messageId);
     },
     [getScroller],
   );
@@ -467,6 +494,10 @@ export function useChatFindController(
         return messageRoot === null
           ? null
           : queryMountedChatFindUnit(messageRoot, unitId);
+      }
+      // It stands above the rows, in none of them.
+      if (unitId === THREAD_OPENING_FIND_ID) {
+        return getMountedMessageRoot(THREAD_OPENING_FIND_ID);
       }
       // Across every mounted part of the turn: a long turn is drawn as several
       // list items and the unit may be in a later one than the first mounted.
@@ -729,6 +760,7 @@ export function useChatFindController(
     messages,
     queuePauseReasonSupport,
     thinkingShown,
+    threadOpening,
   ]);
 
   useLayoutEffect(() => {
@@ -761,6 +793,7 @@ export function useChatFindController(
             readChipLabelsRef.current(),
           ),
           shownPath: (path) => shownPath(path, roots),
+          courierNames: readCourierNamesRef.current(),
         };
         const openId = openSubagentIdRef.current;
         if (openId !== null) {
@@ -769,7 +802,7 @@ export function useChatFindController(
             reading,
           );
         }
-        return buildChatFindRows(
+        const rows = buildChatFindRows(
           messagesRef.current,
           instanceId,
           backgroundToolBlockIdsRef.current,
@@ -783,6 +816,11 @@ export function useChatFindController(
             ...reading,
           },
         );
+        const opening = threadOpeningRef.current;
+        const firstRowKey = getFirstRowKeyRef.current();
+        return opening === null || firstRowKey === null
+          ? rows
+          : [threadOpeningFindRow(opening, firstRowKey, reading), ...rows];
       },
       // A card's conversation lives inside one loaded turn: the windowed
       // line's caveat and the transcript placement describe transcript rows,
