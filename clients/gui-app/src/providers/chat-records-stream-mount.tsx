@@ -21,6 +21,7 @@ import { publishRecordListDeltaStamp } from "@/lib/records/record-list-delta-sta
 import {
   observeOwnHistoryRecordChange,
   requestHistoryActivityRefresh,
+  requestHistoryListRead,
 } from "@/hooks/home/use-optimistic-activity-history-items";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
@@ -154,6 +155,8 @@ export function ChatRecordsStreamMount(): ReactNode {
     // The identity the stream session subscribes as: whom its frames answer
     // for, taken from the client instance that answers them.
     const answeredForViewer = readStreamClientViewer(streamClient);
+    /** The computer each own chat was last on: its task's row lists them. */
+    const hostByChat = new Map<string, string>();
     const noteHistory = (userId: string, delta: ChatRecordDelta): void => {
       if (delta.kind === "upsert") {
         // The one helper, so a team host's environment-owned `own` row
@@ -168,15 +171,21 @@ export function ChatRecordsStreamMount(): ReactNode {
             answeredForViewer,
           )
         ) {
+          const { chatId, originHostId } = delta.record;
           observeOwnHistoryRecordChange(
             userId,
             delta.epicId,
             delta.record.updatedAt,
           );
+          if (hostByChat.get(chatId) !== originHostId) {
+            hostByChat.set(chatId, originHostId);
+            requestHistoryListRead(userId);
+          }
         }
       } else {
         // The frozen removal frame has no owner. A bounded page refresh
         // covers own deletes without projecting a collaborator's activity.
+        hostByChat.delete(delta.chatId);
         requestHistoryActivityRefresh(userId);
       }
     };

@@ -21,6 +21,7 @@ import {
 } from "@/hooks/home/use-history-query";
 import {
   observeOwnHistoryRecordChange,
+  requestHistoryListRead,
   useOptimisticActivityHistoryItems,
 } from "@/hooks/home/use-optimistic-activity-history-items";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -245,6 +246,8 @@ async function settleActivityRefresh(result: {
   if (currentUserId === null) throw new Error("Expected a signed-in user");
   act(() => {
     observeOwnHistoryRecordChange(currentUserId, "page-one-a", Date.now() + 1);
+    // The page holds this task, so its time alone would not be read at once.
+    requestHistoryListRead(currentUserId);
   });
   await act(async () => {
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);

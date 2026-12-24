@@ -28,6 +28,13 @@ const STAMP_TTL_MS = 10 * 60_000;
 const REFRESH_DEBOUNCE_MS = 750;
 const REFRESH_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 /**
+ * How long a delivered list read serves further activity on listed tasks. Its
+ * stamp already shows such a row at its new place and time, so another read
+ * changes nothing on screen, while working agents save their chats every few
+ * seconds in every open window.
+ */
+const LISTED_ACTIVITY_REFRESH_MS = 30_000;
+/**
  * List reads one removal buys: the debounced read and the first two retries.
  * A removal names no owner and no time, so no read can prove it reached the
  * cloud; the count bounds it instead.
@@ -54,6 +61,12 @@ interface ActivityStamp {
 }
 const stamps = new Map<string, ActivityStamp>();
 const knownDurableAt = new Map<string, number>();
+/**
+ * The tasks on the list page read last, by {@link keyFor}. One without a title
+ * is left out: its host names it after the first message, and only a read
+ * brings that name here.
+ */
+let listedKeys: ReadonlySet<string> = new Set();
 interface ActivitySnapshot {
   readonly revision: number;
   readonly stamps: ReadonlyMap<string, ActivityStamp>;
@@ -71,9 +84,24 @@ const EMPTY_SNAPSHOT: ActivitySnapshot = {
 };
 let currentSnapshot: ActivitySnapshot = EMPTY_SNAPSHOT;
 let stopWatchingLocalHomeAuthority: (() => void) | null = null;
-const generations = new Map<string, number>();
-/** The generation of each viewer's latest ownerless removal. */
-const removalGenerations = new Map<string, number>();
+/**
+ * `unlisted` is a change only a list read can show: a task the page does not
+ * hold, or a fact of its row other than its time. `removal` is one too.
+ */
+type ActivityChange = "listed" | "unlisted" | "removal";
+interface ViewerGenerations {
+  readonly latest: number;
+  /** The generation of the latest `unlisted` change or removal. */
+  readonly unlisted: number;
+  /** The generation of the latest ownerless removal. */
+  readonly removal: number;
+}
+const NO_GENERATIONS: ViewerGenerations = {
+  latest: 0,
+  unlisted: 0,
+  removal: 0,
+};
+const generations = new Map<string, ViewerGenerations>();
 const scheduledGenerations = new Map<string, number>();
 const settledGenerations = new Map<string, number>();
 interface ScopeSubscriber {
@@ -85,6 +113,13 @@ interface RefreshState {
   readonly scope: string;
   readonly userId: string;
   timer: number | null;
+  /** When the timer fires. */
+  dueAt: number;
+  /**
+   * Began soon after a delivered read, for changes already on screen, so its
+   * reads keep {@link LISTED_ACTIVITY_REFRESH_MS} apart.
+   */
+  paced: boolean;
   inFlight: boolean;
   attempts: number;
   deadline: number;
@@ -105,6 +140,8 @@ interface RefreshState {
   newEdgeInFlight: boolean;
 }
 const refreshes = new Map<string, RefreshState>();
+/** When each scope's last delivered list read began. */
+const deliveredReadAt = new Map<string, number>();
 
 function keyFor(userId: string, epicId: string): string {
   return JSON.stringify([userId, epicId]);
@@ -113,12 +150,7 @@ function keyFor(userId: string, epicId: string): string {
 function rememberDurableKey(key: string, at: number): void {
   const previous = knownDurableAt.get(key);
   if (previous !== undefined && previous >= at) return;
-  knownDurableAt.delete(key);
-  knownDurableAt.set(key, at);
-  if (knownDurableAt.size > MAX_KNOWN_DURABLE_KEYS) {
-    const oldest = knownDurableAt.keys().next().value;
-    if (oldest !== undefined) knownDurableAt.delete(oldest);
-  }
+  setNewest(knownDurableAt, key, at, MAX_KNOWN_DURABLE_KEYS);
 }
 
 function latestDurableBaseline(
@@ -156,10 +188,32 @@ function pendingBaselineForNewRecord(
   return previous?.baselineFromPendingRead ?? false;
 }
 
-function changed(userId: string | null): void {
-  if (userId !== null) {
-    generations.set(userId, (generations.get(userId) ?? 0) + 1);
-  }
+/** Sets the key as the newest one and drops the oldest past the limit. */
+function setNewest<Value>(
+  map: Map<string, Value>,
+  key: string,
+  value: Value,
+  limit: number,
+): void {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size <= limit) return;
+  const oldest = map.keys().next().value;
+  if (oldest !== undefined) map.delete(oldest);
+}
+
+function changed(userId: string, change: ActivityChange): void {
+  const previous = generations.get(userId) ?? NO_GENERATIONS;
+  const latest = previous.latest + 1;
+  generations.set(userId, {
+    latest,
+    unlisted: change === "listed" ? previous.unlisted : latest,
+    removal: change === "removal" ? latest : previous.removal,
+  });
+  publish();
+}
+
+function publish(): void {
   currentSnapshot = {
     ...currentSnapshot,
     revision: currentSnapshot.revision + 1,
@@ -351,6 +405,7 @@ export function observeActiveHistoryEdges(
     .filter((key) => !activeSeen.has(key))
     .sort();
   let added = false;
+  let unlisted = false;
   for (const key of admissions) {
     if (activeSeen.size >= MAX_ACTIVE_EDGE_LATCHES) {
       // Only another viewer's latch may give up its slot; this viewer's
@@ -360,11 +415,12 @@ export function observeActiveHistoryEdges(
       activeSeen.delete(evicted);
     }
     activeSeen.add(key);
+    unlisted ||= !listedKeys.has(key);
     stampActiveHistoryEdge(key, at);
     added = true;
   }
-  if (added) changed(userId);
-  else if (expired) changed(null);
+  if (added) changed(userId, unlisted ? "unlisted" : "listed");
+  else if (expired) publish();
   return added;
 }
 
@@ -392,7 +448,12 @@ export function observeOwnHistoryRecordChange(
     awaitingListAt: null,
   });
   capStamps();
-  changed(userId);
+  changed(userId, listedKeys.has(key) ? "listed" : "unlisted");
+}
+
+/** An own chat gave its task's row a fact that only a list read can show. */
+export function requestHistoryListRead(userId: string): void {
+  changed(userId, "unlisted");
 }
 
 /**
@@ -400,13 +461,7 @@ export function observeOwnHistoryRecordChange(
  * through {@link REMOVAL_REFRESH_READS} reads.
  */
 export function requestHistoryActivityRefresh(userId: string): void {
-  removalGenerations.delete(userId);
-  removalGenerations.set(userId, (generations.get(userId) ?? 0) + 1);
-  if (removalGenerations.size > MAX_ACTIVE_ROWS) {
-    const oldest = removalGenerations.keys().next().value;
-    if (oldest !== undefined) removalGenerations.delete(oldest);
-  }
-  changed(userId);
+  changed(userId, "removal");
 }
 
 /** Settles in the durable clock domain; the browser clock only places the row. */
@@ -482,8 +537,8 @@ function reconcileDurableHistoryActivity(
     }
     rememberDurableKey(key, durableAt);
   }
-  if (removed) changed(null);
-  else if (acknowledged) changed(userId);
+  if (removed) publish();
+  else if (acknowledged) changed(userId, "unlisted");
   return removed;
 }
 
@@ -495,6 +550,11 @@ export function settleHistoryActivity(
   userId: string,
   items: readonly HistoryItem[],
 ): boolean {
+  listedKeys = new Set(
+    items
+      .filter((item) => item.title.trim() !== "")
+      .map((item) => keyFor(userId, item.epicId)),
+  );
   return reconcileDurableHistoryActivity(userId, items, "list");
 }
 
@@ -656,6 +716,7 @@ function refreshOwed(state: RefreshState, now: number): boolean {
 
 function scheduleActivityRefresh(state: RefreshState, delay: number): void {
   if (state.timer !== null || state.inFlight) return;
+  state.dueAt = Date.now() + delay;
   state.timer = window.setTimeout(() => {
     state.timer = null;
     const startedAt = Date.now();
@@ -677,6 +738,14 @@ function scheduleActivityRefresh(state: RefreshState, delay: number): void {
         const now = Date.now();
         // A read that delivered no page pays for nothing and proves nothing.
         if (!delivered) state.readAfterSettle = false;
+        else {
+          setNewest(
+            deliveredReadAt,
+            state.scope,
+            startedAt,
+            MAX_SETTLED_REFRESH_SCOPES,
+          );
+        }
         if (state.newEdgeInFlight) {
           // This read began before the new edge, so it pays for none of it.
           state.newEdgeInFlight = false;
@@ -692,46 +761,77 @@ function scheduleActivityRefresh(state: RefreshState, delay: number): void {
           state.attempts - 1,
           REFRESH_RETRY_DELAYS_MS.length - 1,
         );
-        scheduleActivityRefresh(state, REFRESH_RETRY_DELAYS_MS[retryIndex]);
+        const retryDelay = REFRESH_RETRY_DELAYS_MS[retryIndex];
+        scheduleActivityRefresh(
+          state,
+          state.paced
+            ? Math.max(retryDelay, pacedDelay(state.scope))
+            : retryDelay,
+        );
       });
   }, delay);
+}
+
+/** Until the last delivered read is {@link LISTED_ACTIVITY_REFRESH_MS} old. */
+function pacedDelay(scope: string): number {
+  const readAt = deliveredReadAt.get(scope) ?? -Infinity;
+  return Math.max(
+    REFRESH_DEBOUNCE_MS,
+    readAt + LISTED_ACTIVITY_REFRESH_MS - Date.now(),
+  );
+}
+
+interface QueuedChange {
+  readonly generation: number;
+  readonly removed: boolean;
+  /** The scope's rows show it already, so its read keeps the pace. */
+  readonly alreadyShown: boolean;
 }
 
 function queueActivityRefresh(
   scope: string,
   userId: string,
-  generation: number,
-  consumedGeneration: number,
+  { generation, removed, alreadyShown }: QueuedChange,
 ): void {
-  const removalReadsOwed =
-    (removalGenerations.get(userId) ?? 0) > consumedGeneration
-      ? REMOVAL_REFRESH_READS
-      : 0;
+  const removalReadsOwed = removed ? REMOVAL_REFRESH_READS : 0;
   const existing = refreshes.get(scope);
+  scheduledGenerations.set(scope, generation);
   if (existing !== undefined) {
-    if (generation > (scheduledGenerations.get(scope) ?? 0)) {
-      existing.deadline = Date.now() + STAMP_TTL_MS;
-      existing.removalReadsOwed = Math.max(
-        existing.removalReadsOwed,
-        removalReadsOwed,
-      );
-      existing.readAfterSettle = false;
-      if (existing.inFlight) {
-        existing.newEdgeInFlight = true;
-      } else {
-        if (existing.timer !== null) window.clearTimeout(existing.timer);
-        existing.timer = null;
-        existing.attempts = 0;
-      }
+    existing.deadline = Date.now() + STAMP_TTL_MS;
+    existing.removalReadsOwed = Math.max(
+      existing.removalReadsOwed,
+      removalReadsOwed,
+    );
+    existing.readAfterSettle = false;
+    if (alreadyShown) {
+      // The running schedule ends in a read that covers this change. A late
+      // retry comes forward to the pace.
+      const delay = pacedDelay(scope);
+      if (existing.timer === null || existing.dueAt <= Date.now() + delay)
+        return;
+      window.clearTimeout(existing.timer);
+      existing.timer = null;
+      scheduleActivityRefresh(existing, delay);
+      return;
     }
-    scheduledGenerations.set(scope, generation);
+    existing.paced = false;
+    if (existing.inFlight) {
+      existing.newEdgeInFlight = true;
+      return;
+    }
+    if (existing.timer !== null) window.clearTimeout(existing.timer);
+    existing.timer = null;
+    existing.attempts = 0;
     scheduleActivityRefresh(existing, REFRESH_DEBOUNCE_MS);
     return;
   }
+  const delay = alreadyShown ? pacedDelay(scope) : REFRESH_DEBOUNCE_MS;
   const state: RefreshState = {
     scope,
     userId,
     timer: null,
+    dueAt: 0,
+    paced: delay > REFRESH_DEBOUNCE_MS,
     inFlight: false,
     attempts: 0,
     deadline: Date.now() + STAMP_TTL_MS,
@@ -741,8 +841,7 @@ function queueActivityRefresh(
     newEdgeInFlight: false,
   };
   refreshes.set(scope, state);
-  scheduledGenerations.set(scope, generation);
-  scheduleActivityRefresh(state, REFRESH_DEBOUNCE_MS);
+  scheduleActivityRefresh(state, delay);
 }
 
 export interface OptimisticActivityHistoryInput {
@@ -995,12 +1094,12 @@ export function useOptimisticActivityHistoryItems(
       // the scope remounts. Bound the inactive watermarks independently of
       // the number of scopes that are currently mounted.
       if (state === undefined && generation !== undefined) {
-        settledGenerations.delete(scope);
-        settledGenerations.set(scope, generation);
-        if (settledGenerations.size > MAX_SETTLED_REFRESH_SCOPES) {
-          const oldest = settledGenerations.keys().next().value;
-          if (oldest !== undefined) settledGenerations.delete(oldest);
-        }
+        setNewest(
+          settledGenerations,
+          scope,
+          generation,
+          MAX_SETTLED_REFRESH_SCOPES,
+        );
       }
       scheduledGenerations.delete(scope);
       if (state?.timer !== null && state?.timer !== undefined) {
@@ -1027,16 +1126,28 @@ export function useOptimisticActivityHistoryItems(
     if (input.userId === null) return;
     observeActiveHistoryEdges(input.userId, workingEpicIds, Date.now());
     if (!refreshEnabled) return;
-    const generation = generations.get(input.userId) ?? 0;
+    const viewer = generations.get(input.userId) ?? NO_GENERATIONS;
     const consumedGeneration = Math.max(
       scheduledGenerations.get(scope) ?? 0,
       settledGenerations.get(scope) ?? 0,
     );
-    if (generation > consumedGeneration) {
+    if (viewer.latest > consumedGeneration) {
       settledGenerations.delete(scope);
-      queueActivityRefresh(scope, input.userId, generation, consumedGeneration);
+      queueActivityRefresh(scope, input.userId, {
+        generation: viewer.latest,
+        removed: viewer.removal > consumedGeneration,
+        // Only an enabled scope puts the stamps on its rows.
+        alreadyShown: input.enabled && viewer.unlisted <= consumedGeneration,
+      });
     }
-  }, [activitySnapshot, refreshEnabled, scope, input.userId, workingEpicIds]);
+  }, [
+    activitySnapshot,
+    refreshEnabled,
+    scope,
+    input.userId,
+    input.enabled,
+    workingEpicIds,
+  ]);
   useEffect(() => {
     // A filtered page may contain the task while the unfiltered Recent page
     // still omits it; only the latter can retire an off-page context row.
@@ -1065,7 +1176,7 @@ export function useOptimisticActivityHistoryItems(
     );
     const timer = window.setTimeout(
       () => {
-        if (removeExpiredStamps(Date.now())) changed(null);
+        if (removeExpiredStamps(Date.now())) publish();
         setNowMs(Date.now());
       },
       Math.max(0, earliestExpiry - Date.now()),

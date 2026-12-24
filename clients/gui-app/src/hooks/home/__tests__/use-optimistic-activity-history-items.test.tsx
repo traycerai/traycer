@@ -1,5 +1,5 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import {
@@ -7,6 +7,7 @@ import {
   observeOwnHistoryRecordChange,
   projectOptimisticHistoryItems,
   requestHistoryActivityRefresh,
+  requestHistoryListRead,
   settleHistoryActivity,
   useOptimisticActivityHistoryItems,
 } from "@/hooks/home/use-optimistic-activity-history-items";
@@ -1802,6 +1803,148 @@ describe("optimistic activity history projection", () => {
       await vi.advanceTimersByTimeAsync(750);
     });
     expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  describe("pace while agents keep saving chats", () => {
+    const SECOND_MS = 1_000;
+    const UNTITLED = "task-untitled";
+
+    interface ServedList {
+      readonly refetch: Mock<() => Promise<unknown>>;
+      readonly remove: () => void;
+      readonly readForNewFact: () => void;
+      readonly shownAt: (id: string) => number | undefined;
+      readonly save: (id: string) => number;
+    }
+
+    /** A mounted list whose reads answer after two seconds with every save so far. */
+    function mountServedList(
+      userId: string,
+      taskIds: readonly string[],
+      filtered: boolean,
+    ): ServedList {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000_000);
+      const durable = new Map(taskIds.map((id) => [id, 1]));
+      const page = () =>
+        [...durable].map(([id, at]) => ({
+          ...historyItem(id, 1, at),
+          title: id === UNTITLED ? "" : id,
+        }));
+      const refetch = vi.fn(async () => {
+        const answer = page();
+        await new Promise((resolve) => setTimeout(resolve, 2 * SECOND_MS));
+        mounted.rerender({ items: answer });
+        return DELIVERED;
+      });
+      const mounted = renderHook(
+        ({ items }) =>
+          useOptimisticActivityHistoryItems({
+            items,
+            userId,
+            hostId: "host-1",
+            enabled: !filtered,
+            refreshEnabled: true,
+            refetch,
+          }),
+        { initialProps: { items: page() } },
+      );
+      return {
+        refetch,
+        remove: () => act(() => requestHistoryActivityRefresh(userId)),
+        readForNewFact: () => act(() => requestHistoryListRead(userId)),
+        shownAt: (id: string) =>
+          mounted.result.current.find((item) => item.epicId === id)?.recentAtMs,
+        save: (id: string) => {
+          const at = Date.now();
+          durable.set(id, at);
+          act(() => observeOwnHistoryRecordChange(userId, id, at));
+          return at;
+        },
+      };
+    }
+
+    async function pass(ms: number): Promise<void> {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    }
+
+    it("reads the list every 30 seconds and still shows each save at once", async () => {
+      const list = mountServedList(
+        "pace-user-steady",
+        ["task-a", "task-b"],
+        false,
+      );
+      const work = async (seconds: number): Promise<number> => {
+        const before = list.refetch.mock.calls.length;
+        for (let second = 0; second < seconds; second += 5) {
+          const id = second % 10 === 0 ? "task-a" : "task-b";
+          const at = list.save(id);
+          expect(list.shownAt(id)).toBe(at);
+          await pass(5 * SECOND_MS);
+        }
+        return list.refetch.mock.calls.length - before;
+      };
+      // The first save after a quiet spell is read at once and retried.
+      await work(60);
+      const reads = await work(240);
+      expect(reads).toBeGreaterThanOrEqual(7);
+      expect(reads).toBeLessThanOrEqual(8);
+    });
+
+    it.each([
+      {
+        change: "a listed task's chat is new or moved computer",
+        make: (list: ServedList) => {
+          list.readForNewFact();
+        },
+      },
+      {
+        change: "a task the page does not hold is saved",
+        make: (list: ServedList) => {
+          list.save("task-new");
+        },
+      },
+      {
+        change: "a task is removed",
+        make: (list: ServedList) => {
+          list.remove();
+        },
+      },
+    ])("reads within a second when $change", async ({ change, make }) => {
+      const list = mountServedList(`pace-user ${change}`, ["task-a"], false);
+      list.save("task-a");
+      list.readForNewFact();
+      await pass(10 * SECOND_MS);
+      const before = list.refetch.mock.calls.length;
+      list.save("task-a");
+      await pass(SECOND_MS);
+      expect(list.refetch).toHaveBeenCalledTimes(before);
+      make(list);
+      await pass(SECOND_MS);
+      expect(list.refetch).toHaveBeenCalledTimes(before + 1);
+    });
+
+    it("still reads within a second while a listed task has no title yet", async () => {
+      const list = mountServedList("pace-user-untitled", [UNTITLED], false);
+      await pass(10 * SECOND_MS);
+      const before = list.refetch.mock.calls.length;
+      list.save(UNTITLED);
+      await pass(SECOND_MS);
+      expect(list.refetch).toHaveBeenCalledTimes(before + 1);
+    });
+
+    it("still reads within a second for a filtered list, whose rows show no save themselves", async () => {
+      const list = mountServedList("pace-user-filtered", ["task-a"], true);
+      for (let save = 0; save < 5; save += 1) {
+        const before = list.refetch.mock.calls.length;
+        list.save("task-a");
+        await pass(SECOND_MS);
+        expect(list.refetch).toHaveBeenCalledTimes(before + 1);
+        await pass(9 * SECOND_MS);
+      }
+    });
   });
 
   it("refreshes filtered Recent without projecting rows and isolates each consumer scope", async () => {
