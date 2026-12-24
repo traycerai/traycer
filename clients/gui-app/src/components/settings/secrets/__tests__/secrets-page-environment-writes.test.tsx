@@ -202,7 +202,7 @@ describe("Secrets page where the environment takes keys by name", () => {
       return editor;
     }
 
-    it("closes a row's Replace on the accepted answer while the host's read of the change is held, then reads the list once", async () => {
+    it("closes a row's Replace on the accepted answer and reads the list once, while the host's read of the change is still held", async () => {
       const user = userEvent.setup();
       servingComputer.serves = true;
       const { harness, state } = mountOne([]);
@@ -223,17 +223,16 @@ describe("Secrets page where the environment takes keys by name", () => {
       await waitFor(() => {
         expect(state.readNowReceived).toBe(1);
       });
-      expect(plainListReads(harness)).toBe(reads);
-
-      hold.resolve();
       await waitFor(() => {
         expect(plainListReads(harness)).toBe(reads + 1);
       });
+
+      hold.resolve();
       await settled(harness);
       expect(plainListReads(harness)).toBe(reads + 1);
     });
 
-    it("closes Add's Replace on the accepted answer while the host's read of the change is held, then reads the list once", async () => {
+    it("closes Add's Replace on the accepted answer and reads the list once, while the host's read of the change is still held", async () => {
       const user = userEvent.setup();
       servingComputer.serves = true;
       const { harness, state } = mountOne([]);
@@ -253,12 +252,11 @@ describe("Secrets page where the environment takes keys by name", () => {
       await waitFor(() => {
         expect(state.readNowReceived).toBe(received + 1);
       });
-      expect(plainListReads(harness)).toBe(reads);
-
-      hold.resolve();
       await waitFor(() => {
         expect(plainListReads(harness)).toBe(reads + 1);
       });
+
+      hold.resolve();
       await settled(harness);
       expect(plainListReads(harness)).toBe(reads + 1);
     });
@@ -669,6 +667,9 @@ describe("Secrets page where the environment takes keys by name", () => {
       await user.click(
         within(disclosure).getByTestId("secrets-removed-toggle"),
       );
+      const row = await screen.findByTestId("removed-secret-row");
+
+      await user.click(within(row).getByTestId("removed-secret-row-name"));
 
       await waitFor(() => {
         expect(screen.queryByTestId("removed-secret-row")).toBeNull();

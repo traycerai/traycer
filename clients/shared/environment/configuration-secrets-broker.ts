@@ -154,7 +154,11 @@ export async function listSecrets(
   cloud: EnvironmentCloud,
   environmentId: string,
 ): Promise<SandboxSecretsAccessList> {
-  const answer = await get(cloud, environmentId, "?include=access");
+  const answer = await get(
+    cloud,
+    environmentId,
+    "?include=access&omit=holders,removed",
+  );
   return accept(answer, sandboxSecretsAccessListSchema);
 }
 

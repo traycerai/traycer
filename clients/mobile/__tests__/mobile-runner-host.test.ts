@@ -24,6 +24,11 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import {
+  ENVIRONMENT_PROVIDERS_RESULT,
+  ENVIRONMENT_SECRETS_ANSWERS,
+  environmentProvidersFetch,
+} from "@traycer-clients/shared/test-fixtures/environment-providers-answers";
+import {
   AUTH_ERROR_STORE_UNAVAILABLE,
   AuthService,
 } from "@/lib/auth/auth-service";
@@ -1012,6 +1017,22 @@ describe("MobileRunnerHost", () => {
       },
     ]);
   });
+
+  it.each(ENVIRONMENT_SECRETS_ANSWERS)(
+    "counts an environment's providers from $server",
+    async ({ secrets }) => {
+      const fetchMock = vi.fn<typeof fetch>(environmentProvidersFetch(secrets));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        runner(null).getEnvironmentProviders("fake-bearer", "env-1"),
+      ).resolves.toEqual(ENVIRONMENT_PROVIDERS_RESULT);
+      expect(fetchMock.mock.calls.map(([input]) => input)).toEqual([
+        "http://localhost:32350/api/v3/environments/env-1/secrets?omit=holders,removed",
+        "http://localhost:32350/api/v3/environments/env-1/secrets/harness-connections",
+      ]);
+    },
+  );
 
   it("sends force only for a manual suspend through the phone transport", async () => {
     const host = runner(null);

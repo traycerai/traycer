@@ -1,7 +1,7 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { EnvironmentSecretRemoval } from "@traycer/protocol/host/environment-schemas";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { SecretsList } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { DetailsItemRetry } from "@/components/settings/details/details-drawer";
 import {
   ENVIRONMENT_CLOUD_QUERY_SCOPE,
@@ -9,7 +9,6 @@ import {
 } from "@/hooks/environment/use-environment-cloud";
 import { useSecretsOperationMutation } from "@/hooks/environment/use-environment-secrets-calls";
 import { useSecretsMayWriteNow } from "@/hooks/environment/team/use-environment-secret-access";
-import type { HostRpcRegistry } from "@/lib/host";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
 import { hostQueryKeys } from "@/lib/query-keys";
 import {
@@ -44,9 +43,7 @@ function hasKnownCleanupFailure(
   subject: DetailsSubject,
   removal: EnvironmentSecretRemoval,
 ): boolean {
-  const lists = queryClient.getQueriesData<
-    ResponseOfMethod<HostRpcRegistry, "environment.secrets.list">
-  >({
+  const lists = queryClient.getQueriesData<SecretsList>({
     queryKey: hostQueryKeys.method(
       ENVIRONMENT_CLOUD_QUERY_SCOPE,
       "environment.secrets.list",
@@ -138,6 +135,7 @@ export function useSecretRemovalRetry(): DetailsItemRetry {
       }
       return `Still waiting for ${waiting.size} hosts. They delete their copies the next time they're reachable.`;
     },
+    // Read again after the hand-over: this press says what the hosts did.
     onSuccess: async (message) => {
       if (message !== null) toast(message);
       await Promise.all([

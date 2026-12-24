@@ -46,12 +46,13 @@ import { notifyManager, onlineManager } from "@tanstack/react-query";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import type {
   EnvironmentSecretV12,
@@ -83,7 +84,10 @@ import {
   resetTeamPageHarness,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { openLimitsEditor } from "@/components/settings/secrets/__tests__/secret-row-test-support";
+import {
+  openLimitsEditor,
+  openRowMenuAction,
+} from "@/components/settings/secrets/__tests__/secret-row-test-support";
 import {
   PERSONAL_HOST_ID,
   PageUnderTest,
@@ -112,6 +116,8 @@ export const VERSION_2_ID = "40000000-0000-4000-8000-000000000002";
 export const VERSION_NEW_ID = "40000000-0000-4000-8000-000000000099";
 export const VERSION_REPLACED_ID = "40000000-0000-4000-8000-0000000000aa";
 export const ADDED_AT = Date.UTC(2026, 9, 24, 9, 30);
+/** When a server that dates values says each current value was saved. */
+export const VALUE_SAVED_AT = Date.UTC(2026, 10, 3, 9, 30);
 export const TYPED_SECRET = "sk_live_ENVIRONMENT_VALUE_8831=pad==";
 export const BASE_PATH = `/api/v3/environments/${ENV}/secrets`;
 export const LIST_KEY = `GET ${BASE_PATH}`;
@@ -155,6 +161,8 @@ interface StaleAnswer {
 }
 
 export interface HarnessState {
+  /** The server trims the list as asked; off, it is an older server. */
+  trimsList: boolean;
   capabilities: SandboxSecretsCapabilitiesResponse;
   secrets: FixtureSecret[];
   removed: EnvironmentSecretsListResponseV12["removed"];
@@ -284,6 +292,51 @@ export function toListRow(secret: FixtureSecret, includeAccess: boolean) {
   };
 }
 
+type ListedRemoved = EnvironmentSecretsListResponseV12["removed"][number];
+
+/**
+ * A removed key as a server that trims the list sends it: its hosts counted,
+ * and only those that failed or the one still waited on among the targets.
+ */
+function trimmedRemoved(entry: ListedRemoved) {
+  const hosts = entry.removal.targets.filter(
+    (target) => target.target === "host",
+  );
+  const requested = hosts.filter((target) => target.state === "requested");
+  return {
+    ...entry,
+    removal: {
+      ...entry.removal,
+      targetCounts: {
+        requested: requested.length,
+        confirmed: hosts.filter((target) => target.state === "confirmed")
+          .length,
+      },
+      targets: requested.filter(
+        (target) => target.failedAt !== null || requested.length === 1,
+      ),
+    },
+  };
+}
+
+/** The page's list, holding only what `url` asked for from a server that trims. */
+function pageList(state: HarnessState, url: URL) {
+  const asked = (param: string, name: string): boolean =>
+    state.trimsList &&
+    (url.searchParams.get(param)?.split(",").includes(name) ?? false);
+  return {
+    secrets: state.secrets.map((secret) => ({
+      ...toListRow(secret, false),
+      ...(asked("include", "version_dates")
+        ? { currentVersionCreatedAt: VALUE_SAVED_AT }
+        : {}),
+    })),
+    removed: asked("omit", "removal_targets")
+      ? state.removed.map(trimmedRemoved)
+      : state.removed,
+  };
+}
+
 /** A team's source, which can hold a role below owner; Personal never does. */
 export function teamSource(role: "editor" | "viewer"): ConfigurationSource {
   const team = poolSource(role);
@@ -324,6 +377,7 @@ export function mountSecretsPage(options: {
   readonly roleStore?: RoleStore;
 }): MountedPage {
   const state: HarnessState = {
+    trimsList: false,
     capabilities: {
       environmentSecretsWrite: true,
       networkPolicy: { mode: "enforce", allow: [...EXAMPLE_NETWORK_ALLOW] },
@@ -461,17 +515,14 @@ export function mountSecretsPage(options: {
   });
 
   harness.cloudResponses.set(LIST_KEY, async (request) => {
-    const includeAccess =
-      new URL(request.url).searchParams.get("include") === "access";
+    const url = new URL(request.url);
+    const includeAccess = url.searchParams.get("include") === "access";
     if (!includeAccess) {
       if (state.plainListGate !== null) await state.plainListGate;
       if (state.plainListFailing) {
         return authnAnswer(500, { code: "unavailable", error: "Unavailable" });
       }
-      return authnAnswer(200, {
-        secrets: state.secrets.map((secret) => toListRow(secret, false)),
-        removed: state.removed,
-      });
+      return authnAnswer(200, pageList(state, url));
     }
     const empty = state.emptyNextAccessRead;
     state.emptyNextAccessRead = false;
@@ -895,5 +946,180 @@ export const DESTROYED_REMOVAL: EnvironmentSecretRemovalV12 = {
   destroyedAt: ADDED_AT,
   targets: [],
 };
+
+export const DESTROY = `POST /${SECRET_1_ID}/versions/${VERSION_1_ID}/destroy`;
+export const REQUEST_LIMIT_MS = 15_000;
+
+/** Every request the page sent for secrets, as method, path under them, query. */
+export function secretRequests(harness: TeamPageHarness): string[] {
+  return harness.cloudRequests.flatMap((request) => {
+    const url = new URL(request.url);
+    return url.pathname.startsWith(BASE_PATH)
+      ? [
+          `${request.method} ${url.pathname.slice(BASE_PATH.length)}${url.search}`,
+        ]
+      : [];
+  });
+}
+
+export function host(
+  name: string,
+  state: "requested" | "confirmed",
+  failed: boolean,
+): EnvironmentSecretRemovalV12["targets"][number] {
+  return {
+    target: "host",
+    hostId: `id-${name}`,
+    hostName: name,
+    state,
+    at: ADDED_AT,
+    failedAt: failed ? ADDED_AT : null,
+  };
+}
+
+export function removedKey(
+  id: string,
+  name: string,
+  targets: EnvironmentSecretRemovalV12["targets"],
+): EnvironmentSecretsListResponseV12["removed"][number] {
+  return {
+    id,
+    name,
+    removal: {
+      outcome: "cleanup_requested",
+      revokedAt: ADDED_AT,
+      destroyedAt: null,
+      targets,
+    },
+  };
+}
+
+export function removedRow(name: string): HTMLElement {
+  const row = screen
+    .getAllByTestId("removed-secret-row")
+    .find((entry) => entry.getAttribute("data-secret-name") === name);
+  if (row === undefined) throw new Error(`No removed row for ${name}`);
+  return row;
+}
+
+export async function openRemovedGroup(user: UserEvent): Promise<void> {
+  await user.click(await screen.findByTestId("secrets-removed-toggle"));
+}
+
+export async function toggleRemovedRow(
+  user: UserEvent,
+  name: string,
+): Promise<HTMLElement> {
+  const row = removedRow(name);
+  await user.click(within(row).getByTestId("removed-secret-row-name"));
+  return row;
+}
+
+export async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+/** From here on, the app's timers move only as the test advances them. */
+export function holdClock(): void {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+  });
+}
+
+/** authn applies `change` and its answer never arrives. */
+export function loseAnswer(
+  harness: TeamPageHarness,
+  key: string,
+  change: () => void,
+): void {
+  harness.cloudResponses.set(key, () => {
+    change();
+    return new Promise<never>(() => undefined);
+  });
+}
+
+/**
+ * Draws the page with STRIPE_KEY and confirms its Remove on a held clock;
+ * authn applies `change`, its answer is lost and the list is asked once.
+ */
+export async function loseRemove(
+  change: (state: HarnessState) => void,
+): Promise<MountedPage> {
+  const user = userEvent.setup();
+  const mounted = mountSecretsPage({
+    source: personalPoolSource(),
+    secrets: [makeSecret({ name: "STRIPE_KEY" })],
+  });
+  const { harness, state } = mounted;
+  await openRowMenuAction(
+    user,
+    await environmentRow("STRIPE_KEY"),
+    "secret-row-remove",
+  );
+  const confirm = await screen.findByTestId("secret-remove-confirm");
+  await settled(harness);
+  loseAnswer(harness, DESTROY.replace("POST ", `POST ${BASE_PATH}`), () => {
+    change(state);
+  });
+
+  holdClock();
+  fireEvent.click(confirm);
+  await advance(REQUEST_LIMIT_MS);
+  await advance(0);
+  return mounted;
+}
+
+/**
+ * Draws the page with `listedBefore` and saves FRESH_KEY on a held clock;
+ * authn applies `change`, its answer is lost and the list is asked once.
+ */
+export async function loseAdd(
+  listedBefore: HarnessState["secrets"],
+  change: (state: HarnessState) => void,
+): Promise<MountedPage> {
+  const user = userEvent.setup();
+  const mounted = mountSecretsPage({
+    source: personalPoolSource(),
+    secrets: listedBefore,
+  });
+  const { harness, state } = mounted;
+  await settled(harness);
+  if (listedBefore.length > 0) {
+    await user.click(await screen.findByTestId("secrets-add"));
+  }
+  const editor = await screen.findByTestId("secrets-inline-add");
+  await typeNameAndValue(user, editor, "FRESH_KEY");
+  await settled(harness);
+  loseAnswer(harness, CREATE_KEY, () => {
+    change(state);
+  });
+
+  holdClock();
+  fireEvent.click(within(editor).getByTestId("secret-editor-submit"));
+  await advance(REQUEST_LIMIT_MS);
+  await advance(0);
+  return mounted;
+}
+
+/**
+ * From here on, each page list read answers with what the server held when the
+ * read arrived, once the test releases it. The access read is left alone.
+ */
+export function holdLists(harness: TeamPageHarness): Array<() => void> {
+  const answer = harness.cloudResponses.get(LIST_KEY);
+  if (answer === undefined) throw new Error(`No handler for ${LIST_KEY}`);
+  const held: Array<() => void> = [];
+  harness.cloudResponses.set(LIST_KEY, async (request) => {
+    if (asksForAccess(request)) return answer(request);
+    const asArrived = answer(request);
+    const gate = openGate();
+    held.push(gate.resolve);
+    await gate.promise;
+    return asArrived;
+  });
+  return held;
+}
 
 export { servingComputer };

@@ -849,6 +849,141 @@ describe("saving a secret", () => {
   });
 });
 
+/** authn applies `change` to the next request of `key` and its answer is lost. */
+function loseAnswer(host: SecretsHost, key: string, change: () => void): void {
+  host.harness.cloudResponses.set(key, () => {
+    change();
+    throw new Error("The answer was lost.");
+  });
+}
+
+describe("a released form's write whose answer is lost", () => {
+  const SECRETS_PATH = `/api/v3/environments/${PERSONAL_ENV}/secrets`;
+
+  it("closes Add once the list names the key", async () => {
+    const host = buildSecretsHost({ secrets: [] });
+    renderPage(host);
+    await openApiKeyForm();
+    fillApiKeyForm();
+    loseAnswer(host, `POST ${SECRETS_PATH}`, () => {
+      host.state.secrets = [secretFixture({ secretId: "sec-new" })];
+    });
+
+    fireEvent.click(buttonOf("secret-form-continue"));
+    fireEvent.click(await screen.findByTestId("secret-save"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("add-secret-dialog")).toBeNull();
+    });
+    expect(
+      (await screen.findByTestId("secret-row")).getAttribute(
+        "data-secret-name",
+      ),
+    ).toBe("STRIPE_KEY");
+  });
+
+  it("keeps the dialog when an edited value's answer is lost and the first one lands", async () => {
+    const host = buildSecretsHost({ secrets: [] });
+    renderPage(host);
+    await openApiKeyForm();
+    fillApiKeyForm();
+    loseAnswer(host, `POST ${SECRETS_PATH}`, () => undefined);
+    fireEvent.click(buttonOf("secret-form-continue"));
+    fireEvent.click(await screen.findByTestId("secret-save"));
+    await screen.findByTestId("secret-save-note");
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    fireEvent.change(screen.getByTestId("secret-form-value"), {
+      target: { value: "sk_live_SECOND_VALUE" },
+    });
+    loseAnswer(host, `POST ${SECRETS_PATH}`, () => {
+      host.state.secrets = [secretFixture({ secretId: "sec-new" })];
+    });
+    fireEvent.click(buttonOf("secret-form-continue"));
+    fireEvent.click(await screen.findByTestId("secret-save"));
+
+    // The row is drawn once the settling read is in.
+    await screen.findByTestId("secret-row");
+    await waitFor(() => {
+      expect(screen.getByTestId("secret-save-note").textContent).toBe(
+        "Couldn't confirm this change. Try again.",
+      );
+    });
+    expect(screen.getByTestId("add-secret-dialog")).toBeTruthy();
+  });
+
+  it("closes Add on the key the page's list already names when the read after it fails", async () => {
+    const host = buildSecretsHost({ secrets: [] });
+    const queryClient = renderPage(host);
+    await openApiKeyForm();
+    fillApiKeyForm();
+    const arrived = Promise.withResolvers<void>();
+    const lost = Promise.withResolvers<never>();
+    host.harness.cloudResponses.set(`POST ${SECRETS_PATH}`, () => {
+      host.state.secrets = [secretFixture({ secretId: "sec-new" })];
+      arrived.resolve();
+      return lost.promise;
+    });
+    fireEvent.click(buttonOf("secret-form-continue"));
+    fireEvent.click(await screen.findByTestId("secret-save"));
+
+    await arrived.promise;
+    await act(() => queryClient.invalidateQueries());
+    await screen.findByTestId("secret-row");
+    host.state.listError = new Error("Connect to manage secrets.");
+    lost.reject(new Error("The answer was lost."));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("add-secret-dialog")).toBeNull();
+    });
+  });
+
+  it("closes Add when the same form is saved twice, both answers are lost and the list names the key", async () => {
+    const host = buildSecretsHost({ secrets: [] });
+    renderPage(host);
+    await openApiKeyForm();
+    fillApiKeyForm();
+    loseAnswer(host, `POST ${SECRETS_PATH}`, () => undefined);
+    fireEvent.click(buttonOf("secret-form-continue"));
+    fireEvent.click(await screen.findByTestId("secret-save"));
+    await screen.findByTestId("secret-save-note");
+
+    loseAnswer(host, `POST ${SECRETS_PATH}`, () => {
+      host.state.secrets = [secretFixture({ secretId: "sec-new" })];
+    });
+    fireEvent.click(screen.getByTestId("secret-save"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("add-secret-dialog")).toBeNull();
+    });
+  });
+
+  it("closes Remove's dialog and drops the row once the list no longer names the key", async () => {
+    const host = buildSecretsHost({ secrets: [secretFixture({})] });
+    renderPage(host);
+    fireEvent.click(await screen.findByTestId("secret-row-remove"));
+    const dialog = await screen.findByTestId("confirm-destructive-dialog");
+    const remove = within(dialog).getByRole("button", { name: "Remove" });
+    await waitFor(() => {
+      expect(remove.hasAttribute("disabled")).toBe(false);
+    });
+    loseAnswer(
+      host,
+      `POST ${SECRETS_PATH}/sec-1/versions/ver-1/destroy`,
+      () => {
+        host.state.secrets = [];
+      },
+    );
+
+    fireEvent.click(remove);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+      expect(screen.queryByTestId("secret-row")).toBeNull();
+    });
+  });
+});
+
 describe("the add form's words", () => {
   it("labels the host field Server address with where the key is sent", async () => {
     renderPage(buildSecretsHost({ secrets: [] }));

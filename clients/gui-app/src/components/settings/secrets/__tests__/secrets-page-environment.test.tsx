@@ -800,9 +800,13 @@ describe("Secrets page where the environment takes keys by name", () => {
       await user.click(
         within(disclosure).getByTestId("secrets-removed-toggle"),
       );
-      await screen.findByTestId("removed-secret-row");
+      const row = await screen.findByTestId("removed-secret-row");
+      await settled(harness);
+      expect(versionReads(harness)).toBe(0);
+
+      await user.click(within(row).getByTestId("removed-secret-row-name"));
       await waitFor(() => {
-        expect(versionReads(harness)).toBeGreaterThan(0);
+        expect(versionReads(harness)).toBe(1);
       });
     });
 

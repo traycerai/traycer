@@ -14,10 +14,10 @@ import {
   Trash2,
   TriangleAlert,
 } from "lucide-react";
+import type { ListedSecret } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { SandboxSecretDelivery } from "@traycer/protocol/host/sandbox-secrets-human-routes";
-import type { EnvironmentSecret } from "@traycer/protocol/host/environment-schemas";
 import { SecretInlineAccessEditor } from "@/components/settings/secrets/secret-inline-access-editor";
 import { SecretInlineDeletePanel } from "@/components/settings/secrets/secret-inline-delete-panel";
 import {
@@ -41,7 +41,7 @@ import {
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
-  latestCurrentVersionId,
+  secretRemoveErrorLine,
   useSecretRemove,
   useSecretVersions,
 } from "@/components/settings/secrets/use-secret-row-actions";
@@ -75,7 +75,7 @@ import { navigateToSettingsSection } from "@/lib/settings-navigation";
 type RowPanel = null | "access" | "replace" | "delete";
 
 interface SecretEnvironmentRowProps {
-  readonly secret: EnvironmentSecret;
+  readonly secret: ListedSecret;
   /** Null while no successful read names this key's mode. */
   readonly access: SecretAccessFields | null;
   /** A read is in flight or the latest failed: limits may be stale. */
@@ -161,8 +161,9 @@ function removeErrorText(
     | ResponseOfMethod<HostRpcRegistry, "environment.secrets.destroy">
     | undefined,
   error: Error | null,
+  secretName: string,
 ): string | null {
-  if (error !== null) return error.message;
+  if (error !== null) return secretRemoveErrorLine(error, secretName);
   if (answer?.outcome === "refused") {
     return (
       secretChangeRefusalLine("destroy", answer.code) ??
@@ -195,7 +196,7 @@ function holdBusyMenu(event: KeyboardEvent<HTMLButtonElement>): void {
 }
 
 function rowAttributes(
-  secret: EnvironmentSecret,
+  secret: ListedSecret,
   mode: "unknown" | SecretAccessFields["accessMode"],
 ): Readonly<Record<`data-${string}`, string>> {
   return {
@@ -459,7 +460,7 @@ function RowUnderLines(props: {
   readonly replacements: number;
   readonly error: string | null;
   readonly client: HostClient<HostRpcRegistry>;
-  readonly secret: EnvironmentSecret;
+  readonly secret: ListedSecret;
 }): ReactNode {
   if (!props.expanded && props.error === null) return null;
   return (
@@ -552,10 +553,12 @@ function KeyRow(props: {
   // A conflict remounts the editor, so it drafts from the server's limits.
   const [accessDrafts, setAccessDrafts] = useState(0);
   const write = useWriteSlot<"limits" | "replace" | "remove">();
+  // Only Remove reads the versions, as its panel opens.
   const actions = useSecretVersions({
     client: row.client,
     secret,
     removing: false,
+    reads: false,
   });
   const remove = useSecretRemove();
   const accessSave = useEnvironmentSecretAccessSaveMutation(row.client);
@@ -566,20 +569,11 @@ function KeyRow(props: {
     secret.secretId,
     [access.accessMode === "fixed", panel === "delete"].some(Boolean),
   );
-  // Replace follows the newer of the list and the versions read.
-  const replaceVersionId = latestCurrentVersionId(
-    secret,
-    actions.versions.data,
-  );
-  const replaceVersion = actions.versions.data?.versions.find(
-    (version) => version.versionId === replaceVersionId,
-  );
   const model = secretKeyRowModel({
-    secret: { ...secret, currentVersionId: replaceVersionId },
+    secret,
     access,
     configurationName: row.configurationName,
     servers,
-    currentValueSavedAt: replaceVersion?.createdAt ?? null,
   });
   usePanelReport(row.onRowPanelOpenChange, secret.secretId, panel !== null);
   const writable = !row.readOnly && model.actions.length > 0;
@@ -693,7 +687,7 @@ function KeyRow(props: {
     replace: () => {
       openPanel("replace");
       setReplacing({
-        versionId: replaceVersionId,
+        versionId: secret.currentVersionId,
         problem: null,
         anyway: false,
       });
@@ -837,7 +831,7 @@ function KeyRow(props: {
               actions.versions.isFetching,
               pinnedRemoveVersionId,
             )}
-            errorText={removeErrorText(remove.data, remove.error)}
+            errorText={removeErrorText(remove.data, remove.error, secret.name)}
             finished={remove.data?.outcome === "destroyed"}
             isPending={write.holder === "remove"}
             locked={submitLocked}

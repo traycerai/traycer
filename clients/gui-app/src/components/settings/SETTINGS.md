@@ -1314,8 +1314,8 @@ in Traycer's cloud. Sandboxes use it without seeing it." and How Traycer
 handles this, and nothing else before Save. A team's provider key opens it
 with the key's name filled in (`prefill`). The typed value is sent by a direct `client.request`, never through
 a query or mutation, so it reaches no cache, and closing the dialog drops it. A
-refusal shows the host's words (`Connect to manage secrets.` with no session on
-this computer) or the `secretChangeRefusalLine` for a create refusal's code;
+refusal shows the host's words (`Connect to manage secrets.` when nothing was
+sent, with no session on this computer) or the `secretChangeRefusalLine` for a create refusal's code;
 `destination_unresolvable` reads "Couldn't reach <address>. Check the server
 address, then save again." On a team's host the page is the team line, no list;
 on a host whose version predates the page, "Update this host to use your secrets
@@ -1336,6 +1336,36 @@ servers." ("Used by <A> and <B>." or "<A>, <B> and <n> more", then "Removing it
 leaves them without a credential; any that need one stop working until you pick
 another secret on MCP servers."), whose "MCP servers" opens that page
 (`secretUsedByLine`).
+
+**What Secrets asks for.** One list answers every reader of
+`environment.secrets.list` (`clients/shared/environment/configuration-secrets.ts`).
+It leaves out who holds each secret and each removal's per-host progress
+(`omit=holders,removal_targets`), and adds failed cleanups and value dates
+(`include=cleanup_failure,version_dates`); the access read asks
+`include=access&omit=holders,removed`. An older server ignores a name it doesn't
+know and answers in full, and the page draws the same from both. Where the
+environment takes keys by name and value, no live row reads its versions and no
+closed removed row polls; only a fixed key asks for more, the connector servers,
+in one read the page shares. Replace compares against the list's
+`currentVersionId`, a fixed key is dated by `currentVersionCreatedAt`, else
+`updatedAt`, and Remove reads the key's versions as its panel opens, to pin the
+value it confirms. The released form, which also draws when the capabilities
+read fails, still reads every row's versions. Removed keys are drawn from the
+list and counted in hosts by `removal.targetCounts`, else by `targets`. Opening
+one reads its versions, polled while it stays open, for the names of the
+sandboxes still holding a copy; until that read answers, the row keeps the
+list's count. A write's re-read starts at the server's answer,
+beside the hand-over to the computers, not after it. A Remove or an Add whose
+answer was lost asks the list once (`useSecretsListNow`) and goes by the newest
+list the page then has: reads are ordered by when they were asked, so an earlier
+one never replaces a later one, whichever answers last. A key gone from it, or
+among the removed ones, was removed; a key there now under the name just sent,
+and not there at the press, was saved, unless an earlier unanswered Add of that
+name sent another value or other limits; each then closes as on success. Otherwise
+the form reads "Couldn't confirm STRIPE_KEY was removed. Try again." or "Couldn't
+confirm STRIPE_KEY was saved. Try again." Any other change left unanswered reads
+"Couldn't confirm this change. Try again.", and a check that changes nothing
+"Couldn't check. Try again."
 
 **Environment ▸ Retrospective sheet and Stop using Personal.** On a 1.1
 host, Overview shows `Shared by an earlier version` / `This computer stopped
