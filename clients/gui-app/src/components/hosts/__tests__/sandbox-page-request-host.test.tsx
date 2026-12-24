@@ -588,7 +588,7 @@ describe("a sandbox's page, asked for by its id", () => {
     expect(dialog()?.textContent).toContain("Couldn't open this sandbox");
   });
 
-  it("shows Opening from Try again until the account has answered", async () => {
+  it("keeps Try again, waiting, from its press until the account has answered", async () => {
     const harness = mountAccount();
     listSandboxHost(null);
     account.sandboxes = [row({})];
@@ -598,15 +598,15 @@ describe("a sandbox's page, asked for by its id", () => {
 
     account.personalMembers = LISTED;
     account.holdMembers = deferred();
-    fireEvent.click(within(shown).getByRole("button", { name: "Try again" }));
-
-    const opening = await findDialog("Opening this sandbox");
-    expect(opening.textContent).toContain("One moment.");
-    expect(within(opening).queryByText(SANDBOX_ID)).toBeNull();
+    const tryAgain = within(shown).getByRole("button", { name: "Try again" });
     const said = watchDialog();
+    fireEvent.click(tryAgain);
+
+    await waitFor(() => expect(tryAgain.hasAttribute("disabled")).toBe(true));
+    expect(dialog()?.textContent).toContain("Couldn't open this sandbox");
     account.holdMembers.resolve();
     await opensSandboxOverview();
-    expect(said()).not.toContain("Couldn't open");
+    expect(said()).not.toContain("Opening this sandbox");
   });
 
   it("opens nothing on what the account answered before the request once it cannot be asked again", async () => {

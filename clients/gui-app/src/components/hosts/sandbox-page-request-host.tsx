@@ -274,9 +274,8 @@ function SandboxPageRequestDialog(props: {
   };
   return (
     <SandboxPageDialog
-      answer={
-        answer.kind === "unreadable" && retrying ? { kind: "opening" } : answer
-      }
+      answer={answer}
+      retrying={retrying}
       sandboxId={sandboxId}
       name={name}
       onTryAgain={tryAgain}
@@ -286,6 +285,8 @@ function SandboxPageRequestDialog(props: {
 
 function SandboxPageDialog(props: {
   readonly answer: SandboxPageNotice;
+  /** Try again was pressed and has no answer yet. */
+  readonly retrying: boolean;
   readonly sandboxId: string;
   /** `null` when no list has named the sandbox. */
   readonly name: string | null;
@@ -337,7 +338,19 @@ function SandboxPageDialog(props: {
             Close
           </Button>
           {answer.kind === "unreadable" ? (
-            <Button type="button" size="sm" onClick={props.onTryAgain}>
+            <Button
+              type="button"
+              size="sm"
+              disabled={props.retrying}
+              onClick={props.onTryAgain}
+            >
+              {props.retrying ? (
+                <AgentSpinningDots
+                  className={undefined}
+                  testId={undefined}
+                  variant={undefined}
+                />
+              ) : null}
               Try again
             </Button>
           ) : null}

@@ -654,14 +654,25 @@ function usePublishedRowIds(store: SandboxRowFactsStore): {
   );
 }
 
-/** The rows not known to match the filter or not: their hosts have to answer. */
+/**
+ * The rows not known to match the filter or not: their hosts have to answer.
+ * A row the rest of the filter leaves out is decided whatever they say.
+ */
 function undecidedRowIds(
   filter: SandboxRowFilter,
-  listedIds: readonly string[],
+  namedRows: readonly NamedSandboxRow[],
   answeredIds: ReadonlySet<string>,
+  viewerUserId: string | null,
 ): ReadonlySet<string> {
+  if (!filter.nothingRunning) return new Set();
   return new Set(
-    filter.nothingRunning ? listedIds.filter((id) => !answeredIds.has(id)) : [],
+    namedRows
+      .filter(
+        (named) =>
+          !answeredIds.has(named.row.id) &&
+          namedRowMatches(named, true, filter, viewerUserId),
+      )
+      .map(({ row }) => row.id),
   );
 }
 
@@ -717,6 +728,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const onOpenTeamUsage = useOpenTeamUsage(configuration);
   const listCard = useRef<HTMLDivElement>(null);
   const selectAll = useRef<HTMLButtonElement>(null);
+  const search = useRef<HTMLInputElement>(null);
   const costBySandboxId = useMemo(
     () =>
       new Map(
@@ -756,7 +768,12 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     heldIds: listedIds.filter((id) => heldIds.has(id) || id === openRow),
   });
   const { shownIds } = listPage;
-  const undecidedIds = undecidedRowIds(filter, listedIds, answeredIds);
+  const undecidedIds = undecidedRowIds(
+    filter,
+    namedRows,
+    answeredIds,
+    viewerUserId,
+  );
   useReturnToOpenSandboxRow({
     configurationKey,
     read: rows !== null,
@@ -839,6 +856,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
             total={total}
             selection={selection}
             selectAllRef={selectAll}
+            searchRef={search}
           />
           <div
             ref={listCard}
@@ -895,9 +913,14 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
             <SandboxSelectionBar
               selection={selection}
               onDestroy={setDestroying}
-              onCleared={() =>
-                selectAll.current?.focus({ preventScroll: true })
-              }
+              onCleared={() => {
+                // A page with nothing to tick disables Select all.
+                const target =
+                  selectAll.current?.disabled === false
+                    ? selectAll.current
+                    : search.current;
+                target?.focus({ preventScroll: true });
+              }}
             />
           </div>
           <Pagination
@@ -958,8 +981,10 @@ function SandboxListToolbar(props: {
   readonly total: number;
   readonly selection: SandboxesSelection;
   readonly selectAllRef: RefObject<HTMLButtonElement | null>;
+  readonly searchRef: RefObject<HTMLInputElement | null>;
 }): ReactNode {
-  const { filter, onChange, awake, total, selection, selectAllRef } = props;
+  const { filter, onChange, awake, total, selection, selectAllRef, searchRef } =
+    props;
   const segments: readonly SettingsSegmentedOption<SandboxSegment>[] = [
     { value: "all", label: "All", count: total },
     { value: "awake", label: "Awake", count: awake },
@@ -1017,6 +1042,7 @@ function SandboxListToolbar(props: {
             aria-hidden
           />
           <Input
+            ref={searchRef}
             value={filter.search}
             placeholder="Search"
             aria-label="Search by name or task"

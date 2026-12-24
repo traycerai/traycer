@@ -624,19 +624,21 @@ describe("<SandboxRowActions />", () => {
     const elsewhere = screen.getByRole("textbox", { name: "Elsewhere" });
     await chooseInRowMenu("build-box", "Rename");
     const dialog = screen.getByRole("dialog");
-    const closed = new Promise<void>((resolve) => {
-      dialog.addEventListener(
-        "focusScope.autoFocusOnUnmount",
-        () => setTimeout(resolve),
-        { once: true },
-      );
+    const returning = vi.fn();
+    dialog.addEventListener("focusScope.autoFocusOnUnmount", returning, {
+      once: true,
+    });
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
     });
 
     // Placed before the dialog gets to return focus, which it does a tick later.
     fireEvent.keyDown(dialog, { key: "Escape" });
     act(() => elsewhere.focus());
-    await act(() => closed);
+    await act(() => vi.advanceTimersByTimeAsync(50));
 
+    expect(returning).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(elsewhere);
   });
 

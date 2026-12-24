@@ -733,6 +733,26 @@ describe("ticking rows of Settings › Sandboxes for a batch Destroy", () => {
     expect(tickedNames()).toEqual([]);
   });
 
+  it("moves the focus to the search when Clear is pressed on a page with nothing to tick", async () => {
+    await mount([
+      ...Array.from({ length: 10 }, (_, index) =>
+        waiting(`box-${index + 10}`, {}),
+      ),
+      row("box-20", {}),
+    ]);
+    goToPage(2);
+    tick("box-20");
+    goToPage(1);
+    expect(selectAll().hasAttribute("disabled")).toBe(true);
+    const clear = screen.getByTestId("sandboxes-clear-selection-inline");
+    act(() => clear.focus());
+
+    await userEvent.keyboard("{Enter}");
+
+    expect(bar()).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("sandboxes-search"));
+  });
+
   it.each([
     {
       press: "the mouse",

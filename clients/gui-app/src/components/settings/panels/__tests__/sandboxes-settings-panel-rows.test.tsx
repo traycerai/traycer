@@ -1252,11 +1252,16 @@ describe("Settings › Sandboxes with a long list", () => {
     it("folds out once for Enter on the row's name", async () => {
       const w = world(0);
       await mountPanel(w);
-      // user-event waits on real timers.
-      vi.useRealTimers();
+      const user = userEvent.setup({
+        advanceTimers: (ms) => vi.advanceTimersByTime(ms),
+      });
       act(() => nameOf(0).focus());
 
-      await userEvent.keyboard("{Enter}");
+      // Testing Library waits a timer tick after the keys, on this clock too.
+      await Promise.all([
+        user.keyboard("{Enter}"),
+        act(() => vi.advanceTimersByTimeAsync(10)),
+      ]);
 
       expect(nameOf(0).getAttribute("aria-expanded")).toBe("true");
       expect(foldOutOf(0)).not.toBeNull();
@@ -2143,10 +2148,12 @@ describe("Settings › Sandboxes with a long list", () => {
     async function leaveAndReturnUnanswered(
       w: World,
       answer: Promise<unknown>,
+      change: () => void,
     ): Promise<void> {
       await leaveAndChange(w, () => {
         w.harness.queryClient.removeQueries({ predicate: isHostStatus });
         w.state.hostStatus = () => answer;
+        change();
       });
       const asked = readsOf(w, "host.status", hostOf(0));
       act(() => {
@@ -2255,7 +2262,7 @@ describe("Settings › Sandboxes with a long list", () => {
         const idle = w.state.hostStatus;
         const answer = Promise.withResolvers<unknown>();
 
-        await leaveAndReturnUnanswered(w, answer.promise);
+        await leaveAndReturnUnanswered(w, answer.promise, () => undefined);
         expect(queryRow(0)).toBeNull();
         await act(async () => {
           answer.resolve(terminals === 0 ? idle() : ONE_TERMINAL);
@@ -2278,13 +2285,47 @@ describe("Settings › Sandboxes with a long list", () => {
       },
     );
 
+    it("drops the tick of a row the search hides, though its host has not answered", async () => {
+      const w = world(0);
+      const rows = w.state.rows;
+      await mountPanel(w);
+      await showNothingRunning();
+      act(() => {
+        fireEvent.change(screen.getByTestId("sandboxes-search"), {
+          target: { value: "box-" },
+        });
+      });
+      click(tickBoxOf(0));
+      const idle = w.state.hostStatus;
+      const answer = Promise.withResolvers<unknown>();
+
+      await leaveAndReturnUnanswered(w, answer.promise, () => {
+        w.state.rows = rows.map((row) =>
+          row.id === rowId(0) ? { ...row, displayName: "renamed" } : row,
+        );
+      });
+      w.state.rows = rows;
+      await readList(w);
+      await act(async () => {
+        answer.resolve(idle());
+        await answer.promise;
+      });
+
+      await advanceUntil(() => queryRow(0) !== null);
+      expect(ticked(0)).toBe(false);
+    });
+
     it("goes to no row the person folded in before its host answered", async () => {
       const w = world(0);
       await mountPanel(w);
       await showNothingRunning();
       goToPage(2);
       pressRow(PAGE_ROWS);
-      await leaveAndReturnUnanswered(w, new Promise(() => undefined));
+      await leaveAndReturnUnanswered(
+        w,
+        new Promise(() => undefined),
+        () => undefined,
+      );
 
       // A change of filter folds the open row in, and opens page 1.
       click(
