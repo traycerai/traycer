@@ -24,7 +24,10 @@ import {
 } from "@/lib/comments/__tests__/pending-comment-test-support";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { canvasSelectionAnnotationRecord } from "../canvas-annotation-send";
-import { useCanvasSelectionStore } from "../canvas-selection-store";
+import {
+  useCanvasSelectionStore,
+  type CanvasSelection,
+} from "../canvas-selection-store";
 import {
   BOARD,
   BOARD_HTML,
@@ -462,5 +465,79 @@ describe("a page waiting to replace one that shows a retyped text", () => {
     await boards.serveReplacement(BOARD);
 
     await boards.until(() => expect(onScreen(titleOf(BOARD))).toBe(restored));
+  });
+});
+
+describe("what Send to attaches for a retyped text after the board's reader changed", () => {
+  const scope = {
+    epicId: EPIC_ID,
+    artifactId: ARTIFACT_ID,
+    artifactTitle: "Canvas",
+    artifactType: "canvas",
+    hostId: HOST_ID,
+    viewTabId: "tab-1",
+  } as const;
+
+  /**
+   * A retype under a new fenced reader, which the page takes in at once. The
+   * selection it leaves is returned: a page that replaces this one clears it.
+   */
+  async function retypedUnderFencedReader(
+    boards: LiveBoards,
+  ): Promise<CanvasSelection> {
+    boards.files.readThroughNewFencedReader();
+    await boards.show(BOARD);
+    await boards.serveReplacement(BOARD);
+    await retypeSaved(boards, 0, "One", "Uno more");
+    await boards.show(BOARD);
+    const { selection } = useCanvasSelectionStore.getState();
+    if (selection === null) throw new Error("nothing is selected");
+    return selection;
+  }
+
+  /** The record Send to builds with no text read, under the board's reader now. */
+  function recordWithoutRead(boards: LiveBoards, selection: CanvasSelection) {
+    return canvasSelectionAnnotationRecord(
+      scope,
+      selection,
+      { source: undefined, authority: boards.files.authorityOf(BOARD) },
+      "",
+    );
+  }
+
+  it("uses the text kept while the board is read through the same reader", async () => {
+    const boards = await openBoard(BOARD_HTML);
+    const selection = await retypedUnderFencedReader(boards);
+
+    const saved = boards.files.text(BOARD);
+    expect(recordWithoutRead(boards, selection).elements).toMatchObject([
+      { sourceRange: { start: saved.indexOf("<p") } },
+    ]);
+  });
+
+  it("does not use the text kept under a fenced reader once the board is read through an unfenced one", async () => {
+    const boards = await openBoard(BOARD_HTML);
+    const selection = await retypedUnderFencedReader(boards);
+
+    boards.files.readThroughUnfencedReader();
+    await boards.show(BOARD);
+    await boards.serveReplacement(BOARD);
+
+    expect(() => recordWithoutRead(boards, selection)).toThrow(
+      "The artboard source is still loading. Try again.",
+    );
+  });
+
+  it("does not use the text kept under one fenced reader once the board is read through another", async () => {
+    const boards = await openBoard(BOARD_HTML);
+    const selection = await retypedUnderFencedReader(boards);
+
+    boards.files.readThroughNewFencedReader();
+    await boards.show(BOARD);
+    await boards.serveReplacement(BOARD);
+
+    expect(() => recordWithoutRead(boards, selection)).toThrow(
+      "The artboard source is still loading. Try again.",
+    );
   });
 });

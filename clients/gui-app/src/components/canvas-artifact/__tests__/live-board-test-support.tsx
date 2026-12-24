@@ -19,6 +19,7 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving";
 import { fenceArtifactReadSpan } from "@/lib/sandbox/artifact-serving/artifact-server";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import {
   pageIn,
@@ -103,6 +104,16 @@ export class BoardFiles {
         this.readSpan(hash, offset, length, signal),
       () => true,
     );
+  }
+
+  /** Serves every head through the unfenced reader again, from the next `source`. */
+  readThroughUnfencedReader(): void {
+    this.reader = this.readSpan;
+  }
+
+  /** What the board's file, as it is now, is read under (`canvasSourceAuthority`). */
+  authorityOf(path: string): number | null {
+    return canvasSourceAuthority(this.source(path, sha256(this.text(path))));
   }
 
   write(path: string, text: string): string {
