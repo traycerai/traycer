@@ -4,6 +4,11 @@ import {
   oauthAuthnServer,
   authnWritesSince,
 } from "./environment-mcp-servers-test-support";
+import {
+  openForm,
+  paste,
+  press as pressInForm,
+} from "./custom-connector-form-test-support";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
@@ -791,29 +796,26 @@ describe("GitHub servers beside the generic sign-in", () => {
       const { wire } = await mountConnectorReturns(harness, {});
 
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      await userEvent.click(
-        await screen.findByRole("button", { name: "Add custom" }),
-      );
-      const dialog = await screen.findByRole("dialog");
-      await userEvent.type(within(dialog).getByLabelText("Name"), "gh");
-      await userEvent.type(
-        within(dialog).getByLabelText("Web address"),
-        address,
-      );
+      const dialog = await openForm();
+      paste(address);
 
+      expect(
+        within(dialog).queryByRole("button", { name: "Use GitHub" }),
+      ).toBeNull();
+      pressInForm("Add");
       expect(
         within(dialog).getByText(GITHUB_ACCOUNT_COPY.reserved),
       ).toBeTruthy();
-      expect(within(dialog).queryByLabelText("Credential")).toBeNull();
-      expect(
-        within(dialog).getByRole("button", { name: "Add" }),
-      ).toHaveProperty("disabled", true);
+      await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
       expect(
         harness.paramsOf("environment.configuration.mcpServers.put"),
       ).toEqual([]);
       expect(wire.capabilityReads()).toBe(0);
       expect(connectorReturnSteps(harness, 0)).toEqual([]);
-      expect(postPaths(harness)).toEqual([]);
+      // Asking how an address signs in saves nothing and connects nothing.
+      expect(
+        postPaths(harness).filter((path) => !path.endsWith("/check")),
+      ).toEqual([]);
     },
   );
 

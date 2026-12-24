@@ -8,6 +8,13 @@ import {
   serverRow,
 } from "./environment-mcp-servers-test-support";
 import {
+  checked,
+  field,
+  KEY,
+  press as pressInForm,
+  type,
+} from "./custom-connector-form-test-support";
+import {
   act,
   cleanup,
   fireEvent,
@@ -314,6 +321,24 @@ describe("Guarded catalogue writes from the combined list", () => {
         ),
       ).toContain(updatedAt);
     });
+  }
+
+  /** The try of a key before it is saved. */
+  function acceptKeys(harness: TeamPageHarness): void {
+    harness.cloudResponses.set(`POST ${base}/mcp-servers/check`, () =>
+      checked({ accepted: true }),
+    );
+  }
+
+  /** The held button keeps the cursor, so only its state says it is held. */
+  function addIsHeld(held: boolean): Promise<void> {
+    return waitFor(() =>
+      expect(
+        within(screen.getByRole("dialog"))
+          .getByRole("button", { name: "Add" })
+          .getAttribute("aria-disabled"),
+      ).toBe(held ? "true" : null),
+    );
   }
 
   it("disconnects a connected non-owned catalogue row with its rendered snapshot, then reads the combined list again", async () => {
@@ -903,29 +928,24 @@ describe("Guarded catalogue writes from the combined list", () => {
       status: 200,
       text: "{}",
     }));
+    acceptKeys(harness);
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     await waitForOffer(() => expectTile("Linear"));
     choose(serverRow("Linear"), "Connect");
     const dialog = await screen.findByRole("dialog");
-    await userEvent.type(
-      within(dialog).getByLabelText("Secret value"),
-      "test-token",
-    );
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    type(field("API key"), KEY);
+    pressInForm("Add");
 
-    await within(dialog).findByRole("status");
-    expect(within(dialog).getByLabelText("Secret value")).toHaveProperty(
-      "value",
-      "test-token",
-    );
+    expect(
+      await within(dialog).findByText(
+        "Couldn’t add this connector. Try again.",
+      ),
+    ).toBeTruthy();
+    expect(field("API key").value).toBe(KEY);
     await renderedConnectorsCache(harness, FRESH.tools.updatedAt);
-    await waitFor(() =>
-      expect(
-        within(dialog).getByRole("button", { name: "Save" }),
-      ).toHaveProperty("disabled", false),
-    );
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await addIsHeld(false);
+    pressInForm("Add");
 
     await waitFor(() =>
       expect(
@@ -940,9 +960,12 @@ describe("Guarded catalogue writes from the combined list", () => {
       actionSnapshot: FIRST,
     });
     expect(patches[1]?.body).toMatchObject({
+      pat: KEY,
       catalogueId: "linear",
       actionSnapshot: FRESH,
     });
+    expect(await screen.findByText("Linear connected")).toBeTruthy();
+    pressInForm("Done");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.queryByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeNull();
   });
@@ -1168,26 +1191,28 @@ describe("Guarded catalogue writes from the combined list", () => {
       text: "{}",
     }));
 
+    acceptKeys(harness);
+
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     await waitForOffer(() => expectTile("Square"));
     choose(connectorNamed("Square"), "Connect");
-    const dialog = await screen.findByRole("dialog");
-    await userEvent.type(
-      within(dialog).getByLabelText("Secret value"),
-      "square-token",
-    );
-    await userEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+    await screen.findByRole("dialog");
+    type(field("API key"), KEY);
+    pressInForm("Add");
 
     await waitFor(() =>
       expect(postsTo(harness, `${base}/mcp-servers`)).toHaveLength(1),
     );
     expect(postsTo(harness, `${base}/mcp-servers`)[0]?.body).toMatchObject({
+      name: entry.id,
+      url: entry.url,
+      pat: KEY,
       catalogueId: "square",
       actionSnapshot: EMPTY_ACTION_SNAPSHOT,
     });
   });
 
-  it("opens the token editor, carrying the combined row's fence, for a listed Square server", async () => {
+  it("asks for the key, carrying the combined row's fence, for a listed Square server", async () => {
     negotiateMethods(ALL_METHODS);
     const entry = catalogueEntry("square");
     const squareId = "33333333-3333-4333-8333-333333333333";
@@ -1221,22 +1246,19 @@ describe("Guarded catalogue writes from the combined list", () => {
         server: oauthAuthnServer(square, "DISCONNECTED", false),
       }),
     }));
+    acceptKeys(harness);
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await waitFor(() => serverRow(entry.name));
     choose(row, "Connect");
 
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByRole("button", { name: "Save" })).toBeTruthy();
+    await screen.findByRole("dialog");
     expect(
       harness.cloudRequests.filter((request) => request.method === "POST"),
     ).toEqual([]);
 
-    await userEvent.type(
-      within(dialog).getByLabelText("Secret value"),
-      "square-token",
-    );
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    type(field("API key"), KEY);
+    pressInForm("Add");
     await waitFor(() =>
       expect(
         harness.cloudRequests.some(
@@ -1252,12 +1274,13 @@ describe("Guarded catalogue writes from the combined list", () => {
         new URL(request.url).pathname === `${base}/mcp-servers/${squareId}`,
     );
     expect(patch?.body).toMatchObject({
+      pat: KEY,
       catalogueId: entry.id,
       actionSnapshot: squareSnapshot(squareId),
     });
   });
 
-  it("holds Save on a listed Square server while the combined read disagrees with the server list", async () => {
+  it("holds Add on a listed Square server while the combined read disagrees with the server list, and frees it once they agree", async () => {
     negotiateMethods(ALL_METHODS);
     const entry = catalogueEntry("square");
     const squareId = "33333333-3333-4333-8333-333333333333";
@@ -1289,32 +1312,47 @@ describe("Guarded catalogue writes from the combined list", () => {
         }),
       };
     });
+    harness.cloudResponses.set(`PATCH ${base}/mcp-servers/${squareId}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        server: oauthAuthnServer(square, "DISCONNECTED", false),
+      }),
+    }));
+    acceptKeys(harness);
+    const readAgain = () =>
+      act(() =>
+        harness.queryClient.invalidateQueries({
+          queryKey: ["environment", "connector-services"],
+        }),
+      );
+    const written = () =>
+      harness.cloudRequests.filter((request) => request.method !== "GET");
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await waitFor(() => serverRow(entry.name));
     choose(row, "Connect");
-    const dialog = await screen.findByRole("dialog");
-    await userEvent.type(
-      within(dialog).getByLabelText("Secret value"),
-      "square-token",
-    );
-    expect(within(dialog).getByRole("button", { name: "Save" })).toHaveProperty(
-      "disabled",
-      false,
-    );
+    await screen.findByRole("dialog");
+    type(field("API key"), KEY);
+    await addIsHeld(false);
 
     agree = false;
-    await act(async () => {
-      await harness.queryClient.invalidateQueries({
-        queryKey: ["environment", "connector-services"],
-      });
-    });
+    await readAgain();
+    await addIsHeld(true);
+    pressInForm("Add");
+    expect(harness.queryClient.isMutating()).toBe(0);
+    expect(written()).toEqual([]);
+
+    agree = true;
+    await readAgain();
+    await addIsHeld(false);
+    pressInForm("Add");
     await waitFor(() =>
       expect(
-        within(screen.getByRole("dialog")).getByRole("button", {
-          name: "Save",
-        }),
-      ).toHaveProperty("disabled", true),
+        written().find((request) => request.method === "PATCH")?.body,
+      ).toMatchObject({
+        pat: KEY,
+        actionSnapshot: squareSnapshot(squareId),
+      }),
     );
   });
 });
