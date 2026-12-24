@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
@@ -127,6 +127,166 @@ async function openSkillAndPanel(
   await user.click(appliesToButton(dialog, reachText));
   return screen.findByRole("dialog", { name: "Applies to" });
 }
+
+/** The panel's tasks and bots from the top down, each with its box; a task that is only named over its bots without one. */
+function rowsIn(panel: HTMLElement): readonly string[] {
+  return within(panel)
+    .queryAllByRole("listitem")
+    .map((row) => {
+      const box = within(row).queryByRole("checkbox");
+      if (box === null) return row.textContent;
+      const ticked = box.getAttribute("aria-checked") === "true";
+      return `${ticked ? "[x]" : "[ ]"} ${row.textContent}`;
+    });
+}
+
+function skillAppliedTo(places: readonly Place[]): ListedSkill {
+  return teamSkill({
+    skillId: "notes",
+    inUse: {
+      version: "notes-v1",
+      name: "notes",
+      description: null,
+      places: [...places],
+      changedAt: minutesAgo(10),
+    },
+  });
+}
+
+describe("what a skill applies to now, in the panel", () => {
+  it("stands on top, ticked, each bot under its task, before the list has loaded, and not again where the list loads it", async () => {
+    const shell = shellWithSkill(
+      skillAppliedTo([
+        {
+          kind: "bot",
+          taskId: "task-roadmap",
+          chatId: "chat-planner",
+          name: "Planner",
+          taskName: "Roadmap",
+        },
+        { ...REVIEW_BOT, taskName: "Code review" },
+        { kind: "factory", taskId: "task-roadmap", name: "Roadmap" },
+      ]),
+    );
+    shell.places = [
+      environmentRow(ACME_PLACE),
+      taskRow("task-journal", "Journal", ACME_PLACE),
+      botRow("task-review", "chat-review", "Review bot", ACME_PLACE),
+      taskRow("task-roadmap", "Roadmap", ACME_PLACE),
+      botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
+    ];
+    shell.placesPageSize = 2;
+    const letTheListLoad = shell.hold("places");
+    mountSkillsPage(shell, "team", "admin");
+    const user = setupUser();
+    const onTop = [
+      "[x] Roadmap",
+      "[x] Planner",
+      "Code review",
+      "[x] Review bot",
+    ];
+
+    const panel = await openSkillAndPanel(user, "notes", "Only Planner +2");
+    expect(rowsIn(panel)).toEqual(onTop);
+
+    letTheListLoad();
+    await within(panel).findByRole("checkbox", { name: "Journal" });
+    expect(rowsIn(panel)).toEqual([...onTop, "[ ] Journal"]);
+
+    const pane = within(panel).getAllByRole("list")[0].parentElement;
+    if (pane === null) throw new Error("the list scrolls in nothing");
+    fireEvent.scroll(pane);
+    await waitFor(() => {
+      expect(shell.callsTo("places")).toHaveLength(2);
+    });
+    fireEvent.scroll(pane);
+    await within(panel).findByRole("checkbox", { name: "Release bot" });
+    expect(rowsIn(panel)).toEqual([...onTop, "[ ] Journal", "[ ] Release bot"]);
+  });
+
+  it("keeps its place while boxes are ticked and unticked, and is told anew when the panel opens again", async () => {
+    const shell = shellWithSkill(skillAppliedTo([REVIEW_BOT]));
+    mountSkillsPage(shell, "team", "admin");
+    const user = setupUser();
+    const panel = await openSkillAndPanel(user, "notes", "Only Review bot");
+    await within(panel).findByRole("checkbox", { name: "Roadmap" });
+
+    await user.click(
+      within(panel).getByRole("checkbox", { name: "Review bot" }),
+    );
+    await user.click(
+      within(panel).getByRole("checkbox", { name: "Release bot" }),
+    );
+    expect(rowsIn(panel)).toEqual([
+      "[ ] Review bot",
+      "[ ] Roadmap",
+      "[x] Release bot",
+    ]);
+
+    shell.skills = [skillAppliedTo([RELEASE_BOT])];
+    await user.click(within(panel).getByRole("button", { name: "Apply" }));
+    await user.click(await screen.findByRole("button", { name: "Narrow" }));
+    const dialog = await screen.findByRole("dialog", { name: "notes" });
+    await user.click(
+      await waitFor(() => appliesToButton(dialog, "Only Release bot")),
+    );
+    const again = await screen.findByRole("dialog", { name: "Applies to" });
+    await within(again).findByRole("checkbox", { name: "Roadmap" });
+    expect(rowsIn(again)).toEqual([
+      "[x] Release bot",
+      "[ ] Roadmap",
+      "[ ] Review bot",
+    ]);
+  });
+
+  it("gives way to the matches of a search, in their own order, and is back when the search is empty", async () => {
+    const shell = shellWithSkill(
+      skillAppliedTo([{ ...REVIEW_BOT, taskName: "Code review" }]),
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = setupUser();
+    const panel = await openSkillAndPanel(user, "notes", "Only Review bot");
+    await within(panel).findByRole("checkbox", { name: "Roadmap" });
+    const search = within(panel).getByRole("searchbox");
+
+    await user.type(search, "bot");
+    await waitFor(() => {
+      expect(rowsIn(panel)).toEqual(["[ ] Release bot", "[x] Review bot"]);
+    });
+
+    await user.clear(search);
+    await waitFor(() => {
+      expect(rowsIn(panel)).toEqual([
+        "Code review",
+        "[x] Review bot",
+        "[ ] Roadmap",
+        "[ ] Release bot",
+      ]);
+    });
+  });
+
+  it("names one the person cannot open as the list does, ticked and off, until the skill goes wider", async () => {
+    const shell = shellWithSkill(
+      skillAppliedTo([
+        HIDDEN_BOT,
+        { kind: "factory", taskId: "task-plans", name: null },
+      ]),
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = setupUser();
+    const panel = await openSkillAndPanel(user, "notes", "Only a bot +1");
+    await within(panel).findByRole("checkbox", { name: "Roadmap" });
+
+    expect(rowsIn(panel).slice(0, 2)).toEqual(["[x] A bot", "[x] A task"]);
+    const hidden = within(panel).getByRole("checkbox", { name: "A bot" });
+    expect(hidden.hasAttribute("disabled")).toBe(true);
+
+    await user.click(
+      within(panel).getByRole("checkbox", { name: "All of Acme" }),
+    );
+    expect(rowsIn(panel).slice(0, 2)).toEqual(["[ ] A bot", "[ ] A task"]);
+  });
+});
 
 describe("Applies to in an opened skill", () => {
   it("shows Applies to with its reach, replaces Widen to, offers team options and narrows checkboxes via search", async () => {
