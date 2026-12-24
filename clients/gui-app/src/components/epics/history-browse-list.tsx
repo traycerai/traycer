@@ -69,7 +69,11 @@ export function HistoryBrowseList(props: HistoryBrowseListProps): ReactNode {
   const { section, leave, onLeave } = props;
   const { options, selected, onToggle } = section;
   const [search, setSearch] = useState("");
-  const [type, setType] = useState<HistoryBrowseType>("all");
+  // All leaves removed computers out, so it would open on nothing.
+  const firstType = options.every(({ host }) => host?.removed)
+    ? "removed"
+    : "all";
+  const [type, setType] = useState<HistoryBrowseType>(firstType);
   const [activeValue, setActiveValue] = useState<string | null>(null);
   const listId = useId();
   const root = useRef<HTMLDivElement>(null);
@@ -125,7 +129,7 @@ export function HistoryBrowseList(props: HistoryBrowseListProps): ReactNode {
   }
 
   function reset(): void {
-    narrow("", "all");
+    narrow("", firstType);
     input.current?.focus({ preventScroll: true });
   }
 

@@ -26,7 +26,7 @@ export function useHistoryComputerNames(
     return (
       ended[hostId]?.name ??
       environmentName(hostId) ??
-      `Removed computer …${hostId.slice(-6)}`
+      `Removed …${hostId.slice(-6)}`
     );
   };
 }

@@ -124,9 +124,7 @@ describe("History computer names", () => {
   it("says a computer nobody can name was removed", () => {
     const { computers } = sectionsFor(["host-0123abcdef"]);
 
-    expect(computers.get("host-0123abcdef")?.label).toBe(
-      "Removed computer …abcdef",
-    );
+    expect(computers.get("host-0123abcdef")?.label).toBe("Removed …abcdef");
   });
 
   it("never shows a listed computer's id as its name", () => {
