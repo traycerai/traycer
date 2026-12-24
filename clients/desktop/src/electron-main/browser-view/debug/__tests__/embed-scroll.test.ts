@@ -1,0 +1,585 @@
+import { runInNewContext } from "node:vm";
+import { describe, expect, it } from "vitest";
+import type { DesktopTouchPoint } from "../desktop-touch-frames";
+import { EmbedScroll } from "../embed-scroll";
+
+const PAGE = "session-embed";
+const BINDING = "traycerEmbedScrollReport";
+
+interface Sent {
+  readonly method: string;
+  readonly params: Record<string, unknown>;
+  readonly sessionId: string;
+}
+
+function watcher(platform: NodeJS.Platform, answer: () => Promise<unknown>) {
+  const sent: Sent[] = [];
+  const scroll = new EmbedScroll((method, params, sessionId) => {
+    sent.push({ method, params, sessionId });
+    return answer();
+  }, platform);
+  return { scroll, sent };
+}
+
+function embedScroll(platform: NodeJS.Platform): EmbedScroll {
+  return watcher(platform, () => Promise.resolve({})).scroll;
+}
+
+function report(scroll: EmbedScroll, payloads: readonly string[]): void {
+  for (const payload of payloads)
+    scroll.bindingCalled(PAGE, { name: BINDING, payload });
+}
+
+/** What a page tells of a finger it scrolls under, in order. */
+const SCROLLED = ["landed", "taken", "scroll"];
+
+const at = (id: number, x: number, y: number): DesktopTouchPoint => ({
+  id,
+  x,
+  y,
+});
+
+/** A finger down and moved once in `PAGE`, before any report. */
+function fingerDown(platform: NodeJS.Platform): EmbedScroll {
+  const scroll = embedScroll(platform);
+  scroll.begin(PAGE);
+  scroll.tell("touchStart", [at(0, 100, 200)], 1, 2);
+  scroll.tell("touchMove", [at(0, 110, 220)], 1.01, 2);
+  return scroll;
+}
+
+/** The same finger, once Chromium scrolls the page under it. */
+function scrolling(): EmbedScroll {
+  const scroll = fingerDown("linux");
+  report(scroll, SCROLLED);
+  return scroll;
+}
+
+/** Where the finger's next move is told, at its true place (130, 260). */
+function nextMove(scroll: EmbedScroll): readonly DesktopTouchPoint[] {
+  return scroll.tell("touchMove", [at(0, 130, 260)], 1.02, 2).points;
+}
+
+describe("EmbedScroll", () => {
+  it.each([
+    { reported: [] },
+    { reported: ["landed"] },
+    { reported: ["landed", "scroll"] },
+    { reported: ["landed", "taken"] },
+    { reported: ["taken", "scroll"] },
+  ])(
+    "tells places and times as they are when the page has reported $reported",
+    ({ reported }) => {
+      const scroll = fingerDown("linux");
+      report(scroll, reported);
+
+      expect(
+        scroll.tell("touchMove", [at(0, 130, 260)], 1.02, 2),
+      ).toStrictEqual({ points: [at(0, 130, 260)], seconds: 1.02 });
+    },
+  );
+
+  it("divides the way from the last place told truly, on both axes", () => {
+    const scroll = scrolling();
+
+    expect(nextMove(scroll)).toEqual([at(0, 120, 240)]);
+    expect(scroll.tell("touchMove", [at(0, 150, 300)], 1.03, 2).points).toEqual(
+      [at(0, 130, 260)],
+    );
+  });
+
+  it.each([
+    { from: "another page", sessionId: "session-other", name: BINDING },
+    { from: "another binding", sessionId: PAGE, name: "traycerOtherReport" },
+  ])("takes no report from $from", ({ sessionId, name }) => {
+    const scroll = fingerDown("linux");
+
+    for (const payload of SCROLLED)
+      scroll.bindingCalled(sessionId, { name, payload });
+
+    expect(nextMove(scroll)).toEqual([at(0, 130, 260)]);
+  });
+
+  it.each([
+    { platform: "linux", density: 16, gap: 0.0025 },
+    { platform: "win32", density: 16, gap: 0.0025 },
+    { platform: "darwin", density: 16, gap: 0.005 },
+  ] as const)(
+    "tells a 10 ms gap of a scroll as $gap s on $platform at density $density, and jumps to the real time after 80 ms",
+    ({ platform, density, gap }) => {
+      const scroll = embedScroll(platform);
+      scroll.begin(PAGE);
+      const told = (seconds: number | null) =>
+        scroll.tell("touchMove", [at(0, 0, 0)], seconds, density).seconds;
+      told(0);
+      report(scroll, SCROLLED);
+
+      expect(told(0.08)).toBe(0.08);
+      expect(told(0.09)).toBeCloseTo(0.08 + gap, 9);
+      expect(told(null)).toBeNull();
+      expect(told(0.1)).toBeCloseTo(0.08 + 2 * gap, 9);
+      expect(told(2)).toBe(2);
+      expect(told(2.01)).toBeCloseTo(2 + gap, 9);
+    },
+  );
+
+  it("takes a rest of exactly 80 ms between two real times for a rest", () => {
+    const scroll = embedScroll("linux");
+    scroll.begin(PAGE);
+    scroll.tell("touchMove", [at(0, 0, 0)], 1_700_000_000, 2);
+    report(scroll, SCROLLED);
+
+    // Their difference is a hair under 0.08 as a number.
+    expect(
+      scroll.tell("touchMove", [at(0, 0, 0)], 1_700_000_000.08, 2).seconds,
+    ).toBe(1_700_000_000.08);
+  });
+
+  it("tells a finger that lands during the scroll truly first, also one that lifted before", () => {
+    const scroll = scrolling();
+    const places = (
+      type: "touchStart" | "touchMove" | "touchEnd",
+      points: readonly DesktopTouchPoint[],
+    ) => scroll.tell(type, points, null, 2).points;
+
+    expect(places("touchStart", [at(0, 130, 260), at(1, 300, 400)])).toEqual([
+      at(0, 120, 240),
+      at(1, 300, 400),
+    ]);
+    expect(places("touchMove", [at(0, 150, 300), at(1, 320, 440)])).toEqual([
+      at(0, 130, 260),
+      at(1, 310, 420),
+    ]);
+
+    places("touchEnd", [at(1, 320, 440)]);
+    expect(places("touchStart", [at(0, 150, 300), at(1, 500, 600)])).toEqual([
+      at(0, 130, 260),
+      at(1, 500, 600),
+    ]);
+  });
+
+  it("forgets the scroll, and that the finger landed, at the next gesture", () => {
+    const scroll = scrolling();
+
+    scroll.begin(PAGE);
+    scroll.tell("touchStart", [at(0, 110, 220)], 1.015, 2);
+    report(scroll, ["taken", "scroll"]);
+
+    expect(nextMove(scroll)).toEqual([at(0, 130, 260)]);
+  });
+
+  it("changes nothing for a gesture in the tab's own page, whatever the embedded page reports", () => {
+    const scroll = scrolling();
+
+    scroll.begin(undefined);
+    scroll.tell("touchStart", [at(0, 110, 220)], 1.015, 2);
+    report(scroll, SCROLLED);
+
+    expect(scroll.tell("touchMove", [at(0, 130, 260)], 1.02, 2)).toStrictEqual({
+      points: [at(0, 130, 260)],
+      seconds: 1.02,
+    });
+  });
+
+  it("puts places and clock back for a refused step", () => {
+    const scroll = scrolling();
+    scroll.tell("touchStart", [at(0, 110, 220), at(1, 300, 400)], 1.01, 2);
+    const undo = scroll.undo();
+
+    scroll.tell("touchEnd", [at(1, 300, 400)], 1.07, 2);
+    undo();
+
+    // 100 ms after the last step taken, though 40 ms after the refused one.
+    expect(scroll.tell("touchMove", [at(1, 340, 440)], 1.11, 2)).toStrictEqual({
+      points: [at(1, 320, 420)],
+      seconds: 1.11,
+    });
+  });
+
+  it("gives each embedded page its binding and script once, and again once forgotten", () => {
+    const { scroll, sent } = watcher("linux", () => Promise.resolve({}));
+    const given = () =>
+      sent.map(({ method, sessionId }) => `${sessionId} ${method}`);
+    const both = (sessionId: string) => [
+      `${sessionId} Runtime.addBinding`,
+      `${sessionId} Page.addScriptToEvaluateOnNewDocument`,
+    ];
+
+    scroll.watch("a");
+    scroll.watch("b");
+    scroll.watch("a");
+    expect(given()).toEqual([...both("a"), ...both("b")]);
+    const [binding, script] = sent;
+    expect(binding?.params).toEqual({
+      name: BINDING,
+      executionContextName: script?.params["worldName"],
+    });
+    expect(script?.params["runImmediately"]).toBe(true);
+
+    sent.length = 0;
+    scroll.forget("a");
+    scroll.watch("a");
+    scroll.watch("b");
+    expect(given()).toEqual(both("a"));
+
+    sent.length = 0;
+    scroll.forgetAll();
+    scroll.watch("a");
+    scroll.watch("b");
+    expect(given()).toEqual([...both("a"), ...both("b")]);
+  });
+
+  it("gives an embedded page its script again after a refused send", async () => {
+    const refusal = Promise.withResolvers<never>();
+    const { scroll, sent } = watcher("linux", () => refusal.promise);
+    scroll.watch(PAGE);
+
+    refusal.reject(new Error("Target closed."));
+    // Awaited after `watch` took the same promise, so its handling ran first.
+    await expect(refusal.promise).rejects.toThrow("Target closed.");
+    scroll.watch(PAGE);
+
+    expect(sent).toHaveLength(4);
+  });
+});
+
+/** The script an embedded page is given. */
+function pageScript(): string {
+  const { scroll, sent } = watcher("linux", () => Promise.resolve({}));
+  scroll.watch(PAGE);
+  const source = sent.find(
+    ({ method }) => method === "Page.addScriptToEvaluateOnNewDocument",
+  )?.params["source"];
+  if (typeof source !== "string") throw new Error("expected the page script");
+  return source;
+}
+
+interface Place {
+  readonly x: number;
+  readonly y: number;
+}
+
+interface PageEvent {
+  readonly isTrusted: boolean;
+  readonly pointerType: string;
+  readonly touches: ReadonlyArray<{
+    readonly clientX: number;
+    readonly clientY: number;
+  }>;
+  readonly target: unknown;
+  readonly composedPath: () => readonly unknown[];
+}
+
+const EVENT: PageEvent = {
+  isTrusted: true,
+  pointerType: "touch",
+  touches: [],
+  target: null,
+  composedPath: () => [],
+};
+
+class Listeners {
+  private readonly byType = new Map<
+    string,
+    Array<(event: PageEvent) => void>
+  >();
+
+  readonly addEventListener = (
+    type: string,
+    listener: (event: PageEvent) => void,
+  ): void => {
+    this.byType.set(type, [...(this.byType.get(type) ?? []), listener]);
+  };
+
+  emit(type: string, event: PageEvent): void {
+    for (const listener of this.byType.get(type) ?? []) listener(event);
+  }
+}
+
+class FakeShadowRoot extends Listeners {}
+
+class FakeElement {
+  scrollLeft = 100;
+  scrollTop = 100;
+  overflowX = "auto";
+  overflowY = "auto";
+
+  constructor(private readonly holdsFrame: boolean) {}
+
+  querySelector(selector: string): object | null {
+    return this.holdsFrame && selector === "iframe, frame" ? {} : null;
+  }
+}
+
+const box = () => new FakeElement(false);
+
+/** A document with `frames` frames in it, which ran the script `runs` times. */
+function embeddedPage(frames: number, runs: number) {
+  const reports: string[] = [];
+  const window = new Listeners();
+  const document = {};
+  const context = {
+    [BINDING]: (payload: string) => reports.push(payload),
+    addEventListener: window.addEventListener,
+    Element: FakeElement,
+    getComputedStyle: (node: FakeElement) => node,
+    ShadowRoot: FakeShadowRoot,
+    document,
+    length: frames,
+    scrollX: 100,
+    scrollY: 100,
+  };
+  const source = pageScript();
+  for (let run = 0; run < runs; run += 1) runInNewContext(source, context);
+  const emit = (type: string, event: Partial<PageEvent>): void =>
+    window.emit(type, { ...EVENT, ...event });
+  const finger = ({ x, y }: Place) => [{ clientX: 200 + x, clientY: 200 + y }];
+  /** A finger lands on `path` and goes `way`. */
+  const swipe = (path: readonly unknown[], way: Place): void => {
+    emit("touchstart", {
+      touches: finger({ x: 0, y: 0 }),
+      composedPath: () => path,
+    });
+    emit("touchmove", { touches: finger(way) });
+  };
+  /** `node` scrolls by `by`, and says so. */
+  const scroll = (node: unknown, by: Place): void => {
+    if (node instanceof FakeElement) {
+      node.scrollLeft += by.x;
+      node.scrollTop += by.y;
+    } else {
+      context.scrollX += by.x;
+      context.scrollY += by.y;
+    }
+    emit("scroll", { target: node });
+  };
+  return { reports, document, emit, finger, swipe, scroll };
+}
+
+const UP = { x: 0, y: -50 };
+/** Where a scroll under a finger going up goes. */
+const ON = { x: 0, y: 20 };
+
+describe("the script of an embedded page", () => {
+  // A finger going up mostly moves along y, one going left along x.
+  it.each([
+    {
+      what: "a box, against a finger going up, that hides only sideways",
+      way: UP,
+      by: ON,
+      hidden: "overflowX",
+    },
+    {
+      what: "a box, against a finger going left, that hides only up and down",
+      way: { x: -50, y: 10 },
+      by: { x: 20, y: 0 },
+      hidden: "overflowY",
+    },
+  ] as const)("reports a scroll of $what", ({ way, by, hidden }) => {
+    const page = embeddedPage(0, 1);
+    const scroller = box();
+    scroller[hidden] = "hidden";
+    page.swipe([scroller, page.document], way);
+
+    page.scroll(scroller, by);
+
+    expect(page.reports).toEqual(["landed", "scroll"]);
+  });
+
+  it("reports a scroll of its document against the finger", () => {
+    const page = embeddedPage(0, 1);
+    page.swipe([box(), page.document], UP);
+
+    page.scroll(page.document, ON);
+
+    expect(page.reports).toEqual(["landed", "scroll"]);
+  });
+
+  it.each([
+    {
+      what: "that moves with the finger",
+      way: UP,
+      by: { x: 0, y: -20 },
+      hidden: null,
+    },
+    {
+      what: "that goes sideways under a finger going up",
+      way: { x: -10, y: -50 },
+      by: { x: 20, y: 0 },
+      hidden: null,
+    },
+    {
+      what: "that hides what overflows up and down",
+      way: UP,
+      by: ON,
+      hidden: "overflowY",
+    },
+    {
+      what: "that hides what overflows sideways",
+      way: { x: -50, y: 10 },
+      by: { x: 20, y: 0 },
+      hidden: "overflowX",
+    },
+  ] as const)("reports no scroll of a box $what", ({ way, by, hidden }) => {
+    const page = embeddedPage(0, 1);
+    const scroller = box();
+    if (hidden !== null) scroller[hidden] = "hidden";
+    page.swipe([scroller, page.document], way);
+
+    page.scroll(scroller, by);
+
+    expect(page.reports).toEqual(["landed"]);
+  });
+
+  it("reports no scroll of a box beside the finger", () => {
+    const page = embeddedPage(1, 1);
+    page.swipe([box(), page.document], UP);
+
+    page.scroll(new FakeElement(true), ON);
+
+    expect(page.reports).toEqual(["landed"]);
+  });
+
+  it.each([
+    { what: "its document with a frame in it", frames: 1, holds: null, n: 1 },
+    { what: "its document without frames", frames: 0, holds: null, n: 0 },
+    { what: "a box that contains a frame", frames: 1, holds: true, n: 1 },
+    { what: "a box that contains none", frames: 1, holds: false, n: 0 },
+  ])(
+    "without a finger of its own, reports $n scrolls of $what",
+    ({ frames, holds, n }) => {
+      const page = embeddedPage(frames, 1);
+
+      page.scroll(holds === null ? page.document : new FakeElement(holds), ON);
+
+      expect(page.reports).toHaveLength(n);
+    },
+  );
+
+  it("keeps to the first finger when a second one lands", () => {
+    const page = embeddedPage(0, 1);
+    const scroller = box();
+    page.swipe([scroller], UP);
+    page.emit("touchstart", {
+      touches: [...page.finger(UP), ...page.finger(ON)],
+      composedPath: () => [box()],
+    });
+
+    page.scroll(scroller, ON);
+
+    expect(page.reports).toEqual(["landed", "scroll"]);
+  });
+
+  it.each(["touchend", "touchcancel"])(
+    "has its finger until a %s leaves none",
+    (type) => {
+      const page = embeddedPage(0, 1);
+      const [first, second] = [box(), box()];
+      page.swipe([first, second], UP);
+
+      page.emit(type, { touches: page.finger(UP) });
+      page.scroll(first, ON);
+      page.emit("scrollend", {});
+      page.emit(type, { touches: [] });
+      page.scroll(second, ON);
+
+      expect(page.reports).toEqual(["landed", "scroll"]);
+    },
+  );
+
+  it("takes only real touch events", () => {
+    const page = embeddedPage(0, 1);
+    const scroller = box();
+    page.emit("touchstart", {
+      isTrusted: false,
+      touches: page.finger(UP),
+      composedPath: () => [scroller],
+    });
+    page.emit("pointercancel", { isTrusted: false });
+    page.emit("pointercancel", { pointerType: "mouse" });
+    expect(page.reports).toEqual([]);
+
+    page.swipe([scroller], UP);
+    page.emit("touchmove", {
+      isTrusted: false,
+      touches: page.finger({ x: 0, y: 50 }),
+    });
+    page.emit("touchend", { isTrusted: false });
+    page.emit("touchcancel", { isTrusted: false });
+    page.scroll(scroller, ON);
+    page.emit("pointercancel", {});
+
+    expect(page.reports).toEqual(["landed", "scroll", "taken"]);
+  });
+
+  it("reports a scroll once, and again after it ended, a finger was taken or one landed", () => {
+    const page = embeddedPage(0, 1);
+    const scroller = box();
+    page.swipe([scroller], UP);
+
+    page.scroll(scroller, ON);
+    page.scroll(scroller, ON);
+    page.emit("scrollend", {});
+    page.scroll(scroller, ON);
+    page.emit("pointercancel", {});
+    page.scroll(scroller, ON);
+    page.emit("touchend", {});
+    page.swipe([scroller], UP);
+    page.scroll(scroller, ON);
+
+    expect(page.reports).toEqual([
+      "landed",
+      "scroll",
+      "scroll",
+      "taken",
+      "scroll",
+      "landed",
+      "scroll",
+    ]);
+  });
+
+  // Either the way it had when taken or the latest one.
+  it.each([
+    {
+      what: "went when it was taken, though a later move puts it back",
+      taken: UP,
+      latest: { x: 0, y: 0 },
+    },
+    {
+      what: "turned to after it was taken",
+      taken: { x: 0, y: 50 },
+      latest: UP,
+    },
+  ])("reports a scroll against the way a finger $what", ({ taken, latest }) => {
+    const page = embeddedPage(0, 1);
+    const scroller = box();
+    page.swipe([scroller, page.document], taken);
+    page.emit("pointercancel", {});
+    page.emit("touchmove", { touches: page.finger(latest) });
+
+    page.scroll(scroller, ON);
+
+    expect(page.reports).toEqual(["landed", "taken", "scroll"]);
+  });
+
+  it("hears a scroll inside a shadow root the finger went down in", () => {
+    const page = embeddedPage(0, 1);
+    const scroller = box();
+    const root = new FakeShadowRoot();
+    page.swipe([scroller, root, box(), page.document], UP);
+
+    scroller.scrollTop += ON.y;
+    root.emit("scroll", { ...EVENT, target: scroller });
+
+    expect(page.reports).toEqual(["landed", "scroll"]);
+  });
+
+  it("listens once when it runs twice in a document", () => {
+    const page = embeddedPage(0, 2);
+
+    page.swipe([], UP);
+    page.emit("pointercancel", {});
+
+    expect(page.reports).toEqual(["landed", "taken"]);
+  });
+});
