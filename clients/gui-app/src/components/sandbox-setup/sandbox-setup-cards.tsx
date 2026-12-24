@@ -9,8 +9,13 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import type { SandboxSetupRefusal } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
 import type { SandboxSetupRepository } from "./sandbox-setup-account";
-import { setupErrorText } from "./sandbox-setup-error-text";
+import {
+  setupErrorText,
+  setupNotDoneText,
+  setupRefusalReason,
+} from "./sandbox-setup-error-text";
 import {
   SandboxSetupVersionBadge,
   SandboxSetupWorking,
@@ -22,6 +27,15 @@ export function SandboxSetupError(props: {
   return (
     <p role="alert" className="text-ui-sm text-destructive">
       {setupErrorText[props.operation]}
+    </p>
+  );
+}
+
+export function SandboxSetupRefused(props: SandboxSetupRefusal) {
+  return (
+    <p role="alert" className="text-ui-xs">
+      <span className="text-destructive">{setupNotDoneText[props.action]}</span>{" "}
+      {setupRefusalReason(props.code)} Nothing changed.
     </p>
   );
 }

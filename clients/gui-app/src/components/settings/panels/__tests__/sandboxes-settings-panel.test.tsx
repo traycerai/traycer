@@ -4797,6 +4797,7 @@ describe("<SandboxesSettingsPanel />", () => {
               script: PERSONAL_SCRIPT,
               needsSecrets: false,
               repositories: [],
+              repositoryVersions: [],
               card: {
                 summary: "",
                 installed: [],

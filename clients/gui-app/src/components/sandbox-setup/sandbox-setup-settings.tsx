@@ -308,20 +308,23 @@ function SettingsReview(props: {
         if (!open) props.onClose();
       }}
     >
-      <DialogContent aria-describedby={undefined}>
+      <DialogContent aria-describedby={undefined} className="flex flex-col">
         <DialogHeader>
           <DialogTitle>Review</DialogTitle>
         </DialogHeader>
-        <SandboxSetupProposalCard
-          environmentId={environmentId}
-          versionId={props.entry.versionId}
-          repositories={props.entry.repositories}
-          source={{
-            kind: "review",
-            settings: props.settings,
-            onDecided: props.onClose,
-          }}
-        />
+        {/* The card pins to its scroller, inside the dialog's padding. */}
+        <div className="min-h-0 overflow-y-auto">
+          <SandboxSetupProposalCard
+            environmentId={environmentId}
+            versionId={props.entry.versionId}
+            repositories={props.entry.repositories}
+            source={{
+              kind: "review",
+              settings: props.settings,
+              onDecided: props.onClose,
+            }}
+          />
+        </div>
       </DialogContent>
     </Dialog>
   );

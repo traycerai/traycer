@@ -354,6 +354,7 @@ vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-actions", () => ({
     pendingAction: undefined,
     isError: false,
     data: undefined,
+    refusal: null,
   }),
 }));
 
@@ -1318,8 +1319,10 @@ describe("sandbox setup task transcript projection", () => {
       </TestRouterProvider>,
     );
 
-    expect(await screen.findByText("The setup changed")).toBeTruthy();
-    fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+    expect(await screen.findByText("Setup changed")).toBeTruthy();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Ask the bot to update" }),
+    );
 
     const draftId = useLandingDraftStore.getState().activeDraftId;
     if (draftId === null) throw new Error("expected Update to open a draft");
@@ -1392,7 +1395,7 @@ describe("sandbox setup task transcript projection", () => {
         </QueryClientProvider>
       </TestRouterProvider>,
     );
-    await screen.findByText("The setup changed");
+    await screen.findByText("Setup changed");
     const title = screen.getByText(/^Setup for/);
     // Ordinary transcript text after the card, which find should reach.
     const control = document.createElement("p");
@@ -1483,6 +1486,9 @@ describe("sandbox setup task transcript projection", () => {
       </TestRouterProvider>,
     );
 
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Setup saved/ }),
+    );
     const fixButton = await screen.findByRole("button", {
       name: "Fix with an agent",
     });
@@ -1729,6 +1735,7 @@ function outOfDateProposalRead(): SandboxSetupProposalRead {
         script: "#!/bin/sh\necho proposed\n",
         needsSecrets: false,
         repositories,
+        repositoryVersions: [],
         card: {
           summary: "Install tools",
           installed: [],

@@ -157,10 +157,11 @@ describe("readSandboxSetupVersion reads fields it does not know", () => {
       script: "npm ci",
       needsSecrets: false,
       repositories: [{ owner: "org", repo: "first" }],
+      repositoryVersions: [],
       card: {
         summary: "Install",
         installed: [],
-        checks: [{ name: "node --version", outcome: "passed" }],
+        checks: [{ name: "node --version", outcome: "passed", detail: null }],
         toCommit: [],
         updates: [],
         downloadUrls: [],
@@ -204,7 +205,7 @@ describe("readSandboxSetupVersion reads fields it does not know", () => {
     if (version === undefined || !("content" in version))
       throw new Error("expected a version view");
     expect(version.content.card.checks).toEqual([
-      { name: "node --version", outcome: "warned" },
+      { name: "node --version", outcome: "warned", detail: null },
     ]);
   });
 
