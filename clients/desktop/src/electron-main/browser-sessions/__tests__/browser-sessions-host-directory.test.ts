@@ -13,7 +13,10 @@ import {
   pqKeyWire,
   staticKeyHex,
 } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
-import { createBrowserSessionsHostDirectory } from "../browser-sessions-transport";
+import {
+  createBrowserSessionsHostDirectory,
+  type BrowserSessionsHostDirectory,
+} from "../browser-sessions-transport";
 import { hostListResultForOwner } from "./browser-sessions-stream-fixture";
 
 /**
@@ -872,6 +875,89 @@ describe("main resolves the browser.sessions host itself", () => {
       expect(directory.peek("host-1")).toBeNull();
       expect(notified).toHaveBeenCalledTimes(1);
       stop();
+    });
+  });
+
+  describe("the machines the last registry read named", () => {
+    function directoryOver(
+      reads: ReadonlyArray<HostListFetchResult>,
+    ): BrowserSessionsHostDirectory {
+      let read = 0;
+      return createBrowserSessionsHostDirectory({
+        authnBaseUrl: () => "https://authn.test",
+        relayBaseUrl: "wss://relay.test/attach",
+        localHost: () => null,
+        bearerToken: () => "bearer",
+        listRegisteredHosts: vi.fn(() =>
+          Promise.resolve(reads[Math.min(read++, reads.length - 1)]),
+        ),
+        now: () => now,
+      });
+    }
+
+    function bothHosts(): HostListFetchResult {
+      const [first, second] = [
+        remoteResponse("host-1"),
+        remoteResponse("host-2"),
+      ].map((result) => (result.kind === "ok" ? result.response.hosts : []));
+      return {
+        kind: "ok",
+        response: { hosts: [...(first ?? []), ...(second ?? [])] },
+      };
+    }
+
+    it("is null before a read", () => {
+      expect(
+        directoryOver([remoteResponse("host-1")]).listedHostIds(),
+      ).toBeNull();
+    });
+
+    it("names a machine whose key is blocked, and is a new set for each read", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const directory = directoryOver([remoteResponse("host-1"), bothHosts()]);
+      const stop = directory.subscribe(() => undefined);
+      await directory.resolve("host-1");
+      const first = directory.listedHostIds();
+      applyHostPqKeySignal({
+        kind: "held",
+        hostId: "host-1",
+        publicKey: ROW_S,
+        pqPublicKey: pqKeyWire("browser-directory-held"),
+      });
+
+      directory.invalidate("host-1");
+      expect(await directory.resolve("host-1")).toBeNull();
+
+      expect(directory.peek("host-1")).toBeNull();
+      expect(directory.listedHostIds()).toEqual(new Set(["host-1", "host-2"]));
+      expect(directory.listedHostIds()).not.toBe(first);
+      expect(first).toEqual(new Set(["host-1"]));
+      stop();
+    });
+
+    it("keeps the last answer after a read that failed", async () => {
+      const directory = directoryOver([
+        remoteResponse("host-1"),
+        { kind: "network-error" },
+      ]);
+      await directory.resolve("host-1");
+      const answered = directory.listedHostIds();
+
+      directory.invalidate("host-1");
+      await directory.resolve("host-1");
+
+      expect(answered).toEqual(new Set(["host-1"]));
+      expect(directory.listedHostIds()).toBe(answered);
+    });
+
+    it("is null again after a reset", async () => {
+      const directory = directoryOver([remoteResponse("host-1")]);
+      await directory.resolve("host-1");
+      expect(directory.listedHostIds()).not.toBeNull();
+
+      directory.reset();
+
+      expect(directory.listedHostIds()).toBeNull();
     });
   });
 

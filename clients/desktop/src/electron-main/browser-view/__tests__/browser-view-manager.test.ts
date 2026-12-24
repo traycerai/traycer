@@ -119,6 +119,8 @@ const confirmAndLaunchExternalSchemeMock = vi.hoisted(() =>
  * partition being cleared.
  */
 const remoteSessions = vi.hoisted(() => new Set<object>());
+/** Sessions of a via-home partition whose certificate main has not read. */
+const sessionsWithoutTrustAnchor = vi.hoisted(() => new Set<object>());
 vi.mock("../remote-network/remote-networks", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../remote-network/remote-networks")>();
@@ -127,6 +129,8 @@ vi.mock("../remote-network/remote-networks", async (importOriginal) => {
     isRemotePartitionSession: (candidate: object): boolean =>
       remoteSessions.has(candidate) ||
       actual.isRemotePartitionSession(candidate),
+    partitionSessionLacksTrustAnchor: (candidate: object): boolean =>
+      sessionsWithoutTrustAnchor.has(candidate),
   };
 });
 const partitionReleaseGates = vi.hoisted(
@@ -6958,6 +6962,87 @@ describe("BrowserViewManager native tab lifecycle", () => {
       }),
     ).toBe(true);
   });
+
+  it.each<[string, boolean, string, boolean]>([
+    [
+      "an unknown authority in a partition whose certificate is unread",
+      true,
+      "net::ERR_CERT_AUTHORITY_INVALID",
+      false,
+    ],
+    [
+      "another certificate error in that partition",
+      true,
+      "net::ERR_CERT_DATE_INVALID",
+      true,
+    ],
+    [
+      "an unknown authority once the certificate was read",
+      false,
+      "net::ERR_CERT_AUTHORITY_INVALID",
+      true,
+    ],
+  ])(
+    "offers to trust a certificate, or not, for %s",
+    async (_label, unread, error, offered) => {
+      const harness = createHarness();
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        "https://example.com/",
+      );
+      if (unread) sessionsWithoutTrustAnchor.add(view.session);
+      const load = Promise.withResolvers<void>();
+      view.nextLoadURLDeferred = load;
+      await harness.manager.controlElectronTab("window-1", {
+        ...capability,
+        action: { kind: "navigate", url: "https://covered.example/" },
+        origin: "tileChrome",
+      });
+
+      harness.emitCertificateError({
+        webContentsId: view.id,
+        certificateErrorId: "certificate-1",
+        url: "https://covered.example/",
+        hostname: "covered.example",
+        error,
+        fingerprint: "fingerprint",
+        subject: "subject",
+        issuer: "issuer",
+      });
+      view.emit(
+        "did-fail-provisional-load",
+        {},
+        -202,
+        "ERR_CERT_AUTHORITY_INVALID",
+        "https://covered.example/",
+        true,
+      );
+      load.reject(new Error("ERR_CERT_AUTHORITY_INVALID"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(harness.certificateErrors).toHaveLength(offered ? 1 : 0);
+      expect(
+        harness.manager.canTrustCertificateError("window-1", {
+          ...BASE_TILE_KEY,
+          certificateErrorId: "certificate-1",
+        }),
+      ).toBe(offered);
+      const last = harness.nativeTabStatuses.at(-1);
+      if (offered) {
+        expect(last).toMatchObject({
+          status: "dead",
+          reason: BROWSER_VIEW_CERTIFICATE_ERROR_REASON,
+        });
+      } else {
+        expect(last).toMatchObject({
+          status: "ready",
+          reason: "This page did not load (ERR_CERT_AUTHORITY_INVALID)",
+        });
+      }
+    },
+  );
 
   it("starts PiP on an unbound guest without a compositor window", async () => {
     const harness = createHarness();
