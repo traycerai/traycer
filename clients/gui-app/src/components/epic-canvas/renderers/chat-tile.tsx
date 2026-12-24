@@ -721,6 +721,7 @@ import {
   useReopenRefusedChat,
 } from "./use-reopen-refused-chat";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
+import { useRefuseHeldAct } from "@/components/epic-canvas/surface-host/surface-hold";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { chatTileCatalogActivity } from "./chat-tile-surface-activity";
 import {
@@ -6017,11 +6018,13 @@ function useChatTileSessionViewModel(
     },
     [chatActions],
   );
+  const refuseHeldAct = useRefuseHeldAct();
   const handleInterviewAnswer = useCallback(
     (blockId: string, answers: ReadonlyArray<InterviewAnswer>) => {
+      if (refuseHeldAct()) return null;
       return chatActions.interviewAnswer(blockId, answers);
     },
-    [chatActions],
+    [chatActions, refuseHeldAct],
   );
   const handleInterviewSkip = useCallback(
     (
@@ -6029,9 +6032,10 @@ function useChatTileSessionViewModel(
       reason: string,
       draftAnswers: ReadonlyArray<InterviewAnswer> | undefined,
     ) => {
+      if (refuseHeldAct()) return null;
       return chatActions.interviewSkip(blockId, reason, draftAnswers);
     },
-    [chatActions],
+    [chatActions, refuseHeldAct],
   );
   const setupCardShown = useMemo(
     () => transcriptShowsSetupCard(renderedMessages),

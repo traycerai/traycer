@@ -1166,7 +1166,7 @@ export function LowerDockRowFixture(): ReactElement {
                 liveRouteMatches
                 livePresented
                 maySettle
-                liveReadOnly={false}
+                sessionHold="none"
                 composing={false}
               >
                 <RestoredChatComposerSnapshot

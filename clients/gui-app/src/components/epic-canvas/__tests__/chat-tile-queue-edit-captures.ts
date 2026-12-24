@@ -4,6 +4,7 @@
  */
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
+  ChatComposerProps,
   ChatComposerSideChatInput,
   ChatComposerSubmitInput,
 } from "@/components/chat/composer/chat-composer";
@@ -42,11 +43,13 @@ export const submitCapture: {
   onSideChat:
     | ((input: ChatComposerSideChatInput) => boolean | Promise<boolean>)
     | null;
+  onSettingsChange: ChatComposerProps["onSettingsChange"];
   mentionRoots: ReadonlyArray<string> | null;
   runWorkingDirectory: string | null;
 } = {
   onSubmitMessage: null,
   onSideChat: null,
+  onSettingsChange: null,
   mentionRoots: [],
   runWorkingDirectory: null,
 };

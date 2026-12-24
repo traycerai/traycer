@@ -24,6 +24,7 @@ import {
   hostState,
   LOCAL_PICK,
   pickInEdit,
+  QUEUED_SETTINGS,
   queueEditFrames,
   renderChatTile,
   resetQueueEditTileTest,
@@ -137,6 +138,25 @@ describe("host access verdicts on a live tile", () => {
 
     expect(sendBox()).not.toBeNull();
     expect(screen.queryByText(UPDATING_NOTICE)).toBeNull();
+  });
+
+  it("sends a permission mode picked while the task's session is made again to the running turn", async () => {
+    hostState.turnRunning = true;
+    const tile = renderChatTile();
+    await screen.findByRole("textbox");
+    hostState.actsHeld = true;
+    act(() => tile.rerender());
+    act(() =>
+      submitCapture.onSettingsChange?.(
+        { ...QUEUED_SETTINGS, permissionMode: "full_access" },
+        true,
+        null,
+      ),
+    );
+
+    expect(chatHarness.sent).toMatchObject([
+      { kind: "activePermissionModeUpdate", permissionMode: "full_access" },
+    ]);
   });
 
   it("shows unchecked notice and Report issue without Try again on unchecked-no-evidence, and reports as the tile kind", async () => {

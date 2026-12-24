@@ -104,7 +104,7 @@ describe("a new task's opening box", () => {
               environment={null}
               presented
               focused
-              composing={false}
+              sessionHold="none"
             >
               {null}
             </OpeningChatRecordDock>

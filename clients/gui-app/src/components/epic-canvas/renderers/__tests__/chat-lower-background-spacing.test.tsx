@@ -526,7 +526,7 @@ describe("composer top-corner join under the dock frame", () => {
         liveRouteMatches
         livePresented
         maySettle
-        liveReadOnly={false}
+        sessionHold="none"
         composing={false}
       >
         <ComposerStartupTileContext value={tile}>

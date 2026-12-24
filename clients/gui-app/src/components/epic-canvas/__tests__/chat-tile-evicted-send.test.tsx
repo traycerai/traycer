@@ -50,7 +50,10 @@ import {
 } from "./chat-tile-evicted-send-support";
 import type { Mounted } from "./chat-tile-evicted-send-support";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import { setEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
+import {
+  evictedTileHold,
+  setEvictedTilePaneVisible,
+} from "./chat-tile-evicted-send-pane-visibility-state";
 
 /**
  * A message to a chat its host dropped the records of, through the real tile:
@@ -313,6 +316,33 @@ describe("a message sent to a chat the pool serves because its host dropped the 
       expect(sendFramesOf(streams[1])).toHaveLength(1);
     });
     expect(textInContent(sendFramesOf(streams[1])[0].content)).toBe(FIRST_TEXT);
+  });
+
+  it("goes out by itself while the task's session is made again", async () => {
+    await mountOnThePool(POOL_VIEWER_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
+    putInComposer(FIRST_TEXT);
+    clickSend();
+    await waitFor(() => {
+      expect(hydrates).toHaveLength(1);
+    });
+    act(() => evictedTileHold.setState({ hold: "acts" }));
+
+    await answerHydrate(0);
+    await waitFor(() => {
+      expect(streams).toHaveLength(2);
+    });
+    openStream(
+      streams[1],
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await waitFor(() => {
+      expect(sendFramesOf(streams[1])).toHaveLength(1);
+    });
+    expect(textInContent(sendFramesOf(streams[1])[0].content)).toBe(FIRST_TEXT);
+    expect(composerDraftIsEmpty(CHAT_ADDRESS)).toBe(true);
+    expect(toast.getToasts()).toHaveLength(0);
   });
 
   async function parkQueuedSendBeforeHydration(): Promise<void> {

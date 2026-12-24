@@ -109,6 +109,10 @@ import {
   steerHintIsActive,
   type ChatComposerSubmitSource,
 } from "@/lib/chats/resolve-steer-submit";
+import {
+  heldActHint,
+  SurfaceHoldContext,
+} from "@/components/epic-canvas/surface-host/surface-hold";
 import { resolveComposerTopBannerKind } from "./chat-composer-top-banner";
 import { COMPOSER_COLUMN_CLASS, composerFrame } from "./composer-frame";
 import { ChatComposerFallbackBanners } from "@/components/chat/fallback/chat-composer-fallback-banners";
@@ -258,7 +262,7 @@ export interface ChatComposerProps {
    * toast, or on Send's own tooltip, which a tap on Send then opens too.
    */
   readonly sendDisabledNotice: "toast" | "tooltip";
-  /** The confirmed host-bound dock is inert while the task changes hosts. */
+  /** Send waits, and looks as it did, while the task's session is made again. */
   readonly inertForHostChange?: boolean;
   readonly restoredDraft?: RestoredChatDraft | undefined;
   readonly mentionRoots: ReadonlyArray<string> | null;
@@ -1101,18 +1105,24 @@ function ChatComposerImpl(props: ChatComposerProps) {
       restingSandbox,
       remedies: boundSandboxRemedies,
     });
-  const { sendBlocked, sendBlockedHint, dispatchBlocked, fallbackCanAct } =
-    resolveSendBlock({
-      inertForHostChange: props.inertForHostChange,
-      workspaceDisabledHint: workspaceAvailability.disabledHint,
-      profileMissing: reauthGate.reason === "profile_missing",
-      packPreparingHint: agentRunGate.hint,
-      packBlocked: agentRunGate.blocked,
-      profileDisabled: profileEligibility.disabled,
-      defaultAccountReady,
-      sendDisabled,
-      sendDisabledHint,
-    });
+  const {
+    sendBlocked,
+    sendBlockedHint,
+    dispatchBlocked,
+    dispatchBlockedHint,
+    fallbackCanAct,
+  } = resolveSendBlock({
+    inertForHostChange: props.inertForHostChange,
+    heldHint: heldActHint(use(SurfaceHoldContext)),
+    workspaceDisabledHint: workspaceAvailability.disabledHint,
+    profileMissing: reauthGate.reason === "profile_missing",
+    packPreparingHint: agentRunGate.hint,
+    packBlocked: agentRunGate.blocked,
+    profileDisabled: profileEligibility.disabled,
+    defaultAccountReady,
+    sendDisabled,
+    sendDisabledHint,
+  });
   // ONE value for both readers: the chain's `rateLimitVisible` below and the
   // return banner, which OUTRANKS the advisory in that chain and so absorbs
   // its sentence rather than silencing it (MF09). Withheld while the
@@ -1369,7 +1379,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
       getActiveTurnForSteer,
       hasPendingApprovals,
       sendDisabled: dispatchBlocked,
-      sendDisabledHint: sendBlockedHint,
+      sendDisabledHint: dispatchBlockedHint,
       sendNoticeRef: sendNotice,
       workspaceBlocked,
       imagesUnsupported,
@@ -2027,6 +2037,7 @@ interface CanSubmitDraftArgs {
  */
 function resolveSendBlock(args: {
   readonly inertForHostChange: boolean | undefined;
+  readonly heldHint: string | null;
   readonly workspaceDisabledHint: string | null;
   readonly profileMissing: boolean;
   readonly packPreparingHint: string | null;
@@ -2039,6 +2050,8 @@ function resolveSendBlock(args: {
   readonly sendBlocked: boolean;
   readonly sendBlockedHint: string | null;
   readonly dispatchBlocked: boolean;
+  /** What a refused Enter says. Send keeps its look, so it is not Send's. */
+  readonly dispatchBlockedHint: string | null;
   readonly fallbackCanAct: boolean;
 } {
   const sendBlocked =
@@ -2047,10 +2060,14 @@ function resolveSendBlock(args: {
     args.profileDisabled ||
     args.profileMissing ||
     args.packBlocked;
+  const sendBlockedHint = resolveSendBlockedHint(args);
   return {
     sendBlocked,
-    sendBlockedHint: resolveSendBlockedHint(args),
+    sendBlockedHint,
     dispatchBlocked: sendBlocked || args.inertForHostChange === true,
+    dispatchBlockedHint:
+      sendBlockedHint ??
+      (args.inertForHostChange === true ? args.heldHint : null),
     fallbackCanAct:
       args.inertForHostChange !== true &&
       fallbackControlsCanAct(args.sendDisabled),

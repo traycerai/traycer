@@ -50,9 +50,15 @@ import {
   Suspense,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { cn } from "@/lib/utils";
 import { useMessageBoxOnlyGuard } from "@/components/epic-tabs/task-create-pending";
+import {
+  SurfaceHoldContext,
+  useSurfaceHold,
+  type SurfaceHold,
+} from "@/components/epic-canvas/surface-host/surface-hold";
 import { HostedTileBodyBoundary } from "@/components/epic-canvas/surface-host/hosted-tile-body-boundary";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
 import {
@@ -314,9 +320,6 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
     [instanceId],
   );
   const environment = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  // A read-only session makes the record inert, and an inert ancestor ends
-  // the input method's composition in the message box (Chromium moves focus
-  // out with no blur): the word in it waits as the tile's other swaps do.
   const composing = useChatTileComposing(instanceId);
   const elementRef = useRef<HTMLDivElement | null>(null);
   // A paint hold (`holdTileSurfacePaint`) is mirrored onto the element as
@@ -416,19 +419,18 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
   }, [visible]);
 
   const messageBoxOnly = useMessageBoxOnlyGuard(viewTabIdOf(environment));
+  const { sessionHold, held } = useRecordHold(
+    environment,
+    composing,
+    visible && restored === null && opening === null,
+    elementRef,
+  );
 
   return (
     <div
       ref={elementRef}
       aria-hidden={!visible}
-      inert={
-        !visible ||
-        heldReadOnly(
-          environment,
-          restored === null && opening === null,
-          composing,
-        )
-      }
+      inert={!visible || held.inert}
       onFocusCapture={messageBoxOnly.onFocusCapture}
       className={cn(
         "absolute left-0 top-0 overflow-hidden",
@@ -451,6 +453,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
         // released.
         "data-[paint-held]:opacity-0",
         messageBoxOnly.className,
+        held.className,
       )}
       data-testid={`stable-tile-surface-record-${instanceId}`}
       {...{ [HOSTED_TILE_INSTANCE_ID_ATTRIBUTE]: instanceId }}
@@ -464,37 +467,45 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
         : {})}
     >
       {canMountBody && (environment !== null || ownsDock) ? (
-        <HostedTileRecordBody
-          instanceId={instanceId}
-          environment={environment}
-          restored={restored}
-          onRestoreSettled={props.onRestoreSettled}
-          restoreRequested={props.restored !== null}
-          ownsDock={ownsDock}
-          opening={opening}
-          presented={presented}
-          restoreFocused={restoreFocused}
-          restoreMayConfirm={restoreMayConfirm}
-          composing={composing}
-          appliedRectHasArea={appliedRectHasArea}
-          renderBody={props.renderBody}
-        />
+        <SurfaceHoldContext value={sessionHold}>
+          <HostedTileRecordBody
+            instanceId={instanceId}
+            environment={environment}
+            restored={restored}
+            onRestoreSettled={props.onRestoreSettled}
+            restoreRequested={props.restored !== null}
+            ownsDock={ownsDock}
+            opening={opening}
+            presented={presented}
+            restoreFocused={restoreFocused}
+            restoreMayConfirm={restoreMayConfirm}
+            sessionHold={sessionHold}
+            composing={composing}
+            appliedRectHasArea={appliedRectHasArea}
+            renderBody={props.renderBody}
+          />
+        </SurfaceHoldContext>
       ) : null}
     </div>
   );
 });
 
 /**
- * A read-only session makes the record inert, a word being composed first
- * finishing. Not while the record's dock holds the box for a restored draft
- * or a new task's opening: the dock and the body each go inert themselves.
+ * What the task's session holds in a record. The record's own element is held
+ * only while it is `undocked`: a dock that has the box for a restored draft or
+ * a new task's opening, and the body above it, are each held themselves.
  */
-function heldReadOnly(
-  environment: TileSurfaceEnvironment,
-  undocked: boolean,
+function useRecordHold(
+  environment: TileSurfaceEnvironment | null,
   composing: boolean,
-): boolean {
-  return undocked && environment?.presentation.readOnly === true && !composing;
+  undocked: boolean,
+  elementRef: RefObject<HTMLElement | null>,
+) {
+  const asked = environment?.presentation.hold ?? "none";
+  // A word being composed finishes first: an inert field ends it.
+  const sessionHold = asked === "all" && composing ? "acts" : asked;
+  const held = useSurfaceHold(undocked ? sessionHold : "none", elementRef);
+  return { sessionHold, held };
 }
 
 function useRecordRestoredDraft(
@@ -573,6 +584,7 @@ interface HostedTileRecordBodyProps {
   readonly presented: boolean;
   readonly restoreFocused: boolean;
   readonly restoreMayConfirm: boolean;
+  readonly sessionHold: SurfaceHold;
   readonly composing: boolean;
   readonly appliedRectHasArea: () => boolean;
   readonly renderBody: StableTileSurfaceHostProps["renderRecordBody"];
@@ -670,13 +682,8 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
   // The record chose its placement before the live body mounted. Keep that
   // body's tree position even when the restored draft loses its binding.
   if (!ownsDock && opening === null) return body;
-  const readOnly = environment?.presentation.readOnly === true;
-  const inert = !presented || (readOnly && !props.composing);
   const surface = (
-    <div
-      className={cn("relative h-full min-h-0", !presented && "invisible")}
-      inert={inert}
-    >
+    <DockedRecordSurface presented={presented} sessionHold={props.sessionHold}>
       {body}
       {opening === null || liveTranscript === "shown" ? null : (
         <OpeningChatTranscript
@@ -684,7 +691,7 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
           liveDrawn={liveTranscript === "mounted"}
         />
       )}
-    </div>
+    </DockedRecordSurface>
   );
   // A dock whose chat is not presented is hidden, though it keeps its box:
   // what asks whether the chat is shown (a message box taking a drop, a
@@ -702,7 +709,7 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
                   environment={environment}
                   presented={presented}
                   focused={dock.activity.focused}
-                  composing={props.composing}
+                  sessionHold={props.sessionHold}
                 >
                   {surface}
                 </OpeningChatRecordDock>
@@ -713,7 +720,7 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
                   liveRouteMatches={dock.liveRouteMatches}
                   livePresented={presented}
                   maySettle={props.restoreMayConfirm}
-                  liveReadOnly={readOnly}
+                  sessionHold={props.sessionHold}
                   composing={props.composing}
                   onSettled={onRestoreSettled}
                 >
@@ -725,5 +732,31 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
         </PaneFocusProbeContext>
       </PaneSurfaceActivityContext>
     </PaneVisibilityContext>
+  );
+}
+
+/** What a record with a dock draws above it: the live body, or its opening. */
+function DockedRecordSurface(props: {
+  readonly presented: boolean;
+  readonly sessionHold: SurfaceHold;
+  readonly children: ReactNode;
+}): ReactNode {
+  const elementRef = useRef<HTMLDivElement | null>(null);
+  const held = useSurfaceHold(
+    props.presented ? props.sessionHold : "none",
+    elementRef,
+  );
+  return (
+    <div
+      ref={elementRef}
+      className={cn(
+        "relative h-full min-h-0",
+        !props.presented && "invisible",
+        held.className,
+      )}
+      inert={!props.presented || held.inert}
+    >
+      {props.children}
+    </div>
   );
 }

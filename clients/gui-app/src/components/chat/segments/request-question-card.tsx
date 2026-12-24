@@ -8,6 +8,7 @@ import type {
   ChatRequestSettlement,
   ChatRequestStamp,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import { useRefuseHeldAct } from "@/components/epic-canvas/surface-host/surface-hold";
 import {
   InterviewMarkdown,
   InterviewQuestionPager,
@@ -152,7 +153,9 @@ function OpenQuestionCard(props: {
     fieldId: field.fieldId,
     value: answerOf(field, draftOf(field)),
   }));
+  const refuseHeldAct = useRefuseHeldAct();
   const send = (answerList: typeof answers | null): void => {
+    if (refuseHeldAct()) return;
     setPressed(answerList === null ? "skip" : "send");
     if (session.requestAnswer(requestId, answerList) === null) return;
     updateRequestDraft(requestId, (current) => ({ ...current, sent: true }));

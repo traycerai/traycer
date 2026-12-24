@@ -1,4 +1,11 @@
 import { act } from "@testing-library/react";
+import { createStore } from "zustand";
+import type { SurfaceHold } from "@/components/epic-canvas/surface-host/surface-hold";
+
+/** What the task's session holds in the mounted tile. */
+export const evictedTileHold = createStore<{ readonly hold: SurfaceHold }>(
+  () => ({ hold: "none" }),
+);
 
 const paneVisibility = { visible: true, listeners: new Set<() => void>() };
 
@@ -12,6 +19,7 @@ export function setEvictedTilePaneVisible(visible: boolean): void {
 
 export function resetEvictedTilePaneVisible(): void {
   paneVisibility.visible = true;
+  evictedTileHold.setState({ hold: "none" });
 }
 
 export function subscribeEvictedTilePaneVisible(

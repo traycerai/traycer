@@ -9,6 +9,7 @@ import {
   OpeningChatComposerOwner,
   type OpeningComposerPreLive,
 } from "../restored-chat-composer";
+import type { SurfaceHold } from "@/components/epic-canvas/surface-host/surface-hold";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
 import type { ChatComposerProps } from "../chat-composer";
@@ -26,7 +27,9 @@ vi.mock("../chat-composer", () => ({
       data-chat-composer={
         props.activeTurnStatus === "running" ? "early" : "live"
       }
-    />
+    >
+      <button type="button">Send</button>
+    </div>
   ),
 }));
 
@@ -95,7 +98,7 @@ function LiveBox(): ReactNode {
   return <ChatComposerInSlot {...LIVE_INPUT} />;
 }
 
-function mount(withLiveBox: boolean) {
+function mount(withLiveBox: boolean, sessionHold: SurfaceHold) {
   return render(
     <TabHostContext value={HOST_ID}>
       <ComposerStartupTileContext value={TILE}>
@@ -106,8 +109,7 @@ function mount(withLiveBox: boolean) {
           preLive={PRE_LIVE}
           routeMatches
           presented
-          liveReadOnly={false}
-          composing={false}
+          sessionHold={sessionHold}
         >
           <OwnerProbe />
           {withLiveBox ? <LiveBox /> : null}
@@ -137,13 +139,13 @@ afterEach(() => {
 
 describe("OpeningChatComposerOwner's early box", () => {
   it("is drawn while nothing has ruled it out", () => {
-    const { container } = mount(false);
+    const { container } = mount(false, "none");
 
     expect(earlyBoxes(container)).toBe(1);
   });
 
   it("ends for good on a terminal refusal", () => {
-    const { container } = mount(false);
+    const { container } = mount(false, "none");
 
     act(() => {
       ownerNow().settle(false);
@@ -153,7 +155,7 @@ describe("OpeningChatComposerOwner's early box", () => {
   });
 
   it("stays through a verdict that leaves the chat writable", () => {
-    const { container } = mount(false);
+    const { container } = mount(false, "none");
 
     act(() => {
       ownerNow().settle(true);
@@ -163,7 +165,7 @@ describe("OpeningChatComposerOwner's early box", () => {
   });
 
   it("ends for good when the live chat draws its lower rows with no box", () => {
-    const { container } = mount(false);
+    const { container } = mount(false, "none");
 
     act(() => {
       ownerNow().lowerRowsDrawn();
@@ -173,7 +175,7 @@ describe("OpeningChatComposerOwner's early box", () => {
   });
 
   it("is replaced by the live chat's box once it registers, and that box stays when its lower rows are drawn", () => {
-    const { container } = mount(true);
+    const { container } = mount(true, "none");
 
     expect(liveBoxes(container)).toBe(1);
     expect(earlyBoxes(container)).toBe(0);
@@ -184,5 +186,17 @@ describe("OpeningChatComposerOwner's early box", () => {
 
     expect(liveBoxes(container)).toBe(1);
     expect(earlyBoxes(container)).toBe(0);
+  });
+
+  it("takes the next message while the task's session is first made, which the live chat's box does not", () => {
+    // The hold drops focus from a control, which is how it refuses its keys.
+    const early = mount(false, "acts").getByRole("button", { name: "Send" });
+    act(() => early.focus());
+    expect(document.activeElement).toBe(early);
+    cleanup();
+
+    const live = mount(true, "acts").getByRole("button", { name: "Send" });
+    act(() => live.focus());
+    expect(document.activeElement).not.toBe(live);
   });
 });

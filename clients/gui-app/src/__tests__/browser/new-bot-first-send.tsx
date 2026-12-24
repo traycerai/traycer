@@ -1,5 +1,6 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { createStore, useStore } from "zustand";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -27,6 +28,9 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import { createPageQueryClient } from "./page-query-client";
+import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
+import { EpicShell } from "@/components/epic-canvas/epic-shell";
+import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
@@ -40,6 +44,7 @@ import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-ho
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -48,17 +53,22 @@ import {
   type HostRpcRegistry,
   type MessengerFactory,
 } from "@/lib/host";
+import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
+import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
 import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
 import {
   EpicSessionContext,
+  EpicSessionPresentationContext,
   getOpenEpicRegistry,
   handleHostIds,
+  type EpicSessionPresentation,
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -76,6 +86,9 @@ import "@/index.css";
  * given when the spec asks (`window.__newBotProbe`).
  */
 
+/** "still-connecting" is past the deadline with a server still being tried. */
+type TaskSessionState = "ready" | "establishing" | "still-connecting";
+
 interface NewBotProbe {
   readonly createRequested: () => boolean;
   readonly answerCreate: () => void;
@@ -84,6 +97,18 @@ interface NewBotProbe {
   readonly deliverFirstSnapshot: () => void;
   /** The chat draws the message from its own records, not as just sent. */
   readonly openingRetired: () => boolean;
+  /** The bot's turn ends. */
+  readonly finishTurn: () => void;
+  /** Closes the bot's tab and opens its chat again, as an ordinary chat. */
+  readonly reopenChat: () => void;
+  /** Opens a second chat of the task beside the bot's, live and idle. */
+  readonly openChatBeside: () => void;
+  /** The state of the task's connection to its computer. */
+  readonly setTaskSession: (session: TaskSessionState) => void;
+  /** The chats' computer has a folder for them, which a next message needs. */
+  readonly linkFolder: () => void;
+  /** The kind of every action the chats sent their host, in order. */
+  readonly actionsSent: () => ReadonlyArray<string>;
 }
 
 declare global {
@@ -145,11 +170,18 @@ useComposerRunSettingsStore
   .getState()
   .setEpicRunSettings(EPIC_ID, HOST_ID, RUN_SETTINGS, Date.now());
 
-let liveCallbacks: ChatStreamCallbacks | null = null;
-__setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
-  liveCallbacks = callbacks;
+const BESIDE_CHAT_ID = "chat-beside";
+let linkedFolders: WorktreeBinding["entries"] = [];
+const liveCallbacks = new Map<string, ChatStreamCallbacks>();
+const actionsSent: string[] = [];
+__setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
+  liveCallbacks.set(chatId, callbacks);
+  if (chatId === BESIDE_CHAT_ID)
+    queueMicrotask(() => deliverSnapshot(chatId, "Beside", [], "idle"));
   return {
-    sendAction: () => undefined,
+    sendAction: (frame) => {
+      actionsSent.push(frame.kind);
+    },
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
     accessPublicationProtocolSupported: () => true,
@@ -168,7 +200,7 @@ const SESSION = openStoreForTest({
   writeCommand: null,
 });
 handleHostIds.set(SESSION, HOST_ID);
-SESSION.store.setState({ snapshotLoaded: true });
+SESSION.store.setState({ snapshotLoaded: true, permissionRole: "owner" });
 getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
 let createRequest: CreateChatRequestV18 | null = null;
@@ -193,31 +225,43 @@ function firstMessage(request: CreateChatRequestV18): Chat["messages"] {
   ];
 }
 
-function deliverFirstSnapshot(): void {
-  if (createRequest === null || liveCallbacks === null)
+function deliverBotSnapshot(runStatus: "running" | "idle"): void {
+  if (createRequest === null)
     throw new Error("the new bot's chat is not open yet");
+  const { chatId, title } = createRequest;
+  deliverSnapshot(chatId, title, firstMessage(createRequest), runStatus);
+}
+
+function deliverSnapshot(
+  chatId: string,
+  title: string,
+  messages: Chat["messages"],
+  runStatus: "running" | "idle",
+): void {
+  const callbacks = liveCallbacks.get(chatId);
+  if (callbacks === undefined) throw new Error(`${title} is not open yet`);
   const now = Date.now();
-  liveCallbacks.onConnectionStatus("open", null, null, null);
-  liveCallbacks.onSnapshot({
+  callbacks.onConnectionStatus("open", null, null, null);
+  callbacks.onSnapshot({
     kind: "snapshot",
     hasBinaryPayload: false,
     epicId: EPIC_ID,
-    chatId: createRequest.chatId,
+    chatId,
     snapshot: {
       pendingRequests: [],
       chat: {
-        id: createRequest.chatId,
+        id: chatId,
         parentId: null,
         userId: OWNER_ID,
         hostId: HOST_ID,
-        title: createRequest.title,
+        title,
         createdAt: now,
         updatedAt: now,
         isTitleEditedByUser: false,
         settings: RUN_SETTINGS,
         activeSessionChain: null,
         claudePendingWakes: [],
-        messages: firstMessage(createRequest),
+        messages,
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
@@ -227,13 +271,13 @@ function deliverFirstSnapshot(): void {
       accessVerdict: { kind: "allowed" },
       publication: { kind: "published" },
       queue: { status: "idle", items: [] },
-      runStatus: "running",
-      turnInProgress: true,
+      runStatus,
+      turnInProgress: runStatus === "running",
       sendWouldQueue: false,
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
-      worktreeBinding: { entries: [] },
+      worktreeBinding: { entries: linkedFolders },
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
       accumulatedFileChanges: [],
@@ -326,6 +370,93 @@ useEpicCanvasStore.getState().prepareOpenBotsPaneTileFocusTarget(VIEW_TAB_ID, {
   name: "New bot",
 });
 
+const noop = (): void => undefined;
+const KEYBINDING_ROUTER: KeybindingRouter = {
+  getPathname: () => "/",
+  navigateHome: noop,
+  navigateSettings: noop,
+  navigateToEpic: noop,
+  navigateToEpicTab: noop,
+  navigateToEpicList: noop,
+  navigateSettingsSection: noop,
+  navigateToTabIntent: noop,
+  goBack: noop,
+  goForward: noop,
+  isHistoryNavAvailable: () => false,
+  canGoBack: () => false,
+  canGoForward: () => false,
+};
+
+const taskSession = createStore<{ readonly state: TaskSessionState }>(() => ({
+  state: "ready",
+}));
+
+/** The page draws the whole task around its panes, as `EpicShell` does. */
+const WHOLE_TASK = new URLSearchParams(window.location.search).has("shell");
+
+/** The task in its shell, its session in the state the spec puts it. */
+export function TaskInShell(): ReactNode {
+  const state = useStore(taskSession, (session) => session.state);
+  const presentation = useMemo<EpicSessionPresentation>(() => {
+    const common = {
+      targetHostId: HOST_ID,
+      originalHostId: null,
+      retry: () => taskSession.setState({ state: "establishing" }),
+      openOnOriginalHost: () => undefined,
+    };
+    if (state === "still-connecting")
+      return { ...common, kind: "failed", successorPending: true };
+    return { ...common, kind: state };
+  }, [state]);
+  return (
+    <CommandPaletteRouterContext value={KEYBINDING_ROUTER}>
+      <EpicSessionPresentationContext value={presentation}>
+        <div className="flex h-full flex-col">
+          <EpicShell epicId={EPIC_ID} tabId={VIEW_TAB_ID} active />
+        </div>
+        <Toaster />
+      </EpicSessionPresentationContext>
+    </CommandPaletteRouterContext>
+  );
+}
+
+function reopenChat(): void {
+  const { canvasByTabId, prepareCloseCanvasTabFocusTarget, openTileInTab } =
+    useEpicCanvasStore.getState();
+  const root = canvasByTabId[VIEW_TAB_ID]?.root;
+  if (createRequest === null || root?.kind !== "pane")
+    throw new Error("the new bot's chat is not open yet");
+  if (root.activeTabId !== null)
+    prepareCloseCanvasTabFocusTarget(VIEW_TAB_ID, root.id, root.activeTabId);
+  openTileInTab(VIEW_TAB_ID, {
+    type: "chat",
+    id: createRequest.chatId,
+    instanceId: "inst-reopened-chat",
+    hostId: HOST_ID,
+    name: "Reopened",
+  });
+}
+
+function openChatBeside(): void {
+  beginPendingChatCreation(EPIC_ID, {
+    chatId: BESIDE_CHAT_ID,
+    hostId: HOST_ID,
+    parentChatId: null,
+    title: "Beside",
+    ownerUserId: OWNER_ID,
+    harnessId: "claude",
+  });
+  const { canvasByTabId, splitPaneWithNode } = useEpicCanvasStore.getState();
+  const [pane] = collectPanes(canvasByTabId[VIEW_TAB_ID]?.root ?? null);
+  splitPaneWithNode(VIEW_TAB_ID, pane.id, "right", {
+    type: "chat",
+    id: BESIDE_CHAT_ID,
+    instanceId: "inst-beside-chat",
+    hostId: HOST_ID,
+    name: "Beside",
+  });
+}
+
 /** The tab the pane shows: the draft's, then the chat's in its place. */
 export function ShownTile(): ReactNode {
   const canvas = useEpicCanvasStore(
@@ -409,7 +540,7 @@ const rootRoute = createRootRoute({
                           </SnapshotLoadingProvider>
                         </aside>
                         <div className="relative h-full min-w-0 flex-1">
-                          <ShownTile />
+                          {WHOLE_TASK ? <TaskInShell /> : <ShownTile />}
                         </div>
                         <StableTileSurfaceHost
                           renderRecordBody={renderHostedChatSurfaceBody}
@@ -464,8 +595,33 @@ window.__newBotProbe = {
     });
     createRequest = null;
   },
-  streamConnected: () => liveCallbacks !== null,
-  deliverFirstSnapshot,
+  streamConnected: () =>
+    createRequest !== null && liveCallbacks.has(createRequest.chatId),
+  deliverFirstSnapshot: () => deliverBotSnapshot("running"),
+  finishTurn: () => deliverBotSnapshot("idle"),
   openingRetired: () =>
     useInitialChatHandoffStore.getState().sentDrafts.size === 0,
+  reopenChat,
+  openChatBeside,
+  setTaskSession: (state) => taskSession.setState({ state }),
+  linkFolder: () => {
+    linkedFolders = [
+      {
+        workspacePath: "/fixture/project",
+        mode: "local",
+        worktreePath: null,
+        repoIdentifier: null,
+        branch: "main",
+        isPrimary: true,
+        isImported: false,
+        setupState: "not_required",
+        setupTerminalSessionId: null,
+        setupExitCode: null,
+        setupFailedAt: null,
+        createdAt: 1,
+        ownedSubmodules: [],
+      },
+    ];
+  },
+  actionsSent: () => actionsSent,
 };

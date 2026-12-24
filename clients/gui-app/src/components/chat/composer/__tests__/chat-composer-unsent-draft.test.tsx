@@ -123,8 +123,7 @@ async function openingBox(
             }}
             routeMatches
             presented
-            liveReadOnly={false}
-            composing={false}
+            sessionHold="none"
           >
             {null}
           </OpeningChatComposerOwner>

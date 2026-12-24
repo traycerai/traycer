@@ -332,7 +332,7 @@ describe("TileSurfaceSlot environment publish", () => {
     expect(getTileSurfaceEnvironment(INSTANCE_ID)?.presentation).toEqual({
       topLevelVisible: true,
       topLevelFocused: false,
-      readOnly: false,
+      hold: "none",
     });
 
     // Case B: visible=false, focused=true -> collapsed would be false, raw
@@ -363,7 +363,7 @@ describe("TileSurfaceSlot environment publish", () => {
       expect(getTileSurfaceEnvironment(INSTANCE_ID)?.presentation).toEqual({
         topLevelVisible: false,
         topLevelFocused: true,
-        readOnly: false,
+        hold: "none",
       });
     });
     // Collapsed form (visible && focused) would be false here - asserting the
@@ -426,7 +426,7 @@ describe("TileSurfaceSlot environment publish", () => {
     expect(getTileSurfaceEnvironment(INSTANCE_ID)?.presentation).toEqual({
       topLevelVisible: true,
       topLevelFocused: true,
-      readOnly: false,
+      hold: "none",
     });
     unsubscribe();
   });

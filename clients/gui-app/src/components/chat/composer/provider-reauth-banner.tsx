@@ -3,6 +3,7 @@ import { useProvidersLoginOwnership } from "@/hooks/providers/use-providers-logi
 import { AlertTriangle, ExternalLink } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
+import { useRefuseHeldAct } from "@/components/epic-canvas/surface-host/surface-hold";
 import {
   canonicalEnvOverrideKey,
   chooseEnvOverrideRow,
@@ -1297,12 +1298,14 @@ function TokenReauthForm({
       });
   };
 
+  const refuseHeldAct = useRefuseHeldAct();
   const onSave = (): void => {
     const trimmed = draft.trim();
     if (
       trimmed.length === 0 ||
       (!apiKeySupported && activeVar === "") ||
-      busy
+      busy ||
+      refuseHeldAct()
     ) {
       return;
     }

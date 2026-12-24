@@ -35,6 +35,7 @@ import {
   namesOpeningTile,
   type OpeningRecord,
 } from "@/components/epic-canvas/surface-host/opening-record";
+import type { SurfaceHold } from "@/components/epic-canvas/surface-host/surface-hold";
 import type { TileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import {
@@ -53,7 +54,7 @@ interface OpeningChatRecordDockProps {
   readonly environment: TileSurfaceEnvironment;
   readonly presented: boolean;
   readonly focused: boolean;
-  readonly composing: boolean;
+  readonly sessionHold: SurfaceHold;
   readonly children: ReactNode;
 }
 
@@ -145,8 +146,7 @@ function OpeningChatDockOwner(
       topJoin={queued ? "frame" : null}
       routeMatches={namesOpeningTile(environment, tile)}
       presented={props.presented}
-      liveReadOnly={environment?.presentation.readOnly === true}
-      composing={props.composing}
+      sessionHold={props.sessionHold}
     >
       {props.children}
     </OpeningChatComposerOwner>

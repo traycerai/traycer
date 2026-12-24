@@ -1,4 +1,3 @@
-import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 /**
  * `TabGroupView`'s hosted-chat counterpart to
  * `ActiveTabBody` - a pure geometry anchor and environment publisher, no
@@ -40,6 +39,7 @@ import {
   publishTileSurfaceEnvironment,
   retractTileSurfacePresentation,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import { useSessionHold } from "@/components/epic-canvas/surface-host/surface-hold";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -74,9 +74,7 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
   const { node, epicId, paneId, viewTabId, tabSelected, canvasPaneActive } =
     props;
   const [slotElement, setSlotElement] = useState<HTMLDivElement | null>(null);
-  const presentation = use(EpicSessionPresentationContext);
-  const readOnly =
-    presentation?.kind === "establishing" || presentation?.kind === "failed";
+  const hold = useSessionHold();
   const topLevelVisible = usePaneVisible();
   const topLevelFocused = use(PaneSurfaceActivityContext).focused;
   const isPaneFocusedNow = usePaneFocusProbe();
@@ -128,7 +126,7 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
         hostId: node.hostId,
       },
       placement: { epicId, viewTabId, paneId, hostId: node.hostId },
-      presentation: { topLevelVisible, topLevelFocused, readOnly },
+      presentation: { topLevelVisible, topLevelFocused, hold },
       canvasActivity: { tabSelected, canvasPaneActive },
       paneActivation: { focusIntent: paneActivationFocusIntent },
     };
@@ -164,7 +162,7 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
     paneId,
     topLevelVisible,
     topLevelFocused,
-    readOnly,
+    hold,
     tabSelected,
     canvasPaneActive,
     paneActivationFocusIntent,
