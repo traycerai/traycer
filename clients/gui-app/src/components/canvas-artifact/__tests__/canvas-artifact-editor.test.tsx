@@ -14,6 +14,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -75,12 +76,6 @@ interface MockFlowProps {
   readonly children: ReactNode;
 }
 
-interface FitViewOptions {
-  readonly nodes: readonly { readonly id: string }[];
-  readonly padding: number;
-  readonly duration: number;
-}
-
 // The instance methods the editor calls on xyflow's handle. The pane reports
 // one on mount; the zoom menu stays disabled until it does.
 interface FakeFlowInstance {
@@ -90,7 +85,7 @@ interface FakeFlowInstance {
   };
   readonly zoomTo: (zoom: number) => void;
   readonly setCenter: (x: number, y: number, options: object) => void;
-  readonly fitView: (options: FitViewOptions) => void;
+  readonly getNodesBounds: (ids: string[]) => ResizeFrame;
   readonly setViewport: (viewport: FlowViewport) => Promise<boolean>;
 }
 
@@ -115,7 +110,7 @@ interface FlowCapture {
   resizeEnds: Map<string, ResizeEnd>;
   zoomTo: Mock<(zoom: number) => void>;
   setCenter: Mock<(x: number, y: number, options: object) => void>;
-  fitView: Mock<(options: FitViewOptions) => void>;
+  getNodesBounds: Mock<(ids: string[]) => ResizeFrame>;
   setViewport: Mock<(viewport: FlowViewport) => void>;
   reportedViewport: FlowViewport | null;
   onMove: MoveHandler | null;
@@ -131,7 +126,12 @@ const flow: FlowCapture = vi.hoisted(() => ({
   resizeEnds: new Map<string, ResizeEnd>(),
   zoomTo: vi.fn<(zoom: number) => void>(),
   setCenter: vi.fn<(x: number, y: number, options: object) => void>(),
-  fitView: vi.fn<(options: FitViewOptions) => void>(),
+  getNodesBounds: vi.fn<(ids: string[]) => ResizeFrame>(() => ({
+    x: 0,
+    y: 0,
+    width: 100,
+    height: 100,
+  })),
   setViewport: vi.fn<(viewport: FlowViewport) => void>(),
   reportedViewport: null,
   onMove: null,
@@ -151,7 +151,7 @@ vi.mock("@xyflow/react", async () => {
             screenToFlowPosition: (point) => point,
             zoomTo: flow.zoomTo,
             setCenter: flow.setCenter,
-            fitView: flow.fitView,
+            getNodesBounds: flow.getNodesBounds,
             setViewport: (next) => {
               flow.setViewport(next);
               flow.onMove?.(null, next);
@@ -388,7 +388,7 @@ afterEach(() => {
   flow.resizeEnds.clear();
   flow.zoomTo.mockClear();
   flow.setCenter.mockClear();
-  flow.fitView.mockClear();
+  flow.getNodesBounds.mockClear();
   flow.setViewport.mockClear();
   flow.reportedViewport = null;
   flow.viewport = null;
@@ -405,6 +405,22 @@ async function openZoomMenu(user: UserEvent) {
 async function chooseFromZoomMenu(user: UserEvent, name: RegExp) {
   await openZoomMenu(user);
   await user.click(screen.getByRole("menuitem", { name }));
+}
+
+/** Gives the canvas a size to glide in and a clock to glide on. */
+function letTheCameraGlide(): void {
+  vi.useFakeTimers();
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+  onTestFinished(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+}
+function finishGlide(): void {
+  act(() => {
+    vi.advanceTimersByTime(300);
+  });
 }
 
 function openPageMenu(): void {
@@ -581,6 +597,7 @@ describe("CanvasArtifactEditor pages and boards", () => {
   });
 
   it("starts play from a board's own Play button without persisting anything", () => {
+    letTheCameraGlide();
     const { store } = mountEditor();
     const before = store.getSnapshot().layout.boards[HOME];
     fireEvent.click(
@@ -599,7 +616,8 @@ describe("CanvasArtifactEditor pages and boards", () => {
     ).toBeDefined();
     expect(screen.getByRole("button", { name: "Select (V)" })).toBeDefined();
     // Starting play leaves the camera where the reader put it.
-    expect(flow.setCenter).not.toHaveBeenCalled();
+    finishGlide();
+    expect(flow.setViewport).not.toHaveBeenCalled();
   });
 
   it("plays one board at a time: playing another moves the stop control", () => {
@@ -620,6 +638,7 @@ describe("CanvasArtifactEditor pages and boards", () => {
   });
 
   it("stops play on Escape, with the camera untouched either way", () => {
+    letTheCameraGlide();
     mountEditor();
     fireEvent.click(
       screen.getByRole("button", { name: "Play Home on canvas" }),
@@ -633,8 +652,8 @@ describe("CanvasArtifactEditor pages and boards", () => {
     expect(
       screen.getByRole("button", { name: "Play Home on canvas" }),
     ).toBeDefined();
-    expect(flow.setCenter).not.toHaveBeenCalled();
-    expect(flow.fitView).not.toHaveBeenCalled();
+    finishGlide();
+    expect(flow.setViewport).not.toHaveBeenCalled();
   });
 });
 
@@ -2037,21 +2056,15 @@ describe("CanvasArtifactEditor zoom menu", () => {
 
     await chooseFromZoomMenu(user, /^Fit to screen$/);
 
-    expect(flow.fitView).toHaveBeenCalledOnce();
-    const fitted = flow.fitView.mock.calls[0][0].nodes;
-    expect(fitted).toEqual(
-      expect.arrayContaining([
-        { id: `board:${HOME}` },
-        { id: `board:${CHECKOUT}` },
-        { id: "note:note-1" },
-      ]),
-    );
-    expect(fitted).toHaveLength(3);
+    expect(flow.getNodesBounds.mock.calls).toEqual([
+      [[`board:${HOME}`, `board:${CHECKOUT}`, "note:note-1"]],
+    ]);
   });
 });
 
 describe("CanvasArtifactEditor reading order jump", () => {
   it("centres the board that is clicked and closes the menu", () => {
+    letTheCameraGlide();
     mountEditor();
     openPageMenu();
     const order = screen.getByRole("list", { name: "Board reading order" });
@@ -2059,8 +2072,14 @@ describe("CanvasArtifactEditor reading order jump", () => {
       within(order).getByRole("button", { name: /^2\s*Checkout$/ }),
     );
 
+    finishGlide();
     // Checkout is 640 x 480 at (1400, 0).
-    expect(flow.setCenter).toHaveBeenCalledWith(1720, 240, expect.anything());
+    const { zoom } = LANDING_VIEW;
+    expect(flow.viewport).toEqual({
+      x: 400 - 1720 * zoom,
+      y: 300 - 240 * zoom,
+      zoom,
+    });
     expect(screen.queryByRole("list", { name: "Canvas pages" })).toBeNull();
   });
 });
@@ -2361,8 +2380,8 @@ describe("CanvasArtifactEditor wheel settling", () => {
     act(() => {
       vi.advanceTimersByTime(200);
     });
-    // fitView is a bare mock with no viewport side effect in this harness,
-    // so the cancelled wheel settle must not have fired on its own.
+    // Fit lands on a spot by NEAR in this harness, so only the cancelled
+    // wheel settle could have asked for FAR.
     expect(sourceForBoard).not.toHaveBeenCalledWith(FAR);
   });
 
@@ -2825,7 +2844,7 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     expect(flow.setViewport).toHaveBeenCalledOnce();
     expect(flow.setViewport.mock.calls[0][0].zoom).toBeCloseTo(0.6 * STEP, 10);
     expect(flow.setViewport.mock.invocationCallOrder[0]).toBeLessThan(
-      flow.fitView.mock.invocationCallOrder[0],
+      flow.getNodesBounds.mock.invocationCallOrder[0],
     );
     expect(pane().style.transform).toBe("");
     // Nothing is left to redraw later.

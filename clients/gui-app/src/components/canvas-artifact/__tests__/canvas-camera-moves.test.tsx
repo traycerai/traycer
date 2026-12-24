@@ -16,6 +16,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -219,6 +220,39 @@ describe("moving the camera over a canvas of boards and notes", () => {
       expect(onCanvasView).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("resizing the canvas", () => {
+  it("draws no board, note or frame again", () => {
+    const measures = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly measure: () => void) {}
+        observe(target: Element): void {
+          measures.set(target, this.measure);
+        }
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    mountEditor();
+    expect(pages.size).toBe(BOARDS.length);
+    const flow = element(".react-flow");
+    const stage = [...measures].find(
+      ([target]) => target !== flow && target.contains(flow),
+    );
+    if (stage === undefined) throw new Error("the editor observes no size");
+    drawn.length = 0;
+
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(900);
+    act(stage[1]);
+
+    expect(drawn).toEqual([]);
+  });
 });
 
 describe("a move to another page in the middle of a zoom", () => {
