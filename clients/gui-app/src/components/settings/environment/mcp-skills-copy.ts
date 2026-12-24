@@ -15,8 +15,8 @@ export function serverSwitchFailed(server: string, enabled: boolean): string {
 
 export const MCP_PAGE_DESCRIPTION = "Tools agents can call.";
 
-export function mcpReadFailed(name: string): string {
-  return `Couldn't read ${name}'s MCP servers.`;
+export function connectorsReadFailed(name: string): string {
+  return `Couldn't read ${name}'s connectors.`;
 }
 
 export function skillsReadFailed(name: string): string {

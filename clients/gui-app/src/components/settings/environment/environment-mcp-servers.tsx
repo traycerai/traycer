@@ -144,7 +144,7 @@ import { dropSecondPress } from "./drop-second-press";
 import {
   disconnectReach,
   disconnectTitle,
-  mcpReadFailed,
+  connectorsReadFailed,
 } from "./mcp-skills-copy";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { TeamReadFailed } from "./team-read-failed";
@@ -387,23 +387,25 @@ function connectorServicesGate(props: {
   if (props.queryError) {
     return (
       <McpPage headerControls={null}>
-        {refusal}
-        <TeamReadFailed
-          message={mcpReadFailed(props.name)}
-          onRetry={props.onRetryQuery}
-        />
-        {props.environmentId !== null &&
-        props.canEdit &&
-        props.viewAllowed &&
-        !props.accessRefused &&
-        transientServerRead(props.queryError) ? (
-          <SettingsReturnCancellations
-            environmentId={props.environmentId}
-            isViewAllowed={props.isViewAllowed}
+        <div className="flex min-w-0 flex-col gap-6">
+          {refusal}
+          <TeamReadFailed
+            message={connectorsReadFailed(props.name)}
+            onRetry={props.onRetryQuery}
           />
-        ) : null}
-        {/* A failed tools read still leaves the authorized accounts usable. */}
-        {props.viewAllowed && !props.accessRefused ? props.github : null}
+          {props.environmentId !== null &&
+          props.canEdit &&
+          props.viewAllowed &&
+          !props.accessRefused &&
+          transientServerRead(props.queryError) ? (
+            <SettingsReturnCancellations
+              environmentId={props.environmentId}
+              isViewAllowed={props.isViewAllowed}
+            />
+          ) : null}
+          {/* A failed tools read still leaves the authorized accounts usable. */}
+          {props.viewAllowed && !props.accessRefused ? props.github : null}
+        </div>
       </McpPage>
     );
   }
@@ -413,7 +415,7 @@ function connectorServicesGate(props: {
         <>
           {refusal}
           <TeamReadFailed
-            message={mcpReadFailed(props.name)}
+            message={connectorsReadFailed(props.name)}
             onRetry={props.onRetryServices}
           />
         </>
@@ -1540,7 +1542,7 @@ function connectorServicesReadState(
   }
   const servicesNotice = (
     <TeamReadFailed
-      message={mcpReadFailed(name)}
+      message={connectorsReadFailed(name)}
       onRetry={() => void services.refetch()}
     />
   );

@@ -1,6 +1,8 @@
 import {
   SPINNER,
   json,
+  spinners,
+  spinningButtons,
   newWorld,
   servicesReads,
   environmentARead,
@@ -18,9 +20,17 @@ import {
   handlers,
   oauthAuthnServer,
 } from "./environment-mcp-servers-test-support";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
+import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { authnMcpServerItemValueSchema } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import { describe, expect, it, vi } from "vitest";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
@@ -613,6 +623,43 @@ describe("GitHub beside the tools read", () => {
     ).toEqual([]);
   });
 
+  it("closes a hand-added server's Disconnect question when the role becomes viewer, sends nothing, and leaves it closed", async () => {
+    const world = newWorld([]);
+    world.servers = [oauthAuthnServer(custom, "CONNECTED", true)];
+    const harness = mountGithub(world, "editor", [custom], []);
+    const pageAs = (role: "editor" | "viewer") => (
+      <ConfigurationSourceContext.Provider value={poolSource(role)}>
+        <EnvironmentMcpServersPage />
+      </ConfigurationSourceContext.Provider>
+    );
+    const view = render(pageAs("editor"), { wrapper: harness.Wrapper });
+    const github = await githubItem();
+    await within(github).findByText("Old GitHub");
+    await waitForOffer(() =>
+      expect(offeredBy(accountItem(github, "Old GitHub"))).toEqual([
+        "Disconnect",
+      ]),
+    );
+    await settled(harness);
+
+    choose(accountItem(github, "Old GitHub"), "Disconnect");
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+
+    view.rerender(pageAs("viewer"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    view.rerender(pageAs("editor"));
+    await waitForOffer(() =>
+      expect(offeredBy(accountItem(github, "Old GitHub"))).toEqual([
+        "Disconnect",
+      ]),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      harness.cloudRequests.filter((request) => request.method !== "GET"),
+    ).toEqual([]);
+  });
+
   const legacy = declaredServer({
     serverId: "srv-legacy-github",
     name: "Legacy GitHub",
@@ -719,16 +766,42 @@ describe("GitHub beside the tools read", () => {
   }
 
   it("lists a switched-off legacy token server under GitHub beside a live account, and Turn on restores it with an item PUT", async () => {
-    const { writes } = await mountLegacy({
+    const { harness, writes } = await mountLegacy({
       accounts: [githubAccount(1, {})],
       item: false,
     });
+    const github = await githubItem();
     const card = await legacyCard();
     expect(offeredBy(card)).toEqual(["Turn on Legacy GitHub", "Disconnect"]);
     expect(within(card).queryByRole("switch")).toBeNull();
     expect(within(card).queryByLabelText(/token/iu)).toBeNull();
+    const put = harness.cloudResponses.get(`PUT ${ITEMS_PATH}`);
+    if (put === undefined) throw new Error("The item PUT is not answered.");
+    const held = Promise.withResolvers<void>();
+    harness.cloudResponses.set(`PUT ${ITEMS_PATH}`, (request) =>
+      held.promise.then(() => put(request)),
+    );
+    const turnOn = within(card).getByRole("button", {
+      name: "Turn on Legacy GitHub",
+    });
 
-    await turnLegacyOn();
+    await userEvent.click(turnOn);
+
+    // Turn on alone spins, and the line's menu waits for it.
+    await waitFor(() => expect(spinningButtons(card)).toEqual([turnOn]));
+    expect(spinners(card)).toHaveLength(1);
+    expect(
+      within(card)
+        .getByRole("button", { name: /^More for /u })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+
+    held.resolve();
+    await waitForOffer(() =>
+      expect(offeredBy(accountItem(github, "Legacy GitHub"))).toEqual([
+        "Disconnect",
+      ]),
+    );
 
     expect(writes()).toEqual([
       {

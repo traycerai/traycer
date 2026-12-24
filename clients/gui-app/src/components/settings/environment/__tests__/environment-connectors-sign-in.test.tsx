@@ -143,9 +143,7 @@ async function expectFailedListGateThenRecovery(
   } finally {
     list.held.resolve();
   }
-  expect(
-    await screen.findByText(/Couldn't read .*MCP servers\./u),
-  ).toBeTruthy();
+  expect(await screen.findByText(/Couldn't read .*connectors\./u)).toBeTruthy();
   expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
   // With no row read, the refusal is the page's own line.
   expect(screen.getAllByText(NO_BROWSER_LOGIN_LINE)).toHaveLength(1);
@@ -154,7 +152,7 @@ async function expectFailedListGateThenRecovery(
   await userEvent.click(screen.getByRole("button", { name: "Retry" }));
   await screen.findByText("Linear", { exact: true });
   await waitFor(() =>
-    expect(screen.queryByText(/Couldn't read .*MCP servers\./u)).toBeNull(),
+    expect(screen.queryByText(/Couldn't read .*connectors\./u)).toBeNull(),
   );
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -171,9 +169,7 @@ async function expectFailedListGateThenRecovery(
         query.queryKey.includes("environment.configuration.mcpServers.list"),
     });
   });
-  expect(
-    await screen.findByText(/Couldn't read .*MCP servers\./u),
-  ).toBeTruthy();
+  expect(await screen.findByText(/Couldn't read .*connectors\./u)).toBeTruthy();
   expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
   expect(screen.queryByText(NO_BROWSER_LOGIN_LINE)).toBeNull();
 }
