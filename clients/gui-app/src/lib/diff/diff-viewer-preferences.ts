@@ -8,7 +8,7 @@ export type GitDiffIndicatorStyle = "bars" | "classic" | "none";
 
 /**
  * The words both doors use - the diff tile's settings popover and Settings >
- * Appearance > Diff viewer - so the same choice reads the same in each.
+ * Customization > Diff viewer - so the same choice reads the same in each.
  */
 export const GIT_DIFF_VIEW_MODE_LABELS: Readonly<
   Record<GitDiffViewMode, string>

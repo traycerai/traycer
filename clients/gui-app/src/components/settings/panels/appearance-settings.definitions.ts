@@ -1,23 +1,35 @@
+import { LAYOUT_MEMBERS } from "@/components/settings/panels/layout-settings.definitions";
 import {
   alwaysAvailable,
+  isDiffLayoutRowAvailable,
   isZoomRowAvailable,
 } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
+import { CUSTOMIZATION_LABEL } from "@/lib/settings-sections";
+
+const DIFF_LAYOUT_WORDS = [
+  "layout",
+  "split",
+  "unified",
+  "side by side",
+  "inline",
+  "view",
+];
 
 export const APPEARANCE = defineSettingsSection("appearance", {
   page: {
     availableWhen: alwaysAvailable,
-    label: "Appearance",
-    description: "Themes, fonts, and display preferences.",
+    label: CUSTOMIZATION_LABEL,
+    description: "How Traycer looks, where things sit, and how much shows.",
     keywords: [
+      "appearance",
       "look",
       "style",
       "visual",
       "ui",
-      // Controls without search anchors land on the Appearance page, which
-      // opens on Themes. So only what Themes holds is named here: a control
-      // in another area is found through its own row, or through its group
-      // (`contributesTo`) when it has no row to land on.
+      // A result for the page opens it on Theme. So only what Theme holds is
+      // named here: a control in another section is found through its own row,
+      // or through its group (`contributesTo`) when it has no row to land on.
       "theme",
       "dark mode",
       "light mode",
@@ -36,19 +48,24 @@ export const APPEARANCE = defineSettingsSection("appearance", {
   themes: {
     kind: "group",
     search: { anchor: "appearance-themes" },
-    label: "Themes",
+    label: "Theme",
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
-    keywords: ["palette", "preset", "color scheme"],
+    keywords: [
+      "palette",
+      "preset",
+      "color scheme",
+      "readability",
+      "accessibility",
+    ],
   },
   themeMode: {
     kind: "row",
     group: "themes",
     search: { anchor: "appearance-theme-mode" },
     label: "Theme mode",
-    description:
-      "Choose separate light and dark themes below. Follow device switches between them with your device’s appearance.",
+    description: "Follow device switches between your two themes.",
     availableWhen: alwaysAvailable,
     keywords: ["follow device", "system", "appearance"],
   },
@@ -69,6 +86,134 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     description: null,
     availableWhen: alwaysAvailable,
     keywords: ["palette", "preset"],
+  },
+  contrast: {
+    kind: "row",
+    group: "themes",
+    search: { anchor: "appearance-contrast" },
+    label: "Text and border contrast",
+    description:
+      "100% uses the theme’s original colors. Increase it to make text and borders stand out more.",
+    availableWhen: alwaysAvailable,
+    keywords: ["accessibility", "readability", "legibility"],
+  },
+  typography: {
+    kind: "group",
+    search: { anchor: "appearance-typography" },
+    label: "Text and size",
+    description: null,
+    breadcrumb: null,
+    availableWhen: alwaysAvailable,
+    keywords: ["font", "text", "size", "typeface", "typography"],
+  },
+  zoom: {
+    kind: "row",
+    group: "typography",
+    search: { anchor: "appearance-zoom" },
+    label: "Zoom",
+    description: "Scales the whole app; font sizes only adjust typography.",
+    availableWhen: isZoomRowAvailable,
+    keywords: ["scale", "size", "bigger", "smaller", "magnify", "display"],
+  },
+  uiFont: {
+    kind: "row",
+    group: "typography",
+    search: { anchor: "appearance-ui-font" },
+    label: "Interface font",
+    description: "Font and size used across the Traycer interface.",
+    availableWhen: alwaysAvailable,
+    keywords: ["font", "typeface", "text size", "interface"],
+  },
+  codeFont: {
+    kind: "row",
+    group: "typography",
+    search: { anchor: "appearance-code-font" },
+    label: "Code font",
+    description: "Font and size used for code blocks and diffs.",
+    availableWhen: alwaysAvailable,
+    keywords: ["font", "monospace", "mono", "diff", "editor"],
+  },
+  promptFont: {
+    kind: "row",
+    group: "typography",
+    search: { anchor: "appearance-prompt-font" },
+    label: "Prompt font",
+    description: "The font used where you write prompts.",
+    availableWhen: alwaysAvailable,
+    keywords: ["composer", "input", "typeface"],
+  },
+  fontLigatures: {
+    kind: "row",
+    group: "typography",
+    search: { anchor: "appearance-font-ligatures" },
+    label: "Use font ligatures",
+    description:
+      "Join characters such as != into a single symbol in prompts and code, when supported by the font. The underlying text stays the same.",
+    availableWhen: alwaysAvailable,
+    keywords: ["glyphs", "symbols", "arrows"],
+  },
+  motion: {
+    kind: "group",
+    search: { anchor: "appearance-motion" },
+    label: "Motion and pointer",
+    description: null,
+    breadcrumb: null,
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "controls",
+      "motion",
+      "animation",
+      "accessibility",
+      "reduce motion",
+    ],
+  },
+  panelAnimations: {
+    kind: "row",
+    group: "motion",
+    search: { anchor: "appearance-panel-animations" },
+    label: "Panel animations",
+    description: "Animate sidebars, menus, and dialogs as they open and close.",
+    availableWhen: alwaysAvailable,
+    keywords: ["motion", "transitions", "reduce motion"],
+  },
+  panelAnimationDuration: {
+    kind: "row",
+    group: "motion",
+    search: { anchor: "appearance-animation-duration" },
+    label: "Animation duration",
+    description:
+      "Lower values are faster; 0 ms is instant. Applies when panel animations are on.",
+    availableWhen: alwaysAvailable,
+    keywords: ["speed", "motion", "transition"],
+  },
+  pointerCursors: {
+    kind: "row",
+    group: "motion",
+    search: { anchor: "appearance-pointer-cursors" },
+    label: "Show a hand cursor over clickable controls",
+    description:
+      "Use a hand cursor over buttons, links, and other clickable controls.",
+    availableWhen: alwaysAvailable,
+    keywords: ["cursor", "mouse", "hand", "hover"],
+  },
+  iconColors: {
+    kind: "group",
+    search: { anchor: "appearance-icon-colors" },
+    label: "Icon colors",
+    description: null,
+    breadcrumb: null,
+    availableWhen: alwaysAvailable,
+    keywords: ["icons", "agents", "artifacts", "files", "color"],
+  },
+  artifactIconColors: {
+    kind: "row",
+    group: "iconColors",
+    search: { anchor: "appearance-artifact-icon-colors" },
+    label: "Color icons by type",
+    description:
+      "Give agents, terminals, and artifacts distinct icon colors. Turn off to use neutral icons.",
+    availableWhen: alwaysAvailable,
+    keywords: ["icons", "color", "file type", "monochrome", "neutral"],
   },
   startPage: {
     kind: "group",
@@ -101,8 +246,8 @@ export const APPEARANCE = defineSettingsSection("appearance", {
   // The effect rows exist only once a wallpaper is chosen, and Tint only for
   // the effect it adjusts. Strength applies to all three.
   // With no row of their own to land on, their names are found through the
-  // Start page group rather than the page: a page result opens Appearance on
-  // Themes, where none of these is.
+  // Start page group rather than the page: a page result opens on Theme,
+  // where none of these is.
   wallpaperEffect: {
     kind: "row",
     group: "startPage",
@@ -156,121 +301,6 @@ export const APPEARANCE = defineSettingsSection("appearance", {
       "home",
     ],
   },
-  // App-wide chrome: zoom, the pointer cursor, and how panels move and read.
-  // Motion and readability used to be a group of its own beside this one; the
-  // two are one area of the page now, so its vocabulary folds in here.
-  interface: {
-    kind: "group",
-    search: { anchor: "appearance-interface" },
-    label: "Interface",
-    description: null,
-    breadcrumb: null,
-    availableWhen: alwaysAvailable,
-    keywords: [
-      "layout",
-      "chrome",
-      "controls",
-      "motion",
-      "readability",
-      "animation",
-      "accessibility",
-      "reduce motion",
-    ],
-  },
-  zoom: {
-    kind: "row",
-    group: "interface",
-    search: { anchor: "appearance-zoom" },
-    label: "Zoom",
-    description: "Scales the whole app; font sizes only adjust typography.",
-    availableWhen: isZoomRowAvailable,
-    keywords: ["scale", "size", "bigger", "smaller", "magnify", "display"],
-  },
-  pointerCursors: {
-    kind: "row",
-    group: "interface",
-    search: { anchor: "appearance-pointer-cursors" },
-    label: "Show a hand cursor over clickable controls",
-    description:
-      "Use a hand cursor over buttons, links, and other clickable controls.",
-    availableWhen: alwaysAvailable,
-    keywords: ["cursor", "mouse", "hand", "hover"],
-  },
-  typography: {
-    kind: "group",
-    search: { anchor: "appearance-typography" },
-    label: "Fonts and text",
-    description: null,
-    breadcrumb: null,
-    availableWhen: alwaysAvailable,
-    keywords: ["font", "text", "size", "typeface", "typography"],
-  },
-  uiFont: {
-    kind: "row",
-    group: "typography",
-    search: { anchor: "appearance-ui-font" },
-    label: "Interface font",
-    description: "Font and size used across the Traycer interface.",
-    availableWhen: alwaysAvailable,
-    keywords: ["font", "typeface", "text size", "interface"],
-  },
-  codeFont: {
-    kind: "row",
-    group: "typography",
-    search: { anchor: "appearance-code-font" },
-    label: "Code font",
-    description: "Font and size used for code blocks and diffs.",
-    availableWhen: alwaysAvailable,
-    keywords: ["font", "monospace", "mono", "diff", "editor"],
-  },
-  promptFont: {
-    kind: "row",
-    group: "typography",
-    search: { anchor: "appearance-prompt-font" },
-    label: "Prompt font",
-    description: "The font used where you write prompts.",
-    availableWhen: alwaysAvailable,
-    keywords: ["composer", "input", "typeface"],
-  },
-  fontLigatures: {
-    kind: "row",
-    group: "typography",
-    search: { anchor: "appearance-font-ligatures" },
-    label: "Use font ligatures",
-    description:
-      "Join characters such as != into a single symbol in prompts and code, when supported by the font. The underlying text stays the same.",
-    availableWhen: alwaysAvailable,
-    keywords: ["glyphs", "symbols", "arrows"],
-  },
-  panelAnimations: {
-    kind: "row",
-    group: "interface",
-    search: { anchor: "appearance-panel-animations" },
-    label: "Panel animations",
-    description: "Animate sidebars, menus, and dialogs as they open and close.",
-    availableWhen: alwaysAvailable,
-    keywords: ["motion", "transitions", "reduce motion"],
-  },
-  panelAnimationDuration: {
-    kind: "row",
-    group: "interface",
-    search: { anchor: "appearance-animation-duration" },
-    label: "Animation duration",
-    description:
-      "Lower values are faster; 0 ms is instant. Applies when panel animations are on.",
-    availableWhen: alwaysAvailable,
-    keywords: ["speed", "motion", "transition"],
-  },
-  contrast: {
-    kind: "row",
-    group: "interface",
-    search: { anchor: "appearance-contrast" },
-    label: "Text and border contrast",
-    description:
-      "100% uses the theme’s original colors. Increase it to make text and borders stand out more.",
-    availableWhen: alwaysAvailable,
-    keywords: ["accessibility", "readability", "legibility"],
-  },
   terminal: {
     kind: "group",
     search: { anchor: "appearance-terminal-group" },
@@ -317,20 +347,27 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
-    keywords: ["diff", "changes", "git", "review", "patch", "file edit"],
+    keywords: [
+      "diff",
+      "changes",
+      "git",
+      "review",
+      "patch",
+      "file edit",
+      // The card answers for its first row where that is withheld.
+      "diff layout",
+      ...DIFF_LAYOUT_WORDS,
+    ],
   },
-  // A contributor, not an entry: the row is withheld in a narrow window
-  // (`DiffViewerSettingsSection`), so a search hit lands on the always-rendered
-  // group instead of waiting for an element that is not there.
   diffLayout: {
     kind: "row",
     group: "diffViewer",
-    search: { contributesTo: "diffViewer" },
-    label: "Layout",
+    search: { anchor: "appearance-diff-layout" },
+    label: "Diff layout",
     description:
       "Old and new side by side, or in one column. File edits in messages always use one column.",
-    availableWhen: alwaysAvailable,
-    keywords: ["split", "unified", "side by side", "inline", "view"],
+    availableWhen: isDiffLayoutRowAvailable,
+    keywords: DIFF_LAYOUT_WORDS,
   },
   diffLineNumbers: {
     kind: "row",
@@ -378,16 +415,10 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     availableWhen: alwaysAvailable,
     keywords: ["whitespace", "spaces", "indentation"],
   },
-  // What sits inside a task: which worker office view a task opens in, and how
-  // its chats, agents, terminals and artifacts are colored. Its OWN area
-  // rather than rows under Interface: Interface is app-wide chrome - zoom, the
-  // pointer cursor, how panels move - and a default that only a task's
-  // comm-graph tile reads would be misfiled there. Worker office and Icon
-  // colors were each a heading over one row.
-  tasks: {
+  workerOffice: {
     kind: "group",
-    search: { anchor: "appearance-tasks" },
-    label: "Tasks",
+    search: { anchor: "appearance-worker-office" },
+    label: "Worker office",
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
@@ -398,15 +429,11 @@ export const APPEARANCE = defineSettingsSection("appearance", {
       "comm graph",
       "task canvas",
       "tile",
-      "icons",
-      "artifacts",
-      "files",
-      "color",
     ],
   },
   agentOfficeDefaultView: {
     kind: "row",
-    group: "tasks",
+    group: "workerOffice",
     search: { anchor: "appearance-agent-office-default-view" },
     label: "Worker office default view",
     description: "For tasks you have not chosen a view in.",
@@ -416,14 +443,5 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     // view is added or renamed. "Auto" is the choice, not a view.
     keywords: ["office", "agent", "view", "auto", "floor", "layout", "default"],
   },
-  artifactIconColors: {
-    kind: "row",
-    group: "tasks",
-    search: { anchor: "appearance-artifact-icon-colors" },
-    label: "Color icons by type",
-    description:
-      "Give agents, terminals, and artifacts distinct icon colors. Turn off to use neutral icons.",
-    availableWhen: alwaysAvailable,
-    keywords: ["icons", "color", "file type", "monochrome", "neutral"],
-  },
+  ...LAYOUT_MEMBERS,
 });

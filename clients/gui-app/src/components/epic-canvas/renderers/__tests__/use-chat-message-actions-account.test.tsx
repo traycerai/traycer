@@ -236,6 +236,7 @@ describe("inline edit Save across an account change", () => {
           activeInlineEdit: edit,
           canModifyMessages: true,
           agentInstalling: false,
+          agentInstallRefusal: () => null,
           canAct: true,
           messageDelivery: null,
           setupCardShown: false,

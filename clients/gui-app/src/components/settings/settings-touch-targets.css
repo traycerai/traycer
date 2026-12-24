@@ -12,6 +12,11 @@
  * neighbours exist (e.g. the env editor's apply/discard pair), and horizontal
  * slop would let them capture each other's taps. The switch is never flush
  * against another control, so it grows on both axes.
+ *
+ * The page's own tabs (a `lines` list) grow by their `::before`: their
+ * `::after` is the open tab's underline. They grow up from the rule under them,
+ * because the control below has slop of its own. Other tab strips are left out:
+ * theirs can wrap, and 44px would reach into the row above.
  */
 @media (pointer: coarse) {
   [data-settings-touch-scope]
@@ -31,6 +36,16 @@
     top: 50%;
     height: max(100%, 44px);
     transform: translateY(-50%);
+  }
+
+  [data-settings-touch-scope]
+    [data-slot="tabs-list"][data-size="lines"]
+    > [data-slot="tabs-trigger"]::before {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    bottom: -0.375rem;
+    height: max(100% + 0.375rem, 44px);
   }
 
   [data-settings-touch-scope] [data-slot="switch"]::after {

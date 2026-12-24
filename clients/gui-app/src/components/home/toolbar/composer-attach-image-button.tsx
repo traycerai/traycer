@@ -6,7 +6,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { useComposerTileId } from "@/components/home/composer/composer-tile-hooks";
-import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
+import { useAwaitsHostOnStartPage } from "@/components/layout/host-readiness-controller-context";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 
 interface ComposerAttachImageButtonProps {
@@ -30,8 +30,7 @@ export function ComposerAttachImageButton(
   props: ComposerAttachImageButtonProps,
 ) {
   const tileId = useComposerTileId();
-  const hostStarting =
-    useHostReadinessController().startPageAwaitingHost && tileId === "landing";
+  const hostStarting = useAwaitsHostOnStartPage(tileId === "landing");
   const { ref: hotspotRef, ghost } = useLayoutRegion({
     regionId: "attachImage",
     instanceId: tileId,

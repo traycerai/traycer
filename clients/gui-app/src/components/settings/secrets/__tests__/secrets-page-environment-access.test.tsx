@@ -1650,7 +1650,7 @@ describe("Secrets page where the environment takes keys by name", () => {
       expect(capabilityReads(harness)).toBe(2);
     });
 
-    it("asks for capabilities with include=enabled", async () => {
+    it("asks for capabilities with include=enabled,bulk_remove", async () => {
       const { harness } = mountSecretsPage({
         source: viewerSource(),
         capabilities: VIEWER_ON,
@@ -1667,7 +1667,7 @@ describe("Secrets page where the environment takes keys by name", () => {
       expect(asked.length).toBeGreaterThan(0);
       for (const request of asked) {
         expect(new URL(request.url).searchParams.get("include")).toBe(
-          "enabled",
+          "enabled,bulk_remove",
         );
       }
     });

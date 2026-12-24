@@ -28,7 +28,7 @@ export function useSecretVersionActions(props: {
     mutationKey: settingsDetailsMutationKeys.secretUndo(),
     failedText: "That didn't go through.",
     mayWrite: (request) => mayWriteNow(request.environmentId),
-    onSuccess: async (answer) => {
+    onAnswer: async (answer) => {
       if (answer.outcome !== "refused") await reread();
     },
   });
@@ -37,7 +37,7 @@ export function useSecretVersionActions(props: {
     mutationKey: settingsDetailsMutationKeys.secretDestroy(),
     failedText: "That didn't go through.",
     mayWrite: (request) => mayWriteNow(request.environmentId),
-    onSuccess: async (answer) => {
+    onAnswer: async (answer) => {
       if (answer.outcome !== "refused") await reread();
     },
   });

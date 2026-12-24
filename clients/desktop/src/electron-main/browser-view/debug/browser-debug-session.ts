@@ -52,6 +52,7 @@ import {
   DesktopTouchGestures,
   type DesktopTouchGesturesObserverSink,
 } from "./desktop-touch-gestures";
+import { DesktopZoomedDrag } from "./desktop-zoomed-drag";
 import { registerClosedFrames } from "./browser-closed-frames";
 import { askGuestForEmbed, hasForeignFrame } from "./guest-embed-question";
 import { isViewerWheel } from "./viewer-wheel";
@@ -152,6 +153,7 @@ export class BrowserDebugSession {
   private readonly touchFrames: DesktopTouchFrames;
   private readonly touchZoom: DesktopTouchZoom;
   private readonly touchGestures: DesktopTouchGestures;
+  private readonly zoomedDrag: DesktopZoomedDrag;
   private contextMenuDispatcher: LongPressContextMenuDispatcher | null = null;
   private readonly bindingCalledListeners = new Set<
     (params: Record<string, unknown>) => void
@@ -337,6 +339,22 @@ export class BrowserDebugSession {
       onRenewed: (listener) => this.onRenewed(listener),
       now: () => Date.now(),
     });
+    this.zoomedDrag = new DesktopZoomedDrag({
+      isTouchApplied: () => this.isTouchApplied(),
+      sendCommand: (method, params, sessionId) =>
+        this.askDocument(method, params, sessionId),
+      readViewportMetrics: (sessionId) =>
+        this.touchFrames.readViewportMetrics(sessionId),
+      cancelTouch: (sessionId) => this.touchFrames.sendCancel(sessionId),
+      handToPinch: () => {
+        this.touchZoom.takeGesture();
+      },
+      reportGlide: (active) => {
+        this.touchGestures.setGliding(active);
+      },
+      onRenewed: (listener) => this.onRenewed(listener),
+      now: () => Date.now(),
+    });
   }
 
   setLongPressContextMenuDispatcher(
@@ -360,6 +378,8 @@ export class BrowserDebugSession {
   notifyTouchNavigationStarted(): void {
     this.touchZoom.navigationStarted();
     this.touchGestures.navigationStarted();
+    this.zoomedDrag.navigationStarted();
+    this.touchFrames.navigationStarted();
   }
 
   /** The tab shows another document, and none of its embedded pages is left. */
@@ -836,6 +856,7 @@ export class BrowserDebugSession {
     if (issuedAt !== this.inputResets) {
       return cdpFailure(command, "not_attached", INPUT_RESET_MESSAGE, null);
     }
+    if (endsGlide(command)) this.zoomedDrag.endGlide();
     if (!this.isReady()) {
       return cdpFailure(
         command,
@@ -1067,12 +1088,75 @@ export class BrowserDebugSession {
     };
     // The command itself: a long press knows its finger's start by it.
     const rawTouchInput: DesktopTouchInput = command;
+    // Asked without a pause before the next step is held, so none gets past it.
+    let heldWent = this.touchFrames.whenHeldWent(rawTouchInput);
+    while (heldWent !== null) {
+      await heldWent;
+      heldWent = this.touchFrames.whenHeldWent(rawTouchInput);
+    }
+    const ahead = this.touchFrames.stepAhead(
+      rawTouchInput,
+      command.timestamp,
+      // On a zoomed page the drag asks the page itself.
+      !this.zoomedDrag.hasFinger(),
+    );
+    if (ahead !== null) {
+      const aheadCommand = {
+        ...command,
+        touchPoints: [ahead.point],
+        timestamp: ahead.seconds,
+      };
+      // Not waited for: a busy page takes its time to answer the step itself.
+      void this.dispatchAimedTouch(
+        route,
+        aheadCommand,
+        method,
+        params,
+        issuedAt,
+        around,
+        refusal,
+      )
+        .catch(() => undefined)
+        .finally(() => this.touchFrames.noteWent(aheadCommand));
+      const goesOn = await this.touchFrames.whenEmbedAnswered();
+      try {
+        ensureSendable();
+        if (!goesOn) throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+        return await this.dispatchAimedTouch(
+          route,
+          command,
+          method,
+          params,
+          issuedAt,
+          around,
+          refusal,
+        );
+      } finally {
+        this.touchFrames.noteWent(rawTouchInput);
+      }
+    }
+    const owedPlace = await this.zoomedDrag.placeOwedBefore(rawTouchInput);
+    // Without it the step itself still goes: a lift left out keeps the finger.
+    if (owedPlace !== null && this.touchFrames.hasActiveContacts())
+      await this.dispatchAimedTouch(
+        route,
+        { ...command, type: "touchMove", touchPoints: [owedPlace] },
+        method,
+        params,
+        issuedAt,
+        around,
+        refusal,
+      ).catch(() => undefined);
     const initialPlan = await this.touchFrames.plan(rawTouchInput);
     const gesturePre = await this.touchGestures.beforeTouchDispatch(
       rawTouchInput,
       initialPlan,
     );
-    const touchInput = gesturePre.effectiveInput;
+    const dragStep = await this.zoomedDrag.beforeTouchDispatch(
+      gesturePre.effectiveInput,
+      initialPlan,
+    );
+    const touchInput = dragStep.input;
     const plan =
       touchInput === rawTouchInput
         ? initialPlan
@@ -1096,6 +1180,7 @@ export class BrowserDebugSession {
         appliedDensityScale = this.currentViewportDensityScale();
         if (
           zoomPre.suppressRawTouch ||
+          dragStep.suppressRawTouch ||
           // Chromium refuses a lift or a cancel with no finger down.
           (plan.previousContactCount === 0 && plan.nextContactCount === 0)
         ) {
@@ -1109,6 +1194,14 @@ export class BrowserDebugSession {
           appliedDensityScale,
         );
         plan.commit();
+        if (plan.previousContactCount === 0)
+          this.touchFrames.noteShownScale(
+            // As for the zoomed drag, the density scale is divided by the zoom.
+            guestScale *
+              appliedDensityScale *
+              this.embedZoom() *
+              plan.pageScale,
+          );
         return this.touchFrames
           .whileUnanswered(plan.sessionId, () => {
             const answers = this.touchFrames
@@ -1127,6 +1220,7 @@ export class BrowserDebugSession {
                 ),
               );
             const sent = Promise.all(answers);
+            this.touchFrames.noteWent(rawTouchInput);
             if (touchInput.type === "touchStart")
               this.balanceFingerCount(plan, mappedPoints[0]);
             return this.untilDocumentEnds(sent, plan.sessionId);
@@ -1146,7 +1240,15 @@ export class BrowserDebugSession {
       }
     });
     this.touchGestures.afterTouchDispatched(touchInput, plan, issuedAt);
-    if (gesturePre.consumedByLongPress) {
+    await this.zoomedDrag.afterTouchDispatched(
+      rawTouchInput,
+      plan,
+      command.timestamp,
+      appliedGuestScale,
+      appliedDensityScale,
+      this.embedZoom(),
+    );
+    if (gesturePre.consumedByLongPress || dragStep.stoppedGlide) {
       return {};
     }
     return await this.touchZoom.afterTouchDispatched(
@@ -1555,6 +1657,7 @@ export class BrowserDebugSession {
   async setViewportDensityOverride(
     override: BrowserViewportDensityOverride | null,
   ): Promise<void> {
+    this.zoomedDrag.endGlide();
     if (override !== null) {
       this.viewportDensityOverride = override;
       this.viewportDensityClearOwed = false;
@@ -1679,6 +1782,7 @@ export class BrowserDebugSession {
   async resetTouchViewport(): Promise<void> {
     this.touchZoom.reset();
     this.touchGestures.reset();
+    this.zoomedDrag.reset();
     if (this.isReady()) {
       await this.touchFrames.cancelActiveTouch();
       this.touchFrames.disableFrameTouchEmulation();
@@ -2123,6 +2227,7 @@ export class BrowserDebugSession {
     if (this.disposed) return;
     this.touchZoom.dispose();
     this.touchGestures.dispose();
+    this.zoomedDrag.dispose();
     this.contextMenuDispatcher = null;
     this.disposed = true;
     this.enablePromise = null;
@@ -2516,6 +2621,16 @@ function scaleWheelParams(
   if (command.deltaX !== null) scaled.deltaX = command.deltaX * guestScale;
   if (command.deltaY !== null) scaled.deltaY = command.deltaY * guestScale;
   return scaled;
+}
+
+/** Another click, wheel turn or page size: a glide under way is over. */
+function endsGlide(command: BrowserCdpCommand): boolean {
+  return (
+    command.kind === "cdpSetDeviceMetricsOverride" ||
+    ((command.kind === "cdpDispatchPointerEvent" ||
+      command.kind === "cdpDispatchMouseEvent") &&
+      command.type !== "mouseMoved")
+  );
 }
 
 /** A pointer input that names a point, as the frame lookup reads it. */

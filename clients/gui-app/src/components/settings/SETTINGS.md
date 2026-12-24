@@ -32,7 +32,6 @@ SettingsLayout
         ├── GettingStartedSettingsPanel
         ├── GeneralSettingsPanel
         ├── AppearanceSettingsPanel
-        ├── LayoutSettingsPanel
         ├── OpeningBehaviorPanel
         ├── ProvidersSettingsPanel
         ├── AgentsSettingsPanel
@@ -86,7 +85,7 @@ content, not by taste.
   Browser, Alerts, Opening behavior and most others.
 - **The rail** (`settings-master-detail.tsx`) is for a page that is a
   collection of like things (Providers, Model routing) or too long to scan in one scroll
-  (Layout, Appearance). It shows one area at a time, so it costs a click per
+  (Customization). It shows one area at a time, so it costs a click per
   area and a third column beside the settings sidebar. On a short page that is
   all cost: General on a rail would be a rail entry per row.
 
@@ -105,7 +104,7 @@ One rule for a rail page, and it has two callers. **Whatever points at a
 control has to pick that control's area first**, because only the picked area
 is on screen (`settings-master-detail-area.ts`):
 
-- **A search result** picks the area of its anchor (`useSettingsAnchorArea`).
+- **A search result** picks the area of its anchor (`useSettingsLandingArea`).
   A row with no anchor of its own contributes its name to its GROUP, never to
   the page: a page result opens the page on its first area, so the page's own
   keywords name only what that first area holds.
@@ -201,7 +200,7 @@ Six parts:
 | ------------ | --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | Definitions  | `components/settings/panels/*.definitions.ts`                                                       | One collection per section: every row, group and page           |
 | Model        | `lib/settings-search/settings-definitions.ts`                                                       | `defineSettingsSection`, folding, the entry type                |
-| Assembly     | `lib/settings-search/settings-search-entries.ts`                                                    | The list of collections, then the layout launch results         |
+| Assembly     | `lib/settings-search/settings-search-entries.ts`                                                    | The list of collections, then the layout region results         |
 | Availability | `lib/settings/settings-availability.ts`                                                             | One predicate per row gate, shared with panels                  |
 | Ranking      | `lib/settings-search/settings-search.ts`                                                            | Fuse pass, field weights, kind tie-break                        |
 | Reveal       | `stores/settings/settings-search-store.ts`, `use-settings-anchor-reveal.ts` + `settings-search.css` | The pending "scroll here" handoff; finding, scrolling, flashing |
@@ -264,12 +263,7 @@ predicates; it never imports the assembled index or the search consumer.
   and Data migration progress, the host-named File edit snapshots and Remove
   from account copy, the saving state of Save website sessions, the start
   page's wallpaper name — have `description: null` and pass the whole
-  sentence as `status`. Its label-line twin is `labelStatus`: a live badge the
-  row renders after the definition's label, in the same label element and
-  behind the row's own " · " separator, selected by `!== undefined` with
-  `null` / `false` / `""` rendering the bare label. The theme slots pass
-  `"Active"` there ("Light theme · Active"); the definition's label stays the
-  searchable copy.
+  sentence as `status`.
 - **`details` is the row's full-width tail.** Options a row's control
   governs go in `details`, drawn on a line of their own under the label and
   the control, across the row's whole width; `null` / `false` draw nothing,
@@ -293,29 +287,13 @@ predicates; it never imports the assembled index or the search consumer.
   it for the switch's accessible name, so the result and the row print the
   same chord.
 
-**Launch results (Layout regions).** A query for a piece of chrome offers one
-result per layout REGION rather than per row: `components/layout-editor/layout-search.definitions.ts`
-generates one `SettingsSearchEntry` from every entry of the region registry
-(the region's name, where it lives and its keywords, `group` = its surface, so
-the two "Usage limits" results are told apart) and `settings-search-entries.ts`
-appends them after every collection's entries. The entry type carries `launch:
-RegionId | null`; a launch entry has `anchor: null` and its result key is
-`<section>:launch:<id>`. Generated rather than written out, because the
-registry already IS the one description of a region - a second copy in a
-`*.definitions.ts` collection could only drift from it, and a region added
-without one would be unfindable. A launch entry is not an anchor, so the
-exact-target invariant does not apply to it; `launch-placement.test.ts` asserts
-instead that each one names an existing region. (There is deliberately no third
-placement form on `defineSettingsSection`: nothing hand-writes a launch
-member - the registry is already the one list.) The result row wears a
-"Layout" badge.
-
-Selecting one does not navigate: it calls `openLayoutEditor` with that region
-as `target`, so the editor opens on that section (L-07, 5.3). The door owns
-what a narrow window means - below its threshold it lands on `Settings ▸
-Layout`, which is where an ordinary result would have gone. `entry` is
-`"keyboard"` for Enter and `"pointer"` for a click, because it gates the entry
-motion as well as being reported (L-30, L-54).
+**Region results (Layout).** `components/layout-editor/layout-search.definitions.ts`
+generates a search entry for each region from the region registry, with its
+surface as group. `settings-search-entries.ts` appends these entries to the
+collections. A region result carries a region target rather than an anchor;
+selecting it opens Customization's Layout tab, selects the corresponding
+section, opens the row and reveals it. Only **Customize layout** opens the
+editor. `region-entries.test.ts` checks the targets against the registry.
 
 **What is guaranteed, and by what.**
 
@@ -385,7 +363,7 @@ name.
 
 **Anchors.** `SettingsRow`, `SettingsGroup` and `SettingsSubgroup` take an
 `anchor` prop and emit `data-settings-anchor`; a hand-built target writes the attribute directly (see
-`OpenEditorAction` in `panels/layout-settings-panel.tsx`). `LogDetailGroup` takes its anchor as a
+`CustomizeLayoutButton` in `appearance/customize-layout-button.tsx`). `LogDetailGroup` takes its anchor as a
 required `string | null` prop because the same card is the "Log detail" group
 on two different pages, and only the app's is indexed — the host page passes
 `null`.
@@ -534,10 +512,12 @@ already showing would otherwise move nothing. The pane is the
 `settings-modal-content.tsx`) wraps its panel in, not anything a panel renders,
 so a bespoke panel cannot fall outside it.
 
-The deadline is measured from the request's `requestedAt`, not from when a
-watcher started looking, so a request that outlives its surface cannot fire
-when Settings is next opened. Closing the surface also clears whatever request
-is pending — deferred one tick and cancelled by the watcher's next mount.
+The anchor deadline is measured from the request's `requestedAt`, excluding
+time when a mounted surface cannot land, such as a handover or a hidden pane.
+Region-place landings have no deadline: they wait for the target or watched
+host, and a newer request, a manual selection or leaving the page ends the wait.
+Closing the last surface clears its request, deferred one tick and cancelled by
+the watcher's next mount; a surface handover preserves it.
 React's development double-mount unmounts and remounts synchronously, so its
 clear never runs and a request armed just before the panel existed (the
 phone's section list navigating into it) survives; a real unmount has nothing
@@ -548,13 +528,13 @@ ancestor**, not on the surface's pane: a fill-height panel such as Agent
 selection scrolls inside its own body, where moving the outer pane cannot
 center anything. It is never `scrollIntoView`, which moves every scrollable
 ancestor and in the modal dragged the whole dialog (header, rail and all) up
-with the panel pane. The deadline covers a cold host RPC; giving up clears
+with the panel pane. For an anchor, the deadline covers a cold host RPC; giving up clears
 the request, so a stale one never fires at a user who has since navigated
 somewhere else. The flash is attribute-driven, not class-driven, because the
 element is marked from outside React — and it is an alpha of `--foreground`,
 never `var(--muted)`, which collapses into the card on most preset themes.
 
-**The mark's lifetime is held in refs, deliberately.** Finding the element ends
+**The mark's lifetime is held independently of the effect.** Finding the element ends
 the REQUEST — the watcher clears it immediately so a never-resolved one cannot
 fire later — but the mark has to outlive that by most of two seconds. Those two
 lifetimes shared one effect once, and because clearing the request mutates a
@@ -611,9 +591,9 @@ to join.
   browser tile only views a host's browser and carries none of the user's
   sign-ins, so "In Traycer" vs "In default browser" would decide nothing. The
   modifier legend under the page goes with it. Tile placement stays.
-- **Layout rows the desktop layout alone draws** - the Tabs card's Placement and Tab overflow, the Sidebar's Side, Collapsed in new tasks and Readings on agent rows, Chat's Reading width and Wide column width, a reading's Location, Model's Style and the Minimap (`isDesktopLayoutRowAvailable = !mobileApp`).
+- **Layout rows the desktop layout alone draws** - the Tabs card's Placement and Tab overflow, the Sidebar's Side, Collapsed in new tasks, Buttons by the task title and Readings on agent rows, Conversation's Reading width and Wide column width, a reading's Location, Model's Style and the Minimap (`isDesktopLayoutRowAvailable = !mobileApp`).
   The installed mobile app is the phone layout at every width, so nothing can make them apply there.
-  A narrow BROWSER tab keeps them, live, with the note "Applies on wider windows." (the Minimap's: "Shows on wider windows with a mouse."), because widening the window is the way back - the layout form's shell rule (Layout, below).
+  A narrow BROWSER tab keeps them, live, with the note "Applies on wider windows." (the Minimap's: "Shows on wider windows with a mouse."), because widening the window is the way back - the layout form's shell rule (Customization, below).
 - **The exception: Layout's "Status bar on small screens" ROW is keyed on the phone LAYOUT, not the build** (`isMobileFooterRowAvailable = phoneLayout`, L-51, U1).
   It is the switch the phone layout's footer mounts from (`useStatusBarVisible`), so it exists wherever that layout is drawn - the installed app, and a browser tab below 768px - and the desktop app (window floor 960px) never shows it.
   `SettingsAvailabilityContext.phoneLayout` is `useIsMobileViewport()`, so the row, its search entry and the footer read one predicate.
@@ -718,10 +698,11 @@ Supporting pieces, all viewport-agnostic where possible:
   declares `controlSpansLine`, because there the flex item is the row's
   control wrapper and the control is one level down - a percentage width
   there has no definite containing block and shrink-wraps to the content it
-  was meant to widen. Settings > Appearance's light and dark theme rows are
-  the `SettingsRow` case: the picker is a share of the panel beside the
-  label and the whole line once the row has stacked, so a theme's name
-  reads instead of breaking one or two letters per line.
+  was meant to widen.
+  Customization's theme tiles use a container query: at `md` and up, two
+  columns begin at 28.75rem; phones and narrower sections use one. The tile's
+  picker truncates long names; its list wraps names between words and truncates
+  a single unbroken word.
   The worktree branch-prefix
   row is the worked example of the bespoke case: below `md` its cluster spans
   the line, the input flexes into it, and its description drops to
@@ -818,8 +799,8 @@ name, endpoint route and active byte counters inline with wrapping rows.
   own line below the card when the active pick differs.
 - `panels/*.definitions.ts` One section's search collection each - see Search.
 - `panels/*.tsx` Route-mounted settings sections.
-- `src/components/layout-editor/layout-search.definitions.ts` The layout launch results,
-  generated from the region registry (see Search ▸ Launch results).
+- `src/components/layout-editor/layout-search.definitions.ts` The layout region results,
+  generated from the region registry (see Search ▸ Region results).
 - `src/components/layout-editor/region-quick-verbs.tsx` The right-click menu on
   the app's own chrome (L-19) - a region's quick verbs with their Undo toast,
   plus the way in. `customize-layout-menu-item.tsx` is that last item alone,
@@ -868,15 +849,21 @@ rows go. A listed sandbox defaults to Personal while it runs Personal, without
 a Local status read. The stored default belongs to the window host it was derived for;
 a host change makes readers unresolved immediately, before upkeep runs.
 An explicit choice still takes precedence.
-A pending Settings host entry waits for a reachable computer's failed status
-read before asking for bindings. A completed handshake that explicitly lacks
-`environment.status` keeps the legacy entry path, without a status retry; an
-unnegotiated method still waits. It keeps “Finding your hosts…” with “Try again” after a
-failed attempt; that action retries the target status. An error holds the entry
-through a retry with cached data. An offline target keeps the existing
-binding path and offers no status retry; its observer reads again when the
-route returns. Unresolved picks ignore Personal membership results, including
-cached hosts.
+A pending Settings host entry opens on the account's word when that settles
+where the host belongs: the binding names a configuration, and that
+configuration's own host list has the host by the rule the Hosts page lists it
+by. A host that does not answer then opens as it does from that page. When the
+two do not place it, the entry waits for a reachable host's own status, which
+alone can say that it runs its own settings; a host that has said so is never
+placed by the account. A build without a pool has no such answer from the
+account and asks for bindings only after the status. A completed handshake that
+explicitly lacks `environment.status` keeps the legacy entry path, without a
+status retry; an unnegotiated method still waits. It keeps “Finding your hosts…”
+with “Try again” after a failed attempt; that action retries the target status
+and reads the account's answers again. An error holds the entry through a retry
+with cached data. An offline target keeps the existing binding path and offers
+no status retry; its observer reads again when the route returns. Unresolved
+picks ignore Personal membership results, including cached hosts.
 
 The Environment dropdown uses `useEnvironmentPick()`, and `PersonalPageFrame`
 decides each Environment page's source, one rule per pick. A team and
@@ -1023,8 +1010,8 @@ computer it sits under the host picker; if it follows you it sits under
 Personal; if it is about your account rather than your settings it sits under
 Account; the rest is the app itself.
 
-- **Application** - General, Appearance, Browser, Opening behavior, Sounds
-  (only in a build with a soundtrack), Alerts, Keybindings, Layout,
+- **Application** - General, Customization, Browser, Opening behavior, Sounds
+  (only in a build with a soundtrack), Alerts, Keybindings,
   Diagnostics.
 - **Account** - Sessions, Link mobile app, Usage, Credits, and Delete
   account on mobile. Read through the window's own host, never
@@ -1104,22 +1091,25 @@ Sandboxes (`sandboxes`) has three tabs. The page opens on the list, **Your
 sandboxes** or **{team}'s sandboxes**, whose badge counts every listed row. A
 link to a row, or a search result on a tab, selects its tab first
 (`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
-**Setup**. A notification about a setup with no chat to open opens **Setup**,
-at the newest build of the system that failed or at the proposal's **Review**,
-and one about a setup the person no longer has opens the list
+**Setup**. A notification about a setup with no chat to open opens **Setup**, at
+the newest build of the system that failed or at the proposal's **Review**, and
+one about a setup the person no longer has opens the list
 (`hooks/sandboxes/use-apply-requested-sandboxes-configuration.ts`). Every tab
 stays mounted, so a row's result and an unsaved edit survive a look at another
 tab; picking another configuration or leaving the page drops them. The tab, the
-segment, the filter and the search are kept for the session, each
-configuration's its own (`stores/sandboxes/sandboxes-page-store.ts`). So is the
-page, until the list no longer reaches it: the last page then takes its place
-for good. **Nothing running** can therefore reopen on page 1, since its rows
-match only once their hosts have answered. A host picker's **Manage sandboxes in
-Settings** opens the list whichever tab was last used, with the rest kept. A dot
-on **Setup** says a script there is unsaved. On **Defaults**, editors see the
-**Size**, **Suspend when idle for** and **Destroy when asleep for** rows with
-**Save defaults**; viewers see the same rows read-only. Viewers see the named
-editors and admins, with loading, failure and retry states, plus **Members**.
+segment, the filter, the search, the open row and the ticked rows are kept for
+the session, each configuration's its own
+(`stores/sandboxes/sandboxes-page-store.ts`). So is the page, until the list no
+longer reaches it: the last page then takes its place for good. **Nothing
+running** can therefore reopen on page 1, since its rows match only once their
+hosts have answered; until then the open row and the ticks wait. A row left open
+takes the person to the page it is on now, or is folded in where it no longer
+matches. A host picker's **Manage sandboxes in Settings** opens the list
+whichever tab was last used, with the rest kept. A dot on **Setup** says a
+script there is unsaved. On **Defaults**, editors see the **Size**, **Suspend
+when idle for** and **Destroy when asleep for** rows with **Save defaults**;
+viewers see the same rows read-only. Viewers see the named editors and admins,
+with loading, failure and retry states, plus **Members**.
 
 Above the list, a strip answers what is awake and what it costs (an empty
 Personal list that cost nothing today has none): **Awake now**; **Costing**, the
@@ -1133,72 +1123,129 @@ strip, the **Awake** segment and the order all use it, and **Asleep** is every
 other row. The counts cover the whole list whatever the filter hides, so a
 hidden row still reads its host and publishes what it found
 (`stores/sandboxes/sandbox-row-facts-store.ts`). Kind and Started by are behind
-the Filter button. **Destroy all idle** is offered on **Asleep** and takes the
-suspended and stopped sandboxes shown, on every page.
+the Filter button.
 
 The list is paged in tens (`panels/sandboxes-list-page.ts`), with the pager
 drawn once there is a second page. Every row of the configuration stays mounted
 whatever the page and the filter: one that is not shown draws nothing, and keeps
-its host read, its unfinished action, its failure and its open dialog. A row
-the person is acting on (a dialog open, or an action not settled) keeps its
-place, and stays even when that action ends its match with the filter; the
-others sort and filter around it (`lib/sandboxes/sandbox-row-placement.ts`). It
-takes its sorted place once the action settles, and the person's own change of
-filter lets go of it at once. A new segment, filter or search opens page 1;
-picking the current one again changes nothing. A page that empties gives way to
-the last one for good, under every filter, so a row that joins later does not
-move the person on. Changing page with the pager brings the top of the list
-into view. A link to a row clears the segment, the filter and the search, then
-opens the row's page. An Automations row that has not started yet is first on
-page 1.
+its host read, its unfinished action, its failure and its open dialog. A row the
+person is acting on (folded out, its menu or a dialog open, or an action not
+settled) keeps its place, and stays even when that action ends its match with
+the filter; the others sort and filter around it
+(`lib/sandboxes/sandbox-row-placement.ts`). It takes its sorted place once it is
+folded in and the action settles, and the person's own change of filter lets go
+of it at once. A new segment, filter or search opens page 1 with no row open,
+and so does going to another page; picking the current one again changes
+nothing. A page that empties gives way to the last one for good, under every
+filter, so a row that joins later does not move the person on. Changing page
+with the pager brings the top of the list into view. A link to a row clears the
+segment, the filter and the search, then goes to the row's page and folds it
+out. An Automations row that has not started yet is first on page 1.
 
-Each row gives the full name its own wrapping line, then starter and keeper. The
-next line is **{Linux|Windows} · {n} vCPU · {memory}**, then **{rate} an hour
-while awake** when a price is known, and **created by {agent}** or
-**created by {agent} for {task}** on an agent sandbox. A personal Automations
-row ends with its rate and **uses your credits** when it has a price, **no
-charge** when the server gives it none, and no cost before its first shell
-starts it. A resting clock appends
-**storage uses your credits** on Personal, or **storage uses {team}'s
-credits** on a team: the team's credits pay for a team sandbox whoever wakes
-it. A frozen team row says **{team}'s credits ran out.**, and its primary is
-**Add credits** for the team's Admin and **Resume** for everyone else.
-**Give it another {period}** is offered on a resting row inside its warning
-lead and precedes the primary action. **Details** stays inline. Setup failures
-show **Retry applying** (or **Repair setup** on an older host), applicable
-**Open terminal** and **Stop** controls, **Choose another host**, and
-**Details** once; remaining secondary actions stay in **More**. Rows show
-starter and keeper, agent/task purpose, session counts and names, and setup
-evidence with support references. **Details** retains lifecycle status, settings
-diagnostics, history and export. Keep states who pays while it is awake (you,
-or the team) once. A team
-pod's row reads **{name} (Pod {n})**, numbered from the environment's pod list;
-when that label is another row's too, or the pod list does not name the pod,
-the end of its sandbox ID tells colliding labels apart across the whole list.
-Search matches the label shown, and the row, **More**, Stop and Destroy use it,
-the typed confirmation included. A member the team read confirms gets **Stop**
-on an awake pod, **Start** on a released one and **Destroy** where the host
-card offers it, after **Rename** in **More**; the server still checks each. A
-pod's Stop asks first, in Settings and on its host card: running shells stop,
+Whoever's role can edit the configuration, whatever computer the window is on,
+has a tick box on every row whose menu offers **Destroy**, awake ones included;
+Automations rows and a row that is resuming, starting or waiting for a machine
+have none (`panels/sandboxes-selection.ts`). The box beside the search takes the
+current page only, and ticks on other pages stay. A tick goes once its row is on
+no page or cannot be ticked, so none is ever hidden. A tick and an open row do
+not touch each other: the box never folds its row, and the row never ticks its
+box. While any row is ticked, a bar at the foot of the list counts them and holds
+**Destroy {n}** and **Clear**, which hands the focus to the box beside the
+search. A row that is scrolled to stops above the bar.
+
+**Destroy {n}** opens one confirmation for all of them
+(`components/hosts/sandbox-destroy-selected-dialog.tsx`), listing each with what
+it is doing now. While sessions run on any of them, it says how many end and
+asks for the word **destroy** once; where it cannot tell, it asks and states no
+number. Sessions kept in a suspended sandbox are not running, so nothing is
+asked for one. A sandbox is destroyed awake only if the confirmation showed it
+awake at the press, **Retry** included: one that was suspended, stopped or failed
+when it opened, or is at the press, is destroyed only if it still rests, and one
+shown out of credits only if it still is. Any other is left as it is and listed
+as skipped, with the reason. The list is read again while a long batch runs, so
+no sandbox goes on an old answer. One that has left the list is not sent, and
+counts as gone. **Retry** sends the failed ones again. The confirmation closes
+once every one is gone, and stays while any was skipped or failed, with the
+first of those scrolled into view as the batch ends.
+
+Every row is one line on the list's shared subgrid (`panels/sandbox-row-layout.tsx`):
+its tick box where the list has them, a state dot, the name over what the
+sandbox is for, what it is doing over what happens next (a capped share of the
+row), its cost (sized to its content across the rows with a cap), and **⋯**.
+What it is for is the task's title, else **Created by {agent}**; a team's row
+leads with who started it. An awake row says how many sessions run and when it
+suspends, a sleeping one how it rests and when it is removed, and a row that
+needs the person names the problem, with a failure's support reference below it
+(`sandboxRowStatus` in `lib/sandboxes/sandbox-row-lines.ts`). The cost is the
+hourly price while awake and today's cost otherwise. Below the list width where
+a 20-character name, idle rule and cost range fit on one line, what it is for
+has a line of its own under the name, and the two status lines become one under
+that.
+
+Pressing a row folds it out in place, one row at a time
+(`panels/sandbox-row-quick-look.tsx`), unless the press selects text on it; its
+name is the button for the keyboard and assistive technology. A row that needs
+the person says why in one sentence (`lib/sandboxes/sandbox-row-need.ts`), for a
+failed action the reason the server gave where the app has words for it, over the
+first item of its **⋯** menu, where that item is the fix. Any other row lists the sessions on it that have a
+name, three at first, with **Show all {n}**. **More in Hosts** is on the right of
+every fold-out: it opens the sandbox's page, **Hosts › Overview**, for its
+status, settings diagnostics, history and export, or says why there is none, and
+**Sandboxes** there leads back to the same open row. That page opens at its top,
+and coming back from it scrolls once, just enough to show the row, whose name
+takes the focus unless something else has it. Any other way to either page
+leaves the scrolling as it is. An Automations row that has not started yet does
+not fold out.
+
+A row's actions are in the **⋯** menu (`panels/sandbox-row-menu.tsx`), the
+state's main one first and **Destroy** last. **Give it another {period}** leads
+on a resting row inside its warning lead, **Retry applying** (or **Repair
+setup** on an older host) after a failed setup, with **Choose another host**
+after **Stop**, and **Add credits** on a frozen row for whoever can add them,
+**Resume** for everyone else. A row waiting for a machine offers only
+**Cancel**. While an action is in flight the row names it and **⋯** opens
+nothing. One that failed reads **Couldn't {verb}**, and **Retry {verb}** leads
+the menu, while the sandbox rests in the state it was pressed from, or was
+headed for when it was pressed on the way; while the sandbox is moving the row
+shows the movement instead, and once it comes to rest in any other state, or a
+later action goes through, the row drops the failure for good. Each failure is
+judged on its own, so an older one that still holds shows again, in the row and
+its fold-out alike. The chat, the Hosts card and the composer keep theirs. Where
+the action was refused for credits this person can add, **Add credits** leads
+until it is pressed for that refusal, and then follows the Retry; where the
+refusal is over their seat's payment, it follows from the start. A dialog opened
+from a row's menu returns focus to that row's **⋯** when it closes without the
+row leaving, one opened by the fix in its fold-out returns it to the row, and
+the one from **More in Hosts** returns it to that link. A state with nothing to
+offer has no **⋯**. Keep states who pays while it is awake (you, or the team)
+once.
+
+A team pod's row reads **{name} (Pod {n})**, numbered from the environment's pod
+list; when that label is another row's too, or the pod list does not name the
+pod, the end of its sandbox ID tells colliding labels apart across the whole
+list. Search matches the label shown, and the row, its menu, Stop and Destroy
+use it, the typed confirmation included. A member the team read confirms gets
+**Stop** on an awake pod, **Start** on a released one and **Destroy** where the
+host card offers it, after **Rename** in the menu; the server still checks each.
+A pod's Stop asks first, in Settings and on its host card: running shells stop,
 files are kept, and the next shell starts it again. Its Destroy says running
-shells end while its row or its host reports it awake, starting or resuming,
-or while its host has no answer; it says nothing is running only when both
-report it at rest. A pod's failed Stop or
-Destroy shows only where that action is offered now, and its **Retry** asks
-for the confirmation again. The host card's confirmations close once it no
-longer offers them. A size option carries its hourly rate
-(`from` unless the catalogue prices that shape exactly), and the sheet states
-the suspended and stopped rates beside the selection. The defaults size
-control is the operating system, the resources and that rate. Each of its
+shells end while its row or its host reports it awake, starting or resuming, or
+while its host has no answer; it says nothing is running only when both report
+it at rest. A pod's failed Stop or Destroy shows only where that action is
+offered now, and its **Retry** asks for the confirmation again. The host card's
+confirmations close once it no longer offers them. A size option carries its
+hourly rate (`from` unless the catalogue prices that shape exactly), and the
+sheet states the suspended and stopped rates beside the selection. The defaults
+size control is the operating system, the resources and that rate. Each of its
 options has what the size grows to under it. **never** is a unit of **Destroy
 when asleep for**, here and in a row's **Idle settings…**; an empty number is
-refused. The out-of-credits chat
-footer keeps the lifecycle state beside **Out of credits**, then the list's
-whose-credits sentence and a dated **Will be removed on** line above **Resume** or **Add
-credits**. Blocking lifecycle overlays on other tiles hide the underlying body
-without unmounting it, so its status and buttons do not show through and
-terminal history returns on wake. Their frozen state also keeps the lifecycle
-word beside **Out of credits** and gives a future removal date.
+refused. The out-of-credits chat footer keeps the lifecycle state beside **Out
+of credits**, then the list's whose-credits sentence and a dated **Will be
+removed on** line above **Resume** or **Add credits**. Blocking lifecycle
+overlays on other tiles hide the underlying body without unmounting it, so its
+status and buttons do not show through and terminal history returns on wake.
+Their frozen state also keeps the lifecycle word beside **Out of credits** and
+gives a future removal date.
 
 The composer's expanded sandbox settings failure shows each applicable remedy
 inline: Retry applying, Repair setup, Open terminal, Stop, the host choice,
@@ -1450,8 +1497,8 @@ in Traycer's cloud. Sandboxes use it without seeing it." and How Traycer
 handles this, and nothing else before Save. A team's provider key opens it
 with the key's name filled in (`prefill`). The typed value is sent by a direct `client.request`, never through
 a query or mutation, so it reaches no cache, and closing the dialog drops it. A
-refusal shows the host's words (`Connect to manage secrets.` with no session on
-this computer) or the `secretChangeRefusalLine` for a create refusal's code;
+refusal shows the host's words (`Connect to manage secrets.` when nothing was
+sent, with no session on this computer) or the `secretChangeRefusalLine` for a create refusal's code;
 `destination_unresolvable` reads "Couldn't reach <address>. Check the server
 address, then save again." On a team's host the page is the team line, no list;
 on a host whose version predates the page, "Update this host to use your secrets
@@ -1472,6 +1519,65 @@ servers." ("Used by <A> and <B>." or "<A>, <B> and <n> more", then "Removing it
 leaves them without a credential; any that need one stop working until you pick
 another secret on MCP servers."), whose "MCP servers" opens that page
 (`secretUsedByLine`).
+
+**What Secrets asks for.** One list answers every reader of
+`environment.secrets.list` (`clients/shared/environment/configuration-secrets.ts`).
+It leaves out who holds each secret and each removal's per-host progress
+(`omit=holders,removal_targets`), and adds failed cleanups and value dates
+(`include=cleanup_failure,version_dates`); the access read asks
+`include=access&omit=holders,removed`. An older server ignores a name it doesn't
+know and answers in full, and the page draws the same from both. Where the
+environment takes keys by name and value, no live row reads its versions and no
+closed removed row polls; only a fixed key asks for more, the connector servers,
+in one read the page shares. Replace compares against the list's
+`currentVersionId`, a fixed key is dated by `currentVersionCreatedAt`, else
+`updatedAt`, and Remove reads the key's versions as its panel opens, to pin the
+value it confirms. The released form, which also draws when the capabilities
+read fails, still reads every row's versions. Removed keys are drawn from the
+list and counted in hosts by `removal.targetCounts`, else by `targets`. Opening
+one reads its versions, polled while it stays open, for the names of the
+sandboxes still holding a copy; until that read answers, the row keeps the
+list's count. A write's re-read starts at the server's answer, and the form or
+panel moves on at that answer too, refused or not: the hand-over to the
+computers is started beside it and never waited for. Only Retry cleanup waits
+for it, since the computers' own copies are what it clears. A Remove or an Add whose
+answer was lost asks the list once (`useSecretsListNow`) and goes by the newest
+list the page then has: reads are ordered by when they were asked, so an earlier
+one never replaces a later one, whichever answers last. A key gone from it, or
+among the removed ones, was removed; a key there now under the name just sent,
+and not there at the press, was saved, unless an earlier unanswered Add of that
+name sent another value or other limits; each then closes as on success. Otherwise
+the form reads "Couldn't confirm STRIPE_KEY was removed. Try again." or "Couldn't
+confirm STRIPE_KEY was saved. Try again." Any other change left unanswered reads
+"Couldn't confirm this change. Try again.", and a check that changes nothing
+"Couldn't check. Try again."
+
+**Removing several secrets.** Where the environment takes keys by name and value
+and its capabilities answer `bulkRemove` (asked with
+`include=enabled,bulk_remove`), a person who may change keys selects rows and
+removes them together (`secrets/use-secrets-selection.ts`,
+`secrets/use-secrets-remove.ts`). Anywhere else the page draws no box. A row's
+box is disabled while its mode is unknown, one of its writes is in flight, it is
+being removed, or GitHub manages the key. Select all sits beside Add secret. The
+bar ("3 selected", Clear, Remove 3 secrets) comes after the list and sticks to
+the foot of the scroller, so no row moves for it. The selection is the page's
+own: it drops keys the list no longer names, survives a failed read, and ends
+with the page or with the right to change keys. One confirmation names the keys
+under the cost of each type, and the connectors that use any; what it names and
+the versions it sends are fixed as it opens. It sends `POST …/secrets/remove`,
+at most `bulkRemove.max` keys to a request, the next only once the list has been
+read after one that may have landed. A confirmed run finishes: leaving the page
+neither stops it nor drops a request not sent yet, and the environment takes no
+second run meanwhile. The run and what it left are the window's, by environment
+and for one sign-in (`secrets-remove-runs-store.ts`), so the page opened again
+shows what staying would have, with no toast. A removed key leaves with the read
+after its request. One that stays is selected again with why under its row, or
+over its open panel: "Not removed: its value changed.", or what its own Remove
+would say. An accepted write of that key drops the line. A lost answer reads the
+list too: a key it still names reads "Couldn't confirm STRIPE_KEY was removed.
+Try again.", and one gone from it leaves the selection. Only a row the list drew
+can be selected, so a key is never taken for removed by a list that never named
+it. Focus goes from the bar to Select all, else to the first row left.
 
 **Environment ▸ Retrospective sheet and Stop using Personal.** On a 1.1
 host, Overview shows `Shared by an earlier version` / `This computer stopped
@@ -1733,7 +1839,7 @@ of the person's access leave the selection as it is (`EnvironmentPickUpkeep`,
 selection the account's host lists no longer name is dropped on every
 configuration.
 Named entry points share `carryViewedHostIntoSettingsScope`: hold the target
-pending, resolve its Local row or confirm Personal/team membership, then set
+pending, confirm Personal/team membership or resolve its Local row, then set
 the environment pick and its host selection.
 Membership, discovery and Personal's computer lists use the unscoped
 `useHostScopeFor(WINDOW_HOST_SELECTION)` beneath that selection.
@@ -1834,9 +1940,9 @@ buttons, "Start a sandbox" and "Connect a computer"
   listed;
 - the tour's "Choose your agents" shows them in place of its status line.
 
-Here "Start a sandbox" starts a Personal sandbox and opens its Details
-drawer when ready. In a message box, a Personal or team sandbox is placed
-on the requesting surface instead.
+Here "Start a sandbox" starts a Personal sandbox and opens its Overview
+when ready, except in the tour, where Settings cannot open. In a message box,
+a Personal or team sandbox is placed on the requesting surface instead.
 "Back to {name}" is drawn only while a computer serves the app. With none,
 `returnToActive` lands on the first listed computer, which is the card
 already shown. The status bar's, the usage popover's and the resource
@@ -1956,7 +2062,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     reply on text selection, Steer with Cmd/Ctrl+Enter (toggles the fixed
     chord's mid-turn-steering semantics - stays out of Keybindings, which is
     for rebinding). `Pin context usage breakdown` used to sit here and now
-    lives in **Layout › Chat** - it places a panel rather than changing what
+    lives in **Customization › Layout › Conversation** - it places a panel rather than changing what
     the composer does.
     - **Default permission mode** is no longer here: the row moved to
       Permissions ▸ Modes; its search vocabulary moved with it. General keeps
@@ -1973,7 +2079,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     - **Prevent sleep while running** (`prevent-sleep-settings-section.tsx`,
       hidden in the mobile app - see "Two different mobile questions"). The
       two resource-visibility toggles that used to sit beside it are gone. Both
-      answers now come from ONE switch, Layout ▸ Status bar ▸ Resource monitor
+      answers now come from ONE switch, Customization ▸ Layout ▸ Usage and resources ▸ Resource monitor
       ▸ Shown (L-48, L-60): off means no status-bar segment, no header button,
       no sidebar or task-navigator chips, and no `resources.subscribe` stream
       at all. The sidebar chips have no control of their own and never moved
@@ -2314,32 +2420,55 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   to all categories, including browsers; browser-specific controls live in
   Browser. `settings-enum-select.tsx` supplies the shared accessible select.
   Existing store keys and their legacy migrations remain unchanged.
-- `Appearance` (`panels/appearance-settings-panel.tsx`): seven areas in the
-  master-detail card Providers and Layout use (`settings-master-detail.tsx`):
-  **Themes**, **Start page**, **Interface**, **Fonts and text**,
-  **Terminal**, **Diff viewer** and **Tasks**. It was one scroll of nine
-  titled groups; at thirty rows it is the long page of the Application group,
-  which is what the rail is for (see "Page shapes").
-  - **The rail.** A vertical Radix tab list beside the picked area from `md`
-    up, a select above it below `md`. Each area has a pinned header (its
-    group's label and one line) over a body that owns the scroll. Every area
-    stays mounted, hidden while another is picked, so a search result that
-    picks an area finds its row in the same commit. The pick and the
-    scroll-to-top on a new area are the hooks Layout uses
-    (`settings-master-detail-area.ts`).
-  - **An area is a group of the definitions**, so its label and anchor come
-    from there and a search result finds its area by the group its row sits
-    in (`appearanceAreaForAnchor`). The area header names the group, so no
-    group card draws its own `<h2>` (`showTitle={false}`).
-  - **Interface** holds zoom, the pointer cursor, panel animations, animation
-    duration and contrast. Motion and readability was a group of its own;
-    both were app-wide chrome and neither was long.
-  - **Tasks** holds the worker office default view and Color icons by type.
-    Worker office and Icon colors were each a heading over one row.
-    Settings apply immediately; the theme editor previews a draft until Save
-    theme or Cancel. `themes/appearance-details.tsx` supplies the prompt font
-    and ligature rows of Fonts and text, and the motion and contrast rows of
-    Interface.
+- `Customization` (`panels/appearance-settings-panel.tsx`, `/settings/appearance`)
+  has three tabs and a master-detail section list (`settings-master-detail.tsx`).
+  Look holds Theme, Text and size, Motion and pointer, and Icon colors;
+  Layout holds Layout presets, Task tabs, Sidebar, Conversation, Composer, and
+  Usage and resources; Start page & tools holds Start page, Terminal, Diff viewer,
+  and Worker office. Each list item and tab has a second line. The card's width
+  controls when the list becomes a select and the tab details hide; below `md`
+  the pane scrolls as one page. Visited tabs stay mounted; an unvisited tab's
+  body mounts on first visit. Only the selected section is visible.
+  - **Registry and navigation.** `appearance/appearance-sections.ts` holds the
+    tab/section order and maps definition anchors to sections; the page and
+    landing logic read it. `appearance/appearance-section-views.tsx` supplies
+    the section bodies, icons and descriptions. `APPEARANCE` combines the
+    Look, tools and layout definitions for search. The layout inspector shares
+    its surface definitions and form with the Layout tab.
+  - **Page state and landings.** `stores/settings/appearance-page-store.ts`
+    holds the selected section; its tab is derived. A normal close resets it to
+    Theme, while a modal-to-tab handover preserves it. The search store has one
+    pending landing for all Settings: the newest request wins. The visible
+    destination picks the section before revealing its anchor or region, and
+    a manual pick, abandoned navigation or leaving the page clears the request.
+    A provider-row landing waits for the watched host's provider list; if the
+    list is unavailable or lacks that provider, it lands on the region instead.
+    A handover or hidden surface also waits until it can receive the landing.
+  - **Retired Layout.** `/settings/layout`, the palette's Layout settings and a
+    remembered `layout` id open Layout presets here. `use-adopt-retired-layout.ts`
+    adopts a remembered id once and saves `appearance` in its place. The
+    editor returns to the section it was opened from.
+  - **Theme tiles and scope.** `themes/theme-scope.tsx` scopes each tile's
+    theme tokens to its subtree. The light and dark `[data-theme-scope]` CSS
+    rules set `color-scheme`; app background, canvas and shell tokens are also
+    declared on the scope. This lets `light-dark()` resolve in each miniature,
+    including on the phone build. The scope also paints the theme's background
+    on its scheme's page colour, so a theme with see-through colours shows
+    nothing of the window. `layout-editor/inspector/app-miniature.tsx`
+    shares the drawing with preset cards. A picture toggles its theme picker;
+    it does not change the mode. The picker's list opens below its select and
+    never above it, over the picture: the section scrolls up to make room, and
+    the list takes what there is.
+  - **Changed marks.** `appearance/appearance-changes.ts` compares Look and
+    tools values with the settings store's initial state and the empty theme
+    library; layout sections use `layoutAreaChanged` against the applied preset
+    and shipped arrangement. Section lists and the narrow select show a dot;
+    Look and tools count changed rows available in the current shell. Revert
+    arrows follow the last word of the row's name, even when it wraps, and
+    call its setter or reset; shared
+    `components/ui/revert-button.tsx` moves focus to another control in the row. Theme mode,
+    theme picks and wallpaper are picks, not changes. Zoom has no mark because
+    it is the computer's zoom, not a settings-store value.
   - **Theme**: light/dark/system mode (`theme`/`setTheme`) plus the theme
     library - selection, editing, import/export - lives in `ThemeGallery`,
     backed by `stores/settings/theme-library-store.ts` and applied by
@@ -2383,8 +2512,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     - **Curated wallpapers.** A small set we host, catalogued by a remote
       manifest (`lib/appearance/curated-wallpapers.ts`) so adding one needs no
       app release.
-      The row's control is a fluid tile grid plus a `RefreshCw` ghost icon
-      button; the manifest is a `useQuery` held at `staleTime: Infinity` and
+      The row's details hold a fluid tile grid and its control is a `RefreshCw`
+      ghost icon button; the manifest is a `useQuery` held at `staleTime: Infinity` and
       refetched only by that button, and nothing about it is persisted.
       Tiles show the manifest's thumbnails through a plain `<img>`; only an
       apply downloads the full image, verifies its SHA-256, and stores it in
@@ -2404,17 +2533,17 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       `curatedId` is what rings the applied tile; an id whose entry has since
       left the manifest simply rings nothing, and the Wallpaper row keeps
       showing the title it was applied under.
-  - **Interface**: Zoom (`DesktopZoomSettingsRow` - desktop-only, renders
+  - **Text and size and Motion and pointer**: Zoom (`DesktopZoomSettingsRow` - desktop-only, renders
     nothing without a zoom bridge; backed by
     `useRunnerZoomPercentQuery`/`SetMutation`/`ResetMutation` against host/OS
     state, not a settings-store field) and Show a hand cursor over clickable controls
     (`pointerCursors` `Switch`, default on).
-  - **Fonts and text.** Two structurally identical rows - `Interface font` and
-    `Code font` - each pairing a font picker with its size input stacked
-    directly below. `Terminal font` moved out to its own **Terminal** group
-    below (it pairs with the cursor rows and the live preview, not with UI/Code
-    sizing) - the three fonts still share one storage/resolution model, only
-    the grouping changed. Backing state lives in `settings-store.ts`:
+  - **Text and size.** Interface, Code and Prompt font each pair a picker with
+    its size beside it, each with its own reset gutter; a narrow row or a long
+    font name can make the controls wrap.
+    `Terminal font` lives in its own **Terminal** group
+    below, pairing with cursor rows and the live preview. UI, Code and Terminal
+    backing state lives in `settings-store.ts`:
     `uiFontFamily` / `codeFontFamily` / `terminalFontFamily` (`string | null`)
     and `terminalFontSize` (`number | null`) - `null` means "use the default"
     (UI: Figtree, Code: the system mono stack) or, for the two terminal
@@ -2488,7 +2617,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       visually distinct. `TerminalPreview` reflects the chosen shape/blink with a
       CSS-only cursor (reads the store directly, no xterm instance) so the effect
       is visible without spawning a real terminal.
-  - **Worker office default view** (a row of the Tasks area; a `Select` over
+  - **Worker office default view** (in Worker office; a `Select` over
     `agentOfficeDefaultView`, `"auto"` plus every id in `OFFICE_VIEW_IDS`,
     default `"auto"`) - which office view an epic's comm-graph tile opens on
     when nobody has picked one for that tile. The options are read from the
@@ -2496,15 +2625,10 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     appears in this row and in the tile's own picker together; `merge`
     re-derives the persisted value against that registry and falls back to
     Auto. A tile with its own `officeView` ignores this row.
-  - **Artifact icons** (group). One row, `Artifact icon colors`
-    (`EpicNodeIconColorPicker`, `controls/node-icon-color-picker.tsx`) - a "Use
-    type colors" `Switch` (`artifactIconColorMode`, `"byType" | "none"`,
-    **default `"byType"`** - the palette is visible out of the box, this is an
-    opt-out toggle, not an opt-in-from-collapsed one) that reveals a 2-column
-    swatch grid (one native color input per `EpicNodeKind`) plus a Reset only
-    while enabled. Turning type colors off hides the grid but keeps
-    `artifactIconColors` in the store untouched, so turning it back on restores
-    the same custom colors instead of resetting them.
+  - **Icon colors.** `EpicNodeIconColorPicker` (`controls/node-icon-color-picker.tsx`)
+    puts the Color icons by type switch on the row and a fluid grid of swatch,
+    icon and name in its details. Reset restores the shipped colors; switching
+    them off retains the choices for the next time they are enabled.
   - **Installed-font enumeration.** Desktop-only, following the same chain as
     `systemPreferencesAppearance`: `RunnerHostInvoke.fontsList` IPC channel →
     `listInstalledFonts()` (`electron-main/app/installed-fonts.ts`, backed by
@@ -2516,28 +2640,10 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     (`lib/desktop-installed-fonts.ts`, mirrors `desktop-log-levels.ts`) via
     `useRunnerInstalledFontsQuery` (`staleTime: Infinity`; resolves `[]` on
     shells without the bridge instead of erroring).
-- `Layout` (`panels/layout-settings-panel.tsx`, `/settings/layout`, seventh and
-  last in the Application group, leader digit 7) Where the app's own chrome
-  SITS and how much of it shows.
-  - **The way into the editor (5.1)** is the page header's action, where
-    Providers keeps its refresh (H2), and it is the only entry in Settings:
-    this page is the editor's other half, and the place the door itself lands
-    when the window is too narrow for a canvas (L-64). Below that threshold the
-    button is withheld rather than disabled - pressing it would navigate to the
-    page already on screen - and a line says why in its place, because it is
-    the guide's final coachmark target (L-50). Everywhere else the entries are
-    the palette's "Customize layout", the five chrome context menus and a
-    Settings-search launch result.
-  - **Master-detail, the Providers pattern (H2).** The page draws its areas -
-    Presets, then one per SURFACE - in the same `SettingsMasterDetail` card
-    Providers uses (`settings-master-detail.tsx`): a rail of areas beside the
-    picked one from `md` up, a select above it below `md`. The rail is a
-    vertical Radix tab list, so the arrow keys walk it. Each area has a pinned
-    header (title and one line) over a body that owns the scroll, and a changed
-    area (`regions/surface-diff.ts`) carries the same blue dot a changed row
-    does. Every
-    area stays mounted, hidden while another is picked, so a search result or
-    a region landing that picks an area finds its row in the same commit.
+  - **The editor entry.** Customize layout sits at the right of the Layout
+    tab row. Below the editor's width threshold it gives a wider-window line;
+    the installed mobile app shows neither. The palette and chrome context
+    menus also open the editor. Search results land on Settings rows instead.
   - **One form, two hosts, two levels (L-03; L-06/08/09 partly overturned).**
     Both hosts draw All settings - the Presets block and the areas - and one
     area's form, `SurfaceSection`, whose rows disclose their details in place.
@@ -2556,10 +2662,12 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     open behind the row's own disclosure, disabled but readable while the
     region is Hidden, under a hint ("Show <region> to change these
     settings.") that every greyed row points `aria-describedby` at; the
-    Profiles list greys with them rather than leaving. Every row reserves its
-    grip, revert, extra and chevron slots (L-122), so controls share one right
-    edge and never shift. At the inspector's 320px the control wraps under the
-    label.
+    Profiles list greys with them rather than leaving. The grip and the
+    chevron hang in the row's own side padding and take no width, so a row
+    with neither starts and ends where one with both does: names share one
+    column, controls share one right edge. The revert follows the name, so it
+    never shifts the control. At the inspector's 320px the control wraps under
+    the label.
   - **One way to say a row depends on something (P1, `layout-editor/regions/row-availability.ts`).**
     Every row that can depend on another row, the window or a runtime fact declares it beside itself in the registry - a region's detail rows in `regions/*-regions.ts`, a region's own row as `availability`, an area's own rows in `regions/area-rows.ts` - as `depends: { under, availability }`.
     `under` names the row it sits under, which nests it one level and places it right after that row.
@@ -2598,7 +2706,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     eye on each profile (`shownProfiles` for the watched host, never emptied:
     the last drawn profile stays, and says "One profile stays shown. Hide the
     provider instead.").
-    On Settings > Providers the provider's limits grey with a reason and an "Open Layout" link while Usage limits or that provider is hidden here (U5).
+    On Settings > Providers the provider's limits grey with a reason and an "Open Usage and resources" link while Usage limits or that provider is hidden here (U5).
     The link lands on the controller itself: Usage limits' Show switch, or that provider's own row in the Profiles list (`navigateToLayoutRegionRow`).
   - **Presets and resets.** The Presets block (`inspector/presets-block.tsx`)
     applies a preset in one click, replacing display and style values and
@@ -2610,45 +2718,43 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     Arrangement, with panels shown or hidden under Arrangement, each line with
     its own revert (`lib/layout/layout-diff.ts` builds it,
     `inspector/layout-change-lines.ts` words it). While Arrangement has lines,
-    a note under the status says presets keep the arrangement, with the count
-    of those lines, and the applied card is described by it. `Reset layout…`
+    a note under the status says how many of the changes presets keep, which is
+    the count of those lines. The applied card is described by the status and
+    the note. `Reset layout…`
     confirms in both hosts (L-108 overturned); on this page it is the Presets
     area's last card, `tone="danger"`. Every row and order list has its own
-    revert. A row's dot and revert cover its own values, host and side, never
-    its place in a list (T2): one drag moves the index of every row below it,
-    so the order is the list header's dot and revert alone, for the rail, the
-    dock, both toolbar lists and Profiles. Context usage's breakdown order is
-    not a list's: it is a detail of that row, so the row's dot and revert
-    cover it (C2). A value kept in one region's bag but set by an area row
-    (`isOffRegionValue` in `regions/surface-diff.ts`: the readings on agent
-    rows, Toolbar style) counts on that area's dot and is left out of the
-    region row's dot and revert (T4).
+    revert.
+    A row's revert covers its values, host and side, never its place
+    in a list: the list header's revert covers order. Context usage's breakdown
+    order is a detail of that row and is covered by its revert. A value kept in
+    one region's bag but set by an area row (`isOffRegionValue` in
+    `regions/surface-diff.ts`) counts on that area's dot and is left out of the
+    region row's revert.
   - **Landing on a region.** Below the editor's width threshold the door
     redirects here, and `navigateToLayoutRegion` (`lib/settings-navigation.ts`)
     carries the target through: the page takes the pending region, opens that
     row's disclosure, scrolls it to the middle of the pane and leaves the same
-    flash a settings-search result leaves. The row is found by
+    flash a settings-search result leaves. The row takes the focus, unless it is
+    in the search box. The row is found by
     `layoutRegionRowSelector` - `[data-sortable-id="<regionId>"]`, scoped to
     this panel - and NOT by a `data-settings-anchor`, because a region's search
-    result is a LAUNCH entry (below) rather than an anchor on this page.
+    result carries a region target rather than an anchor on this page.
   - **One store.** `stores/layout/layout-store.ts` holds
     `{ basePreset, overrides, arrangement }` - a density preset, the user's own
     per-region delta, and where things live - and every chrome surface reads it
     through the override seam (`lib/layout-overrides.ts`), never directly.
-    **Choosing a preset changes `basePreset` alone** (L-133): the delta is what
-    a person PICKED, so it survives a change of density and is theirs again the
-    moment they switch back, and `Reset to <preset>` is what clears it. Which
+    **Choosing a preset changes `basePreset` and clears the display overrides**,
+    while preserving the arrangement. Which
     picks are CHANGES is asked of the current base and answered by difference
-    in `lib/layout/layout-diff.ts` - the row's dot, its revert, the header
+    in `lib/layout/layout-diff.ts` - the row's revert, the header
     count and the analytics snapshot all read it there, so a pick that the
     current preset already makes shows up nowhere.
     The four values that shipped before it (minimap side, the pinned context
     breakdown, the resource-monitor switch, the sidebar's panel groups) are
     carried into it once on first launch (L-49).
-    `components/settings/panels/layout-settings.definitions.ts` carries only
-    what search has to land on - the page, the presets block, one anchor per
-    surface group, and the rows that belong to a surface rather than to a
-    region. The per-region search results are generated from the region
+    `components/settings/panels/layout-settings.definitions.ts` supplies layout
+    members to the `APPEARANCE` search collection and retains the retired page
+    definition, which is never offered. The per-region search results are generated from the region
     registry (`components/layout-editor/layout-search.definitions.ts`), so a region added
     without a hand-written entry is still findable.
   - **Surface rows.**
@@ -2656,7 +2762,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     The Tabs card opens with **`Placement`** (`arrangement.tabStripPlacement`: Top, Left or Right; keywords "vertical tabs" and "side tabs"), and under it **`Tab overflow`** (`taskTabLayout`).
     `Tab overflow` is disabled while the tabs sit at a side - "Set Placement to Top to use this."; its stored value is kept.
     A side strip has no view to choose: the desktop's expanded task list is plain rows, its collapsed rail groups the tiles in sections, and the phone layout's strip lists each task's live agents.
-    The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), and ends with **`Readings on agent rows`**.
+    The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Worker office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
     Chat opens with **`Reading width`** and, under it, **`Wide column width`**, which stays in place while Comfortable, disabled with "Set Reading width to Wide to use this." (C5); the column is never wider than the pane it is in.
     Composer opens with **`Toolbar style`** (`model.toolbarStyle`, Flat or Bordered, drawn as the real buttons): it styles every toolbar button, so it is an area row rather than a detail of the Model region it is stored on (C3).
     Usage and resources opens with **`Status bar on small screens`** where the phone layout is drawn (see Responsive Behavior).
@@ -5311,7 +5417,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
         the page and keeps the edit and the drafts already taken:
         - leaving Permissions for another section, as Judge's own "Open
           Providers" link does
-        - the theme editor (Appearance ▸ Create theme), which flips the
+        - the theme editor (Customization ▸ Look ▸ Theme ▸ Create theme), which flips the
           modal to non-modal, and Radix remounts the modal's content
         - widening a window past the phone width, which turns the phone's
           Settings page into the modal
@@ -5867,7 +5973,7 @@ aria-live="polite"` carrying the equivalent text for
       renders with `role="alert"`, so the failure state reaches assistive tech
       the same instant it reaches the eye. A ghost `RotateCcw` reset button
       occupies the same reserved `size-7` left gutter as the font-size rows in
-      Appearance, appears whenever the ACTIVE DRAFT differs from the default -
+      Customization, appears whenever the ACTIVE DRAFT differs from the default -
       not just the saved value, so it stays available to cancel a pending or
       invalid in-progress edit even before anything has been committed - and
       on click cancels any pending debounce, writes the default immediately,
@@ -6182,9 +6288,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
     plus a tri-state toolbar select-all toggle (`WorktreeSelectAllToggle`,
     scoped to currently-visible selectable rows) instead of a permanent
     header row. Selecting rows never inserts chrome above the list; a
-    contextual selection bar (`WorktreeSelectionActionBar`) floats over the
-    bottom of the list, out of flow, so entering or leaving selection never
-    shifts rows under the cursor. If any selected row is still `Checking`,
+    contextual selection bar (`controls/selection-action-bar.tsx`, shared with
+    Sandboxes) floats over the bottom of the list, out of flow, so entering or
+    leaving selection never shifts rows under the cursor. If any selected row is still `Checking`,
     bulk delete is disabled with a count of how many are still pending. The
     bulk confirmation (`WorktreeBulkDeleteDialog` /
     `summarizeBulkWorktreeDelete`) aggregates the selected rows by class
@@ -6290,8 +6396,10 @@ set-state-in-effect` forbids the effect form, and an effect would also
   included: the ones named to this viewer, three at first. It reads the page's
   own `host.status`. Then a sandbox's **Activity**: its last operation if that
   failed, with its support reference, and its history, newest first, four at
-  first. While the account's host list shows a sandbox offline, as it does once
-  suspended, its Overview reads only the cloud and sends its host nothing. The
+  first. On every host the environment, **Settings for {host}** and the rest
+  follow these; only this computer's upgrade card stays above them. While the
+  account's host list shows a sandbox offline, as it does once suspended, its
+  Overview reads only the cloud and sends its host nothing. The
   page asks no other host the account lists as offline for a previous account's
   settings either, so that notice waits until the list shows the host reachable.
   Neither holds for a host this app is connected to, expects back from a restart
@@ -6300,6 +6408,16 @@ set-state-in-effect` forbids the effect form, and an effect would also
   it, and this computer is always asked. A sandbox's More menu adds **Keep this
   sandbox** on an agent's sandbox and **Copy diagnostics** on every one, a
   sandbox waiting for capacity included.
+  **More in Hosts** on a Sandboxes row, and every **Details** of a sandbox in a
+  chat, the composer or an agent's hover card, ask for this page
+  (`requestSandboxPage`), and only the row's leaves a way back.
+  `SandboxPageRequestHost`, at the app root, asks the resolver a named entry uses
+  (`useHostEntryResolution`), so what it opens the page never abandons. What the
+  account answered before the press may miss a sandbox that has just joined its
+  configuration, so it is read again before it decides anything. While there is
+  no page to open, a dialog says so: the sandbox is being looked up, still
+  starting (the page opens by itself), being destroyed, gone, failed before it
+  had a page, or could not be read.
   On a sandbox, Secrets keeps grants, readiness and network
   events, and **Manage** opens that environment's Secrets page.
   Overview mounts a computer's inventory on open, so the names read starts

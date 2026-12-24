@@ -98,7 +98,7 @@ describe("environment cloud method hand-over", () => {
         cloud,
         method as EnvironmentCloudMethod,
         request,
-        handOver,
+        { handOver, onAnswer: () => undefined },
       );
       if (kind === "write")
         expect(handOver).toHaveBeenCalledExactlyOnceWith("env-1");

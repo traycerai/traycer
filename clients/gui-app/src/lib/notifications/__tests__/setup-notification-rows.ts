@@ -1,16 +1,19 @@
+import type { HostNotificationsCloudFeedRowV114 } from "@traycer/protocol/host/notifications/contracts";
 import { rowFromCloudFeedRow } from "@/stores/notifications/merged-notifications";
 
-/** The cloud feed row of version 4's image failing to build for `env-1`. */
-export function setupImageFailedRow(
-  origin: {
-    readonly epicId: string;
-    readonly chatId: string;
-    readonly hostId: string;
-    readonly surface: "chat";
-  } | null,
+interface SetupOriginChat {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly surface: "chat";
+}
+
+/** What the cloud feed sends for version 4's image failing to build for `env-1`. */
+export function setupImageFailedFeedRow(
+  origin: SetupOriginChat | null,
   epicTitle: string | null,
-) {
-  return rowFromCloudFeedRow({
+): HostNotificationsCloudFeedRowV114 {
+  return {
     entryId: "setup-failed-1",
     originHostId: "00000000-0000-0000-0000-000000000000",
     coalesceKey: "setup-image-failed:build-1",
@@ -33,7 +36,15 @@ export function setupImageFailedRow(
       },
     },
     presentation: { epicTitle, chatTitle: null },
-  });
+  };
+}
+
+/** {@link setupImageFailedFeedRow} as the list draws it. */
+export function setupImageFailedRow(
+  origin: SetupOriginChat | null,
+  epicTitle: string | null,
+) {
+  return rowFromCloudFeedRow(setupImageFailedFeedRow(origin, epicTitle));
 }
 
 /** The cloud feed row of Ada sending `env-1`'s version `version-1` to be saved. */

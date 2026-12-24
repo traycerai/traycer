@@ -1,5 +1,7 @@
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
+  ChatRunSettingsOverrideValues,
+  ChatSettingsOverrideMask,
   CreateChatRequestV18,
   CreateChatResponseV18,
 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -65,8 +67,26 @@ export interface RecoverChatDraftOptions {
   readonly readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
 }
 
+/** Every setting of the thread is the one sent, none is its bot's. */
+const OVERRIDES_EVERY_SETTING: ChatSettingsOverrideMask = {
+  harnessId: true,
+  model: true,
+  permissionMode: true,
+  reasoningEffort: true,
+  serviceTier: true,
+  agentMode: true,
+  profileId: true,
+  ultracode: true,
+};
+
 interface FirstSend {
   settings: ChatRunSettings | null;
+  /**
+   * Whether `settings` name an agent or model shown because the draft's own
+   * cannot run on this computer. The chat starts on the one shown. The draft
+   * keeps its picks, and a thread's bot its settings.
+   */
+  showsAnotherPick: boolean;
   /**
    * Whether this is a thread on another computer than its bot's, which can read
    * neither the bot's settings and folders nor the message the thread is from.
@@ -104,14 +124,36 @@ interface FirstSend {
 function openingSettings(
   draft: ChatDraft,
   input: FirstSend,
-): Pick<CreateChatRequestV18, "settings"> {
+): {
+  readonly settings: ChatRunSettingsOverrideValues | null;
+  /** Which of `settings` a thread takes in place of its bot's. */
+  readonly overrideMask: ChatSettingsOverrideMask | null;
+} {
+  const { settings } = input;
   if (!draft.thread || input.threadIsAway) {
-    if (input.settings === null || input.workspaceMode === null)
+    if (settings === null || input.workspaceMode === null)
       throw new FirstSendValidationError(
         "Check the model and folders before sending.",
       );
-    return { settings: input.settings };
+    return { settings, overrideMask: null };
   }
+  if (input.showsAnotherPick) {
+    if (!settings?.model)
+      throw new FirstSendValidationError("Choose a model before sending.");
+    return { settings, overrideMask: OVERRIDES_EVERY_SETTING };
+  }
+  const picks = threadPicks(draft, settings);
+  return {
+    settings: Object.keys(picks).length > 0 ? picks : null,
+    overrideMask: draft.overrideMask,
+  };
+}
+
+/** What the person set for a thread; its bot's settings fill in the rest. */
+function threadPicks(
+  draft: ChatDraft,
+  shown: ChatRunSettings | null,
+): ChatRunSettingsOverrideValues {
   const { overrideMask } = draft;
   const picks = { ...draft.overrides };
   for (const key of CHAT_SETTINGS_OVERRIDE_MASK_KEYS) {
@@ -125,11 +167,11 @@ function openingSettings(
   // A reload can interrupt a provider switch before that provider's model
   // list answers. Only the selected provider can complete the masked pick.
   if (picks.model === "") {
-    if (!input.settings?.model || input.settings.harnessId !== picks.harnessId)
+    if (!shown?.model || shown.harnessId !== picks.harnessId)
       throw new FirstSendValidationError("Choose a model before sending.");
-    picks.model = input.settings.model;
+    picks.model = shown.model;
   }
-  return Object.keys(picks).length > 0 ? { settings: picks } : {};
+  return picks;
 }
 
 function ownWorkspace(
@@ -201,7 +243,6 @@ function freeze(
 ): NonNullable<ChatDraft["submission"]> {
   const {
     thread,
-    overrideMask,
     epicId,
     hostId,
     chatId,
@@ -210,7 +251,8 @@ function freeze(
     userId,
     browserAnnotations,
   } = draft;
-  const opening = openingSettings(draft, input);
+  const { settings, overrideMask } = openingSettings(draft, input);
+  const opening = settings === null ? {} : { settings };
   const content = withCaptures(draft, input.content ?? draft.content);
   return {
     revision: draft.revision,
@@ -225,7 +267,7 @@ function freeze(
       ...opening,
       ...ownWorkspace(input),
       ...(thread === null ? {} : { thread }),
-      ...(thread === null || input.threadIsAway ? {} : { overrideMask }),
+      ...(overrideMask === null ? {} : { overrideMask }),
       ...(draft.fork === null
         ? {}
         : {

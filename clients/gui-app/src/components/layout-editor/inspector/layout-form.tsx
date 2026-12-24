@@ -29,6 +29,7 @@ import {
 } from "@/components/layout-editor/inspector/layout-areas";
 import { LAYOUT_REGION_LIST } from "@/components/layout-editor/regions/region-facts";
 import type { SurfaceGroupId } from "@/components/layout-editor/regions/region-grammar";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 import type { RegionId } from "@/lib/layout/region-id";
@@ -38,7 +39,7 @@ import { useLayoutSnapshot } from "@/stores/layout/layout-store";
 /**
  * The layout form's two levels (L-06/08/09, partly overturned): All settings -
  * the Presets block and the areas - and one area's form, whose rows disclose
- * their details in place. Settings > Layout and the editor inspector draw the
+ * their details in place. Settings' Layout tab and the editor inspector draw the
  * same areas with the same `SurfaceSection`; only the navigation around it is
  * each host's (a master-detail rail on the page, a back row in the dock).
  */
@@ -103,7 +104,7 @@ export function LayoutAllSettings(): ReactNode {
   return (
     <div ref={rootRef} className="flex flex-col">
       <h3 className="px-3.5 pt-3 text-ui-xs font-medium text-muted-foreground">
-        Presets
+        {APPEARANCE.definitions.presets.label}
       </h3>
       <PresetsBlock reveal={showAllSettings} />
       <div className="border-t border-border/40">
