@@ -1,5 +1,8 @@
 import { create } from "zustand";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxOs,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { SandboxCreateBelongsTo } from "@/components/hosts/sandbox-create-model";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
@@ -8,8 +11,12 @@ export type SandboxesPageConfigurationId = SandboxCreateBelongsTo;
 
 export type SandboxesPageRequest =
   | SandboxesPageConfigurationId
-  /** The environment's setup, at its build history. */
-  | { readonly kind: "setup"; readonly environmentId: string }
+  /** The environment's setup, scrolled to `anchor` in it. */
+  | {
+      readonly kind: "setup";
+      readonly environmentId: string;
+      readonly anchor: string;
+    }
   | {
       readonly kind: "sandbox";
       readonly summary: Pick<
@@ -18,7 +25,10 @@ export type SandboxesPageRequest =
       >;
     };
 
-export const SANDBOX_SETUP_HISTORY_ANCHOR = "sandbox-setup-history";
+/** The newest build of `os` in a setup's History. */
+export function sandboxSetupHistoryAnchor(os: SandboxOs): string {
+  return `sandbox-setup-history-${os}`;
+}
 
 export function sandboxSettingsRowAnchor(sandboxId: string): string {
   return `sandbox-row-${sandboxId}`;

@@ -1084,7 +1084,18 @@ describe("sandbox setup Settings boundary", () => {
       }),
       endedAt: 2,
     };
-    state.builds = [newestBuild, olderFailure];
+    const windowsBuild = proposalBuild({
+      versionId,
+      os: "windows",
+      turnOnCount: 5,
+      state: "built",
+      failureKind: null,
+    });
+    state.builds = [newestBuild, olderFailure, windowsBuild];
+    state.accountResponses.set("windows-settings", {
+      status: 200,
+      body: { ...approvedSettings, setup: { enabled: true, turnOnCount: 5 } },
+    });
     state.accountResponses.set("settings", {
       status: 200,
       body: {
@@ -1117,13 +1128,24 @@ describe("sandbox setup Settings boundary", () => {
       .getByText("History")
       .closest<HTMLElement>('[data-slot="card"]');
     if (history === null) throw new Error("Expected Setup history");
-    // The card a failed image's notification scrolls to.
-    expect(history.getAttribute("data-settings-anchor")).toBe(
-      "sandbox-setup-history",
+    // A failed image's notification scrolls to its system's newest build.
+    const rows = [...history.querySelectorAll("li")];
+    expect(history.getAttribute("data-settings-anchor")).toBeNull();
+    expect(
+      rows.map((row) => row.getAttribute("data-settings-anchor")).sort(),
+    ).toEqual([
+      null,
+      "sandbox-setup-history-linux",
+      "sandbox-setup-history-windows",
+    ]);
+    const oldRow = rows.find(
+      (row) => row.getAttribute("data-settings-anchor") === null,
     );
-    const rows = history.querySelectorAll("li");
-    if (rows.length < 2) throw new Error("Expected the earlier build row");
-    const oldRow = rows.item(1);
+    if (oldRow === undefined) throw new Error("Expected the earlier build row");
+    // The unmarked row is the older failure, which offers no image to use.
+    expect(
+      within(oldRow).queryByRole("button", { name: "Use this" }),
+    ).toBeNull();
     expect(
       within(oldRow).queryByRole("button", { name: "Fix with an agent" }),
     ).toBeNull();

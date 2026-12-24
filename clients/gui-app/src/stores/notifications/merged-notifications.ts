@@ -108,6 +108,7 @@ import {
   type NotificationFeedMode,
 } from "@/lib/notifications/notification-feed-mode";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
+import { sandboxSetupHistoryAnchor } from "@/stores/sandboxes/sandboxes-page-store";
 import {
   EVERY_SEVERITY_COUNTED,
   type CountedNotificationSeverities,
@@ -3490,7 +3491,11 @@ function navigationPayloadForCloudNotice(
       return { kind: "a2aReviewQueue", environmentId: known.environmentId };
     case "setup_image_failed":
       return known.origin === null
-        ? { kind: "sandboxSetup", environmentId: known.environmentId }
+        ? {
+            kind: "sandboxSetup",
+            environmentId: known.environmentId,
+            anchor: sandboxSetupHistoryAnchor(known.os),
+          }
         : { kind: "chat", ...known.origin };
   }
 }

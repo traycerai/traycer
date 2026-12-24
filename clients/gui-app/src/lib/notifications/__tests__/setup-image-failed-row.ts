@@ -27,6 +27,7 @@ export function setupImageFailedRow(
       payload: {
         kind: "setup_image_failed",
         environmentId: "env-1",
+        os: "windows",
         versionNumber: 4,
         origin,
       },

@@ -154,13 +154,14 @@ export interface TaskMoveRequestNotificationPayload {
 }
 
 /**
- * An environment's sandbox setup in Settings, at its build history. For a
+ * An environment's sandbox setup in Settings, scrolled to `anchor` in it. For a
  * notice about a setup with no chat to open. Like the review queue it comes
  * from the cloud and names no host.
  */
 export interface SandboxSetupNotificationPayload {
   readonly kind: "sandboxSetup";
   readonly environmentId: string;
+  readonly anchor: string;
 }
 
 export interface TerminalNotificationPayload {
@@ -357,14 +358,18 @@ function parseChatTranscriptAnchor(
   };
 }
 
-/** A destination that names only an environment; null for any other kind. */
+/** A destination in an environment; null for any other kind. */
 function parseEnvironmentPayload(
   value: Record<string, unknown>,
 ): A2aReviewQueueNotificationPayload | SandboxSetupNotificationPayload | null {
   const { kind } = value;
-  if (kind !== "a2aReviewQueue" && kind !== "sandboxSetup") return null;
   const environmentId = readString(value.environmentId);
-  return environmentId === null ? null : { kind, environmentId };
+  if (environmentId === null) return null;
+  if (kind === "a2aReviewQueue") return { kind, environmentId };
+  const anchor = readString(value.anchor);
+  return kind === "sandboxSetup" && anchor !== null
+    ? { kind, environmentId, anchor }
+    : null;
 }
 
 function parseTaskMoveRequestPayload(
@@ -774,6 +779,7 @@ export function routeNotificationForHost(
       requestSandboxesPageConfiguration({
         kind: "setup",
         environmentId: payload.environmentId,
+        anchor: payload.anchor,
       });
       navigateToTabIntent(
         navigate,

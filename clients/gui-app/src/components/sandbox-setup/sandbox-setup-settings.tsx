@@ -31,7 +31,7 @@ import {
   useSandboxSetupData,
   useSandboxSetupIdentity,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
-import { SANDBOX_SETUP_HISTORY_ANCHOR } from "@/stores/sandboxes/sandboxes-page-store";
+import { sandboxSetupHistoryAnchor } from "@/stores/sandboxes/sandboxes-page-store";
 import {
   sandboxSetupRepositoryKey,
   type SandboxSetupRepository,
@@ -338,16 +338,18 @@ function SettingsBuildHistory(props: {
     );
   if (entries.length === 0) return null;
   return (
-    <SettingsCard
-      title="History"
-      action={null}
-      anchor={SANDBOX_SETUP_HISTORY_ANCHOR}
-    >
+    <SettingsCard title="History" action={null}>
       <ul className="divide-y">
         {entries.map(({ build, runningBuildId, approvedBuildId, settings }) => (
           <BuildHistoryRow
             key={build.buildId}
             build={build}
+            anchor={
+              entries.find((entry) => entry.build.os === build.os)?.build ===
+              build
+                ? sandboxSetupHistoryAnchor(build.os)
+                : undefined
+            }
             now={props.now}
             history={settings.history}
             inUse={build.buildId === runningBuildId}
@@ -536,7 +538,7 @@ function SettingsWaiting(props: {
   );
   if (rows.length === 0) return null;
   return (
-    <SettingsCard title="Waiting for you" action={null} anchor={undefined}>
+    <SettingsCard title="Waiting for you" action={null}>
       <ul className="divide-y">
         {rows.map(({ entry, target, turnOnCount }) => (
           <SettingsWaitingRow
@@ -614,12 +616,10 @@ function SettingsWaitingRow(props: {
 function SettingsCard(props: {
   readonly title: string;
   readonly action: ReactNode;
-  /** The card's `data-settings-anchor`, for a caller that opens Settings at it. */
-  readonly anchor: string | undefined;
   readonly children: ReactNode;
 }) {
   return (
-    <Card size="sm" data-settings-anchor={props.anchor}>
+    <Card size="sm">
       <CardHeader>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle>{props.title}</CardTitle>
@@ -633,6 +633,8 @@ function SettingsCard(props: {
 
 function BuildHistoryRow(props: {
   readonly build: SandboxSetupBuild;
+  /** The row's `data-settings-anchor`, for a caller that opens Settings at it. */
+  readonly anchor: string | undefined;
   readonly now: number;
   readonly history: SandboxSetupSettings["history"];
   readonly inUse: boolean;
@@ -662,7 +664,10 @@ function BuildHistoryRow(props: {
     ) ?? [];
   const endedAt = build.endedAt ?? build.startedAt;
   return (
-    <li className="flex min-w-0 flex-wrap items-center gap-2 py-2">
+    <li
+      className="flex min-w-0 flex-wrap items-center gap-2 py-2"
+      data-settings-anchor={props.anchor}
+    >
       <div className="me-auto min-w-0">
         <div className="wrap-anywhere">
           {additions.length > 0
@@ -777,7 +782,7 @@ function SandboxSetupRepositories(props: {
   }
   if (rows.size === 0) return null;
   return (
-    <SettingsCard title="Repositories" action={null} anchor={undefined}>
+    <SettingsCard title="Repositories" action={null}>
       <ul className="divide-y">
         {[...rows.entries()]
           .sort(([a], [b]) => a.localeCompare(b))

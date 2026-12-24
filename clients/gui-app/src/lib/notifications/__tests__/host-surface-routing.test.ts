@@ -44,6 +44,10 @@ import {
   setSettingsHostSelection,
   settingsHostSelection,
 } from "@/stores/settings/__tests__/settings-host-scope-test-support";
+import {
+  buildNotificationActivationEnvelope,
+  parseNotificationActivationPayload,
+} from "@/lib/notifications/notification-activation-envelope";
 import { setupImageFailedRow } from "@/lib/notifications/__tests__/setup-image-failed-row";
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 
@@ -107,22 +111,24 @@ describe("host surface notification routing", () => {
     expect(useSandboxesPageStore.getState().requestedConfiguration).toEqual({
       kind: "setup",
       environmentId: "env-1",
+      anchor: "sandbox-setup-history-windows",
     });
   });
 
-  it("reads a sandbox setup destination back from a phone tap", () => {
-    const payload = parseNotificationPayload({
-      kind: "sandboxSetup",
-      environmentId: "env-1",
+  it("keeps a setup notice's route through a desktop notification click", () => {
+    const route = setupImageFailedRow(null, null).payload;
+    if (route === null) throw new Error("expected a routable payload");
+    const envelope = buildNotificationActivationEnvelope({
+      route,
+      feed: { source: "cloud", id: "setup-failed-1" },
+      chimeEventType: "failure",
+      originHostId: null,
+      sender: null,
     });
 
-    expect(payload).toEqual({ kind: "sandboxSetup", environmentId: "env-1" });
     expect(
-      payload === null ? false : isNotificationPayloadRoutable(payload),
-    ).toBe(true);
-    expect(
-      parseNotificationPayload({ kind: "sandboxSetup", environmentId: "" }),
-    ).toBeNull();
+      parseNotificationActivationPayload(JSON.parse(JSON.stringify(envelope))),
+    ).toMatchObject({ kind: "v1", envelope: { route } });
   });
 
   it("opens Settings → Worktrees and remembers the section on the tab", () => {

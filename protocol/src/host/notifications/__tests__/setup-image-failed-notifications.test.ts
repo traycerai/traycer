@@ -18,6 +18,7 @@ const ORIGIN = {
 const FAILED = {
   kind: "setup_image_failed",
   environmentId: "env_00000000000000000000000000",
+  os: "windows",
   versionNumber: 4,
   origin: ORIGIN,
 } as const;
@@ -60,6 +61,8 @@ describe("setup.image.failed", () => {
       "an account id in its origin",
       { ...FAILED, origin: { ...ORIGIN, userId: "user-1" } },
     ],
+    ["no system", { ...FAILED, os: undefined }],
+    ["a system that is neither linux nor windows", { ...FAILED, os: "macos" }],
   ])("refuses %s", (_label, payload) => {
     expect(
       hostNotificationSetupImageFailedPayloadSchema.safeParse(payload).success,

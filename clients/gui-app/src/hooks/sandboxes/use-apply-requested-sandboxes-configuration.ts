@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
@@ -13,7 +14,6 @@ import {
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   clearRequestedSandboxesConfiguration,
-  SANDBOX_SETUP_HISTORY_ANCHOR,
   sandboxSettingsRowAnchor,
   useSandboxesPageStore,
   type SandboxesPageConfigurationId,
@@ -54,17 +54,34 @@ function sandboxEnvironmentPick(
     : null;
 }
 
+/**
+ * A setup's own configuration, or `null` while it is none the person has: they
+ * may have left its team, or the team is gone. It is Personal only by its id.
+ */
+function setupEnvironmentPick(
+  environmentId: string,
+  reads: SandboxConfigurations,
+  personalEnvironmentId: string | null,
+): EnvironmentPick | null {
+  if (environmentId === personalEnvironmentId) return PERSONAL_PICK;
+  return reads.teamEnvironmentIds.has(environmentId)
+    ? { kind: "team", environmentId }
+    : null;
+}
+
 function requestedPick(
   request: SandboxesPageRequest,
   reads: SandboxConfigurations,
+  personalEnvironmentId: string | null,
 ): EnvironmentPick | null {
   switch (request.kind) {
     case "sandbox":
       return sandboxEnvironmentPick(request.summary, reads);
     case "setup":
-      return sandboxEnvironmentPick(
-        { environmentId: request.environmentId, createdBy: null },
+      return setupEnvironmentPick(
+        request.environmentId,
         reads,
+        personalEnvironmentId,
       );
     case "personal":
     case "team":
@@ -78,7 +95,7 @@ function requestedAnchor(request: SandboxesPageRequest): string | null {
     case "sandbox":
       return sandboxSettingsRowAnchor(request.summary.id);
     case "setup":
-      return SANDBOX_SETUP_HISTORY_ANCHOR;
+      return request.anchor;
     case "personal":
     case "team":
       return null;
@@ -89,12 +106,15 @@ function requestedAnchor(request: SandboxesPageRequest): string | null {
  * Moves the Environment group's pick, which the page shows, to the
  * configuration a caller opened the page on, once that team's environment is
  * known, as the act that opened it (`followPick`): a pick the person made
- * meanwhile stays. A team that never resolves leaves the pick where it is.
+ * meanwhile stays. A team that never resolves leaves the pick where it is, and
+ * so does a setup that is none of theirs.
  */
 export function useApplyRequestedSandboxesConfiguration(): void {
   const reads = useSandboxConfigurations();
   const openedDetails = useRef<number | null>(null);
   const requested = useSandboxesPageStore((s) => s.requestedConfiguration);
+  const { environmentId: personalEnvironmentId, resolved: personalRead } =
+    usePersonalEnvironment(requested?.kind === "setup");
   useEffect(() => {
     // The request and its act from one snapshot: a later opening published
     // since this render is the next effect's.
@@ -111,8 +131,8 @@ export function useApplyRequestedSandboxesConfiguration(): void {
       openedDetails.current = requestedAct;
       openSandboxDetails(summary.id);
     }
-    const pick = requestedPick(requested, reads);
-    if (pick === null && !reads.complete) return;
+    const pick = requestedPick(requested, reads, personalEnvironmentId);
+    if (pick === null && !(reads.complete && personalRead)) return;
     if (pick !== null) {
       environment.followPick(requestedAct, pick);
       const anchor = requestedAnchor(requested);
@@ -121,5 +141,5 @@ export function useApplyRequestedSandboxesConfiguration(): void {
       }
     }
     clearRequestedSandboxesConfiguration();
-  }, [reads, requested]);
+  }, [personalEnvironmentId, personalRead, reads, requested]);
 }

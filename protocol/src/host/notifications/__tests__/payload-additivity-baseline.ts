@@ -1477,6 +1477,7 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
     properties: {
       kind: { type: "string", const: "setup_image_failed" },
       environmentId: { type: "string", minLength: 1 },
+      os: { type: "string", enum: ["linux", "windows"] },
       versionNumber: {
         anyOf: [
           {
@@ -1504,6 +1505,6 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
         ],
       },
     },
-    required: ["kind", "environmentId", "versionNumber", "origin"],
+    required: ["kind", "environmentId", "os", "versionNumber", "origin"],
   },
 } satisfies Record<HostNotificationKnownPayloadKind, JsonSchemaFingerprint>;

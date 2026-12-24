@@ -526,6 +526,7 @@ const REPRESENTATIVE_ENTRIES: Readonly<
     payload: {
       kind: "setup_image_failed",
       environmentId: "environment-1",
+      os: "linux",
       versionNumber: 4,
       origin: {
         epicId: "epic-1",
