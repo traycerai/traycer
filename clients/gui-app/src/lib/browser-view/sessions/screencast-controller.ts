@@ -5288,15 +5288,21 @@ export function createScreencastController(options: {
     );
   };
 
-  const releaseLocalTextFocus = (focus: LocalTouchFocus): void => {
+  /** Answers the focus as the tap has left it. */
+  const releaseLocalTextFocus = (focus: LocalTouchFocus): LocalTouchFocus => {
     const holder = focus.holder;
     if (
-      holder instanceof HTMLElement &&
-      !isKeyInput(holder) &&
-      takesLocalTextInput(holder) &&
-      tapStillOwnsLocalFocus(focus)
+      !(holder instanceof HTMLElement) ||
+      isKeyInput(holder) ||
+      !takesLocalTextInput(holder) ||
+      !tapStillOwnsLocalFocus(focus)
     )
-      holder.blur();
+      return focus;
+    holder.blur();
+    return {
+      holder: focusedLocalElement(holder.ownerDocument),
+      version: localFocusVersion,
+    };
   };
 
   const undoGestureFocus = (tap: PendingTextFocusTap): void => {
@@ -5357,11 +5363,12 @@ export function createScreencastController(options: {
       return;
     }
     if (!frame.editable) {
-      releaseLocalTextFocus(tap.focus);
+      const focus = releaseLocalTextFocus(tap.focus);
       const now = performance.now();
       if (now - tap.at > BUSY_ANSWER_MS)
         lateFocusTap = {
           ...tap,
+          focus,
           pageFocused: false,
           until: now + EARLY_ANSWER_LIMIT_MS,
         };

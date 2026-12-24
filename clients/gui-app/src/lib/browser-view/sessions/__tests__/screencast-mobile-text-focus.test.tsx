@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { setMobileApp, setMobileAppPlatform } from "@/lib/mobile-app";
 import type { BrowserScreencastServerFrame } from "@traycer/protocol/host/browser/contracts";
@@ -399,6 +407,16 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
         readNativeTouch: () => native,
       });
       const { controller, overlay } = mounted;
+      for (const type of ["focusin", "focusout"]) {
+        document.addEventListener(type, controller.noteLocalFocusChange, true);
+        onTestFinished(() => {
+          document.removeEventListener(
+            type,
+            controller.noteLocalFocusChange,
+            true,
+          );
+        });
+      }
       const tap = (): number => {
         tapAt(overlay, 200, 300);
         return lastTapId(mounted);
@@ -641,6 +659,22 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       expect(document.activeElement).toBe(document.body);
     });
 
+    it("opens the keyboard when a busy page's early answer took the focus from the app's own field", () => {
+      const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
+      const { focusField, imeInput, overlay, report, tap } = tappedPage(false);
+      const message = document.createElement("textarea");
+      overlay.parentElement?.append(message);
+      message.focus();
+      const tapId = tap();
+      now.mockReturnValue(1_801);
+      report(false, tapId, 1);
+      expect(document.activeElement).toBe(document.body);
+
+      focusField(1);
+
+      expect(document.activeElement).toBe(imeInput);
+    });
+
     it("stays shut when the answer takes back what the page reported", () => {
       const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
       const { focusField, report, sample, tapId } = tappedPage(false);
@@ -703,13 +737,11 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     });
 
     it("leaves a control the person moved to its focus when the page reports late", () => {
-      const { controller, focusField, overlay, report, tapId } =
-        tappedPage(false);
+      const { focusField, overlay, report, tapId } = tappedPage(false);
       report(null, tapId, 1);
       const menuItem = document.createElement("button");
       overlay.parentElement?.append(menuItem);
       menuItem.focus();
-      controller.noteLocalFocusChange();
 
       focusField(1);
 
@@ -717,14 +749,12 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     });
 
     it("leaves the address bar its focus when the page reports late", () => {
-      const { controller, focusField, overlay, report, tapId } =
-        tappedPage(false);
+      const { focusField, overlay, report, tapId } = tappedPage(false);
       report(null, tapId, 1);
       const address = document.createElement("input");
       address.setAttribute("aria-label", "Browser address");
       overlay.parentElement?.append(address);
       address.focus();
-      controller.noteLocalFocusChange();
 
       focusField(1);
 
