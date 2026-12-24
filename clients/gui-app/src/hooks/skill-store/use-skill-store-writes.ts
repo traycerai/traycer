@@ -1096,7 +1096,7 @@ export function useSkillRepositoryFollow(
 }
 
 /** When to look for the skills that come with a followed repository's first check, which nothing tells the page of. */
-const SKILLS_ARRIVE_AFTER_SECONDS = [10, 20, 40, 60];
+const SKILLS_ARRIVE_AFTER_SECONDS = [10, 20, 40, 60, 90];
 
 /** Everything a write about a repository changes is read again, and with it the bell's rounds. */
 export async function rereadAfterRepositoryWrite(
