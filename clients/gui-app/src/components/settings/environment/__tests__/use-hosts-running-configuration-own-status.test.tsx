@@ -1,10 +1,16 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  queryOptions,
+} from "@tanstack/react-query";
 import { cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
 import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { environmentStatusQueryOptions } from "@/hooks/environment/use-registered-host-environment-statuses";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 
 const facts = vi.hoisted(() => ({ connectable: true }));
 
@@ -106,4 +112,30 @@ it("holds this computer back while its status can still answer", () => {
   expect(result.current.hosts.map((host) => host.hostId)).toEqual(["other"]);
   expect(result.current.thisComputerUnread).toBe(true);
   expect(result.current.unreadListedHostId).toBe("own");
+});
+
+it("stops admitting a render's unreachable computer once its status has answered, even if a refetch then fails", async () => {
+  const queryClient = personalQueryClient();
+  const status = environmentStatusQueryOptions(null, "own", false);
+  const failStatusRead = () =>
+    expect(
+      queryClient.fetchQuery(
+        queryOptions({
+          ...status,
+          queryFn: () => Promise.reject(new Error("status read failed")),
+          retry: false,
+          staleTime: 0,
+        }),
+      ),
+    ).rejects.toThrow("status read failed");
+  await failStatusRead();
+  const { result } = renderPersonalMembership(queryClient);
+  const { isUnreachableListedAtDispatch } = result.current;
+  expect(isUnreachableListedAtDispatch("own")).toBe(true);
+
+  queryClient.setQueryData(status.queryKey, environmentStatusFixture({}));
+  await failStatusRead();
+
+  expect(queryClient.getQueryState(status.queryKey)?.status).toBe("error");
+  expect(isUnreachableListedAtDispatch("own")).toBe(false);
 });

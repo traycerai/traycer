@@ -255,9 +255,10 @@ function awaitsOwnStatus(host: HostScopeOption, answered: boolean): boolean {
 }
 
 /**
- * `hostId`'s status read failed and nothing has answered since. Try again on a
- * read that never answered returns its entry to pending, where the error it
- * recorded still stands until that retry answers.
+ * `hostId`'s status has never answered and its read failed. Try again returns
+ * such an entry to pending, where the error it recorded still stands until
+ * that retry answers. A refetch that fails after an answer keeps the answer,
+ * which decides instead.
  */
 export function statusReadStandsFailed(
   client: QueryClient,
@@ -268,6 +269,7 @@ export function statusReadStandsFailed(
   );
   return (
     state !== undefined &&
+    state.data === undefined &&
     (state.status === "error" ||
       (state.status === "pending" && state.errorUpdateCount > 0))
   );
