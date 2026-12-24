@@ -1,5 +1,5 @@
 import { createContext, use, useEffect } from "react";
-import type { TileFindAdapter } from "@/stores/tile-find";
+import { useTileFindStore, type TileFindAdapter } from "@/stores/tile-find";
 
 export interface TileFindContextValue {
   readonly tileInstanceId: string;
@@ -14,4 +14,20 @@ export function useRegisterTileFindAdapter(adapter: TileFindAdapter): void {
     if (context === null) return undefined;
     return context.registerAdapter(adapter);
   }, [adapter, context]);
+}
+
+/**
+ * Has `open` answer Find on this tile in place of the app's bar. An `open`
+ * that does nothing keeps Find silent; `null` leaves the tile to the bar.
+ */
+export function useRegisterTileFindOpener(open: (() => void) | null): void {
+  const tileInstanceId = use(TileFindContext)?.tileInstanceId;
+  const registerFindOpener = useTileFindStore(
+    (state) => state.registerFindOpener,
+  );
+  useEffect(() => {
+    if (tileInstanceId === undefined || open === null) return undefined;
+    registerFindOpener(tileInstanceId, open);
+    return () => registerFindOpener(tileInstanceId, null);
+  }, [open, registerFindOpener, tileInstanceId]);
 }

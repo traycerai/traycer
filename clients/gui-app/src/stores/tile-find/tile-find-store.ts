@@ -32,6 +32,10 @@ export interface TileFindState {
     registeredAt: number | null,
   ) => void;
   readonly setOwnerBlocker: (blocker: TileFindOwnerBlocker | null) => void;
+  readonly registerFindOpener: (
+    tileInstanceId: string,
+    open: (() => void) | null,
+  ) => void;
   readonly openForTile: (tileInstanceId: string) => boolean;
   readonly openActiveOwner: () => boolean;
   readonly advanceActiveOwner: (direction: 1 | -1) => boolean;
@@ -75,6 +79,10 @@ const adapterSubscriptions = new Map<string, TileFindAdapterSubscription>();
 // covering the desktop-menu Find Next/Previous path, which calls the store
 // directly and never goes through the bar's own `handleNavigate` flush.
 const pendingSearchFlushes = new Map<string, () => boolean>();
+
+// What answers Find on a tile whose content does so itself, such as a document
+// viewer with its own search box. The app's bar stays shut on these tiles.
+const findOpeners = new Map<string, () => void>();
 
 // Durable chat-key mirror of a tile's find session
 // (query + bar state only), keyed by `(epicId, contentId)` - the same
@@ -276,9 +284,26 @@ export const useTileFindStore = create<TileFindState>((set, get) => ({
     });
   },
 
+  registerFindOpener: (tileInstanceId, open) => {
+    if (open === null) {
+      findOpeners.delete(tileInstanceId);
+      return;
+    }
+    findOpeners.set(tileInstanceId, open);
+    // The bar may be up already, raised before this content could answer Find.
+    if (get().uiByTileInstanceId[tileInstanceId]?.isOpen !== true) return;
+    get().close(tileInstanceId);
+    open();
+  },
+
   openForTile: (tileInstanceId) => {
     const target = get().targetsByTileInstanceId[tileInstanceId];
     if (target === undefined) return false;
+    const open = findOpeners.get(tileInstanceId);
+    if (open !== undefined) {
+      open();
+      return true;
+    }
     set((state) => {
       const ui = getUiState(state, target);
       return {
@@ -472,6 +497,7 @@ export function resetFind(): void {
   adapterSubscriptions.forEach((subscription) => subscription.unsubscribe());
   adapterSubscriptions.clear();
   pendingSearchFlushes.clear();
+  findOpeners.clear();
   durableTileFindUiCache.clear();
   // A late unmount must not unregister a new adapter with the same tile id.
   useTileFindStore.setState((state) => ({
