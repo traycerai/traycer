@@ -6,6 +6,7 @@ import {
   chatRunSettingsStrictSchema,
 } from "@traycer/protocol/persistence/epic/foundation";
 import { browserAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/messages";
+import { artifactManifestPathSchema } from "@traycer/protocol/persistence/epic/artifacts";
 /**
  * Host ↔ client wire shapes for the `epic.*` RPC surface.
  *
@@ -3032,18 +3033,123 @@ export const createCommentThreadRequestSchemaPreCanvasPoint = lazySchema(() =>
   }),
 );
 /** 1.3 adds the canvas-point anchor; 1.2 keeps its frozen union. */
-export const createCommentThreadRequestSchema = lazySchema(() =>
+export const createCommentThreadRequestSchemaPreIds = lazySchema(() =>
   createCommentThreadRequestSchemaPreAnchor.extend({
     anchor: commentAnchorSchema.optional(),
+  }),
+);
+
+const commentClientIdSchema = lazySchema(() => z.uuid());
+
+/**
+ * Writes `anchor.elementId` as the `data-tid` of the element at this position,
+ * in the same call as the comment. The position is read against the board
+ * bytes that hash to `servedSha256`.
+ */
+export const commentAnchorInsertSchema = lazySchema(() =>
+  z.object({
+    boardPath: artifactManifestPathSchema,
+    servedSha256: z.string().regex(/^[0-9a-f]{64}$/),
+    startTagOffset: z.number().int().nonnegative(),
+    tagName: z.string().min(1),
+  }),
+);
+export type CommentAnchorInsert = z.infer<typeof commentAnchorInsertSchema>;
+
+/** An id that is already in the board may have any form; one to be written is a UUID. */
+function insertedElementIdIsUuid(anchor: {
+  readonly elementId: string;
+  readonly insert?: CommentAnchorInsert | undefined;
+}): boolean {
+  return (
+    anchor.insert === undefined ||
+    commentClientIdSchema.safeParse(anchor.elementId).success
+  );
+}
+const INSERTED_ELEMENT_ID_ISSUE = {
+  message: "An element id to insert must be a UUID",
+  path: ["elementId"],
+};
+
+/**
+ * The anchor a 1.4 create sends: {@link commentAnchorSchema} plus `insert`.
+ * `insert` is an instruction for the call, never part of the stored anchor.
+ */
+export const createCommentThreadAnchorSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("artifact") }),
+    z.object({
+      kind: z.literal("canvas-point"),
+      page: z.string(),
+      x: z.number().finite(),
+      y: z.number().finite(),
+      label: z.string(),
+    }),
+    z
+      .object({
+        kind: z.literal("element"),
+        artboard: z.string(),
+        elementId: z.string(),
+        label: z.string(),
+        insert: commentAnchorInsertSchema.optional(),
+      })
+      .refine(insertedElementIdIsUuid, INSERTED_ELEMENT_ID_ISSUE),
+    z
+      .object({
+        kind: z.literal("text"),
+        artboard: z.string(),
+        elementId: z.string(),
+        startOffset: z.number().int().nonnegative(),
+        endOffset: z.number().int().nonnegative(),
+        label: z.string(),
+        insert: commentAnchorInsertSchema.optional(),
+      })
+      .refine((anchor) => anchor.endOffset >= anchor.startOffset, {
+        message: "Text anchor end must not precede its start",
+        path: ["endOffset"],
+      })
+      .refine(insertedElementIdIsUuid, INSERTED_ELEMENT_ID_ISSUE),
+  ]),
+);
+export type CreateCommentThreadAnchor = z.infer<
+  typeof createCommentThreadAnchorSchema
+>;
+
+/**
+ * 1.4 lets the caller choose the thread and comment ids, which make a repeated
+ * create of the same comment write nothing, and insert the element's id.
+ */
+export const createCommentThreadRequestSchema = lazySchema(() =>
+  createCommentThreadRequestSchemaPreAnchor.extend({
+    anchor: createCommentThreadAnchorSchema.optional(),
+    ids: z
+      .object({
+        threadId: commentClientIdSchema,
+        commentId: commentClientIdSchema,
+      })
+      .optional(),
   }),
 );
 export type CreateCommentThreadRequest = z.infer<
   typeof createCommentThreadRequestSchema
 >;
 
-export const createCommentThreadResponseSchema = lazySchema(() =>
+export const createCommentThreadResponseSchemaPreIds = lazySchema(() =>
   z.object({
     threadId: z.string(),
+  }),
+);
+/**
+ * 1.4 names the comment. `board` is present when this call inserted the
+ * element's id, with the hash of the board it wrote.
+ */
+export const createCommentThreadResponseSchema = lazySchema(() =>
+  createCommentThreadResponseSchemaPreIds.extend({
+    /** Empty when the peer is below 1.4 and did not report it. */
+    commentId: z.string(),
+    board: z
+      .object({ sha256After: z.string().regex(/^[0-9a-f]{64}$/) })
+      .optional(),
   }),
 );
 export type CreateCommentThreadResponse = z.infer<

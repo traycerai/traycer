@@ -96,6 +96,14 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "parse-runs-callbacks commentClientIdSchema.safeParse (protocol/src/host/epic/unary-schemas.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is z.uuid() with no refine or transform callback; the call sits in the 1.4 comment anchor's refine callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
     "parse-runs-callbacks creditOfferSchema.safeParse (protocol/src/auth/credit-offers.ts)",
     {
       count: 1,

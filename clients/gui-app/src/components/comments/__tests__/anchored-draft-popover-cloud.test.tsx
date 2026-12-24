@@ -229,6 +229,7 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
       }),
       "epic.createCommentThread": keyed("epic.createCommentThread", () => ({
         threadId: `thread-${++threads}`,
+        commentId: "comment-1",
       })),
     }));
     onTestFinished(() => host.dispose());
@@ -423,7 +424,10 @@ function cloudThatShowsThePageFirst(afterWrite: () => void) {
       "epic.createCommentThread",
       ({ anchor }: CreateCommentThreadRequest) => {
         saved.push(anchor?.kind === "element" ? anchor.elementId : null);
-        return { threadId: `thread-${String(saved.length)}` };
+        return {
+          threadId: `thread-${String(saved.length)}`,
+          commentId: "comment-1",
+        };
       },
     ),
   }));
