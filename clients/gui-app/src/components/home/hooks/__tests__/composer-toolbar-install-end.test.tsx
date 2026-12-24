@@ -23,9 +23,10 @@ import type { HostRpcRegistry } from "@/lib/host";
 import type * as GuiHarnessCatalog from "@/hooks/harnesses/use-gui-harness-catalog";
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 
-const providerList: { value: Pick<ProvidersListResponse, "providers"> } = {
-  value: { providers: [] },
-};
+/** The composer's host's providers list; `undefined` while not read yet. */
+const providerList: {
+  value: Pick<ProvidersListResponse, "providers"> | undefined;
+} = { value: { providers: [] } };
 
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersListForClient: () => ({
@@ -150,7 +151,7 @@ function setPack(
 ): void {
   providerList.value = {
     providers: [
-      ...providerList.value.providers.filter(
+      ...(providerList.value?.providers ?? []).filter(
         (row) => row.providerId !== providerId,
       ),
       providerRow(providerId, state),
@@ -679,5 +680,38 @@ describe("the composer's hold on a pick after its install ends", () => {
     act(() => reads[3].answer(["codex"]));
     await waitFor(() => expect(composer.held()).toBe(false));
     expect(composer.shown()).toBe("claude");
+  });
+
+  it("treats no install as ended while the list of the host come back to is not read", async () => {
+    const composer = await mountHeldPickWithList(["codex"]);
+    setPack("codex", { status: "installed" });
+    composer.surface.hostId = "host-b";
+    composer.rerender();
+    await waitFor(() => expect(reads).toHaveLength(2));
+    act(() => reads[1].answer([]));
+    await queriesNotified();
+
+    providerList.value = undefined;
+    composer.surface.hostId = "host-a";
+    composer.rerender();
+    await queriesNotified();
+    expect(composer.held()).toBe(false);
+    expect(reads).toHaveLength(2);
+
+    setPack("codex", { status: "downloading", percent: 60 });
+    composer.rerender();
+    await queriesNotified();
+    expect(composer.held()).toBe(true);
+    expect(composer.shown()).toBe("codex");
+    expect(reads).toHaveLength(2);
+
+    setPack("codex", { status: "installed" });
+    composer.rerender();
+    expect(composer.held()).toBe(true);
+    await waitFor(() => expect(reads).toHaveLength(3));
+    expect(reads[2].hostId).toBe("host-a");
+    act(() => reads[2].answer([]));
+    await waitFor(() => expect(composer.held()).toBe(false));
+    expect(composer.shown()).toBe("codex");
   });
 });
