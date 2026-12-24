@@ -637,12 +637,12 @@ describe("a comment that is listed before its save is answered", () => {
       const card = openOnlyCard(thread.threadId);
       expect(card.textContent).toContain("Needs attention");
       expect(card.textContent).toContain(
-        "This comment could not be confirmed.",
+        "The page changed. Select the element again. Your text is kept.",
       );
       expect(cardButtons()).toEqual(
-        expect.arrayContaining(["Retry", "Discard"]),
+        expect.arrayContaining(["Edit", "Discard"]),
       );
-      expect(cardButtons()).not.toContain("Edit");
+      expect(cardButtons()).not.toContain("Retry");
     },
   );
 

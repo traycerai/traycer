@@ -1,7 +1,13 @@
 // A comment on an element without an id, from the press to the board's file:
 // the real selection provider, board frames, comment box, pins and sender, with
 // only the pages and the computer faked.
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CreateCommentThreadResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import {
@@ -11,6 +17,7 @@ import {
 } from "@/components/sandbox/__tests__/served-page-test-support";
 import {
   answerError,
+  answerLost,
   ARTIFACT_ID,
   closeCommentSession,
   EPIC_ID,
@@ -357,6 +364,70 @@ describe("a press while an element edit is on its way", () => {
     expect(draft()?.submitting).toBe(false);
     expect(screen.getByRole("dialog").textContent).toContain("Needs attention");
     expect(usePendingCommentStore.getState().byEpicId).toEqual({});
+  });
+});
+
+describe("a lost save the board later refuses", () => {
+  it("gives the text back for a new pick, which is saved as a new comment", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    const draft = () => useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
+    session.answer = answerLost;
+    await boards.comment(BOARD, 0, "Needs attention");
+    await boards.until(() => expect(session.sends).toHaveLength(1));
+    await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
+    await boards.until(() =>
+      expect(pinNames()).toEqual([
+        "Open comment 1. This comment could not be confirmed.",
+      ]),
+    );
+
+    // Someone else's change moves every element.
+    const changed = "<main><h1>Title</h1><p>One</p><p>Two</p></main>";
+    boards.files.write(BOARD, changed);
+    await boards.show(BOARD);
+    await boards.serveReplacement(BOARD);
+    session.answer = boards.files.save;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    await boards.until(() =>
+      expect(
+        within(screen.getByRole("article")).getByText(SELECT_AGAIN),
+      ).toBeDefined(),
+    );
+    const refused = session.sends[session.sends.length - 1];
+    expect(boards.files.text(BOARD)).toBe(changed);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Discard" })).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    await boards.until(() =>
+      expect(screen.getByRole("dialog").textContent).toContain(
+        "Needs attention",
+      ),
+    );
+    const reopened = draft()?.draftId;
+    boards.pointAt(BOARD, 1);
+    await boards.until(() => expect(draft()?.draftId).not.toBe(reopened));
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: /^Comment/,
+      }),
+    );
+    await boards.until(() =>
+      expect(boards.files.text(BOARD)).not.toBe(changed),
+    );
+    await boards.settle();
+
+    const sent = session.sends[session.sends.length - 1];
+    expect(sent.request.ids?.threadId).not.toBe(refused.request.ids?.threadId);
+    expect(sent.request.ids?.commentId).not.toBe(
+      refused.request.ids?.commentId,
+    );
+    expect(sent.request.content).toEqual(refused.request.content);
+    expect(boards.files.text(BOARD)).toBe(
+      `<main><h1>Title</h1><p>One</p><p data-tid="${elementAnchor(sent).elementId}">Two</p></main>`,
+    );
+    expect(screen.getAllByRole("article")).toHaveLength(1);
   });
 });
 

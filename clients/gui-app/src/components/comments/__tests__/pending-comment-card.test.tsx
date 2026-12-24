@@ -248,20 +248,38 @@ describe("the card of a pending comment", () => {
     expect(session.sends[1].request).toEqual(session.sends[0].request);
   });
 
-  it("calls a refusal after a lost answer unconfirmed, with Retry and no Edit", async () => {
-    session.answer = answerLost;
-    renderCard(await pressComment({}), () => undefined);
-    await advance(0);
-    session.answer = answerError("FORBIDDEN");
-    await advance(2_000);
+  it.each([
+    // These are refused only once the server found no comment with these ids.
+    ...(
+      [
+        "E_COMMENT_BOARD_STALE",
+        "E_COMMENT_TID_COLLISION",
+        "E_COMMENT_BOARD_UNAVAILABLE",
+      ] as const
+    ).map((code) => ({ code, provesNoSave: true })),
+    { code: "FORBIDDEN", provesNoSave: false } as const,
+  ])(
+    "offers what $code allows after a lost answer",
+    async ({ code, provesNoSave }) => {
+      session.answer = answerLost;
+      renderCard(await pressComment({}), () => undefined);
+      await advance(0);
+      session.answer = answerError(code);
+      await advance(2_000);
 
-    expect(screen.getByRole("alert").textContent).toBe(
-      "This comment could not be confirmed.",
-    );
-    expect(button("Retry")).not.toBeNull();
-    expect(button("Discard")).not.toBeNull();
-    expect(button("Edit")).toBeNull();
-  });
+      const line = provesNoSave
+        ? REFUSAL_LINES[code]
+        : "This comment could not be confirmed.";
+      if (line === null)
+        expect(
+          screen.getByTestId("pending-comment-computer-needed"),
+        ).toBeDefined();
+      else expect(screen.getByRole("alert").textContent).toBe(line);
+      expect(button("Edit") !== null).toBe(provesNoSave);
+      expect(button("Retry") !== null).toBe(!provesNoSave);
+      expect(button("Discard")).not.toBeNull();
+    },
+  );
 
   it("offers Edit and Discard for a comment that never left", async () => {
     session.handshakeMinor = 3;

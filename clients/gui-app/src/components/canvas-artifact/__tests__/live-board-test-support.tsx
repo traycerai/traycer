@@ -278,6 +278,8 @@ export interface LiveBoards {
   readonly until: (check: () => void) => Promise<void>;
   /** The computer's board file reaches the app as the head. */
   readonly show: (path: string) => Promise<void>;
+  /** The reader's press on an element, in comment mode. */
+  readonly pointAt: (path: string, index: number) => void;
   /** Picks the element, writes the comment and presses Comment. */
   readonly press: (path: string, index: number, text: string) => Promise<void>;
   /** Serves the page loading to replace the board's, from its file. */
@@ -404,10 +406,13 @@ export async function openLiveBoards(
     if (found === undefined) throw new Error(`no page for ${path}`);
     return found;
   };
-  const pick = async (path: string, index: number): Promise<void> => {
+  const pointAt = (path: string, index: number): void => {
     act(() => {
       currentEvents().onEditPointer(path, { x: index * 100, y: 0 });
     });
+  };
+  const pick = async (path: string, index: number): Promise<void> => {
+    pointAt(path, index);
     await until(() => expect(screen.getByRole("dialog")).toBeDefined());
   };
   const press = async (
@@ -435,6 +440,7 @@ export async function openLiveBoards(
     await settle();
   };
   return {
+    pointAt,
     press,
     serveReplacement,
     files,

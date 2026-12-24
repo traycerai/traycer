@@ -109,7 +109,7 @@ interface Delivery {
   /** The last attempt did not go out, so a regained connection sends at once. */
   waiting: boolean;
   connected: boolean;
-  /** A send may have landed, so a later refusal doesn't prove it did not. */
+  /** A send may have landed. Only {@link PROOF_OF_NO_SAVE} says it did not. */
   mayBeSaved: boolean;
   /** Saved a while ago, and the server is not asked yet if it was deleted. */
   deletionCheckOwed: boolean;
@@ -806,12 +806,23 @@ function endSending(delivery: Delivery): void {
   window.clearTimeout(delivery.windowTimer);
 }
 
-/** A refusal says nothing about an earlier send whose answer was lost. */
+/**
+ * A server refuses for the board only after it looked for the comment's ids and
+ * did not find them, so no earlier send saved the comment either. Any other
+ * refusal says nothing about an earlier send whose answer was lost.
+ */
+const PROOF_OF_NO_SAVE: ReadonlySet<PendingCommentFailure> = new Set([
+  "E_COMMENT_BOARD_STALE",
+  "E_COMMENT_TID_COLLISION",
+  "E_COMMENT_BOARD_UNAVAILABLE",
+]);
+
 function fail(delivery: Delivery, reason: PendingCommentFailure): void {
   endSending(delivery);
+  const isUnconfirmed = delivery.mayBeSaved && !PROOF_OF_NO_SAVE.has(reason);
   setStatus(delivery, {
     state: "failed",
-    reason: delivery.mayBeSaved ? "unconfirmed" : reason,
+    reason: isUnconfirmed ? "unconfirmed" : reason,
   });
   abandonBoard(delivery);
 }

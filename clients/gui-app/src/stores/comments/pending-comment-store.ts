@@ -11,7 +11,7 @@ export type PendingCommentRequest = CreateCommentThreadRequest & {
   readonly ids: NonNullable<CreateCommentThreadRequest["ids"]>;
 };
 
-/** The answers that prove nothing was written for these ids. */
+/** The answers that prove their send wrote nothing. */
 export const PENDING_COMMENT_REFUSALS = [
   "FORBIDDEN",
   "E_EPIC_READ_ONLY",
