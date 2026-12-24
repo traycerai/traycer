@@ -96,6 +96,10 @@ export class CanvasFrameRegistry {
   view: CanvasCommentView | null = null;
   setView(view: CanvasCommentView | null): void {
     this.view = view;
+    // Only a view tells which boards there are: `null` comes between any two.
+    if (view !== null)
+      for (const path of this.parsedTexts.keys())
+        if (!view.order.includes(path)) this.parsedTexts.delete(path);
     this.changed();
   }
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -107,8 +111,8 @@ export class CanvasFrameRegistry {
     this.adoptedTexts;
   /**
    * A board's text for looking elements up in: all who look in one text share
-   * one parse of it. Only the last text of each board is kept here, so the
-   * parse of an earlier one goes with whoever still holds it.
+   * one parse of it. Only the last text of each board in the view's order is
+   * kept here, so any other parse goes with whoever still holds it.
    */
   parsedText(path: string, text: string): HtmlSource {
     const kept = this.parsedTexts.get(path);

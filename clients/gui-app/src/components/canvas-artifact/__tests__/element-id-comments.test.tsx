@@ -1251,6 +1251,29 @@ describe("parsing a board that has comments", () => {
     expect(parser.texts).toEqual(versions);
   });
 
+  it("parses no version again for the pins of saved comments", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: FOUR });
+    countOnlyTheApp(boards);
+    const versions: string[] = [FOUR];
+    for (const index of [0, 1])
+      versions.push(await commentAndSave(boards, BOARD, index));
+    await boards.until(() => expect(pinCount()).toBe(2));
+    const pending = usePendingCommentStore.getState().byEpicId[EPIC_ID];
+    const threads = Object.values(pending ?? {}).map(({ thread }) => thread);
+    expect(threads).toHaveLength(2);
+
+    session.list = () => ({ threads });
+    // Time passes with the page answering, as a measurement expects.
+    for (let passed = 0; passed < 11_000; passed += 100) {
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      await boards.settle();
+    }
+
+    expect(usePendingCommentStore.getState().byEpicId).toEqual({});
+    expect(pinCount()).toBe(2);
+    expect(parser.texts).toEqual(versions);
+  });
+
   it("does not parse the first board again for a comment on a second", async () => {
     const boards = await openLiveBoards(session, {
       [BOARD]: FOUR,
@@ -1265,6 +1288,39 @@ describe("parsing a board that has comments", () => {
 
     await boards.until(() => expect(pinCount()).toBe(3));
     expect(parser.texts).toEqual([...first, OTHER_HTML, second]);
+  });
+
+  it("parses each version once for two comments sent at once", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: FOUR });
+    countOnlyTheApp(boards);
+    const versions: string[] = [FOUR];
+    const save = session.answer;
+    const held: Array<() => void> = [];
+    session.answer = (request) => {
+      const answer = createDeferred<CreateCommentThreadResponse>();
+      held.push(() => {
+        void Promise.resolve(save(request)).then((saved) => {
+          versions.push(boards.files.text(BOARD));
+          answer.resolve(saved);
+        });
+      });
+      return answer.promise;
+    };
+    // Neither id is worked out until the text is here.
+    const read = createDeferred<void>();
+    boards.files.beforeRead = () => read.promise;
+
+    await boards.comment(BOARD, 0, "first words");
+    await boards.comment(BOARD, 1, "second words");
+    read.resolve();
+    await boards.until(() => expect(session.sends).toHaveLength(1));
+    held[0]();
+    await boards.until(() => expect(session.sends).toHaveLength(2));
+    held[1]();
+    await boards.settle();
+
+    expect(versions).toHaveLength(3);
+    expect(parser.texts).toEqual(versions);
   });
 
   it("parses only the new text, once, after someone else's edit", async () => {

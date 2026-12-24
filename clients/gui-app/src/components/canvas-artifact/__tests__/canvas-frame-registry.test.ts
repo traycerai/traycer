@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { HtmlSource } from "@traycer/html-source";
-import { CanvasFrameRegistry } from "../canvas-frame-registry";
+import {
+  CanvasFrameRegistry,
+  type CanvasCommentView,
+} from "../canvas-frame-registry";
 import {
   BOARD_PATH,
   canvasElement,
@@ -137,5 +140,53 @@ describe("CanvasFrameRegistry parsed text", () => {
     const edited = new HtmlSource(NEWER);
     registry.keepParsedText(BOARD_PATH, edited);
     expect(registry.parsedText(BOARD_PATH, NEWER)).toBe(edited);
+  });
+
+  const OTHER_PATH = "boards/other.html";
+
+  function viewOf(order: readonly string[]): CanvasCommentView {
+    return {
+      tool: "select",
+      play: false,
+      playedBoard: null,
+      commenting: false,
+      setCommenting: () => undefined,
+      order,
+      sourceForBoard: () => null,
+      revealBoard: () => true,
+      revealCanvasPoint: () => true,
+      clearNodeSelection: () => undefined,
+    };
+  }
+
+  it("drops the parse of a board a new view no longer has", () => {
+    const registry = new CanvasFrameRegistry();
+    registry.setView(viewOf([BOARD_PATH, OTHER_PATH]));
+    const removed = registry.parsedText(BOARD_PATH, TEXT);
+    const remaining = registry.parsedText(OTHER_PATH, NEWER);
+
+    registry.setView(viewOf([OTHER_PATH]));
+
+    expect(registry.parsedText(BOARD_PATH, TEXT)).not.toBe(removed);
+    expect(registry.parsedText(OTHER_PATH, NEWER)).toBe(remaining);
+  });
+
+  it("drops nothing while there is no view", () => {
+    const registry = new CanvasFrameRegistry();
+    registry.setView(viewOf([BOARD_PATH]));
+    const first = registry.parsedText(BOARD_PATH, TEXT);
+
+    registry.setView(null);
+
+    expect(registry.parsedText(BOARD_PATH, TEXT)).toBe(first);
+  });
+
+  it("keeps a parse made before the first view when that view has the board", () => {
+    const registry = new CanvasFrameRegistry();
+    const early = registry.parsedText(BOARD_PATH, TEXT);
+
+    registry.setView(viewOf([BOARD_PATH]));
+
+    expect(registry.parsedText(BOARD_PATH, TEXT)).toBe(early);
   });
 });
