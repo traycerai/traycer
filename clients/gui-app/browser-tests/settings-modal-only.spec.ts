@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { boxOf, centreOf, fixture } from "./support/fixtures.ts";
 
@@ -35,7 +35,11 @@ async function openLocal(
   section: "providers" | "worktrees",
 ): Promise<void> {
   await open(page, "kind=settings&section=" + section + "&theme=dark");
-  // The fixture lists Mac Studio without an environment.status answer.
+  await pickLocal(page);
+}
+
+// The fixture lists Mac Studio without an environment.status answer.
+async function pickLocal(page: Page): Promise<void> {
   await page.evaluate(`(async () => {
       const { useSettingsEnvironmentPickStore } = await import("/src/stores/settings/settings-environment-pick-store.ts");
       useSettingsEnvironmentPickStore.getState().setPick({
@@ -44,6 +48,36 @@ async function openLocal(
         hostName: "Mac Studio",
       });
     })()`);
+}
+
+// A resize moves the dialog through a transition; boxes read before it ends
+// are of neither size.
+async function settleAnimations(target: Locator): Promise<void> {
+  await target.evaluate(async (element) => {
+    await Promise.all(
+      element.getAnimations().map((animation) => animation.finished),
+    );
+  });
+}
+
+/** The list keeps 40% of the window, and the pane scrolls to reach its row. */
+async function expectScrollableList(
+  surface: Locator,
+  windowHeight: number,
+): Promise<void> {
+  const list = surface.getByTestId("worktrees-virtual-scroll");
+  expect((await boxOf(list)).height).toBeGreaterThanOrEqual(
+    windowHeight * 0.4 - 1,
+  );
+  const pane = surface.locator("[data-settings-panel-pane]");
+  expect(
+    await pane.evaluate(
+      (element) => element.scrollHeight - element.clientHeight,
+    ),
+  ).toBeGreaterThan(0);
+  const row = surface.getByTestId("worktree-row");
+  await row.scrollIntoViewIfNeeded();
+  await expect(row).toBeInViewport();
 }
 
 function frame(page: Page) {
@@ -207,25 +241,21 @@ test.describe("desktop window", () => {
     const modal = frame(page);
     const list = modal.getByTestId("worktrees-virtual-scroll");
     await expect(modal.getByTestId("worktree-row")).toBeInViewport();
+    await settleAnimations(modal);
     await page.screenshot({
       path: test.info().outputPath("worktrees-list-height.png"),
     });
     // The gap is the page's bottom inset.
-    await expect(async () => {
-      const pane = await boxOf(modal.locator("[data-settings-panel-pane]"));
-      const box = await boxOf(list);
-      const gap = pane.y + pane.height - (box.y + box.height);
-      expect(gap).toBeGreaterThanOrEqual(0);
-      expect(gap).toBeLessThanOrEqual(48);
-    }).toPass({ timeout: 10_000 });
+    const pane = await boxOf(modal.locator("[data-settings-panel-pane]"));
+    const box = await boxOf(list);
+    const gap = pane.y + pane.height - (box.y + box.height);
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThanOrEqual(48);
 
     // A window too short for the whole page keeps a usable list to scroll to.
     await page.setViewportSize({ width: 1280, height: 480 });
-    await expect(async () => {
-      expect((await boxOf(list)).height).toBeGreaterThanOrEqual(480 * 0.4 - 1);
-    }).toPass({ timeout: 10_000 });
-    await modal.getByTestId("worktree-row").scrollIntoViewIfNeeded();
-    await expect(modal.getByTestId("worktree-row")).toBeInViewport();
+    await settleAnimations(modal);
+    await expectScrollableList(modal, 480);
   });
 
   test("Settings modal opens Worktrees as its own page", async ({ page }) => {
@@ -289,6 +319,20 @@ test.describe("phone window", () => {
     await expect(ring).toBeVisible();
     expect(await centreOf(ring)).toEqual(await centreOf(surface));
     await expect(ring).toHaveCSS("transform", "none");
+  });
+
+  test("a short window scrolls the Worktrees page to a usable list", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 560 });
+    await open(page, "phone=1&path=/settings/worktrees&theme=dark");
+    await pickLocal(page);
+    const surface = page.locator("[data-settings-touch-scope]");
+    await expect(surface.getByTestId("worktree-row")).toBeAttached();
+    await page.screenshot({
+      path: test.info().outputPath("phone-worktrees-short.png"),
+    });
+    await expectScrollableList(surface, 560);
   });
 
   test("Settings is a full-screen list of sections", async ({ page }) => {

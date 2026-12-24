@@ -1,6 +1,5 @@
 import {
   memo,
-  use,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -75,8 +74,8 @@ import {
   useHostBinding,
   type HostRpcRegistry,
 } from "@/lib/host";
-import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import {
   DropdownMenu,
@@ -113,6 +112,7 @@ import {
 } from "@/hooks/agent/use-host-reachability";
 import {
   HostReadFailure,
+  HostScopeConnecting,
   HostScopeGate,
 } from "@/components/settings/host-scope/host-scope-gate";
 import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-status";
@@ -121,7 +121,6 @@ import {
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
 import { useScopedHostBinding } from "@/components/settings/host-scope/use-scoped-host-binding";
-import { useScopedStreamBinding } from "@/components/settings/host-scope/use-scoped-stream-binding";
 import { WorktreesHostPicker } from "@/components/settings/host-scope/worktrees-host-picker";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import {
@@ -278,8 +277,6 @@ export function WorktreesSettingsPanel(): ReactNode {
   const scope = useHostScope();
   const scopedBinding = useScopedHostBinding(scope);
   const ambientBinding = useHostBinding();
-  const scopedStreamBinding = useScopedStreamBinding(scope);
-  const ambientStreamBinding = use(StreamRuntimeContext);
   return (
     <SettingsPanelShell
       title="Worktrees"
@@ -290,16 +287,26 @@ export function WorktreesSettingsPanel(): ReactNode {
       }
       headerAction={<WorktreesHostPicker scope={scope} />}
       fillHeight
+      growWithContent
       bodyClassName="relative rounded-none border-none bg-transparent"
     >
-      <HostRuntimeContext.Provider value={scopedBinding ?? ambientBinding}>
-        <StreamRuntimeContext.Provider
-          value={scopedStreamBinding ?? ambientStreamBinding}
+      {scope.host === null ? (
+        // Nothing of the page mounts until a host is known: a cleanup
+        // notification's run is a one-shot hint that history spends when it
+        // unmounts, as it would on the switch from no host to the named one.
+        <HostScopeGate
+          scope={scope}
+          loading={<SettingsPageLoading>Loading hosts…</SettingsPageLoading>}
+          skeleton={<HostScopeConnecting hostName={scope.hostLabel} />}
         >
+          {null}
+        </HostScopeGate>
+      ) : (
+        <HostRuntimeContext.Provider value={scopedBinding ?? ambientBinding}>
           {/* Keyed by host: the page's local state belongs to one host. */}
-          <HostWorktrees key={scope.hostId} scope={scope} />
-        </StreamRuntimeContext.Provider>
-      </HostRuntimeContext.Provider>
+          <HostWorktrees key={scope.host.hostId} scope={scope} />
+        </HostRuntimeContext.Provider>
+      )}
     </SettingsPanelShell>
   );
 }
@@ -320,7 +327,7 @@ function HostWorktrees(props: { readonly scope: HostScope }): ReactNode {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="min-h-0 flex-1 overflow-hidden rounded-lg border border-border/60 bg-card/40">
+      <div className="min-h-0 flex-auto overflow-hidden rounded-lg border border-border/60 bg-card/40">
         {cleanupView === "cleanupHistory" ? (
           <WorktreeCleanupHistory scope={scope} onBack={closeCleanupHistory} />
         ) : (
@@ -1956,8 +1963,8 @@ export function WorktreesList(props: {
          * selection state.
          */}
         {/* The absolute scroller contributes no height. This starting height
-            is what the list keeps where nothing above it sets one: a phone's
-            scrolling page, or a window too short for the whole tab. */}
+            is the least the list keeps: in a window too short for the whole
+            page, the page grows by it and scrolls. */}
         <div className="relative h-[40svh] min-h-0 grow">
           <div
             ref={scrollParentRef}

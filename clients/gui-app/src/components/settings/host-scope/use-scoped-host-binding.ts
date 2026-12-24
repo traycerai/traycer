@@ -74,14 +74,13 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  * `useWsStreamClient()`. So the stream context is literally the transport a
  * user's microphone rides, and a stream re-provider above a composer is the
  * voice-to-the-wrong-machine outcome directly rather than by implication.
- * That population is no longer a single surface: there are NINE stream
+ * That population is no longer a single surface: there are EIGHT stream
  * re-providers. `resource-monitor-popover` was the only one, and the epic
  * sidebar's file tree, the git diff PANEL and the git diff TILE (two surfaces,
  * not one - a pinned panel body and a canvas tile), the HOST OVERVIEW
  * (`host-settings-panel.tsx`, whose `StreamRuntimeContext.Provider` carries
- * `useScopedStreamBinding`), the WORKTREES page
- * (`worktrees-settings-panel.tsx`), the onboarding TOUR, `app-status-bar` and
- * the session-import DIALOG are the other eight. The Overview joined the list for its Data & migration
+ * `useScopedStreamBinding`), the onboarding TOUR, `app-status-bar` and the
+ * session-import DIALOG are the other seven. The Overview joined the list for its Data & migration
  * group: both rows move ONE machine's local data over a stream, so the stream
  * has to be the named host's. The tour joined it for the same reason one act
  * down — the session scan and the run it starts are that machine's — and the

@@ -1084,7 +1084,9 @@ Account; the rest is the app itself.
   same host scope Hosts uses (`useHostScope`), so each page opens on the host
   the other showed. Picking a sandbox does not wake it. With no other host to
   choose the picker is absent, unless a host list failed to load beside the
-  host shown. **Manage hosts…** ends its list and opens Hosts.
+  host shown. **Manage hosts…** ends its list and opens Hosts. Nothing of
+  the page mounts until a host is known. The list keeps at least 40% of the
+  window's height; in a window too short for that the page scrolls.
 
 Section ids are a compatibility surface and did not change when Providers,
 Model routing, Variables and shells, Agent selection, Permissions and
@@ -5804,7 +5806,7 @@ aria-live="polite"` carrying the equivalent text for
     `/^[A-Za-z_][A-Za-z0-9_]*$/` guard.
 
 - `Worktrees` is its own page under Hosts (see Scope above), re-providing the
-  chosen host's bindings to everything below its header. The page is two
+  chosen host's binding to everything below its header. The page is two
   stacked cards, no section
   headings: a compact **branch-
   prefix strip** (client-wide creation default) directly under the page

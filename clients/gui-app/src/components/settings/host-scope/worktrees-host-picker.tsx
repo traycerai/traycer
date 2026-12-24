@@ -64,7 +64,7 @@ function WorktreesHostSwitcher(props: {
             openSettings({
               section: "host",
               resetToGeneral: false,
-              tab: "overview",
+              tab: null,
               draft: null,
               hostId: null,
             }),

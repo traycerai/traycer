@@ -33,6 +33,8 @@ import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-provider
 import { PROVIDER_DESCRIPTIONS } from "@/components/settings/panels/provider-settings-tabs";
 import { HostVariablesTab } from "@/components/settings/hosts/tabs/host-variables-tab";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
+import { buildAutomationHostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { consumeSettingsEscape } from "@/components/settings/settings-escape-consumers";
 import * as sandboxWake from "@/lib/sandboxes/sandbox-wake";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
@@ -2413,6 +2415,7 @@ const OVERVIEW_HOST_ID = "host-overview-settings";
 /** A host's Overview bound to an environment; a Local row is `isLocalSettingsHost`. */
 async function renderOverviewLinks(
   isLocalSettingsHost: boolean,
+  sandbox: HostScopeSandbox | null,
 ): Promise<void> {
   const hostId = OVERVIEW_HOST_ID;
   const harness = mountSignedInTeamPage(poolSource("editor"), {
@@ -2441,7 +2444,7 @@ async function renderOverviewLinks(
       isTeamEnvironment
       isLocalSettingsHost={isLocalSettingsHost}
       retryInventory={null}
-      sandbox={null}
+      sandbox={sandbox}
       sessions={null}
       inventoryBinding={null}
       about={null}
@@ -2457,7 +2460,7 @@ async function renderOverviewLinks(
 
 describe("Hosts overview settings links", () => {
   it("ends each settings row with Manage for the host and omits the Differs section", async () => {
-    await renderOverviewLinks(false);
+    await renderOverviewLinks(false, null);
     const providers = screen.getByTestId("host-settings-link-providers");
     const variables = screen.getByTestId("host-settings-link-variables");
     expect(providers.textContent).toContain("Manage for Studio");
@@ -2472,12 +2475,29 @@ describe("Hosts overview settings links", () => {
     {
       row: "an environment's host",
       isLocalSettingsHost: false,
+      sandbox: null,
       overrides: true,
     },
-    { row: "a Local row", isLocalSettingsHost: true, overrides: false },
+    {
+      row: "a Local row",
+      isLocalSettingsHost: true,
+      sandbox: null,
+      overrides: false,
+    },
+    {
+      row: "a sandbox host",
+      isLocalSettingsHost: false,
+      sandbox: buildAutomationHostScopeOptionFixture({
+        state: "awake",
+        registryState: "awake",
+        updating: false,
+        connectivity: "connectable",
+      }).sandbox,
+      overrides: true,
+    },
   ])(
     "opens Worktrees on that host from $row",
-    async ({ isLocalSettingsHost, overrides }) => {
+    async ({ isLocalSettingsHost, sandbox, overrides }) => {
       publishModalApi();
       const api = getSystemTabModalApi();
       if (api === null) throw new Error("Expected a published modal API");
@@ -2487,7 +2507,7 @@ describe("Hosts overview settings links", () => {
         clearModalApi();
       });
       useSettingsHostScopeStore.getState().reset();
-      await renderOverviewLinks(isLocalSettingsHost);
+      await renderOverviewLinks(isLocalSettingsHost, sandbox);
 
       expect(
         screen.queryByTestId("host-settings-link-providers") !== null,

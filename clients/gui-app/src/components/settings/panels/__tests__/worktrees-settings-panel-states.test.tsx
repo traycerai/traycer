@@ -61,9 +61,6 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => null,
 }));
-vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
-  useScopedStreamBinding: () => null,
-}));
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => state.activeHostId,
