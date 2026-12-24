@@ -617,30 +617,63 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
     expect(screen.queryByText("Select model")).toBeNull();
     expect(screen.queryByText("Couldn't load providers")).toBeNull();
     expect(
-      screen.getByText(
-        "Models are listed once this sandbox is running. Your next message wakes it.",
-      ),
+      screen.getByText("Models are listed once this sandbox is running."),
     ).toBeTruthy();
+  });
+
+  it("says when a sandbox on its way lists its models, and why refresh is off", async () => {
+    const sentence = "Models are listed once this sandbox is running.";
+    // Seen a moment ago, so still dialable.
+    mocks.harnesses = [];
+    mocks.catalogHarnesses = [];
+
+    render(
+      <AsleepSandboxContext
+        value={{
+          hostId: SANDBOX_HOST_ID,
+          name: "test-box",
+          listsFromIt: true,
+          start: null,
+        }}
+      >
+        <SurfaceActivityProvider active>
+          <TooltipProvider delayDuration={0}>
+            <SandboxComposerPicker
+              hostId={SANDBOX_HOST_ID}
+              target="resting"
+              pick={CLAUDE_PICK}
+            />
+          </TooltipProvider>
+        </SurfaceActivityProvider>
+      </AsleepSandboxContext>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^claude-opus/ }),
+    );
+    await screen.findByRole("textbox", { name: /^Search/ });
+
+    expect(screen.getByText(sentence)).toBeTruthy();
+    const refresh = screen.getByRole("button", { name: /refresh/i });
+    expect(refresh.getAttribute("aria-label")).toContain(sentence);
+    expect(refresh.hasAttribute("disabled")).toBe(true);
   });
 
   it.each([
     {
-      box: "sleeps",
-      nextMessageWakes: true,
-      sentence:
-        "Models are listed once this sandbox is running. Your next message wakes it.",
+      list: "only the sandbox has",
+      pick: CLAUDE_PICK,
+      listed: false,
+      starts: 1,
     },
-    {
-      box: "is already waking",
-      nextMessageWakes: false,
-      sentence: "Models are listed once this sandbox is running.",
-    },
+    { list: "Traycer cloud has", pick: TRAYCER_PICK, listed: true, starts: 0 },
   ])(
-    "says when a sandbox that $box lists its models, and why refresh is off",
-    async ({ nextMessageWakes, sentence }) => {
-      // Seen a moment ago, so still dialable.
-      mocks.harnesses = [];
-      mocks.catalogHarnesses = [];
+    "starts the sleeping sandbox only for a list $list, and only once opened",
+    async ({ pick, listed, starts }) => {
+      if (!listed) {
+        mocks.harnesses = [];
+        mocks.catalogHarnesses = [];
+      }
+      const start = vi.fn<() => void>();
 
       render(
         <AsleepSandboxContext
@@ -648,7 +681,7 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
             hostId: SANDBOX_HOST_ID,
             name: "test-box",
             listsFromIt: true,
-            nextMessageWakes,
+            start,
           }}
         >
           <SurfaceActivityProvider active>
@@ -656,21 +689,21 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
               <SandboxComposerPicker
                 hostId={SANDBOX_HOST_ID}
                 target="resting"
-                pick={CLAUDE_PICK}
+                pick={pick}
               />
             </TooltipProvider>
           </SurfaceActivityProvider>
         </AsleepSandboxContext>,
       );
-      fireEvent.click(
-        await screen.findByRole("button", { name: /^claude-opus/ }),
-      );
+      const chip = await screen.findByRole("button", {
+        name: listed ? /^Claude Sonnet 5\.5/ : /^claude-opus/,
+      });
+      expect(start).not.toHaveBeenCalled();
+
+      fireEvent.click(chip);
       await screen.findByRole("textbox", { name: /^Search/ });
 
-      expect(screen.getByText(sentence)).toBeTruthy();
-      const refresh = screen.getByRole("button", { name: /refresh/i });
-      expect(refresh.getAttribute("aria-label")).toContain(sentence);
-      expect(refresh.hasAttribute("disabled")).toBe(true);
+      expect(start).toHaveBeenCalledTimes(starts);
     },
   );
 

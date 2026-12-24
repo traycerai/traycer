@@ -8,6 +8,7 @@
  * no per-kind branching outside this table.
  */
 import type { ReactNode } from "react";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
 import { SandboxTileStateFrame } from "@/components/hosts/sandbox-tile-state-frame";
 import { SandboxWakeOnTileOpen } from "@/components/hosts/sandbox-wake-on-tile-open";
@@ -232,6 +233,15 @@ function tileRenderer<K extends TileKindId>(
 }
 
 /**
+ * Whether opening the tile leaves its sandbox asleep: a chat, which Traycer
+ * cloud shows until something needs the sandbox. In a build without the cloud's
+ * host only the sandbox can show it.
+ */
+function opensAsleep(node: EpicCanvasTileRef): boolean {
+  return node.type === "chat" && readProcessHostRpcTierPlan().pool !== null;
+}
+
+/**
  * The gesture a tile's open wake is recorded under: Open terminal for a
  * terminal, Open files for a workspace file, none for any other tile.
  */
@@ -281,11 +291,13 @@ function renderBoundTile(
 ): ReactNode {
   return (
     <TabHostProvider hostId={hostId}>
-      <SandboxWakeOnTileOpen
-        hostId={hostId}
-        instanceId={args.node.instanceId}
-        gesture={tileWakeGesture(args.node)}
-      />
+      {opensAsleep(args.node) ? null : (
+        <SandboxWakeOnTileOpen
+          hostId={hostId}
+          instanceId={args.node.instanceId}
+          gesture={tileWakeGesture(args.node)}
+        />
+      )}
       <BrowserSessionsHostBoundary
         hostId={hostId}
         scope={{ kind: "epic", epicId: args.epicId }}

@@ -133,10 +133,12 @@ import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useRestingSandboxAgentGate } from "@/hooks/sandboxes/use-sandbox-agent-gate";
 import { useBoundSandboxRemedies } from "@/hooks/sandboxes/use-bound-sandbox-remedies";
+import type { ChatSandboxStart } from "@/hooks/sandboxes/use-chat-sandbox-start";
 import type { SandboxAgentRemedies } from "@/lib/sandboxes/sandbox-agent-refusal";
 import type { ChatBoxSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
 import { useRemoteSessionPollReadiness } from "@/hooks/agent/use-host-reachability";
+import { useChatFilesHost } from "@/hooks/sandboxes/use-chat-files-host";
 import { useSandboxUploadGate } from "@/hooks/sandboxes/use-sandbox-upload-gate";
 import { useFileSendHold } from "./use-file-send-hold";
 import {
@@ -395,7 +397,7 @@ export interface ChatComposerProps {
   /** Why nobody sends from this box now because of its sandbox. */
   readonly sandboxSendRefusal?: string | null;
   /** Starts the resting sandbox with no message to hold. */
-  readonly onStartSandbox?: () => void;
+  readonly onStartSandbox?: ChatSandboxStart["start"];
   /**
    * The sandbox this chat is bound to, while it rests and the next message
    * wakes it, or while it is on its way and nobody sends; `null` otherwise.
@@ -793,6 +795,12 @@ function queueEditNoteFor(input: {
     : null;
 }
 
+/** Starts the sandbox this box stands over, when it rests. */
+function useStartAsleepSandbox(): () => void {
+  const asleep = use(AsleepSandboxContext);
+  return useCallback(() => asleep?.start?.(), [asleep]);
+}
+
 function ChatComposerImpl(
   props: ChatComposerProps & { readonly sandboxSendRefusal: string | null },
 ) {
@@ -888,17 +896,20 @@ function ChatComposerImpl(
     },
     [draftAddress],
   );
-  // Files go to the tab's host, the host that holds this draft, as its images
-  // do - a resting sandbox's chat included. A send on another host pulls them
-  // by hash from the cloud copy that host publishes.
+  // A send on another host pulls a file by its hash from the cloud copy that
+  // the one it went to publishes.
+  const filesHost = useChatFilesHost(
+    { hostId: tabHostId, client: hostClient },
+    restingSandbox,
+  );
   const fileRoute = useComposerFileRoute({
-    hostId: tabHostId,
-    client: hostClient,
+    hostId: filesHost.hostId,
+    client: filesHost.client,
     putFileBlob,
     settleDraft: settleDraftFile,
     uploadAdmission:
       restoredDraft === undefined ? undefined : waitForFileAdmission,
-    gate: useSandboxUploadGate(tabHostId),
+    gate: useSandboxUploadGate(filesHost.hostId),
   });
   // A typed path is read where the turn runs, which for a resting sandbox's
   // chat is the sandbox, not the tab's host.
@@ -1276,10 +1287,12 @@ function ChatComposerImpl(
   // The first edit of a draft this host does not own forks it underneath
   // (a fresh id, same content) before the keystroke lands; the editor is
   // never held for it.
+  const startAsleepSandbox = useStartAsleepSandbox();
   const handleAuthoredDocumentChange = useCallback(() => {
+    startAsleepSandbox();
     if (restoredDraft !== undefined) return;
     recordComposerAuthoredEdit(draftAddress);
-  }, [draftAddress, restoredDraft]);
+  }, [draftAddress, restoredDraft, startAsleepSandbox]);
   const handleDocumentChangeNotingEdit = useCallback(
     (content: JsonContent, selection: { from: number; to: number }): void => {
       if (restoredDraft?.mayEdit() === false) return;
@@ -1407,7 +1420,7 @@ function ChatComposerImpl(
   );
   const { startsSandboxOnly, holdsSend } = useFileSendHold({
     draftAddress,
-    filesHostId: tabHostId,
+    filesHostId: filesHost.hostId,
     box: restingSandbox,
     sendRefused: sandboxSendRefusal !== null,
     editsWaitingMessage: editingQueueItemId !== null,
@@ -1488,7 +1501,7 @@ function ChatComposerImpl(
     (source: ChatComposerSubmitSource): void => {
       if (repeatsRefusal()) return;
       if (startsSandboxOnly && maySubmit) {
-        onStartSandbox?.();
+        onStartSandbox?.("send");
         return;
       }
       submitDraft(source);
@@ -1983,10 +1996,17 @@ export const ChatComposer = memo(function ChatComposer(
   props: ChatComposerProps,
 ) {
   const tabHostId = useTabHostId();
-  const { restingSandbox } = props;
+  const { restingSandbox, onStartSandbox } = props;
   const hostId = restingSandbox?.sandbox.hostId ?? null;
   const name = restingSandbox?.sandbox.displayName ?? "";
-  const nextMessageWakes = restingSandbox?.kind === "resting";
+  const rests = restingSandbox?.kind === "resting";
+  const start = useMemo(
+    () =>
+      rests && onStartSandbox !== undefined
+        ? () => onStartSandbox("use")
+        : null,
+    [onStartSandbox, rests],
+  );
   const connected = useRemoteSessionPollReadiness(hostId ?? tabHostId);
   const answers =
     connected &&
@@ -1996,8 +2016,8 @@ export const ChatComposer = memo(function ChatComposer(
     () =>
       hostId === null || answers
         ? null
-        : { hostId, name, listsFromIt: hostId === tabHostId, nextMessageWakes },
-    [hostId, answers, name, nextMessageWakes, tabHostId],
+        : { hostId, name, listsFromIt: hostId === tabHostId, start },
+    [hostId, answers, name, start, tabHostId],
   );
   return (
     <AsleepSandboxContext value={asleep}>
