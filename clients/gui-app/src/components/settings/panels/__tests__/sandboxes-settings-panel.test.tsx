@@ -901,9 +901,7 @@ describe("<SandboxesSettingsPanel />", () => {
       }
 
       expect(seen[0]).toBe(seen[1]);
-      expect(seen[0]).toContain(
-        "Linux · 4 vCPU · 8 GBfrom $0.12/h · Suspend keeps memory",
-      );
+      expect(seen[0]).toContain("Linux · 4 vCPU · 8 GBfrom $0.12/h");
       expect(seen[0]).toContain("Suspend when idle for45 minutes");
       expect(seen[0]).toContain("Destroy when asleep fornever");
     });
@@ -928,7 +926,7 @@ describe("<SandboxesSettingsPanel />", () => {
         ).toContain("Linux · 2 vCPU · 4 GB");
       });
       expect(screen.getByTestId("sandboxes-defaults-size").textContent).toBe(
-        "Linux · 2 vCPU · 4 GBfrom $0.12/h · Suspend keeps memory",
+        "Linux · 2 vCPU · 4 GBfrom $0.12/h",
       );
       expect(screen.getByTestId("sandboxes-defaults-idle").textContent).toBe(
         "10 minutes",
@@ -971,7 +969,7 @@ describe("<SandboxesSettingsPanel />", () => {
           "option",
           { name: /2 vCPU · 4 GB/ },
         ).textContent,
-      ).toBe("2 vCPU · 4 GBfrom $0.12/h · Suspend keeps memory");
+      ).toBe("2 vCPU · 4 GBfrom $0.12/h");
     });
 
     it("shows a team's default form without repeating the environment", async () => {
@@ -995,10 +993,10 @@ describe("<SandboxesSettingsPanel />", () => {
       fireEvent.click(size);
       expect(
         screen.getByRole("option", { name: /2 vCPU · 4 GB/ }).textContent,
-      ).toBe("2 vCPU · 4 GB$0.12/h · Suspend keeps memory");
+      ).toBe("2 vCPU · 4 GB$0.12/h");
       expect(
         screen.getByRole("option", { name: /4 vCPU · 8 GB/ }).textContent,
-      ).toBe("4 vCPU · 8 GBfrom $0.12/h · Suspend keeps memory");
+      ).toBe("4 vCPU · 8 GBfrom $0.12/h");
     });
 
     it("gives a viewer the item read-only, naming who can change it", async () => {
@@ -1132,7 +1130,7 @@ describe("<SandboxesSettingsPanel />", () => {
       });
     });
 
-    it("puts a resting period that is not a whole number at its own field", async () => {
+    it("refuses an empty or unwhole resting number at its field, then saves the typed one", async () => {
       viewTeamAs("editor", { cpus: 8, memoryMb: 16_384, idleMinutes: 90 });
       renderPanel([]);
 
@@ -1143,10 +1141,14 @@ describe("<SandboxesSettingsPanel />", () => {
         screen.getByRole("combobox", { name: "Destroy when asleep for unit" }),
       );
       fireEvent.click(screen.getByRole("option", { name: "days" }));
+
+      const refusal = "Enter a whole number.";
+      const save = screen.getByRole("button", { name: "Save defaults" });
+      expect(resting).toHaveProperty("value", "");
+      expect(screen.getByRole("alert").textContent).toBe(refusal);
+      expect(save).toHaveProperty("disabled", true);
       fireEvent.change(resting, { target: { value: "1.5" } });
 
-      const refusal = "Enter a whole number, or leave it empty for never.";
-      expect(screen.getByRole("alert").textContent).toBe(refusal);
       expect(
         screen.getByRole("textbox", {
           name: "Destroy when asleep for",
@@ -1154,9 +1156,15 @@ describe("<SandboxesSettingsPanel />", () => {
         }),
       ).toBe(resting);
       expect(resting.getAttribute("aria-invalid")).toBe("true");
-      expect(
-        screen.getByRole("button", { name: "Save defaults" }),
-      ).toHaveProperty("disabled", true);
+      expect(save).toHaveProperty("disabled", true);
+
+      fireEvent.change(resting, { target: { value: "3" } });
+      fireEvent.click(save);
+      await waitFor(() => {
+        expect(
+          harness?.paramsOf("environment.configuration.items.put"),
+        ).toMatchObject([{ value: { restingMinutes: 4_320 } }]);
+      });
     });
 
     it("says another member changed the defaults when the save conflicts, after the reread", async () => {

@@ -264,6 +264,9 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
     ).toHaveProperty("disabled", true);
     const idle = screen.getByTestId("sandboxes-defaults-idle-input");
     expect(idle).toHaveProperty("value", "30");
+    expect(
+      screen.getByRole("button", { name: "Save defaults" }),
+    ).toHaveProperty("disabled", true);
     fireEvent.change(idle, { target: { value: "45" } });
     fireEvent.click(screen.getByRole("button", { name: "Save defaults" }));
 
@@ -301,7 +304,7 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
       within(screen.getByRole("group", { name: "Linux" })).getByRole("option", {
         name: /4 vCPU · 8 GB/,
       }).textContent,
-    ).toContain("4 vCPU · 8 GBGrows to 16 vCPU · 64 GB · $0.26–$1.44/h");
+    ).toContain("4 vCPU · 8 GBGrows to 16 vCPU · 64 GB$0.26–$1.44/h");
     expect(screen.queryByRole("option", { name: /1 vCPU · 1 GB/ })).toBeNull();
   });
 
@@ -330,13 +333,23 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
     fireEvent.click(size);
     expect(
       screen.getByRole("option", { name: /2 vCPU · 4 GB/ }).textContent,
-    ).toBe(
-      "2 vCPU · 4 GBGrows to 16 vCPU · 64 GB · $0.14/h · Suspend keeps the disk; processes restart on resume",
-    );
+    ).toBe("2 vCPU · 4 GBGrows to 16 vCPU · 64 GB$0.14/h");
   });
 
-  it("keeps fixed-shape prices as a lower bound in the Defaults picker", async () => {
-    catalogueInUse = CATALOGUE;
+  it("keeps fixed-shape prices as a lower bound, in a group for each operating system", async () => {
+    catalogueInUse = {
+      providers: [
+        ...CATALOGUE.providers,
+        ...CATALOGUE.providers.map((provider) => ({
+          ...provider,
+          provider: "gce-windows",
+          os: ["windows" as const],
+          shapes: [
+            { cpus: 8, memoryMb: 16_384, diskMb: 65_536, default: true },
+          ],
+        })),
+      ],
+    };
     mountDefaultsEditor(20_480);
 
     await screen.findByTestId("sandboxes-defaults-form");
@@ -344,33 +357,45 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
     expect(size.textContent).toContain("$0.12/h");
     fireEvent.click(size);
     expect(
-      screen.getByRole("option", { name: /4 vCPU · 8 GB/ }).textContent,
+      within(screen.getByRole("group", { name: "Linux" })).getByRole("option", {
+        name: /4 vCPU · 8 GB/,
+      }).textContent,
     ).toContain("from $0.12/h");
+    expect(
+      within(screen.getByRole("group", { name: "Windows" })).getByRole(
+        "option",
+        { name: /8 vCPU · 16 GB/ },
+      ),
+    ).toBeTruthy();
   });
 
-  function pickRestingUnit(unit: "days" | "never"): void {
-    fireEvent.click(
-      screen.getByRole("combobox", { name: "Destroy when asleep for unit" }),
-    );
-    fireEvent.click(screen.getByRole("option", { name: unit }));
-  }
+  it("asks for a size at the Size field when the stored one is not listed", async () => {
+    catalogueInUse = {
+      providers: CATALOGUE.providers.map((provider) => ({
+        ...provider,
+        shapes: null,
+      })),
+    };
+    mountDefaultsEditor(40_960);
 
-  it.each<{ how: string; choose: (resting: HTMLElement) => void }>([
-    {
-      how: "the never unit, which keeps the typed number for another unit",
-      choose: (resting) => {
-        pickRestingUnit("never");
-        expect(resting).toHaveProperty("disabled", true);
-        pickRestingUnit("days");
-        expect(resting).toHaveProperty("value", "7");
-        pickRestingUnit("never");
-      },
-    },
-    {
-      how: "an emptied number",
-      choose: (resting) => fireEvent.change(resting, { target: { value: "" } }),
-    },
-  ])("saves no resting period from $how", async ({ choose }) => {
+    fireEvent.change(
+      await screen.findByRole("textbox", { name: "Suspend when idle for" }),
+      { target: { value: "45" } },
+    );
+
+    expect(screen.getByRole("alert").textContent).toBe("Pick a size.");
+    expect(
+      screen.getByRole("combobox", {
+        name: "Size",
+        description: "Pick a size.",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Save defaults" }),
+    ).toHaveProperty("disabled", true);
+  });
+
+  it("saves no resting period from the never unit, which keeps the typed number for another unit", async () => {
     const harness = mountTeamPageOnPoolBuild(poolSource("editor"), {
       "environment.list": () => ({
         environments: [{ ...TEAM_ENVIRONMENT, effectiveRole: "editor" }],
@@ -410,9 +435,20 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
       { wrapper: harness.Wrapper },
     );
 
-    choose(
-      await screen.findByRole("textbox", { name: "Destroy when asleep for" }),
-    );
+    const resting = await screen.findByRole("textbox", {
+      name: "Destroy when asleep for",
+    });
+    const unit = screen.getByRole("combobox", {
+      name: "Destroy when asleep for unit",
+    });
+    fireEvent.click(unit);
+    fireEvent.click(screen.getByRole("option", { name: "never" }));
+    expect(resting).toHaveProperty("disabled", true);
+    fireEvent.click(unit);
+    fireEvent.click(screen.getByRole("option", { name: "days" }));
+    expect(resting).toHaveProperty("value", "7");
+    fireEvent.click(unit);
+    fireEvent.click(screen.getByRole("option", { name: "never" }));
     fireEvent.click(screen.getByRole("button", { name: "Save defaults" }));
 
     await waitFor(() => {
@@ -430,7 +466,7 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("sandboxes-defaults-size").textContent).toBe(
-        "Linux · 4 vCPU · 8 GBfrom $0.12/h · Suspend keeps memory",
+        "Linux · 4 vCPU · 8 GBfrom $0.12/h",
       );
     });
     expect(screen.getByTestId("sandboxes-defaults-idle").textContent).toBe(

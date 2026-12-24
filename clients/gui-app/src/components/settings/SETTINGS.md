@@ -1129,10 +1129,10 @@ for the confirmation again. The host card's confirmations close once it no
 longer offers them. A size option carries its hourly rate
 (`from` unless the catalogue prices that shape exactly), and the sheet states
 the suspended and stopped rates beside the selection. The defaults size
-control is the operating system, the resources and that rate; each of its
-options adds a second line with what the size grows to, the rate and how waking
-behaves (**Suspend keeps memory**, or **Suspend keeps the disk; processes
-restart on resume**). The out-of-credits chat
+control is the operating system, the resources and that rate. Each of its
+options has what the size grows to under it. **never** is a unit of **Destroy
+when asleep for**, here and in a row's **Idle settings…**; an empty number is
+refused. The out-of-credits chat
 footer keeps the lifecycle state beside **Out of credits**, then the list's
 whose-credits sentence and a dated **Will be removed on** line above **Resume** or **Add
 credits**. Blocking lifecycle overlays on other tiles hide the underlying body

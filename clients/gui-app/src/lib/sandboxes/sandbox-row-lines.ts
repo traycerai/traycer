@@ -1616,13 +1616,30 @@ export function sandboxFilterSummary(
 
 // ── Period inputs ───────────────────────────────────────────────────────────
 
-export type SandboxPeriodUnit = "minutes" | "hours" | "days";
+/** The two periods a sandbox has: idle before it suspends, asleep before it is destroyed. */
+export type SandboxPeriodKind = "idle" | "resting";
 
-export const SANDBOX_PERIOD_UNIT_MINUTES: Record<SandboxPeriodUnit, number> = {
+export const SANDBOX_PERIOD_LABEL: Record<SandboxPeriodKind, string> = {
+  idle: "Suspend when idle for",
+  resting: "Destroy when asleep for",
+};
+
+export type SandboxPeriodUnit = "minutes" | "hours" | "days" | "never";
+
+/** The units each period is entered in: only the second may be never. */
+export const SANDBOX_PERIOD_UNITS: Record<
+  SandboxPeriodKind,
+  readonly SandboxPeriodUnit[]
+> = {
+  idle: ["minutes", "hours", "days"],
+  resting: ["minutes", "hours", "days", "never"],
+};
+
+const SANDBOX_PERIOD_UNIT_MINUTES = {
   minutes: 1,
   hours: 60,
   days: 24 * 60,
-};
+} as const;
 
 /** A period as the person typed it: a number and a unit. */
 export interface SandboxPeriodDraft {
@@ -1632,8 +1649,8 @@ export interface SandboxPeriodDraft {
 
 /** A stored period in its largest whole unit, for the inputs. */
 export function sandboxPeriodDraft(minutes: number | null): SandboxPeriodDraft {
-  // Empty is never, which the server spells `0`.
-  if (minutes === null || minutes === 0) return { value: "", unit: "days" };
+  // The server spells never `0`.
+  if (minutes === null || minutes === 0) return { value: "", unit: "never" };
   if (minutes % SANDBOX_PERIOD_UNIT_MINUTES.days === 0) {
     return {
       value: String(minutes / SANDBOX_PERIOD_UNIT_MINUTES.days),
@@ -1650,30 +1667,28 @@ export function sandboxPeriodDraft(minutes: number | null): SandboxPeriodDraft {
 }
 
 /**
- * The draft in minutes: `null` for an empty draft, `NaN` for one that is not
- * a whole positive number (refused before save, never clamped).
+ * The draft in minutes: `null` for never, `NaN` for a number that is empty or
+ * not whole and positive (refused before save, never clamped).
  */
 export function sandboxPeriodMinutes(draft: SandboxPeriodDraft): number | null {
+  if (draft.unit === "never") return null;
   const text = draft.value.trim();
-  if (text.length === 0) return null;
   if (!/^\d+$/.test(text)) return Number.NaN;
   const value = Number(text);
   if (value <= 0) return Number.NaN;
   return value * SANDBOX_PERIOD_UNIT_MINUTES[draft.unit];
 }
 
-/** Why an idle draft is refused, or `null` when it may be saved. */
-export function sandboxIdleRefusal(minutes: number | null): string | null {
-  if (minutes === null || Number.isNaN(minutes)) {
-    return "Enter a whole number.";
-  }
-  return minutes < SANDBOX_MIN_IDLE_MINUTES ? "At least 2 minutes." : null;
-}
-
-/** Why a resting draft is refused (empty means never), or `null`. */
-export function sandboxRestingRefusal(minutes: number | null): string | null {
-  return minutes !== null && Number.isNaN(minutes)
-    ? "Enter a whole number, or leave it empty for never."
+/** Why a draft is refused, or `null` when it may be saved. */
+export function sandboxPeriodRefusal(
+  kind: SandboxPeriodKind,
+  draft: SandboxPeriodDraft,
+): string | null {
+  const minutes = sandboxPeriodMinutes(draft);
+  if (minutes === null) return null;
+  if (Number.isNaN(minutes)) return "Enter a whole number.";
+  return kind === "idle" && minutes < SANDBOX_MIN_IDLE_MINUTES
+    ? "At least 2 minutes."
     : null;
 }
 

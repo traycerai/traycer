@@ -24,7 +24,7 @@ import {
   sandboxReleasedChatLine,
   sandboxFilterCount,
   sandboxFrozenClock,
-  sandboxIdleRefusal,
+  sandboxPeriodRefusal,
   sandboxListHeader,
   sandboxAgentSessionName,
   sandboxRegionLabel,
@@ -332,7 +332,7 @@ describe("sandbox row filters", () => {
   });
 });
 
-describe("sandboxSessionsLine and sandboxIdleRefusal", () => {
+describe("sandboxSessionsLine and sandboxPeriodRefusal", () => {
   it("never reads a zero without a report", () => {
     expect(sandboxSessionsLine({ kind: "unknown" }, NOW)).toBe(
       "Sessions unknown · no report yet",
@@ -365,9 +365,15 @@ describe("sandboxSessionsLine and sandboxIdleRefusal", () => {
   });
 
   it("refuses an idle period under 2 minutes instead of clamping it", () => {
-    expect(sandboxIdleRefusal(1)).toBe("At least 2 minutes.");
-    expect(sandboxIdleRefusal(2)).toBeNull();
-    expect(sandboxIdleRefusal(Number.NaN)).toBe("Enter a whole number.");
+    expect(sandboxPeriodRefusal("idle", { value: "1", unit: "minutes" })).toBe(
+      "At least 2 minutes.",
+    );
+    expect(
+      sandboxPeriodRefusal("idle", { value: "2", unit: "minutes" }),
+    ).toBeNull();
+    expect(sandboxPeriodRefusal("idle", { value: "", unit: "days" })).toBe(
+      "Enter a whole number.",
+    );
   });
 });
 

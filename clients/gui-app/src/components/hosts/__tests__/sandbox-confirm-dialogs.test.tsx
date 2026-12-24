@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => ({
   openTile: vi.fn<(intent: TileOpenIntent) => NestedFocusTarget | null>(),
   routeNotification: vi.fn<(navigate: unknown, target: unknown) => boolean>(),
   destroyMutate: vi.fn<(variables: undefined, options: object) => void>(),
+  patchMutate: vi.fn<(variables: object, options: object) => void>(),
   batch: {
     isPending: false,
     mutate: vi.fn<
@@ -103,7 +104,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-keep-mutation", () => ({
   useSandboxKeep: () => ({ isPending: false, mutate: vi.fn() }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-patch-mutation", () => ({
-  useSandboxPatch: () => ({ isPending: false, mutate: vi.fn() }),
+  useSandboxPatch: () => ({ isPending: false, mutate: mocks.patchMutate }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-destroy-batch-mutation", () => ({
   useSandboxDestroyBatch: () => mocks.batch,
@@ -167,6 +168,13 @@ function render(element: ReactElement) {
   });
 }
 
+function pickRestingNever(): void {
+  fireEvent.click(
+    screen.getByRole("combobox", { name: "Destroy when asleep for unit" }),
+  );
+  fireEvent.click(screen.getByRole("option", { name: "never" }));
+}
+
 function sessionsLine(): string {
   return screen.getByTestId("sandbox-confirm-sessions-line").textContent;
 }
@@ -181,6 +189,7 @@ describe("sandbox confirm dialogs", () => {
     mocks.openTile.mockReset();
     mocks.routeNotification.mockReset();
     mocks.destroyMutate.mockReset();
+    mocks.patchMutate.mockReset();
     mocks.batch.mutate.mockReset();
     mocks.batch.mutateAsync.mockReset();
   });
@@ -1040,7 +1049,31 @@ describe("sandbox confirm dialogs", () => {
     });
   });
 
-  it("previews an idle period of Never as three whole sentences", () => {
+  it("previews an idle period of Never as three whole sentences and saves it as 0", () => {
+    render(
+      <SandboxIdleSettingsDialog
+        sandbox={sandboxSummaryFixture({
+          displayName: NAME,
+          idleMinutes: 30,
+          destroyAfterRestingMinutes: 10_080,
+        })}
+        open
+        onOpenChange={vi.fn()}
+      />,
+    );
+    pickRestingNever();
+    expect(
+      screen.getByTestId("sandbox-idle-settings-preview").textContent,
+    ).toBe(
+      "Kept until you destroy it. Never applies to idle cleanup. Out-of-credit sandboxes are deleted after 30 days.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(mocks.patchMutate.mock.calls.map(([request]) => request)).toEqual([
+      { displayName: null, idleMinutes: 30, destroyAfterRestingMinutes: 0 },
+    ]);
+  });
+
+  it("refuses an emptied resting number with a time unit at its field, sending nothing", () => {
     render(
       <SandboxIdleSettingsDialog
         sandbox={sandboxSummaryFixture({
@@ -1051,17 +1084,24 @@ describe("sandbox confirm dialogs", () => {
         onOpenChange={vi.fn()}
       />,
     );
-    fireEvent.change(
-      screen.getByTestId("sandbox-idle-settings-resting-value"),
-      {
-        target: { value: "" },
-      },
-    );
+    const resting = screen.getByRole("textbox", {
+      name: "Destroy when asleep for",
+    });
+    fireEvent.change(resting, { target: { value: "" } });
+
+    expect(screen.getByRole("alert").textContent).toBe("Enter a whole number.");
     expect(
-      screen.getByTestId("sandbox-idle-settings-preview").textContent,
-    ).toBe(
-      "Kept until you destroy it. Never applies to idle cleanup. Out-of-credit sandboxes are deleted after 30 days.",
+      screen.getByRole("textbox", {
+        name: "Destroy when asleep for",
+        description: "Enter a whole number.",
+      }),
+    ).toBe(resting);
+    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
+      "disabled",
+      true,
     );
+    fireEvent.submit(resting);
+    expect(mocks.patchMutate).not.toHaveBeenCalled();
   });
 
   it("gives a withdrawn row's idle settings form no resting preview at all, even once the resting value is changed", () => {
@@ -1076,12 +1116,7 @@ describe("sandbox confirm dialogs", () => {
         onOpenChange={vi.fn()}
       />,
     );
-    fireEvent.change(
-      screen.getByTestId("sandbox-idle-settings-resting-value"),
-      {
-        target: { value: "" },
-      },
-    );
+    pickRestingNever();
     expect(screen.queryByTestId("sandbox-idle-settings-preview")).toBeNull();
   });
 

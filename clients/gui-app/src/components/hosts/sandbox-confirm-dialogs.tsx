@@ -15,6 +15,7 @@ import {
   HostReportedSessionsList,
   SandboxSessionPillBadge,
 } from "@/components/hosts/sandbox-reported-sessions";
+import { SandboxPeriodInput } from "@/components/hosts/sandbox-period-input";
 import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -29,13 +30,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
@@ -66,19 +60,17 @@ import { useSampledNow } from "@/lib/relative-time";
 import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   SANDBOX_DEFAULT_RESTING_MINUTES,
+  SANDBOX_PERIOD_LABEL,
   configurationCopy,
   formatSandboxDate,
-  sandboxIdleRefusal,
   sandboxPeriodDraft,
   sandboxPeriodMinutes,
-  sandboxRestingRefusal,
+  sandboxPeriodRefusal,
   sandboxRetentionIsWithdrawn,
   sandboxSessionPills,
   sandboxSessionsLine,
   sandboxVisibleName,
   type SandboxPageConfiguration,
-  type SandboxPeriodDraft,
-  type SandboxPeriodUnit,
   type SandboxSessionReport,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
@@ -858,76 +850,6 @@ function RenameForm(props: {
   );
 }
 
-const UNIT_LABEL: Record<SandboxPeriodUnit, string> = {
-  minutes: "minutes",
-  hours: "hours",
-  days: "days",
-};
-
-/** A number and a unit, the way every period on these pages is entered. */
-export function SandboxPeriodField(props: {
-  readonly label: string;
-  readonly draft: SandboxPeriodDraft;
-  readonly placeholder: string;
-  readonly disabled: boolean;
-  readonly refusal: string | null;
-  readonly testId: string;
-  readonly onChange: (draft: SandboxPeriodDraft) => void;
-}): ReactNode {
-  const inputId = useId();
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={inputId}>{props.label}</Label>
-      <div className="flex min-w-0 gap-2">
-        <Input
-          id={inputId}
-          inputMode="numeric"
-          value={props.draft.value}
-          placeholder={props.placeholder}
-          disabled={props.disabled}
-          aria-invalid={props.refusal !== null}
-          data-testid={`${props.testId}-value`}
-          onChange={(event) =>
-            props.onChange({ ...props.draft, value: event.target.value })
-          }
-        />
-        <Select
-          value={props.draft.unit}
-          disabled={props.disabled}
-          onValueChange={(unit) => {
-            if (unit === "minutes" || unit === "hours" || unit === "days") {
-              props.onChange({ ...props.draft, unit });
-            }
-          }}
-        >
-          <SelectTrigger
-            className="w-32 shrink-0"
-            aria-label={`${props.label} unit`}
-            data-testid={`${props.testId}-unit`}
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {(Object.keys(UNIT_LABEL) as SandboxPeriodUnit[]).map((unit) => (
-              <SelectItem key={unit} value={unit}>
-                {UNIT_LABEL[unit]}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-      {props.refusal === null ? null : (
-        <p
-          className="text-ui-xs text-destructive"
-          data-testid={`${props.testId}-refusal`}
-        >
-          {props.refusal}
-        </p>
-      )}
-    </div>
-  );
-}
-
 export function SandboxIdleSettingsDialog(
   props: SandboxDialogProps,
 ): ReactNode {
@@ -968,6 +890,7 @@ function IdleSettingsForm(props: {
     readonly destroyAfterRestingMinutes: number | null;
   }) => void;
 }): ReactNode {
+  const ids = useId();
   const now = useSampledNow();
   const [idle, setIdle] = useState(() =>
     sandboxPeriodDraft(
@@ -979,18 +902,19 @@ function IdleSettingsForm(props: {
   );
   const idleMinutes = sandboxPeriodMinutes(idle);
   const restingMinutes = sandboxPeriodMinutes(resting);
-  const idleRefusal = sandboxIdleRefusal(idleMinutes);
-  const restingRefusal = sandboxRestingRefusal(restingMinutes);
   const restingChanged =
     restingMinutes !== props.sandbox.destroyAfterRestingMinutes;
   return (
     <PatchForm
       testId="sandbox-idle-settings"
       pending={props.pending}
-      saveDisabled={idleRefusal !== null || restingRefusal !== null}
+      saveDisabled={
+        sandboxPeriodRefusal("idle", idle) !== null ||
+        sandboxPeriodRefusal("resting", resting) !== null
+      }
       onCancel={props.onCancel}
       onSave={() => {
-        if (idleMinutes === null || Number.isNaN(idleMinutes)) return;
+        if (idleMinutes === null) return;
         props.onSave({
           idleMinutes,
           // `0` is never; `null` leaves the period (and its clock) as it is.
@@ -1000,29 +924,33 @@ function IdleSettingsForm(props: {
         });
       }}
     >
-      <SandboxPeriodField
-        label="Suspend when idle for"
-        draft={idle}
-        placeholder={String(SANDBOX_DEFAULT_IDLE_MINUTES)}
-        disabled={props.pending}
-        refusal={idleRefusal}
-        testId="sandbox-idle-settings-idle"
-        onChange={setIdle}
-      />
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={`${ids}-idle`}>{SANDBOX_PERIOD_LABEL.idle}</Label>
+        <SandboxPeriodInput
+          id={`${ids}-idle`}
+          kind="idle"
+          draft={idle}
+          disabled={props.pending}
+          testId="sandbox-idle-settings-idle-value"
+          onChange={setIdle}
+        />
+      </div>
       <p className="text-ui-xs text-muted-foreground">
         Idle means no agent turn in progress, no command at work, no forwarded
         port in use and no browser tab on screen. A command that prints nothing
         and hardly computes for 15 minutes no longer counts.
       </p>
-      <SandboxPeriodField
-        label="Destroy when asleep for"
-        draft={resting}
-        placeholder="never"
-        disabled={props.pending}
-        refusal={restingRefusal}
-        testId="sandbox-idle-settings-resting"
-        onChange={setResting}
-      />
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={`${ids}-resting`}>{SANDBOX_PERIOD_LABEL.resting}</Label>
+        <SandboxPeriodInput
+          id={`${ids}-resting`}
+          kind="resting"
+          draft={resting}
+          disabled={props.pending}
+          testId="sandbox-idle-settings-resting-value"
+          onChange={setResting}
+        />
+      </div>
       {/* No preview for a withdrawn row: every reading of it names a resting
           outcome the withdrawal has suspended, `Kept until you destroy it`
           most wrongly of all. The setting still saves; what it cannot do is
