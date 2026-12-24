@@ -49,6 +49,7 @@ import {
   NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW,
   WAITING_FOR_AN_ADMIN,
   authorName,
+  authorNameInLine,
   ownerEnvironmentName,
   possessive,
   reviewSelectedWaitingPrompt,
@@ -223,7 +224,7 @@ function ReviewDialogHeader(props: {
     headerLead = `Update from ${singleSource}`;
   } else {
     headerLead = changeFrom(
-      authorName(props.change.by),
+      authorNameInLine(props.change.by),
       isNewSkill(props.skill),
     );
   }
@@ -236,11 +237,16 @@ function ReviewDialogHeader(props: {
         <DialogTitle className="max-w-[45%] min-w-0 shrink-0 truncate">
           {skillName(props.skill)}
         </DialogTitle>
-        {source === null ? null : <HeaderMark mark={sourceMark(source)} />}
+        {source === null ? null : (
+          <HeaderMark mark={sourceMark(source)} className="min-w-0 shrink" />
+        )}
         {source !== null &&
         source.customized &&
         (competing || singleSource !== null) ? (
-          <HeaderMark mark={customizedMark(source, props.skill.mode)} />
+          <HeaderMark
+            mark={customizedMark(source, props.skill.mode)}
+            className="shrink-0"
+          />
         ) : null}
         <span className="flex min-w-0 items-center overflow-hidden text-muted-foreground">
           <span className="min-w-0 truncate">{headerLead}</span>
@@ -279,7 +285,10 @@ function ReviewDialogHeader(props: {
   );
 }
 
-function HeaderMark(props: { readonly mark: SkillMark }): ReactNode {
+function HeaderMark(props: {
+  readonly mark: SkillMark;
+  readonly className: string;
+}): ReactNode {
   return (
     <TooltipWrapper
       label={props.mark.tooltip}
@@ -287,7 +296,7 @@ function HeaderMark(props: { readonly mark: SkillMark }): ReactNode {
       sideOffset={undefined}
       align="center"
     >
-      <Badge variant="muted" className="min-w-0 shrink">
+      <Badge variant="muted" className={props.className}>
         <span className="truncate">{props.mark.label}</span>
       </Badge>
     </TooltipWrapper>
@@ -715,7 +724,7 @@ function CompetingFooter(props: {
   ]);
   const declineLabel =
     props.changes.length === 2 ? "Decline both" : "Decline all";
-  const acceptLabel = `Accept ${possessive(authorName(props.change.by))}`;
+  const acceptLabel = `Accept ${possessive(authorNameInLine(props.change.by))}`;
   return (
     <DialogFooter className="flex-row flex-wrap items-center justify-end gap-2">
       <Button
