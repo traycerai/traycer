@@ -43,6 +43,25 @@ const shellSchema = z.object({
 const rowsSchema = z.array(hostNotificationsCloudFeedRowSchemaV114);
 
 /**
+ * A cloud snapshot contains the whole visible feed. Its stored counts can
+ * predate the current attention rule even at the same wire version.
+ */
+function withCountsOfRows(
+  page: Omit<NotificationFeedReplicaPage, "summary">,
+): NotificationFeedReplicaPage {
+  const counts = visibleSummaryCounts(page.rows);
+  return {
+    rows: page.rows,
+    summary: {
+      totalCount: counts.total,
+      unreadCount: counts.unread,
+      attentionCount: counts.attention,
+    },
+    cloudFeedVersion: page.cloudFeedVersion,
+  };
+}
+
+/**
  * The cloud notification feed in the replica tier. Every row is the
  * account's: the feed is the person's own, whichever host minted an entry.
  * The feed's change sequence is the page's generation, so a snapshot older
@@ -68,19 +87,12 @@ export const notificationFeedReplicaService =
       const parsedShell = shellSchema.safeParse(shell);
       const parsedRows = rowsSchema.safeParse(rows);
       if (!parsedShell.success || !parsedRows.success) return null;
-      // A cloud snapshot contains the whole visible feed. Its stored counts
-      // can predate the current attention rule even at the same wire version.
-      const counts = visibleSummaryCounts(parsedRows.data);
-      return {
+      return withCountsOfRows({
         rows: parsedRows.data,
-        summary: {
-          totalCount: counts.total,
-          unreadCount: counts.unread,
-          attentionCount: counts.attention,
-        },
         cloudFeedVersion: parsedShell.data.cloudFeedVersion,
-      };
+      });
     },
+    asJoined: withCountsOfRows,
     asCached: (page) => page,
   });
 

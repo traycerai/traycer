@@ -167,4 +167,30 @@ describe("a worker's row in the courier's working list", () => {
       expect(rowMark()).toBe(expected);
     });
   });
+
+  it("follows its list row renaming it while it is drawn", async () => {
+    act(() => {
+      handle().store.getState().applyChatRecords(listedRows("codex"), null);
+    });
+    showRows();
+    const row = await screen.findByTestId("courier-worker-row");
+    expect(row.textContent).toContain("Builder");
+
+    act(() => {
+      handle()
+        .store.getState()
+        .applyChatRecords(
+          listedRows("codex").map((listed) =>
+            listed.chatId === WORKER
+              ? { ...listed, title: "Renamed", revision: 2 }
+              : listed,
+          ),
+          null,
+        );
+    });
+
+    expect(screen.getByTestId("courier-worker-row").textContent).toContain(
+      "Renamed",
+    );
+  });
 });
