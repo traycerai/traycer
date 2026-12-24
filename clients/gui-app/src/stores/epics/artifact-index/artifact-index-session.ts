@@ -52,6 +52,7 @@ import {
   type EpicIndexRange,
   type EpicIndexStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes/epic-index-lane-adapter";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import {
@@ -956,6 +957,7 @@ export function createArtifactIndexSession(
     );
     for (const artifactId of unpin) {
       wirePins.delete(artifactId);
+      reanswers.delete(artifactId);
       const pin = indexPinOf(store.getState(), artifactId);
       const last = pin?.answer ?? pin?.previous ?? null;
       if (last !== null) rememberAnswer(artifactId, last);
@@ -1132,6 +1134,7 @@ export function createArtifactIndexSession(
       // The new epoch voided every row: the levels left with none go now.
       return newEpoch ? boundCache(next) : next;
     });
+    if (confirmed && reanswers.size > 0) scheduleFlush();
   }
 
   function onStatus(connection: StreamConnectionStatus): void {
@@ -1260,27 +1263,11 @@ export function createArtifactIndexSession(
         handleLevelEvent(event);
         return;
       case "pin-answer":
-        // Stamped inside the transition, so a subscriber the publication
-        // calls already reads the answer as confirmed.
-        update((state) => {
-          const next = applyIndexPinAnswer(
-            state,
-            event.artifactId,
-            event.grade,
-            event.answer,
-          );
-          const answer =
-            next === state
-              ? null
-              : (indexPinOf(next, event.artifactId)?.answer ?? null);
-          if (answer !== null && next.indexConfirmed) {
-            answeredUnder.set(answer, next.indexConfirmations);
-          }
-          return next;
-        });
+        onPinAnswer(event);
         return;
       case "pin-uncovered":
         wirePins.delete(event.artifactId);
+        reanswers.delete(event.artifactId);
         update((state) => clearIndexPinAnswer(state, event.artifactId));
         scheduleFlush();
         return;
@@ -1288,6 +1275,33 @@ export function createArtifactIndexSession(
         settleLocate(event.requestId, { kind: "answer", answer: event.answer });
         return;
     }
+  }
+
+  function waitsForPinStanding(): boolean {
+    return (
+      taskSelectionHeld ||
+      (TASK_STATE_SELECTION_SUPPORTED && !store.getState().indexConfirmed)
+    );
+  }
+
+  function onPinAnswer(
+    event: Extract<EpicIndexLaneEvent, { readonly kind: "pin-answer" }>,
+  ): void {
+    const { artifactId, grade, answer } = event;
+    if (answer.state !== "live" && waitsForPinStanding()) {
+      // Keep the row and content named by the previous answer. Ask again
+      // once this task can use a negative answer to withdraw them.
+      reanswers.add(artifactId);
+      return;
+    }
+    // Stamp the answer before notifying subscribers.
+    update((state) => {
+      const next = applyIndexPinAnswer(state, artifactId, grade, answer);
+      const applied = indexPinOf(next, artifactId)?.answer ?? null;
+      if (next !== state && applied !== null && next.indexConfirmed)
+        answeredUnder.set(applied, next.indexConfirmations);
+      return next;
+    });
   }
 
   function settleLocate(requestId: string, outcome: IndexLocateOutcome): void {
@@ -1304,6 +1318,7 @@ export function createArtifactIndexSession(
 
   /** Pins again, at the grade each holds, the ids still on the wire. */
   function flushReanswers(): void {
+    if (waitsForPinStanding()) return;
     const pin = [...reanswers].flatMap((artifactId) => {
       const grade = wirePins.get(artifactId);
       return grade === undefined ? [] : [{ artifactId, grade }];

@@ -510,7 +510,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     mocks.sessionClient = null;
   });
 
-  it("keeps the mounted page when only its display index remains", async () => {
+  it("keeps the mounted page and its cached bytes through a deletion answer during a hold", async () => {
     rig.lane.upsert([pageEntry(confirmedHead(HEAD_WITH_SCRIPT, 1), {})]);
     function Page(props: { readonly held: boolean }) {
       const display = useArtifactIndexDisplaySession();
@@ -532,9 +532,32 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
       wrapper: rig.Wrapper,
     });
     const frame = await screen.findByTestId("sandbox-frame");
+    const source = latestSource();
+    const server = serverOf(source);
+    expect(textOf(await server.serve(entryRequestOf(source)))).toContain(
+      PAGE_MARKER,
+    );
+    const index = getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (index === null) throw new Error("Expected the index to be active.");
+
+    act(() => index.setTaskSelectionHeld(true));
     rerender(<Page held />);
+    act(() => rig.lane.remove([markerOf("page")]));
     expect(screen.getByTestId("sandbox-frame")).toBe(frame);
     expect(mocks.frameMounts).toBe(1);
+    expect(textOf(await server.serve(entryRequestOf(source)))).toContain(
+      PAGE_MARKER,
+    );
+
+    act(() => {
+      index.setTaskSelectionHeld(false);
+      index.flush();
+    });
+    rerender(<Page held={false} />);
+    expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+    expect(textOf(await server.serve(entryRequestOf(source)))).not.toContain(
+      PAGE_MARKER,
+    );
   });
 
   it("serves a file outside the page from the task peer, through the session's requester and not the tile's reader", async () => {
