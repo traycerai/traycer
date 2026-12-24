@@ -3,6 +3,7 @@ import { ChevronRight } from "lucide-react";
 import type { FactoryAgentsWidgetColumn } from "@traycer/protocol/host/factory-dashboard";
 import { Button } from "@/components/ui/button";
 import { DashboardAgentName } from "@/components/factory-dashboard/dashboard-agent-name";
+import { DashboardAgentCost } from "@/components/factory-dashboard/dashboard-agent-cost";
 import { useOpenDashboardChat } from "@/components/factory-dashboard/use-open-dashboard-chat";
 import {
   LIST_CELL,
@@ -26,6 +27,7 @@ import {
   type AgentStatus,
 } from "@/hooks/factory-dashboard/use-agent-statuses";
 import { useDashboardUsageQuery } from "@/hooks/factory-dashboard/use-dashboard-usage-query";
+import { useThreadBotNames } from "@/hooks/factory-dashboard/use-thread-bot-names";
 import { useWorkAgentsQuery } from "@/hooks/factory-dashboard/use-work-agents-query";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
@@ -33,6 +35,7 @@ import {
   agentCell,
   agentCountsLine,
   agentListFromUsage,
+  agentUsageUnread,
   workingTime,
   sortAgentRows,
   USAGE_AGENT_COLUMNS,
@@ -164,6 +167,7 @@ export function DashboardAgentsWidget(props: {
 
 const MINUTE_MS = 60_000;
 const MUTED_TEXT = "text-ui-sm text-muted-foreground";
+const NO_AGENTS: readonly AgentRow[] = [];
 
 function AgentsState(props: {
   readonly filtered: boolean;
@@ -177,6 +181,7 @@ function AgentsState(props: {
 }): ReactNode {
   const { list, shown, columns, days } = props;
   const { weekly } = useDashboardTabScope().range;
+  const botNames = useThreadBotNames(list?.rows ?? NO_AGENTS);
   if (props.filtered)
     return <p className={MUTED_TEXT}>Not available by label</p>;
   if (list === null) {
@@ -213,6 +218,7 @@ function AgentsState(props: {
           <AgentFiguresRow
             testId="dashboard-agents-total"
             name="All agents"
+            agent={null}
             figures={list.totals}
             columns={columns}
             dayBars={null}
@@ -226,9 +232,11 @@ function AgentsState(props: {
             name={
               <AgentIdentity
                 row={row}
+                botName={botNames.get(row.agentId) ?? null}
                 status={props.statuses.get(row.agentId) ?? null}
               />
             }
+            agent={row}
             figures={row}
             columns={columns}
             dayBars={dayBars}
@@ -243,6 +251,8 @@ function AgentsState(props: {
 function AgentFiguresRow(props: {
   readonly testId: string;
   readonly name: ReactNode;
+  /** Whose figures they are; `null` for all of them together. */
+  readonly agent: AgentRow | null;
   readonly figures: AgentFigures;
   readonly columns: readonly FactoryAgentsWidgetColumn[];
   readonly dayBars: DayBars | null;
@@ -274,6 +284,7 @@ function AgentFiguresRow(props: {
           )}
         >
           <AgentFigure
+            agent={props.agent}
             figures={figures}
             column={column}
             dayBars={props.dayBars}
@@ -287,13 +298,18 @@ function AgentFiguresRow(props: {
           "text-right whitespace-nowrap tabular-nums",
         )}
       >
-        <NarrowFigures figures={figures} columns={columns} />
+        <NarrowFigures
+          agent={props.agent}
+          figures={figures}
+          columns={columns}
+        />
       </td>
     </tr>
   );
 }
 
 function AgentFigure(props: {
+  readonly agent: AgentRow | null;
   readonly figures: AgentFigures;
   readonly column: FactoryAgentsWidgetColumn;
   readonly dayBars: DayBars | null;
@@ -304,7 +320,12 @@ function AgentFigure(props: {
       <CostByDay costs={dayCosts(figures, dayBars.days)} dayBars={dayBars} />
     );
   }
-  return <FigureText cell={agentCell(figures, column)} />;
+  const cell = agentCell(figures, column);
+  return column === "cost" ? (
+    <CostFigure agent={props.agent} cell={cell} />
+  ) : (
+    <FigureText cell={cell} />
+  );
 }
 
 function FigureText(props: { readonly cell: AgentCell }): ReactNode {
@@ -317,8 +338,32 @@ function FigureText(props: { readonly cell: AgentCell }): ReactNode {
   );
 }
 
+/** An agent's cost opens the usage behind it, where the viewer may read it. */
+function CostFigure(props: {
+  readonly agent: AgentRow | null;
+  readonly cell: AgentCell;
+}): ReactNode {
+  const { agent } = props;
+  const cost = <FigureText cell={props.cell} />;
+  return agent === null || agentUsageUnread(agent) ? (
+    cost
+  ) : (
+    <DashboardAgentCost
+      agentId={agent.agentId}
+      fallback={agentFallbackName(agent)}
+      cost={cost}
+    />
+  );
+}
+
+/** What an agent is called while no name of it may be read. */
+function agentFallbackName(agent: AgentRow): string {
+  return agent.kind === "thread" ? "Thread" : "Agent";
+}
+
 /** Cost, and what each delivery cost, where the columns do not fit. */
 function NarrowFigures(props: {
+  readonly agent: AgentRow | null;
   readonly figures: AgentFigures;
   readonly columns: readonly FactoryAgentsWidgetColumn[];
 }): ReactNode {
@@ -329,7 +374,7 @@ function NarrowFigures(props: {
   return (
     <span className="flex flex-col gap-0.5">
       {columns.includes("cost") ? (
-        <FigureText cell={agentCell(figures, "cost")} />
+        <CostFigure agent={props.agent} cell={agentCell(figures, "cost")} />
       ) : null}
       {each === null ? null : (
         <span className="text-ui-xs text-muted-foreground">
@@ -382,12 +427,15 @@ function CostByDay(props: {
     <span
       role="img"
       aria-label={`Most on ${formatDayLabel(most[0])}, ${formatUsd(most[1])}*`}
-      className="flex h-6 items-end justify-end gap-0.5"
+      className={cn(
+        "ml-auto flex h-6 w-24 items-end justify-end",
+        days.keys.length > 14 ? "gap-px" : "gap-0.5",
+      )}
     >
       {days.keys.map((day) => (
         <span
           key={day}
-          className="h-(--bar) w-2 rounded-t-xs bg-muted-foreground"
+          className="h-(--bar) max-w-2.5 flex-1 rounded-t-xs bg-muted-foreground"
           style={
             {
               "--bar": `${String(((costs.get(day) ?? 0) / peakUsd) * 100)}%`,
@@ -402,17 +450,26 @@ function CostByDay(props: {
 /** An agent's name with what it is doing now, and the workers counted in it. */
 function AgentIdentity(props: {
   readonly row: AgentRow;
+  /** The bot a thread is of, where the list spans more than one. */
+  readonly botName: string | null;
   readonly status: AgentStatus | null;
 }): ReactNode {
   const { row } = props;
   return (
     <span className="flex min-w-0 flex-col gap-0.5">
       <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <DashboardAgentName
-          agentId={row.agentId}
-          fallback={row.kind === "thread" ? "Thread" : "Agent"}
-          size="inline"
-        />
+        <span className="flex max-w-full min-w-0 items-baseline gap-1">
+          {props.botName === null ? null : (
+            <span className="shrink-0 text-muted-foreground">
+              {props.botName} ›
+            </span>
+          )}
+          <DashboardAgentName
+            agentId={row.agentId}
+            fallback={agentFallbackName(row)}
+            size="inline"
+          />
+        </span>
         <AgentStatusMark status={props.status} />
       </span>
       {row.workerCount === 0 ? null : (

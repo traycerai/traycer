@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { USAGE_DIALOG_SHEET_CLASSES } from "@/components/usage-analytics/usage-dialog-frame";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import { useTabListsSandboxes } from "@/hooks/factory-dashboard/use-tab-lists-sandboxes";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTaskUsageNavigation } from "@/hooks/usage-analytics/use-task-usage-navigation";
@@ -42,9 +43,16 @@ export function TaskDashboardTile(props: {
   const showTab = useEpicCanvasStore(
     (state) => state.showDashboardTileTabInTab,
   );
+  const listsSandboxes = useTabListsSandboxes({
+    client,
+    hostId,
+    epicId,
+    tabId: node.dashboardTabId,
+    enabled: visible && supported,
+  });
   const { selectedSandboxId, clearOwnRequest } = useTaskUsageNavigation(
     epicId,
-    visible && supported && node.dashboardTabId === "usage",
+    visible && supported && (node.dashboardTabId === "usage" || listsSandboxes),
   );
   const surface = useRef<HTMLDivElement>(null);
   useEffect(() => {

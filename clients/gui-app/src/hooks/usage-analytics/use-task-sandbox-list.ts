@@ -36,6 +36,7 @@ export function useTaskSandboxList(input: {
   readonly epicId: string;
   readonly windowDays: number;
   readonly sortBy: "charge" | "awake";
+  readonly pageRows: number;
   readonly enabled: boolean;
   readonly reporting: SandboxReporting;
 }): {
@@ -51,6 +52,7 @@ export function useTaskSandboxList(input: {
     epicId: input.epicId,
     windowDays: input.windowDays,
     sortBy: input.sortBy,
+    pageRows: input.pageRows,
     enabled: input.enabled && reporting.enabled,
     membershipKey: reporting.membershipKey,
   });

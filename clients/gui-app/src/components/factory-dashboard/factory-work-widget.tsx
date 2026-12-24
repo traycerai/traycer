@@ -6,6 +6,7 @@ import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-t
 import {
   FactoryBarsBody,
   FactoryChoiceToggle,
+  FactoryNotByLabel,
   FactoryRowsTable,
   FactoryStatBody,
   FactoryWidgetCard,
@@ -161,10 +162,7 @@ function WorkWidgetState(props: {
 }): ReactNode {
   const { metrics, widget } = props;
   const { result } = metrics;
-  // A turn belongs to no work item, so no label narrows a usage figure.
-  if (metrics.hiddenByLabels) {
-    return <p className={MUTED_TEXT}>Not available by label</p>;
-  }
+  if (metrics.hiddenByLabels) return <FactoryNotByLabel />;
   if (metrics.tooManyLabels) {
     return (
       <p className={MUTED_TEXT}>
@@ -221,12 +219,7 @@ function WorkWidgetFigure(props: {
         companion: props.companion,
         traffic,
       });
-      return (
-        <FactoryStatBody
-          value={figure.value}
-          details={figure.detail === null ? [] : [figure.detail]}
-        />
-      );
+      return <FactoryStatBody value={figure.value} details={figure.details} />;
     }
     case "bars":
     case "share":

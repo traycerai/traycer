@@ -96,9 +96,21 @@ export function agentListFromUsage(response: UsageSummaryResponse): AgentList {
   };
 }
 
+/** Tokens at no cost are usage no price was found for, which is not free. */
+function modelCost(figures: AgentFigures): number | null {
+  return figures.costUsd === 0 && figures.tokens > 0 ? null : figures.costUsd;
+}
+
+/** No usage and no cost to show in the period: figures no one can put at 0. */
+export function agentUsageUnread(figures: AgentFigures): boolean {
+  const { costUsd, tokens, turns } = figures;
+  return costUsd === null && tokens === 0 && (turns ?? 0) === 0;
+}
+
 /** Model cost over deliveries; `null` with nothing delivered or no cost. */
 export function costPerDelivery(figures: AgentFigures): number | null {
-  const { costUsd, delivered } = figures;
+  const { delivered } = figures;
+  const costUsd = modelCost(figures);
   return costUsd === null || delivered === null || delivered === 0
     ? null
     : costUsd / delivered;
@@ -110,14 +122,15 @@ function columnValue(
 ): number | null {
   switch (column) {
     case "cost":
-      return figures.costUsd;
+      return modelCost(figures);
     case "costPerDelivery":
       return costPerDelivery(figures);
+    case "turns":
+    case "tokens":
+      return agentUsageUnread(figures) ? null : figures[column];
     case "delivered":
     case "revised":
     case "openDefects":
-    case "turns":
-    case "tokens":
       return figures[column];
   }
 }

@@ -24,7 +24,8 @@ import {
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 
 const METHOD = "host.usage.sandboxSummary";
-const TASK_SANDBOX_PAGE_ROWS = 10;
+/** How many of a task's sandboxes a list reads at a time by default. */
+export const TASK_SANDBOX_PAGE_ROWS = 10;
 
 type SandboxUsageRequest = RequestOfMethod<HostRpcRegistry, typeof METHOD>;
 
@@ -87,10 +88,11 @@ export function useTaskSandboxUsage(input: {
   readonly epicId: string;
   readonly windowDays: number;
   readonly sortBy: "charge" | "awake";
+  readonly pageRows: number;
   readonly enabled: boolean;
   readonly membershipKey: string | null;
 }): UseInfiniteQueryResult<HostSandboxUsageSummaryResponse, HostRpcError> {
-  const { epicId, windowDays, sortBy, membershipKey } = input;
+  const { epicId, windowDays, sortBy, pageRows, membershipKey } = input;
   const viewerId = useCloudChatViewerId();
   const authorized = useCloudChatHasCloudAuthorization() && viewerId.length > 0;
   const params = useMemo(
@@ -99,10 +101,10 @@ export function useTaskSandboxUsage(input: {
       owner: null,
       timezone: getViewerTimeZone(),
       windowDays,
-      page: { limit: TASK_SANDBOX_PAGE_ROWS, cursor: null, sortBy },
+      page: { limit: pageRows, cursor: null, sortBy },
       sandboxId: null,
     }),
-    [epicId, windowDays, sortBy],
+    [epicId, windowDays, sortBy, pageRows],
   );
   return useHostInfiniteQuery<
     HostRpcRegistry,
@@ -115,7 +117,7 @@ export function useTaskSandboxUsage(input: {
     params,
     pageRequest: (cursor) => ({
       ...params,
-      page: { limit: TASK_SANDBOX_PAGE_ROWS, cursor, sortBy },
+      page: { limit: pageRows, cursor, sortBy },
     }),
     nextCursor: (page) => page.nextCursor,
     checkPage: refuseUnavailableLaterPage,

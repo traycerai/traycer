@@ -10,6 +10,7 @@ import {
   FactoryWidgetFailed,
 } from "@/components/factory-dashboard/factory-widget-card";
 import { useDashboardSandboxes } from "@/hooks/factory-dashboard/use-dashboard-sandboxes";
+import { TASK_SANDBOX_PAGE_ROWS } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
 import { useDashboardUsageQuery } from "@/hooks/factory-dashboard/use-dashboard-usage-query";
 import {
   useWorkSummary,
@@ -386,8 +387,11 @@ function formatCost(value: number): string {
 /** Sandboxes are charged for real, so their amount never joins the estimate. */
 function SandboxesLine(): ReactNode {
   const { openerFor } = useDashboardTabScope();
-  const { list } = useDashboardSandboxes("charge");
-  const charged = list.summary?.totals?.settledAmountMc ?? null;
+  const { view } = useDashboardSandboxes({
+    sortBy: "charge",
+    limit: TASK_SANDBOX_PAGE_ROWS,
+  });
+  const charged = view?.chargedMc ?? null;
   if (charged === null || charged === 0) return null;
   const amount = formatSandboxMillicredits(charged);
   const open = openerFor("usage");

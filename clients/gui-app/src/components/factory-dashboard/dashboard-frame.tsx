@@ -30,6 +30,7 @@ import {
   formForTab,
   type DashboardSelection,
 } from "@/components/factory-dashboard/dashboard-selection";
+import { useDashboardWorkList } from "@/components/factory-dashboard/use-dashboard-work-list";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { useDashboardChangeWrites } from "@/hooks/factory-dashboard/use-dashboard-change-writes";
@@ -38,6 +39,7 @@ import {
   type DashboardEdits,
 } from "@/hooks/factory-dashboard/use-dashboard-edits";
 import { useTaskDashboard } from "@/hooks/factory-dashboard/use-task-dashboard";
+import { useSandboxReturn } from "@/hooks/factory-dashboard/use-sandbox-return";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useNarrowerThan } from "@/hooks/ui/use-narrower-than";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -50,7 +52,10 @@ import {
   type DashboardPeriod,
   type DashboardPeriodRange,
 } from "@/lib/factory-dashboard/dashboard-period";
-import { dashboardRowTabs } from "@/lib/factory-dashboard/dashboard-preview";
+import {
+  dashboardRowTabs,
+  type DashboardRowTab,
+} from "@/lib/factory-dashboard/dashboard-preview";
 import type { HostRpcRegistry } from "@/lib/host";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
@@ -163,7 +168,9 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
   useEffect(() => {
     if (linkedTo === tab.tabId) panel.current?.focus();
   }, [linkedTo, tab.tabId]);
+  const leaveSandbox = useSandboxReturn(panel, sandboxId);
   const openFromRow = (tabId: string): void => {
+    workList.drop();
     setLinkedTo(null);
     onTabChange(tabId);
   };
@@ -177,12 +184,20 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
         : null,
     [onTabChange, tabs],
   );
-  const openWork = openerFor("work");
-  // Every way in to a list of work: a count, a "Show all", a defect.
-  const openWorkList = useMemo(
-    () => (openWork === null ? null : () => openWork()),
-    [openWork],
+  const openWork = useMemo(() => openerFor("work"), [openerFor]);
+  const setWorkLabels = useCallback(
+    (labels: readonly FactoryWorkLabel[] | null) =>
+      setFilters((current) => ({ ...current, work: labels })),
+    [],
   );
+  // Every way in to a list of work: a count, a "Show all", a defect.
+  const workList = useDashboardWorkList({
+    tabId: tab.tabId,
+    scroller: panel,
+    openWork,
+    labels: filters[tab.tabId] ?? null,
+    onWorkLabels: setWorkLabels,
+  });
   const surface = {
     epicId,
     viewTabId: props.viewTabId,
@@ -196,18 +211,21 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
     onLeave: props.onLeave,
   };
   const charts = useChartChanges(surface);
-  const ask = canAsk ? () => selection.begin(formForTab(open)) : null;
-  const askForTab =
-    canAsk && row.length < FACTORY_DASHBOARD_TABS_MAX
-      ? () => selection.begin(blankForm({ kind: "newTab", copyOf: null }))
-      : null;
+  const { adding, ask, askForTab, askWith, changing } = useAskForms({
+    selection,
+    open,
+    canAsk,
+    full: row.length >= FACTORY_DASHBOARD_TABS_MAX,
+  });
   // The row's own edits are of the tabs as saved. While a preview adds one, a
   // place in the row is not a place in the saved order.
   const saved =
     dashboard.tabs.find((entry) => entry.tabId === tab.tabId) ?? tab;
   const movable = row.every((entry) => entry.saved);
-  const adding = selection.form?.about.kind === "newTab";
-  const changing = selection.selecting && !adding;
+  // A change is asked for over the charts, so they come out from under a list
+  // of work or a sandbox's charge until the form closes.
+  const list = changing ? { ...workList, shown: null } : workList;
+  const sandbox = changing ? null : sandboxId;
   const previewed = new Set(
     row.flatMap((entry) => (entry.preview === null ? [] : [entry.tab.tabId])),
   );
@@ -270,22 +288,22 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
           className="@container -mx-1.5 min-h-0 overflow-y-auto px-1.5"
         >
           <div className="py-5 max-[28rem]:pb-safe-bottom">
-            {sandboxId === null ? null : (
+            {sandbox === null ? null : (
               <DashboardSandboxDetail
                 client={props.client}
                 epicId={epicId}
-                sandboxId={sandboxId}
+                sandboxId={sandbox}
                 windowDays={range.windowDays}
                 open={props.open}
                 backTo={tab.title}
                 onBack={() => {
+                  leaveSandbox();
                   props.onSandboxBack();
-                  panel.current?.focus();
                 }}
               />
             )}
             {/* Kept under a sandbox's charge, so its lists stay as they were. */}
-            <div hidden={sandboxId !== null} data-usage-export-region="">
+            <div hidden={sandbox !== null} data-usage-export-region="">
               <DashboardTab
                 tab={tab}
                 epicId={epicId}
@@ -298,9 +316,11 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
                 onLabelFilterChange={setFilter}
                 onLabelFilterClose={() => setFilter(null)}
                 openerFor={openerFor}
-                openWorkList={openWorkList}
+                workList={list}
+                scroller={panel}
                 onLeave={props.onLeave}
                 onAskForCharts={ask}
+                onAskAgent={askWith}
               />
             </div>
           </div>
@@ -308,6 +328,45 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
       </ChartChangesContext>
     </Tabs>
   );
+}
+
+/** The ways to open the form that asks an agent; `null` for who may not. */
+function useAskForms(input: {
+  readonly selection: DashboardSelection;
+  readonly open: DashboardRowTab;
+  readonly canAsk: boolean;
+  /** The dashboard holds as many tabs as it can. */
+  readonly full: boolean;
+}): {
+  /** The form is open for a new tab, or else for a change to a tab. */
+  readonly adding: boolean;
+  readonly changing: boolean;
+  readonly ask: (() => void) | null;
+  readonly askForTab: (() => void) | null;
+  readonly askWith: ((note: string) => void) | null;
+} {
+  const { canAsk, full, open, selection } = input;
+  const { begin } = selection;
+  // A preview is answered before its charts are asked about.
+  const asksOfCharts = canAsk && open.preview === null;
+  const askWith = useMemo(
+    () =>
+      asksOfCharts
+        ? (note: string) => begin({ ...blankForm({ kind: "tab" }), note })
+        : null,
+    [asksOfCharts, begin],
+  );
+  const adding = selection.form?.about.kind === "newTab";
+  return {
+    adding,
+    changing: selection.selecting && !adding,
+    ask: canAsk ? () => begin(formForTab(open)) : null,
+    askForTab:
+      canAsk && !full
+        ? () => begin(blankForm({ kind: "newTab", copyOf: null }))
+        : null,
+    askWith,
+  };
 }
 
 /** The labels each tab is filtered by, for this visit. */

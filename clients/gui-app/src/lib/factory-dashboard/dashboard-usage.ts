@@ -16,6 +16,7 @@ import {
   formatUsd,
   servedByScopeNote,
   uncountedTurnsNote,
+  usageCostTooltip,
 } from "@/lib/usage-analytics/cost-format";
 import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
 import { formatMetricValue } from "@/lib/usage-analytics/format-metric-value";
@@ -30,9 +31,11 @@ import {
   USAGE_SERIES_OTHER_KEY,
   type UsageSeriesScale,
 } from "@/lib/usage-analytics/usage-series-scale";
+import { buildUsageHarnessSplitRows } from "@/lib/usage-analytics/usage-harness-split";
 import {
   buildUsageStatTiles,
   usageCompletenessAbsentNote,
+  type UsageStatTiles,
 } from "@/lib/usage-analytics/usage-stat-tiles";
 
 type UsageWidgetMetric = DashboardWidgetOf<"usage">["query"]["metric"];
@@ -176,6 +179,8 @@ export function buildUsageBars(input: {
 export interface UsageStat {
   readonly value: string;
   readonly details: readonly string[];
+  /** What else the figure is made of, read on request; `null` for nothing. */
+  readonly more: string | null;
 }
 
 /** Turns that reported no usage at all. */
@@ -204,6 +209,62 @@ export function usageCostGaps(
   ].filter((note) => note !== null);
 }
 
+/** What a chart's bars leave out or add up to, in the figure it shows. */
+export function usageChartNotes(
+  response: UsageSummaryResponse,
+  metric: UsageWidgetMetric,
+): readonly string[] {
+  const { factCount } = response.summary.totals;
+  const local = servedByScopeNote(response.servedBy, null);
+  const scope = local === null ? [] : [local];
+  if (factCount === 0) return scope;
+  switch (metric) {
+    case "usage.cost":
+      return [FULL_RATE_NOTE, ...usageCostGaps(response)];
+    case "usage.turns":
+      return [
+        `${formatCount(factCount)} ${factCount === 1 ? "turn" : "turns"} in this period`,
+        ...scope,
+      ];
+    case "usage.tokens":
+    case "usage.output":
+      return [...usageGaps(response), ...scope];
+    case "usage.cacheSavings":
+      return [ESTIMATED_NOTE, ...scope];
+  }
+}
+
+const FULL_RATE_NOTE = "* if billed at full API rate";
+const ESTIMATED_NOTE = "Estimated";
+
+/** Where the cost comes from: list prices, and each harness's share. */
+function costBreakdown(response: UsageSummaryResponse): string | null {
+  const { totals, buckets } = response.summary;
+  if (totals.factCount === 0) return null;
+  const rows = buildUsageHarnessSplitRows(buckets);
+  const shares = rows
+    .map(
+      (row) =>
+        `${harnessLabel(row.harnessId)} ${String(Math.round(row.shareOfCost * 100))}%`,
+    )
+    .join(", ");
+  return [
+    usageCostTooltip(totals, response.coverage),
+    ...(rows.length > 1 && totals.knownCostUsd > 0 ? [`${shares}.`] : []),
+  ].join(" ");
+}
+
+/** The cached tokens behind the share, and the pace on days with usage. */
+function tokenBreakdown(tiles: UsageStatTiles): string | null {
+  const { perActiveDay } = tiles.processedTokens;
+  if (perActiveDay === null) return null;
+  const cached = formatMetricValue(
+    tiles.cachedInput.cacheReadInputTokens,
+    "tokens",
+  );
+  return `${cached} cached input tokens. ${formatMetricValue(perActiveDay, "tokens")} tokens per active day.`;
+}
+
 export function usageStat(
   response: UsageSummaryResponse,
   metric: UsageWidgetMetric,
@@ -214,7 +275,8 @@ export function usageStat(
     case "usage.cost":
       return {
         value: usageCostFigure(response),
-        details: ["* if billed at full API rate", ...usageCostGaps(response)],
+        details: [FULL_RATE_NOTE, ...usageCostGaps(response)],
+        more: costBreakdown(response),
       };
     case "usage.tokens": {
       const cached = tiles.cachedInput.percentOfObservedInput;
@@ -226,12 +288,14 @@ export function usageStat(
             : [`${String(Math.round(cached))}% of input cached`]),
           ...usageGaps(response),
         ],
+        more: tokenBreakdown(tiles),
       };
     }
     case "usage.turns":
       return {
         value: formatUsageMetric(totals.factCount, metric),
         details: [],
+        more: null,
       };
     case "usage.output": {
       const reasoning = tiles.output.reasoningTokens;
@@ -241,6 +305,7 @@ export function usageStat(
           reasoning === null
             ? []
             : [`${formatMetricValue(reasoning, "tokens")} reasoning`],
+        more: null,
       };
     }
     case "usage.cacheSavings":
@@ -249,7 +314,8 @@ export function usageStat(
           tiles.cacheSavings.knownCacheSavingsUsd,
           metric,
         ),
-        details: ["Estimated"],
+        details: [ESTIMATED_NOTE],
+        more: null,
       };
   }
 }

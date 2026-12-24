@@ -18,7 +18,10 @@ import {
   dashboardBarsHeight,
   type DashboardChartSize,
 } from "@/lib/factory-dashboard/dashboard-bar-chart";
-import type { UsageChartColumn } from "@/lib/usage-analytics/usage-chart-data";
+import {
+  applyUsageSeriesVisibility,
+  type UsageChartColumn,
+} from "@/lib/usage-analytics/usage-chart-data";
 import type { UsageSeriesScale } from "@/lib/usage-analytics/usage-series-scale";
 import { cn } from "@/lib/utils";
 
@@ -27,12 +30,7 @@ interface PlotBox {
   readonly width: number;
 }
 
-/**
- * A period in stacked bars. Pointing at a bar, tapping it, or the arrow keys
- * pick its day in every chart of the tab, and the legend then reads that
- * day's values in place of the period's.
- */
-export function DashboardBarChart(props: {
+interface DashboardBarChartProps {
   readonly columns: readonly UsageChartColumn[];
   readonly scale: UsageSeriesScale;
   readonly weekly: boolean;
@@ -42,7 +40,63 @@ export function DashboardBarChart(props: {
   /** Each series' value over the period; `null` where values do not add up. */
   readonly totals: ReadonlyMap<string, number> | null;
   readonly size: DashboardChartSize;
-}): ReactNode {
+}
+
+/** The series a reader took out of a chart, and how they do it. */
+interface SeriesToggle {
+  readonly hidden: ReadonlySet<string>;
+  readonly onToggle: (seriesKey: string) => void;
+}
+
+/**
+ * A period in stacked bars. Pointing at a bar, tapping it, or the arrow keys
+ * pick its day in every chart of the tab, and the legend then reads that
+ * day's values in place of the period's.
+ */
+export function DashboardBarChart(props: DashboardBarChartProps): ReactNode {
+  return <BarChart {...props} toggle={null} />;
+}
+
+/**
+ * The same chart, whose legend takes a series out of the bars and puts it
+ * back. Mount it under what its series are, so none stays hidden by a key
+ * another split gave it.
+ */
+export function DashboardToggleBarChart(
+  props: DashboardBarChartProps,
+): ReactNode {
+  const { columns, scale } = props;
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
+  const shownColumns = useMemo(
+    () => applyUsageSeriesVisibility(columns, hidden),
+    [columns, hidden],
+  );
+  const toggle = useMemo(
+    () => ({
+      hidden,
+      onToggle: (seriesKey: string) =>
+        setHidden((current) => {
+          const next = new Set(current);
+          if (!next.delete(seriesKey)) next.add(seriesKey);
+          return next;
+        }),
+    }),
+    [hidden],
+  );
+  // One series has nothing to be compared without, unless it is hidden.
+  const canHide = scale.order.length > 1 || hidden.size > 0;
+  return (
+    <BarChart
+      {...props}
+      columns={shownColumns}
+      toggle={canHide ? toggle : null}
+    />
+  );
+}
+
+function BarChart(
+  props: DashboardBarChartProps & { readonly toggle: SeriesToggle | null },
+): ReactNode {
   const { columns, scale, weekly, formatValue } = props;
   const { day, onPick } = use(DashboardPickContext);
   const asTable = use(ChartAsTableContext);
@@ -96,6 +150,7 @@ export function DashboardBarChart(props: {
       weekly={weekly}
       formatValue={formatValue}
       caption={props.caption}
+      hidden={props.toggle?.hidden ?? null}
       drawn={asTable}
     />
   );
@@ -163,6 +218,7 @@ export function DashboardBarChart(props: {
         formatValue={formatValue}
         totals={props.totals}
         picked={picked === -1 ? null : columns[picked]}
+        toggle={props.toggle}
       />
       {table}
     </div>
@@ -252,10 +308,11 @@ function BarChartLegend(
   props: BarSeriesProps & {
     readonly totals: ReadonlyMap<string, number> | null;
     readonly picked: UsageChartColumn | null;
+    readonly toggle: SeriesToggle | null;
   },
 ): ReactNode {
-  const { scale, weekly, formatValue, totals, picked } = props;
-  const named = scale.order.length > 1;
+  const { scale, weekly, formatValue, totals, picked, toggle } = props;
+  const named = scale.order.length > 1 || toggle !== null;
   return (
     <div className="grid min-h-4 text-ui-xs text-muted-foreground">
       <ul
@@ -273,6 +330,8 @@ function BarChartLegend(
                     ? null
                     : formatValue(totals.get(seriesKey) ?? 0)
                 }
+                hidden={toggle === null ? null : toggle.hidden.has(seriesKey)}
+                onToggle={() => toggle?.onToggle(seriesKey)}
               />
             ))
           : null}
@@ -289,6 +348,8 @@ function BarChartLegend(
                   color={scale.colorVar(segment.seriesKey)}
                   label={scale.labelFor(segment.seriesKey)}
                   value={formatValue(segment.value)}
+                  hidden={null}
+                  onToggle={null}
                 />
               ))
             : null}
@@ -302,15 +363,35 @@ function LegendEntry(props: {
   readonly color: string;
   readonly label: string;
   readonly value: string | null;
+  /** `null` where the entry only names its colour. */
+  readonly hidden: boolean | null;
+  readonly onToggle: (() => void) | null;
 }): ReactNode {
-  return (
-    <li className="flex items-center gap-1.5">
+  const entry = (
+    <>
       <span
         aria-hidden
         className="size-2 shrink-0 rounded-full bg-(--swatch)"
         style={{ "--swatch": props.color } as CSSProperties}
       />
       {props.value === null ? props.label : `${props.label} ${props.value}`}
+    </>
+  );
+  if (props.hidden === null || props.onToggle === null)
+    return <li className="flex items-center gap-1.5">{entry}</li>;
+  return (
+    <li>
+      <button
+        type="button"
+        aria-pressed={!props.hidden}
+        className={cn(
+          "flex items-center gap-1.5 rounded-sm outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring",
+          props.hidden && "opacity-40",
+        )}
+        onClick={props.onToggle}
+      >
+        {entry}
+      </button>
     </li>
   );
 }
@@ -322,10 +403,14 @@ function LegendEntry(props: {
 function BarChartTable(
   props: BarSeriesProps & {
     readonly caption: string;
+    readonly hidden: ReadonlySet<string> | null;
     readonly drawn: boolean;
   },
 ): ReactNode {
-  const { columns, drawn, scale, weekly, formatValue } = props;
+  const { columns, drawn, scale, weekly, formatValue, hidden } = props;
+  const shown = scale.order.filter(
+    (seriesKey) => hidden?.has(seriesKey) !== true,
+  );
   return (
     <table
       className={drawn ? DRAWN_TABLE : "sr-only"}
@@ -335,7 +420,7 @@ function BarChartTable(
       <thead>
         <tr>
           <th scope="col">{weekly ? "Week" : "Day"}</th>
-          {scale.order.map((seriesKey) => (
+          {shown.map((seriesKey) => (
             <th key={seriesKey} scope="col">
               {scale.labelFor(seriesKey)}
             </th>
@@ -346,7 +431,7 @@ function BarChartTable(
         {columns.map((column) => (
           <tr key={column.day}>
             <th scope="row">{barLabel(column.day, weekly)}</th>
-            {scale.order.map((seriesKey) => {
+            {shown.map((seriesKey) => {
               const segment = column.segments.find(
                 (entry) => entry.seriesKey === seriesKey,
               );

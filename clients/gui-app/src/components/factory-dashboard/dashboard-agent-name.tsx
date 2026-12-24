@@ -2,14 +2,19 @@ import type { ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { Button } from "@/components/ui/button";
 import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
-import { useOpenDashboardChat } from "@/components/factory-dashboard/use-open-dashboard-chat";
+import {
+  useHoldsDashboardChat,
+  useOpenDashboardChat,
+} from "@/components/factory-dashboard/use-open-dashboard-chat";
 import { useEpicChatTitleQuery } from "@/hooks/chats/use-epic-chat-title-query";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import type { HostRpcRegistry } from "@/lib/host";
 
-interface AgentNameProps {
+interface DashboardAgentNameProps {
   readonly agentId: string;
   readonly fallback: string;
+}
+
+interface AgentLinkProps extends DashboardAgentNameProps {
   /** `inline-xs` inside a caption, whose text is smaller. */
   readonly size: "inline" | "inline-xs";
 }
@@ -18,10 +23,29 @@ interface AgentNameProps {
  * An agent of this task by the name its viewer may read, opening its chat.
  * Without one it keeps `fallback`: a bot or thread by kind, never an id.
  */
-export function DashboardAgentName(props: AgentNameProps): ReactNode {
+export function DashboardAgentName(props: AgentLinkProps): ReactNode {
+  return (
+    <AgentName {...props}>
+      {(name) => (
+        <OpenChatButton agentId={props.agentId} name={name} size={props.size} />
+      )}
+    </AgentName>
+  );
+}
+
+/** The same name in words alone, for a control that already does something. */
+export function DashboardAgentLabel(props: DashboardAgentNameProps): ReactNode {
+  return <AgentName {...props}>{(name) => name}</AgentName>;
+}
+
+interface AgentNameProps extends DashboardAgentNameProps {
+  readonly children: (name: string) => ReactNode;
+}
+
+function AgentName(props: AgentNameProps): ReactNode {
   const { client } = useDashboardTabScope();
   return client === null ? (
-    <OpenChatButton {...props} name={props.fallback} />
+    props.children(props.fallback)
   ) : (
     <ReadAgentName {...props} client={client} />
   );
@@ -37,25 +61,17 @@ function ReadAgentName(
     chatId: props.agentId,
   });
   const title = data?.chat?.title ?? "";
-  return (
-    <OpenChatButton
-      {...props}
-      name={title.length === 0 ? props.fallback : title}
-    />
-  );
+  return props.children(title.length === 0 ? props.fallback : title);
 }
 
 /** Plain text for an agent whose chat this task no longer holds. */
 function OpenChatButton(props: {
   readonly agentId: string;
   readonly name: string;
-  readonly size: AgentNameProps["size"];
+  readonly size: AgentLinkProps["size"];
 }): ReactNode {
   const openChat = useOpenDashboardChat();
-  const held = useMaybeEpicStore(
-    (state) => Object.hasOwn(state.chats.byId, props.agentId),
-    false,
-  );
+  const held = useHoldsDashboardChat(props.agentId);
   if (!held) return props.name;
   return (
     <Button

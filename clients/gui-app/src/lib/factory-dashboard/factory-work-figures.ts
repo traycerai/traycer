@@ -224,7 +224,6 @@ interface WorkNotesInput {
 
 function messagesNotes(input: WorkNotesInput): readonly string[] {
   const notes: string[] = [];
-  if (input.labelFilterActive) notes.push("Label filters don't apply here.");
   const from = input.result?.captureFromAt ?? null;
   if (
     from !== null &&
@@ -247,9 +246,8 @@ function unpricedTurnNotes(result: FactoryMetricsOkResult): readonly string[] {
 }
 
 /**
- * What the figures do not cover. Messages carry no work labels, so a label
- * filter leaves them whole and says so; messages captured before
- * classification began are not in any count, so a window reaching further
+ * What the figures do not cover. Messages captured before classification
+ * began are not in any count, so a window reaching further
  * back says where counting starts. Defect figures name their cohort. Cost is
  * an estimate at list prices, and says how many turns it is missing. A pair
  * with nothing to divide by says so where the figure itself does not, and
@@ -266,7 +264,10 @@ export function workWidgetNotes(input: WorkNotesInput): readonly string[] {
   if (result === null) return notes;
   if (metricValue(query, result.total) !== null) {
     if (sides.includes("usage.cost")) {
-      notes.push("If billed at full API rate.", ...unpricedTurnNotes(result));
+      // A stat says it beside its figure.
+      if (widget.visualization !== "stat")
+        notes.push("If billed at full API rate.");
+      notes.push(...unpricedTurnNotes(result));
     }
     return notes;
   }

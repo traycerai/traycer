@@ -59,7 +59,9 @@ export function EChartsContainer(props: EChartsContainerProps): ReactNode {
     // just-opening dialog); the observer's initial callback delivers the
     // real size, and later ones track panel/window resizes.
     const observer = new ResizeObserver(() => {
-      chart.resize();
+      // Drawn at no width while it is hidden, a chart shows again with bars
+      // left over from that drawing.
+      if (container.clientWidth > 0) chart.resize();
     });
     observer.observe(container);
     return () => {

@@ -1,9 +1,14 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
-import { DashboardBarChart } from "@/components/factory-dashboard/dashboard-bar-chart";
+import { DashboardToggleBarChart } from "@/components/factory-dashboard/dashboard-bar-chart";
+import {
+  DashboardChartChoices,
+  DashboardChartHeading,
+} from "@/components/factory-dashboard/dashboard-chart-choices";
 import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
 import {
   FactoryBarsBody,
+  FactoryNotByLabel,
   FactoryStatBody,
   FactoryWidgetCard,
   FactoryWidgetFailed,
@@ -21,9 +26,11 @@ import type { DashboardWidgetOf } from "@/lib/factory-dashboard/dashboard-tabs";
 import {
   buildUsageBars,
   formatUsageMetric,
+  usageChartNotes,
   usageStat,
   usageWindowDays,
 } from "@/lib/factory-dashboard/dashboard-usage";
+import type { UsageChartView } from "@/lib/factory-dashboard/dashboard-usage-choices";
 import {
   factoryWidgetTitle,
   perWeekTitle,
@@ -31,11 +38,20 @@ import {
 
 type UsageWidget = DashboardWidgetOf<"usage">;
 
-/** One figure or chart of the task's usage, all from the period's summary. */
+/**
+ * One figure or chart of the task's usage, all from the period's summary. A
+ * daily chart starts as the agent set it, and its viewer may then have it show
+ * another figure or split.
+ */
 export function DashboardUsageWidget(props: {
   readonly widget: UsageWidget;
 }): ReactNode {
-  const { widget } = props;
+  const { metric, groupBy } = props.widget.query;
+  const [view, setView] = useState<UsageChartView>({ metric, groupBy });
+  const widget = useMemo(
+    () => ({ ...props.widget, query: { ...props.widget.query, ...view } }),
+    [props.widget, view],
+  );
   const scope = useDashboardTabScope();
   const query = useDashboardUsageQuery(scope, {
     withPrior: false,
@@ -43,19 +59,33 @@ export function DashboardUsageWidget(props: {
   });
   const title = factoryWidgetTitle(widget, "all");
   const chart = widget.visualization === "timeseries";
-  const costNote = widget.query.metric === "usage.cost" && query.data;
+  const choices = {
+    widget: props.widget,
+    view,
+    weekly: scope.range.weekly,
+    onChange: setView,
+  };
+  const noted =
+    widget.visualization !== "stat" &&
+    scope.labelFilter.length === 0 &&
+    query.data !== undefined;
   return (
     <FactoryWidgetCard
       widgetId={widget.widgetId}
       title={chart && scope.range.weekly ? perWeekTitle(title) : title}
       span={widget.layout.span}
       frame="card"
-      controls={null}
-      notes={
-        costNote && widget.visualization !== "stat"
-          ? usageStat(costNote, "usage.cost").details
-          : []
+      heading={
+        chart && widget.title === null ? (
+          <DashboardChartHeading {...choices} />
+        ) : undefined
       }
+      controls={
+        chart && widget.title !== null ? (
+          <DashboardChartChoices {...choices} />
+        ) : null
+      }
+      notes={noted ? usageChartNotes(query.data, view.metric) : []}
     >
       <UsageWidgetState
         widget={widget}
@@ -79,9 +109,7 @@ function UsageWidgetState(props: {
   const { labelFilter } = useDashboardTabScope();
   const stat = widget.visualization === "stat";
   // A turn belongs to no work item, so no label narrows usage.
-  if (labelFilter.length > 0) {
-    return <p className={MUTED_TEXT}>Not available by label</p>;
-  }
+  if (labelFilter.length > 0) return <FactoryNotByLabel />;
   const height = stat ? STAT_HEIGHT : dashboardChartHeight("wide");
   if (props.failed) {
     return <FactoryWidgetFailed height={height} onRetry={props.onRetry} />;
@@ -115,7 +143,9 @@ function UsageWidgetFigure(props: {
   );
   if (widget.visualization === "timeseries") {
     return (
-      <DashboardBarChart
+      <DashboardToggleBarChart
+        // The series a viewer hid are of one split.
+        key={String(groupBy)}
         {...bars}
         weekly={weekly}
         formatValue={(value) => formatUsageMetric(value, metric)}

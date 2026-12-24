@@ -27,6 +27,11 @@ import {
   windowOf,
 } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
 import {
+  customDefinition,
+  customResponse,
+  customWidget,
+} from "@/lib/factory-dashboard/__tests__/factory-work-fixtures";
+import {
   createDashboardChangesHost,
   type DashboardChangesHost,
 } from "@/components/factory-dashboard/__tests__/dashboard-changes-fixture";
@@ -80,7 +85,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * the tabs as a real one does. Set the page's clock to `DASHBOARD_NOW`.
  *
  * - `?tabs=own` a task with only its own tabs; `many` six tabs; `long` twelve
- *   with long titles; `empty` one tab with no charts.
+ *   with long titles; `empty` one tab with no charts; `reported` one tab of
+ *   figures agents report, of which nobody reported one yet.
  * - `?surface=tile` draws the tile; its width is the page's. `two` draws it
  *   for two people side by side, each with an app of their own.
  * - `?role=viewer` a person who may only look.
@@ -152,6 +158,21 @@ const COST = ownTab("cost", "Cost", [
   placed("usage", "costPerDay", "Cost per day", 1),
 ]);
 const EMPTY = ownTab("customers", "Customers", []);
+const REPORTED = ownTab("support", "Support", [
+  customWidget({
+    widgetId: "triage",
+    title: "Triage time per day",
+    query: { name: "triage", version: 1, bucket: "day", labels: null },
+    visualization: "timeseries",
+    layout: { order: 0, span: 2, hidden: false },
+  }),
+  customWidget({
+    widgetId: "refunds",
+    title: "Refunds",
+    query: { name: "refunds", version: 1, bucket: "total", labels: null },
+    layout: { order: 1, span: 2, hidden: false },
+  }),
+]);
 
 function tabsShown(): readonly FactoryDashboardTab[] {
   switch (PARAMS.get("tabs")) {
@@ -172,6 +193,8 @@ function tabsShown(): readonly FactoryDashboardTab[] {
       ];
     case "empty":
       return [EMPTY];
+    case "reported":
+      return [...BUILT_IN_TABS, REPORTED];
     default:
       return BUILT_IN_TABS;
   }
@@ -296,9 +319,31 @@ function answers(): MockHandlerMap<HostRpcRegistry> {
   }
 }
 
+const reportedAnswer: MockHandlerMap<HostRpcRegistry>["host.factory.metrics.custom"] =
+  (request) => {
+    const reported = request.query.name === "triage";
+    return customResponse({
+      definition: customDefinition({
+        name: request.query.name,
+        version: 1,
+        description: reported ? "Time to first triage." : "",
+      }),
+      points: reported
+        ? [38, 35, 22, 17].map((value, index) => ({
+            dayIndex: request.windowDays - 4 + index,
+            value,
+            samples: 6,
+            denominator: null,
+          }))
+        : [],
+      lastObservedAt: reported ? DASHBOARD_NOW : null,
+      window: windowOf(request.windowDays),
+    });
+  };
+
 const TASK = createDashboardChangesHost({
   tabs: tabsShown(),
-  overrides: answers(),
+  overrides: { "host.factory.metrics.custom": reportedAnswer, ...answers() },
 });
 negotiateDashboardHost(
   PARAMS.get("computer") === "old"

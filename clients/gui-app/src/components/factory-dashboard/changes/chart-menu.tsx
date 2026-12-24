@@ -38,7 +38,8 @@ export function ChartControls(props: {
   readonly widgetId: string;
   readonly title: string;
   readonly asTable: boolean;
-  readonly onAsTableChange: (asTable: boolean) => void;
+  /** `null` for a list, which is no chart. */
+  readonly onAsTableChange: ((asTable: boolean) => void) | null;
 }): ReactNode {
   const changes = use(ChartChangesContext);
   if (changes === null) return null;
@@ -66,20 +67,24 @@ function ChartMenu(props: {
   readonly widgetId: string;
   readonly title: string;
   readonly asTable: boolean;
-  readonly onAsTableChange: (asTable: boolean) => void;
+  readonly onAsTableChange: ((asTable: boolean) => void) | null;
   readonly actions: ChartMenuActions;
   readonly formField: RefObject<HTMLElement | null>;
 }): ReactNode {
   const { actions, asTable, formField, onAsTableChange } = props;
   const asked = useRef(false);
   const { lastChange, onChange, onHide, onPin, widget } = actions;
-  const draws =
-    widget.visualization === "timeseries" || widget.source === "summary";
+  const viewAsTable = drawsBars(widget) ? onAsTableChange : null;
   const arranges =
     actions.onResize !== null ||
     actions.onMoveEarlier !== null ||
     actions.onMoveLater !== null;
-  if (onChange === null && onHide === null && !draws && lastChange === null)
+  if (
+    onChange === null &&
+    onHide === null &&
+    viewAsTable === null &&
+    lastChange === null
+  )
     return null;
   return (
     <DropdownMenu
@@ -134,11 +139,11 @@ function ChartMenu(props: {
             onConfirm={onHide}
           />
         )}
-        {draws ? (
-          <DropdownMenuItem onSelect={() => onAsTableChange(!asTable)}>
+        {viewAsTable === null ? null : (
+          <DropdownMenuItem onSelect={() => viewAsTable(!asTable)}>
             {asTable ? "View as chart" : "View as table"}
           </DropdownMenuItem>
-        ) : null}
+        )}
         {arranges ? <ArrangeChart actions={actions} /> : null}
         {lastChange === null ? null : (
           <>
@@ -151,6 +156,10 @@ function ChartMenu(props: {
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+function drawsBars(widget: ChartMenuActions["widget"]): boolean {
+  return widget.visualization === "timeseries" || widget.source === "summary";
 }
 
 function LastChange(props: { readonly change: ChartLastChange }): ReactNode {

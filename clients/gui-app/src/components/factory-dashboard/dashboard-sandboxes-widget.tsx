@@ -1,31 +1,130 @@
 import { useId, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
-import { SandboxUsageSummary } from "@/components/usage-analytics/sandbox-usage-summary";
-import { Button } from "@/components/ui/button";
-import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
-import { FactoryWidgetCard } from "@/components/factory-dashboard/factory-widget-card";
-import { useDashboardSandboxes } from "@/hooks/factory-dashboard/use-dashboard-sandboxes";
+import { DashboardListLoading } from "@/components/factory-dashboard/dashboard-list-loading";
+import { DashboardSandboxList } from "@/components/factory-dashboard/dashboard-sandbox-list";
+import { ChartControls } from "@/components/factory-dashboard/changes/chart-menu";
+import {
+  FactoryWidgetCard,
+  FactoryWidgetFrame,
+} from "@/components/factory-dashboard/factory-widget-card";
+import {
+  useDashboardSandboxes,
+  type DashboardSandboxes,
+} from "@/hooks/factory-dashboard/use-dashboard-sandboxes";
+import type { TaskSandboxView } from "@/hooks/usage-analytics/use-task-sandbox-view";
+import { sandboxCharge } from "@/lib/factory-dashboard/dashboard-sandbox-figures";
 import type { DashboardWidgetOf } from "@/lib/factory-dashboard/dashboard-tabs";
 import { factoryWidgetTitle } from "@/lib/factory-dashboard/factory-dashboard-model";
-import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
-import { openSandboxUsage } from "@/stores/sandboxes/sandbox-usage-navigation";
 import { cn } from "@/lib/utils";
 
-/**
- * The task's charged sandboxes: one line with their total that opens the
- * list, or the list itself. Nothing for a task no sandbox was charged to.
- */
+type SandboxesWidget = DashboardWidgetOf<"sandboxes">;
+
+/** The task's charged sandboxes: one line that opens the list, or the list. */
 export function DashboardSandboxesWidget(props: {
-  readonly widget: DashboardWidgetOf<"sandboxes">;
+  readonly widget: SandboxesWidget;
 }): ReactNode {
   const { widget } = props;
-  const { epicId } = useDashboardTabScope();
-  const { list, roster } = useDashboardSandboxes(widget.query.sortBy);
+  const sandboxes = useDashboardSandboxes(widget.query);
+  if (widget.visualization === "table")
+    return <SandboxesTable widget={widget} sandboxes={sandboxes} />;
+  return sandboxes.view === null ? null : (
+    <SandboxesLine
+      widget={widget}
+      view={sandboxes.view}
+      sandboxes={sandboxes}
+    />
+  );
+}
+
+/** The charge of all of them; `null` where there is none to name. */
+function totalCharge(view: TaskSandboxView): string | null {
+  if (view.loading) return "Loading…";
+  return view.empty ? null : sandboxCharge(view.chargedMc);
+}
+
+function orderNote(sandboxes: DashboardSandboxes): readonly string[] {
+  return sandboxes.byChargeInstead ? ["Largest charge first."] : [];
+}
+
+/** A line with the total, for a task that was charged for a sandbox. */
+function SandboxesLine(props: {
+  readonly widget: SandboxesWidget;
+  readonly view: TaskSandboxView;
+  readonly sandboxes: DashboardSandboxes;
+}): ReactNode {
+  const { widget, view, sandboxes } = props;
+  const title = factoryWidgetTitle(widget, "all");
   const listId = useId();
-  const collapsible = widget.visualization === "stat";
-  const [expanded, setExpanded] = useState(!collapsible);
-  const charged = list.summary?.totals?.settledAmountMc ?? null;
-  if (charged === null && collapsible) return null;
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <FactoryWidgetFrame
+      widgetId={widget.widgetId}
+      title={title}
+      span={widget.layout.span}
+      frame="list"
+    >
+      <div
+        className={cn(
+          "flex items-center gap-1 border-t border-border",
+          // The open list rules itself off.
+          !expanded && "border-b",
+        )}
+      >
+        <h3 className="min-w-0 flex-1 text-ui-sm">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={listId}
+            className="flex min-h-11 w-full items-center gap-2 rounded-sm py-2.5 text-left outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            data-testid="dashboard-sandboxes-toggle"
+            onClick={() => setExpanded(!expanded)}
+          >
+            <span className="min-w-0 flex-1">
+              <span className="font-medium">{title}</span>{" "}
+              <span className="text-ui-xs text-muted-foreground">
+                charged separately; a sandbox shared with other tasks shows its
+                full charge
+              </span>
+            </span>
+            <span className="font-medium tabular-nums">
+              {totalCharge(view)}
+            </span>
+            <ChevronRight
+              aria-hidden
+              data-usage-export-exclude=""
+              className={cn(
+                "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                expanded && "rotate-90",
+              )}
+            />
+          </button>
+        </h3>
+        <ChartControls
+          widgetId={widget.widgetId}
+          title={title}
+          asTable={false}
+          onAsTableChange={null}
+        />
+      </div>
+      <div id={listId} hidden={!expanded}>
+        <DashboardSandboxList view={view} paging={sandboxes.paging} />
+        {orderNote(sandboxes).map((note) => (
+          <p key={note} className="text-ui-xs text-muted-foreground">
+            {note}
+          </p>
+        ))}
+      </div>
+    </FactoryWidgetFrame>
+  );
+}
+
+function SandboxesTable(props: {
+  readonly widget: SandboxesWidget;
+  readonly sandboxes: DashboardSandboxes;
+}): ReactNode {
+  const { widget, sandboxes } = props;
+  const { view } = sandboxes;
+  const total = view === null ? null : totalCharge(view);
   return (
     <FactoryWidgetCard
       widgetId={widget.widgetId}
@@ -33,45 +132,35 @@ export function DashboardSandboxesWidget(props: {
       span={widget.layout.span}
       frame="list"
       controls={
-        collapsible && charged !== null ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            aria-expanded={expanded}
-            aria-controls={listId}
-            aria-label={`Sandboxes, ${formatSandboxMillicredits(charged)}`}
-            data-testid="dashboard-sandboxes-toggle"
-            onClick={() => setExpanded(!expanded)}
-          >
-            {formatSandboxMillicredits(charged)}
-            <ChevronRight
-              data-icon="inline-end"
-              aria-hidden
-              data-usage-export-exclude=""
-              className={cn("transition-transform", expanded && "rotate-90")}
-            />
-          </Button>
-        ) : null
+        total === null ? null : (
+          <span className="shrink-0 pt-0.5 text-ui-sm font-medium tabular-nums">
+            {total}
+          </span>
+        )
       }
-      notes={
-        collapsible
-          ? [
-              "Charged separately. A sandbox shared with other tasks shows its full charge.",
-            ]
-          : []
-      }
+      notes={[
+        ...orderNote(sandboxes),
+        "Charged separately. A sandbox shared with other tasks shows its full charge.",
+      ]}
     >
-      <div id={listId} hidden={!expanded}>
-        <SandboxUsageSummary
-          scope="task"
-          {...list}
-          {...roster}
-          onSelect={(sandboxId, name) =>
-            openSandboxUsage(epicId, sandboxId, name)
-          }
-        />
-      </div>
+      {view === null ? (
+        <WithoutSandboxes without={sandboxes.without} />
+      ) : (
+        <DashboardSandboxList view={view} paging={sandboxes.paging} />
+      )}
     </FactoryWidgetCard>
+  );
+}
+
+function WithoutSandboxes(props: {
+  readonly without: DashboardSandboxes["without"];
+}): ReactNode {
+  if (props.without === "loading") return <DashboardListLoading lines="two" />;
+  return (
+    <p className="text-ui-sm text-muted-foreground">
+      {props.without === "unavailable"
+        ? "Sandbox usage unavailable."
+        : "No sandbox charges in this period."}
+    </p>
   );
 }
