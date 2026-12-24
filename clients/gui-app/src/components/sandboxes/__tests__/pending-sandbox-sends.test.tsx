@@ -2303,6 +2303,48 @@ describe("the delivery timing line of a held message", () => {
     },
   );
 
+  it("logs a settings failure that lands before the claim as settings", async () => {
+    const { lines } = deliveryLines();
+    mocks.settingsReady = false;
+    mocks.settingsStatus = {
+      principal: { kind: "personal" },
+      items: [{ kind: "variable", status: "failed" }],
+    };
+    seedTimed("send-timing-settings");
+    mount();
+
+    await waitFor(() => {
+      expect(lines()).toHaveLength(1);
+    });
+    await settleAsyncWork();
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        pendingId: "send-timing-settings",
+        outcome: "settings",
+      }),
+    ]);
+    expect(lines()[0]).not.toHaveProperty("claimedMs");
+  });
+
+  it("logs an agent that cannot run there as no-provider", async () => {
+    const { lines } = deliveryLines();
+    seed({ ...SEEDED, send: { id: "send-timing-no-provider" } });
+    answerHost(SANDBOX_HOST, CODEX_MISSING_FROM_HOST);
+    mount();
+
+    await waitFor(() => {
+      expect(lines()).toHaveLength(1);
+    });
+    await settleAsyncWork();
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        pendingId: "send-timing-no-provider",
+        outcome: "no-provider",
+      }),
+    ]);
+    expect(lines()[0]).not.toHaveProperty("claimedMs");
+  });
+
   it("logs one withdrawn line for a message given back while it waits for its agent", async () => {
     const restoreLocks = await installLocksAndHydrateComposer();
     onTestFinished(restoreLocks);
@@ -5285,9 +5327,60 @@ describe("a message for an existing chat whose sandbox rests", () => {
         expect(lines()).toEqual([
           expect.objectContaining({ pendingId: sendId, outcome }),
         ]);
-        expect(lines()[0]).toHaveProperty("issueMs");
+        const line = lines()[0];
+        if (outcome === "refused") {
+          expect(line).toHaveProperty("answerMs");
+          expect(line).not.toHaveProperty("receiptMs");
+          return;
+        }
+        const { issueMs, answerMs, receiptMs, totalMs } = z
+          .object({
+            issueMs: z.number(),
+            answerMs: z.number(),
+            receiptMs: z.number(),
+            totalMs: z.number(),
+          })
+          .parse(line);
+        expect([issueMs, answerMs, receiptMs, totalMs]).toEqual(
+          [issueMs, answerMs, receiptMs, totalMs].toSorted((a, b) => a - b),
+        );
       },
     );
+
+    it("keeps the one failed line of a message whose acceptance shows only after a reconnect", async () => {
+      const { lines } = deliveryLines();
+      seedAwakeMessage("send-timing-reconnect");
+      session.openAsOwner();
+      mount();
+      await waitFor(() => {
+        expect(sendFrames()).toHaveLength(1);
+      });
+      const actionId = onlyPendingActionId();
+
+      act(() => session.dropConnection());
+      await waitFor(() => {
+        expect(lines()).toEqual([
+          expect.objectContaining({
+            pendingId: "send-timing-reconnect",
+            outcome: "failed",
+          }),
+        ]);
+      });
+
+      act(() => {
+        session.emitConnectionOpen();
+        session.acknowledgeSend(actionId);
+      });
+      await waitFor(() => {
+        const { sends } = usePendingSandboxSendStore.getState();
+        expect(
+          Object.hasOwn(sends, "send-timing-reconnect") &&
+            sends["send-timing-reconnect"].delivery === null,
+        ).toBe(false);
+      });
+      await settleAsyncWork();
+      expect(lines()).toHaveLength(1);
+    });
 
     it("sends the one message through the chat's own session and keeps the record until the host accepts it", async () => {
       seedAwakeMessage(SEND_ID);

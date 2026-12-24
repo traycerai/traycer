@@ -251,6 +251,46 @@ describe("a marked claimed row's create outcome, recorded by main", () => {
     expect(markedRuns()).toHaveLength(runsBefore);
   });
 
+  it("logs a marked send whose claim main refuses as not-sent", async () => {
+    const { lines } = deliveryLines();
+    const finish = main.finish.bind(main);
+    const refuseClaim = vi
+      .spyOn(main, "finish")
+      .mockImplementation((request) =>
+        request.kind === "claim-driver" ? "held" : finish(request),
+      );
+    onTestFinished(() => {
+      refuseClaim.mockRestore();
+    });
+    seed({
+      ...SEEDED,
+      send: {
+        id: "send-marked-claim-held",
+        landingSource: {
+          draftId: "draft-1",
+          windowId: "window-1",
+          ownershipEpoch: null,
+          clearRevision: 0,
+        },
+      },
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await waitFor(() => {
+      expect(lines()).toHaveLength(1);
+    });
+    await runsSettled();
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        pendingId: "send-marked-claim-held",
+        outcome: "not-sent",
+      }),
+    ]);
+    expect(lines()[0]).not.toHaveProperty("claimedMs");
+    expect(createChatCalls()).toEqual([]);
+  });
+
   it("refuses the repeat of an accepted create, once Retry sends the same request again", async () => {
     const row = await seedMarkedClaim("sending", false);
     main.script("record-driver-receipt", "held", false);

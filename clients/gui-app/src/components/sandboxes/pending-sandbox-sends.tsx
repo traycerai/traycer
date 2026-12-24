@@ -3628,9 +3628,11 @@ function settlePendingMessage(input: {
   const { send, dispatch, state, message, dispatchAllowed } = input;
   const outcome = pendingMessageOutcome(state, message);
   if (outcome === "accepted") {
+    markSandboxDelivery(send.id, "answer");
     const recorded = usePendingSandboxSendStore
       .getState()
       .markDelivered(send.id, dispatch.delivery);
+    if (recorded) markSandboxDelivery(send.id, "receipt");
     finishSandboxDelivery(send.id, recorded ? "delivered" : "unrecorded");
     if (recorded) {
       useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(send.id));
@@ -3638,6 +3640,7 @@ function settlePendingMessage(input: {
     return true;
   }
   if (outcome !== "rejected" || !dispatchAllowed) return false;
+  markSandboxDelivery(send.id, "answer");
   finishSandboxDelivery(send.id, "refused");
   refusePendingDispatch(send, dispatch);
   sayChatRefusal(state, message.clientActionId, pendingSendChatKind(send));

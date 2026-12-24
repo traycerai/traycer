@@ -47,7 +47,18 @@ const deliveries = new Map<string, SandboxDelivery>();
 /** This module's own clock: a test that moves it leaves React's scheduler alone. */
 export const sandboxDeliveryClock = { now: () => performance.now() };
 
-/** The first step a send reaches starts its clock; a step reached again keeps its first time. */
+/** The steps an attempt can begin at; `issue` is a Retry of a claimed message. */
+const FIRST_STEPS: ReadonlySet<SandboxDeliveryStep> = new Set([
+  "handoff",
+  "prepare",
+  "issue",
+]);
+
+/**
+ * The first step an attempt reaches starts its clock; a step reached again
+ * keeps its first time. A later step with no attempt open is dropped: it
+ * answers one that already wrote its line.
+ */
 export function markSandboxDelivery(
   pendingId: string,
   step: SandboxDeliveryStep,
@@ -55,6 +66,7 @@ export function markSandboxDelivery(
   const now = sandboxDeliveryClock.now();
   let delivery = deliveries.get(pendingId);
   if (delivery === undefined) {
+    if (!FIRST_STEPS.has(step)) return;
     delivery = { startedAt: now, reached: new Map() };
     deliveries.set(pendingId, delivery);
   }
