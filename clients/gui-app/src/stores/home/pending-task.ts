@@ -118,6 +118,11 @@ export interface TaskBeginInput {
   /** Saves the first message's record under `ids`; `false` when it could not. */
   readonly saveHandoff: (ids: TaskLaunchIds) => boolean;
   readonly stores: TaskReservationStores;
+  /**
+   * Shows the task only when `revealNow` says so: as its create leaves, or
+   * before the first wait on the way there.
+   */
+  readonly deferReveal?: boolean;
 }
 
 /** Drafts whose Send is pending or ended unsent, for their task list row. */
@@ -327,7 +332,7 @@ interface SentTask {
 }
 
 interface HeldReservation extends ReservedTask, SentTask {
-  readonly tab: EpicViewTab;
+  readonly tab: EpicViewTab | null;
   readonly close: () => void;
   readonly saveHandoff: (ids: TaskLaunchIds) => boolean;
   readonly stores: TaskReservationStores;
@@ -370,6 +375,8 @@ export class PendingTask {
   private reservation: HeldReservation | null = null;
   /** Whether the draft's tab shows the reserved task; not once it closed. */
   private shown = false;
+  /** Whether the draft's tab closed before or after the reserved task was shown. */
+  private detached = false;
   private billing: AccountContext | null = null;
   private issued:
     | (SentTask & {
@@ -415,9 +422,11 @@ export class PendingTask {
 
   private hold(reservation: HeldReservation): void {
     const { stores, tab } = reservation;
-    tabReleases.set(tab.tabId, () => {
-      stores.releaseTab(tab);
-    });
+    if (tab !== null) {
+      tabReleases.set(tab.tabId, () => {
+        stores.releaseTab(tab);
+      });
+    }
     this.reservation = reservation;
     if (this.shown)
       publishReservation(this.publication(reservation, "reserved"));
@@ -425,7 +434,9 @@ export class PendingTask {
 
   /** Stops showing `reservation`'s tab, keeping nothing of it in the canvas. */
   private unshow(reservation: HeldReservation): void {
-    releaseTab(reservation.stores, reservation.tab);
+    if (reservation.tab !== null) {
+      releaseTab(reservation.stores, reservation.tab);
+    }
     forgetReservation(this.publication(reservation, "reserved"));
   }
 
@@ -485,14 +496,16 @@ export class PendingTask {
     }
     this.unmade = null;
     this.nothingMade = null;
-    this.shown = true;
+    this.detached = false;
+    const deferReveal = input.deferReveal === true;
+    this.shown = !deferReveal;
     this.hold({
       ids,
       hostId: input.hostId,
       userId: input.userId,
       content: input.content,
       launch: input.launch,
-      tab: input.stores.reserveTab(ids),
+      tab: deferReveal ? null : input.stores.reserveTab(ids),
       close,
       saveHandoff: input.saveHandoff,
       stores: input.stores,
@@ -502,11 +515,45 @@ export class PendingTask {
       { content: input.content, hostId: input.hostId, failed: false },
       true,
     );
+    if (!deferReveal) {
+      pendingTasks.setState(
+        new Map(pendingTasks.getState()).set(this.draftId, this),
+        true,
+      );
+    }
+    return true;
+  }
+
+  /**
+   * Shows a deferred reservation's task in its tab. Called as the create
+   * leaves for the host, and before each wait on the way there, so nothing
+   * typed after the press can still reach the draft.
+   */
+  revealNow(attempt: DraftSubmissionAttempt | null): void {
+    const reservation = this.reservation;
+    if (
+      reservation === null ||
+      this.shown ||
+      this.detached ||
+      this.view.getState()?.failed !== false ||
+      (attempt !== null && this.attempt !== attempt)
+    ) {
+      return;
+    }
+    // Measuring build only: which way this Send went.
+    performance.mark(
+      attempt?.createStarted === true
+        ? "new-task:sent-then-drawn"
+        : "new-task:drawn-then-sent",
+    );
+    this.shown = true;
+    const tab =
+      reservation.tab ?? reservation.stores.reserveTab(reservation.ids);
+    this.hold({ ...reservation, tab });
     pendingTasks.setState(
       new Map(pendingTasks.getState()).set(this.draftId, this),
       true,
     );
-    return true;
   }
 
   /**
@@ -562,7 +609,8 @@ export class PendingTask {
     if (held !== null) heldTexts.set(ids.epicId, held);
     if (selection !== null) heldSelections.set(ids.epicId, selection);
     this.unshow(from);
-    this.hold({ ...from, ids, tab: from.stores.reserveTab(ids) });
+    const tab = this.shown ? from.stores.reserveTab(ids) : null;
+    this.hold({ ...from, ids, tab });
     return true;
   }
 
@@ -700,6 +748,12 @@ export class PendingTask {
       (attempt.createStarted && this.nothingMade?.attempt !== attempt) ||
         this.sharesIssuedRecord(),
     );
+    // A Send that failed before its task was shown is listed as unsent too.
+    if (!pendingTasks.getState().has(this.draftId))
+      pendingTasks.setState(
+        new Map(pendingTasks.getState()).set(this.draftId, this),
+        true,
+      );
     this.view.setState({ failed: true });
   }
 
@@ -729,7 +783,12 @@ export class PendingTask {
    */
   detach(attempt: DraftSubmissionAttempt): void {
     const reservation = this.reservation;
-    if (this.attempt !== attempt || reservation === null || !this.shown) return;
+    if (this.attempt !== attempt || reservation === null) return;
+    this.detached = true;
+    if (!this.shown) {
+      reservation.stores.retireOpening(reservation.ids.epicId);
+      return;
+    }
     this.shown = false;
     reservation.stores.retireOpening(reservation.ids.epicId);
     this.unshow(reservation);
@@ -746,6 +805,7 @@ export class PendingTask {
     if (reservation === null) return;
     this.reservation = null;
     this.shown = false;
+    this.detached = false;
     let paragraphs: JsonContent[] = [];
     try {
       paragraphs = reservation.stores.takeBack(
@@ -784,7 +844,7 @@ export class PendingTask {
     this.billing = null;
     const reservation = this.reservation;
     this.hide();
-    return reservation === null || !this.shown
+    return reservation === null || !this.shown || reservation.tab === null
       ? null
       : { ids: reservation.ids, tab: reservation.tab };
   }
@@ -800,6 +860,7 @@ export class PendingTask {
     this.reservation = null;
     const shown = this.shown;
     this.shown = false;
+    this.detached = false;
     reservation.close();
     const selection = pendingTaskSelection(reservation.ids.epicId);
     const typed = takeHeldText(reservation.ids.epicId);
@@ -808,7 +869,11 @@ export class PendingTask {
       if (typed !== null)
         reservation.stores.keepTyped(reservation, typed, selection);
     } finally {
-      if (shown && reservation.stores.isTabOpen(reservation.ids.tabId)) {
+      if (
+        shown &&
+        reservation.tab !== null &&
+        reservation.stores.isTabOpen(reservation.ids.tabId)
+      ) {
         try {
           publishReservation(this.publication(reservation, "adopted"));
         } finally {

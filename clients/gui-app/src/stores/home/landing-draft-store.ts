@@ -86,7 +86,10 @@ import type {
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
-import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import {
+  projectionOwes,
+  type DesktopPerWindowProjectionBridge,
+} from "@/lib/windows/per-window-projection-debounce";
 import {
   basePersistOptions,
   CURRENT_PERSIST_VERSION,
@@ -1185,6 +1188,13 @@ export function flushLandingDraftProjection(): Promise<void> {
   return accountPreferencesServedByMainProcess()
     ? Promise.reject(new Error("The desktop draft projection is unavailable"))
     : Promise.resolve();
+}
+
+/** Main already holds everything this window projected: nothing to wait for. */
+export function landingDraftProjectionSettled(): boolean {
+  return (
+    desktopProjectionBridge !== null && !projectionOwes(desktopProjectionBridge)
+  );
 }
 
 export function landingDraftsUseDesktopProjection(): boolean {

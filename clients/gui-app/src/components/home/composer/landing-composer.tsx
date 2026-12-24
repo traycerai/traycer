@@ -2269,12 +2269,14 @@ function ComputerLandingComposer(
    * sandbox this send would use, every time its text is sent.
    */
   const admitAndSend = useCallback(
-    (
-      sendingDraftId: string | null,
-      send: () => boolean | Promise<boolean>,
-      signal: AbortSignal | null,
-      current: () => boolean,
-    ): boolean | Promise<boolean> => {
+    (input: {
+      readonly sendingDraftId: string | null;
+      readonly send: () => boolean | Promise<boolean>;
+      readonly signal: AbortSignal | null;
+      readonly current: () => boolean;
+      readonly onAsyncAdmission: (() => void) | null;
+    }): boolean | Promise<boolean> => {
+      const { sendingDraftId, send, signal, current, onAsyncAdmission } = input;
       if (!current()) return false;
       const openBeforeAdmission =
         sendingDraftId !== null && landingDraftOpenNow(sendingDraftId);
@@ -2309,9 +2311,11 @@ function ComputerLandingComposer(
         });
         return false;
       };
-      return admission instanceof Promise
-        ? admission.then(admitted)
-        : admitted(admission);
+      if (admission instanceof Promise) {
+        onAsyncAdmission?.();
+        return admission.then(admitted);
+      }
+      return admitted(admission);
     },
     [actions, composerSurfaceKey, raiseHostNotice],
   );
@@ -2550,10 +2554,17 @@ function ComputerLandingComposer(
       send: () => boolean | Promise<boolean>,
       signal: AbortSignal | null,
       current: () => boolean,
+      onAsyncAdmission: (() => void) | null,
     ): boolean | Promise<boolean> => {
       if (!current()) return false;
       const sendingDraftId = draftId ?? createdUnboundDraftIdRef.current;
-      return admitAndSend(sendingDraftId, send, signal, current);
+      return admitAndSend({
+        sendingDraftId,
+        send,
+        signal,
+        current,
+        onAsyncAdmission,
+      });
     },
     [admitAndSend, draftId],
   );
@@ -2562,6 +2573,7 @@ function ComputerLandingComposer(
       toolbar: LandingSubmitToolbar | null,
       showTimeout: boolean,
       authority: ManualSendAuthority | null,
+      onAsyncAdmission: (() => void) | null,
     ): Promise<boolean> => {
       // The press's deadline covers only its admission. Once the submission
       // begins, its upload is not timed: the create starts its own deadline
@@ -2626,6 +2638,7 @@ function ComputerLandingComposer(
             () =>
               (authority === null || authority.current()) &&
               !deadline.pastDeadline(),
+            onAsyncAdmission,
           );
           void Promise.resolve(outcome).then(finish, () => finish(false));
         } catch {
@@ -2654,11 +2667,14 @@ function ComputerLandingComposer(
             hostId: resolvedHostId,
             toolbar: liveSubmitToolbar(toolbarStore),
             slashCatalog: pickerStore.getState().knownSlashCommands,
+            deferReveal: true,
           })
         )
           return false;
         const release = source.beginWork();
-        return sendWithDeadline(null, true, authority).finally(() => {
+        return sendWithDeadline(null, true, authority, () => {
+          task.revealNow(null);
+        }).finally(() => {
           task.cancelAdmission();
           release();
         });
@@ -2669,7 +2685,7 @@ function ComputerLandingComposer(
           () => {
             const current = readStagedSandbox(composerSurfaceKey);
             return current === null || current.phase === "handoff"
-              ? sendWithDeadline(null, true, authority)
+              ? sendWithDeadline(null, true, authority, null)
               : submitDraft({
                   capturedToolbar: null,
                   settled: null,
@@ -2679,8 +2695,9 @@ function ComputerLandingComposer(
           },
           null,
           authority.current,
+          null,
         )
-      : sendWithDeadline(null, true, authority);
+      : sendWithDeadline(null, true, authority, null);
   }, [
     actions,
     admitThenSend,
@@ -2750,7 +2767,7 @@ function ComputerLandingComposer(
         issueCurrent: () =>
           issueCurrent() && (issueSignIn === null || issueSignIn.isCurrent()),
       };
-      return sendWithDeadline(toolbar, false, authority).then(
+      return sendWithDeadline(toolbar, false, authority, null).then(
         (accepted): boolean | "stale" =>
           accepted || authority.current() ? accepted : "stale",
       );

@@ -98,6 +98,7 @@ import {
 import { isRpcRequestTimeout } from "./rpc-request-timeout";
 import { dialPriorityForMethod } from "./dial-priority";
 import { backoffFor } from "./backoff";
+import { requestLeaving } from "./request-leaving";
 import { DEFAULT_TRANSPORT_RETRY_POLICY } from "./retrying-messenger";
 import type {
   IWebSocketFactory,
@@ -855,6 +856,14 @@ export class WsRpcClient<
     // redial's plan, a refresh, a mint) that a release can land in while the
     // call holds no slot to arm. Each claim compares against the one before.
     let releasesSeen = this.localReleases;
+    if (
+      hostBearerFor !== undefined &&
+      (this.heldHostBearerFor?.(
+        options.authority.endpoint.hostId,
+        options.authority.bearer,
+      ) ?? null) === null
+    )
+      requestLeaving(options.idempotencyKey);
     // With no token to look up, the claim stays in the caller's tick.
     let hostOptions =
       hostBearerFor === undefined
@@ -1525,6 +1534,7 @@ export class WsRpcClient<
       );
       return response;
     } catch (cause) {
+      requestLeaving(input.options.idempotencyKey);
       if (cause instanceof SignInWithdrawnError) {
         this.sessions.fail(sessionKey, session);
         session.releaseIfIdle();
@@ -1599,7 +1609,8 @@ export class WsRpcClient<
     if (
       this.oneShotOpenManifest !== undefined ||
       this.probeAuthorities.has(options.authority)
-    )
+    ) {
+      requestLeaving(options.idempotencyKey);
       return this.requestOnFreshSocket(
         { kind: "request", method, params },
         responseTimeoutMs,
@@ -1608,6 +1619,7 @@ export class WsRpcClient<
         null,
         sessionKey,
       );
+    }
     // A sign-in rides a published session only as it would open one: its
     // row, owner, mark and invitation are read as its request frame is
     // written (`withSignIn`).
@@ -1627,6 +1639,8 @@ export class WsRpcClient<
           boundToDialRelease: false,
         });
       }
+      // The connection is still being dialled, or is an older host's own socket.
+      requestLeaving(options.idempotencyKey);
       if (admission.kind === "legacy") {
         return this.requestOnFreshSocket(
           { kind: "request", method, params },

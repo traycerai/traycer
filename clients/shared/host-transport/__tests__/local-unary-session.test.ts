@@ -53,6 +53,7 @@ import {
   createRetryingMessenger,
   NO_RETRY_TRANSPORT_POLICY,
 } from "../retrying-messenger";
+import { onRequestLeaving } from "../request-leaving";
 import {
   LocalUnarySession,
   LocalUnarySessionDirectory,
@@ -1300,6 +1301,47 @@ describe("local unary session", () => {
     respondEcho(discovering.socket, sentLater, "later");
     await expect(first).resolves.toEqual({ echoed: "one" });
     await expect(later).resolves.toEqual({ echoed: "later" });
+  });
+
+  it("tells a keyed request's caller once: before a dial, or as its frame is written", async () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient(factory, 0);
+    const bearer = new MutableBearerLease("token-a", USER_A);
+    const framesWhenTold: number[] = [];
+    const send = (key: string): Promise<unknown> => {
+      onRequestLeaving(key, () => {
+        framesWhenTold.push(
+          sockets.flatMap((socket) => requestFrames(socket)).length,
+        );
+      });
+      return client.request(
+        "host.echo",
+        { message: key },
+        optionsFor(bearer, new AbortController().signal, key, false, null),
+      );
+    };
+    const first = send("dialled");
+    expect(framesWhenTold).toEqual([0]);
+    const discovering = sockets[0];
+    if (discovering === undefined) {
+      throw new Error("expected the discovering socket");
+    }
+    await classify(discovering, sessionAck(true));
+
+    const secondWrite = discovering.socket.nextSend();
+    const second = send("ready");
+    await secondWrite;
+    expect(framesWhenTold).toEqual([0, 2]);
+
+    const [sentFirst, sentSecond] = requestFrames(discovering);
+    if (sentFirst === undefined || sentSecond === undefined) {
+      throw new Error("expected both requests");
+    }
+    respondEcho(discovering.socket, sentFirst, "one");
+    respondEcho(discovering.socket, sentSecond, "two");
+    await expect(first).resolves.toEqual({ echoed: "one" });
+    await expect(second).resolves.toEqual({ echoed: "two" });
+    expect(framesWhenTold).toEqual([0, 2]);
   });
 
   it("settles a sent request as uncertain on close and does not write it again", async () => {

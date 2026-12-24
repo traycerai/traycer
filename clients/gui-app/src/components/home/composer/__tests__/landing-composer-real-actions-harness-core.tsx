@@ -35,6 +35,7 @@ import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-clie
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
+import { requestLeaving } from "@traycer-clients/shared/host-transport/request-leaving";
 import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
@@ -146,6 +147,8 @@ const host = vi.hoisted(() => ({
     }
   >(),
   createDispatchHostIds: [] as Array<string | null>,
+  /** Whether a dispatched create is written to the connection at once. */
+  createLeaves: true,
 }));
 
 export function updateProvidersQuery(update: {
@@ -339,7 +342,11 @@ vi.mock("@/hooks/epic/use-epic-create-mutation", async (importOriginal) => ({
   ) => ({
     mutateAsync: (request: unknown) => {
       host.createDispatchHostIds.push(client?.getActiveHostId() ?? null);
-      return createEpic(request);
+      const answer = createEpic(request);
+      const taskId = payloadAt(request, ["epic", "id"]);
+      if (typeof taskId === "string" && host.createLeaves)
+        requestLeaving(taskId);
+      return answer;
     },
     isPending: false,
   }),
@@ -1222,6 +1229,7 @@ export function setupComposerHarness(): void {
   host.poolGetTeamEnvironment.mockReset();
   host.poolOpenTransport.mockReset();
   host.createDispatchHostIds = [];
+  host.createLeaves = true;
   releaseCreate = () => undefined;
   createEpic.mockReset();
   createEpic.mockImplementation(

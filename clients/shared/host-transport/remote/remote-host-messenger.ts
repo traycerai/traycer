@@ -7,6 +7,7 @@ import type {
   ResponseOfMethod,
 } from "../host-messenger";
 import { HostCapabilityMissingError } from "../host-messenger";
+import { requestLeaving } from "../request-leaving";
 import type { IRemoteSession } from "./remote-session";
 
 /**
@@ -87,6 +88,7 @@ export class RemoteHostMessenger<
         new HostCapabilityMissingError(requiredLocalHostCapability, "", method),
       );
     }
+    requestLeaving(options.idempotencyKey);
     return this.session.sendUnary(
       method,
       params,

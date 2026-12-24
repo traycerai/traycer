@@ -23,6 +23,12 @@ const blocksClearByBridge = new WeakMap<
   () => boolean
 >();
 
+/** Whether a bridge's `flush` would have to wait for main. */
+const owesByBridge = new WeakMap<
+  DesktopPerWindowProjectionBridge,
+  () => boolean
+>();
+
 /** One projected value: a whole key, or one tab's canvas. */
 type ProjectedValue =
   | { readonly key: ScalarPatchKey; readonly value: unknown }
@@ -35,6 +41,12 @@ type ProjectedValue =
       readonly tabId: string;
       readonly value: unknown;
     };
+
+export function projectionOwes(
+  bridge: DesktopPerWindowProjectionBridge,
+): boolean {
+  return owesByBridge.get(bridge)?.() ?? true;
+}
 
 /**
  * Projects a window's state to main. Patches made in one task are sent
@@ -248,6 +260,15 @@ export function createDesktopPerWindowProjectionBridge(
       disposed = true;
     },
   };
+  owesByBridge.set(
+    bridge,
+    () =>
+      pendingPatch !== null ||
+      inFlight.size > 0 ||
+      owed.size > 0 ||
+      unwrittenSend !== null ||
+      unresolvedRefusal !== null,
+  );
   blocksClearByBridge.set(
     bridge,
     () =>

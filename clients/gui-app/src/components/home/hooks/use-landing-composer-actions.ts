@@ -96,6 +96,7 @@ import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-s
 import {
   consumeConfirmedLandingDraft,
   flushLandingDraftProjection,
+  landingDraftProjectionSettled,
   placeConfirmedLandingDraft,
   retireDesktopDraftRunSelection,
   useLandingDraftStore,
@@ -242,6 +243,7 @@ import {
 } from "@/lib/worktree/pending-epic-create-seeds";
 import { shouldDeferWorktreeProvisioning } from "@/lib/worktree/defer-worktree-provisioning";
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { onRequestLeaving } from "@traycer-clients/shared/host-transport/request-leaving";
 import {
   refuseCreateWithoutCloudVerdict,
   resolveLandingPlacement,
@@ -362,6 +364,7 @@ export interface LandingTaskBeginArgs {
   readonly hostId: string;
   readonly toolbar: LandingComposerSubmitArgs["toolbar"];
   readonly slashCatalog: SlashCommandCatalog | null;
+  readonly deferReveal?: boolean;
 }
 
 /** A send to a staged sandbox, which opens its task at once. */
@@ -1488,7 +1491,14 @@ export function useLandingComposerActions(
               }),
         });
       };
+      const forgetLeaving =
+        pending === undefined
+          ? null
+          : onRequestLeaving(request.epic.id, () => {
+              pending.runtime.pendingTask.revealNow(pending.attempt);
+            });
       return issue()
+        .finally(() => forgetLeaving?.())
         .then((response) => {
           // A REFUSAL resolves, so it arrives HERE and not in the `.catch`
           // below - and the two arms want opposite things. Rolling back is
@@ -2705,6 +2715,7 @@ export function useLandingComposerActions(
         }
         ownerContinuationOwnsLaunch = true;
         if (owner instanceof Promise) {
+          runtime.pendingTask.revealNow(attempt);
           continueWithOwner({
             owner,
             runtime,
@@ -2757,16 +2768,22 @@ export function useLandingComposerActions(
         else draftRuntimeRegistry.complete(attempt);
       };
       const finalize = (): void => {
-        const check = draftRuntimeRegistry
-          .getOrHydrate(attempt.draftId)
-          ?.pendingTask.reconcile(attempt, launch);
-        if (check) void check.then(finish, () => finish(false));
-        else finish(true);
+        const pendingTask = draftRuntimeRegistry.getOrHydrate(
+          attempt.draftId,
+        )?.pendingTask;
+        const check = pendingTask?.reconcile(attempt, launch);
+        if (check) {
+          pendingTask?.revealNow(attempt);
+          void check.then(finish, () => finish(false));
+        } else finish(true);
       };
-      if (!desktopLandingSends()) {
+      if (!desktopLandingSends() || landingDraftProjectionSettled()) {
         finalize();
         return;
       }
+      draftRuntimeRegistry
+        .getOrHydrate(attempt.draftId)
+        ?.pendingTask.revealNow(attempt);
       void flushLandingDraftProjection().then(finalize, () => {
         if (
           !attemptAborted(input.attempt) &&
@@ -2790,6 +2807,9 @@ export function useLandingComposerActions(
         flushThenFinalize(input);
         return;
       }
+      draftRuntimeRegistry
+        .getOrHydrate(attempt.draftId)
+        ?.pendingTask.revealNow(attempt);
       const stillCurrent = () =>
         !writePressEnded(input.press) &&
         stagedSubmissionCurrent(input.args) &&
@@ -2931,6 +2951,7 @@ export function useLandingComposerActions(
       const pendingTask = draftRuntimeRegistry.getOrHydrate(
         attempt.draftId,
       )?.pendingTask;
+      pendingTask?.revealNow(attempt);
       const ownerId = currentDraftBlobOwnerId();
       void confirmAttachmentsByHash({
         hostId,
@@ -3196,6 +3217,7 @@ export function useLandingComposerActions(
         return true;
       }
       submissionInFlightRef.current = attempt.id;
+      runtime.pendingTask.revealNow(attempt);
       void resolveBase64ByHash(hashes, {
         ...draftImageByteTargetForHost(hostId),
         waitSignal: attempt.abortController.signal,
@@ -4016,6 +4038,7 @@ export function useLandingComposerActions(
             unsent: true,
           }),
         stores: pendingTaskStores,
+        ...(input.deferReveal === true ? { deferReveal: true } : {}),
       });
       if (!begun && runtime.pendingTask.view.getState()?.failed !== false)
         reportMessageNotSaved();

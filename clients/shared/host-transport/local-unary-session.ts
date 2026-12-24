@@ -35,6 +35,7 @@ import {
 } from "./host-messenger";
 import { asHostAnswer } from "./host-door-state";
 import { localShutdownResponseRefusal } from "./local-shutdown-refusal";
+import { requestLeaving } from "./request-leaving";
 import type { TimerHandle } from "./timer-handle";
 import { responseTimeoutMessage } from "./transport-config";
 import {
@@ -663,6 +664,7 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
             ),
           );
         }
+        requestLeaving(call.options.idempotencyKey);
       }),
     };
   }
