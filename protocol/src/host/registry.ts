@@ -12,6 +12,7 @@ import {
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
+import { epicOpenAssistantV10 } from "./epic/open-assistant";
 import { epicSetTaskKindV10 } from "./epic/task-kind";
 import { epicCreateIntentSubscribeV10 } from "./epic/create-intent-subscribe";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
@@ -9691,6 +9692,16 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
           contract: epicListTasksV112,
           upgradeFromPreviousVersion: epicListTasksUpgradeV111ToV112,
         },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "epic.openAssistant": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicOpenAssistantV10, upgradeFromPreviousVersion: null },
       },
       downgradePathsFromLatest: {},
     },

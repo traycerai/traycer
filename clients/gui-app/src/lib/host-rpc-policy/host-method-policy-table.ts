@@ -1200,6 +1200,12 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.getTaskContexts": { ...LATEST_SCHEDULING, poll: null },
   // Creating an epic persists a new collaboration root.
   "epic.create": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  // The first open creates the person's assistant task.
+  "epic.openAssistant": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Batch deletion permanently removes the selected epics.
   "epic.batchDelete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Preparing folders persists their repo-to-workspace mappings.

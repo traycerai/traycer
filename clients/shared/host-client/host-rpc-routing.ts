@@ -876,6 +876,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.mentionSpecs": "target-host",
   "epic.mentionStories": "target-host",
   "epic.mentionTickets": "target-host",
+  "epic.openAssistant": "target-host",
   "epic.prepareArtifactImage": "addressed-peer",
   "epic.readArtifactObject": "addressed-peer",
   "epic.readChatAttachment": "target-host-live-pool-at-rest",
