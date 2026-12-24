@@ -182,6 +182,7 @@ vi.mock(
   }),
 );
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
+  useRegisteredHostEnvironmentAnswers: () => mocks.registeredStatuses,
   useRegisteredHostEnvironmentStatuses: () => ({
     statuses: mocks.registeredStatuses,
     failedHostIds: new Set(),
