@@ -4,7 +4,9 @@ import {
   connectorInstallListResponseReaderSchema,
   connectorInstallProvidersResponseSchema,
   connectorInstallProvidersResponseReaderSchema,
+  connectorInstallStatusSchema,
   connectorInstallSummarySchema,
+  connectorServiceConnection,
   environmentConnectorSummarySchema,
   environmentConnectorsResponseSchema,
   environmentConnectorsResponseReaderSchema,
@@ -969,6 +971,80 @@ describe("the actions a GitHub account offers", () => {
     "offers $actions for $status with $statusReason",
     ({ status, statusReason, actions }) => {
       expect(githubAccountActions(status, statusReason)).toEqual(actions);
+    },
+  );
+});
+
+describe("how much of a service is connected", () => {
+  const toolsStatuses = environmentConnectorSummarySchema.options[0].shape.tools
+    .unwrap()
+    .options.map((option) => option.shape.status.value);
+  const table = [
+    { tools: null, events: "connected", expected: "connected" },
+    { tools: null, events: "awaiting_approval", expected: "partly_connected" },
+    { tools: null, events: "disconnected", expected: "not_connected" },
+    { tools: "connected", events: null, expected: "connected" },
+    { tools: "connected", events: "connected", expected: "connected" },
+    {
+      tools: "connected",
+      events: "awaiting_approval",
+      expected: "partly_connected",
+    },
+    {
+      tools: "connected",
+      events: "disconnected",
+      expected: "partly_connected",
+    },
+    { tools: "disconnected", events: null, expected: "not_connected" },
+    {
+      tools: "disconnected",
+      events: "connected",
+      expected: "partly_connected",
+    },
+    {
+      tools: "disconnected",
+      events: "awaiting_approval",
+      expected: "partly_connected",
+    },
+    {
+      tools: "disconnected",
+      events: "disconnected",
+      expected: "not_connected",
+    },
+  ] as const;
+
+  it("decides every pair of part statuses the schema allows", () => {
+    // A part that is not offered is null; a service offers at least one.
+    const pairs = [null, ...toolsStatuses].flatMap((tools) =>
+      [null, ...connectorInstallStatusSchema.options].flatMap((events) =>
+        tools === null && events === null ? [] : [`${tools}/${events}`],
+      ),
+    );
+    expect(table.map((row) => `${row.tools}/${row.events}`).sort()).toEqual(
+      pairs.sort(),
+    );
+  });
+
+  it.each(table)(
+    "reads tools $tools with events $events as $expected",
+    ({ tools, events, expected }) => {
+      const summary = environmentConnectorSummarySchema.parse({
+        catalogueId: "slack",
+        tools:
+          tools === null ? null : { status: tools, serverId: MCP_SERVER_ID },
+        events:
+          events === null
+            ? null
+            : {
+                status: events,
+                installs: [{ ...slackInstall, status: events }],
+              },
+        actionSnapshot: {
+          tools: toolsSnapshot,
+          install: events === null ? null : installSnapshot,
+        },
+      });
+      expect(connectorServiceConnection(summary)).toBe(expected);
     },
   );
 });

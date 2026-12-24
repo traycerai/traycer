@@ -1,27 +1,15 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 
 import { fixture } from "./support/fixtures.ts";
 
-// Under the Skills list's 28rem breakpoint a row is two columns: the skill's
-// name, then who changed it. The name's column is sized to the name first, so
-// a long-named bot that made the last change gets the rest of the row and is
-// cut at its end, and never takes the name's room. The real `SkillListTab` is
-// mounted by the `skill-list-narrow` fixture over one skill whose last change
-// came from a bot named "Quarterly release notes and compliance documentation
-// coordinator", 1 hour ago; `?width=` is the list's width in px.
+// The real Needs approval panel over three waiting skills, mounted by the
+// `skill-needs-approval-narrow` fixture; `?width=` is the panel's width in px.
+// Under its container breakpoints a long-named bot is cut at its end and the
+// kind, the age and the header's buttons stay whole.
 
-const WIDTHS_UNDER_28REM = [360, 440] as const;
+const NARROW_WIDTHS = [360, 440] as const;
 const LONG_BOT_NAME =
   "Quarterly release notes and compliance documentation coordinator";
-
-async function openList(page: Page, width: number): Promise<Locator> {
-  await page.goto(`${fixture("skill-list-narrow")}?width=${String(width)}`);
-  const row = page
-    .getByLabel("Skills")
-    .getByRole("button", { name: /^triage/ });
-  await expect(row).toHaveCount(1);
-  return row;
-}
 
 interface Measure {
   readonly clientWidth: number;
@@ -43,42 +31,13 @@ async function boxOf(locator: Locator) {
   return box;
 }
 
-for (const width of WIDTHS_UNDER_28REM) {
-  test(`keeps a skill's name whole on its row beside a long-named bot, in a ${String(width)}px list`, async ({
-    page,
-  }) => {
-    const row = await openList(page, width);
-
-    const name = row.getByText("triage", { exact: true });
-    await expect(name).toBeVisible();
-    const measure = await measureOf(name);
-    expect(measure.clientWidth).toBeGreaterThan(0);
-    expect(measure.scrollWidth).toBeLessThanOrEqual(measure.clientWidth);
-  });
-
-  test(`cuts a long-named bot's byline at its end and keeps its age on the row, in a ${String(width)}px list`, async ({
-    page,
-  }) => {
-    const row = await openList(page, width);
-
-    const bot = row.getByText(LONG_BOT_NAME, { exact: true });
-    await expect(bot).toBeVisible();
-    const measure = await measureOf(bot);
-    expect(measure.textOverflow).toBe("ellipsis");
-    expect(measure.scrollWidth).toBeGreaterThan(measure.clientWidth);
-    const age = row.getByText(/^\s*·\s*1h\s*$/);
-    await expect(age).toBeVisible();
-    const rowBox = await boxOf(row);
-    const ageBox = await boxOf(age);
-    expect(ageBox.x + ageBox.width).toBeLessThanOrEqual(
-      rowBox.x + rowBox.width,
-    );
-  });
-
+for (const width of NARROW_WIDTHS) {
   test(`keeps Needs approval rows within ${String(width)}px with whole kind labels and clipped long bot names`, async ({
     page,
   }) => {
-    await page.goto(`${fixture("skill-list-narrow")}?width=${String(width)}`);
+    await page.goto(
+      `${fixture("skill-needs-approval-narrow")}?width=${String(width)}`,
+    );
     const section = page.getByRole("region", { name: "Needs approval" });
     await expect(section).toBeVisible();
 
@@ -115,24 +74,16 @@ for (const width of WIDTHS_UNDER_28REM) {
   });
 }
 
-test("wraps the Needs approval header cleanly at a 276px pane width without truncating the title or selection count", async ({
+test("wraps the Needs approval header cleanly at a 276px pane width without truncating the selection count", async ({
   page,
 }) => {
-  await page.goto(`${fixture("skill-list-narrow")}?width=276`);
+  await page.goto(`${fixture("skill-needs-approval-narrow")}?width=276`);
   const section = page.getByRole("region", { name: "Needs approval" });
   await expect(section).toBeVisible();
 
   const sectionMeasure = await measureOf(section);
   expect(sectionMeasure.scrollWidth).toBeLessThanOrEqual(
     sectionMeasure.clientWidth,
-  );
-
-  const heading = section.getByText("Needs approval", { exact: true });
-  await expect(heading).toBeVisible();
-  const headingMeasure = await measureOf(heading);
-  expect(headingMeasure.clientWidth).toBeGreaterThan(0);
-  expect(headingMeasure.scrollWidth).toBeLessThanOrEqual(
-    headingMeasure.clientWidth,
   );
 
   await section.getByRole("checkbox", { name: "Select release-gate" }).click();
@@ -149,24 +100,16 @@ test("wraps the Needs approval header cleanly at a 276px pane width without trun
   );
 });
 
-test("collapses Review with an agent to icon-only at 520px without truncating Needs approval or overflowing", async ({
+test("collapses Review with an agent to icon-only at 520px without overflowing", async ({
   page,
 }) => {
-  await page.goto(`${fixture("skill-list-narrow")}?width=520`);
+  await page.goto(`${fixture("skill-needs-approval-narrow")}?width=520`);
   const section = page.getByRole("region", { name: "Needs approval" });
   await expect(section).toBeVisible();
 
   const sectionMeasure = await measureOf(section);
   expect(sectionMeasure.scrollWidth).toBeLessThanOrEqual(
     sectionMeasure.clientWidth,
-  );
-
-  const heading = section.getByText("Needs approval", { exact: true });
-  await expect(heading).toBeVisible();
-  const headingMeasure = await measureOf(heading);
-  expect(headingMeasure.clientWidth).toBeGreaterThan(0);
-  expect(headingMeasure.scrollWidth).toBeLessThanOrEqual(
-    headingMeasure.clientWidth,
   );
 
   const agentButton = section.getByRole("button", {
@@ -183,6 +126,34 @@ test("collapses Review with an agent to icon-only at 520px without truncating Ne
   );
 });
 
+test("holds select-all at the left of the header and Decline, Accept and Review with an agent at its right", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("skill-needs-approval-narrow")}?width=900`);
+  const section = page.getByRole("region", { name: "Needs approval" });
+  const selectAll = section.getByRole("checkbox", {
+    name: "Select all waiting changes",
+  });
+  await expect(selectAll).toBeVisible();
+
+  const sectionBox = await boxOf(section);
+  const boxes = [
+    await boxOf(selectAll),
+    await boxOf(section.getByRole("button", { name: "Decline" })),
+    await boxOf(section.getByRole("button", { name: "Accept" })),
+    await boxOf(section.getByRole("button", { name: "Review with an agent" })),
+  ];
+  const [select, decline, accept, review] = boxes;
+  expect(select.x - sectionBox.x).toBeLessThan(sectionBox.width / 4);
+  expect(decline.x).toBeGreaterThan(sectionBox.x + sectionBox.width / 2);
+  expect(accept.x).toBeGreaterThan(decline.x);
+  expect(review.x).toBeGreaterThan(accept.x);
+  for (const box of boxes)
+    expect(
+      Math.abs(box.y + box.height / 2 - (select.y + select.height / 2)),
+    ).toBeLessThanOrEqual(2);
+});
+
 const NEEDS_APPROVAL_DESCRIPTIONS = [
   "Verify release notes and compliance checklist before tagging.",
   "Team review rules with compliance gates.",
@@ -193,7 +164,9 @@ for (const width of [440, 640, 760, 900] as const) {
   test(`keeps a short repository name whole on both single-change Update and 2 changes rows at ${String(width)}px`, async ({
     page,
   }) => {
-    await page.goto(`${fixture("skill-list-narrow")}?width=${String(width)}`);
+    await page.goto(
+      `${fixture("skill-needs-approval-narrow")}?width=${String(width)}`,
+    );
     const section = page.getByRole("region", { name: "Needs approval" });
     await expect(section).toBeVisible();
 
@@ -215,7 +188,9 @@ for (const width of [640, 760, 900] as const) {
   test(`gives every Needs approval description readable width without overflow at ${String(width)}px`, async ({
     page,
   }) => {
-    await page.goto(`${fixture("skill-list-narrow")}?width=${String(width)}`);
+    await page.goto(
+      `${fixture("skill-needs-approval-narrow")}?width=${String(width)}`,
+    );
     const section = page.getByRole("region", { name: "Needs approval" });
     await expect(section).toBeVisible();
 

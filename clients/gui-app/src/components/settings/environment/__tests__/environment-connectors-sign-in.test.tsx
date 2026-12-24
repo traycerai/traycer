@@ -56,6 +56,10 @@ import {
   confirmDisconnect,
 } from "./environment-connectors-support";
 import {
+  headingOver,
+  rowActions,
+} from "./environment-connectors-plain-row-support";
+import {
   WIRE_LAUNCH_NONCE,
   WIRE_PHASE_ID,
   connectorReturnSteps,
@@ -356,11 +360,10 @@ describe("Unified catalogue service rows", () => {
         throw new Error("The selected catalogue server row was not rendered.");
       const customRow = serverRow("Work Linear custom");
 
-      expect(
-        within(selectedListItem).getByRole("button", {
-          name: connected ? "Disconnect" : "Connect",
-        }),
-      ).toBeTruthy();
+      expect(rowActions(selectedListItem)).toEqual(
+        connected ? ["Disconnect"] : ["Reconnect", "Disconnect"],
+      );
+      expect(headingOver(selectedListItem).startsWith("Connected")).toBe(true);
       if (connected) {
         expect(
           within(selectedListItem).getByText("Connected", { exact: true }),
@@ -923,6 +926,9 @@ describe("Connector sign-in", () => {
     });
   });
 
+  // A server with no service row whose stored sign-in is unusable stays under
+  // Available: Connect, and a small Disconnect that clears the sign-in at once.
+  // The page's rules against that pair judge a row by its service; it has none.
   it("offers Connect and Disconnect for a legacy OAuth row without a relay PAT", async () => {
     negotiateMethods(ALL_METHODS);
     const declaration = declaredServer({

@@ -44,7 +44,6 @@ import {
 } from "@/stores/notifications/skill-review-requests-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import {
   resetSettingsOpenIntentForTests,
@@ -2343,7 +2342,6 @@ describe("NotificationsPopover feed controls (T05)", () => {
 
     describe("on a changed-without-approval line", () => {
       afterEach(() => {
-        useSkillsPickStore.setState({ pick: null });
         useSettingsEnvironmentPickStore.setState({ pick: null });
         resetSettingsOpenIntentForTests();
       });
@@ -2866,7 +2864,6 @@ describe("NotificationsPopover feed controls (T05)", () => {
 
     afterEach(() => {
       setSystemTabModalApi(null);
-      useSkillsPickStore.setState({ pick: null });
       useSettingsEnvironmentPickStore.setState({ pick: null });
       resetSettingsOpenIntentForTests();
     });
@@ -2874,14 +2871,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
     it.each([
       {
         request: waitingSkillRequest("notes", "Notes"),
-        skillsPick: {
-          kind: "environment",
-          environment: {
-            environmentId: "env-team",
-            name: "Acme",
-            personal: false,
-          },
-        },
+        shownIn: "Acme",
         environmentPick: { kind: "team", environmentId: "env-team" },
       },
       {
@@ -2891,19 +2881,12 @@ describe("NotificationsPopover feed controls (T05)", () => {
           environmentId: "env-personal",
           environmentName: "Personal",
         },
-        skillsPick: {
-          kind: "environment",
-          environment: {
-            environmentId: "env-personal",
-            name: "Personal",
-            personal: true,
-          },
-        },
+        shownIn: "Personal",
         environmentPick: { kind: "personal" },
       },
     ])(
-      "opens Settings on Skills for $skillsPick.environment.name, the environment the change waits in",
-      async ({ request, skillsPick, environmentPick }) => {
+      "opens Settings on Skills for $shownIn, the environment the change waits in",
+      async ({ request, environmentPick }) => {
         useSkillReviewRequestsStore.setState({
           userId: "user-a",
           requests: [request],
@@ -2915,7 +2898,6 @@ describe("NotificationsPopover feed controls (T05)", () => {
         expect(settings.openSettings).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ section: "skills" }),
         );
-        expect(useSkillsPickStore.getState().pick).toEqual(skillsPick);
         expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
           environmentPick,
         );
@@ -2959,14 +2941,6 @@ describe("NotificationsPopover feed controls (T05)", () => {
       expect(settings.openSettings).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ section: "skills" }),
       );
-      expect(useSkillsPickStore.getState().pick).toEqual({
-        kind: "environment",
-        environment: {
-          environmentId: "env-team",
-          name: "Acme",
-          personal: false,
-        },
-      });
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
         kind: "team",
         environmentId: "env-team",

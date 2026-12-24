@@ -15,6 +15,7 @@ const TARGET = {
   fork: null,
   anchorTitle: null,
   anchorText: null,
+  startMessage: null,
 } as const;
 
 async function loadStore(): Promise<
