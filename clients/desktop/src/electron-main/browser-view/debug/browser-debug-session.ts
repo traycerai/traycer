@@ -379,7 +379,6 @@ export class BrowserDebugSession {
     this.touchZoom.navigationStarted();
     this.touchGestures.navigationStarted();
     this.zoomedDrag.navigationStarted();
-    this.touchFrames.navigationStarted();
   }
 
   /** The tab shows another document, and none of its embedded pages is left. */
@@ -1088,53 +1087,6 @@ export class BrowserDebugSession {
     };
     // The command itself: a long press knows its finger's start by it.
     const rawTouchInput: DesktopTouchInput = command;
-    // Asked without a pause before the next step is held, so none gets past it.
-    let heldWent = this.touchFrames.whenHeldWent(rawTouchInput);
-    while (heldWent !== null) {
-      await heldWent;
-      heldWent = this.touchFrames.whenHeldWent(rawTouchInput);
-    }
-    const ahead = this.touchFrames.stepAhead(
-      rawTouchInput,
-      command.timestamp,
-      // On a zoomed page the drag asks the page itself.
-      !this.zoomedDrag.hasFinger(),
-    );
-    if (ahead !== null) {
-      const aheadCommand = {
-        ...command,
-        touchPoints: [ahead.point],
-        timestamp: ahead.seconds,
-      };
-      // Not waited for: a busy page takes its time to answer the step itself.
-      void this.dispatchAimedTouch(
-        route,
-        aheadCommand,
-        method,
-        params,
-        issuedAt,
-        around,
-        refusal,
-      )
-        .catch(() => undefined)
-        .finally(() => this.touchFrames.noteWent(aheadCommand));
-      const goesOn = await this.touchFrames.whenEmbedAnswered();
-      try {
-        ensureSendable();
-        if (!goesOn) throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
-        return await this.dispatchAimedTouch(
-          route,
-          command,
-          method,
-          params,
-          issuedAt,
-          around,
-          refusal,
-        );
-      } finally {
-        this.touchFrames.noteWent(rawTouchInput);
-      }
-    }
     const owedPlace = await this.zoomedDrag.placeOwedBefore(rawTouchInput);
     // Without it the step itself still goes: a lift left out keeps the finger.
     if (owedPlace !== null && this.touchFrames.hasActiveContacts())
@@ -1194,14 +1146,6 @@ export class BrowserDebugSession {
           appliedDensityScale,
         );
         plan.commit();
-        if (plan.previousContactCount === 0)
-          this.touchFrames.noteShownScale(
-            // As for the zoomed drag, the density scale is divided by the zoom.
-            guestScale *
-              appliedDensityScale *
-              this.embedZoom() *
-              plan.pageScale,
-          );
         return this.touchFrames
           .whileUnanswered(plan.sessionId, () => {
             const answers = this.touchFrames
@@ -1220,7 +1164,6 @@ export class BrowserDebugSession {
                 ),
               );
             const sent = Promise.all(answers);
-            this.touchFrames.noteWent(rawTouchInput);
             if (touchInput.type === "touchStart")
               this.balanceFingerCount(plan, mappedPoints[0]);
             return this.untilDocumentEnds(sent, plan.sessionId);
