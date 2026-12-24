@@ -1339,6 +1339,41 @@ describe("Activity's runs of saves", () => {
 
   it.each([
     {
+      whose: "two people of one name",
+      later: "https://example.invalid/alex-two.png",
+      says: ["Edited", "Edited"],
+    },
+    {
+      whose: "one person",
+      later: "https://example.invalid/alex-one.png",
+      says: ["Edited 2 times"],
+    },
+  ])(
+    "joins the saves under one name only where the picture is the same: $whose",
+    async ({ later, says }) => {
+      const alex = (avatarUrl: string) => ({ ...byPerson("Alex"), avatarUrl });
+      const table = await openSeenActivity(new SkillStoreShell(), {
+        skills: [
+          activitySkill({
+            skillId: "notes",
+            changes: [
+              activityChange({ at: today(11, 10), by: alex(later) }),
+              activityChange({
+                at: today(11, 0),
+                by: alex("https://example.invalid/alex-one.png"),
+              }),
+            ],
+          }),
+        ],
+        decisions: [],
+      });
+
+      expect(happenedIn(table)).toEqual(says);
+    },
+  );
+
+  it.each([
+    {
       what: "a repository's updates",
       by: bySource("acme/skills"),
       says: "Updated from acme/skills",
