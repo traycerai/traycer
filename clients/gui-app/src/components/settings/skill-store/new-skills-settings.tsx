@@ -438,7 +438,12 @@ function FolderField({
         onChange={(event) => props.onType(event.target.value)}
         onBlur={(event) => {
           // Still the active element, it lost the keyboard to another window.
-          if (document.activeElement !== event.currentTarget) props.onSave();
+          if (document.activeElement === event.currentTarget) return;
+          // A field that goes while nothing has the keyboard gives it to the
+          // whole window, so what comes next has it first.
+          if (event.relatedTarget instanceof HTMLElement)
+            event.relatedTarget.focus();
+          props.onSave();
         }}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
