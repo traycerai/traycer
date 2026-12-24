@@ -625,6 +625,16 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason: "The host ids of the active remote sessions, derived from them",
   },
+  "shared/host-transport/remote/active-remote-sessions.ts::lastReadyHostIds": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The last set `readyRemoteSessionHostIds` returned, compared with a fresh walk over the sessions on every read and returned only when equal to it",
+  },
+  "shared/host-transport/remote/active-remote-sessions.ts::ready": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The host ids with a ready remote session, derived from the sessions on every read",
+  },
   "shared/host-transport/remote/dial-initiator.ts::noted": {
     class: "NOT-AN-ANSWER",
     reason:

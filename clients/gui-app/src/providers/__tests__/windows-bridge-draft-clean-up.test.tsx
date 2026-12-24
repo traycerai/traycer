@@ -220,6 +220,10 @@ async function isSaved(id: string): Promise<boolean> {
   return draft !== undefined;
 }
 
+function servedTasks(window: RestoredWindow): string[] {
+  return window.served().epicTabs.map(({ epicId }) => epicId);
+}
+
 function shownDrafts(): string[] {
   return Object.values(canvas.useEpicCanvasStore.getState().canvasByTabId)
     .flatMap((shown) => Object.values(shown?.tilesByInstanceId ?? {}))
@@ -301,7 +305,7 @@ describe("an unsent new chat when its window starts again", () => {
     expect(await isSaved(open)).toBe(true);
   });
 
-  it("keeps every word while main cannot serve the account's saved tabs", async () => {
+  it("keeps its words and its task when main reads its index only after the start", async () => {
     const open = await unsentChat(TASK);
     const window = await openWindow(
       { [support.RESTORED_WINDOW]: await savedWithDraft(TASK, open) },
@@ -312,18 +316,42 @@ describe("an unsent new chat when its window starts again", () => {
     support.signIn();
     await window.firstLoadDone();
     await window.accountAgreed();
-    // Main takes a task opened now only from a window admitted to the account.
+    await waitFor(() => {
+      expect(shownDrafts()).toEqual([open]);
+    });
+    await act(window.letIndexBeRead);
     act(() => {
       canvas.useEpicCanvasStore.getState().openEpicTab("epic-new", "New task");
     });
     await waitFor(() => {
-      expect(window.served().epicTabs.map((tab) => tab.epicId)).toEqual([
-        "epic-new",
-      ]);
+      expect(servedTasks(window)).toEqual([TASK, "epic-new"]);
     });
 
-    expect(window.ownershipReads()).toBe(0);
     expect(await isSaved(open)).toBe(true);
+  });
+
+  it("keeps the words of a task in another window while main cannot read its index", async () => {
+    const open = await unsentChat(TASK);
+    const elsewhere = await unsentChat("epic-elsewhere");
+    const window = await openWindow(
+      {
+        [support.RESTORED_WINDOW]: await savedWithDraft(TASK, open),
+        [OTHER_WINDOW]: await savedWithDraft("epic-elsewhere", elsewhere),
+      },
+      false,
+    );
+
+    window.start();
+    support.signIn();
+    await window.firstLoadDone();
+    await window.accountAgreed();
+    await drafts.sweepClosedChatDrafts(
+      support.RESTORED_ACCOUNT,
+      new Set([open]),
+    );
+
+    expect(await isSaved(open)).toBe(true);
+    expect(await isSaved(elsewhere)).toBe(true);
   });
 
   it("keeps the words of a task that now sits in another window", async () => {
@@ -437,5 +465,74 @@ describe("the same start, for what the clean-up is for and what it is not", () =
       HISTORY,
       SETTINGS,
     ]);
+  });
+});
+
+describe("a start-page draft main still holds back when the window starts", () => {
+  it("joins what the person did meanwhile: a task closed, one opened, words typed", async () => {
+    const { useLandingDraftStore } =
+      await import("@/stores/home/landing-draft-store");
+    const saved = await savedWithDraft(TASK, await unsentChat(TASK));
+    const window = await openWindow(
+      {
+        [support.RESTORED_WINDOW]: {
+          ...saved,
+          neutralActiveRoute: saved.activeRoute ?? null,
+          activeRoute: "/draft/draft-held",
+          activeLandingDraftId: "draft-held",
+          landingDrafts: [
+            {
+              id: "draft-held",
+              content: TYPED_LATER,
+              selection: null,
+              lastTouchedAt: 1,
+              settings: null,
+              workspace: null,
+              closed: null,
+            },
+          ],
+        },
+      },
+      false,
+    );
+
+    window.start();
+    support.signIn();
+    await window.firstLoadDone();
+    await window.accountAgreed();
+    await waitFor(() => {
+      expect(servedTasks(window)).toEqual([TASK]);
+      expect(support.openTasks()).toHaveLength(1);
+    });
+    const store = canvas.useEpicCanvasStore;
+    let typed = "";
+    act(() => {
+      const [restoredTask] = support.openTasks();
+      store.getState().openEpicTab("epic-new", "New task");
+      store.getState().closeTab(restoredTask);
+      typed = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(typed, TYPED_LATER, null);
+    });
+    await waitFor(() => {
+      expect(servedTasks(window)).toEqual(["epic-new"]);
+    });
+    await act(window.letIndexBeRead);
+
+    await waitFor(() => {
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.map(({ id, content }) => ({ id, content })),
+      ).toEqual(
+        expect.arrayContaining([
+          { id: "draft-held", content: TYPED_LATER },
+          { id: typed, content: TYPED_LATER },
+        ]),
+      );
+    });
+    expect(servedTasks(window)).toEqual(["epic-new"]);
+    expect(
+      support.openTasks().map((id) => store.getState().tabsById[id]?.epicId),
+    ).toEqual(["epic-new"]);
   });
 });

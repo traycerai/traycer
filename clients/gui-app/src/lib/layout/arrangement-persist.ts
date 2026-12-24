@@ -8,6 +8,7 @@ import {
   DEFAULT_DOCK_ORDER,
   DEFAULT_TOOLBAR_LEFT,
   DEFAULT_TOOLBAR_RIGHT,
+  TASK_TITLE_ACTION_IDS,
   TOOLBAR_REGION_IDS,
   USAGE_PROVIDER_IDS,
   type BarHost,
@@ -18,6 +19,7 @@ import {
   type StatusBarProviderLimitSelection,
   type ReadingWidth,
   type TaskTabLayout,
+  type TaskTitleActionId,
   WIDE_READING_WIDTH_MAX_PX,
   WIDE_READING_WIDTH_MIN_PX,
   type StatusBarShownProfiles,
@@ -148,6 +150,7 @@ const ARRANGEMENT_FIELDS: ReadonlyArray<keyof LayoutArrangement> = [
   "tabStripPlacement",
   "sidebarSide",
   "sidebarStartCollapsed",
+  "taskTitleActions",
   "taskTabLayout",
   "readingWidth",
   "wideReadingWidthPx",
@@ -244,6 +247,7 @@ export function resolvePersistedArrangement(value: unknown): LayoutArrangement {
       typeof stored.sidebarStartCollapsed === "boolean"
         ? stored.sidebarStartCollapsed
         : DEFAULT_ARRANGEMENT.sidebarStartCollapsed,
+    taskTitleActions: persistedTaskTitleActions(stored.taskTitleActions),
     taskTabLayout: persistedTaskTabLayout(
       stored.taskTabLayout,
       DEFAULT_ARRANGEMENT.taskTabLayout,
@@ -365,6 +369,14 @@ function persistedProviderIds(
     const parsed = rateLimitCapableProviderIdSchema.safeParse(entry);
     return parsed.success ? [parsed.data] : [];
   });
+}
+
+/** The stored actions this build knows, once each and in the menu's order. */
+function persistedTaskTitleActions(
+  value: unknown,
+): ReadonlyArray<TaskTitleActionId> {
+  if (!Array.isArray(value)) return DEFAULT_ARRANGEMENT.taskTitleActions;
+  return TASK_TITLE_ACTION_IDS.filter((id) => value.includes(id));
 }
 
 /** Opaque window keys: only non-strings and duplicates can be judged here. */

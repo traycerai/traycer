@@ -52,8 +52,9 @@ import {
   setRegionShown,
   toggleHiddenProvider,
 } from "@/components/layout-editor/layout-gestures";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { LAYOUT_MEMBERS } from "@/components/settings/panels/layout-settings.definitions";
 import {
+  setTaskTitleAction,
   writeArrangement,
   writeArrangementField,
 } from "@/lib/layout/arrangement-gestures";
@@ -66,6 +67,7 @@ import {
   railPanelToStackBelow,
   removeRailDivider,
   stackRailPanelWithBelow,
+  TASK_TITLE_ACTION_IDS,
   toggleStatusBarSurface,
   unstackRail,
   unstackRailPanel,
@@ -75,6 +77,7 @@ import {
   type OrderGroupId,
 } from "@/lib/layout/layout-arrangement";
 import { resetLayout } from "@/lib/layout/layout-diff";
+import { TASK_TITLE_ACTIONS } from "@/lib/layout/task-title-actions";
 import {
   effectiveLayoutValues,
   LAYOUT_PRESET_IDS,
@@ -1442,7 +1445,7 @@ function resourceReadingsEntries(
   context: LayoutFormContext,
   given: ReadonlyArray<SweepStep>,
 ): ReadonlyArray<SweepEntry> {
-  const label = LAYOUT.definitions.resourceReadings.label;
+  const label = LAYOUT_MEMBERS.resourceReadings.label;
   const on = context.values.resourceMonitor.agentRows;
   return [
     {
@@ -1470,7 +1473,7 @@ function toolbarStyleEntries(
   context: LayoutFormContext,
   given: ReadonlyArray<SweepStep>,
 ): ReadonlyArray<SweepEntry> {
-  const label = LAYOUT.definitions.toolbarStyle.label;
+  const label = LAYOUT_MEMBERS.toolbarStyle.label;
   return TOOLBAR_STYLE_EXAMPLES.filter(
     (example) =>
       example.patch.toolbarStyle !== context.values.model.toolbarStyle,
@@ -1498,7 +1501,7 @@ function sidebarStartCollapsedEntries(
   context: LayoutFormContext,
   given: ReadonlyArray<SweepStep>,
 ): ReadonlyArray<SweepEntry> {
-  const label = LAYOUT.definitions.sidebarStartCollapsed.label;
+  const label = LAYOUT_MEMBERS.sidebarStartCollapsed.label;
   return [
     {
       id: "surface-row:sidebarStartCollapsed",
@@ -1519,11 +1522,36 @@ function sidebarStartCollapsedEntries(
   ];
 }
 
+/** The buttons by the task title: each of the menu's actions ticked on its own. */
+function taskTitleActionEntries(
+  arrangement: LayoutArrangement,
+  given: ReadonlyArray<SweepStep>,
+): ReadonlyArray<SweepEntry> {
+  return TASK_TITLE_ACTION_IDS.map((id) => {
+    const { label } = TASK_TITLE_ACTIONS[id];
+    const shown = arrangement.taskTitleActions.includes(id);
+    return {
+      id: `surface-row:taskTitleActions:${id}`,
+      source: "surface-row",
+      mirrors: null,
+      given,
+      write: {
+        label: `${LAYOUT_MEMBERS.taskTitleActions.label}: ${label} ${shown ? "off" : "on"}`,
+        run: () => {
+          setTaskTitleAction(id, !shown);
+        },
+      },
+      covers: ["definition:taskTitleActions", "arrangement:taskTitleActions"],
+      controls: [checkControl(NO_ROW, label)],
+    };
+  });
+}
+
 function mobileFooterEntries(
   context: LayoutFormContext,
   given: ReadonlyArray<SweepStep>,
 ): ReadonlyArray<SweepEntry> {
-  const label = LAYOUT.definitions.mobileFooter.label;
+  const label = LAYOUT_MEMBERS.mobileFooter.label;
   return [
     {
       id: "surface-row:mobileFooter",
@@ -1594,6 +1622,8 @@ function areaRowEntries(
       return sidebarSideEntries(arrangement, given);
     case "sidebarStartCollapsed":
       return sidebarStartCollapsedEntries(context, given);
+    case "taskTitleActions":
+      return taskTitleActionEntries(arrangement, given);
     case "resourceReadings":
       return resourceReadingsEntries(context, given);
     case "readingWidth":

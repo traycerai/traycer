@@ -39,7 +39,7 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import { navigateToSettingsAnchor } from "@/lib/settings-navigation";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { DefaultViewToggle } from "@/components/courier/courier-detailed-view-toggle";
 import { ComposerRowLead } from "@/components/home/composer/composer-workspace-mode-row";
@@ -423,7 +423,6 @@ function useComposerFocusPoint(
  * reach the same panel through the drawer.
  */
 function CustomizeStartPageButton() {
-  const { openSettings } = useSystemTabModalActions();
   const isMobile = useIsMobileViewport();
   if (isMobile || isMobileApp()) return null;
   return (
@@ -439,22 +438,13 @@ function CustomizeStartPageButton() {
           size="icon"
           aria-label="Customize start page"
           onClick={() => {
-            // Appearance draws one area at a time and opens on Themes, so
-            // the start page's settings are asked for by name - the same
-            // request a settings search result makes.
-            useSettingsSearchStore
-              .getState()
-              .requestReveal(
-                "appearance",
-                APPEARANCE.definitions.startPage.anchor,
-              );
-            openSettings({
-              section: "appearance",
-              resetToGeneral: false,
-              tab: null,
-              draft: null,
-              hostId: null,
-            });
+            // The page opens on Theme, so the start page's first setting is
+            // asked for by name - the same request a settings search result
+            // makes.
+            navigateToSettingsAnchor(
+              "appearance",
+              APPEARANCE.definitions.wallpaper.anchor,
+            );
           }}
         >
           <Palette className="size-3.5" />

@@ -6,6 +6,7 @@ import {
   useMutationStateOf,
   selectMutationVariables,
 } from "@/hooks/use-mutation-state-of";
+import { SETTINGS_ROW_CHANGED } from "@/components/settings/appearance/appearance-changes";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
@@ -45,20 +46,11 @@ import {
 const ACCEPTED_TYPES = "image/png,image/jpeg,image/webp";
 
 /**
- * Viewport-capped rather than `w-full`: the gallery sits in a `SettingsRow`
- * control, which sizes to its content, and an `auto-fill` track list repeats
- * only once against an indefinite width - a full-width grid there would
- * collapse to a single column. A definite width is what gives `auto-fill` a
- * column count to compute.
- */
-const GALLERY_WIDTH = "w-[min(70vw,26rem)]";
-
-/**
- * The in-row gallery is three columns at `GALLERY_WIDTH`, so six slots is two
- * full rows. A catalog that fits shows every tile; a longer one shows the
- * first five and spends the sixth slot on a "View N more" tile that opens
- * the full catalog. Never five-plus-more for exactly six: that tile would be
- * taking the slot the sixth wallpaper could have had.
+ * Six slots fill whole lines of two and of three, the columns the in-row
+ * gallery has in a dialog. A catalog that fits shows every tile; a longer one
+ * shows the first five and spends the sixth slot on a "View N more" tile that
+ * opens the full catalog. Never five-plus-more for exactly six: that tile would
+ * be taking the slot the sixth wallpaper could have had.
  */
 const COMPACT_SLOTS = 6;
 const COMPACT_TILES = COMPACT_SLOTS - 1;
@@ -107,8 +99,8 @@ function usePendingCuratedId(): string | null {
 }
 
 /**
- * Settings > Appearance > Start page. Plain rows like every other group in the
- * panel; each one writes straight through to the settings store (autosave).
+ * Customization's Start page section. Plain rows like every other one on
+ * the page; each one writes straight through to the settings store (autosave).
  * There is no standalone preview card: the start page itself is the preview,
  * and the curated tiles render under the current effect so they preview it too.
  */
@@ -123,6 +115,16 @@ export function StartPageSettingsSection() {
   const setShowRecentHistory = useSettingsStore(
     (state) => state.setShowRecentHistory,
   );
+  const greetingChanged = useSettingsStore(SETTINGS_ROW_CHANGED.showGreeting);
+  const chooseGreeting = (next: boolean): void => {
+    trackSettingChanged("appearance", "showGreeting");
+    setShowGreeting(next);
+  };
+  const tasksChanged = useSettingsStore(SETTINGS_ROW_CHANGED.showRecentTasks);
+  const chooseTasks = (next: boolean): void => {
+    trackSettingChanged("appearance", "showRecentHistory");
+    setShowRecentHistory(next);
+  };
   const image = useStartPageWallpaperImage();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
@@ -269,24 +271,24 @@ export function StartPageSettingsSection() {
       <SettingsRow
         row={APPEARANCE.definitions.curatedWallpapers}
         control={
-          <div className="flex items-start gap-1.5">
-            <div className={GALLERY_WIDTH}>
-              <CuratedWallpaperGallery
-                {...gallery}
-                density="compact"
-                onViewAll={() => setCatalogOpen(true)}
-              />
-            </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Refresh wallpapers"
-              disabled={manifest.isFetching}
-              onClick={() => void manifest.refetch()}
-            >
-              <RefreshCw className="size-3.5" />
-            </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Refresh wallpapers"
+            disabled={manifest.isFetching}
+            onClick={() => void manifest.refetch()}
+          >
+            <RefreshCw className="size-3.5" />
+          </Button>
+        }
+        details={
+          <div className="pt-1 pb-1.5">
+            <CuratedWallpaperGallery
+              {...gallery}
+              density="compact"
+              onViewAll={() => setCatalogOpen(true)}
+            />
           </div>
         }
       />
@@ -350,7 +352,7 @@ export function StartPageSettingsSection() {
                     className={cn(
                       "rounded-sm px-3 py-1 text-ui-sm transition-colors",
                       wallpaper.style === style.id
-                        ? "bg-card text-foreground shadow-sm"
+                        ? "bg-foreground/8 text-foreground dark:bg-foreground/15"
                         : "text-muted-foreground hover:text-foreground",
                     )}
                   >
@@ -414,26 +416,34 @@ export function StartPageSettingsSection() {
 
       <SettingsRow
         row={APPEARANCE.definitions.showGreeting}
+        onRevert={
+          greetingChanged
+            ? () =>
+                chooseGreeting(useSettingsStore.getInitialState().showGreeting)
+            : undefined
+        }
         control={
           <Switch
             checked={showGreeting}
-            onCheckedChange={(next) => {
-              trackSettingChanged("appearance", "showGreeting");
-              setShowGreeting(next);
-            }}
+            onCheckedChange={chooseGreeting}
             aria-label="Show greeting"
           />
         }
       />
       <SettingsRow
         row={APPEARANCE.definitions.showRecentTasks}
+        onRevert={
+          tasksChanged
+            ? () =>
+                chooseTasks(
+                  useSettingsStore.getInitialState().showRecentHistory,
+                )
+            : undefined
+        }
         control={
           <Switch
             checked={showRecentHistory}
-            onCheckedChange={(next) => {
-              trackSettingChanged("appearance", "showRecentHistory");
-              setShowRecentHistory(next);
-            }}
+            onCheckedChange={chooseTasks}
             aria-label="Show tasks on the start page"
           />
         }
@@ -446,8 +456,10 @@ export function StartPageSettingsSection() {
 type GalleryDensity = "compact" | "full";
 
 const TILE_GRID: Record<GalleryDensity, string> = {
-  compact: "grid w-full grid-cols-[repeat(auto-fill,minmax(7rem,1fr))]",
-  full: "grid w-full grid-cols-[repeat(auto-fill,minmax(9rem,1fr))]",
+  // At 30% of the row or more a tile leaves room for three, never for four.
+  compact:
+    "grid w-full grid-cols-[repeat(auto-fill,minmax(max(7rem,30%),1fr))] gap-x-2 gap-y-3",
+  full: "grid w-full grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-2",
 };
 
 function CuratedWallpaperGallery(props: {
@@ -484,7 +496,7 @@ function CuratedWallpaperGallery(props: {
   }
   if (props.wallpapers === undefined) {
     return (
-      <div className={cn(grid, "gap-2")}>
+      <div className={grid}>
         {[0, 1, 2].map((slot) => (
           <Skeleton key={slot} className="aspect-[16/10] w-full" />
         ))}
@@ -507,7 +519,7 @@ function CuratedWallpaperGallery(props: {
     : props.wallpapers;
   const hidden = props.wallpapers.length - shown.length;
   return (
-    <div className={cn(grid, "gap-2")}>
+    <div className={grid}>
       {shown.map((entry) => (
         <CuratedWallpaperTile
           key={entry.id}

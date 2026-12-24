@@ -115,8 +115,16 @@ export function useLocalStoreRebindMutation(
         // host-scoped data is therefore REMOVED: nothing is looking at it, so
         // there is no flash, and its next observer fetches from the rebound
         // store. Active queries refetch in place through the invalidation.
+        //
+        // `inactive` also covers a query whose observers are all disabled: one
+        // a stream fills, such as an open pull request list. It is on screen,
+        // and the stream sends nothing new for a repair, so it is kept.
         const scope = hostQueryKeys.scope(context.hostId);
-        queryClient.removeQueries({ queryKey: scope, type: "inactive" });
+        queryClient.removeQueries({
+          queryKey: scope,
+          type: "inactive",
+          predicate: (query) => query.getObserversCount() === 0,
+        });
         void queryClient.invalidateQueries({ queryKey: scope });
       },
       // A refusal is a successful response arm with its own inline surface. A

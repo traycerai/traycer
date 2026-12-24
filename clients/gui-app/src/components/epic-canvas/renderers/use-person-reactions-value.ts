@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
 } from "react";
+import { toast } from "sonner";
 
 import { dropHeldPersonReactions } from "@/components/courier/courier-held-reactions";
 import {
@@ -42,6 +43,11 @@ export function usePersonReactionsValue(input: {
   readonly settings: ChatRunSettings | null;
   /** The right to write that a typed send needs. */
   readonly canSend: boolean;
+  /**
+   * Why the chat's agent can't start, as of the call, or `null` once it can. A
+   * reaction is still offered then: the press says why it was not sent.
+   */
+  readonly agentInstallRefusal: () => string | null;
   readonly chatActions: Pick<ChatActions, "sendMessage" | "queueCancel">;
   readonly queue: ChatSessionState["queue"];
 }): CourierReactionsValue {
@@ -52,6 +58,7 @@ export function usePersonReactionsValue(input: {
     hostId,
     settings,
     canSend,
+    agentInstallRefusal,
     chatActions,
     queue,
   } = input;
@@ -79,6 +86,11 @@ export function usePersonReactionsValue(input: {
       const press = latest.current;
       if (!canSend || viewerUserId === null || press.settings === null) return;
       if (!hostServesPersonReactions(hostId)) return;
+      const installing = agentInstallRefusal();
+      if (installing !== null) {
+        toast(installing);
+        return;
+      }
       const { activeTurn } = store.getState();
       press.chatActions.sendMessage({
         content: personReactionContent(reaction),
@@ -89,7 +101,7 @@ export function usePersonReactionsValue(input: {
         restore: null,
       });
     },
-    [canSend, hostId, store, viewerUserId],
+    [agentInstallRefusal, canSend, hostId, store, viewerUserId],
   );
   // A reaction is never held: one of the viewer's the host parks in a paused
   // queue (a Stop parks the person's queued prompts) is dropped, and its mark

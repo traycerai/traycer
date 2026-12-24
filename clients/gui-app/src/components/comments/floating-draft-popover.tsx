@@ -44,7 +44,10 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
-import { CommentComposer } from "./comment-composer";
+import {
+  CommentComposer,
+  type CommentComposerHandle,
+} from "./comment-composer";
 
 function permitsSubmit(allowed: boolean, canSubmit: () => boolean): boolean {
   return allowed && canSubmit();
@@ -134,6 +137,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   const setDraft = useCommentThreadsStore((s) => s.setDraft);
   const createThread = useCreateCommentThreadForClient(hostClient);
   const floatingRef = useRef<HTMLDialogElement | null>(null);
+  const composer = useRef<CommentComposerHandle | null>(null);
   const attachment = useEditorOverlayAttachment(editor);
   // This component retains the text when the portal unmounts. Keep its park
   // veto in place for the lifetime of that text.
@@ -427,9 +431,15 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         className={cn(
           "absolute top-0 left-0 z-50 m-0 w-[min(90vw,22rem)] rounded-md border border-border bg-popover p-2 text-popover-foreground shadow-lg outline-none",
         )}
+        // A press on a part of the box that is no control, such as its edge,
+        // focuses the box itself, where typing goes nowhere.
+        onFocus={(event) => {
+          if (event.target === event.currentTarget) composer.current?.focus();
+        }}
       >
         <CommentComposer
           key={ownedDraft.draftId}
+          ref={composer}
           epicId={epicId}
           hostClient={hostClient}
           initialContent={null}

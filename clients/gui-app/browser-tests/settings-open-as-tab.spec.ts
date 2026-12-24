@@ -176,13 +176,14 @@ test("History can be promoted to a tab and closed from the strip", async ({
   await page.goto(fixture("settings-open-as-tab"));
   await page.waitForFunction(() => window.__settingsOpenAsTab?.ready === true);
   await page.evaluate(() => window.__settingsOpenAsTab?.openHistory());
-  await page.getByRole("tab", { name: "Tasks" }).click();
   const historySearch = page.getByRole("searchbox", {
-    name: "Search by title, repo, branch, or PR",
+    name: "Search tasks and messages",
   });
   await historySearch.fill("compiler");
-  await page.getByRole("button", { name: "Filter" }).click();
-  await page.getByRole("checkbox", { name: "Mine" }).click();
+  const mine = page
+    .getByRole("complementary", { name: "Filters" })
+    .getByRole("button", { name: "Mine" });
+  await mine.click();
   await expect(
     page.getByTestId("system-tab-modal-promote-history"),
   ).toBeVisible();
@@ -199,28 +200,19 @@ test("History can be promoted to a tab and closed from the strip", async ({
   expect(historyState.search).toMatchObject({
     historyQuery: "compiler",
     historyOwnership: ["mine"],
-    historyScope: "tasks",
   });
   await expect(
     page.getByRole("searchbox", {
-      name: "Search by title, repo, branch, or PR",
+      name: "Search tasks and messages",
     }),
   ).toHaveValue("compiler");
-  await expect(page.getByRole("tab", { name: "Tasks" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
-  await page.getByRole("button", { name: "Filter" }).click();
-  await expect(page.getByRole("checkbox", { name: "Mine" })).toHaveAttribute(
-    "aria-checked",
-    "true",
-  );
+  await expect(mine).toHaveAttribute("aria-pressed", "true");
   await expect
     .poll(async () => (await settingsState(page)).history)
     .toMatchObject({ openedAsTab: true });
 
   const carriedSearch = page.getByRole("searchbox", {
-    name: "Search by title, repo, branch, or PR",
+    name: "Search tasks and messages",
   });
   await carriedSearch.fill("unsaved");
   await page.evaluate(() => window.__settingsOpenAsTab?.navigateToAlpha());
@@ -229,7 +221,7 @@ test("History can be promoted to a tab and closed from the strip", async ({
     .toBe("/epics/fixture-alpha/fixture-alpha");
   await row.click();
   const resumedSearch = page.getByRole("searchbox", {
-    name: "Search by title, repo, branch, or PR",
+    name: "Search tasks and messages",
   });
   await expect(resumedSearch).toHaveValue("unsaved");
   await resumedSearch.fill("changed");

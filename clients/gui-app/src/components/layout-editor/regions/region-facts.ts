@@ -119,14 +119,9 @@ export function regionWhere(
 
 /**
  * Whether a region's row has a display control at all: something to show,
- * hide or size. Model has none - the picker always draws (G6) - and Access has
- * none in the phone layout, whose composer draws it one way.
+ * hide or size. Model has none - the picker always draws (G6).
  */
-export function regionHasDisplayControl(
-  region: RegionId,
-  phoneLayout: boolean,
-): boolean {
-  if (region === "access" && phoneLayout) return false;
+export function regionHasDisplayControl(region: RegionId): boolean {
   const shape = PRESET_VALUES.default[region];
   return "shown" in shape || "size" in shape;
 }

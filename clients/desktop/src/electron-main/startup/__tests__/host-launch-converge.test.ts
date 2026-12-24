@@ -790,6 +790,7 @@ describe("runLaunchHostConvergeReconcile (fixup B1 + B2)", () => {
       isDev: false,
       preloadPath: "/tmp/preload.js",
       iconPath: "/tmp/icon.png",
+      dockIconPath: "/tmp/icon.png",
       authnBaseUrl: "https://auth.example.test",
     };
     const hooks = (

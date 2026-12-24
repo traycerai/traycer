@@ -194,7 +194,10 @@ import {
   useComposerRunSettingsStore,
 } from "@/stores/composer/composer-run-settings-store";
 import {
+  launchSettingsPending,
+  showsAnotherPick,
   withoutDefaultAccount,
+  type ComposerToolbarStore,
   type ComposerToolbarStoreState,
 } from "@/stores/composer/composer-toolbar-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -244,6 +247,7 @@ import {
 const EMPTY_STRINGS: ReadonlyArray<string> = [];
 const THREAD_FOLDERS_NEED_UPDATE_HINT =
   "Update Traycer on this computer to start a thread in other folders than its bot's.";
+const LOADING_MODELS_HINT = "Loading models…";
 /** What a thread's picker holds until its bot's folders are read. */
 const UNREAD_BOT_WORKSPACE = emptyLandingDraftWorkspaceSnapshot();
 const EMPTY_WORKSPACE_SOURCE: WorkspaceFoldersSource = {
@@ -1915,6 +1919,33 @@ function useDraftToolbar(input: {
   return { toolbarStore, bot, settingsPending, carriedSettingsPending };
 }
 
+/** What of the agent shown holds Send, and the reason to say. */
+function useShownAgentGate(input: {
+  readonly draft: ChatDraft;
+  readonly toolbarStore: ComposerToolbarStore;
+  readonly hostClient: HostClient<HostRpcRegistry> | null;
+  readonly settingsPending: boolean;
+  readonly active: boolean;
+}) {
+  const { draft, toolbarStore, hostClient, settingsPending, active } = input;
+  const harnessId = useStore(toolbarStore, (s) => s.selection.harnessId);
+  const listPending = useStore(toolbarStore, (s) =>
+    launchSettingsPending(s, !settingsPending),
+  );
+  // A message that already went out is sent again as it was.
+  const modelsPending = listPending && draft.submission === null;
+  const packGate = useProviderPackGateForClient(
+    hostClient,
+    settingsPending ? null : harnessId,
+    active,
+  );
+  return {
+    modelsPending,
+    packBlocked: packGate.blocked,
+    hint: packGate.hint ?? (modelsPending ? LOADING_MODELS_HINT : null),
+  };
+}
+
 interface PreparedWorkspaceSend {
   readonly workspaceMode: WorktreeBindingWorkspaceMode;
   readonly worktreeIntent: WorktreeIntent | null;
@@ -2131,12 +2162,13 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     readPendingEdit: local.readPendingEdit,
   });
   const selection = useStore(toolbarStore, (s) => s.selection);
-  const picking = useStore(toolbarStore, (s) => s.pendingSettingsEmit);
-  const packGate = useProviderPackGateForClient(
+  const agentGate = useShownAgentGate({
+    draft,
+    toolbarStore,
     hostClient,
-    settingsPending ? null : selection.harnessId,
+    settingsPending,
     active,
-  );
+  });
   useComposerPickerItems({
     pickerStore,
     hostClient,
@@ -2192,14 +2224,14 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
   useSentBox(draft.id, sent, editorRef, local);
   // What Send would start the chat with is known, and may start it.
   const launchReady = [
-    !picking,
+    !agentGate.modelsPending,
     !carriedSettingsPending,
     !poolUnavailable,
     workspaceCanStart,
   ].every(Boolean);
   const mayLaunch = [
     launchReady,
-    !packGate.blocked,
+    !agentGate.packBlocked,
     !(place.away && settingsPending),
   ].every(Boolean);
   const canSubmit = readyToSend({
@@ -2343,6 +2375,8 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
           pickerStore.getState().knownSlashCommands,
         ),
         settings,
+        // Until the bot's settings are read, the agent shown is a default's.
+        showsAnotherPick: !settingsPending && showsAnotherPick(toolbarState),
         threadIsAway: place.away,
         workspaceMode: sendWorkspaceMode,
         worktreeIntent: sendWorktreeIntent,
@@ -2464,7 +2498,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         settingsPending={settingsPending}
         editorReadOnly={false}
         attachmentPending={held}
-        workspaceDisabledHint={workspaceDisabledHint ?? packGate.hint}
+        workspaceDisabledHint={workspaceDisabledHint ?? agentGate.hint}
         placeholder={thread === null ? BOT_PLACEHOLDER : THREAD_PLACEHOLDER}
         turnStarting={sent}
         // A retry sends the first press's message again, as it was set then.

@@ -1,0 +1,332 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
+import { hostChoiceConsequence } from "@/components/settings/host-scope/host-choice-consequence";
+import {
+  hostChoice,
+  type HostChoice,
+} from "@/components/settings/host-scope/host-choice-model";
+import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-option-model";
+import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
+import {
+  useChatMove,
+  type ChatMoveRefusal,
+} from "@/hooks/chats/use-chat-continue-here";
+import {
+  hostAnswersNow,
+  useChatMoveDestinations,
+  type ChatMoveDestinations,
+} from "@/hooks/chats/use-chat-move-destinations";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
+import { sandboxMutationKeys } from "@/lib/query-keys";
+import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
+import {
+  useChatCloneOffer,
+  useChatOfferOwner,
+  type ChatOfferSource,
+} from "./use-chat-clone-offer";
+
+interface ChangeHostDialogProps {
+  readonly chat: ChatOfferSource;
+  readonly name: string;
+  /** A host already picked in another control; `null` opens on the list. */
+  readonly pickedHostId: string | null;
+  readonly onClose: () => void;
+}
+
+/** What the dialog says, and which of its actions go with it. */
+interface ChangeHostStep {
+  readonly title: string;
+  readonly description: string;
+  readonly showsList: boolean;
+  readonly offersClone: boolean;
+  readonly offersRetry: boolean;
+}
+
+/**
+ * Moves a chat to another host of its environment, whether the host it is on
+ * runs, is away or is gone.
+ */
+export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
+  const { chat, onClose } = props;
+  useRegisteredHostsPollLiveness();
+  const noun = chatNoun(useChatTitleKind(chat.chatId));
+  const destinations = useChatMoveDestinations({
+    sourceHostId: chat.sourceHostId,
+    ownerUserId: useChatOfferOwner(chat),
+  });
+  const [pickedHostId, setPickedHostId] = useState(props.pickedHostId);
+  const target =
+    destinations.hosts.find((host) => host.hostId === pickedHostId) ?? null;
+  const beingWoken = useHostBeingWoken(pickedHostId ?? "");
+  const { move, waking, moving, refusal } = useChatMove({
+    epicId: chat.epicId,
+    chatId: chat.chatId,
+    sourceHostId: chat.sourceHostId,
+    name: props.name,
+    target,
+    refusalMessage: (reason) =>
+      refusalMessage(reason, { noun, target, destinations }),
+    onClose,
+  });
+  const confirming =
+    target !== null && refusal === null && !destinations.sourceCannotGive;
+  const pickable =
+    target !== null && (destinations.offered.includes(target) || beingWoken);
+  const busy = waking || moving;
+  const step = confirming
+    ? confirmStep(target, pickable || busy, noun)
+    : chooseStep({ destinations, refusal, target, pickedHostId, noun });
+
+  const pick = (hostId: string): void => {
+    const host = destinations.offered.find((row) => row.hostId === hostId);
+    if (host === undefined) return;
+    setPickedHostId(hostId);
+    wakeSandboxOnPick(host, null);
+  };
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !moving) onClose();
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{step.title}</DialogTitle>
+          <DialogDescription>{step.description}</DialogDescription>
+        </DialogHeader>
+        {step.showsList ? (
+          <DestinationList
+            hosts={destinations.offered}
+            onChoose={pick}
+            onDismiss={onClose}
+          />
+        ) : null}
+        <DialogFooter>
+          <Button variant="outline" disabled={moving} onClick={onClose}>
+            Cancel
+          </Button>
+          {step.offersRetry ? (
+            <Button variant="outline" onClick={destinations.retry}>
+              Try again
+            </Button>
+          ) : null}
+          {step.offersClone ? (
+            <CloneButton chat={chat} onClose={onClose} />
+          ) : null}
+          {confirming ? (
+            <Button
+              disabled={!pickable || busy}
+              aria-busy={busy}
+              onClick={move}
+            >
+              {busy ? (
+                <AgentSpinningDots
+                  className="shrink-0"
+                  testId="chat-move-spinner"
+                  variant={undefined}
+                  tone={undefined}
+                />
+              ) : null}
+              Move
+            </Button>
+          ) : null}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** A wake of this host runs in this window, or its lists still catch up. */
+function useHostBeingWoken(hostId: string): boolean {
+  const waking = useIsMutatingOf({
+    mutationKey: sandboxMutationKeys.wake(hostId),
+  });
+  const catchingUp = useIsMutatingOf({
+    mutationKey: sandboxMutationKeys.wakeCatchUp(hostId),
+  });
+  return waking + catchingUp > 0;
+}
+
+function confirmStep(
+  target: HostScopeOption,
+  available: boolean,
+  noun: string,
+): ChangeHostStep {
+  let description =
+    "If the current computer doesn’t respond, only saved messages will move.";
+  if (!available)
+    description = `This ${noun} can’t move to that computer right now.`;
+  else if (!hostAnswersNow(target))
+    description = `The move starts once ${target.name} is awake. ${description}`;
+  return {
+    title: `Move to ${target.name}?`,
+    description,
+    showsList: false,
+    offersClone: false,
+    offersRetry: false,
+  };
+}
+
+function chooseStep(input: {
+  readonly destinations: ChatMoveDestinations;
+  readonly refusal: ChatMoveRefusal | null;
+  readonly target: HostScopeOption | null;
+  readonly pickedHostId: string | null;
+  readonly noun: string;
+}): ChangeHostStep {
+  const { destinations, refusal, pickedHostId, noun } = input;
+  const step: ChangeHostStep = {
+    title: "Change host",
+    description: `Choose a computer to continue this ${noun}.`,
+    showsList: false,
+    offersClone: false,
+    offersRetry: false,
+  };
+  if (refusal !== null) {
+    return {
+      ...step,
+      description: refusalMessage(refusal, input),
+      offersClone: refusal === "not-taken" || destinations.teamOwned,
+    };
+  }
+  if (destinations.sourceCannotGive) {
+    return {
+      ...step,
+      description: `Update Traycer on ${sourceName(destinations)} to move this ${noun}.`,
+    };
+  }
+  const empty = destinations.offered.length === 0;
+  // A host picked elsewhere is placed first, so its answer is not a list.
+  if (destinations.isLoading && (empty || pickedHostId !== null)) {
+    return { ...step, description: "Looking for computers…" };
+  }
+  if (destinations.failed && empty) {
+    return {
+      ...step,
+      description: "Couldn’t load your computers.",
+      offersRetry: true,
+    };
+  }
+  const listed = {
+    ...step,
+    showsList: !empty,
+    offersRetry: destinations.failed,
+  };
+  if (!empty && pickedHostId === null) return listed;
+  return {
+    ...listed,
+    description: `Only a computer in ${destinations.teamOwned ? "the team" : "Personal"} can receive this ${noun}.`,
+    offersClone: empty,
+  };
+}
+
+function sourceName(destinations: ChatMoveDestinations): string {
+  return destinations.source?.name ?? "the computer it is on";
+}
+
+function refusalMessage(
+  refusal: ChatMoveRefusal,
+  input: {
+    readonly destinations: ChatMoveDestinations;
+    readonly target: HostScopeOption | null;
+    readonly noun: string;
+  },
+): string {
+  const { destinations, target, noun } = input;
+  if (refusal === "not-taken") {
+    return `This ${noun} can’t move to ${target?.name ?? "that computer"}. You can clone it instead.`;
+  }
+  if (destinations.teamOwned) {
+    return `This ${noun} can’t move to another computer. You can clone it instead.`;
+  }
+  const name = sourceName(destinations);
+  const asleep =
+    destinations.source !== null && isSleepingSandboxPick(destinations.source);
+  return `${asleep ? `Start ${name} and open this task there` : `Open this task on ${name}`} first. Then this ${noun} can move.`;
+}
+
+function DestinationList(props: {
+  readonly hosts: readonly HostScopeOption[];
+  readonly onChoose: (hostId: string) => void;
+  readonly onDismiss: () => void;
+}): ReactNode {
+  const choices = props.hosts.map((host) =>
+    hostChoice(host, {
+      inTask: false,
+      disabled: false,
+      immediate: true,
+      consequence: hostChoiceConsequence(host, "transfer"),
+      mode: "transfer",
+    }),
+  );
+  return (
+    <HostChoiceList
+      choices={choices}
+      selectedId={null}
+      recentIds={[]}
+      heading=""
+      alwaysShowSearch={false}
+      onChoose={props.onChoose}
+      onDismiss={props.onDismiss}
+      renderRow={(choice: HostChoice) => {
+        const host = props.hosts.find((row) => row.hostId === choice.hostId);
+        return host === undefined ? null : (
+          <HostOptionRow host={host} choiceName={choice.name} />
+        );
+      }}
+      footer={null}
+      refreshControl={null}
+    />
+  );
+}
+
+/** Closes the dialog once the clone was made or refused. */
+function CloneButton(props: {
+  readonly chat: ChatOfferSource;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { offer } = useChatCloneOffer(props.chat);
+  const { onClose } = props;
+  const [pressed, setPressed] = useState(false);
+  const ended = pressed && !offer.cloning;
+  useEffect(() => {
+    if (ended) onClose();
+  }, [ended, onClose]);
+  return (
+    <Button
+      disabled={offer.cloning || offer.unavailableOnPool}
+      aria-busy={offer.cloning}
+      onClick={() => {
+        if (offer.readUnavailableOnPool()) return;
+        offer.clone();
+        setPressed(true);
+      }}
+    >
+      {offer.cloning ? (
+        <AgentSpinningDots
+          className="shrink-0"
+          testId="chat-clone-spinner"
+          variant={undefined}
+          tone={undefined}
+        />
+      ) : null}
+      Clone
+    </Button>
+  );
+}

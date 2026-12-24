@@ -66,7 +66,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ScopedEpicsListPanel } from "./scoped-panel-harness";
+import { EpicsListPanel } from "@/components/epics/epics-list-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -148,6 +148,10 @@ vi.mock("@/hooks/epic/use-epic-batch-delete-mutation", () => {
     useIsEpicDeleteInFlight: nothingInFlight,
     useEpicDeleteInFlightReader: () => nothingInFlight,
     useEpicDeleteRequestUserId: () => () => "user-test",
+    useEpicDeleteDestination: () => () => ({
+      kind: "direct",
+      hostId: "host-test",
+    }),
   };
 });
 
@@ -214,9 +218,7 @@ function renderPanel() {
     component: () => (
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
-          <ScopedEpicsListPanel
-            initialScope="all"
-            onScopeSpy={null}
+          <EpicsListPanel
             variant="page"
             className={undefined}
             onSelectEpic={null}
