@@ -20,7 +20,10 @@ import type {
   SandboxControlFailure,
   SandboxCostFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
-import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import {
+  ConfigurationSourceContext,
+  type ConfigurationSource,
+} from "@/components/settings/environment/configuration-source";
 import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import { hostScopeFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
@@ -213,6 +216,17 @@ function sandboxOf(overrides: Partial<SandboxSummary>): HostScopeSandbox {
   };
 }
 
+function sandboxOwnedBy(
+  ownerKind: HostScopeSandbox["ownerKind"],
+  overrides: Partial<SandboxSummary>,
+): HostScopeSandbox {
+  return {
+    ...sandboxOf(overrides),
+    ownerKind,
+    teamOwned: ownerKind === "team",
+  };
+}
+
 /** Renders `ui`, and returns what draws another in its place on the same page. */
 function renderWithProviders(ui: ReactNode): (next: ReactNode) => void {
   const client = new QueryClient({
@@ -350,20 +364,29 @@ describe("sandbox facts on the Overview", () => {
     expect(screen.queryByTestId("sandbox-idle-settings")).toBeNull();
   });
 
-  it("disables both Change buttons for a viewer who may not edit", () => {
-    renderWithProviders(
-      <ConfigurationSourceContext.Provider value={teamConfigSource("viewer")}>
-        {overview(sandboxOf({}), null)}
-      </ConfigurationSourceContext.Provider>,
-    );
-    for (const when of ["when idle", "when asleep"]) {
-      expect(
-        screen
-          .getByRole("button", { name: `Change ${when}` })
-          .hasAttribute("disabled"),
-      ).toBe(true);
-    }
-  });
+  it.each([
+    { role: "viewer", ownerKind: "team", locked: true },
+    { role: "viewer", ownerKind: "unknown", locked: true },
+    { role: "viewer", ownerKind: "user", locked: false },
+    { role: "admin", ownerKind: "team", locked: false },
+    { role: "owner", ownerKind: "unknown", locked: false },
+  ] as const)(
+    "a $role's Change buttons on a sandbox of owner $ownerKind: locked $locked",
+    ({ role, ownerKind, locked }) => {
+      renderWithProviders(
+        <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+          {overview(sandboxOwnedBy(ownerKind, {}), null)}
+        </ConfigurationSourceContext.Provider>,
+      );
+      for (const when of ["when idle", "when asleep"]) {
+        expect(
+          screen
+            .getByRole("button", { name: `Change ${when}` })
+            .hasAttribute("disabled"),
+        ).toBe(locked);
+      }
+    },
+  );
 
   it("offers no Change on a frozen sandbox", () => {
     renderOverview({ state: "suspended", frozen: true });
@@ -506,7 +529,6 @@ function failedResume(): Extract<
     error: new SandboxOperationError(refusal(502, "provider_failed")),
     code: "provider_failed",
     reference: "SBX-0507",
-    destroyRequest: undefined,
     record: 1,
   };
 }
@@ -747,10 +769,14 @@ describe("order of the Overview", () => {
 });
 
 function headerMenu(overrides: Partial<SandboxSummary>): ReactNode {
+  return headerMenuOf(sandboxOf(overrides));
+}
+
+function headerMenuOf(sandbox: HostScopeSandbox): ReactNode {
   return (
     <SandboxHeaderActions
       hostName="build-box"
-      sandbox={sandboxOf(overrides)}
+      sandbox={sandbox}
       onDestroyed={null}
       renderActions={(primary, menuItems) => (
         <>
@@ -867,4 +893,63 @@ describe("sandbox header menu", () => {
       screen.getByRole("menuitem", { name: "Copy diagnostics" }),
     ).toBeDefined();
   });
+});
+
+describe("who may change a sandbox", () => {
+  const personalOnTeamComputer: ConfigurationSource = {
+    kind: "pool",
+    configuration: "personal",
+    environmentId: "env-personal",
+    roomId: "room-personal",
+    providerHandle: null,
+    effectiveRole: "owner",
+    transportReadOnly: true,
+  };
+
+  function off(element: HTMLElement): boolean {
+    return (
+      element.hasAttribute("disabled") || element.hasAttribute("data-disabled")
+    );
+  }
+
+  it.each([
+    {
+      who: "the person's own sandbox on Personal while the window is on a team's computer",
+      source: personalOnTeamComputer,
+      ownerKind: "user",
+      configurationLocked: false,
+    },
+    {
+      who: "a team's sandbox for a member with the viewer role",
+      source: teamConfigSource("viewer"),
+      ownerKind: "team",
+      configurationLocked: true,
+    },
+    {
+      who: "a team's sandbox for an admin",
+      source: teamConfigSource("admin"),
+      ownerKind: "team",
+      configurationLocked: false,
+    },
+  ] as const)(
+    "locks Change and Keep and nothing else on $who",
+    ({ source, ownerKind, configurationLocked }) => {
+      const sandbox = sandboxOwnedBy(ownerKind, { burst: true });
+      renderWithProviders(
+        <ConfigurationSourceContext.Provider value={source}>
+          {overview(sandbox, null)}
+          {headerMenuOf(sandbox)}
+        </ConfigurationSourceContext.Provider>,
+      );
+      expect(
+        off(screen.getByRole("button", { name: "Change when idle" })),
+      ).toBe(configurationLocked);
+      expect(off(screen.getByTestId("sandbox-card-keep"))).toBe(
+        configurationLocked,
+      );
+      for (const verb of ["suspend", "destroy"]) {
+        expect(off(screen.getByTestId(`sandbox-card-${verb}`))).toBe(false);
+      }
+    },
+  );
 });

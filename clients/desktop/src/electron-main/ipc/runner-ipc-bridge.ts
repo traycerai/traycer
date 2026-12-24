@@ -246,6 +246,7 @@ export interface IpcWindowRecord {
   readonly windowId: string;
   readonly webContentsId: number;
   readonly window: IpcManagedWindow;
+  readonly initialRoute: string | null;
 }
 
 type IpcWindowRegistryChangeListener = () => void;
@@ -2223,6 +2224,7 @@ class SingleWindowRegistry implements IpcWindowRegistry {
       windowId: "primary",
       webContentsId: 0,
       window,
+      initialRoute: null,
     };
   }
 

@@ -23,6 +23,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setMobileApp } from "@/lib/mobile-app";
 import { type ReactElement } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -462,7 +463,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     });
   });
 
-  it("keeps a pasted image whose draft another draft was opened over before the debounce flush, listed in the Drafts control, with one open draft once it settles", async () => {
+  it("keeps a pasted image's draft open beside the new draft until the debounce flush settles", async () => {
     const bytes = bytesOf([7, 7, 7]);
     const hash = await sha256Hex(bytes);
     const first = useLandingDraftStore.getState().createDraft(null);
@@ -503,8 +504,9 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
         useLandingDraftStore
           .getState()
           .drafts.filter(isOpenLandingDraft)
-          .map(({ id }) => id),
-      ).toEqual([second]),
+          .map(({ id }) => id)
+          .sort(),
+      ).toEqual([first, second].sort()),
     );
 
     // A reload: the image is in the saved draft, which the control lists.
@@ -533,7 +535,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     ).toContain(first);
     expect(
       useLandingDraftStore.getState().drafts.filter(isOpenLandingDraft),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
   });
 
   it("leaves a non-storable format INLINE and stores no bytes for it", async () => {
@@ -1290,6 +1292,8 @@ describe("landing composer: a file dropped while a sandbox is staged", () => {
 });
 
 describe("attachment work and dictation keep their draft open on this device", () => {
+  beforeEach(() => setMobileApp(true));
+  afterEach(() => setMobileApp(false));
   const REPORT_PATH = "/Users/me/report.pdf";
 
   function rowOfDraft(draftId: string) {

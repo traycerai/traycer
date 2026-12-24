@@ -59,6 +59,7 @@ it("drops the queued modal write even while both notifications of an accepted Cl
         install: () => undefined,
         rememberSynced: () => undefined,
       }),
+      flushEdit: () => undefined,
       applyDelete: () => undefined,
       applyCloudScope: () => undefined,
       rememberSynced: () => undefined,

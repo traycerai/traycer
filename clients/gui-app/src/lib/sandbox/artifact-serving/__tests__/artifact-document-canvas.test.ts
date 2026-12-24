@@ -221,6 +221,38 @@ interface Page {
   readonly observers: ObserverRecord[];
   /** Runs the animation frames the page asked for, once each. */
   readonly flushFrames: () => void;
+  /** The browser records a paint entry. */
+  readonly paint: () => void;
+}
+
+/**
+ * jsdom has no `PerformanceObserver`. This one hands out paint entries as a
+ * browser does: an observer that asks for buffered ones also gets those
+ * recorded before it began, and a disconnected one gets no more.
+ */
+function installPaintObserver(window: DOMWindow): () => void {
+  const observers = new Set<() => void>();
+  let painted = false;
+  Object.defineProperty(window, "PerformanceObserver", {
+    value: class {
+      private readonly deliver: () => void;
+      constructor(callback: (entries: null, observer: unknown) => void) {
+        this.deliver = () => callback(null, this);
+      }
+      observe(options: { type: string; buffered: boolean }): void {
+        if (options.type !== "paint") return;
+        observers.add(this.deliver);
+        if (painted && options.buffered) this.deliver();
+      }
+      disconnect(): void {
+        observers.delete(this.deliver);
+      }
+    },
+  });
+  return () => {
+    painted = true;
+    for (const deliver of [...observers]) deliver();
+  };
 }
 
 interface ObserverRecord {
@@ -254,6 +286,7 @@ function runCanvasPage(markup: string): Page {
       this.record.observed.delete(target);
     }
   };
+  const paint = installPaintObserver(window);
   // The page's frames are driven by the test, not a clock.
   const frames: FrameRequestCallback[] = [];
   window.requestAnimationFrame = (callback) => frames.push(callback);
@@ -290,6 +323,7 @@ function runCanvasPage(markup: string): Page {
     },
     deliverFrom: dispatchFrom,
     observers,
+    paint,
     flushFrames: () => {
       for (const frame of frames.splice(0)) frame(0);
     },
@@ -360,6 +394,78 @@ describe("the canvas bootstrap in a running page", () => {
       new page.window.ErrorEvent("error", { message: "early" }),
     );
     expect(page.canvasPosts()).toEqual([]);
+  });
+
+  const painted = (page: Page) =>
+    page
+      .canvasPosts()
+      .filter((message) => message.method === "traycer/canvas/painted");
+
+  it("reports its first paint once", () => {
+    const page = runCanvasPage(MARKUP);
+    loaded(page);
+    expect(painted(page)).toEqual([]);
+
+    // First paint and first contentful paint are two entries.
+    page.paint();
+    page.paint();
+
+    expect(painted(page)).toEqual([
+      {
+        jsonrpc: "2.0",
+        method: "traycer/canvas/painted",
+        params: { nonce: NONCE },
+      },
+    ]);
+  });
+
+  it("reports a paint that came before it loaded", () => {
+    const page = runCanvasPage(MARKUP);
+    page.paint();
+    expect(painted(page)).toEqual([]);
+
+    loaded(page);
+
+    expect(painted(page)).toHaveLength(1);
+  });
+
+  it("says how far it is scrolled, and scrolls where it is told", () => {
+    const page = runCanvasPage(MARKUP);
+    loaded(page);
+    Object.defineProperty(page.window, "scrollX", { value: 3 });
+    Object.defineProperty(page.window, "scrollY", { value: 240 });
+    const scrolls: unknown[] = [];
+    page.window.scrollTo = (options: unknown) => {
+      scrolls.push(options);
+    };
+
+    page.deliver(request(1, "scroll-position", {}));
+    page.deliver(request(2, "scroll-to", { x: 5, y: 60 }));
+
+    expect(page.canvasPosts()).toEqual([
+      { jsonrpc: "2.0", id: 1, result: { x: 3, y: 240, nonce: NONCE } },
+      { jsonrpc: "2.0", id: 2, result: { nonce: NONCE } },
+    ]);
+    expect(scrolls).toEqual([{ left: 5, top: 60, behavior: "instant" }]);
+  });
+
+  it.each([
+    ["no position", {}],
+    ["half a position", { x: 1 }],
+    ["a number as text", { x: "1", y: 2 }],
+    ["a null coordinate", { x: 1, y: null }],
+  ])("does not scroll to %s", (_label, params) => {
+    const page = runCanvasPage(MARKUP);
+    loaded(page);
+    const scrolls: unknown[] = [];
+    page.window.scrollTo = (options: unknown) => {
+      scrolls.push(options);
+    };
+
+    page.deliver(request(1, "scroll-to", params));
+
+    expect(page.canvasPosts()).toEqual([]);
+    expect(scrolls).toEqual([]);
   });
 
   it("answers set-mode with the nonce once loaded", () => {
@@ -1977,6 +2083,7 @@ describe("startup errors in a real composed document", () => {
           }
         };
         window.requestAnimationFrame = () => 0;
+        installPaintObserver(window);
       },
     });
     const { window } = dom;

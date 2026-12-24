@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { draw, markNode } from "./support/canvas-draw.ts";
+import { expectTypingAtCaret, typeAndStepBack } from "./support/comment-box.ts";
 import {
   centreOf,
   fixture,
@@ -83,8 +84,14 @@ async function tokenOf(page: Page, title: string): Promise<string> {
   return board(page, title).locator('[data-tid="token"]').innerText();
 }
 
-/** Boards come from an address no network answers; the page serves them. */
-async function serveBoardsFromPage(page: Page): Promise<void> {
+/**
+ * Boards come from an address no network answers; the page serves them, each
+ * with `appended` at its end.
+ */
+async function serveBoardsFromPage(
+  page: Page,
+  appended: string,
+): Promise<void> {
   await page.route(
     /^https:\/\/artifact-[^/]+\.traycer-artifact\.invalid\//,
     async (route) => {
@@ -99,14 +106,16 @@ async function serveBoardsFromPage(page: Page): Promise<void> {
       await route.fulfill({
         status: served.status,
         contentType: served.mediaType,
-        body: Buffer.from(served.base64, "base64"),
+        body: Buffer.concat([
+          Buffer.from(served.base64, "base64"),
+          Buffer.from(appended),
+        ]),
       });
     },
   );
 }
 
-async function open(page: Page): Promise<void> {
-  await serveBoardsFromPage(page);
+async function loadCanvas(page: Page): Promise<void> {
   await page.goto(fixture("canvas-play"));
   await page.waitForFunction(
     () => (window as ProbeWindow).__playProbe?.ready === true,
@@ -114,6 +123,11 @@ async function open(page: Page): Promise<void> {
   // The positive event: both boards' pages are drawn.
   await expect(board(page, "A").locator('[data-tid="name"]')).toHaveText("A");
   await expect(board(page, "B").locator('[data-tid="name"]')).toHaveText("B");
+}
+
+async function open(page: Page): Promise<void> {
+  await serveBoardsFromPage(page, "");
+  await loadCanvas(page);
 }
 
 /** How long one click may take to focus the board before it is treated as
@@ -188,7 +202,7 @@ async function pointOnBoard(
 test("a canvas opens with the title over its first row below the tools bar", async ({
   page,
 }) => {
-  await serveBoardsFromPage(page);
+  await serveBoardsFromPage(page, "");
   await page.goto(`${fixture("canvas-play")}?rowTitle`);
   const title = page.locator('.react-flow__node[data-id="note:row-title"]');
   await expect(title).toBeVisible();
@@ -421,13 +435,67 @@ test.describe("Escape and arrows around a board's own controls", () => {
   });
 });
 
-// A board's frame replaced while it holds the keyboard (its file rewritten
-// while shown, as an agent's edit does) leaves nothing focused; full view
-// still hears the arrows and Escape.
-test.describe("the keyboard after a board's frame is replaced in full view", () => {
-  test("an arrow still steps to the next board once the shown board's file was rewritten", async ({
+/**
+ * Rewrites board A's file and resolves once its old page is gone, with how
+ * long that page stayed over the new one: 0 when it went at the swap.
+ */
+function coverTimeOfRewrite(page: Page): Promise<number> {
+  return page.evaluate(
+    () =>
+      new Promise<number>((resolve) => {
+        const old = document.querySelector('iframe[title="A"]');
+        if (old === null) throw new Error("board A has no frame");
+        let swappedAt: number | null = null;
+        const observer = new MutationObserver(() => {
+          const now = performance.now();
+          // The new page takes the name, and the old one stays without it.
+          if (!old.hasAttribute("title")) swappedAt ??= now;
+          if (old.isConnected) return;
+          observer.disconnect();
+          resolve(now - (swappedAt ?? now));
+        });
+        observer.observe(document, {
+          subtree: true,
+          childList: true,
+          attributeFilter: ["title"],
+        });
+        (window as ProbeWindow).__playProbe?.rewriteBoardA();
+      }),
+  );
+}
+
+test.describe("the old page over an edited board's new one", () => {
+  // Chromium doesn't draw a page that is completely hidden, and such a page
+  // reports no paint, so only the one-second limit would take the old page
+  // away. Now and then it draws one all the same, more often one that is quick
+  // to draw: hence the shadows, and three canvases.
+  test("goes once the new page has painted, well before the limit", async ({
     page,
   }) => {
+    const row =
+      '<p style="border-radius:9px;box-shadow:0 2px 9px">A long board</p>';
+    await serveBoardsFromPage(page, row.repeat(2500));
+    const covered: number[] = [];
+    for (let canvas = 0; canvas < 3; canvas += 1) {
+      await loadCanvas(page);
+      covered.push(await coverTimeOfRewrite(page));
+    }
+
+    expect(Math.max(...covered)).toBeLessThan(700);
+  });
+});
+
+// A board's frame replaced while it holds the keyboard (its file rewritten
+// while shown, as an agent's edit does) leaves nothing focused; full view
+// still hears the arrows and Escape. The old frame gives the keyboard up at
+// the swap, not when it goes.
+test.describe("the keyboard after a board's frame is replaced", () => {
+  const boardAHasFocus = (page: Page) =>
+    board(page, "A")
+      .locator("body")
+      .evaluate(() => document.hasFocus());
+
+  async function openFullViewWithKeyboardInBoardA(page: Page): Promise<void> {
     await open(page);
     await page.getByRole("button", { name: "Play A fullscreen" }).click();
     await expect(fullscreenBoardChoice(page)).toHaveText("A");
@@ -440,11 +508,36 @@ test.describe("the keyboard after a board's frame is replaced in full view", () 
         const box = await frame.boundingBox();
         if (box === null) return false;
         await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-        return board(page, "A")
-          .locator("body")
-          .evaluate(() => document.hasFocus());
+        return boardAHasFocus(page);
       })
       .toBe(true);
+  }
+
+  /** No page reports its paint, so an old page stays for its whole second. */
+  async function withholdPaintReports(page: Page): Promise<void> {
+    await page.addInitScript(() => {
+      if (window === window.top) return;
+      window.PerformanceObserver = class extends PerformanceObserver {
+        override observe(): void {}
+      };
+    });
+  }
+
+  const oldPage = (page: Page) => page.locator("iframe[inert]");
+
+  async function rewriteBoardAUntilCovered(page: Page): Promise<void> {
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.rewriteBoardA(),
+    );
+    await page.waitForFunction(
+      () => document.querySelector("iframe[inert]") !== null,
+    );
+  }
+
+  test("an arrow still steps to the next board once the shown board's file was rewritten", async ({
+    page,
+  }) => {
+    await openFullViewWithKeyboardInBoardA(page);
 
     await page.evaluate(() =>
       (window as ProbeWindow).__playProbe?.rewriteBoardA(),
@@ -455,6 +548,40 @@ test.describe("the keyboard after a board's frame is replaced in full view", () 
     await page.keyboard.press("ArrowRight");
 
     await expect(fullscreenBoardChoice(page)).toHaveText("B");
+  });
+
+  test("an arrow steps while the old page still covers the new one", async ({
+    page,
+  }) => {
+    await withholdPaintReports(page);
+    await openFullViewWithKeyboardInBoardA(page);
+
+    await rewriteBoardAUntilCovered(page);
+    await page.keyboard.press("ArrowRight");
+    expect(await oldPage(page).count()).toBe(1);
+
+    await expect(fullscreenBoardChoice(page)).toHaveText("B");
+  });
+
+  test("a playing board's new page has the keyboard while the old one still covers it", async ({
+    page,
+  }) => {
+    await withholdPaintReports(page);
+    await open(page);
+    await page.getByRole("button", { name: "Play A on canvas" }).click();
+    await expect.poll(() => boardAHasFocus(page)).toBe(true);
+
+    await rewriteBoardAUntilCovered(page);
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("typed");
+    expect(await oldPage(page).count()).toBe(1);
+
+    await expect(board(page, "A").locator('[data-tid="name"]')).toHaveText(
+      "A2",
+    );
+    await expect(board(page, "A").locator('[data-tid="field"]')).toHaveValue(
+      "typed",
+    );
   });
 });
 
@@ -805,6 +932,40 @@ async function waitForBoardCentred(page: Page, title: string): Promise<void> {
     };
     expect(Math.abs(iframeCentre.x - stageCentre.x)).toBeLessThan(1);
     expect(Math.abs(iframeCentre.y - stageCentre.y)).toBeLessThan(1);
+  }).toPass({ timeout: 2000 });
+}
+
+/** Waits until everything on the canvas is in sight, and in the middle. */
+async function waitForCanvasFitted(page: Page): Promise<void> {
+  await expect(async () => {
+    const stage = await boxOf(canvasStage(page));
+    const nodes = await page
+      .locator(".react-flow__node")
+      .evaluateAll((elements) =>
+        elements.map((element) => {
+          const box = element.getBoundingClientRect();
+          return {
+            left: box.left,
+            top: box.top,
+            right: box.right,
+            bottom: box.bottom,
+          };
+        }),
+      );
+    const left = Math.min(...nodes.map((node) => node.left));
+    const right = Math.max(...nodes.map((node) => node.right));
+    const top = Math.min(...nodes.map((node) => node.top));
+    const bottom = Math.max(...nodes.map((node) => node.bottom));
+    expect(left).toBeGreaterThan(stage.x);
+    expect(top).toBeGreaterThan(stage.y);
+    expect(right).toBeLessThan(stage.x + stage.width);
+    expect(bottom).toBeLessThan(stage.y + stage.height);
+    expect(
+      Math.abs((left + right) / 2 - (stage.x + stage.width / 2)),
+    ).toBeLessThan(1);
+    expect(
+      Math.abs((top + bottom) / 2 - (stage.y + stage.height / 2)),
+    ).toBeLessThan(1);
   }).toPass({ timeout: 2000 });
 }
 
@@ -2162,6 +2323,35 @@ test.describe("the C keyboard shortcut toggles comment mode", () => {
     await page.keyboard.press("c");
     await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "false");
   });
+});
+
+test("Fit to screen shows the whole canvas from every zoom", async ({
+  page,
+}) => {
+  await open(page);
+  const zoomMenu = page.getByRole("button", { name: /%, zoom$/ });
+  const choose = async (name: RegExp): Promise<void> => {
+    await zoomMenu.click();
+    await page.getByRole("menuitem", { name }).click();
+  };
+  const view = (): Promise<string> => viewportTransform(page);
+
+  await choose(/^Fit to screen$/);
+  await waitForCanvasFitted(page);
+  // Centred to the pixel can still be a frame short of the end.
+  let fitted = await view();
+  await expect(async () => {
+    const before = fitted;
+    await nextFrames(page, 3);
+    fitted = await view();
+    expect(fitted).toBe(before);
+  }).toPass({ timeout: 2000 });
+
+  await choose(/^Zoom in/);
+  await choose(/^Zoom in/);
+  await expect.poll(view).not.toBe(fitted);
+  await choose(/^Fit to screen$/);
+  await expect.poll(view).toBe(fitted);
 });
 
 test.describe("relative links and the query-navigation reload", () => {
@@ -3842,24 +4032,9 @@ test("a press on a board lets go of the words selected on it before", async ({
 test.describe("a press that leaves the comment box open keeps the keyboard in it", () => {
   const COMMENT_BOX = '[data-slot="anchored-draft-popover"] [contenteditable]';
 
-  /**
-   * Types into the box just opened, leaving the caret before the last letter.
-   * The letter typed there is what makes the editor's own caret current: it
-   * hears of an arrow key a moment late, and a press can beat it.
-   */
-  async function typeAndStepBack(page: Page): Promise<void> {
-    await expect(page.locator(COMMENT_BOX)).toBeFocused();
-    await page.keyboard.type("clk");
-    await page.keyboard.press("ArrowLeft");
-    await page.keyboard.type("i");
-    await expect(page.locator(COMMENT_BOX)).toHaveText("clik");
-  }
-
   /** The letter typed after the press goes where the caret was left. */
   async function expectStillTyping(page: Page): Promise<void> {
-    await expect(page.locator(COMMENT_BOX)).toBeFocused();
-    await page.keyboard.type("c");
-    await expect(page.locator(COMMENT_BOX)).toHaveText("click");
+    await expectTypingAtCaret(page, page.locator(COMMENT_BOX));
     // Outside the box, "c" is the shortcut that leaves comment mode.
     await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
   }
@@ -3877,7 +4052,7 @@ test.describe("a press that leaves the comment box open keeps the keyboard in it
     ]);
     await page.keyboard.press("c");
     await page.mouse.click(101, 495);
-    await typeAndStepBack(page);
+    await typeAndStepBack(page, page.locator(COMMENT_BOX));
   }
 
   test("after another click on the item commented on", async ({ page }) => {
@@ -3916,10 +4091,48 @@ test.describe("a press that leaves the comment box open keeps the keyboard in it
     await commentsToggle(page).click();
     const element = await pointOnBoard(page, "A", '[data-tid="name"]');
     await page.mouse.click(element.x, element.y);
-    await typeAndStepBack(page);
+    await typeAndStepBack(page, page.locator(COMMENT_BOX));
 
     await page.mouse.click(element.x, element.y);
 
     await expectStillTyping(page);
+  });
+
+  // The box is a dialog: a press on a part of it that is no control focuses
+  // the dialog itself.
+  for (const part of [
+    "its title",
+    "its padding",
+    "the space beside its buttons",
+  ] as const)
+    test(`after a press on ${part}`, async ({ page }) => {
+      await commentOnRectangle(page);
+      const dialog = page.getByRole("dialog", { name: "New comment" });
+      const box = await boxOf(dialog);
+      const title = await boxOf(dialog.getByText("rectangle", { exact: true }));
+      const buttons = await boxOf(
+        dialog.getByRole("button", { name: "Cancel" }),
+      );
+      const points = {
+        "its title": { x: title.x + 4, y: title.y + title.height / 2 },
+        "its padding": { x: box.x + 3, y: box.y + box.height / 2 },
+        "the space beside its buttons": {
+          x: box.x + 30,
+          y: buttons.y + buttons.height / 2,
+        },
+      };
+
+      await page.mouse.click(points[part].x, points[part].y);
+
+      await expectStillTyping(page);
+    });
+
+  // Only the box's own focus is passed on to the field, never its buttons'.
+  test("and Tab still goes from the field to its buttons", async ({ page }) => {
+    await commentOnRectangle(page);
+
+    await page.keyboard.press("Tab");
+
+    await expect(page.getByRole("button", { name: "Cancel" })).toBeFocused();
   });
 });

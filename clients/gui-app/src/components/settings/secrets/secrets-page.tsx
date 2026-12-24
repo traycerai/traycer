@@ -2,14 +2,7 @@ import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { memo, useCallback, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import type { SecretsList } from "@traycer-clients/shared/environment/configuration-secrets";
@@ -19,12 +12,14 @@ import { RemovedSecretRow } from "@/components/settings/secrets/removed-secret-r
 import { SecretRow } from "@/components/settings/secrets/secret-row";
 import { EnvironmentSecretsPage } from "@/components/settings/secrets/secrets-page-environment";
 import { SecretsListReadFailure } from "@/components/settings/secrets/secrets-list-layout";
+import { useSecretsHeaderDetailsHidden } from "@/components/settings/secrets/secrets-header-details-visibility";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useSecretsFocusKeeper } from "@/components/settings/secrets/use-secrets-focus-keeper";
 import {
-  useEnvironmentSecretsForm,
+  useEnvironmentSecretsAccess,
   useEnvironmentSecretsWriter,
   useSecretsCapabilitiesAfterPromotion,
-  type EnvironmentSecretsWriter,
+  type SecretsForm,
 } from "@/hooks/environment/team/use-environment-secret-access";
 import {
   isEnvironmentListedSecret,
@@ -53,8 +48,8 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
 /**
  * The list's rows: the live secrets, `null` until read, and the removed ones
- * not yet destroyed, which keep a row until they are. A removed secret is
- * never shown a second time among the live ones.
+ * not yet destroyed, which only the released form draws. A secret removed
+ * while the server read its list is in both parts, and is never live here.
  */
 function secretRows(
   list: SecretsList | undefined,
@@ -103,63 +98,60 @@ function useSecretsAudience(): {
   return { personal, name: personal ? "Personal" : configurationName };
 }
 
-/** The list's ids and update stamps: a limits edit moves its key's stamp too. */
-function secretsListStamp(secrets: SecretsList["secrets"] | null): string {
-  if (secrets === null) return "";
-  return secrets
-    .map(
-      (secret) =>
-        `${secret.secretId}:${secret.updatedAt}:${secret.currentVersionId ?? ""}:${secret.revoked}`,
-    )
-    .join("|");
-}
-
 /**
- * Why the list is not shown, with Retry: the list read's own bound and banner,
- * drawn from its own observer of the list read. Memoized, it is drawn only by
- * the list read, its bound, the access read, its text and the form it sits in,
- * which is chosen once a visit. The page above is drawn by its other reads too, the
- * capabilities answer that picks the form among them; drawn then, in the tick
- * of the list's first failure and before the configuration's first revision
- * asks the list again, the banner would show that failure and lose a Retry
- * pressed on it.
+ * Why the page does not show its list: it is still opening, or a read failed,
+ * with Retry. The page opens once the list and the form it is drawn in are
+ * both known, within one bound for the two. Drawn from its own observer of
+ * the list read and memoized, it is drawn only by the list read, its bound,
+ * the access read, its text and the form. The page above is drawn by its other
+ * reads too; drawn then, in the tick of the list's first failure and before
+ * the configuration's first revision asks the list again, the banner would
+ * show that failure and lose a Retry pressed on it.
  *
  * Retry redials the computer the reads go to (the server pool in a build that
- * has one), asks again for what naming the environment needed, reads the
- * keys' access again where the environment form reads it, and reads the list
- * again.
+ * has one), asks again for what naming the environment needed, for the form
+ * and for the keys' newest access where one of them failed or is missing, and
+ * reads the list again.
  */
-const SecretsReadFailure = memo(function SecretsReadFailure(props: {
+const SecretsReadState = memo(function SecretsReadState(props: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly text: string;
-  /** The environment form draws it as a row of its own list. */
+  /** The page is drawn, so nothing is waited for. */
+  readonly open: boolean;
+  /** The environment form draws a failure as a row of its own list. */
   readonly inList: boolean;
+  /** The form is not known, and the read that names it failed. */
+  readonly formFailed: boolean;
+  readonly refreshForm: () => void;
   readonly accessFailed: boolean;
   readonly refreshAccess: () => void;
-  /** The bound ran out before the list answered. */
-  readonly onTimedOut: () => void;
 }): ReactNode {
   const list = useEnvironmentSecretsQuery(props.client);
   const { retry: retryEnvironment } = useSecretsEnvironment(props.client);
   const { refetch: refetchList } = list;
-  const { refreshAccess, onTimedOut } = props;
+  const { open, accessFailed, refreshForm, refreshAccess } = props;
   const servingHostId = props.client.getActiveHostId();
   const refetch = useCallback(() => {
     if (servingHostId !== null) redialHostForRetry(servingHostId);
     retryEnvironment();
-    refreshAccess();
+    if (!open) refreshForm();
+    if (accessFailed) refreshAccess();
     return refetchList();
-  }, [servingHostId, retryEnvironment, refreshAccess, refetchList]);
-  const failed = list.isError || props.accessFailed;
+  }, [
+    servingHostId,
+    retryEnvironment,
+    open,
+    refreshForm,
+    accessFailed,
+    refreshAccess,
+    refetchList,
+  ]);
   const read = useBoundedRead({
-    isPending: list.isPending,
-    isError: failed,
+    isPending: !open,
+    isError: list.isError || props.formFailed || accessFailed,
     refetch,
   });
-  const timedOut = read.failed && !failed;
-  useEffect(() => {
-    if (timedOut) onTimedOut();
-  }, [timedOut, onTimedOut]);
+  if (read.pending) return <SettingsPageLoading testId="secrets-loading" />;
   if (!read.failed) return null;
   return (
     <SecretsListReadFailure
@@ -198,25 +190,9 @@ function useSecretsReread(hostId: string | null): () => void {
   }, [queryClient, hostId]);
 }
 
-type SecretsForm = "released" | "environment";
-
-/**
- * The form a visit opens with: `null` while a capabilities answer can still
- * arrive and the list's bound has not run out.
- */
-function firstForm(
-  writer: EnvironmentSecretsWriter,
-  timedOut: boolean,
-): SecretsForm | null {
-  if (!writer.waiting) {
-    return writer.environmentKeys ? "environment" : "released";
-  }
-  return timedOut ? "released" : null;
-}
-
 /**
  * The released form: Add a secret and each row's Verify. With `canEdit`
- * false, as while the page has not chosen its form, names and states only.
+ * false, names and states only.
  */
 function ReleasedSecretsList(props: {
   readonly client: HostClient<HostRpcRegistry>;
@@ -321,10 +297,12 @@ function ReleasedSecretsList(props: {
  * takes keys by name and value, that form instead: its editors change keys
  * there, and a viewer who cannot edit reads the same list.
  *
- * The form is chosen once a visit, a viewer on a configuration: a later
- * capabilities answer, refresh or failed refresh never replaces a form, which
- * may hold a draft; it applies on the next visit. Until the choice the page
- * offers nothing to edit. The read failure, with the list's bound and Retry,
+ * The page opens once: until the list and the form are both known it shows one
+ * loading state, and then the form as it stays. The form is chosen once a
+ * visit, a viewer on a configuration: a later capabilities answer, refresh or
+ * failed refresh never replaces a form, which may hold a draft; it applies on
+ * the next visit. Only an answer chooses the released form, so a read that
+ * failed or took too long shows the failure and its Retry instead. The failure
  * stays above the choice, so making it neither waits again nor draws it again.
  */
 export function SecretsPage(props: SecretsPageProps): ReactNode {
@@ -340,64 +318,58 @@ export function SecretsPage(props: SecretsPageProps): ReactNode {
     readonly visit: string;
     readonly form: SecretsForm;
   } | null>(null);
-  const [timedOutVisit, setTimedOutVisit] = useState<string | null>(null);
-  const onTimedOut = useCallback(() => setTimedOutVisit(visit), [visit]);
   const chosen = choice?.visit === visit ? choice.form : null;
-  const form = chosen ?? firstForm(writer, timedOutVisit === visit);
+  const form = chosen ?? (list.data === undefined ? null : writer.form);
   if (chosen === null && form !== null) setChoice({ visit, form });
   // Keep the last answer beside a refetch error instead of replacing its rows
-  // with an empty claim while their completion is still unknown. Until the
-  // released form is confirmed, a sign-in's credential is not listed: it
-  // never shows only to go when the new list is chosen.
+  // with an empty claim while their completion is still unknown.
   const { secrets, removing } = secretRows(
     list.data,
     form === "released" ? isListedSecret : isEnvironmentListedSecret,
   );
-  const access = useEnvironmentSecretsForm(
-    configurationClient,
-    form === "environment",
-    secretsListStamp(secrets),
-  );
+  const access = useEnvironmentSecretsAccess(configurationClient);
   const audience = useSecretsAudience();
   const reread = useSecretsReread(props.hostId);
-  // One owner for the environment form's focus, across its error, empty and
-  // listed states: the section, which every one of them sits in.
+  // One owner for the environment form's focus, across its loading, error,
+  // empty and listed states: the section, which every one of them sits in.
   const region = useRef<HTMLElement | null>(null);
   const header = useRef<HTMLDivElement | null>(null);
   const addSecret = useRef<HTMLButtonElement | null>(null);
-  const environment = form === "environment";
+  const known = form ?? writer.form;
+  const released = known === "released";
+  useSecretsHeaderDetailsHidden(form !== "released");
   const onSelectionGone = useSecretsFocusKeeper(
     region,
     header,
     addSecret,
-    environment,
+    !released,
   );
   return (
     <section
       ref={region}
-      tabIndex={environment ? -1 : undefined}
+      tabIndex={released ? undefined : -1}
       className="flex flex-col gap-3 outline-none"
       data-testid="secrets-page"
     >
-      <SecretsReadFailure
+      <SecretsReadState
         client={configurationClient}
         text={readFailureText(audience.personal, audience.name)}
-        inList={environment}
+        open={form !== null}
+        inList={known === "environment"}
+        formFailed={form === null && writer.formFailed}
+        refreshForm={writer.refreshForm}
         accessFailed={access.accessFailed}
         refreshAccess={access.refreshAccess}
-        onTimedOut={onTimedOut}
       />
-      {environment ? (
+      {form === "environment" ? (
         <EnvironmentSecretsPage
           // A draft stays with the configuration and the viewer it began under.
           key={visit}
           client={configurationClient}
-          hostName={props.hostName}
           configurationName={audience.name}
           readOnly={!writer.enabled}
           secrets={secrets}
-          removing={removing}
-          accessById={access.accessById}
+          accessOf={access.accessOf}
           accessStale={access.accessStale}
           onRefreshAccess={access.refreshAccess}
           bulkRemoveMax={writer.bulkRemoveMax}
@@ -406,19 +378,20 @@ export function SecretsPage(props: SecretsPageProps): ReactNode {
           addSecret={addSecret}
           onSelectionGone={onSelectionGone}
         />
-      ) : (
+      ) : null}
+      {form === "released" ? (
         <ReleasedSecretsList
           client={configurationClient}
           hostId={props.hostId}
           hostName={props.hostName}
           emptyText={props.emptyText}
-          canEdit={form !== null && writer.enabled}
+          canEdit={writer.enabled}
           visit={visit}
           secrets={secrets}
           removing={removing}
           onChanged={reread}
         />
-      )}
+      ) : null}
     </section>
   );
 }

@@ -127,6 +127,7 @@ export function SandboxRowLayout(props: {
                 testId="sandboxes-row-select"
                 checked={tick === "on"}
                 canSelect
+                atRest="faint"
                 onToggle={props.onTick}
               />
             )}

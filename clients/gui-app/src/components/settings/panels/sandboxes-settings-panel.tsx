@@ -118,7 +118,6 @@ import {
 } from "@/stores/sandboxes/sandbox-row-facts-store";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { scrollPaneUpTo } from "@/components/settings/use-settings-anchor-reveal";
-import { useRoleMayDestroySandboxes } from "@/hooks/sandboxes/use-sandbox-batch-confirmation";
 import { useRefreshSandboxCosts } from "@/hooks/sandboxes/use-refresh-sandbox-costs";
 import { useSandboxRowSessionReport } from "@/hooks/sandboxes/use-sandbox-session-report";
 import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
@@ -791,7 +790,6 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   });
   const selection = useSandboxesSelection({
     configurationKey,
-    canEdit: useRoleMayDestroySandboxes(),
     rows,
     shownIds,
     undecidedIds,
