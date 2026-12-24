@@ -20,6 +20,7 @@ import {
   mountSkillsPage,
   mountSkillsPageWithHandlers,
   openMoreMenu,
+  rowUnderDeleted,
   tooltipOf,
   traycerSkill,
   unmountSkillsPage,
@@ -72,14 +73,6 @@ async function removeOpenSkill(
 /** The bodies of the calls that turned one of Traycer's skills on or off. */
 function switched(shell: SkillStoreShell): unknown[] {
   return shell.callsTo("traycer-skill").map((call) => call.body);
-}
-
-function rowUnderDeleted(name: string): HTMLElement {
-  const row = within(screen.getByLabelText("Deleted skills"))
-    .getByText(name)
-    .closest("div.grid");
-  if (!(row instanceof HTMLElement)) throw new Error(`no row for ${name}`);
-  return row;
 }
 
 describe("Traycer's skills on the Skills page", () => {

@@ -1241,6 +1241,15 @@ export async function tooltipOf(trigger: HTMLElement): Promise<string> {
 export const UNAVAILABLE_WHILE_WAITING =
   "Unavailable while a change waits for approval.";
 
+/** The row of `name` on the Deleted tab, its Restore with it. */
+export function rowUnderDeleted(name: string): HTMLElement {
+  const row = within(screen.getByLabelText("Deleted skills"))
+    .getByText(name)
+    .closest("div.grid");
+  if (!(row instanceof HTMLElement)) throw new Error(`no row for ${name}`);
+  return row;
+}
+
 /** The ⋯ menu of an opened skill, opened with its button. */
 export async function openMoreMenu(
   user: UserEvent,
