@@ -24,7 +24,7 @@ interface PanelFilterControls {
   readonly onClear: () => void;
 }
 
-type PanelSelectionControls =
+export type PanelSelectionControls =
   | {
       readonly kind: "idle";
       readonly canSelect: boolean;
