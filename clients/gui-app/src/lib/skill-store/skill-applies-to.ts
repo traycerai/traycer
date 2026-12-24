@@ -80,7 +80,7 @@ export function openablePart(appliesTo: AppliesTo): AppliesTo | null {
 
 /** The bots a skill applies to in one task, and the task itself when it does too. */
 export interface PlacesOfTask {
-  /** The task's name for its bots to stand under, where it is not among `places`. */
+  /** What its bots stand under where the task is not among `places`: its name, or "A task" for one this person cannot open. */
   readonly under: string | null;
   readonly places: readonly TaskOrBotPlace[];
 }
@@ -93,7 +93,7 @@ export function placesByTask(appliesTo: AppliesTo): readonly PlacesOfTask[] {
     const task = places.find((place) => place.kind === "factory");
     const bots = places.filter((place) => place.kind === "bot");
     return task === undefined
-      ? { under: bots[0].taskName, places: bots }
+      ? { under: bots[0].taskName ?? "A task", places: bots }
       : { under: null, places: [task, ...bots] };
   });
 }

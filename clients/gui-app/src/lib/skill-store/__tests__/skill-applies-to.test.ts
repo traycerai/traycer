@@ -59,7 +59,7 @@ const ENVIRONMENT: AppliesTo = { kind: "environment" };
 const EVERYWHERE: AppliesTo = { kind: "all_users" };
 
 describe("the tasks and bots a skill applies to, by task", () => {
-  it("sets each bot under its task, by the task's name where the skill applies to the bot alone", () => {
+  it("sets each bot under its task, by the task's name where the skill applies to the bot alone, and under a task where the person cannot open it", () => {
     const planner = {
       ...RELEASE_BOT,
       taskId: "task-roadmap",
@@ -75,7 +75,7 @@ describe("the tasks and bots a skill applies to, by task", () => {
     ).toEqual([
       { under: null, places: [ROADMAP_TASK, planner] },
       { under: "Code review", places: [review] },
-      { under: null, places: [HIDDEN_BOT] },
+      { under: "A task", places: [HIDDEN_BOT] },
     ]);
   });
 
