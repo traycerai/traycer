@@ -25,6 +25,7 @@ import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip
 import { AppStatusBar } from "@/components/layout/status-bar/app-status-bar";
 import { SampleSceneProvider } from "@/components/sample-workspace/sample-scene-provider";
 import { SampleWorkspaceBody } from "@/components/sample-workspace/sample-workspace-body";
+import { TaskPanelMoreMenu } from "@/components/task-bots/task-panel/task-panel";
 import { NavigatorResourceHotspotChip } from "@/components/resources/resource-usage-chip";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -97,7 +98,7 @@ function AgentRowReadingsSpecimen(): ReactNode {
  * `EpicSurfaceSheets`: one task sheet, the panel pane on the stored sidebar
  * side, the REAL width handle on the hairline, the content pane beside it. The
  * panel draws the REAL rail across its top (vertical in the collapsed rail) and
- * the REAL task header; the agents tree below is one row's readings specimen.
+ * the REAL task header with its menu; the agents tree below is one row's readings specimen.
  */
 function EpicWindowSurface(props: {
   readonly session: OpenedStoreForTest;
@@ -131,7 +132,14 @@ function EpicWindowSurface(props: {
             tabId={EPIC_SURFACE_ID}
             orientation="horizontal"
           />
-          <PanelTaskHeader epicId={EPIC_SURFACE_ID} tabId={EPIC_SURFACE_ID} />
+          <div className="flex items-center">
+            <PanelTaskHeader epicId={EPIC_SURFACE_ID} tabId={EPIC_SURFACE_ID} />
+            <TaskPanelMoreMenu
+              epicId={EPIC_SURFACE_ID}
+              tabId={EPIC_SURFACE_ID}
+              titleRow
+            />
+          </div>
           <AgentRowReadingsSpecimen />
         </>
       )}

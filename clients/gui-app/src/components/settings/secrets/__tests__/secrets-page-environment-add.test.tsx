@@ -730,18 +730,21 @@ describe("Secrets page where the environment takes keys by name", () => {
     it.each([
       {
         why: "the fresh list shows it as the managed GitHub key",
+        line: secretNameTakenMessage("GH_TOKEN"),
         afterAnswer: (state: HarnessState) => {
           state.secrets = [makeSecret({ name: "GH_TOKEN", kind: "github" })];
         },
       },
       {
         why: "the fresh list does not show it",
+        line: secretNameTakenMessage("GH_TOKEN"),
         afterAnswer: (state: HarnessState) => {
           state.secrets = [];
         },
       },
       {
         why: "the fresh list shows another key under that name",
+        line: secretNameTakenByRowMessage("GH_TOKEN"),
         afterAnswer: (state: HarnessState) => {
           state.secrets = [
             makeSecret({ name: "GH_TOKEN", secretId: SECRET_2_ID }),
@@ -750,13 +753,14 @@ describe("Secrets page where the environment takes keys by name", () => {
       },
       {
         why: "the fresh list read fails",
+        line: secretNameTakenMessage("GH_TOKEN"),
         afterAnswer: (state: HarnessState) => {
           state.plainListFailing = true;
         },
       },
     ])(
       "never offers Replace for a taken GH_TOKEN over a stale list when $why",
-      async ({ afterAnswer }) => {
+      async ({ afterAnswer, line }) => {
         const { state, editor } = await takenOverStaleList(
           "GH_TOKEN",
           afterAnswer,
@@ -767,7 +771,7 @@ describe("Secrets page where the environment takes keys by name", () => {
         ).toBeNull();
         expect(
           within(editor).getByTestId("secret-editor-problem").textContent,
-        ).toContain(secretNameTakenMessage("GH_TOKEN"));
+        ).toContain(line);
         expect(state.createBodies).toHaveLength(1);
         expect(state.replaceBodies).toEqual([]);
       },

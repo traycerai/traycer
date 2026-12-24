@@ -249,6 +249,8 @@ import {
   buildHostScopeOptions,
   type HostScopeSandbox,
 } from "@/components/settings/host-scope/host-scope-model";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
 const NAME = "build-box";
 const AUTOMATION_PRICE = { awakeMc: 120, suspendedMc: 40, stoppedMc: 20 };
@@ -435,7 +437,10 @@ beforeEach(() => {
   mocks.toastWarning.mockClear();
   mocks.toastFromAuthError.mockClear();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setSystemTabModalApi(null);
+});
 
 const FIRECRACKER_CATALOGUE: SandboxCatalogue = {
   providers: [
@@ -1889,6 +1894,8 @@ describe("Automations row", () => {
 it.each(["suspend", "destroy"] as const)(
   "keeps the failed %s details visible but allows Retry only with edit access",
   async (action) => {
+    // Settings can open, so only the header itself keeps Details off.
+    setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
     const request =
       action === "destroy"
         ? mocks.binding?.auth.destroySandbox
@@ -1928,10 +1935,8 @@ it.each(["suspend", "destroy"] as const)(
 
     view.rerender(tree("viewer"));
     const failure = within(screen.getByRole("alert"));
-    expect(
-      failure.getByRole<HTMLButtonElement>("button", { name: "Details" })
-        .disabled,
-    ).toBe(false);
+    // The header is on the sandbox's own page, so there is nowhere to go.
+    expect(failure.queryByRole("button", { name: "Details" })).toBeNull();
     const retry = failure.getByRole<HTMLButtonElement>("button", {
       name: "Retry",
     });

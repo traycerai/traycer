@@ -275,6 +275,12 @@ export interface ChatMessageActionsInput {
    * so it waits like Send; Delete does not.
    */
   readonly sendWaits: boolean;
+  /**
+   * Why it has to wait, as of the call, or `null` once it can go: for an edit
+   * whose send is decided after the press (the revert question answered, its
+   * images uploaded).
+   */
+  readonly sendWaitsRefusal: () => string | null;
   readonly canAct: boolean;
   /**
    * The host's delivery view of this chat's opening prompt, or `null` when there
@@ -692,6 +698,7 @@ export function useChatMessageActions(
     activeInlineEdit,
     canModifyMessages,
     sendWaits,
+    sendWaitsRefusal,
     canAct,
     messageDelivery,
     setupCardShown,
@@ -935,7 +942,12 @@ export function useChatMessageActions(
       revertFileChanges: boolean,
       revertArtifacts: boolean,
     ) => {
-      if (!canSaveEdit) return;
+      if (!canModifyMessages) return;
+      const waits = sendWaitsRefusal();
+      if (waits !== null) {
+        toast(waits);
+        return;
+      }
       // Read again at the send itself: an image removed while its upload was
       // in flight can empty an edit Send was pressed on. With nothing of the
       // person's own left, a reply's held quote included, nothing is sent and
@@ -1007,7 +1019,8 @@ export function useChatMessageActions(
       }
     },
     [
-      canSaveEdit,
+      sendWaitsRefusal,
+      canModifyMessages,
       chatActions,
       chatId,
       dispatchUi,

@@ -338,7 +338,10 @@ import {
   sandboxHostEntry,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 import { ChatComposer } from "../chat-composer";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
@@ -410,7 +413,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useAuthStore.getState().setSignedOut();
-  useSandboxDetailsStore.setState({ sandboxId: null });
+  clearSandboxPageRequest();
   useComposerDraftStore.getState().clearDraft(epic1Chat("chat-p3"));
   resetHostDirectoryRows();
 });
@@ -608,7 +611,11 @@ describe("the composer of a resting sandbox's chat, served by another host", () 
     mountComposer(seed("traycer"));
 
     clickNoticeButton("Details");
-    expect(useSandboxDetailsStore.getState().sandboxId).toBe("sbx-p3");
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx-p3",
+      created: null,
+      returnTo: null,
+    });
     clickNoticeButton("Open terminal instead");
     expect(answers.openedTiles[0]).toMatchObject({
       node: { type: "terminal", hostId: "p3-host" },

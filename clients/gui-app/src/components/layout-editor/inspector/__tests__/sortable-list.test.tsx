@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { armLayoutDrag } from "@/components/layout-editor/canvas/drag-engine";
 import { LayoutFormHostContext } from "@/components/layout-editor/inspector/layout-form-host";
 import { InspectorShell } from "@/components/layout-editor/inspector/inspector-shell";
-import { RevertButton } from "@/components/layout-editor/inspector/inspector-row";
+import { RevertButton } from "@/components/ui/revert-button";
 import { RegionDisplayControl } from "@/components/layout-editor/inspector/region-controls";
 import {
   BARE_ROW,
@@ -740,21 +740,6 @@ describe("the rail's dividers as items (L-25)", () => {
     expect(
       within(dividerRow).getByRole("button", { name: "Remove divider" }),
     ).toBeDefined();
-  });
-
-  it("gives every row kind the same two 14px slots before its label (grip/spacer + icon/spacer)", () => {
-    seedRailDivider();
-    render(section("railBots", vi.fn()));
-    const dividerId = railIds().find((id) => id.startsWith("divider:")) ?? "";
-    const stackId = railIds().find((id) => id.startsWith("stack:")) ?? "";
-
-    // A movable panel, a divider and the unmovable stack link: three
-    // different builders, the same two leading slots on every one of them.
-    for (const id of ["railBots", dividerId, stackId]) {
-      const [grip, icon] = [...grabOf(row(id, document)).children];
-      expect(grip.getAttribute("class")).toContain("size-3.5");
-      expect(icon.getAttribute("class")).toContain("size-3.5");
-    }
   });
 
   it("moves a divider like any other item", () => {

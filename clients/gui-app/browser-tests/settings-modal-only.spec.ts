@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { boxOf, centreOf, fixture } from "./support/fixtures.ts";
 
@@ -35,7 +35,11 @@ async function openLocal(
   section: "providers" | "worktrees",
 ): Promise<void> {
   await open(page, "kind=settings&section=" + section + "&theme=dark");
-  // The fixture lists Mac Studio without an environment.status answer.
+  await pickLocal(page);
+}
+
+// The fixture lists Mac Studio without an environment.status answer.
+async function pickLocal(page: Page): Promise<void> {
   await page.evaluate(`(async () => {
       const { useSettingsEnvironmentPickStore } = await import("/src/stores/settings/settings-environment-pick-store.ts");
       useSettingsEnvironmentPickStore.getState().setPick({
@@ -44,6 +48,45 @@ async function openLocal(
         hostName: "Mac Studio",
       });
     })()`);
+}
+
+// A resize moves the dialog through a transition; boxes read before it ends
+// are of neither size.
+async function settleAnimations(target: Locator): Promise<void> {
+  await target.evaluate(async (element) => {
+    await Promise.all(
+      element.getAnimations().map((animation) => animation.finished),
+    );
+  });
+}
+
+/** How far the Settings pane itself scrolls. */
+async function paneOverflow(surface: Locator): Promise<number> {
+  return surface
+    .locator("[data-settings-panel-pane]")
+    .evaluate((element) => element.scrollHeight - element.clientHeight);
+}
+
+async function openCleanupHistory(page: Page): Promise<void> {
+  await page.evaluate(`(async () => {
+    const { useWorktreeCleanupViewStore } = await import("/src/stores/settings/worktree-cleanup-view-store.ts");
+    useWorktreeCleanupViewStore.getState().openHistory(null);
+  })()`);
+}
+
+/** The list keeps 40% of the window, and the pane scrolls to reach its row. */
+async function expectScrollableList(
+  surface: Locator,
+  windowHeight: number,
+): Promise<void> {
+  const list = surface.getByTestId("worktrees-virtual-scroll");
+  expect((await boxOf(list)).height).toBeGreaterThanOrEqual(
+    windowHeight * 0.4 - 1,
+  );
+  expect(await paneOverflow(surface)).toBeGreaterThan(0);
+  const row = surface.getByTestId("worktree-row");
+  await row.scrollIntoViewIfNeeded();
+  await expect(row).toBeInViewport();
 }
 
 function frame(page: Page) {
@@ -207,67 +250,78 @@ test.describe("desktop window", () => {
     const modal = frame(page);
     const list = modal.getByTestId("worktrees-virtual-scroll");
     await expect(modal.getByTestId("worktree-row")).toBeInViewport();
+    await settleAnimations(modal);
     await page.screenshot({
       path: test.info().outputPath("worktrees-list-height.png"),
     });
-    // The gap is the insets of the tab body and the page.
-    await expect(async () => {
-      const pane = await boxOf(modal.locator("[data-settings-panel-pane]"));
-      const box = await boxOf(list);
-      const gap = pane.y + pane.height - (box.y + box.height);
-      expect(gap).toBeGreaterThanOrEqual(0);
-      expect(gap).toBeLessThanOrEqual(48);
-    }).toPass({ timeout: 10_000 });
+    // The gap is the page's bottom inset.
+    const pane = await boxOf(modal.locator("[data-settings-panel-pane]"));
+    const box = await boxOf(list);
+    const gap = pane.y + pane.height - (box.y + box.height);
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThanOrEqual(48);
 
-    // A window too short for the whole tab keeps a usable list to scroll to.
+    // A window too short for the whole page keeps a usable list to scroll to.
     await page.setViewportSize({ width: 1280, height: 480 });
-    await expect(async () => {
-      expect((await boxOf(list)).height).toBeGreaterThanOrEqual(480 * 0.4 - 1);
-    }).toPass({ timeout: 10_000 });
-    await modal.getByTestId("worktree-row").scrollIntoViewIfNeeded();
-    await expect(modal.getByTestId("worktree-row")).toBeInViewport();
+    await settleAnimations(modal);
+    await expectScrollableList(modal, 480);
   });
 
-  test("Settings modal opens a remembered Worktrees section as a Host tab", async ({
+  test("a long cleanup history scrolls under its back button", async ({
     page,
   }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openLocal(page, "worktrees");
+    const modal = frame(page);
+    await expect(modal.getByTestId("worktree-row")).toBeInViewport();
+    await openCleanupHistory(page);
+    await settleAnimations(modal);
+    const rows = modal.getByTestId("worktree-cleanup-history-runs");
+    await rows.getByRole("button").last().scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: test.info().outputPath("worktrees-cleanup-history.png"),
+    });
+    await expect(rows.getByRole("button").last()).toBeInViewport();
+    await expect(
+      modal.getByRole("button", { name: "Back to worktrees" }),
+    ).toBeInViewport();
+    expect(await paneOverflow(modal)).toBe(0);
+
+    await page.setViewportSize({ width: 1280, height: 480 });
+    await settleAnimations(modal);
+    const history = modal.getByTestId("worktree-cleanup-history-scroll");
+    expect((await boxOf(history)).height).toBeGreaterThanOrEqual(480 * 0.4 - 1);
+  });
+
+  test("Settings modal opens Worktrees as its own page", async ({ page }) => {
     await openLocal(page, "worktrees");
 
     const modal = frame(page);
     await expect(
-      modal.getByRole("heading", { name: "Host", exact: true, level: 1 }),
+      modal.getByRole("heading", { name: "Worktrees", exact: true, level: 1 }),
     ).toBeVisible();
     await expect(
-      modal.getByRole("tab", {
-        name: "Worktrees",
-        exact: true,
-        selected: true,
-      }),
-    ).toBeVisible();
-    await expect(
-      modal
-        .getByRole("tabpanel", { name: "Worktrees", exact: true })
-        .getByRole("button", { name: "Refresh worktrees" }),
+      modal.getByRole("button", { name: "Refresh worktrees" }),
     ).toBeVisible();
     await expect(modal.getByTestId("worktree-row")).toBeInViewport();
     await page.screenshot({
       path: test.info().outputPath("settings-section-worktrees.png"),
     });
-    await expect(modal.getByTestId("settings-sidebar-item-host")).toHaveClass(
-      ACTIVE_ITEM,
-    );
     await expect(
       modal.getByTestId("settings-sidebar-item-worktrees"),
-    ).toHaveCount(0);
+    ).toHaveClass(ACTIVE_ITEM);
     await expect(
-      modal.getByTestId("settings-sidebar-item-general"),
+      modal.getByTestId("settings-sidebar-item-host"),
     ).not.toHaveClass(ACTIVE_ITEM);
   });
 
   test("Settings modal shows the appearance section", async ({ page }) => {
     await open(page, "kind=settings&section=appearance&theme=dark");
     await expect(
-      frame(page).getByRole("heading", { name: "Appearance", exact: true }),
+      frame(page).getByRole("heading", {
+        name: "Customization",
+        exact: true,
+      }),
     ).toBeVisible();
     await page.screenshot({
       path: test.info().outputPath("settings-section-appearance.png"),
@@ -303,6 +357,20 @@ test.describe("phone window", () => {
     await expect(ring).toBeVisible();
     expect(await centreOf(ring)).toEqual(await centreOf(surface));
     await expect(ring).toHaveCSS("transform", "none");
+  });
+
+  test("a short window scrolls the Worktrees page to a usable list", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 560 });
+    await open(page, "phone=1&path=/settings/worktrees&theme=dark");
+    await pickLocal(page);
+    const surface = page.locator("[data-settings-touch-scope]");
+    await expect(surface.getByTestId("worktree-row")).toBeAttached();
+    await page.screenshot({
+      path: test.info().outputPath("phone-worktrees-short.png"),
+    });
+    await expectScrollableList(surface, 560);
   });
 
   test("Settings is a full-screen list of sections", async ({ page }) => {

@@ -2008,9 +2008,10 @@ function readString(value: unknown): string | null {
  * approval, an interview, a drafted feedback block or an agent's request, with
  * the host it came from - opens that target, as the same row does from the
  * notification center. Otherwise it is chat when both ids exist, epic when
- * only the epic does. Anything less returns `{}`, which the bridge parses as
- * `unknown` and answers by opening the notification center - the honest
- * fallback, never a dropped tap.
+ * only the epic does. A row about a sandbox setup opens that setup when it has
+ * no chat, or one the person can no longer open. Anything less returns `{}`,
+ * which the bridge parses as `unknown` and answers by opening the notification
+ * center - the honest fallback, never a dropped tap.
  */
 export function activationPayloadFromPushData(data: unknown): unknown {
   const record = isRecord(data) ? data : {};
@@ -2023,12 +2024,7 @@ export function activationPayloadFromPushData(data: unknown): unknown {
       ? exactPushTarget(record, epicId, chatId)
       : null;
   const route =
-    target ??
-    (epicId !== null && chatId !== null
-      ? { kind: "chat", epicId, chatId }
-      : epicId !== null
-        ? { kind: "epic", epicId }
-        : null);
+    target ?? coarsePushRoute(epicId, chatId, setupPushTarget(record));
   if (entryId === null || route === null) return {};
   return {
     kind: "notificationActivation",
@@ -2037,6 +2033,35 @@ export function activationPayloadFromPushData(data: unknown): unknown {
     feed: { source: "cloud", id: entryId },
     originHostId,
   };
+}
+
+/** Where a push that names no exact target goes, `null` when nowhere. */
+function coarsePushRoute(
+  epicId: string | null,
+  chatId: string | null,
+  setup: Record<string, string> | null,
+): Record<string, unknown> | null {
+  if (epicId !== null && chatId !== null) {
+    return {
+      kind: "chat",
+      epicId,
+      chatId,
+      ...(setup === null ? {} : { ifGone: setup }),
+    };
+  }
+  if (setup !== null) return setup;
+  return epicId === null ? null : { kind: "epic", epicId };
+}
+
+/** The sandbox setup a push is about, by its environment and system. */
+function setupPushTarget(
+  record: Record<string, unknown>,
+): Record<string, string> | null {
+  const environmentId = readString(record.setupEnvironmentId);
+  const os = readString(record.setupOs);
+  return environmentId === null || os === null
+    ? null
+    : { kind: "sandboxSetup", environmentId, os };
 }
 
 /** The route a push's exact-target fields name, or `null` when it names none. */

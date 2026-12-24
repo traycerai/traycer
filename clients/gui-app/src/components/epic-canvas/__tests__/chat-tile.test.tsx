@@ -1497,6 +1497,8 @@ import {
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import { useSubagentOpenStore } from "@/stores/chats/subagent-open-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
@@ -11767,7 +11769,10 @@ describe("<ChatTile />", () => {
       kind: "network-error",
       detail: "offline",
     });
+    // A failure's Details is drawn only while Settings can open.
+    setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
     onTestFinished(() => {
+      setSystemTabModalApi(null);
       listSandboxes.mockReset();
       runSandboxVerb.mockReset();
     });
@@ -15189,6 +15194,7 @@ describe("<ChatTile />", () => {
   it.each([
     ["a next-step suggestion", "/implementation-validation all"],
     ["Implement", "Implement"],
+    ["an edit's Send", "Send edit"],
   ] as const)(
     "holds %s until the chat's agent is installed",
     async (_name, label) => {
@@ -15204,29 +15210,101 @@ describe("<ChatTile />", () => {
           settings: SESSION_SETTINGS,
           messages: [
             hostUserMessage(),
-            label === "Implement"
-              ? planAssistantMessage()
-              : nextStepsAssistantMessage(),
+            ...(label === "Implement" ? [planAssistantMessage()] : []),
+            ...(label === "/implementation-validation all"
+              ? [nextStepsAssistantMessage()]
+              : []),
           ],
           activeTurn: null,
         });
       });
-      const button = (): HTMLButtonElement =>
-        label === "Implement"
-          ? screen.getByRole<HTMLButtonElement>("button", { name: "Implement" })
-          : getButtonContainingText(label);
+      if (label === "Send edit") {
+        await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
+      }
+      const button = (): HTMLButtonElement => {
+        if (label === "Send edit") return getButtonByAriaLabel(label);
+        if (label === "Implement") {
+          return screen.getByRole<HTMLButtonElement>("button", { name: label });
+        }
+        return getButtonContainingText(label);
+      };
+      const held = button();
+      const toastsBefore = toastTexts().length;
 
-      expect(button().disabled).toBe(true);
-      fireEvent.click(button());
+      expect(held.disabled).toBe(false);
+      expect(held.getAttribute("aria-disabled")).toBe("true");
+      act(() => held.focus());
+      fireEvent.click(held);
       expect(chatHarness.sent).toHaveLength(0);
+      expect(toastTexts().slice(toastsBefore)).toEqual([
+        "Preparing Claude Code… 40%",
+      ]);
 
       publishClaudeInstall({ status: "installed" });
 
-      expect(button().disabled).toBe(false);
-      fireEvent.click(button());
-      expect(chatHarness.sent).toHaveLength(1);
+      expect(document.activeElement).toBe(held);
+      expect(button()).toBe(held);
+      expect(held.getAttribute("aria-disabled")).toBeNull();
+      fireEvent.click(held);
+      expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
+        label === "Send edit" ? "editUserMessage" : "send",
+      ]);
     },
   );
+
+  it("says how to go on when the chat's agent failed to install", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    publishClaudeInstall({
+      status: "error",
+      reason: "network",
+      message: "Download failed",
+      retryAtMs: null,
+    });
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        activeTurn: null,
+      });
+    });
+    const toastsBefore = toastTexts().length;
+
+    fireEvent.click(getButtonContainingText("/implementation-validation all"));
+
+    expect(chatHarness.sent).toHaveLength(0);
+    expect(toastTexts().slice(toastsBefore)).toEqual([
+      "Claude Code setup failed - the download could not be reached. Retry when you're back online. In the agent picker, click Claude Code to retry or pick another agent.",
+    ]);
+  });
+
+  it("gives no install reason to a person who may only read the chat", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    publishClaudeInstall({ status: "downloading", percent: 40 });
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "viewer",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        activeTurn: null,
+      });
+    });
+    const step = getButtonContainingText("/implementation-validation all");
+    const toastsBefore = toastTexts().length;
+
+    expect(step.disabled).toBe(true);
+    expect(step.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(step);
+    expect(toastTexts().slice(toastsBefore)).toEqual([]);
+  });
 
   it("sends nothing from a folder dialog once the chat's agent starts installing, and says why", async () => {
     stageChatWorktreeDraft("/wt/a");

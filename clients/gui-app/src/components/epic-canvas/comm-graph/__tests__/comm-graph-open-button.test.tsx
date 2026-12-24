@@ -12,7 +12,7 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => tileNavigationMocks,
 }));
 
-import { CommGraphOpenMenuItem } from "@/components/epic-canvas/comm-graph/comm-graph-open-button";
+import { CommGraphOpenAction } from "@/components/epic-canvas/comm-graph/comm-graph-open-button";
 import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
@@ -23,12 +23,12 @@ afterEach(() => {
   tileNavigationMocks.openTile.mockClear();
 });
 
-describe("CommGraphOpenMenuItem", () => {
+describe("CommGraphOpenAction", () => {
   it("opens the epic's graph tile from the compact overflow menu", () => {
     render(
       <DropdownMenu open>
         <DropdownMenuContent>
-          <CommGraphOpenMenuItem epicId={EPIC_ID} disabled={false} />
+          <CommGraphOpenAction surface="menu" epicId={EPIC_ID} />
         </DropdownMenuContent>
       </DropdownMenu>,
     );

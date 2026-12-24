@@ -15,6 +15,12 @@ import {
 import { customizeSource } from "@/lib/commands/sources/customize.source";
 import type { OpenLayoutEditorInput } from "@/lib/layout/editor-session";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
+import { publishSettingsSurface } from "@/components/settings/__tests__/settings-surface-fixture";
+import {
+  LAYOUT_PRESETS,
+  useSettingsSearchStore,
+} from "@/stores/settings/settings-search-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { useCommandPaletteStore } from "@/stores/command-palette/command-palette-store";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { setMobileApp } from "@/lib/mobile-app";
@@ -101,6 +107,8 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   setMobileApp(false);
+  setSystemTabModalApi(null);
+  useSettingsSearchStore.setState({ pendingReveal: null });
   resetPalette();
   useLayoutEditorStore.setState({ session: null, lockedBy: "none" });
 });
@@ -149,6 +157,21 @@ describe("customizeSource", () => {
     // The palette's second layout door: the same form, reached via Settings.
     expect(settingsItem.id).toBe("customize:layout-settings");
     expect(settingsItem.label).toBe("Layout settings");
+  });
+
+  it("opens Layout settings on Layout presets", () => {
+    const setSection = vi.fn();
+    publishSettingsSurface(setSection);
+
+    void items()
+      .find((item) => item.id === "customize:layout-settings")
+      ?.run(ctx());
+
+    expect(setSection).toHaveBeenCalledExactlyOnceWith("appearance");
+    expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
+      section: "appearance",
+      place: LAYOUT_PRESETS,
+    });
   });
 
   it("offers nothing from inside a session", () => {

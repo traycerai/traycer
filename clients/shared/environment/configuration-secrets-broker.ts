@@ -1,5 +1,6 @@
 // Authn secrets broker routes on the signed-in cloud session (list, values, access, capabilities).
-import type { z } from "zod";
+import { z } from "zod";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   sandboxSecretAccessConflictSchema,
   sandboxSecretAccessPutRequestSchema,
@@ -15,7 +16,6 @@ import {
   type SandboxSecretNameTakenConflict,
   type SandboxSecretValueCreateRequest,
   type SandboxSecretValueCreateResponse,
-  type SandboxSecretsCapabilitiesResponse,
   type SandboxSecretsAccessList,
 } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import {
@@ -45,6 +45,45 @@ export type SecretAccessPutResult =
   | { outcome: "saved"; body: SandboxSecretAccessPutResponse }
   | { outcome: "stale"; body: SandboxSecretAccessConflict }
   | SecretRemovedRefusal;
+
+/** `bulkRemove` is there only where the server removes several secrets at once. */
+const secretsCapabilitiesSchema = lazySchema(() =>
+  sandboxSecretsCapabilitiesResponseSchema.extend({
+    bulkRemove: z.object({ max: z.number().int().positive() }).optional(),
+  }),
+);
+export type SecretsCapabilitiesAnswer = z.infer<
+  typeof secretsCapabilitiesSchema
+>;
+
+/** A secret to remove, with the version that must still be its current one. */
+export interface SecretRemoveTarget {
+  readonly secretId: string;
+  readonly versionId: string;
+}
+
+/**
+ * What became of one secret. `stale`: its current value is another version,
+ * and nothing was removed. `revoked` also answers one already removed.
+ */
+const secretRemoveResultSchema = lazySchema(() =>
+  z.discriminatedUnion("outcome", [
+    z.object({
+      secretId: z.string().min(1),
+      outcome: z.enum(["revoked", "stale", "not_found"]),
+    }),
+    z.object({
+      secretId: z.string().min(1),
+      outcome: z.literal("refused"),
+      code: z.string().min(1).max(64),
+    }),
+  ]),
+);
+export type SecretRemoveResult = z.infer<typeof secretRemoveResultSchema>;
+
+const secretsRemoveAnswerSchema = lazySchema(() =>
+  z.object({ results: z.array(secretRemoveResultSchema) }),
+);
 
 interface SecretsAnswer extends EnvironmentAnswer {
   /** The bearer and any value sent: never shown in a refusal. */
@@ -134,19 +173,20 @@ function checked<T>(schema: z.ZodType<T>, request: T): T {
 
 /**
  * `null` on `404` / `501`: this server takes no environment keys. Asks for
- * `environmentSecretsEnabled`, which an older server leaves out.
+ * `environmentSecretsEnabled` and `bulkRemove`, which an older server leaves
+ * out.
  */
 export async function readSecretsCapabilities(
   cloud: EnvironmentCloud,
   environmentId: string,
-): Promise<SandboxSecretsCapabilitiesResponse | null> {
+): Promise<SecretsCapabilitiesAnswer | null> {
   const answer = await get(
     cloud,
     environmentId,
-    "/capabilities?include=enabled",
+    "/capabilities?include=enabled,bulk_remove",
   );
   if (answer.status === 404 || answer.status === 501) return null;
-  return accept(answer, sandboxSecretsCapabilitiesResponseSchema);
+  return accept(answer, secretsCapabilitiesSchema);
 }
 
 /** Every live secret's `accessMode`, `destinationPatterns` and `accessRevision`. */
@@ -154,7 +194,11 @@ export async function listSecrets(
   cloud: EnvironmentCloud,
   environmentId: string,
 ): Promise<SandboxSecretsAccessList> {
-  const answer = await get(cloud, environmentId, "?include=access");
+  const answer = await get(
+    cloud,
+    environmentId,
+    "?include=access&omit=holders,removed",
+  );
   return accept(answer, sandboxSecretsAccessListSchema);
 }
 
@@ -192,4 +236,23 @@ export async function putSecretAccess(
     outcome: "saved",
     body: accept(answer, sandboxSecretAccessPutResponseSchema),
   };
+}
+
+/**
+ * Removes each secret whose current version is still the one named, and
+ * answers each on its own. One request takes at most `bulkRemove.max`.
+ */
+export async function removeSecrets(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  secrets: readonly SecretRemoveTarget[],
+): Promise<readonly SecretRemoveResult[]> {
+  const body = {
+    secrets: secrets.map(({ secretId, versionId }) => ({
+      secretId,
+      versionId,
+    })),
+  };
+  const answer = await send(cloud, environmentId, "POST", "/remove", body, []);
+  return accept(answer, secretsRemoveAnswerSchema).results;
 }

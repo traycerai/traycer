@@ -247,8 +247,7 @@ function MobileTileActions(props: MobileCurrentTileBarProps): ReactNode {
     </>
   );
 
-  if (rail === null || railEngaged === undefined || onSwitch === null)
-    return actions;
+  if (rail === null || railEngaged === undefined) return actions;
   return railEngaged ? createPortal(actions, rail, tile.instanceId) : null;
 }
 

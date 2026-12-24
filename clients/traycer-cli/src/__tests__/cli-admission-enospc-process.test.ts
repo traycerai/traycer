@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const INDEX_PATH = fileURLToPath(new URL("../index.ts", import.meta.url));
@@ -102,6 +103,21 @@ describe.skipIf(SKIP)(
           });
         });
       });
+    }
+
+    // A save asks for a sign-in. The child runs from source, so it reads the
+    // dev environment's credentials under its own HOME.
+    async function signIn(): Promise<void> {
+      await writeCredentialsFile(
+        join(home, ".traycer", "cli", "dev", "credentials"),
+        {
+          token: "test-token",
+          refreshToken: "test-refresh-token",
+          savedAt: "2026-01-01T00:00:00.000Z",
+          user: { id: "user-1", email: "test@example.invalid", name: "Test" },
+        },
+        0,
+      );
     }
 
     function markerLines(): string[] {
@@ -237,6 +253,7 @@ describe.skipIf(SKIP)(
       expect(second).toEqual(first);
       expectNothingWritten();
 
+      await signIn();
       const recovered = await runCli("none", WRITE_COMMAND);
 
       expect(recovered.code, recovered.stderr).toBe(0);
@@ -270,6 +287,7 @@ describe.skipIf(SKIP)(
     });
 
     it("finishes the command and keeps the identity-less record when only the late identity write fails", async () => {
+      await signIn();
       const result = await runCli("late", WRITE_COMMAND);
 
       expect(result).toEqual({

@@ -44,7 +44,8 @@ export function SandboxSetupSavedFooter(
 ) {
   const { goBack } = props.actions;
   // Held here, so that an ask outlives its button and its answer is shown.
-  const { askToFix, isPending, outcome } = useAskBotToFixSetup(props);
+  const { askToFix, isPending, outcome, offReason } =
+    useAskBotToFixSetup(props);
   const footer = useRef<HTMLDivElement>(null);
   const [confirming, setConfirming] = useState(false);
   if (askToFix === null && goBack === null && outcome !== "refused")
@@ -82,6 +83,7 @@ export function SandboxSetupSavedFooter(
                 working: isPending,
                 // Once for a build: a second message would repeat the first.
                 disabled: isPending || outcome === "taken",
+                offReason,
               }}
               variant="default"
               className={REQUEST_PRIMARY_TARGET}
@@ -94,6 +96,7 @@ export function SandboxSetupSavedFooter(
                 onPress: () => confirm(true),
                 working: false,
                 disabled: props.actions.sending !== null || isPending,
+                offReason: null,
               }}
               variant="ghost"
               className={cn(REQUEST_END_TARGET, "@max-md:basis-full")}
@@ -142,6 +145,7 @@ function GoBackConfirm(
           onPress: goBack.send,
           working: actions.sending === "goBack",
           disabled: actions.sending !== null,
+          offReason: null,
         }}
         variant="outline"
         className={REQUEST_TARGET}
@@ -152,6 +156,7 @@ function GoBackConfirm(
           onPress: props.onKeep,
           working: false,
           disabled: actions.sending === "goBack",
+          offReason: null,
         }}
         variant="ghost"
         className={REQUEST_TARGET}

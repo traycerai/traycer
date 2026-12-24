@@ -46,7 +46,9 @@ import {
   computerWorktreeEntryAt16,
   computerWorktreePageAt17,
 } from "@/lib/history-composition/test-support/history-wire-fixtures";
+import { runFixture } from "@/components/settings/panels/__tests__/worktree-cleanup-run-fixture";
 import { listingQueryKeyFor } from "@/components/settings/panels/worktrees-listing-query";
+import { WORKTREE_AUTO_CLEANUP_RUNS_PAGE_LIMIT } from "@/hooks/worktree/use-worktree-auto-cleanup";
 import "@/lib/theme-applier";
 import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
@@ -124,6 +126,26 @@ queryClient.setQueryData(listingQueryKeyFor(FIXTURE_LOCAL_HOST.hostId), {
   ],
   pageParams: [null],
 });
+
+queryClient.setQueryData(
+  hostQueryKeys.method<HostRpcRegistry, "worktree.listAutoCleanupRuns">(
+    FIXTURE_LOCAL_HOST.hostId,
+    "worktree.listAutoCleanupRuns",
+    { cursor: null, limit: WORKTREE_AUTO_CLEANUP_RUNS_PAGE_LIMIT },
+  ),
+  {
+    pages: [
+      {
+        runs: Array.from(
+          { length: WORKTREE_AUTO_CLEANUP_RUNS_PAGE_LIMIT },
+          (_, index) => runFixture({ runId: `run-${String(index)}` }),
+        ),
+        nextCursor: null,
+      },
+    ],
+    pageParams: [null],
+  },
+);
 
 const cursor = providerState("cursor", ["global"]);
 const FIXTURE_PROVIDERS = providersListResponseSchema.parse({

@@ -4,10 +4,10 @@ import {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   callAgentHostRpc,
-  parseCanonicalHostResponse,
   parseUserInput,
   toAgentCliError,
 } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import { resolveEpicId } from "../internal/agent-context";
 import { cliError, CliError, CLI_ERROR_CODES } from "../runner/errors";
 import type { CommandFn } from "../runner/runner";

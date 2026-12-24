@@ -37,6 +37,20 @@ export function projectionHasArtifactRecords(
   );
 }
 
+/** An already projected whole list remains drawable while its lane is held. */
+export function projectionDisplaysArtifactRecords(
+  state: Pick<
+    OpenEpicState,
+    "artifactRecordMode" | "artifactRecordDisplayMode"
+  > | null,
+): boolean {
+  return (
+    projectionHasArtifactRecords(state) ||
+    (state?.artifactRecordMode === null &&
+      state.artifactRecordDisplayMode?.pair === "state1")
+  );
+}
+
 /** Where a task session's index lane comes from. */
 export interface ArtifactIndexLaneSource {
   /**
