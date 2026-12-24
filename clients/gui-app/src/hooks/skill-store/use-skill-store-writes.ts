@@ -17,6 +17,7 @@ import {
   sendOnPress,
   useWritePress,
   writePressEnded,
+  writePressTold,
   type WritePress,
 } from "@/hooks/use-write-press";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
@@ -1045,7 +1046,11 @@ export function useSkillRepositoryFollow(
           },
         ).then(
           () => false,
-          () => true,
+          (error: unknown) => {
+            // Another account is signed in by now, and this is not its follow.
+            if (!writePressTold(write)) throw error;
+            return true;
+          },
         );
         return { sourceId, added, newSkillsFailed };
       }),

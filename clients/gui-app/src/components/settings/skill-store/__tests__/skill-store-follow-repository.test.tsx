@@ -2,7 +2,7 @@ import "../../../../../__tests__/test-browser-apis";
 import { notifyManager } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { Toaster } from "sonner";
+import { toast, Toaster } from "sonner";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   mountTeamPage,
@@ -12,6 +12,7 @@ import { AddSkillDialog } from "@/components/settings/skill-store/add-skill-dial
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import type { ScannedRepositorySkill } from "@/lib/skill-store/skill-store-answers";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import {
   BRANCH_SCAN_SOURCE,
@@ -542,6 +543,33 @@ describe("Follow or Import", () => {
   });
 });
 
+describe("the box over the found skills", () => {
+  it("keeps the keyboard while it ticks and clears them all", async () => {
+    const shell = shellFinding(
+      [scanned("deploy", {}), scanned("review", {})],
+      false,
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await findAcmeSkills(user);
+    const found = within(dialog).getByRole("group", { name: "Skills found" });
+    const box = (name: "Select all" | "Clear selection") =>
+      within(found).getByRole("checkbox", { name });
+    await user.click(box("Clear selection"));
+    box("Select all").focus();
+
+    await user.keyboard(" ");
+
+    expect(document.activeElement).toBe(box("Clear selection"));
+    expect(addButton(dialog, 2)).toBeTruthy();
+
+    await user.keyboard(" ");
+
+    expect(document.activeElement).toBe(box("Select all"));
+    expect(addButton(dialog, 0)).toBeTruthy();
+  });
+});
+
 describe("the one setting and who gets the skills", () => {
   it("offers Auto-update, agents propose and Frozen with Follow, and goes back to each choice's start on a switch", async () => {
     const shell = shellFinding([scanned("deploy", {})], true);
@@ -788,6 +816,54 @@ describe("New skills become pull requests here", () => {
       ).toBe(described !== null);
     },
   );
+
+  it("tells another account nothing of a follow whose new skills setting failed", async () => {
+    const shell = shellFinding([scanned("deploy", {})], true);
+    shell.onRepositoryFollow = () =>
+      answered({ added: 1, sourceId: "source-1" });
+    shell.failing.set("new-skills", {
+      kind: "answered",
+      status: 500,
+      text: null,
+    });
+    const release = shell.hold("new-skills");
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await findAcmeSkills(user);
+    await user.click(within(dialog).getByRole("checkbox", { name: TICK }));
+    await user.click(addButton(dialog, 1));
+    await waitFor(() => {
+      expect(shell.callsTo("new-skills")).toHaveLength(1);
+    });
+    const [follow] = harness.queryClient
+      .getMutationCache()
+      .findAll({ status: "pending" });
+
+    await act(async () => {
+      await harness.auth.signOut();
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "user-other",
+          userName: "Other",
+          email: "other@example.test",
+        },
+        contextMetadata: { userId: "user-other", username: "other" },
+      });
+    });
+    release();
+    await waitFor(() => {
+      expect(follow.state.status).not.toBe("pending");
+    });
+    // Raised after the follow ended, so whatever it raised is drawn by now.
+    act(() => {
+      toast.info("after the follow");
+    });
+    await findNotice("after the follow");
+
+    expect(noticeIsShown("Following acme/skills.")).toBe(false);
+    expect(noticeIsShown(COULD_NOT_SET_NEW_SKILLS)).toBe(false);
+  });
 
   it("closes as after following and says to set it in Settings when setting it fails", async () => {
     const shell = shellFinding([scanned("deploy", {})], true);

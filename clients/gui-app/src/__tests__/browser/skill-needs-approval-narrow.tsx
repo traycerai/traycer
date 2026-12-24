@@ -205,7 +205,7 @@ export function Page(): ReactNode {
             environment={ENVIRONMENT}
             rows={WAITING}
             newSkillsMode={SKILLS.newSkillsMode}
-            newSkillsInRepository={false}
+            newSkillsIn={SKILLS.newSkillsIn}
             onChangeNewSkills={noop}
             onOpenReview={noop}
           />
