@@ -1,53 +1,133 @@
 import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { Button } from "@/components/ui/button";
-import { useFixSandboxSetup } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
+import { cn } from "@/lib/utils";
 import { SandboxSetupError } from "./sandbox-setup-cards";
+import {
+  sandboxSetupUsualWords,
+  type SandboxSetupBuildRun,
+  type SandboxSetupImageStatus,
+} from "./sandbox-setup-image-status";
 import { SandboxSetupWorking } from "./sandbox-setup-version-card";
+import type { SavedSetupActions } from "./use-saved-setup-actions";
 
-export function SandboxSetupBuildControls(props: {
-  readonly environmentId: string;
-  readonly build: SandboxSetupBuild;
-  readonly canFix: boolean;
-  readonly beforeFixOpen: (() => void) | null;
-  readonly onOpenLog: (buildId: string) => void;
-}) {
+interface ImageActionProps {
+  readonly image: SandboxSetupImageStatus["kind"];
+  /** An image of this setup is what new sandboxes start with. */
+  readonly inUse: boolean;
+  readonly usual: SandboxSetupBuildRun | null;
+  readonly narrow: boolean;
+}
+
+/** The Image row's buttons: the build's log, and what an editor can do next. */
+export function SandboxSetupBuildControls(
+  props: ImageActionProps & {
+    readonly build: SandboxSetupBuild;
+    readonly onOpenLog: (buildId: string) => void;
+    /** `null` for a viewer who can only read the log. */
+    readonly actions: SavedSetupActions | null;
+  },
+) {
+  const { build, actions } = props;
+  // A build that never started has written nothing.
+  const hasLog = build.startedAt !== null || props.image === "failed";
   return (
     <>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        onClick={() => props.onOpenLog(props.build.buildId)}
-      >
-        Open log
-      </Button>
-      {props.canFix ? <FixSandboxSetup {...props} /> : null}
+      {hasLog ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => props.onOpenLog(build.buildId)}
+        >
+          Open log
+        </Button>
+      ) : null}
+      {actions === null ? null : <ImageAction {...props} actions={actions} />}
     </>
   );
 }
 
-function FixSandboxSetup(props: {
-  readonly environmentId: string;
-  readonly build: SandboxSetupBuild;
-  readonly beforeFixOpen: (() => void) | null;
+function ImageAction(
+  props: ImageActionProps & { readonly actions: SavedSetupActions },
+) {
+  const { image, actions, usual, narrow } = props;
+  switch (image) {
+    case "queued":
+    case "building":
+      return (
+        <>
+          <ActionButton
+            label="Cancel build"
+            variant="ghost"
+            onPress={actions.cancel}
+            working={actions.sending === "cancel"}
+            disabled={actions.sending !== null}
+          />
+          <p className="basis-full">
+            {cancelEffect(props.inUse, actions.goBack !== null)}
+          </p>
+          {actions.failed === "cancel" ? (
+            <SandboxSetupError operation="cancel" />
+          ) : null}
+        </>
+      );
+    case "failed":
+    case "cancelled": {
+      const label = image === "failed" ? "Rebuild" : "Build image";
+      return (
+        <>
+          <ActionButton
+            label={label}
+            variant="outline"
+            onPress={actions.build}
+            working={actions.sending === "build"}
+            disabled={actions.sending !== null}
+          />
+          {usual === null ? null : (
+            <span className={cn(narrow && "basis-full")}>
+              {narrow ? `${label}: ` : null}
+              {sandboxSetupUsualWords(usual)}
+            </span>
+          )}
+          {actions.failed === "build" ? (
+            <SandboxSetupError operation="build" />
+          ) : null}
+        </>
+      );
+    }
+    case "ready":
+    case "replaced":
+      return null;
+  }
+}
+
+function cancelEffect(inUse: boolean, canGoBack: boolean): string {
+  const cancel = inUse
+    ? "Cancel build keeps the last image of this setup in use."
+    : "Cancel build keeps this setup saved but not in use.";
+  return canGoBack
+    ? `${cancel} Going back to the previous setup also cancels it.`
+    : cancel;
+}
+
+function ActionButton(props: {
+  readonly label: string;
+  readonly variant: "outline" | "ghost";
+  readonly onPress: () => void;
+  readonly working: boolean;
+  readonly disabled: boolean;
 }) {
-  const { fixFor, pendingBuildId, failedBuildId } = useFixSandboxSetup(props);
-  const fix = fixFor(props.build);
-  if (fix === null) return null;
-  const isPending = pendingBuildId !== null;
   return (
-    <>
-      <Button
-        type="button"
-        size="sm"
-        disabled={isPending}
-        aria-busy={isPending}
-        onClick={fix}
-      >
-        Fix with an agent
-        {isPending ? <SandboxSetupWorking /> : null}
-      </Button>
-      {failedBuildId === null ? null : <SandboxSetupError operation="load" />}
-    </>
+    <Button
+      type="button"
+      size="sm"
+      variant={props.variant}
+      disabled={props.disabled}
+      aria-busy={props.working}
+      onClick={props.onPress}
+    >
+      {props.label}
+      {props.working ? <SandboxSetupWorking /> : null}
+    </Button>
   );
 }

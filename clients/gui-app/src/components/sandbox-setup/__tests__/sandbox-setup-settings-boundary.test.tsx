@@ -1427,7 +1427,7 @@ describe("sandbox setup Settings boundary", () => {
     client.clear();
   });
 
-  it("shows a pre-flip script failure and Fix consistently in the card and Settings at the next count", async () => {
+  it("shows a pre-flip script failure in the card and Settings at the next count", async () => {
     state.fixOpenerAvailable = true;
     const failed = proposalBuild({
       versionId,
@@ -1506,7 +1506,7 @@ describe("sandbox setup Settings boundary", () => {
     ).toBeTruthy();
     expect(within(proposalCard).getByText("Image did not build")).toBeTruthy();
     expect(
-      within(proposalCard).getByRole("button", { name: "Fix with an agent" }),
+      within(proposalCard).getByRole("button", { name: "Rebuild" }),
     ).toBeTruthy();
     expect(buildMenuItems(buildRows()[0])).toContain("Fix with an agent");
     const repositories = screen.getByRole("region", { name: "Repositories" });
@@ -3674,6 +3674,7 @@ describe("sandbox setup Settings boundary", () => {
         }),
       ],
       status: /Image: queued/,
+      log: false,
     },
     {
       label: "over an older built image",
@@ -3694,8 +3695,10 @@ describe("sandbox setup Settings boundary", () => {
         }),
       ],
       status: /Image ready/,
+      // The earlier image's own log.
+      log: true,
     },
-  ])("skips a stopped build $label", async ({ builds, status }) => {
+  ])("skips a stopped build $label", async ({ builds, status, log }) => {
     state.accountResponses.set("version", {
       status: 200,
       body: approvedVersionRead(),
@@ -3710,7 +3713,9 @@ describe("sandbox setup Settings boundary", () => {
     await screen.findByRole("button", { name: status });
     await openSavedSetup();
     expect(screen.queryByText("Replaced")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Open log" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open log" }) !== null).toBe(
+      log,
+    );
   });
 
   it("uses the earlier image when a stopped rebuild is followed by Setup turning on again", async () => {

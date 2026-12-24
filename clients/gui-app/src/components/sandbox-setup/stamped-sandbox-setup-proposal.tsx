@@ -2,6 +2,7 @@ import type { ToolCallSandboxSetupProposalStamp } from "@traycer/protocol/persis
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
+import type { AskSandboxSetupBot } from "@/hooks/sandbox-setup/use-ask-bot-to-fix-setup";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
 import {
   isSandboxSetupOn,
@@ -10,10 +11,7 @@ import {
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import type { SandboxSetupTarget } from "./sandbox-setup-account";
-import {
-  SandboxSetupProposalCard,
-  type AskSandboxSetupBot,
-} from "./sandbox-setup-proposal-card";
+import { SandboxSetupProposalCard } from "./sandbox-setup-proposal-card";
 
 type AskFor = (target: SandboxSetupTarget) => AskSandboxSetupBot | undefined;
 
@@ -62,14 +60,24 @@ function TaskProposalTranscriptRow(
     askFor = ({ os }) => {
       const start = open(os);
       if (start === null) return undefined;
-      return (prompt) => {
-        start(prompt, null, null);
-        return false;
+      return {
+        chatHostId: null,
+        send: (prompt, log) => {
+          start(prompt, null, log);
+          return false;
+        },
       };
     };
   else if (nextStepActions?.canSend === true)
-    askFor = () => (prompt) =>
-      nextStepActions.onSend({ id: stamp.versionId, prompt });
+    askFor = () => ({
+      chatHostId: props.hostId,
+      send: (prompt, log) =>
+        nextStepActions.onSend({
+          id: stamp.versionId,
+          prompt,
+          file: log?.attrs,
+        }),
+    });
   return <ProposalTranscriptRow {...props} askFor={askFor} />;
 }
 

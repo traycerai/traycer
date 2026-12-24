@@ -7,6 +7,7 @@ import {
   useSandboxSetupBuilds,
   useSandboxSetupIdentity,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
+import type { AskSandboxSetupBot } from "@/hooks/sandbox-setup/use-ask-bot-to-fix-setup";
 import { useSetupSandboxHere } from "@/hooks/sandbox-setup/use-sandbox-setup-sandboxes";
 import { useIsNarrowWindow } from "@/hooks/ui/use-narrow-window";
 import { useRelativeTimestamp } from "@/lib/relative-time";
@@ -31,6 +32,7 @@ import {
   type SandboxSetupImageStatus,
 } from "./sandbox-setup-image-status";
 import { SandboxSetupLogDialog } from "./sandbox-setup-log-dialog";
+import { SandboxSetupSavedFooter } from "./sandbox-setup-saved-footer";
 import { SandboxSetupSavedLine } from "./sandbox-setup-saved-line";
 import { sandboxSetupSwitchWords } from "./sandbox-setup-tool-changes";
 import {
@@ -42,6 +44,10 @@ import {
   useSandboxSetupToolsHere,
   type SandboxSetupToolsHere,
 } from "./use-sandbox-setup-tools-here";
+import {
+  useSavedSetupActions,
+  type SavedSetupActions,
+} from "./use-saved-setup-actions";
 
 interface SavedSandboxSetupProps {
   readonly environmentId: string;
@@ -50,6 +56,8 @@ interface SavedSandboxSetupProps {
   readonly evidence: SandboxSetupVersion | null;
   readonly repositories: readonly SandboxSetupRepository[];
   readonly settings: SandboxSetupSettings;
+  /** The way to ask the bot that wrote it, where there is one. */
+  readonly ask: AskSandboxSetupBot | undefined;
 }
 
 /** A saved proposal: one line that follows its image, open to what was saved. */
@@ -111,6 +119,12 @@ function SavedSetup(
   const { current, image } = standing;
   const onSandbox =
     useSetupSandboxHere({ environmentId, os: version.os }) !== null;
+  const actions = useSavedSetupActions({
+    environmentId,
+    os: version.os,
+    settings,
+    builds: props.builds ?? [],
+  });
   const waiting = onSandbox && !standing.inUse ? "waiting" : null;
   return (
     <SandboxSetupSavedLine
@@ -118,6 +132,7 @@ function SavedSetup(
       image={current ? image : null}
       usual={standing.usual}
       here={standing.toolsHere === null ? waiting : "has-tools"}
+      inUse={standing.inUse}
       about={
         current
           ? null
@@ -128,7 +143,11 @@ function SavedSetup(
       }
       details={
         evidence === null && image === null ? null : (
-          <SavedSetupCard {...props} standing={standing} />
+          <SavedSetupCard
+            {...props}
+            standing={standing}
+            actions={current ? actions : null}
+          />
         )
       }
     />
@@ -137,11 +156,18 @@ function SavedSetup(
 
 /** What was saved, read-only, with how its image is doing. */
 function SavedSetupCard(
-  props: SavedSandboxSetupProps & { readonly standing: SavedStanding },
+  props: SavedSandboxSetupProps & {
+    readonly standing: SavedStanding;
+    /** `null` for a viewer who cannot edit setup, or with a newer one saved. */
+    readonly actions: SavedSetupActions | null;
+  },
 ) {
-  const { environmentId, evidence, standing } = props;
-  const { current, image } = standing;
-  const canFix = current && standing.build?.failureKind === "script";
+  const { environmentId, evidence, standing, actions, ask } = props;
+  const { current, image, build, inUse, usual } = standing;
+  const fix =
+    build?.failureKind === "script" && ask !== undefined
+      ? { build, ask }
+      : null;
   const narrow = useIsNarrowWindow();
   // Held here so a log being read stays open when a rebuild takes its button.
   const [logBuildId, setLogBuildId] = useState<string | null>(null);
@@ -152,7 +178,7 @@ function SavedSetupCard(
         repositories={props.repositories}
         version={evidence}
         versionNumber={props.version.versionNumber}
-        badge={<SandboxSetupVersionBadge pill={savedPill(image)} />}
+        badge={<SandboxSetupVersionBadge pill={savedPill(image, inUse)} />}
         note=""
         message={
           current && image?.kind === "failed"
@@ -164,23 +190,36 @@ function SavedSetupCard(
           image === null ? null : (
             <SandboxSetupImageRow
               image={image}
-              usual={standing.usual}
+              usual={usual}
               effect={current ? imageEffect(image, standing, evidence) : null}
               controls={
-                image.kind === "failed" && standing.build !== undefined ? (
+                build === undefined ? null : (
                   <SandboxSetupBuildControls
-                    environmentId={environmentId}
-                    build={standing.build}
-                    canFix={canFix}
-                    beforeFixOpen={null}
+                    build={build}
+                    image={image.kind}
+                    actions={actions}
+                    inUse={inUse}
+                    usual={usual}
+                    narrow={narrow}
                     onOpenLog={setLogBuildId}
                   />
-                ) : null
+                )
               }
             />
           )
         }
-        footer={null}
+        footer={
+          actions === null ? null : (
+            <SandboxSetupSavedFooter
+              environmentId={environmentId}
+              actions={actions}
+              version={evidence}
+              inUseId={props.settings.running?.versionId ?? null}
+              usual={usual}
+              fix={fix}
+            />
+          )
+        }
       />
       {logBuildId === null ? null : (
         <SandboxSetupLogDialog
@@ -204,7 +243,9 @@ function imageOf(
 
 function savedPill(
   image: SandboxSetupImageStatus | null,
+  inUse: boolean,
 ): SandboxSetupVersionPill {
+  if (image?.kind === "cancelled" && !inUse) return "unused";
   return image?.kind === "failed" || image?.kind === "replaced"
     ? image.kind
     : "saved";
@@ -245,6 +286,12 @@ function imageEffect(
           )}
         </>
       );
+    case "cancelled":
+      return `The build was cancelled. ${
+        inUse
+          ? "The last image of this setup is still in use."
+          : "Sandboxes stay as they are until an image is built."
+      }`;
     case "failed":
     case "replaced":
       return null;

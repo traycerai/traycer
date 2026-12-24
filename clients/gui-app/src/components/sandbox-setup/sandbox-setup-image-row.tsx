@@ -49,7 +49,7 @@ export function SandboxSetupImageRow(props: {
             )}
             {effect === null ? null : <p>{effect}</p>}
             {controls === null ? null : (
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 empty:hidden">
                 {controls}
               </div>
             )}
@@ -91,6 +91,8 @@ function RowStatus(props: {
         : `Failed while ${sandboxSetupStageWords[image.stage]}`;
     case "replaced":
       return "Not built: a newer build took its place";
+    case "cancelled":
+      return "Not built";
   }
 }
 
@@ -110,6 +112,7 @@ function reachedStep(image: SandboxSetupImageStatus): number | null {
       return image.stage === null ? null : stepOfStage[image.stage];
     case "ready":
     case "replaced":
+    case "cancelled":
       return null;
   }
 }
