@@ -121,21 +121,28 @@ describe("EpicSessionController: the artifact index session follows the task's s
     expect(snapshotOf("t1").artifactIndexSession).toBeNull();
   });
 
-  it("opens the lane for the indexed pair, closes it when the mode moves off it, and opens a fresh one for a later selection", async () => {
-    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+  it("retires the indexed session and its pending pins when the task becomes unpaged", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "queued" });
     setTestArtifactIndexLane(modeSource(lane));
     openSurface("t1");
     await published("t1");
 
     selectMode("t1", "state2Index1", "epoch-1");
     expect(lane.sessions).toHaveLength(1);
-    expect(lane.sessions[0].closed).toBe(false);
+    act(() => lane.flush());
+    const indexed = snapshotOf("t1").artifactIndexSession;
+    if (indexed === null) throw new Error("expected a confirmed index session");
+    const pin = indexed.awaitPinAnswer("artifact", "row", null);
+    indexed.flush();
+    expect(lane.sessions[0].sentOfKind("pin")).toHaveLength(1);
 
-    selectMode("t1", "state1", "epoch-1");
+    selectMode("t1", "state1", "epoch-2");
     expect(lane.sessions[0].closed).toBe(true);
     expect(snapshotOf("t1").artifactIndexSession).toBeNull();
+    expect(indexed.store.getState().indexConfirmed).toBe(false);
+    await expect(pin).resolves.toEqual({ state: "cancelled" });
 
-    selectMode("t1", "state2Index1", "epoch-2");
+    selectMode("t1", "state2Index1", "epoch-3");
     expect(lane.sessions).toHaveLength(2);
     expect(lane.sessions[1].closed).toBe(false);
   });

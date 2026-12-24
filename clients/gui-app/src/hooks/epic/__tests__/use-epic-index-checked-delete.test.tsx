@@ -310,6 +310,15 @@ describe("useEpicIndexCheckedDelete", () => {
     expect(deleteRequests()).toHaveLength(0);
   });
 
+  it("refuses a confirmed indexed Delete as soon as the index subscription drops", async () => {
+    const mounted = await mount();
+    const authority = authorityOf(mounted.session);
+    act(() => rig.lane.sessions[0].drop());
+
+    expect(send(mounted, authority, ["a-1"])).toBeNull();
+    expect(deleteRequests()).toHaveLength(0);
+  });
+
   it("sends nothing to the computer it was not read from", async () => {
     rig.questions.answer("deleteSubtree", { outcome: "changed" });
     const mounted = await mount();
