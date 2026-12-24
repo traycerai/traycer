@@ -31,6 +31,20 @@ import {
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find-projection";
 import { makeMessage } from "./chat-message-fixtures";
+import { chatTimelineLocationForMessage } from "@/components/chat/chat-messages-scroll-helpers";
+import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
+import { THREAD_OPENING_FIND_ID } from "@/components/courier/courier-find-units";
+import { ThreadStartAnswerContext } from "@/components/courier/thread-start-tile-context";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 const TILE_INSTANCE_ID = "find-controller-tile";
 const EMPTY_BACKGROUND_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set<string>();
@@ -42,6 +56,63 @@ const NO_COVERAGE_MESSAGE = (): string | null => null;
 const NOTHING_OUTSIDE_THE_LIST = (): "unchanged" => "unchanged";
 const SUBAGENT_ID = "subagent-find-ctrl";
 const UNIQUE_NEEDLE = "find-ctrl-unique-needle-xyz";
+
+/** A thread's conversation, whose opening quotes a person's message. */
+interface ThreadChat {
+  readonly handle: OpenEpicStoreHandle;
+  readonly openingText: string;
+  readonly firstRowKey: string | null;
+}
+
+function openThreadChat(
+  openingText: string,
+  firstRowKey: string | null,
+): ThreadChat {
+  warmEpic("find-ctrl-task", [
+    chatProjection("find-ctrl-bot", { chatKind: "bot" }),
+    chatProjection("find-ctrl-thread", {
+      title: "Thread",
+      chatKind: "thread",
+      threadOf: "find-ctrl-bot",
+    }),
+  ]);
+  onTestFinished(coolAllEpics);
+  const handle = __getOpenEpicRegistryForTests().peek("find-ctrl-task");
+  if (handle === null) throw new Error("task is not warm");
+  return { handle, openingText, firstRowKey };
+}
+
+function inThreadChat(thread: ThreadChat, children: ReactNode): ReactNode {
+  return createElement(
+    EpicSessionContext.Provider,
+    { value: thread.handle },
+    createElement(
+      CourierChatScopeContext.Provider,
+      {
+        value: {
+          taskId: "find-ctrl-task",
+          chatId: "find-ctrl-thread",
+          hostId: "host-a",
+          botChatId: "find-ctrl-bot",
+          botName: "Bot",
+          botTitle: null,
+          canCreateThread: false,
+        },
+      },
+      createElement(
+        ThreadStartAnswerContext.Provider,
+        {
+          value: {
+            chatId: "find-ctrl-thread",
+            start: "present",
+            message: { from: "person", text: thread.openingText },
+          },
+        },
+        children,
+      ),
+    ),
+  );
+}
 
 describe("useChatFindController - chain-open on reveal", () => {
   let registeredAdapter: ChatFindAdapter | null;
@@ -565,6 +636,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
         then: () => void,
         onCancel: () => void,
       ) => "revealing" | "blocked" | "unchanged";
+      readonly thread: ThreadChat | null;
     } | null,
   ): {
     readonly getAdapter: () => ChatFindAdapter;
@@ -592,6 +664,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
     } | null = null;
 
     function Wrapper(props: { readonly children: ReactNode }) {
+      const thread = sliceOptions?.thread ?? null;
       return createElement(
         ChatFindForceTileInstanceIdContext.Provider,
         { value: TILE_INSTANCE_ID },
@@ -601,7 +674,9 @@ describe("useChatFindController - deferred settle gates reveal", () => {
           createElement(
             TileFindContext.Provider,
             { value: tileFindContext },
-            props.children,
+            thread === null
+              ? props.children
+              : inThreadChat(thread, props.children),
           ),
         ),
       );
@@ -635,7 +710,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
           requestIndexJump: () => undefined,
           requestIndexRead: () => undefined,
           rowIndexByKeyRef,
-          getFirstRowKey: () => null,
+          getFirstRowKey: () => sliceOptions?.thread?.firstRowKey ?? null,
           revealRowInSlice:
             sliceOptions?.revealRowInSlice ?? NOTHING_OUTSIDE_THE_LIST,
           openFoldOverRow: () => undefined,
@@ -978,6 +1053,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
     const { getAdapter, getController } = renderController(messages, {
       rowIndexByKey: new Map(),
       revealRowInSlice,
+      thread: null,
     });
     const adapter = getAdapter();
 
@@ -1044,6 +1120,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
     const { getAdapter, getController } = renderController(messages, {
       rowIndexByKey,
       revealRowInSlice,
+      thread: null,
     });
     const adapter = getAdapter();
 
@@ -1093,6 +1170,121 @@ describe("useChatFindController - deferred settle gates reveal", () => {
     expect(capturedThens).toHaveLength(1);
     act(() => capturedThens[0]());
     expect(scrollToLocation).toHaveBeenCalledTimes(1);
+  });
+  describe("in a thread, with the opening above the rows", () => {
+    const OPENING_NEEDLE = "opening-needle";
+    const CENTERED = { block: "center", inline: "nearest", behavior: "auto" };
+
+    /** The opening's element, standing outside every row; returns its scroll. */
+    function mountOpening(): Mock {
+      const opening = document.createElement("div");
+      opening.dataset.chatFindUnit = THREAD_OPENING_FIND_ID;
+      opening.textContent = OPENING_NEEDLE;
+      const scrollIntoView = vi.fn();
+      opening.scrollIntoView = scrollIntoView;
+      scroller.append(opening);
+      return scrollIntoView;
+    }
+
+    function search(adapter: ChatFindAdapter): void {
+      act(() => {
+        void adapter.search({
+          requestId: 1,
+          query: OPENING_NEEDLE,
+          matchCase: false,
+        });
+      });
+    }
+
+    const rows = transcriptWithOffscreenText("msg-first", OPENING_NEEDLE);
+    const firstRowLocation = chatTimelineLocationForMessage(
+      "msg-first",
+      new Map([["msg-first", 0]]),
+      false,
+    );
+
+    it("counts a match in it first, and reaches it by the first row and then its own element", () => {
+      const thread = openThreadChat(OPENING_NEEDLE, "msg-first");
+      const scrollOpeningIntoView = mountOpening();
+      const { getAdapter } = renderController(rows, {
+        thread,
+      });
+      const adapter = getAdapter();
+
+      search(adapter);
+      expect(adapter.getSnapshot()).toMatchObject({
+        total: 2,
+        activeUnitId: THREAD_OPENING_FIND_ID,
+      });
+      flushFrames();
+
+      expect(scrollToLocation).toHaveBeenCalledExactlyOnceWith(
+        firstRowLocation,
+        expect.any(Function),
+        expect.any(Function),
+      );
+      expect(scrollOpeningIntoView).toHaveBeenCalledWith(CENTERED);
+      expect(adapter.getSnapshot().exactHighlight).toBe("painted");
+
+      act(() => {
+        void adapter.next();
+      });
+      expect(adapter.getSnapshot().activeUnitId).toBe(
+        chatFindSegmentUnitId("msg-first-seg"),
+      );
+    });
+
+    it("brings a first row outside the list's slice into it on the way", () => {
+      const thread = openThreadChat(OPENING_NEEDLE, "msg-first");
+      const scrollOpeningIntoView = mountOpening();
+      const rowIndexByKey = new Map<string, number>();
+      const capturedThens: Array<() => void> = [];
+      const revealRowInSlice = vi.fn(
+        (
+          rowKey: string,
+          then: () => void,
+          _onCancel: () => void,
+        ): "revealing" | "blocked" | "unchanged" => {
+          rowIndexByKey.set(rowKey, 0);
+          capturedThens.push(then);
+          return "revealing";
+        },
+      );
+      const { getAdapter } = renderController(rows, {
+        rowIndexByKey,
+        revealRowInSlice,
+        thread,
+      });
+
+      search(getAdapter());
+      flushFrames();
+      expect(revealRowInSlice).toHaveBeenCalledExactlyOnceWith(
+        "msg-first",
+        expect.any(Function),
+        expect.any(Function),
+      );
+      expect(scrollOpeningIntoView).not.toHaveBeenCalled();
+
+      act(() => capturedThens[0]());
+      flushFrames();
+
+      expect(scrollToLocation).toHaveBeenCalledExactlyOnceWith(
+        firstRowLocation,
+        expect.any(Function),
+        expect.any(Function),
+      );
+      expect(scrollOpeningIntoView).toHaveBeenCalledWith(CENTERED);
+    });
+
+    it("is not counted while the chat has no row to reach it by", () => {
+      const { getAdapter } = renderController([], {
+        thread: openThreadChat(OPENING_NEEDLE, null),
+      });
+
+      search(getAdapter());
+
+      expect(getAdapter().getSnapshot().total).toBe(0);
+    });
   });
 });
 
