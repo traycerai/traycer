@@ -51,6 +51,7 @@ function skillListFixture(): SkillList {
     reviewer: false,
     newSkillsMode: "self_evolving",
     newSkillsIn: null,
+    followedSkillsPropose: false,
     traycerSkills: [],
     skills: [
       {

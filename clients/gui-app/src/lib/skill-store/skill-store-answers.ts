@@ -415,10 +415,16 @@ export const skillListSchema = z.object({
   /** The mode a skill created here starts on. */
   newSkillsMode: newSkillsModeSchema,
   /**
-   * The followed repository a new skill is raised in as a pull request; null
-   * while it is made in Traycer.
+   * The followed repository, by its id in `repository/list`, in which a skill
+   * created here is raised as a pull request instead; null while it is made in
+   * Traycer.
    */
   newSkillsIn: z.object({ sourceId: z.string() }).nullable().default(null),
+  /**
+   * Whether agents may propose changes to a skill that a followed repository
+   * adds. A server from before the setting leaves it out.
+   */
+  followedSkillsPropose: z.boolean().default(false),
   /** A server from before they were served leaves them out. */
   traycerSkills: z.array(traycerSkillSchema).default([]),
   skills: z.array(listedSkillSchema),
@@ -527,16 +533,50 @@ export const skillFilesSchema = z.object({
 });
 export type SkillFiles = z.infer<typeof skillFilesSchema>;
 
+/** Why a change did not become a pull request. `number` is the person's own pull request that has the skill's name. */
+const notRaisedProblemSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("github"), cause: z.string() }),
+  z.object({ kind: z.literal("no_write_access") }),
+  z.object({
+    kind: z.literal("changed_there"),
+    file: z.string(),
+    number: z.number(),
+  }),
+  z.object({ kind: z.literal("file_refused"), file: z.string() }),
+  z.object({
+    kind: z.literal("name_taken"),
+    in: z.enum(["environment", "repository"]),
+  }),
+  z.object({
+    kind: z.enum(["already_proposed", "already_merged"]),
+    number: z.number(),
+  }),
+  z.object({ kind: z.literal("busy") }),
+]);
+
 /**
- * A write that was made (200). Setting a skill's mode lists the environments
+ * What a write did (200). Setting a skill's mode lists the environments
  * whose change went out of use (`held`) or into use (`released`); the screen
  * reads only how many. A change names the skill it made, which for an add is
- * the new skill.
+ * the new skill. Where new skills go to a repository, an add is `raised` there
+ * as a pull request, or `not_raised`, when nothing was saved.
  */
 export const skillWrittenSchema = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("live"), skillId: z.string() }),
   z.object({ outcome: z.literal("live_here"), skillId: z.string() }),
   z.object({ outcome: z.literal("waiting"), skillId: z.string() }),
+  z.object({
+    outcome: z.literal("raised"),
+    repository: z.string(),
+    number: z.number(),
+    /** Everyone can read the repository. A server from before it was sent leaves it out. */
+    isPublic: z.boolean().default(false),
+  }),
+  z.object({
+    outcome: z.literal("not_raised"),
+    repository: z.string(),
+    problem: notRaisedProblemSchema,
+  }),
   z.object({
     outcome: z.literal("mode_set"),
     mode: skillModeSchema,
@@ -547,6 +587,10 @@ export const skillWrittenSchema = z.discriminatedUnion("outcome", [
   }),
 ]);
 export type SkillWritten = z.infer<typeof skillWrittenSchema>;
+export type SkillNotRaised = Extract<
+  SkillWritten,
+  { readonly outcome: "not_raised" }
+>;
 
 /** The answer to a write that came too late (409): nothing was written. */
 export const skillStaleSchema = z.object({ outcome: z.literal("stale") });
@@ -660,8 +704,17 @@ export function isNewSkill(skill: ListedSkill): boolean {
 
 /** A repository the environment has skills from, and those of its skills in use here. */
 const skillRepositorySchema = z.object({
+  sourceId: z.string(),
+  owner: z.string(),
+  repo: z.string(),
+  ref: z.string(),
+  subpath: z.string(),
+  /** Null for a repository that skills were only imported from. */
+  follow: z.object({}).nullable(),
   /** Whether Traycer may raise pull requests in it. A server from before it was sent leaves it out. */
   mayPropose: z.boolean().default(false),
+  /** Null while it is not known. */
+  isPublic: z.boolean().nullable().default(null),
   skills: z.array(z.object({ skillId: z.string() })),
 });
 export type SkillRepository = z.infer<typeof skillRepositorySchema>;
@@ -699,6 +752,10 @@ export const skillRepositoryScanAnswerSchema = z.discriminatedUnion("outcome", [
     source: skillRepositorySourceSchema,
     skills: z.array(scannedRepositorySkillSchema),
     truncated: z.boolean(),
+    /** Whether Traycer may raise pull requests in it. A server from before it was sent leaves it out. */
+    mayPropose: z.boolean().default(false),
+    /** Null while it is not known. */
+    isPublic: z.boolean().nullable().default(null),
   }),
   z.object({
     outcome: z.literal("unreadable"),
@@ -715,6 +772,11 @@ export const skillRepositoryScanAnswerSchema = z.discriminatedUnion("outcome", [
 ]);
 export type SkillRepositoryScanAnswer = z.infer<
   typeof skillRepositoryScanAnswerSchema
+>;
+/** A repository found, with at least one skill in it. */
+export type SkillRepositoryFound = Extract<
+  SkillRepositoryScanAnswer,
+  { readonly outcome: "ok" }
 >;
 
 /** Why a repository could not be read, in the server's own words for the person. */
@@ -737,4 +799,17 @@ export const skillRepositoryImportAnswerSchema = z.object({
 });
 export type SkillRepositoryImportAnswer = z.infer<
   typeof skillRepositoryImportAnswerSchema
+>;
+
+/**
+ * `repository/follow`: how many skills came at once, none when they come with
+ * the first check, and the repository's id in `repository/list`, null from an
+ * account service from before it was sent.
+ */
+export const skillRepositoryFollowAnswerSchema = z.object({
+  added: z.number(),
+  sourceId: z.string().nullable().default(null),
+});
+export type SkillRepositoryFollowAnswer = z.infer<
+  typeof skillRepositoryFollowAnswerSchema
 >;

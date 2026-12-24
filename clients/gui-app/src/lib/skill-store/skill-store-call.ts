@@ -9,6 +9,7 @@ import {
   type AuthService,
 } from "@/lib/auth/auth-service";
 import {
+  skillRepositoryFollowAnswerSchema,
   skillRepositoryImportAnswerSchema,
   skillRepositoryRefusalSchema,
   skillRepositoryScanAnswerSchema,
@@ -20,6 +21,7 @@ import {
   type NewSkillsMode,
   type SkillMode,
   traycerSkillSettingSchema,
+  type SkillRepositoryFollowAnswer,
   type SkillRepositoryImportAnswer,
   type SkillRepositoryScanAnswer,
   type SkillWritten,
@@ -85,6 +87,10 @@ const EXPLAINED_REFUSALS: ReadonlyMap<string, string> = new Map([
   [
     "skill_name_bots_and_tasks_only",
     "Under this name it can apply only to bots and tasks.",
+  ],
+  [
+    "skill_source_followed",
+    "It is followed already. Its new skills come by themselves.",
   ],
   ["skill_decide_first", DECIDE_FIRST],
 ]);
@@ -176,7 +182,7 @@ function answerAs<T>(answer: SkillStoreAnswer, schema: z.ZodType<T>): T {
   return parsed.data;
 }
 
-/** A scan's or an import's answer. */
+/** A scan's, a follow's or an import's answer. */
 function repositoryAnswerAs<T>(
   answer: SkillStoreAnswer,
   schema: z.ZodType<T>,
@@ -256,16 +262,30 @@ export async function writeSkillsSeen(
   answerAs(answer, skillSeenSchema);
 }
 
-/** Sets the mode new skills start on in the caller's environment, and answers the one now held. Only the environment's reviewer is let. */
+/**
+ * An environment's setting for new skills: the mode they start on, and the
+ * followed repository they are raised in as pull requests instead, in `folder`
+ * or, when it is null, beside the skills already there. A null `createdIn`
+ * makes them in Traycer; an undefined one keeps where they are made.
+ */
+export interface NewSkillsSetting {
+  readonly mode: NewSkillsMode;
+  readonly createdIn:
+    | { readonly sourceId: string; readonly folder: string | null }
+    | null
+    | undefined;
+}
+
+/** Sets the caller's environment's setting for new skills, and answers the mode now held. Only the environment's reviewer is let. */
 export async function writeNewSkillsSetting(
   caller: SkillStoreCaller,
-  mode: NewSkillsMode,
+  setting: NewSkillsSetting,
 ): Promise<NewSkillsMode> {
   const answer = await callSkillStore(
     caller.auth,
     caller.userId,
     "new-skills",
-    requestInEnvironment(caller, { mode }),
+    requestInEnvironment(caller, setting),
   );
   return answerAs(answer, newSkillsSettingSchema).mode;
 }
@@ -291,8 +311,9 @@ export type SkillStoreWriteAnswer =
 
 /**
  * A write's answer: what was written, or `stale` when it came too late (409)
- * and nothing was written. Any other answer, an unreadable one included,
- * fails with no reason the app can give.
+ * and nothing was written. A skill over what a request, or a file in the store,
+ * may weigh fails with that reason (413). Any other answer, an unreadable one
+ * included, fails with no reason the app can give.
  */
 export async function writeSkillStore(
   caller: SkillStoreCaller,
@@ -306,6 +327,7 @@ export async function writeSkillStore(
   );
   if (answer.status === 409 && skillStaleSchema.safeParse(answer.body).success)
     return { kind: "stale" };
+  if (answer.status === 413) throw new Error("The skill is too large.");
   const written =
     answer.status === 200 ? skillWrittenSchema.safeParse(answer.body) : null;
   if (written === null || !written.success) throw new Error();
@@ -350,4 +372,28 @@ export async function importSkillRepository(
     requestInEnvironment(caller, body),
   );
   return repositoryAnswerAs(answer, skillRepositoryImportAnswerSchema);
+}
+
+/** Follows a branch of a scanned GitHub repository, or a folder in it, with every skill it holds. */
+export async function followSkillRepository(
+  caller: SkillStoreCaller,
+  body: {
+    readonly source: {
+      readonly owner: string;
+      readonly repo: string;
+      readonly ref: string;
+      readonly subpath: string;
+    };
+    readonly appliesTo: object;
+    readonly mode: SkillMode;
+    readonly agentsPropose?: true;
+  },
+): Promise<SkillRepositoryFollowAnswer> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "repository/follow",
+    requestInEnvironment(caller, body),
+  );
+  return repositoryAnswerAs(answer, skillRepositoryFollowAnswerSchema);
 }

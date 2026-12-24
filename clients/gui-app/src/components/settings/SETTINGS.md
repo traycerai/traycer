@@ -1233,6 +1233,14 @@ bot. The page follows the environment picked in the sidebar and reads its lists
 again every three minutes while it is on screen, when the window gets the
 focus, and when a skill is opened.
 
+Add skill (`skill-store/add-skill-dialog.tsx`) takes a skill from a file, or
+those of a GitHub repository (`skill-store/found-repository-form.tsx`), followed
+or imported. While new skills go to a repository (`newSkillsIn`), a skill from
+a file becomes a pull request there and the page then shows Activity; anything
+else added leads back to the list. Why adding failed stands in the dialog, above
+its buttons, not in a notice. Given a `repository`, the dialog opens on it found,
+to import more of it.
+
 Activity (`skill-store/activity-tab.tsx`) is one table: a row for each thing that
 happened in the period, a change to a skill or a pull request raised, merged or
 closed, newest first by time only. A dot marks what is new to the person and
