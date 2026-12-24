@@ -10,7 +10,9 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -37,12 +39,16 @@ const client = vi.hoisted(
     hostIds: string[];
     activeHostId: string | null;
     personalMembershipHostIds: string[];
+    listsFailed: boolean;
+    listsNoHost: boolean;
   } => ({
     current: null,
     byHostId: {},
     hostIds: [],
     activeHostId: null,
     personalMembershipHostIds: [],
+    listsFailed: false,
+    listsNoHost: false,
   }),
 );
 
@@ -54,6 +60,12 @@ vi.mock("@/hooks/host/use-addressable-host-id", async () => {
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => client.current,
+  // No runtime is mounted: the scope carries the client, so the panel's
+  // re-provide of the host runtime is empty.
+  useHostBinding: () => null,
+}));
+vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
+  useScopedStreamBinding: () => null,
 }));
 vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
   ...(await importOriginal<
@@ -83,9 +95,11 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   };
   return {
     useHostOptions: () => {
-      const hostIds =
+      let hostIds =
         client.hostIds.length === 0 ? [entry.hostId] : client.hostIds;
+      if (client.listsNoHost) hostIds = [];
       return hostOptionsFixture({
+        listsFailed: client.listsFailed,
         hosts: hostIds.map((hostId) =>
           hostScopeOptionFixture({
             hostId,
@@ -116,6 +130,11 @@ vi.mock(
       readFailed: false,
       collisions: [],
       retry: () => undefined,
+      // What the picker asks at the moment of a press.
+      unreadListedHostId: null,
+      isMemberAtDispatch: (hostId: string) =>
+        client.personalMembershipHostIds.includes(hostId),
+      isUnreachableListedAtDispatch: () => false,
     });
     return {
       useHostsRunningPersonal: () => ({
@@ -175,6 +194,7 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => ({ currentUserId: null, tasks: [] }),
 }));
 
+import { useHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { WorktreesSettingsPanel } from "@/components/settings/panels/worktrees-settings-panel";
 import { listingQueryKeyFor } from "@/components/settings/panels/worktrees-listing-query";
 
@@ -265,6 +285,8 @@ beforeEach(() => {
   client.hostIds = [];
   client.activeHostId = null;
   client.personalMembershipHostIds = [];
+  client.listsFailed = false;
+  client.listsNoHost = false;
   serveComputer(mockLocalHostEntry.hostId);
   // A Local pick lists the one computer as the scope's host without a cloud
   // membership read.
@@ -327,74 +349,88 @@ describe("<WorktreesSettingsPanel /> a failed read of the host's list", () => {
   });
 });
 
+/** The host scope as the Hosts page reads it (`HostsPage` calls this hook). */
+function HostsScopeProbe(): ReactNode {
+  return <span data-testid="hosts-page-scope">{useHostScope().hostId}</span>;
+}
+
+/** Two personal computers, Settings on A, each counting its list reads. */
+function renderTwoComputers(hostIds: readonly string[]): {
+  readonly listCalls: Map<string, number>;
+} {
+  const listCalls = new Map<string, number>();
+  const clientFor = (hostId: string): HostClient<HostRpcRegistry> => {
+    const entry = { ...mockLocalHostEntry, hostId, version: "2.0.0" };
+    const spine = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(queryClient),
+      messenger: new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => `req-${hostId}`,
+        handlers: {
+          "worktree.listAllForHost": () => {
+            listCalls.set(hostId, (listCalls.get(hostId) ?? 0) + 1);
+            return { worktrees: [], nextCursor: null };
+          },
+        },
+      }),
+      findHostById: (candidate) => (candidate === hostId ? entry : null),
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "tok-1",
+      }),
+    );
+    return spine.createRequester(entry);
+  };
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  const clientA = clientFor("host-a");
+  const clientX = clientFor("host-x");
+  client.hostIds = [...hostIds];
+  client.activeHostId = "host-a";
+  serveComputer("host-a");
+  client.personalMembershipHostIds = [...hostIds];
+  client.byHostId = { "host-a": clientA, "host-x": clientX };
+  client.current = clientA;
+  useSettingsEnvironmentPickStore.setState({
+    pick: PERSONAL_PICK,
+    defaultPick: PERSONAL_PICK,
+  });
+  useSettingsHostScopeStore.getState().selectHost(PERSONAL_PICK, {
+    hostId: "host-a",
+    name: "Host A",
+  });
+  const runnerHost = new MockRunnerHost({
+    signInUrl: "https://auth.traycer.invalid/sign-in",
+    authnBaseUrl: "https://authn.traycer.invalid",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: undefined,
+    traycerCli: undefined,
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RunnerHostProvider runnerHost={runnerHost}>
+        <TooltipProvider>
+          <WorktreesSettingsPanel />
+          <HostsScopeProbe />
+        </TooltipProvider>
+      </RunnerHostProvider>
+    </QueryClientProvider>,
+  );
+  return { listCalls };
+}
+
 describe("<WorktreesSettingsPanel /> shared scope actions", () => {
   it("sends refresh to X after the shared scope moves from A to X", async () => {
-    const listCalls = new Map<string, number>();
-    const clientFor = (hostId: string): HostClient<HostRpcRegistry> => {
-      const entry = { ...mockLocalHostEntry, hostId, version: "2.0.0" };
-      const spine = new HostClient<HostRpcRegistry>({
-        registry: hostRpcRegistry,
-        invalidator: createHostQueryInvalidator(queryClient),
-        messenger: new MockHostMessenger<HostRpcRegistry>({
-          registry: hostRpcRegistry,
-          requestId: () => `req-${hostId}`,
-          handlers: {
-            "worktree.listAllForHost": () => {
-              listCalls.set(hostId, (listCalls.get(hostId) ?? 0) + 1);
-              return { worktrees: [], nextCursor: null };
-            },
-          },
-        }),
-        findHostById: (candidate) => (candidate === hostId ? entry : null),
-      });
-      spine.setRequestContext(
-        createRequestContextFixture({
-          origin: "renderer",
-          bearerToken: "tok-1",
-        }),
-      );
-      return spine.createRequester(entry);
-    };
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-        mutations: { retry: false },
-      },
-    });
-    const clientA = clientFor("host-a");
-    const clientX = clientFor("host-x");
-    client.hostIds = ["host-a", "host-x"];
-    client.activeHostId = "host-a";
-    serveComputer("host-a");
-    client.personalMembershipHostIds = ["host-a", "host-x"];
-    client.byHostId = { "host-a": clientA, "host-x": clientX };
-    client.current = clientA;
-    useSettingsEnvironmentPickStore.setState({
-      pick: PERSONAL_PICK,
-      defaultPick: PERSONAL_PICK,
-    });
-    useSettingsHostScopeStore.getState().selectHost(PERSONAL_PICK, {
-      hostId: "host-a",
-      name: "Host A",
-    });
-    const runnerHost = new MockRunnerHost({
-      signInUrl: "https://auth.traycer.invalid/sign-in",
-      authnBaseUrl: "https://authn.traycer.invalid",
-      localHost: null,
-      hosts: [],
-      workspaceFolderPickerPaths: undefined,
-      hasLocalHost: undefined,
-      traycerCli: undefined,
-    });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RunnerHostProvider runnerHost={runnerHost}>
-          <TooltipProvider>
-            <WorktreesSettingsPanel />
-          </TooltipProvider>
-        </RunnerHostProvider>
-      </QueryClientProvider>,
-    );
+    const { listCalls } = renderTwoComputers(["host-a", "host-x"]);
     await waitFor(() => expect(listCalls.get("host-a")).toBe(1));
 
     act(() =>
@@ -408,5 +444,71 @@ describe("<WorktreesSettingsPanel /> shared scope actions", () => {
 
     await waitFor(() => expect(listCalls.get("host-x")).toBe(2));
     expect(listCalls.get("host-a")).toBe(1);
+  });
+});
+
+describe("<WorktreesSettingsPanel /> host picker", () => {
+  it("re-points this page and the Hosts page's scope when another host is picked", async () => {
+    const { listCalls } = renderTwoComputers(["host-a", "host-x"]);
+    await waitFor(() => expect(listCalls.get("host-a")).toBe(1));
+    expect(screen.getByTestId("hosts-page-scope").textContent).toBe("host-a");
+    expect(listCalls.has("host-x")).toBe(false);
+
+    const picker = screen.getByTestId("worktrees-host-picker");
+    fireEvent.click(within(picker).getByTestId("settings-host-switcher"));
+    fireEvent.click(
+      await screen.findByTestId("settings-host-switcher-option-host-x"),
+    );
+
+    await waitFor(() => expect(listCalls.get("host-x")).toBe(1));
+    expect(
+      screen.getByText("Worktrees Traycer created on Host X."),
+    ).toBeTruthy();
+    expect(screen.getByTestId("hosts-page-scope").textContent).toBe("host-x");
+  });
+
+  it("draws no picker while there is no other host to choose", async () => {
+    const { listCalls } = renderTwoComputers(["host-a"]);
+    await waitFor(() => expect(listCalls.get("host-a")).toBe(1));
+
+    expect(screen.queryByTestId("worktrees-host-picker")).toBeNull();
+  });
+
+  it("draws the picker for one host when a host list failed, so its menu can retry", async () => {
+    client.listsFailed = true;
+    const { listCalls } = renderTwoComputers(["host-a"]);
+    await waitFor(() => expect(listCalls.get("host-a")).toBe(1));
+
+    const picker = screen.getByTestId("worktrees-host-picker");
+    fireEvent.click(within(picker).getByTestId("settings-host-switcher"));
+    expect(
+      await screen.findByTestId("settings-host-switcher-retry-lists"),
+    ).toBeTruthy();
+  });
+
+  function chooseVanishedHost(): void {
+    act(() =>
+      useSettingsHostScopeStore.getState().selectHost(PERSONAL_PICK, {
+        hostId: "host-gone",
+        name: "Old laptop",
+      }),
+    );
+  }
+
+  it("draws the picker when the chosen host vanished and another can be chosen", async () => {
+    renderTwoComputers(["host-a"]);
+    chooseVanishedHost();
+
+    expect(await screen.findByTestId("host-scope-vanished")).toBeTruthy();
+    expect(screen.getByTestId("worktrees-host-picker")).toBeTruthy();
+  });
+
+  it("draws no picker when the chosen host vanished and there is no other", async () => {
+    client.listsNoHost = true;
+    renderTwoComputers([]);
+    chooseVanishedHost();
+
+    expect(await screen.findByTestId("host-scope-vanished")).toBeTruthy();
+    expect(screen.queryByTestId("worktrees-host-picker")).toBeNull();
   });
 });

@@ -54,6 +54,17 @@ const state = vi.hoisted(() => ({
   },
 }));
 
+// The panel re-provides the host runtime for the host it shows. No runtime is
+// mounted here: the mocked scope carries the client, so both re-provides are
+// empty.
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => null,
+}));
+vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
+  useScopedStreamBinding: () => null,
+}));
+
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => state.activeHostId,
 }));
@@ -547,13 +558,11 @@ describe("WorktreesSettingsPanel host-scoped states", () => {
     });
   });
 
-  it("renders the full toolbar without any host selector or host readout once the list is populated", async () => {
+  it("renders the full toolbar with no host picker while there is no other host to choose", async () => {
     await renderPopulatedWorktreeList();
     // The toolbar neither picks the host nor names it: both belong to the
-    // sidebar. Asserted on the host LABEL rather than on a testid - checking
-    // that a testid which exists nowhere is absent proves nothing, while the
-    // label is what actually reappears if a readout is ever restored here.
-    expect(screen.queryByTestId("worktrees-host-select")).toBeNull();
+    // page's header.
+    expect(screen.queryByTestId("worktrees-host-picker")).toBeNull();
     expect(
       screen.queryByText(state.reachability.hostLabel, {
         selector: "[data-testid='worktrees-toolbar-actions'] *",

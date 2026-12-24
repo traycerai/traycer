@@ -210,7 +210,7 @@ test.describe("desktop window", () => {
     await page.screenshot({
       path: test.info().outputPath("worktrees-list-height.png"),
     });
-    // The gap is the insets of the tab body and the page.
+    // The gap is the page's bottom inset.
     await expect(async () => {
       const pane = await boxOf(modal.locator("[data-settings-panel-pane]"));
       const box = await boxOf(list);
@@ -219,7 +219,7 @@ test.describe("desktop window", () => {
       expect(gap).toBeLessThanOrEqual(48);
     }).toPass({ timeout: 10_000 });
 
-    // A window too short for the whole tab keeps a usable list to scroll to.
+    // A window too short for the whole page keeps a usable list to scroll to.
     await page.setViewportSize({ width: 1280, height: 480 });
     await expect(async () => {
       expect((await boxOf(list)).height).toBeGreaterThanOrEqual(480 * 0.4 - 1);
@@ -228,39 +228,25 @@ test.describe("desktop window", () => {
     await expect(modal.getByTestId("worktree-row")).toBeInViewport();
   });
 
-  test("Settings modal opens a remembered Worktrees section as a Host tab", async ({
-    page,
-  }) => {
+  test("Settings modal opens Worktrees as its own page", async ({ page }) => {
     await openLocal(page, "worktrees");
 
     const modal = frame(page);
     await expect(
-      modal.getByRole("heading", { name: "Host", exact: true, level: 1 }),
+      modal.getByRole("heading", { name: "Worktrees", exact: true, level: 1 }),
     ).toBeVisible();
     await expect(
-      modal.getByRole("tab", {
-        name: "Worktrees",
-        exact: true,
-        selected: true,
-      }),
-    ).toBeVisible();
-    await expect(
-      modal
-        .getByRole("tabpanel", { name: "Worktrees", exact: true })
-        .getByRole("button", { name: "Refresh worktrees" }),
+      modal.getByRole("button", { name: "Refresh worktrees" }),
     ).toBeVisible();
     await expect(modal.getByTestId("worktree-row")).toBeInViewport();
     await page.screenshot({
       path: test.info().outputPath("settings-section-worktrees.png"),
     });
-    await expect(modal.getByTestId("settings-sidebar-item-host")).toHaveClass(
-      ACTIVE_ITEM,
-    );
     await expect(
       modal.getByTestId("settings-sidebar-item-worktrees"),
-    ).toHaveCount(0);
+    ).toHaveClass(ACTIVE_ITEM);
     await expect(
-      modal.getByTestId("settings-sidebar-item-general"),
+      modal.getByTestId("settings-sidebar-item-host"),
     ).not.toHaveClass(ACTIVE_ITEM);
   });
 

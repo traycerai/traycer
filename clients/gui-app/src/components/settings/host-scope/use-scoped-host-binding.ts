@@ -20,12 +20,14 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  *     `useTabHostClient()` and its host `useTabHostId()`. It has no `HostScope`
  *     to hand this hook, so it structurally cannot use it.
  *
- * TWELVE surfaces re-provide `HostRuntimeContext` in total. The count is one
- * formula — TEN through this hook, plus the two exceptions above — stated
+ * THIRTEEN surfaces re-provide `HostRuntimeContext` in total. The count is one
+ * formula — ELEVEN through this hook, plus the two exceptions above — stated
  * once here so a surface added later moves both halves of it rather than
- * leaving a headline and a list disagreeing about how many there are. The ten:
+ * leaving a headline and a list disagreeing about how many there are. The
+ * eleven:
  *
  *   `rate-limit-icon`, `shell`, `diagnostics`, `providers`, `host`,
+ *   `worktrees` (its own page, whose header picks the host),
  *   `environment-host-binding` (around the Browser agent access page, which
  *   reads the ambient binding: a Local row's pick reaches
  *   them through it; Settings pages, no composer beneath),
@@ -36,7 +38,7 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  *   onboarding TOUR, and the session-import DIALOG.
  *
  * Anything reading `useHostClient()` / `useAddressableHostId()` beneath any of
- * the eleven gets that surface's host.
+ * them gets that surface's host.
  *
  * The tour (`onboarding-page.tsx`) is the first of them outside a
  * Settings-shaped surface: its two host-dependent acts read one machine -
@@ -72,13 +74,14 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  * `useWsStreamClient()`. So the stream context is literally the transport a
  * user's microphone rides, and a stream re-provider above a composer is the
  * voice-to-the-wrong-machine outcome directly rather than by implication.
- * That population is no longer a single surface: there are EIGHT stream
+ * That population is no longer a single surface: there are NINE stream
  * re-providers. `resource-monitor-popover` was the only one, and the epic
  * sidebar's file tree, the git diff PANEL and the git diff TILE (two surfaces,
  * not one - a pinned panel body and a canvas tile), the HOST OVERVIEW
  * (`host-settings-panel.tsx`, whose `StreamRuntimeContext.Provider` carries
- * `useScopedStreamBinding`), the onboarding TOUR, `app-status-bar` and the
- * session-import DIALOG are the other seven. The Overview joined the list for its Data & migration
+ * `useScopedStreamBinding`), the WORKTREES page
+ * (`worktrees-settings-panel.tsx`), the onboarding TOUR, `app-status-bar` and
+ * the session-import DIALOG are the other eight. The Overview joined the list for its Data & migration
  * group: both rows move ONE machine's local data over a stream, so the stream
  * has to be the named host's. The tour joined it for the same reason one act
  * down — the session scan and the run it starts are that machine's — and the

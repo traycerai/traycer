@@ -60,29 +60,6 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
     availableWhen: alwaysAvailable,
     keywords: ["host variables", "host shell"],
   },
-  worktreesTab: {
-    kind: "group",
-    search: { anchor: "host-overview-tab-worktrees" },
-    label: "Worktrees",
-    description: "Traycer-created worktrees on this host.",
-    breadcrumb: "Hosts",
-    availableWhen: alwaysAvailable,
-    keywords: [
-      "worktree",
-      "worktrees",
-      "git",
-      "branch",
-      "checkout",
-      "clone",
-      "repo",
-      "repository",
-      "prune",
-      "delete",
-      "setup script",
-      "teardown",
-      "disk space",
-    ],
-  },
   diagnosticsTab: {
     kind: "group",
     search: { anchor: "host-overview-tab-diagnostics" },
@@ -532,7 +509,7 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
 });
 
 /**
- * The host's nine permanent tabs, in order. The page opens on Overview.
+ * The host's eight permanent tabs, in order. The page opens on Overview.
  * An open intent can also name a retired tab with a replacement below.
  */
 export const HOST_OVERVIEW_TABS = [
@@ -540,7 +517,6 @@ export const HOST_OVERVIEW_TABS = [
   "updates",
   "providers",
   "variables",
-  "worktrees",
   "ports",
   "simulators",
   "data",
@@ -585,21 +561,12 @@ export function hostOverviewTabForIntent(
   return RETIRED_HOST_OVERVIEW_TABS.get(value) ?? null;
 }
 
-/**
- * Whether a tab takes the pane's full height on desktop. Worktrees does: its
- * list scrolls on its own, so it cannot give the pane a height to size to.
- */
-export function hostOverviewTabFillsPane(tab: HostOverviewTab): boolean {
-  return tab === "worktrees";
-}
-
 /** The tab-trigger group each tab draws and anchors on. */
 export const HOST_OVERVIEW_TAB_GROUPS = {
   overview: HOST_OVERVIEW.definitions.overviewTab,
   updates: HOST_OVERVIEW.definitions.updatesTab,
   providers: HOST_OVERVIEW.definitions.providersTab,
   variables: HOST_OVERVIEW.definitions.variablesTab,
-  worktrees: HOST_OVERVIEW.definitions.worktreesTab,
   ports: HOST_OVERVIEW.definitions.portsTab,
   simulators: HOST_OVERVIEW.definitions.simulatorsTab,
   data: HOST_OVERVIEW.definitions.dataTab,

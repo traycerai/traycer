@@ -291,14 +291,12 @@ describe("settings search", () => {
       ["Message review", "message-review", "Message review"],
       ["Sandboxes", "sandboxes", "Sandboxes"],
       ["Members", "members", "Members"],
+      ["Worktrees", "worktrees", "Worktrees"],
     ] as const) {
       expect(pageScopeFor(query, section, label), query).toBe("Environment");
     }
     expect(pageScopeFor("Credits", "credits", "Credits")).toBe("Account");
-    // Worktrees retired into the host's Worktrees tab. It is not a page, so
-    // it has no section scope; the word still lands on that tab.
-    expect(pageScopeFor("Worktrees", "worktrees", "Worktrees")).toBeUndefined();
-    expect(landingsFor("Worktrees", DESKTOP)).toContain(
+    expect(landingsFor("Worktrees", DESKTOP)).not.toContain(
       "host#host-overview-tab-worktrees",
     );
   });
