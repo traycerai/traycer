@@ -23,10 +23,30 @@ export function Fixture(): ReactElement {
       <SkillModeSelect
         value={value}
         options={[
-          { setting: "auto_update", description: "First", off: false },
-          { setting: "supervised", description: "Second", off: false },
-          { setting: "self_evolving", description: "Third", off },
-          { setting: "frozen", description: "Fourth", off: false },
+          {
+            setting: "auto_update",
+            description: "First",
+            off: false,
+            onReview: null,
+          },
+          {
+            setting: "supervised",
+            description: "Second",
+            off: false,
+            onReview: null,
+          },
+          {
+            setting: "self_evolving",
+            description: "Third",
+            off,
+            onReview: null,
+          },
+          {
+            setting: "frozen",
+            description: "Fourth",
+            off: false,
+            onReview: null,
+          },
         ]}
         disabled={false}
         memberReadOnly={false}

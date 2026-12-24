@@ -23,6 +23,12 @@ import {
 } from "./skill-dialog-words";
 
 /**
+ * The way on beside an option that is off until something is decided. It is an
+ * entry of the list, not a button in it: the arrows reach nothing else there.
+ */
+const REVIEW = "review";
+
+/**
  * Dropdown for a skill's setting. `disabled`, while a write is on its way, is
  * `aria-disabled` and stays shut: the trigger gets the focus back from the list
  * it closes, and a native `disabled` would drop it to the dialog behind.
@@ -53,21 +59,31 @@ export function SkillModeSelect<Setting extends SkillSetting>({
         props.options.find(({ setting }) => setting === opened.setting) ?? {
           ...opened,
           off: true,
+          onReview: null,
         },
     ) ?? props.options;
-  // An option that turns off can no longer hold the focus, so the browser has
-  // dropped it by the time this runs, and the arrows with it. The value that
-  // is set takes it over, where an Enter already on its way changes nothing,
-  // or the list itself while that one is off too.
+  const review = options
+    .map(({ onReview }) => onReview)
+    .find((opens) => opens !== null);
+  // An option that turns off can no longer hold the focus, nor "Review" once
+  // it goes, so the browser has dropped it by the time this runs, and the
+  // arrows with it. The value that is set takes it over, where an Enter
+  // already on its way changes nothing, or the list itself while that one is
+  // off too.
+  const list = useRef<HTMLDivElement>(null);
   const lastFocused = useRef<HTMLElement | null>(null);
   const offNow = options.map(({ off }) => off).join();
   useLayoutEffect(() => {
-    if (lastFocused.current?.hasAttribute("data-disabled") !== true) return;
-    const list = lastFocused.current.closest<HTMLElement>('[role="listbox"]');
-    const set = list?.querySelector<HTMLElement>(
+    const focused = lastFocused.current;
+    if (
+      focused === null ||
+      (focused.isConnected && !focused.hasAttribute("data-disabled"))
+    )
+      return;
+    const set = list.current?.querySelector<HTMLElement>(
       '[role="option"][data-state="checked"]:not([data-disabled])',
     );
-    (set ?? list)?.focus();
+    (set ?? list.current)?.focus();
   }, [offNow]);
   return (
     <span className="inline-flex max-w-full items-center gap-1.5">
@@ -79,6 +95,11 @@ export function SkillModeSelect<Setting extends SkillSetting>({
         onValueChange={(value) => {
           // Letters typed on the shut trigger choose too.
           if (props.disabled) return;
+          if (value === REVIEW) {
+            // Not by an "r" typed on the shut trigger, which shows no "Review".
+            if (openedWith !== null) review?.();
+            return;
+          }
           const picked = options.find((option) => option.setting === value);
           if (picked !== undefined && picked.setting !== props.value)
             props.onChange(picked.setting);
@@ -104,31 +125,42 @@ export function SkillModeSelect<Setting extends SkillSetting>({
           </span>
         </TooltipWrapper>
         <SelectContent
+          ref={list}
           align="end"
           className="w-[min(90vw,24rem)]"
           onFocus={(event) => {
             lastFocused.current = event.target;
           }}
         >
-          {options.map(({ setting, description, off }) => (
-            <SelectItem
-              key={setting}
-              value={setting}
-              textValue={skillModeLabel(setting)}
-              disabled={off}
-              retainEnabledAppearance
-              data-testid={`skill-mode-option-${setting}`}
-            >
-              <span className="flex min-w-0 flex-col gap-0.5 py-1">
-                {/* Off dims the name only: the line under it says why, and has to be read. */}
-                <span className={cn("font-medium", off && "opacity-50")}>
-                  {skillModeLabel(setting)}
+          {options.map(({ setting, description, off, onReview }) => (
+            <div key={setting} className="flex items-end">
+              <SelectItem
+                value={setting}
+                textValue={skillModeLabel(setting)}
+                disabled={off}
+                retainEnabledAppearance
+                className={cn(onReview !== null && "w-auto pr-1.5")}
+                data-testid={`skill-mode-option-${setting}`}
+              >
+                <span className="flex min-w-0 flex-col gap-0.5 py-1">
+                  {/* Off dims the name only: the line under it says why, and has to be read. */}
+                  <span className={cn("font-medium", off && "opacity-50")}>
+                    {skillModeLabel(setting)}
+                  </span>
+                  <span className="text-ui-xs whitespace-normal text-muted-foreground">
+                    {description}
+                  </span>
                 </span>
-                <span className="text-ui-xs whitespace-normal text-muted-foreground">
-                  {description}
-                </span>
-              </span>
-            </SelectItem>
+              </SelectItem>
+              {onReview === null ? null : (
+                <SelectItem
+                  value={REVIEW}
+                  className="w-auto shrink-0 px-1.5 text-ui-xs font-medium underline underline-offset-4"
+                >
+                  <span className="py-1">Review</span>
+                </SelectItem>
+              )}
+            </div>
           ))}
         </SelectContent>
       </Select>
