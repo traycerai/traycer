@@ -754,7 +754,10 @@ describe("desktop landing receipts and imported handoffs", () => {
       await writeDraft(window, id, `text of ${id}`);
     const { useLandingDraftStore } = window.drafts;
     const omitted = (id: string) =>
-      [id, { id, adoptionHostId: HOST, closed: false }] as const;
+      [
+        id,
+        { id, adoptionHostId: HOST, closed: false, closedOnThisDevice: false },
+      ] as const;
     useLandingDraftStore.setState({
       omittedDrafts: new Map([omitted("omitted"), omitted("omitted-sent")]),
     });
