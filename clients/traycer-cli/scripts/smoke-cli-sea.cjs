@@ -10,6 +10,9 @@
 //      returns a non-empty version string).
 //   4. `node:sqlite` works INSIDE the SEA: the binary reads a fixture
 //      chat-store stamp through `traycer host store-formats --json`.
+//   5. `host start`, as a service definition starts it, runs the supervisor's
+//      own parts and still holds no more program text than its budget once it
+//      watches a host.
 //
 // `PATH=""` is the best-effort local approximation of "machine with no
 // Node/Bun installed". On Windows PATH always includes the system32
@@ -30,11 +33,16 @@
 // `indeterminate`, so a broken engine would present as a floor that refuses
 // every downgrade rather than as a crash.
 
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { setTimeout: sleep } = require("node:timers/promises");
+const { MAX_START_BYTES } = require("./cli-sea-parts.cjs");
+
+/** How long a supervisor watches its host before its program text is read. */
+const SUPERVISOR_WATCH_MS = 10_000;
 
 // Must match `chat-store-survey.ts` (`chat_db_meta` / `schema_version`, and
 // the `epic-state/<epicId>/chat/chat.db` layout) and the host's own schema
@@ -65,7 +73,7 @@ function buildCleanPath() {
   return "";
 }
 
-function main() {
+async function main() {
   if (!fs.existsSync(binaryPath)) {
     fail(
       `${binaryPath} not found. Run \`bun run --filter @traycer-clients/traycer-cli build:sea\` first.`,
@@ -143,14 +151,16 @@ function main() {
   }
 
   let chatDbFormat;
+  let supervisorBytes;
   try {
     chatDbFormat = probeChatStoreFormats(cleanEnv);
+    supervisorBytes = await probeSupervisorText(cleanEnv);
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
   }
 
   console.log(
-    `[cli smoke] OK platform=${process.platform} arch=${process.arch} version="${out}" chatDbFormat=${chatDbFormat} path-isolation=${JSON.stringify(cleanEnv.PATH)}`,
+    `[cli smoke] OK platform=${process.platform} arch=${process.arch} version="${out}" chatDbFormat=${chatDbFormat} supervisorText=${supervisorBytes} path-isolation=${JSON.stringify(cleanEnv.PATH)}`,
   );
 }
 
@@ -222,6 +232,126 @@ function probeChatStoreFormats(baseEnv) {
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
+}
+
+// The supervisor keeps every program text it has loaded for as long as the host
+// runs, so this asks the running process itself which ones it holds. A late
+// import that every start takes, or a start that runs the whole CLI after all,
+// shows only here.
+async function probeSupervisorText(baseEnv) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "traycer-cli-smoke-"));
+  const env = { ...baseEnv, HOME: home, USERPROFILE: home };
+  installStandInHost(runStoreFormats(env, "on an empty home").data.hostHome);
+  const supervisor = spawn(
+    binaryPath,
+    ["host", "start", "--service-label", "ai.traycer.host.smoke"],
+    {
+      env: { ...env, NODE_OPTIONS: "--inspect=127.0.0.1:0" },
+      stdio: ["ignore", "ignore", "pipe"],
+    },
+  );
+  const ended = new Promise((resolve) => supervisor.once("exit", resolve));
+  try {
+    const inspector = await Promise.race([
+      inspectorUrl(supervisor.stderr),
+      ended.then((code) => {
+        throw new Error(`\`host start\` ended with status=${code}`);
+      }),
+    ]);
+    await sleep(SUPERVISOR_WATCH_MS);
+    const parts = (await loadedScripts(inspector)).filter((script) =>
+      script.url.includes("/traycer/"),
+    );
+    const names = parts.map((script) => path.posix.basename(script.url));
+    if (!names.includes("host-start-entry.js")) {
+      throw new Error(
+        "`host start --service-label` runs the whole CLI, not the supervisor's parts",
+      );
+    }
+    const bytes = parts.reduce((sum, script) => sum + script.length, 0);
+    if (bytes > MAX_START_BYTES) {
+      throw new Error(
+        `a supervisor watching its host holds ${bytes} bytes of program text, over the ${MAX_START_BYTES} it may keep: ${names.join(", ")}`,
+      );
+    }
+    return bytes;
+  } finally {
+    supervisor.kill();
+    await ended;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+// A host that only stays. Windows has no script `host start` can run directly,
+// so there it is this Node, which refuses the host's arguments and ends.
+function installStandInHost(hostHome) {
+  const install = path.join(hostHome, "install");
+  fs.mkdirSync(install, { recursive: true });
+  let executablePath = process.execPath;
+  if (process.platform !== "win32") {
+    executablePath = path.join(install, "host");
+    fs.writeFileSync(executablePath, "#!/bin/sh\nexec /bin/sleep 60\n", {
+      mode: 0o755,
+    });
+  }
+  const at = new Date(0).toISOString();
+  fs.writeFileSync(
+    path.join(install, "install.json"),
+    JSON.stringify({
+      installId: "00000000-0000-4000-8000-000000000001",
+      version: "0.0.0-local",
+      runtimeVersion: null,
+      platform: process.platform,
+      arch: process.arch,
+      installedAt: at,
+      source: { kind: "local-file", value: executablePath },
+      archiveSha256: null,
+      signatureVerifiedAt: at,
+      signatureKeyId: "none",
+      sizeBytes: 1,
+      executablePath,
+      executableSha256: null,
+    }),
+  );
+}
+
+function inspectorUrl(stderr) {
+  return new Promise((resolve) => {
+    let text = "";
+    stderr.setEncoding("utf8");
+    stderr.on("data", (chunk) => {
+      text += chunk;
+      const url = /ws:\/\/\S+/.exec(text)?.[0];
+      if (url !== undefined) resolve(url);
+    });
+  });
+}
+
+/** Every program text the process at `url` holds. */
+function loadedScripts(url) {
+  return new Promise((resolve, reject) => {
+    const scripts = [];
+    const socket = new WebSocket(url);
+    socket.addEventListener("error", () =>
+      reject(new Error("the supervisor's inspector did not answer")),
+    );
+    socket.addEventListener("open", () =>
+      socket.send(JSON.stringify({ id: 1, method: "Debugger.enable" })),
+    );
+    // V8 reports every script it holds before it answers.
+    socket.addEventListener("message", ({ data }) => {
+      const message = JSON.parse(data);
+      if (message.method === "Debugger.scriptParsed") {
+        scripts.push({
+          url: message.params.url,
+          length: message.params.length,
+        });
+      }
+      if (message.id !== 1) return;
+      socket.close();
+      resolve(scripts);
+    });
+  });
 }
 
 function probeWindowsBytesOnlyInstall(env, home, hostHome) {
@@ -411,4 +541,6 @@ function parseResultEvent(stdout) {
   return found;
 }
 
-main();
+main().catch((error) =>
+  fail(error instanceof Error ? error.message : String(error)),
+);

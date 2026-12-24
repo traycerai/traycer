@@ -9,11 +9,13 @@ import {
   callHostRpcAtEndpoint,
   callHostRpcAtResolvedEndpoint,
   callHostRpcWithDispatch,
-  canonicalResponseSchemaFor,
-  parseCanonicalHostResponse,
   PLAIN_DISPATCH,
   toAgentCliError,
 } from "../host-rpc";
+import {
+  canonicalResponseSchemaFor,
+  parseCanonicalHostResponse,
+} from "../canonical-host-response";
 import { buildAgentSendCommand } from "../../commands/agent-send";
 import { resolveHostAuth } from "../host-auth";
 import { nextCasePerson, type CasePerson } from "./case-person-test-support";

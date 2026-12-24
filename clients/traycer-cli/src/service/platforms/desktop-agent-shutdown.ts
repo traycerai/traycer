@@ -36,14 +36,6 @@ import {
   getPublishedProcessIdentityVerdict,
   verifyProcessIdentityAsync,
 } from "../../store/process-identity";
-import {
-  callHostRpcAtEndpoint,
-  callHostRpcAtExplicitEndpoint,
-  callHostRpcAtEndpointRequiringCapability,
-  callHostUpdateRpcAtEndpoint,
-  hostRpcToCliError,
-  PLAIN_DISPATCH,
-} from "../../internal/host-rpc";
 import { createCliLogger, type ILogger } from "../../logger";
 import { reportBoundedWait } from "../../runner/bounded-wait-progress";
 import type { Environment } from "../../runner/environment";
@@ -503,6 +495,15 @@ async function beginShutdownClaim(
   }
   const { hostId, websocketUrl, pid } = metadata;
   const endpoint = { hostId, websocketUrl };
+  // Loaded before the claim, so that no part of its window is spent loading.
+  const {
+    callHostRpcAtEndpoint,
+    callHostRpcAtExplicitEndpoint,
+    callHostRpcAtEndpointRequiringCapability,
+    callHostUpdateRpcAtEndpoint,
+    hostRpcToCliError,
+    PLAIN_DISPATCH,
+  } = await import("../../internal/host-rpc");
   const sendShutdownRpc = <
     Method extends
       | "lifecycle.claimShutdown"

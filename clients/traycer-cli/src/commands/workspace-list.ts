@@ -4,11 +4,8 @@ import {
   isWorkspaceResolvePending,
   worktreeRowState,
 } from "@traycer-clients/shared/worktree/worktree-row-state";
-import {
-  callHostRpc,
-  parseCanonicalHostResponse,
-  toAgentCliError,
-} from "../internal/host-rpc";
+import { callHostRpc, toAgentCliError } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import {
   agentWorktreeCreateOffered,
   readAgentWorktreeCreatePolicy,

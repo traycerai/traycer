@@ -9,6 +9,18 @@ const {
 const workspaceRoot = path.resolve(__dirname, "..");
 
 /**
+ * The executable's loader runs this source as text, and Node resolves no
+ * `import()` there. The ones left name modules built into Node, which its
+ * `require` has.
+ */
+const lateImportsThroughRequire = {
+  name: "late-imports-through-require",
+  setup(build) {
+    build.initialOptions.supported = { "dynamic-import": false };
+  },
+};
+
+/**
  * Writes the one CommonJS source the CLI's SEA blob carries: `entry` bundled
  * with the version shim in front, refused unless V8 can hold it one byte per
  * character.
@@ -44,21 +56,25 @@ async function bundleCliSource({
     cwd: workspaceRoot,
     defines,
     sourcemap,
-    plugins,
+    plugins: [...plugins, lateImportsThroughRequire],
     charset: "ascii",
     minifyWhitespace: true,
   });
 
   // Runtime version shim (see the cliVersion comment in build-cli-sea.cjs for
   // why the esbuild `define` is dead through the `readonlyEnv()` indirection).
-  // Strip any hashbang esbuild preserved from the entry and prepend the baked
-  // build version before any CLI logic runs, so ambient shell state cannot
-  // make a released binary report a local/dev version. Mirrors
-  // build-cli-npm.cjs.
-  let source = fs.readFileSync(outfile, "utf8");
-  source = source.replace(/^#![^\n]*\n/, "");
-  const versionShim = `process.env.TRAYCER_CLI_VERSION=${JSON.stringify(cliVersion)};`;
-  source = `"use strict";${versionShim}\n${source}`;
+  // Strip any hashbang esbuild preserved from the entry and put the baked
+  // build version there before any CLI logic runs, so ambient shell state
+  // cannot make a released binary report a local/dev version. The source map
+  // is already written and uploaded, so no line may move: the shim takes the
+  // hashbang's line, or shares the first one when there is none (the release
+  // plugin's wrapper hides the entry's).
+  const versionShim = `"use strict";process.env.TRAYCER_CLI_VERSION=${JSON.stringify(cliVersion)};`;
+  const source = fs
+    .readFileSync(outfile, "utf8")
+    .replace(/^(#![^\n]*\n)?/, (hashbang) =>
+      hashbang === "" ? versionShim : `${versionShim}\n`,
+    );
   assertOneByteSource(source, outfile);
   fs.writeFileSync(outfile, source);
 }
@@ -88,4 +104,4 @@ function assertOneByteSource(source, file) {
   );
 }
 
-module.exports = { bundleCliSource };
+module.exports = { assertOneByteSource, bundleCliSource };
