@@ -1,7 +1,10 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { useCallback, useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
+import { useRegisterTileFindOpener } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { openActiveTileFind } from "@/lib/commands/tile-find";
 import { TILE_KIND_BLANK } from "@/stores/epics/canvas/tile-kinds";
 import type { BlankTileRef } from "@/stores/epics/canvas/types";
 import { useTileFindStore } from "@/stores/tile-find";
@@ -14,6 +17,43 @@ function makeBlankNode(instanceId: string): BlankTileRef {
     name: "New tab",
     hostId: "host-1",
   };
+}
+
+/** Tile content that can answer Find itself, showing how often it was asked. */
+function AnsweringContent(props: { readonly answers: boolean }): ReactNode {
+  const [timesAsked, setTimesAsked] = useState(0);
+  const open = useCallback(() => setTimesAsked((count) => count + 1), []);
+  useRegisterTileFindOpener(props.answers ? open : null);
+  return <output aria-label="Times asked to find">{timesAsked}</output>;
+}
+
+function answeringTile(answers: boolean): ReactNode {
+  return (
+    <TileFindScope
+      node={makeBlankNode("answering-tile")}
+      viewTabId="view-1"
+      tileId="pane-1"
+      epicId="epic-1"
+      isActive
+    >
+      <AnsweringContent answers={answers} />
+    </TileFindScope>
+  );
+}
+
+function pressFind(): void {
+  act(() => {
+    openActiveTileFind();
+  });
+}
+
+function timesAsked(): string | null {
+  return screen.getByRole("status", { name: "Times asked to find" })
+    .textContent;
+}
+
+function appBar(): HTMLElement | null {
+  return screen.queryByRole("textbox", { name: "Find in tile" });
 }
 
 describe("<TileFindScope />", () => {
@@ -79,5 +119,30 @@ describe("<TileFindScope />", () => {
     expect(useTileFindStore.getState().activeOwner?.tileInstanceId).toBe(
       "hidden-tile",
     );
+  });
+
+  it("lets the tile's content answer Find in place of the bar, until it stops answering", () => {
+    const view = render(answeringTile(true));
+    expect(timesAsked()).toBe("0");
+
+    pressFind();
+    expect(timesAsked()).toBe("1");
+    expect(appBar()).toBeNull();
+
+    view.rerender(answeringTile(false));
+    pressFind();
+    expect(appBar()).not.toBeNull();
+    expect(timesAsked()).toBe("1");
+  });
+
+  it("hands a bar that is already up over to content that starts answering Find", () => {
+    const view = render(answeringTile(false));
+    pressFind();
+    expect(appBar()).not.toBeNull();
+
+    view.rerender(answeringTile(true));
+
+    expect(appBar()).toBeNull();
+    expect(timesAsked()).toBe("1");
   });
 });

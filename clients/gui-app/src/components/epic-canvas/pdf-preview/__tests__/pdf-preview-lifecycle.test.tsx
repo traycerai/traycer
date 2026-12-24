@@ -7,7 +7,10 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
+import { openActiveTileFind } from "@/lib/commands/tile-find";
 import { resetReadingPositionServiceForTests } from "@/lib/reading-position";
+import { useTileFindStore } from "@/stores/tile-find";
 import type { PdfOutlineEntry } from "../pdf-outline-panel";
 
 interface FakePdfDocument {
@@ -197,6 +200,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetReadingPositionServiceForTests();
+  useTileFindStore.getState().resetForTests();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -364,5 +368,75 @@ describe("<PdfPreview /> document lifecycle", () => {
 
     expect(state.viewerInstances[0]?.currentScale).toBe(1);
     expect(onRenderFailure).not.toHaveBeenCalled();
+  });
+});
+
+describe("<PdfPreview /> answering the app's Find", () => {
+  function renderInTile(): void {
+    render(
+      <TileFindScope
+        node={{ id: "report", instanceId: "pdf-tile", type: "workspace-file" }}
+        viewTabId="view-1"
+        tileId="pane-1"
+        epicId="epic-1"
+        isActive
+      >
+        <PdfPreview {...baseProps({})} />
+      </TileFindScope>,
+    );
+  }
+
+  function pressFind(): void {
+    act(() => {
+      openActiveTileFind();
+    });
+  }
+
+  it("opens its own search box with the cursor in it, and selects the words there on the next press", async () => {
+    state.getDocument.mockReturnValueOnce(
+      makeTask(
+        Promise.resolve(makeDocument(Promise.resolve(null))),
+        vi.fn(() => Promise.resolve()),
+      ),
+    );
+    renderInTile();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Next page" })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+
+    pressFind();
+    const searchBox =
+      screen.getByLabelText<HTMLInputElement>("Find in document");
+    expect(document.activeElement).toBe(searchBox);
+    expect(screen.queryByRole("textbox", { name: "Find in tile" })).toBeNull();
+
+    fireEvent.change(searchBox, { target: { value: "chapter" } });
+    act(() => searchBox.blur());
+    pressFind();
+
+    expect(document.activeElement).toBe(searchBox);
+    expect(searchBox.selectionStart).toBe(0);
+    expect(searchBox.selectionEnd).toBe("chapter".length);
+  });
+
+  it("takes over from the app's bar once ready when Find came while the document was loading", async () => {
+    const loading = new Deferred<FakePdfDocument>();
+    state.getDocument.mockReturnValueOnce(
+      makeTask(
+        loading.promise,
+        vi.fn(() => Promise.resolve()),
+      ),
+    );
+    renderInTile();
+    pressFind();
+
+    loading.resolve(makeDocument(Promise.resolve(null)));
+    const searchBox = await screen.findByLabelText("Find in document");
+
+    await waitFor(() => expect(document.activeElement).toBe(searchBox));
+    expect(screen.queryByRole("textbox", { name: "Find in tile" })).toBeNull();
   });
 });
