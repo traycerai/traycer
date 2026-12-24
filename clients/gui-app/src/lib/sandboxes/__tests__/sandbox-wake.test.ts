@@ -2204,6 +2204,51 @@ describe("a wake answered awake", () => {
       expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
     });
 
+    /** A host picked before the sandbox list answered: it has no row. */
+    function pickWithoutRow(state: HostSandboxState): HostScopeOption {
+      const pick = sandboxOptionWithEntry(state, false, resuming(HOST_ID));
+      if (pick.sandbox === null) throw new Error("Expected sandbox facts");
+      return { ...pick, sandbox: { ...pick.sandbox, summary: null } };
+    }
+
+    it.each(["resuming", "awake"] as const)(
+      "reaches a host picked without its row that the server says is %s",
+      async (state) => {
+        const binding = answeringBinding(null);
+        binding.auth.listSandboxes
+          .mockResolvedValueOnce(listed(state, 1))
+          .mockResolvedValue(listed("awake", 2));
+        binding.directory.findById.mockReturnValue(
+          directoryEntry(HOST_ID, "awake", "wss://relay.invalid/attach"),
+        );
+        hostRows();
+
+        const settled = reachPick(
+          pickWithoutRow("resuming"),
+          new AbortController().signal,
+        );
+        await settleWake();
+
+        expect(settled).toEqual([true]);
+        expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+      },
+    );
+
+    it("sends no wake for a sleeping host picked without its row, whose price nobody was shown", async () => {
+      const binding = answeringBinding(null);
+      binding.directory.findById.mockImplementation(resuming);
+
+      const settled = reachPick(
+        pickWithoutRow("suspended"),
+        new AbortController().signal,
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(settled).toEqual([false]);
+      expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+      expect(mocks.toastError.mock.calls).toEqual(WAKE_FAILED);
+    });
+
     it("answers false, and says so once, with no host connection to wake through", async () => {
       mocks.binding = null;
 

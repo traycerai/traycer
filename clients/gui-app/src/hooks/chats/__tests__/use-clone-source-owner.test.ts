@@ -1,6 +1,34 @@
-import { describe, expect, it } from "vitest";
+import { createElement, type ReactNode } from "react";
+import { cleanup, renderHook } from "@testing-library/react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  queryOptions,
+  useQuery,
+} from "@tanstack/react-query";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import { resolveCloneSourceOwnerUserId } from "@/hooks/chats/use-clone-source-owner";
+import {
+  resolveCloneSourceOwnerUserId,
+  useCloneSourceOwner,
+} from "@/hooks/chats/use-clone-source-owner";
+
+const local = vi.hoisted(() => ({
+  record: null as { readonly userId: string } | null,
+}));
+
+vi.mock("@/lib/epic-selectors", () => ({ useChatById: () => local.record }));
+/** The list as a query that is read and never answers. */
+vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
+  useCloudChatList: (args: { readonly enabled: boolean }) =>
+    useQuery(
+      queryOptions({
+        queryKey: ["cloud-chats"],
+        queryFn: () => new Promise<null>(() => undefined),
+        enabled: args.enabled,
+      }),
+    ),
+}));
 
 /**
  * The owner a clone surface sends with `forkSource`.
@@ -196,5 +224,43 @@ describe("resolveCloneSourceOwnerUserId", () => {
         sourceOwnerHostId: "some-other-host",
       }),
     ).toBe("owner-9");
+  });
+});
+
+describe("useCloneSourceOwner", () => {
+  afterEach(() => {
+    cleanup();
+    local.record = null;
+  });
+
+  it("is loading only while the listing has to name the owner", () => {
+    const queryClient = new QueryClient();
+    const wrapper = (props: { readonly children: ReactNode }): ReactNode =>
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        props.children,
+      );
+    const { result, rerender } = renderHook(
+      () =>
+        useCloneSourceOwner({
+          client: null,
+          epicId: "epic-1",
+          chatId: "chat-1",
+          sourceOwnerHostId: null,
+        }),
+      { wrapper },
+    );
+    expect(result.current).toEqual({ ownerUserId: null, isLoading: true });
+
+    // The local record arrives while that read is still under way.
+    local.record = { userId: "owner-local" };
+    rerender();
+
+    expect(queryClient.isFetching()).toBe(1);
+    expect(result.current).toEqual({
+      ownerUserId: "owner-local",
+      isLoading: false,
+    });
   });
 });

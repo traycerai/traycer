@@ -732,7 +732,8 @@ function pickerWakeCheck(
   const offeredTerms = hostChoiceWakeTermsKey(pick);
   const sandboxId = pick.sandbox?.summary?.id;
   return (row) => {
-    if (row.id !== sandboxId) return false;
+    // A pick made before the sandbox list answered names no sandbox to compare.
+    if (sandboxId !== undefined && row.id !== sandboxId) return false;
     // These outcomes send no verb. Preserve the frozen refusal and an already-awake success.
     if (row.frozen || !isSandboxAsleep(row.state)) return true;
     const registry = client.getQueryData<HostListResponse | null>(

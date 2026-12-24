@@ -124,7 +124,7 @@ export function useCloneSourceOwnerUserId(
 export interface CloneSourceOwner {
   /** `null` while nobody has named one. */
   readonly ownerUserId: string | null;
-  /** The list that may name one has not answered. */
+  /** The list that has to name one has not answered. */
   readonly isLoading: boolean;
 }
 
@@ -149,6 +149,7 @@ export function useCloneSourceOwner(
       cloudChats: cloudChats.data?.chats ?? null,
       sourceOwnerHostId: args.sourceOwnerHostId,
     }),
-    isLoading: cloudChats.isLoading,
+    // A read under way when the local record arrives still loads.
+    isLoading: needsCloudRow && cloudChats.isLoading,
   };
 }
