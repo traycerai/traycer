@@ -11,8 +11,8 @@ import {
   SIGNED_IN_USER,
   SkillStoreShell,
   answered,
+  byAgent,
   byBot,
-  byBotChat,
   bySource,
   chooseSkillMode,
   closeModeSelect,
@@ -401,8 +401,9 @@ const UNOPENABLE_LINE = "A bot proposed a change in pull request #15.";
 function skillWithPullRequests(fields: Partial<ListedSkill>): ListedSkill {
   return followedSkill({
     pullRequests: [
-      pullRequest(12, byBot("Scribe")),
-      pullRequest(15, byBotChat("chat-closed", null, null)),
+      // Each proposed by a worker, and shown as the worker's bot.
+      pullRequest(12, byAgent({})),
+      pullRequest(15, byAgent({ botName: null })),
     ],
     ...fields,
   });
