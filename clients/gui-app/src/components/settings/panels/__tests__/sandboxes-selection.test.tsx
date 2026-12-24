@@ -734,44 +734,26 @@ describe("ticking rows of Settings › Sandboxes for a batch Destroy", () => {
   });
 
   it.each([
-    {
-      press: "the mouse",
-      // Plain events: after userEvent's, jsdom reads any focus as showing.
-      clear: (button: HTMLElement) => {
-        fireEvent.pointerDown(button);
-        fireEvent.mouseDown(button);
-        fireEvent.pointerUp(button);
-        fireEvent.mouseUp(button);
-        fireEvent.click(button);
-        return Promise.resolve();
-      },
-      label: "keeps its label shut",
-      showing: false,
-      shown: null,
-    },
-    {
-      press: "the keyboard",
-      clear: (button: HTMLElement) => {
-        act(() => button.focus());
-        return userEvent.keyboard("{Enter}");
-      },
-      label: "opens its label",
-      showing: true,
-      shown: "Select all sandboxes on this page",
-    },
+    { focusShows: false, shown: null },
+    { focusShows: true, shown: "Select all sandboxes on this page" },
   ])(
-    "moves the focus to Select all without scrolling when Clear is pressed by $press, and $label",
-    async ({ clear, showing, shown }) => {
+    "moves the focus to Select all without scrolling on Clear, and opens its label only when that focus shows (shows: $focusShows)",
+    async ({ focusShows, shown }) => {
       await mount([row("one", {})]);
       tick("one");
-      const focus = vi.spyOn(selectAll(), "focus");
+      const toggle = selectAll();
+      const focus = vi.spyOn(toggle, "focus");
+      // jsdom guesses `:focus-visible` from events earlier tests sent too.
+      const matches = toggle.matches.bind(toggle);
+      vi.spyOn(toggle, "matches").mockImplementation((selector) =>
+        selector === ":focus-visible" ? focusShows : matches(selector),
+      );
 
-      await clear(screen.getByTestId("sandboxes-clear-selection-inline"));
+      fireEvent.click(screen.getByTestId("sandboxes-clear-selection-inline"));
 
       expect(bar()).toBeNull();
-      expect(document.activeElement).toBe(selectAll());
+      expect(document.activeElement).toBe(toggle);
       expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
-      expect(selectAll().matches(":focus-visible")).toBe(showing);
       expect(screen.queryByRole("tooltip")?.textContent ?? null).toBe(shown);
     },
   );
