@@ -1,5 +1,5 @@
 import { tabForReloadKey } from "../../../menu/tab-reload-key";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Input, InputEvent, MouseInputEvent } from "electron";
 import { BrowserViewDrawHolds } from "../browser-view-draw-holds";
 import {
@@ -16,7 +16,10 @@ import { BrowserViewEntryFactory } from "../browser-view-entry-factory";
 import { BrowserViewEntryRegistry } from "../browser-view-entry-registry";
 import { BrowserViewUserActivation } from "../browser-view-user-activation";
 import { BrowserViewFind } from "../browser-view-find";
-import { BrowserViewGuestRest } from "../browser-view-guest-rest";
+import {
+  BrowserViewGuestRest,
+  GUEST_RESET_RETRY_MS,
+} from "../browser-view-guest-rest";
 import { BrowserViewGuestThrottling } from "../browser-view-guest-throttling";
 import type { MouseSender } from "../browser-view-mouse-aim";
 import { NativeBrowserViewLifecycle } from "../native-browser-view-lifecycle";
@@ -997,6 +1000,10 @@ describe("BrowserViewEntryFactory userActivated", () => {
 });
 
 describe("BrowserViewEntryFactory pages that arrive after a reader changed", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("rests a page that started under a command and arrived after it", () => {
     const h = createTabWithPage();
     const command = h.throttling.hold(h.entry);
@@ -1061,9 +1068,12 @@ describe("BrowserViewEntryFactory pages that arrive after a reader changed", () 
   });
 
   it("rests a page that arrives while the copy that puts the tab to sleep is pending", async () => {
+    vi.useFakeTimers();
     const h = createTabWithPage();
     h.page.hideWindow();
     h.contents.deferCaptures = true;
+    const firstCopy = Promise.withResolvers<never>();
+    vi.spyOn(h.contents, "capturePage").mockReturnValueOnce(firstCopy.promise);
     const rest = new BrowserViewGuestRest({
       drawHolds: new BrowserViewDrawHolds(() => false),
       throttling: h.throttling,
@@ -1073,16 +1083,19 @@ describe("BrowserViewEntryFactory pages that arrive after a reader changed", () 
     const command = h.throttling.hold(h.entry);
     h.page.beginLoad();
     command.release();
-    const capture = vi.spyOn(h.contents, "capturePage");
     rest.afterHandBack(h.entry);
     h.page.beginCopy();
 
     h.page.arrive();
+    // The page it was copying is gone, so that copy fails and a second is made.
     h.page.endCopy();
+    firstCopy.reject(new Error("The page is gone"));
+    await vi.advanceTimersByTimeAsync(GUEST_RESET_RETRY_MS);
+    h.page.beginCopy();
     h.contents.resolveNextCapture(Uint8Array.from([1]));
-    await capture.mock.results.at(0)?.value;
+    h.page.endCopy();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(h.page.isBackground()).toBe(true);
-    expect(capture).toHaveBeenCalledOnce();
   });
 });
