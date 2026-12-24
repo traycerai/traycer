@@ -3744,7 +3744,7 @@ describe("landing draft host-mirror bookkeeping", () => {
   });
 
   describe("re-key: a host re-mint inherits the ancestor's open/active tab", () => {
-    it("stores a successor after its active ancestor is deleted without opening or activating it", async () => {
+    it("a subscribe delete of an open, active row followed by an upsert naming it as supersedes ends with the new row open and activated", async () => {
       const activateTabSpy = vi
         .spyOn(tabCommandCoordinator, "activateTab")
         .mockReturnValue(null);
@@ -3848,18 +3848,17 @@ describe("landing draft host-mirror bookkeeping", () => {
         });
 
         await vi.waitFor(() => {
-          expect(
-            useLandingDraftStore
-              .getState()
-              .drafts.some((draft) => draft.id === newId),
-          ).toBe(true);
-        });
-        expect(
-          useTabsStore
+          const draft = useLandingDraftStore
             .getState()
-            .stripOrder.some((ref) => ref.kind === "draft" && ref.id === newId),
-        ).toBe(false);
-        expect(activateTabSpy).not.toHaveBeenCalled();
+            .drafts.find((d) => d.id === newId);
+          expect(draft?.closed).toBe(false);
+        });
+        expect(activateTabSpy).toHaveBeenCalledWith({
+          kind: "draft",
+          draftId: newId,
+          settings: null,
+          create: false,
+        });
       } finally {
         activateTabSpy.mockRestore();
       }
@@ -4080,15 +4079,30 @@ describe("landing draft host-mirror bookkeeping", () => {
       }
     });
 
-    it("keeps a successor in Drafts when its ancestor's delete arrived first", async () => {
+    it("follows a successor whose ancestor's delete arrived first", async () => {
       const activateTabSpy = vi
         .spyOn(tabCommandCoordinator, "activateTab")
         .mockReturnValue(null);
       try {
         openAncestorAsResume("resume-old");
-        const stream = await openSession();
+        const stream = await openSessionWithRows([
+          frozenLandingHostDocument("resume-old", 1, null),
+        ]);
+        await vi.waitFor(() => {
+          expect(
+            useLandingDraftStore
+              .getState()
+              .drafts.find((draft) => draft.id === "resume-old")?.hostRevision,
+          ).toBe(1);
+        });
 
-        emitDelete(stream, 1, "resume-old");
+        stream.emit({
+          kind: "delete",
+          hasBinaryPayload: false,
+          storeSeq: 1,
+          draftId: "resume-old",
+          revision: 2,
+        });
         await vi.waitFor(() => {
           expect(useLandingDraftStore.getState().drafts).toEqual([]);
         });
@@ -4098,14 +4112,8 @@ describe("landing draft host-mirror bookkeeping", () => {
         });
 
         await vi.waitFor(() => {
-          expect(
-            useLandingDraftStore
-              .getState()
-              .drafts.some((draft) => draft.id === "resume-new"),
-          ).toBe(true);
+          expect(resumableLandingDraftId()).toBe("resume-new");
         });
-        expect(resumableLandingDraftId()).toBeNull();
-        expect(activateTabSpy).not.toHaveBeenCalled();
       } finally {
         activateTabSpy.mockRestore();
       }

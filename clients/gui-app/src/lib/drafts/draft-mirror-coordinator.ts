@@ -84,10 +84,12 @@ import {
   isDraftDeleteAbsent,
   isDraftsCapabilityMissing,
 } from "./draft-capability";
+import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 
 import { interviewDraftBindingKey } from "./draft-ids";
 import { chatDraftKey, type ChatDraftAddress } from "./chat-draft-address";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   EMPTY_LANDING_DRAFT_CONTENT,
   sameDraftHostContent,
@@ -101,6 +103,7 @@ import {
   collectUnadoptedLandingDrafts,
   deleteLandingDraftOnHost,
   dropForeignLandingMirrorsAbsent,
+  draftHasWorkInFlight,
   dropLandingAbsentFromList,
   landingDraftIsDirty,
   landingDraftRememberSynced,
@@ -509,6 +512,29 @@ function rememberCloudDraftRowHost(key: string, hostId: string): boolean {
   hosts.add(hostId);
   return true;
 }
+
+/**
+ * The draft in front here when a host deleted it, for the successor naming it:
+ * a host sends the two together, and the deletion lands while the successor
+ * still waits for its reads. Kept only while the strip stays as the deletion
+ * left it, so opening, choosing or closing a tab ends it.
+ */
+let deletedFrontDraft: {
+  readonly draftId: string;
+  readonly strip: string;
+} | null = null;
+
+/** The tabs this window shows, and the one in front. */
+function shownStrip(): string {
+  const { items, activeItemId } = useTabsStore.getState();
+  return JSON.stringify([items, activeItemId]);
+}
+
+useTabsStore.subscribe(() => {
+  if (deletedFrontDraft !== null && deletedFrontDraft.strip !== shownStrip())
+    deletedFrontDraft = null;
+});
+
 /**
  * Stash ids whose source row this session has already asked its host to
  * retire. An old host without `drafts.retract` answers the fall-back delete
@@ -886,7 +912,14 @@ const sink: DraftMirrorSink = {
       },
     };
   },
+  flushEdit(draftId) {
+    draftRuntimeRegistry.flush(draftId);
+  },
   applyDelete(draftId, revision, hostId) {
+    // Another draft's deletion changes the strip too, and is not the person's.
+    const front = draftIsInFront(draftId)
+      ? draftId
+      : (deletedFrontDraft?.draftId ?? null);
     // A tombstone can arrive while the first landing upsert awaits its images.
     const knownLanding = knownLandingDraftIds.has(draftId);
     if (knownLanding && !desktopLandingSends())
@@ -904,6 +937,8 @@ const sink: DraftMirrorSink = {
     applyComposerLineDelete(draftId, revision, hostId);
     applyInterviewHostDelete(draftId);
     applyNewChatHostDelete(draftId);
+    deletedFrontDraft =
+      front === null ? null : { draftId: front, strip: shownStrip() };
   },
   collectDirtyWrites(hostId) {
     return Promise.resolve(collectAllDirtyWrites(hostId));
@@ -1269,6 +1304,21 @@ function handleRejectedDraftDocument(document: DraftDocument): boolean {
     routeLandingDelete(document.draftId, null);
   }
   return true;
+}
+
+/**
+ * Whether `draftId` is the open draft in front, with nothing on its way out.
+ * A draft with an unsent edit is never deleted by a host's tombstone.
+ */
+function draftIsInFront(draftId: string): boolean {
+  const { drafts, activeDraftId } = useLandingDraftStore.getState();
+  const draft = drafts.find((row) => row.id === draftId);
+  return (
+    draft !== undefined &&
+    activeDraftId === draftId &&
+    landingDraftOpenHere(draft) &&
+    !draftHasWorkInFlight(draft)
+  );
 }
 
 /**
@@ -1718,9 +1768,10 @@ function installLandingTurn(rows: ReadonlyArray<WaitingLandingRow>): void {
 
 /**
  * A successor takes over a tab only from an ancestor open here that holds no
- * unsent work. Every other one lands in the Drafts control, with no tab and
- * no focus. It lands as a draft of its own beside an ancestor whose unsent
- * work stays, and when it already has a row here.
+ * unsent work, or that was in front until its host deleted it just now
+ * (`deletedFrontDraft`). Every other one lands in the Drafts control, with no
+ * tab and no focus. It lands as a draft of its own beside an ancestor whose
+ * unsent work stays, and when it already has a row here.
  */
 function installLandingSuccessor(
   document: Extract<DraftDocument, { kind: "landing" }>,
@@ -1731,10 +1782,22 @@ function installLandingSuccessor(
       .getState()
       .drafts.some((draft) => draft.id === document.draftId);
   if (!ofItsOwn && rekeyLandingTabInPlace(document)) return true;
-  return applyLandingHostDocument(
+  const takesFront =
+    !ofItsOwn && deletedFrontDraft?.draftId === document.supersedes;
+  const taken = applyLandingHostDocument(
     ofItsOwn ? { ...document, supersedes: null } : document,
     document.portable.content,
   );
+  if (!taken || !takesFront) return taken;
+  deletedFrontDraft = null;
+  reopenLandingDraftView(document.draftId);
+  tabCommandCoordinator.activateTab({
+    kind: "draft",
+    draftId: document.draftId,
+    settings: null,
+    create: false,
+  });
+  return true;
 }
 
 function landingComposerWrite(draft: LandingDraftTab) {
@@ -2401,6 +2464,7 @@ useAuthStore.subscribe((state, previous) => {
   const previousAccountId = previous.contextMetadata?.userId ?? null;
   if (accountId === previousAccountId) return;
   draftMirrorAccountLifetime += 1;
+  deletedFrontDraft = null;
   deletedComposerLines.clear();
   if (cloudScopeIdByHost.delete(POOL_HOST_ID)) notifyCloudScopeListeners();
   endCloudDraftReadScope();
@@ -2503,6 +2567,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   cloudDraftHeads.clear();
   cloudDraftRowHosts.clear();
   cloudDraftHeadAbandonListeners.clear();
+  deletedFrontDraft = null;
   retiredStashIdsThisSession.clear();
   resetDraftBlobTransportForTests();
   resetCloudDraftImageRecoveryForTests();

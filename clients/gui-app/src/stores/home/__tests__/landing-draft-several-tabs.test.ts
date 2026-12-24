@@ -818,58 +818,15 @@ describe("several landing draft tabs", () => {
     })),
   );
 
-  it.each(cleanReplacementVariants)(
-    "keeps the successor in Drafts after delete then replacement for a clean $sourceLabel on phone: $mobile",
-    async ({ mobile, replica }) => {
-      setMobileApp(mobile);
-      const listedAncestor = landingDocument(
-        "open-ancestor",
-        1,
-        "ancestor text",
-      );
-      const ancestor = replica
-        ? {
-            ...listedAncestor,
-            origin: "replica" as const,
-            ownerHostId: OTHER_HOST,
-            adoption: { state: "adopted" as const, hostId: OTHER_HOST },
-          }
-        : listedAncestor;
-      await listDraftsOnHost([ancestor], [], OWNER_HOST_ID);
-      openByHand("open-ancestor");
-      await listDraftsOnHost([], ["open-ancestor"], OTHER_HOST);
-      const successor = {
-        ...landingDocument("open-successor", 2, "replacement text"),
-        supersedes: "open-ancestor",
-      };
-      await listDraftsOnHost([successor], [], THIRD_HOST);
-
-      expect(tabIds()).toEqual([]);
-      expect(openIds()).toEqual([]);
-      const successorDraft = useLandingDraftStore
-        .getState()
-        .drafts.find(({ id }) => id === "open-successor");
-      expect(successorDraft?.content).toEqual(text("replacement text"));
-      if (successorDraft === undefined)
-        throw new Error("expected the successor in Drafts");
-      expect(landingDraftOpenHere(successorDraft)).toBe(false);
-      expect(
-        listDraftInventory({
-          scope: { surface: "landing", activeDraftId: null },
-          filter: "current",
-          landing: useLandingDraftStore.getState().drafts,
-          composer: {},
-          newChat: {},
-          openChatDraftKeys: new Set(),
-          liveSessionHostIds: new Set(),
-        }).map(({ id }) => id),
-      ).toContain("open-successor");
-    },
+  const openReplacementRuns = [
+    { label: "delete then replacement", deleteFirst: true },
+    { label: "replacement then delete", deleteFirst: false },
+  ].flatMap((delivery) =>
+    cleanReplacementVariants.map((variant) => ({ ...delivery, ...variant })),
   );
-
-  it.each(cleanReplacementVariants)(
-    "hands the open clean $sourceLabel predecessor's tab over on replacement then delete (phone: $mobile)",
-    async ({ mobile, replica }) => {
+  it.each(openReplacementRuns)(
+    "hands an open clean $sourceLabel predecessor's tab over on $label (phone: $mobile)",
+    async ({ deleteFirst, mobile, replica }) => {
       setMobileApp(mobile);
       const listedAncestor = landingDocument(
         "open-ancestor",
@@ -890,7 +847,12 @@ describe("several landing draft tabs", () => {
         ...landingDocument("open-successor", 2, "replacement text"),
         supersedes: "open-ancestor",
       };
-      await listDraftsOnHost([successor], ["open-ancestor"], OTHER_HOST);
+      if (deleteFirst) {
+        await listDraftsOnHost([], ["open-ancestor"], OTHER_HOST);
+        await listDraftsOnHost([successor], [], THIRD_HOST);
+      } else {
+        await listDraftsOnHost([successor], ["open-ancestor"], OTHER_HOST);
+      }
 
       expect(tabIds()).toEqual(["open-successor"]);
       expect(openIds()).toEqual(["open-successor"]);
