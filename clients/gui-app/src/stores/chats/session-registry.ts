@@ -7,6 +7,7 @@ import {
 } from "@traycer-clients/shared/replica-runtime";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { DESKTOP_RETENTION_PROFILE } from "@/stores/replica-memory/retention-profile";
+import { isSandboxHostId } from "@/lib/sandboxes/sandbox-host-directory";
 import { agentActivityTurnForHost } from "@/stores/agent-activity-store";
 import type {
   ChatSessionState,
@@ -130,6 +131,12 @@ export class ChatSessionRegistry {
     ChatSessionStoreHandle,
     string
   >();
+  // The sessions on a sandbox, with their keys. Asked once, at the open: a
+  // destroyed sandbox is no longer in the directory.
+  private readonly sandboxKeyByHandle = new WeakMap<
+    ChatSessionStoreHandle,
+    SessionKey
+  >();
 
   constructor(options: ChatSessionRegistryOptions) {
     this.sessions = createSessionRegistry<ChatSessionStoreHandle>({
@@ -152,10 +159,11 @@ export class ChatSessionRegistry {
         maxActiveDeferMs: MAX_ACTIVE_CHAT_IDLE_DEFER_MS,
         // A release stamps `lastUsedAt`, which is what the overflow sort reads.
         refreshOrderOnRelease: true,
-        // Every chat session is worth keeping warm; this plane has no
-        // unreattachable state. That holds for a sandbox too: an open stream
-        // is not use, so it neither keeps one awake nor wakes it.
-        retainWhenIdle: () => true,
+        // An open stream is not use: it neither keeps a sandbox awake nor
+        // wakes it. So its chats are kept too, until their stream has closed.
+        retainWhenIdle: (handle) =>
+          handle.store.getState().fatalClose === null ||
+          !this.endsWithItsStream(handle),
         hasActiveWork: (handle) =>
           chatCapHasActiveWork(handle, this.hostIdByHandle.get(handle) ?? null),
         activeWorkReason: (handle) =>
@@ -336,19 +344,17 @@ export class ChatSessionRegistry {
     factory: (epicId: string, chatId: string) => ChatSessionStoreHandle,
   ): ChatSessionStoreHandle {
     const { epicId, chatId, hostId, scopeKey, tileInstanceId } = target;
-    return this.sessions.acquire(
-      chatSessionKey(
-        epicId,
-        tileInstanceId === undefined ? chatId : { chatId, tileInstanceId },
-        hostId,
-      ),
-      scopeKey,
-      () => {
-        const handle = factory(epicId, chatId);
-        this.hostIdByHandle.set(handle, hostId);
-        return handle;
-      },
+    const key = chatSessionKey(
+      epicId,
+      tileInstanceId === undefined ? chatId : { chatId, tileInstanceId },
+      hostId,
     );
+    return this.sessions.acquire(key, scopeKey, () => {
+      const handle = factory(epicId, chatId);
+      this.hostIdByHandle.set(handle, hostId);
+      if (isSandboxHostId(hostId)) this.sandboxKeyByHandle.set(handle, key);
+      return handle;
+    });
   }
 
   release(epicId: string, chatId: string, hostId: string): void {
@@ -380,6 +386,27 @@ export class ChatSessionRegistry {
       handle.store.getState().fatalClose?.code === "CHAT_INDEX_UNAVAILABLE"
         ? "warm"
         : "dispose",
+    );
+  }
+
+  /**
+   * Ends a sandbox's chat that nobody has open, when its stream has closed
+   * for good, and says whether it did. The next open starts afresh, and the
+   * person isn't told about a chat they have left.
+   */
+  endLeftSandboxSession(handle: ChatSessionStoreHandle): boolean {
+    const key = this.sandboxKeyByHandle.get(handle);
+    if (key === undefined || !this.endsWithItsStream(handle)) return false;
+    const entry = this.sessions.peekEntry(key);
+    if (entry?.session !== handle || entry.demand > 0) return false;
+    this.sessions.discard(key, "unusable");
+    return true;
+  }
+
+  /** A sandbox's session does, unless it holds the only copy of a prompt. */
+  private endsWithItsStream(handle: ChatSessionStoreHandle): boolean {
+    return (
+      this.sandboxKeyByHandle.has(handle) && !holdsUnrecordedPrompt(handle)
     );
   }
 

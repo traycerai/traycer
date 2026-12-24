@@ -1577,8 +1577,31 @@ function useChatSessionBinding(
     const factory: ChatStreamClientFactory = (
       factoryEpicId,
       factoryChatId,
-      callbacks,
+      storeCallbacks,
     ) => {
+      const callbacks: ChatStreamCallbacks = {
+        ...storeCallbacks,
+        onConnectionStatus: (status, reason, retryCause, continuity) => {
+          const closedForGood =
+            status === "closed" &&
+            reason?.kind === "fatalError" &&
+            reason.details.retryable !== true;
+          // Before the store hears of it, which would tell the person.
+          if (
+            closedForGood &&
+            activeHandle !== null &&
+            registry.endLeftSandboxSession(activeHandle)
+          ) {
+            return;
+          }
+          storeCallbacks.onConnectionStatus(
+            status,
+            reason,
+            retryCause,
+            continuity,
+          );
+        },
+      };
       if (streamClientFactoryOverride !== null) {
         return streamClientFactoryOverride(
           factoryEpicId,
