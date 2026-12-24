@@ -3372,19 +3372,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         )
       : shown;
   }, [courierSkin, messages, requestAnswers, transcriptWindow, viewMessages]);
-  const unsentReply = useMemo(() => {
-    if (!courierSkin) return null;
-    const newest = messages.at(-1);
-    if (newest === undefined) return null;
-    // Only the chat's own end says so: a window short of it ends mid-chat.
-    if (transcriptWindow !== null) {
-      const ordinal = skeletonOrdinalByRowId(transcriptWindow.skeleton).get(
-        newest.id,
-      );
-      if (ordinal !== transcriptWindow.rowCount - 1) return null;
-    }
-    return unsentReplyPlace(messages, renderedMessages);
-  }, [courierSkin, messages, renderedMessages, transcriptWindow]);
   const [savedForView, setSavedForView] = useState(
     () => pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity),
   );
@@ -3481,6 +3468,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       transcriptWindow,
     ],
   );
+
+  const unsentReply = useMemo(() => {
+    // A chat whose drawn end is not loaded may end on something else. A newer
+    // row this view leaves out changes nothing the person sees.
+    if (!courierSkin || chatRows.at(-1)?.kind !== "hydrated") return null;
+    return unsentReplyPlace(messages, renderedMessages);
+  }, [chatRows, courierSkin, messages, renderedMessages]);
 
   const firstRowMount = useRef<((row: HTMLElement) => void) | null>(null);
   const foldRow = useRef<HTMLDivElement | null>(null);

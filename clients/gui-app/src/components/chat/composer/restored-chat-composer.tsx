@@ -471,7 +471,7 @@ function ComposerDockPane(props: {
       data-restored-chat-dock-pane=""
       aria-hidden={hidden || undefined}
       className={cn(
-        "pointer-events-none absolute inset-x-0 bottom-0 z-10 h-full [container-type:size]",
+        "pointer-events-none absolute inset-x-0 bottom-0 z-10 h-full overflow-y-clip [container-type:size]",
         hidden && "invisible",
       )}
       style={{ height: "anchor-size(--restored-chat-pane height, 100%)" }}

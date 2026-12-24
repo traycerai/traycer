@@ -8,23 +8,33 @@ export interface UnsentReplyPlace {
 
 /**
  * Where the reply is that a bot's conversation leaves out, when it ends on the
- * person's own message although the bot has finished the turn after it: the
- * turn wrote text and sent the person none of it, so only Detailed view draws
- * what it wrote. The last text it wrote is its answer. `messages` are the
- * chat's rows up to its newest, `drawn` those the conversation draws.
+ * person's own message although the bot has finished a turn after it: the turn
+ * wrote text and sent the person none of it, so only Detailed view draws what
+ * it wrote. The last text it wrote is its answer. It stays the answer while the
+ * bot takes further turns the conversation leaves out, so the note at its end
+ * does not come and go under the reader. `messages` are the chat's rows up to
+ * its newest, `drawn` those the conversation draws.
  */
 export function unsentReplyPlace(
   messages: ReadonlyArray<ChatMessage>,
   drawn: ReadonlyArray<ChatMessage>,
 ): UnsentReplyPlace | null {
-  const last = messages.at(-1);
-  if (last === undefined || last.role !== "assistant") return null;
-  if (last.completedAt === null || last.stopped !== null) return null;
   const lastDrawn = drawn.at(-1);
-  if (lastDrawn === undefined || lastDrawn.role !== "user") return null;
-  if (lastDrawn.agentSenderInfo !== null) return null;
-  const reply = last.segments.findLast(
-    (segment) => segment.kind === "text" && segment.markdown.trim().length > 0,
-  );
-  return reply === undefined ? null : { messageId: last.id, blockId: reply.id };
+  if (lastDrawn === undefined || !isPersonMessage(lastDrawn)) return null;
+  const asked = messages.findLastIndex(isPersonMessage);
+  for (const message of messages.slice(asked + 1).reverse()) {
+    if (message.role !== "assistant") continue;
+    if (message.completedAt === null || message.stopped !== null) continue;
+    const reply = message.segments.findLast(
+      (segment) =>
+        segment.kind === "text" && segment.markdown.trim().length > 0,
+    );
+    if (reply !== undefined)
+      return { messageId: message.id, blockId: reply.id };
+  }
+  return null;
+}
+
+function isPersonMessage(message: ChatMessage): boolean {
+  return message.role === "user" && message.agentSenderInfo === null;
 }

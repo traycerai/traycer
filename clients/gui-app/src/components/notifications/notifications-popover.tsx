@@ -1235,7 +1235,9 @@ function NotificationsPopoverHeader({
 }: NotificationsPopoverHeaderProps): ReactNode {
   const mobile = useIsMobileViewport();
   return (
-    <header className="flex shrink-0 flex-col gap-2 border-b border-border/60 px-4 pt-3 pb-2.5">
+    // A container: the strip's drawer is narrow in any window, and with the
+    // words its last buttons would end past its edge.
+    <header className="@container flex shrink-0 flex-col gap-2 border-b border-border/60 px-4 pt-3 pb-2.5">
       <div className="flex min-w-0 items-center justify-between gap-2">
         <h2
           ref={headingRef}
@@ -1271,7 +1273,9 @@ function NotificationsPopoverHeader({
               ) : (
                 <CheckCheck className="size-3.5" aria-hidden />
               )}
-              <span className="hidden md:inline">Mark all read</span>
+              {mobile ? null : (
+                <span className="hidden @md:inline">Mark all read</span>
+              )}
             </Button>
           </TooltipWrapper>
           {showClearAll ? (
@@ -1279,7 +1283,7 @@ function NotificationsPopoverHeader({
               <span
                 aria-hidden
                 data-testid="notifications-clear-separator"
-                className="mx-1 hidden h-4 w-px bg-border md:block"
+                className="mx-1 hidden h-4 w-px bg-border @md:block"
               />
               <TooltipWrapper
                 label="Clear all…"
@@ -1306,12 +1310,14 @@ function NotificationsPopoverHeader({
                   ) : (
                     <Trash2 className="size-3.5" aria-hidden />
                   )}
-                  <span className="hidden md:inline">Clear all…</span>
+                  {mobile ? null : (
+                    <span className="hidden @md:inline">Clear all…</span>
+                  )}
                 </Button>
               </TooltipWrapper>
               <span
                 aria-hidden
-                className="mx-1 hidden h-4 w-px bg-border md:block"
+                className="mx-1 hidden h-4 w-px bg-border @md:block"
               />
             </>
           ) : null}
