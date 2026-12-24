@@ -1452,7 +1452,7 @@ describe("allow-list premises", () => {
     );
   });
 
-  it("absoluteHostPathSchema, sha256HexSchema and the two connector-mentions schemas are each a lazySchema with no callback-running method in its initialiser", () => {
+  it("absoluteHostPathSchema, sha256HexSchema, commentClientIdSchema and the two connector-mentions schemas are each a lazySchema with no callback-running method in its initialiser", () => {
     for (const { file, name } of [
       {
         file: "protocol/src/host/workspace/unary-schemas.ts",
@@ -1461,6 +1461,10 @@ describe("allow-list premises", () => {
       {
         file: "protocol/src/persistence/chat-sync/version.ts",
         name: "sha256HexSchema",
+      },
+      {
+        file: "protocol/src/host/epic/unary-schemas.ts",
+        name: "commentClientIdSchema",
       },
       {
         file: "protocol/src/environment/connector-mentions.ts",

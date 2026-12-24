@@ -486,8 +486,8 @@ export const RPC_ERROR_CODES = [
   //
   // The board is no longer the one `insert.servedSha256` names (409).
   "E_COMMENT_BOARD_STALE",
-  // This computer cannot write the board's file (409). Sending again to it is
-  // refused again.
+  // The server that took the call, a computer or Traycer cloud, cannot write
+  // the board's file (409). Sending again to it is refused again.
   "E_COMMENT_BOARD_UNAVAILABLE",
   // The board already uses the element id to insert, on another element (409).
   "E_COMMENT_TID_COLLISION",

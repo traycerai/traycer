@@ -3071,6 +3071,20 @@ const INSERTED_ELEMENT_ID_ISSUE = {
   path: ["elementId"],
 };
 
+/** The comment points at `artboard`, so its id is written there and nowhere else. */
+function insertIsOnAnchorBoard(anchor: {
+  readonly artboard: string;
+  readonly insert?: CommentAnchorInsert | undefined;
+}): boolean {
+  return (
+    anchor.insert === undefined || anchor.insert.boardPath === anchor.artboard
+  );
+}
+const INSERT_BOARD_ISSUE = {
+  message: "An element id must be inserted in the board the anchor names",
+  path: ["insert", "boardPath"],
+};
+
 /**
  * The anchor a 1.4 create sends: {@link commentAnchorSchema} plus `insert`.
  * `insert` is an instruction for the call, never part of the stored anchor.
@@ -3093,7 +3107,8 @@ export const createCommentThreadAnchorSchema = lazySchema(() =>
         label: z.string(),
         insert: commentAnchorInsertSchema.optional(),
       })
-      .refine(insertedElementIdIsUuid, INSERTED_ELEMENT_ID_ISSUE),
+      .refine(insertedElementIdIsUuid, INSERTED_ELEMENT_ID_ISSUE)
+      .refine(insertIsOnAnchorBoard, INSERT_BOARD_ISSUE),
     z
       .object({
         kind: z.literal("text"),
@@ -3108,27 +3123,48 @@ export const createCommentThreadAnchorSchema = lazySchema(() =>
         message: "Text anchor end must not precede its start",
         path: ["endOffset"],
       })
-      .refine(insertedElementIdIsUuid, INSERTED_ELEMENT_ID_ISSUE),
+      .refine(insertedElementIdIsUuid, INSERTED_ELEMENT_ID_ISSUE)
+      .refine(insertIsOnAnchorBoard, INSERT_BOARD_ISSUE),
   ]),
 );
 export type CreateCommentThreadAnchor = z.infer<
   typeof createCommentThreadAnchorSchema
 >;
 
+function insertHasIds(request: {
+  readonly anchor?: CreateCommentThreadAnchor | undefined;
+  readonly ids?: object | undefined;
+}): boolean {
+  const { anchor, ids } = request;
+  return (
+    ids !== undefined ||
+    anchor === undefined ||
+    !("insert" in anchor) ||
+    anchor.insert === undefined
+  );
+}
+
 /**
  * 1.4 lets the caller choose the thread and comment ids, which make a repeated
  * create of the same comment write nothing, and insert the element's id.
+ * `insert` is refused without `ids`: a create that writes the page must be one
+ * its repeat can be matched to.
  */
 export const createCommentThreadRequestSchema = lazySchema(() =>
-  createCommentThreadRequestSchemaPreAnchor.extend({
-    anchor: createCommentThreadAnchorSchema.optional(),
-    ids: z
-      .object({
-        threadId: commentClientIdSchema,
-        commentId: commentClientIdSchema,
-      })
-      .optional(),
-  }),
+  createCommentThreadRequestSchemaPreAnchor
+    .extend({
+      anchor: createCommentThreadAnchorSchema.optional(),
+      ids: z
+        .object({
+          threadId: commentClientIdSchema,
+          commentId: commentClientIdSchema,
+        })
+        .optional(),
+    })
+    .refine(insertHasIds, {
+      message: "Inserting an element id needs the caller's ids",
+      path: ["ids"],
+    }),
 );
 export type CreateCommentThreadRequest = z.infer<
   typeof createCommentThreadRequestSchema
