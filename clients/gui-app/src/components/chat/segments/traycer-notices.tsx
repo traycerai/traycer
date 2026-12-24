@@ -37,6 +37,7 @@ export function TraycerNotices(props: {
   return (
     <OutcomeLine
       initiallyOpen={false}
+      detailsMount="with-line"
       findUnitId={null}
       icon={Info}
       tone="muted"
@@ -94,6 +95,7 @@ function NamedNoticeLine(props: {
   return (
     <OutcomeLine
       initiallyOpen={false}
+      detailsMount="with-line"
       findUnitId={null}
       icon={Info}
       tone="muted"
