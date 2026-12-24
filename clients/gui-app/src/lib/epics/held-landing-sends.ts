@@ -259,7 +259,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
         });
       }
       if (view.coverage === "complete" && view.deliveryRevision > acknowledged)
-        dropRetiredLandingDrafts();
+        dropRetiredLandingDrafts(new Set(view.retiredDraftIds));
       scheduleDeletes();
       return;
     }
@@ -282,7 +282,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
     }
     if (view.coverage === "complete" && revision > acknowledged) {
       acknowledged = revision;
-      dropRetiredLandingDrafts();
+      dropRetiredLandingDrafts(new Set(view.retiredDraftIds));
       Promise.all([
         flushLandingDraftProjection(),
         drainDeliveredDraftWrites(
