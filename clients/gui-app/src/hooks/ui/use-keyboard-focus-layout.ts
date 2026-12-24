@@ -182,17 +182,21 @@ export function useKeyboardFocusOwner(): Element | null {
   return short ? owner : null;
 }
 
-/** That element, only when it sits inside `scope`. */
-export function useKeyboardFocusOwnerWithin(
-  scope: Element | null,
-): Element | null {
-  const owner = useKeyboardFocusOwner();
-  return owner !== null && scope !== null && scope.contains(owner)
-    ? owner
-    : null;
-}
-
-/** Whether the focus layout is serving something inside `scope`. */
+/**
+ * Whether the focus layout is serving something inside `scope`. Every mounted
+ * chat asks, so the answer is what is subscribed to, not the owner: a focus
+ * move renders only the chats it changes. The subscription itself stays
+ * whatever the viewport, because the last one to leave forgets the owner.
+ */
 export function useKeyboardFocusLayoutWithin(scope: Element | null): boolean {
-  return useKeyboardFocusOwnerWithin(scope) !== null;
+  const short = useShortKeyboardViewport();
+  return React.useSyncExternalStore(
+    subscribeToFocusOwner,
+    () =>
+      short &&
+      focusOwner !== null &&
+      scope !== null &&
+      scope.contains(focusOwner),
+    readFalse,
+  );
 }

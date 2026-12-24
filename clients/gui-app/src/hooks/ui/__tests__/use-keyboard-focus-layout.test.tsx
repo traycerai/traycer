@@ -332,6 +332,7 @@ function Owners() {
         </div>
       </Scope>
       <input aria-label="Title" />
+      <button type="button">Elsewhere</button>
     </>
   );
 }
@@ -392,6 +393,16 @@ describe("useKeyboardFocusLayoutWithin", () => {
     focus("Reply");
     lowerNativeKeyboard();
     expect(within("reply")).toBe(false);
+    raiseNativeKeyboard(IPHONE_17);
+    expect(within("reply")).toBe(true);
+  });
+
+  it("comes back for the entry after focus went to a button while the keyboard was down", () => {
+    focus("Reply");
+    lowerNativeKeyboard();
+    act(() => {
+      screen.getByRole("button", { name: "Elsewhere" }).focus();
+    });
     raiseNativeKeyboard(IPHONE_17);
     expect(within("reply")).toBe(true);
   });
