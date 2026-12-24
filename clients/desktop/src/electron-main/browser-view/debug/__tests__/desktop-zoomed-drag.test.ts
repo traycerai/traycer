@@ -770,6 +770,35 @@ describe("a finger that drags a zoomed page", () => {
     expect(page.wheels).toEqual([]);
   });
 
+  it.each([
+    { px: 11, heldMs: 399, asked: [] },
+    { px: 11, heldMs: 400, asked: [undefined] },
+    { px: 9, heldMs: 450, asked: [] },
+  ])(
+    "judges a finger $px px from its start, $heldMs ms after its landing, by asking $asked.length pages",
+    async ({ px, heldMs, asked }) => {
+      const page = new DragPage();
+      await page.start(300);
+      await vi.advanceTimersByTimeAsync(heldMs);
+      await page.move(300 - px);
+
+      expect(page.asked).toEqual(asked);
+    },
+  );
+
+  it("turns no wheel the other way for a slow finger whose drag is taken 11 px from its start", async () => {
+    const page = new DragPage();
+    await page.start(300);
+    await vi.advanceTimersByTimeAsync(400);
+    await page.move(289);
+
+    expect(page.cancels).toEqual([undefined]);
+    expect(page.wheels).toEqual([]);
+
+    await page.move(279);
+    expect(page.wheels).toEqual([{ x: 416, y: 616, deltaX: 0, deltaY: 5 }]);
+  });
+
   it("leaves the page the finger when it does not say in 100 ms whether it refused, whatever it says later", async () => {
     const page = new DragPage();
     page.silent.add("refusal");
