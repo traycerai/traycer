@@ -12,7 +12,7 @@ function guideTargetControl(target: HTMLElement): HTMLElement | null {
 }
 
 /**
- * A target can hold a control for each breakpoint - Appearance & layout's
+ * A target can hold a control for each breakpoint - Customization's
  * section list is a select below `md` and a tab rail above it, both mounted - so the
  * first match in document order may be one a breakpoint does not draw, and
  * focusing it is a silent no-op that still reports success.

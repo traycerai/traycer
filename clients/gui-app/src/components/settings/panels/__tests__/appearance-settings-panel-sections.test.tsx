@@ -42,7 +42,7 @@ function renderPage(): void {
 
 function topTab(name: string): HTMLElement {
   return within(
-    screen.getByRole("tablist", { name: "Appearance & layout" }),
+    screen.getByRole("tablist", { name: "Customization" }),
   ).getByRole("tab", { name });
 }
 
@@ -152,7 +152,7 @@ const TABS = [
   },
 ] as const;
 
-describe("Appearance & layout sections", () => {
+describe("Customization sections", () => {
   beforeEach(() => {
     resetSettingsPage();
     letLandingsEnd();

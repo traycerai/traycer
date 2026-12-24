@@ -612,7 +612,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
     const settingsLayoutRoute = createRoute({
       getParentRoute: () => rootRoute,
       path: "/settings/layout",
-      // This router runs the Layout route's redirect to Appearance & layout.
+      // This router runs the Layout route's redirect to Customization.
       beforeLoad: LayoutRoute.options.beforeLoad as (args: {
         preload: boolean;
       }) => void,

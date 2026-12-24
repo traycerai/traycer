@@ -199,7 +199,7 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
   },
   {
     id: "appearance",
-    label: "Appearance & layout",
+    label: "Customization",
     icon: Palette,
     group: "app",
   },
@@ -245,7 +245,7 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     group: "app",
   },
   // Not offered in navigation (`RETIRED_SETTINGS_SECTION_IDS`): where the
-  // app's own chrome sits is the Layout tab of Appearance & layout, and its
+  // app's own chrome sits is the Layout tab of Customization, and its
   // route opens that tab.
   {
     id: "layout",
@@ -569,7 +569,7 @@ export const DEV_ONLY_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> =
  * Notifications went with notification
  * hooks, the last thing it held; which kinds interrupt is set on Alerts.
  * Worktrees and a host's Diagnostics are tabs of each host on Hosts, and
- * Layout is a tab of Appearance & layout.
+ * Layout is a tab of Customization.
  */
 const RETIRED_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> = new Set([
   "machine-setup",

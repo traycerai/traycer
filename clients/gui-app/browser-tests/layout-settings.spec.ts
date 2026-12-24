@@ -15,7 +15,7 @@ test.describe.configure({ mode: "default" });
 
 // SETTINGS' LAYOUT TAB, IN REAL CHROME (H2).
 //
-// `layout-editor-canvas.html?settings=1` mounts the REAL Appearance & layout
+// `layout-editor-canvas.html?settings=1` mounts the REAL Customization
 // page on its Layout tab, either alone in the window (`settingsPage`: a width
 // is the panel's own) or beside the live app column with its readings and
 // status bar (`settingsApp`). What is checked here is what jsdom cannot decide: where

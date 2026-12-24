@@ -13,7 +13,7 @@ declare global {
 
 // The installed app at a tablet width: phone layout, so the section select
 // is the control and the section list is not drawn. A remembered Layout
-// section opens Appearance & layout on Layout presets.
+// section opens Customization on Layout presets.
 
 test.use({ viewport: { width: 820, height: 1180 }, deviceScaleFactor: 1 });
 

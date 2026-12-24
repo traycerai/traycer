@@ -5,7 +5,7 @@ import {
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 
 /**
- * Appearance & layout's tabs and the sections of each, in the order both are
+ * Customization's tabs and the sections of each, in the order both are
  * listed. The one answer to where a row lives: a section's id IS the key of its
  * definition group, so a row's section is the group it already declares.
  *

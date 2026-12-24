@@ -312,7 +312,7 @@ function SettingsSearchResultRow(props: {
 }
 
 /**
- * "Application › Appearance & layout › Text and size" — the scope, the page, and
+ * "Application › Customization › Text and size" — the scope, the page, and
  * the group inside it.
  *
  * The scope is not decoration: two pages are both called "Diagnostics" and two

@@ -1,5 +1,5 @@
 /**
- * Getting started leads the whole list. Appearance & layout is the second
+ * Getting started leads the whole list. Customization is the second
  * Application entry. With Sounds, Diagnostics takes leader digit 9 and
  * Sessions takes 0. Without Sounds, Diagnostics takes 8, Sessions takes 9
  * and Link mobile app takes 0. `layout` is retired and resolves to
@@ -38,7 +38,7 @@ beforeEach(() => {
   soundtrackOfferedMock.value = true;
 });
 
-describe("Appearance & layout placement and digit reassignment", () => {
+describe("Customization placement and digit reassignment", () => {
   it.each([false, true])(
     "retires layout and resolves it to appearance (mobile %s)",
     (mobile) => {

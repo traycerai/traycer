@@ -27,7 +27,7 @@ export const customizeSource: ReactCommandSource = {
       const settingsItem: CommandItem = {
         id: "customize:layout-settings",
         label: "Layout settings",
-        description: "Open Settings, Appearance & layout.",
+        description: "Open Settings, Customization.",
         keywords: ["layout", "settings", "appearance", "chrome"],
         group: "actions",
         scope: "actions",

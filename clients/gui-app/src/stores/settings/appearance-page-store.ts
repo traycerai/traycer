@@ -16,7 +16,7 @@ interface LandingMove {
 }
 
 /**
- * Which section Appearance & layout shows. The tab is the one that holds it.
+ * Which section Customization shows. The tab is the one that holds it.
  *
  * In a store rather than component state so the page can move to another
  * Settings surface - the modal opened as a tab, a phone's page widened into the

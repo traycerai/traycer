@@ -335,7 +335,7 @@ interface CanvasVariant {
    */
   readonly header: "specimen" | "app" | "loading";
   /**
-   * `1` mounts the REAL Appearance & layout page, on its Layout tab, where the editor would be
+   * `1` mounts the REAL Customization page, on its Layout tab, where the editor would be
    * beside the live app column with its status bar, so a driver can
    * operate every setting there and read its effect on the product.
    */
@@ -366,7 +366,7 @@ interface LayoutCanvasProbe {
   readonly unfoldDockPills: () => void;
   readonly setMicShown: (shown: boolean) => void;
   readonly setVoiceInputEnabled: (enabled: boolean) => void;
-  /** A Settings search result for `anchor` on Appearance & layout (H2). */
+  /** A Settings search result for `anchor` on Customization (H2). */
   readonly revealSetting: (anchor: string) => void;
   /** The editor door's deep link to a region's row, as the width gate sends it (H2). */
   readonly landOnRegion: (regionId: RegionId) => void;

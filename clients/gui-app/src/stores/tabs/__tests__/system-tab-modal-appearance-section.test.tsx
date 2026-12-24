@@ -1,5 +1,5 @@
 /**
- * Appearance & layout keeps its open section when Settings changes shape
+ * Customization keeps its open section when Settings changes shape
  * (opened as a tab, a refused open, a phone page widening into the modal) and
  * across a trip to the layout editor. The promotion suite stubs the panel, so
  * the real page is mounted here.

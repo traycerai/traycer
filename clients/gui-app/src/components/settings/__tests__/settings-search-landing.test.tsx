@@ -179,9 +179,7 @@ describe("a settings search result on the mounted modal", () => {
     );
     typeQuery("dark mode");
     fireEvent.click(
-      screen.getByTestId(
-        "settings-search-result-appearance:Appearance & layout",
-      ),
+      screen.getByTestId("settings-search-result-appearance:Customization"),
     );
     await waitFor(() => {
       expect(isSelected("Theme")).toBe(true);

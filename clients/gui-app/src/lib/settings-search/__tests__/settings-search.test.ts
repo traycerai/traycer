@@ -471,13 +471,16 @@ describe("settings search", () => {
       expect(regionsFor("minimap", MOBILE)).not.toContain("minimap");
     });
 
-    it("answers layout with Layout presets, before the rows and the page that share the word", () => {
-      expect(labelsFor("layout", DESKTOP).slice(0, 5)).toEqual([
+    it("finds the page by appearance, a word its name does not carry", () => {
+      expect(labelsFor("appearance", DESKTOP)).toContain("Customization");
+    });
+
+    it("answers layout with Layout presets, before the rows that share the word", () => {
+      expect(labelsFor("layout", DESKTOP).slice(0, 4)).toEqual([
         "Layout presets",
         "Diff layout",
         "Reset layout",
         "Customize layout",
-        "Appearance & layout",
       ]);
     });
 

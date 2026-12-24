@@ -1,6 +1,6 @@
 /**
  * The computer, account and usage reads that the real Settings rail and the
- * Appearance & layout page make, each answered as "nothing yet", for a suite
+ * Customization page make, each answered as "nothing yet", for a suite
  * about where Settings opens. Imported first by each such suite, before
  * anything that loads the page, so the mocks are in place when it loads.
  */

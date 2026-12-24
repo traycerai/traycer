@@ -108,7 +108,7 @@ export function assertSettingsSearchTargets(
 
 /**
  * The DOM half of the contract for a section whose anchors are not all
- * visible from one static mount. Appearance & layout mounts a tab on its
+ * visible from one static mount. Customization mounts a tab on its
  * first visit and then keeps it, so a row on a tab that has not been opened
  * is not in the document yet.
  *

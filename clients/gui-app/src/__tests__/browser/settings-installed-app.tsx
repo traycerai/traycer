@@ -45,7 +45,7 @@ import "../../../../mobile/src/web/index.native.css";
 import { createPageQueryClient } from "./page-query-client";
 
 /**
- * Appearance & layout as the installed app draws it: phone layout at a
+ * Customization as the installed app draws it: phone layout at a
  * tablet width, the native stylesheet (no `md:` rail), and a remembered
  * Layout section opened through the real settings route.
  *

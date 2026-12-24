@@ -9,7 +9,7 @@ declare global {
   }
 }
 
-// Settings > Appearance & layout, as the browser lays it out: what fits in its
+// Settings > Customization, as the browser lays it out: what fits in its
 // tab row at each window and text size, and what its narrow select shows.
 //
 // Drives `src/__tests__/browser/settings-modal-only.html`: the dialog, and the
@@ -92,7 +92,7 @@ async function setWindow(
 
 async function pickTab(page: Page, name: string): Promise<void> {
   await page
-    .getByRole("tablist", { name: "Appearance & layout" })
+    .getByRole("tablist", { name: "Customization" })
     .getByRole("tab", { name, exact: true })
     .click();
 }
@@ -336,6 +336,17 @@ test.describe("in the dialog", () => {
     ]);
   });
 
+  test("the Settings sidebar shows the page's whole name in an ordinary window", async () => {
+    const page = dialog();
+    await setWindow(page, 1200, 864, 15);
+    const name = page
+      .getByTestId("settings-sidebar-item-appearance")
+      .getByText("Customization", { exact: true });
+    expect(
+      await name.evaluate((node) => node.scrollWidth - node.clientWidth),
+    ).toBe(0);
+  });
+
   test("the tabs and the button share one line and one rule in an ordinary window", async () => {
     const row = await layoutTabRow(dialog(), 1200, 15);
     expect(Math.abs(row.doorOffset)).toBeLessThanOrEqual(2);
@@ -377,7 +388,7 @@ test.describe("in the dialog", () => {
     const words = page.getByText("Open in another window.");
     const reason = await boxOf(words);
     const list = await boxOf(
-      page.getByRole("tablist", { name: "Appearance & layout" }),
+      page.getByRole("tablist", { name: "Customization" }),
     );
     const card = await boxOf(page.locator("[data-settings-panel-body]"));
     expect(reason.y).toBeGreaterThanOrEqual(list.y + list.height);

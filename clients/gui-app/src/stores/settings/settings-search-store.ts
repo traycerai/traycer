@@ -4,7 +4,7 @@ import type { RegionId } from "@/lib/layout/region-id";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 
 /**
- * A place on Appearance & layout's Layout tab that no search anchor names: a
+ * A place on Customization's Layout tab that no search anchor names: a
  * region's row, a list row inside a region's own section by its
  * `data-sortable-id` (a provider in Usage limits' Profiles list), or an area,
  * where `null` is Layout presets.

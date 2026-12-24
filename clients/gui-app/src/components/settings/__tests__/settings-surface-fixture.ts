@@ -22,7 +22,7 @@ export function publishSettingsSurface(
 const OFF_SCREEN = '[hidden], [data-visible="false"]';
 
 /**
- * The section Appearance & layout has on screen, by the label its panel wears,
+ * The section Customization has on screen, by the label its panel wears,
  * or `null` while the page is not up. Read off the attributes rather than by
  * role: the page is large, and a role query works out the name of all of it.
  */

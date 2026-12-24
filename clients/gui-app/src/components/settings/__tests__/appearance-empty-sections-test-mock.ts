@@ -1,5 +1,5 @@
 /**
- * Appearance & layout with every section's rows left out: its tabs, lists,
+ * Customization with every section's rows left out: its tabs, lists,
  * headers and landings are the real ones. For a suite about which section is
  * open, whose cases would otherwise each draw every setting on the page.
  * Imported first, so the mock is in place when the page loads.

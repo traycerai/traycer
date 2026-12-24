@@ -260,7 +260,7 @@ function pressDigit(router: AnyRouter, digit: number): boolean {
   }
 }
 
-describe("Appearance & layout in the settings rail", () => {
+describe("Customization in the settings rail", () => {
   beforeEach(() => {
     soundtrackOfferedMock.value = true;
     useKeybindingStore.setState({ bindings: getDefaultBindings() });
@@ -285,7 +285,7 @@ describe("Appearance & layout in the settings rail", () => {
     { mobile: false, width: 500 },
     { mobile: true, width: 390 },
   ])(
-    "lists Appearance & layout second in Application (mobile $mobile, $width)",
+    "lists Customization second in Application (mobile $mobile, $width)",
     async ({ mobile, width }) => {
       setMobileApp(mobile);
       setWidth(width);
@@ -297,7 +297,7 @@ describe("Appearance & layout in the settings rail", () => {
       expect(ids).not.toContain("settings-sidebar-item-layout");
       expect(
         screen.getByTestId("settings-sidebar-item-appearance").textContent,
-      ).toContain("Appearance & layout");
+      ).toContain("Customization");
     },
   );
 

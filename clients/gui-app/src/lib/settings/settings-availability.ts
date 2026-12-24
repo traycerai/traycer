@@ -244,7 +244,7 @@ export function isHostLifecycleRowAvailable(
   );
 }
 
-/** Appearance › Zoom — the desktop zoom bridge. */
+/** Customization › Zoom — the desktop zoom bridge. */
 export function isZoomRowAvailable(
   context: SettingsAvailabilityContext,
 ): boolean {

@@ -18,9 +18,10 @@ const DIFF_LAYOUT_WORDS = [
 export const APPEARANCE = defineSettingsSection("appearance", {
   page: {
     availableWhen: alwaysAvailable,
-    label: "Appearance & layout",
+    label: "Customization",
     description: "How Traycer looks, where things sit, and how much shows.",
     keywords: [
+      "appearance",
       "look",
       "style",
       "visual",

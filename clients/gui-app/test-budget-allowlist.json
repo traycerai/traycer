@@ -1,7 +1,7 @@
 {
   "src/components/layout-editor/__tests__/layout-settings-effect-sweep.test.tsx": "a sweep that renders the app column once per layout setting and compares its HTML; on a fake clock already, the time is the renders",
   "src/components/epic-canvas/__tests__/chat-tile.test.tsx": "131 cases, each mounting a full chat tile with its transcript and composer",
-  "src/components/settings/panels/__tests__/layout-settings-panel.test.tsx": "61 cases on the full Appearance & layout page, each mounting every section of its Layout tab",
+  "src/components/settings/panels/__tests__/layout-settings-panel.test.tsx": "61 cases on the full Customization page, each mounting every section of its Layout tab",
   "src/components/epic-canvas/surface-host/__tests__/stable-tile-surface-host-permanent-lifecycle-matrix.test.tsx": "a matrix over the real chat tile, chat list and canvas chain through every hosted-surface lifecycle step; on a fake clock already",
   "src/components/chat/__tests__/chat-message-read-aloud.test.tsx": "one case renders a 20,000-tag reply to hold the spoken-text size bound",
   "src/components/resources/__tests__/resource-monitor-popover.test.tsx": "137 cases, each mounting the popover with its owner tabs and canvas",

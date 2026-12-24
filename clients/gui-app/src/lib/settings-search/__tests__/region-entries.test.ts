@@ -73,12 +73,12 @@ describe("searching for a region by its keywords", () => {
     expect(results.some((result) => result.entry.region === "mic")).toBe(true);
   });
 
-  it("wears the Appearance & layout breadcrumb and the surface the region lives on", () => {
+  it("wears the Customization breadcrumb and the surface the region lives on", () => {
     const [result] = searchSettings("microphone", CONTEXT).filter(
       (candidate) => candidate.entry.region === "mic",
     );
 
-    expect(result.sectionLabel).toBe("Appearance & layout");
+    expect(result.sectionLabel).toBe("Customization");
     expect(result.entry.group).toBe("Composer");
   });
 });
