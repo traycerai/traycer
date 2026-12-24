@@ -2,7 +2,7 @@ import {
   SettingsDefaultHost,
   useOpenSettingsHost,
 } from "@/components/settings/settings-default-host";
-import type { ReactNode } from "react";
+import { useLayoutEffect, type ReactNode } from "react";
 import { ArtifactProofRoute } from "@/routes/settings-dev-artifact-proof-route-components";
 import { CanvasProofRoute } from "@/routes/settings-dev-canvas-proof-route-components";
 import { GettingStartedSettingsPanel } from "./panels/getting-started-settings-panel";
@@ -52,6 +52,7 @@ import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { useApplyRequestedSandboxesConfiguration } from "@/hooks/sandboxes/use-apply-requested-sandboxes-configuration";
 import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
+import { revealSandboxesSetup } from "@/components/settings/panels/sandboxes-tab-state";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
 import { SettingsRetiredHostTabContext } from "@/components/settings/panels/host-overview-tab-state";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
@@ -171,6 +172,11 @@ export function SettingsPanelForSection(props: {
   // tab render their panel THROUGH this function, so one watcher covers both
   // and there is no arrangement of surfaces that gets two of them.
   useSettingsAnchorReveal(section);
+  const retiredSetup = props.section === "machine-setup";
+  // Before paint, so the page never shows its list first.
+  useLayoutEffect(() => {
+    if (retiredSetup) revealSandboxesSetup();
+  }, [retiredSetup]);
   const Panel = SETTINGS_PANELS[section];
   const pendingSandboxRequest = useSandboxesPageStore(
     (state) => section === "sandboxes" && state.requestedConfiguration !== null,

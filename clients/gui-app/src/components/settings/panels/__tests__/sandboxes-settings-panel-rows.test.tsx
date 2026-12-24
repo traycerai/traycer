@@ -585,6 +585,30 @@ describe("Settings › Sandboxes with a long list", () => {
     expect(readsOf(w, "host.status", hostOf(far))).toBeGreaterThan(before);
   });
 
+  it("keeps polling the host of a row the search hides", async () => {
+    const w = world(0);
+    const hidden = ROWS - 1;
+    await mountPanel(w);
+    await everyRowRead(w);
+    act(() => {
+      fireEvent.change(screen.getByTestId("sandboxes-search"), {
+        target: { value: "box-1" },
+      });
+    });
+    expect(
+      document.querySelector(`[data-sandbox-row="${rowId(hidden)}"]`),
+    ).toBeNull();
+
+    const before = readsOf(w, "host.status", hostOf(hidden));
+    await advanceUntil(() => statusReaders(w, "host.status").size === ROWS);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    await advanceUntil(
+      () => readsOf(w, "host.status", hostOf(hidden)) > before,
+    );
+  });
+
   it("says a Suspend settled after its row scrolled out of view", async () => {
     const w = world(0);
     const held = Promise.withResolvers<never>();

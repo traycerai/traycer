@@ -59,7 +59,7 @@ import {
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import userEvent from "@testing-library/user-event";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import type {
   SandboxVerbFetchResult,
   SandboxListFetchResult,
@@ -125,6 +125,8 @@ import {
 import { SANDBOXES_CANT_BE_CREATED } from "@/lib/sandboxes/sandbox-strings";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
+import { Route as MachineSetupRoute } from "@/routes/settings.machine-setup";
 
 const CATALOGUE: SandboxCatalogue = {
   providers: [
@@ -229,6 +231,8 @@ const mocks = vi.hoisted(() => ({
     }
   >(),
   report: { kind: "unknown" } as SandboxSessionReport,
+  /** Rows whose report differs from `report`, by sandbox id. */
+  reports: new Map<string, SandboxSessionReport>(),
   sessionFailed: false,
   resumePending: false,
   realSessions: false,
@@ -270,7 +274,8 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 
 /** The router's commit boundary: every navigation the page asks for. */
 const navigations = vi.hoisted(() => [] as object[]);
-vi.mock("@tanstack/react-router", () => ({
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useRouter: () => null,
   useNavigate: () => (options: object) => {
     navigations.push(options);
@@ -373,6 +378,21 @@ vi.mock(
     };
   },
 );
+// What Settings draws around a section reads the account's computers, which no
+// test here stands up.
+vi.mock("@/components/settings/environment/environment-pick-upkeep", () => ({
+  EnvironmentPickUpkeep: () => null,
+}));
+vi.mock(
+  "@/components/settings/personal/personal-page-frame",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/settings/personal/personal-page-frame")
+    >()),
+    PersonalPageFrame: (props: { readonly children: ReactNode }) =>
+      props.children,
+  }),
+);
 vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
   useComposerSurfaceHostKey: () => "landing:window-test",
 }));
@@ -412,7 +432,7 @@ vi.mock(
         return mocks.realSessions
           ? real
           : {
-              report: mocks.report,
+              report: mocks.reports.get(summary.id) ?? mocks.report,
               failed: mocks.sessionFailed,
               resumePending: mocks.resumePending,
             };
@@ -541,6 +561,9 @@ import {
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import { sandboxSettingsRowAnchor } from "@/stores/sandboxes/sandboxes-page-store";
+import { SANDBOXES } from "@/components/settings/environment/sandboxes-page.definitions";
 
 const SETTINGS_REF: TabRef = { kind: "settings", id: "settings" };
 
@@ -766,6 +789,51 @@ function names(): string[] {
     .map((node) => node.textContent);
 }
 
+function tab(name: string | RegExp): HTMLElement {
+  return screen.getByRole("tab", { name });
+}
+
+/** Radix selects a tab on the press. */
+function openTab(name: "Setup" | "Defaults" | RegExp): void {
+  fireEvent.mouseDown(tab(name), { button: 0 });
+}
+
+const LIST_TAB = /^Your sandboxes/;
+
+function segment(name: "All" | "Awake" | "Asleep"): HTMLElement {
+  return within(screen.getByRole("group", { name: "Show" })).getByRole(
+    "button",
+    { name: new RegExp(`^${name}`) },
+  );
+}
+
+function segmentCounts(): string[] {
+  return within(screen.getByRole("group", { name: "Show" }))
+    .getAllByRole("button")
+    .map((button) => button.textContent);
+}
+
+function tabCount(): string {
+  return screen.getByTestId("sandboxes-tab-count").textContent;
+}
+
+function strip(): HTMLElement {
+  return screen.getByRole("region", { name: "Right now" });
+}
+
+/** The figure the strip shows under `label`, with its unit. */
+function figure(label: string): string {
+  const value = within(strip()).getByText(label).nextElementSibling;
+  if (value === null) throw new Error(`no figure for ${label}`);
+  return value.textContent;
+}
+
+function searchFor(value: string): void {
+  fireEvent.change(screen.getByTestId("sandboxes-search"), {
+    target: { value },
+  });
+}
+
 describe("<SandboxesSettingsPanel />", () => {
   beforeEach(() => {
     useSetupAfter.setState(new Map(), true);
@@ -786,6 +854,8 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.catalogue = null;
     mocks.setupDataByOs.clear();
     mocks.report = { kind: "unknown" };
+    mocks.reports.clear();
+    useSettingsSearchStore.getState().clearReveal();
     mocks.sessionFailed = false;
     mocks.resumePending = false;
     mocks.realSessions = false;
@@ -818,25 +888,22 @@ describe("<SandboxesSettingsPanel />", () => {
 
   it("shows each default as an ellipsis while the catalogue has not answered", () => {
     renderPanel([]);
+    openTab("Defaults");
     expect(screen.getByTestId("sandboxes-defaults-size").textContent).toBe("…");
     expect(screen.getByTestId("sandboxes-defaults-idle").textContent).toBe("…");
     expect(screen.getByTestId("sandboxes-defaults-resting").textContent).toBe(
       "…",
     );
     expect(
-      screen.getByText(
-        "Every sandbox running on your settings and what each one costs. Start one from a task's host picker.",
-      ),
+      screen.getByText("Cloud machines your agents and shells run on."),
     ).toBeTruthy();
-    expect(
-      screen.queryByRole("heading", { name: "Your sandboxes" }),
-    ).toBeNull();
   });
 
   it("says sandboxes can't be created once the catalogue answers with no shape", async () => {
     mocks.catalogue = { providers: [] };
     host.environments = [descriptor(PERSONAL_ENV, "user", "u1", "viewer")];
     renderPanel([]);
+    openTab("Defaults");
     await waitFor(() => {
       expect(screen.getByTestId("sandboxes-defaults-size").textContent).toBe(
         SANDBOXES_CANT_BE_CREATED,
@@ -891,6 +958,7 @@ describe("<SandboxesSettingsPanel />", () => {
         harness = null;
         viewTeamAs("viewer", remembered);
         renderPanel([]);
+        openTab("Defaults");
         await waitFor(() => {
           expect(
             screen.getByTestId("sandboxes-defaults-summary").textContent,
@@ -919,6 +987,7 @@ describe("<SandboxesSettingsPanel />", () => {
         destroyAfterRestingMinutes: null,
       });
       renderPanel([]);
+      openTab("Defaults");
 
       await waitFor(() => {
         expect(
@@ -940,10 +1009,8 @@ describe("<SandboxesSettingsPanel />", () => {
       mocks.catalogue = CATALOGUE;
       host.environments = [descriptor(PERSONAL_ENV, "user", "u1", "owner")];
       renderPanel([]);
+      openTab("Defaults");
 
-      expect(
-        await screen.findByRole("heading", { name: "Defaults" }),
-      ).toBeTruthy();
       expect(await screen.findByTestId("sandboxes-defaults-form")).toBeTruthy();
       expect(
         screen.getByRole("button", { name: "Save defaults" }),
@@ -975,10 +1042,8 @@ describe("<SandboxesSettingsPanel />", () => {
     it("shows a team's default form without repeating the environment", async () => {
       viewTeamAs("editor", { cpus: 8, memoryMb: 16_384, idleMinutes: 90 });
       renderPanel([]);
+      openTab("Defaults");
 
-      expect(
-        await screen.findByRole("heading", { name: "Defaults" }),
-      ).toBeTruthy();
       expect(
         await screen.findByTestId("sandboxes-defaults-idle-input"),
       ).toHaveProperty("value", "45");
@@ -1028,6 +1093,7 @@ describe("<SandboxesSettingsPanel />", () => {
         },
       ];
       renderPanel([]);
+      openTab("Defaults");
 
       expect(
         await screen.findByText("Ada, Bo can change defaults."),
@@ -1043,6 +1109,7 @@ describe("<SandboxesSettingsPanel />", () => {
     it("gives an editor the form on the item's values, saving it at the read revision", async () => {
       viewTeamAs("editor", { cpus: 8, memoryMb: 16_384, idleMinutes: 90 });
       renderPanel([]);
+      openTab("Defaults");
 
       const idle = await screen.findByTestId("sandboxes-defaults-idle-input");
       expect(
@@ -1082,6 +1149,7 @@ describe("<SandboxesSettingsPanel />", () => {
           finish = resolve;
         });
       renderPanel([]);
+      openTab("Defaults");
 
       const idle = await screen.findByTestId("sandboxes-defaults-idle-input");
       fireEvent.change(idle, { target: { value: "2" } });
@@ -1104,6 +1172,7 @@ describe("<SandboxesSettingsPanel />", () => {
     it("refuses an idle period under 2 minutes without writing", async () => {
       viewTeamAs("editor", { cpus: 8, memoryMb: 16_384, idleMinutes: 90 });
       renderPanel([]);
+      openTab("Defaults");
 
       const idle = await screen.findByTestId("sandboxes-defaults-idle-input");
       fireEvent.change(idle, { target: { value: "1" } });
@@ -1133,6 +1202,7 @@ describe("<SandboxesSettingsPanel />", () => {
     it("refuses an empty or unwhole resting number at its field, then saves the typed one", async () => {
       viewTeamAs("editor", { cpus: 8, memoryMb: 16_384, idleMinutes: 90 });
       renderPanel([]);
+      openTab("Defaults");
 
       const resting = await screen.findByTestId(
         "sandboxes-defaults-resting-input",
@@ -1179,6 +1249,7 @@ describe("<SandboxesSettingsPanel />", () => {
         };
       };
       renderPanel([]);
+      openTab("Defaults");
 
       const idle = await screen.findByTestId("sandboxes-defaults-idle-input");
       fireEvent.change(idle, { target: { value: "2" } });
@@ -1214,6 +1285,7 @@ describe("<SandboxesSettingsPanel />", () => {
           <ComposerDefaultsReader />
         </>,
       );
+      openTab("Defaults");
 
       expect(
         await screen.findByRole("button", { name: "Save defaults" }),
@@ -1260,6 +1332,7 @@ describe("<SandboxesSettingsPanel />", () => {
         current: { revision: 4, changedBy: "Grace", changedAt: 2 },
       });
       renderPanel([]);
+      openTab("Defaults");
 
       const idle = await screen.findByTestId("sandboxes-defaults-idle-input");
       fireEvent.change(idle, { target: { value: "2" } });
@@ -1270,7 +1343,7 @@ describe("<SandboxesSettingsPanel />", () => {
       });
 
       expect(
-        await screen.findByRole("heading", { name: "Defaults" }),
+        await screen.findByText("Used when a new Personal sandbox starts."),
       ).toBeTruthy();
       expect(screen.queryByText(/Changed by Grace/)).toBeNull();
     });
@@ -2053,13 +2126,14 @@ describe("<SandboxesSettingsPanel />", () => {
       ).toContain("1 session running");
     });
 
-    it("orders raw awake rows first, and keeps that order when only frozen changes", () => {
+    it("orders awake and resuming rows first, and moves a row that freezes among the rest", () => {
       mocks.sandboxes = [
         row("older", { lastActivityAt: 100 }),
-        row("newer", { lastActivityAt: 200 }),
+        row("newer", { state: "resuming", lastActivityAt: 200 }),
         row("sleeping", { state: "suspended", lastActivityAt: 300 }),
       ];
       const { rerender } = renderUi(<SandboxesSettingsPanel />);
+      expect(names()).toEqual(["newer", "older", "sleeping"]);
 
       mocks.sandboxes = [
         row("older", { lastActivityAt: 400 }),
@@ -2073,7 +2147,7 @@ describe("<SandboxesSettingsPanel />", () => {
         summary.id === "older" ? { ...summary, frozen: true } : summary,
       );
       rerender(<SandboxesSettingsPanel />);
-      expect(names()).toEqual(["older", "sleeping", "newer"]);
+      expect(names()).toEqual(["sleeping", "newer", "older"]);
     });
 
     it("keeps the order when a transition lands in the same public state", () => {
@@ -2108,9 +2182,7 @@ describe("<SandboxesSettingsPanel />", () => {
       ];
       rerender(<SandboxesSettingsPanel />);
       expect(names()).toEqual(["newest", "middle", "older", "sleeping"]);
-      expect(screen.getByTestId("sandboxes-list-header").textContent).toContain(
-        "4 sandboxes",
-      );
+      expect(tabCount()).toBe("4");
     });
 
     it("drops a removed row and updates the count", () => {
@@ -2127,9 +2199,7 @@ describe("<SandboxesSettingsPanel />", () => {
       ];
       rerender(<SandboxesSettingsPanel />);
       expect(names()).toEqual(["older", "newer"]);
-      expect(screen.getByTestId("sandboxes-list-header").textContent).toContain(
-        "2 sandboxes",
-      );
+      expect(tabCount()).toBe("2");
     });
 
     it("breaks equal activity keys by id in both state groups", () => {
@@ -2265,38 +2335,33 @@ describe("<SandboxesSettingsPanel />", () => {
     );
   });
 
-  it("narrows the list by the search and by the state filter, with a count badge", () => {
+  it("narrows the list by the search, the segments and the Filter menu, counting the whole list", async () => {
     renderPanel([
       row("alpha", { state: "awake" }),
       row("beta", { state: "suspended" }),
-      row("gamma", { state: "suspended" }),
+      row("gamma", { state: "suspended", burst: true }),
     ]);
-    expect(names().sort()).toEqual(["alpha", "beta", "gamma"]);
-    expect(
-      screen.getByRole("heading", { name: "Your sandboxes" }),
-    ).toBeTruthy();
-    expect(screen.getByTestId("sandboxes-list-header").textContent).toBe(
-      "3 sandboxes.",
-    );
+    expect(segmentCounts()).toEqual(["All3", "Awake1", "Asleep2"]);
 
-    fireEvent.change(screen.getByTestId("sandboxes-search"), {
-      target: { value: "bet" },
-    });
+    searchFor("bet");
     expect(names()).toEqual(["beta"]);
-    fireEvent.change(screen.getByTestId("sandboxes-search"), {
-      target: { value: "" },
-    });
+    expect(segmentCounts()).toEqual(["All3", "Awake1", "Asleep2"]);
+    searchFor("");
 
-    fireEvent.pointerDown(screen.getByTestId("sandboxes-filter"), {
-      button: 0,
-      ctrlKey: false,
-    });
-    fireEvent.click(screen.getByTestId("sandboxes-filter-state-awake"));
+    fireEvent.click(segment("Awake"));
     expect(names()).toEqual(["alpha"]);
+    expect(segment("Awake").getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(segment("Asleep"));
+    expect(names().sort()).toEqual(["beta", "gamma"]);
+    expect(screen.queryByTestId("sandboxes-filter-count")).toBeNull();
+
+    await userEvent.click(screen.getByTestId("sandboxes-filter"));
+    await userEvent.click(screen.getByTestId("sandboxes-filter-kind-agent"));
+    await userEvent.keyboard("{Escape}");
+    expect(names()).toEqual(["gamma"]);
     expect(screen.getByTestId("sandboxes-filter-count").textContent).toBe("1");
-    expect(screen.getByTestId("sandboxes-list-header").textContent).toBe(
-      "Showing Awake. 1 of 3.",
-    );
+    expect(segmentCounts()).toEqual(["All3", "Awake1", "Asleep2"]);
   });
 
   describe("Destroy all idle through the Settings list query", () => {
@@ -2334,6 +2399,10 @@ describe("<SandboxesSettingsPanel />", () => {
       await userEvent.keyboard("{Escape}");
     }
 
+    async function chooseSegment(name: "All" | "Asleep"): Promise<void> {
+      await userEvent.click(segment(name));
+    }
+
     async function confirmIdle(): Promise<HTMLElement> {
       fireEvent.click(
         await screen.findByRole("button", { name: "Destroy all idle" }),
@@ -2348,33 +2417,44 @@ describe("<SandboxesSettingsPanel />", () => {
       kind: "automation",
     });
 
-    it.each(["all", "awake", "suspended", "stopped", "resuming", "failed"])(
-      "offers the header action only for idle State filters: %s",
+    it.each(["suspended", "stopped"] as const)(
+      "offers Destroy all idle on Asleep only, for %s rows that are not Automations",
       async (state) => {
-        const idleState = state === "stopped" ? "stopped" : "suspended";
         mount([
-          { ...first, state: idleState },
-          { ...second, state: idleState },
-          { ...automation, state: idleState },
+          { ...second, state },
+          { ...automation, state },
         ]);
-        await screen.findByText("idle-a");
-        await choose("state", state);
-        const offered = state === "suspended" || state === "stopped";
-        expect(
-          screen.queryByRole("button", { name: "Destroy all idle" }) !== null,
-        ).toBe(offered);
-        if (offered) {
-          for (const kind of ["sandbox", "agent", "automation", "all"]) {
-            await choose("kind", kind);
-            expect(
-              screen
-                .getByRole("button", { name: "Destroy all idle" })
-                .hasAttribute("disabled"),
-            ).toBe(kind === "automation");
-          }
+        await screen.findByText("idle-b");
+        const offer = () =>
+          screen.queryByRole<HTMLButtonElement>("button", {
+            name: "Destroy all idle",
+          });
+        expect(offer()).toBeNull();
+        await userEvent.click(segment("Awake"));
+        expect(offer()).toBeNull();
+
+        await chooseSegment("Asleep");
+        for (const kind of ["sandbox", "automation", "all"]) {
+          await choose("kind", kind);
+          expect(offer()?.disabled).toBe(kind === "automation");
         }
       },
     );
+
+    it("disables Destroy all idle when no sleeping row is suspended or stopped", async () => {
+      mount([
+        row("broken", { state: "failed", failureCode: "boom" }),
+        row("chilled", { state: "awake", frozen: true, frozenAt: 1 }),
+      ]);
+      await screen.findByText("broken");
+      await chooseSegment("Asleep");
+      expect(names().sort()).toEqual(["broken", "chilled"]);
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", {
+          name: "Destroy all idle",
+        }).disabled,
+      ).toBe(true);
+    });
 
     it("disables Destroy all idle for a picked team viewer and restores it for an editor", async () => {
       mocks.catalogue = CATALOGUE;
@@ -2400,7 +2480,7 @@ describe("<SandboxesSettingsPanel />", () => {
       const view = renderUi(panel("viewer"));
 
       await screen.findByText(first.displayName);
-      await choose("state", "suspended");
+      await chooseSegment("Asleep");
       const opener = screen.getByRole<HTMLButtonElement>("button", {
         name: "Destroy all idle",
       });
@@ -2424,7 +2504,7 @@ describe("<SandboxesSettingsPanel />", () => {
         row("awake", { state: "awake" }),
       ]);
       await screen.findByText("idle-a");
-      await choose("state", "suspended");
+      await chooseSegment("Asleep");
       const dialog = await confirmIdle();
       expect(within(dialog).getByRole("heading").textContent).toBe(
         "Destroy 2 idle sandboxes?",
@@ -2478,7 +2558,7 @@ describe("<SandboxesSettingsPanel />", () => {
         { ...automation, state: "stopped" },
       ]);
       await screen.findByText(kept.displayName);
-      await choose("state", "stopped");
+      await chooseSegment("Asleep");
       await choose("kind", "sandbox");
       await choose("started", "you");
       fireEvent.change(
@@ -2510,7 +2590,7 @@ describe("<SandboxesSettingsPanel />", () => {
       );
       const { binding } = mount([first]);
       await screen.findByText("idle-a");
-      await choose("state", "suspended");
+      await chooseSegment("Asleep");
       const dialog = await confirmIdle();
       const confirm = within(dialog).getByRole("button", { name: "Destroy 1" });
       expect(confirm.hasAttribute("disabled")).toBe(true);
@@ -2535,7 +2615,7 @@ describe("<SandboxesSettingsPanel />", () => {
       const raced = row("idle-race", { state: "suspended" });
       const { binding } = mount([first, second, lost, changed, raced]);
       await screen.findByText("idle-a");
-      await choose("state", "suspended");
+      await chooseSegment("Asleep");
       const dialog = await confirmIdle();
       binding.auth.listSandboxes.mockResolvedValue({
         kind: "ok",
@@ -2585,7 +2665,7 @@ describe("<SandboxesSettingsPanel />", () => {
         .mockReturnValueOnce(pending.promise)
         .mockResolvedValueOnce(refusal(503, "provider-error"));
       await screen.findByText("idle-a");
-      await choose("state", "suspended");
+      await chooseSegment("Asleep");
       const dialog = await confirmIdle();
       fireEvent.click(
         within(dialog).getByRole("button", { name: "Destroy 2" }),
@@ -2650,7 +2730,7 @@ describe("<SandboxesSettingsPanel />", () => {
           refusal(status, code),
         );
         await screen.findByText("idle-a");
-        await choose("state", "suspended");
+        await chooseSegment("Asleep");
         const dialog = await confirmIdle();
         fireEvent.click(
           within(dialog).getByRole("button", { name: "Destroy 1" }),
@@ -2721,14 +2801,14 @@ describe("<SandboxesSettingsPanel />", () => {
         refusal(503, "provider-error"),
       );
       await screen.findByText("idle-a");
-      await choose("state", "suspended");
+      await chooseSegment("Asleep");
       const dialog = await confirmIdle();
       fireEvent.click(
         within(dialog).getByRole("button", { name: "Destroy 1" }),
       );
       await within(rowOf(first.id)).findByRole("alert", { hidden: true });
       fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-      await choose("state", "all");
+      await chooseSegment("All");
       binding.auth.listSandboxes.mockResolvedValue({
         kind: "ok",
         response: { sandboxes: [{ ...first, state: "awake" }] },
@@ -2782,6 +2862,7 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(screen.getByTestId("sandboxes-empty").textContent).toContain(
       "No sandboxes yet.",
     );
+    expect(screen.queryByTestId("sandboxes-summary")).toBeNull();
   });
 
   it("stages this configuration's New sandbox row on a new task's tab from New task, creating nothing", async () => {
@@ -2845,6 +2926,7 @@ describe("<SandboxesSettingsPanel />", () => {
         .setPick({ kind: "team", environmentId: TEAM_ENV });
     });
     renderPanel([]);
+    openTab("Setup");
 
     fireEvent.click(
       await screen.findByRole("button", { name: "Set up with an agent" }),
@@ -2912,6 +2994,7 @@ describe("<SandboxesSettingsPanel />", () => {
       row("b", { state: "awake", environmentId: TEAM_ENV }),
       row("c", { state: "awake", environmentId: TEAM_ENV }),
     ]);
+    openTab("Setup");
 
     expect(
       await screen.findAllByRole("button", { name: "Set up with an agent" }),
@@ -3053,11 +3136,13 @@ describe("<SandboxesSettingsPanel />", () => {
     });
     await withSettingsTabSelected();
     renderPanel([]);
+    openTab("Defaults");
     await waitFor(() => {
       expect(
         screen.getByTestId("sandboxes-defaults-idle-input"),
       ).toHaveProperty("value", "2");
     });
+    openTab(LIST_TAB);
 
     fireEvent.click(screen.getByRole("button", { name: "New task" }));
 
@@ -3235,7 +3320,7 @@ describe("<SandboxesSettingsPanel />", () => {
     });
   });
 
-  describe("the header's day total", () => {
+  describe("the strip's day total", () => {
     const TEAM_DAY_ENV = "env-team-day";
     const TEAM_DAY = {
       kind: "team",
@@ -3274,10 +3359,6 @@ describe("<SandboxesSettingsPanel />", () => {
       };
     }
 
-    function header(): string {
-      return screen.getByTestId("sandboxes-list-header").textContent;
-    }
-
     it("sums the environments that are none of the viewer's teams' for Personal, destroyed sandboxes included", () => {
       mocks.configurations = [{ kind: "personal" }, TEAM_DAY];
       mocks.costs = costsOf(
@@ -3303,10 +3384,10 @@ describe("<SandboxesSettingsPanel />", () => {
       );
       renderPanel([row("sbx-a", {})]);
 
-      expect(header()).toBe("1 sandbox · $0.50 today (UTC day).");
+      expect(strip().textContent).toContain("$0.50 today");
     });
 
-    it("reads the team's own environment for a team, with the viewer's share", () => {
+    it("reads the team's own environment for a team", () => {
       mocks.configurations = [{ kind: "personal" }, TEAM_DAY];
       host.environments = [
         descriptor(PERSONAL_ENV, "user", "u1", "owner"),
@@ -3332,112 +3413,14 @@ describe("<SandboxesSettingsPanel />", () => {
       );
       renderPanel([row("sbx-a", { environmentId: TEAM_DAY_ENV })]);
 
-      expect(header()).toBe(
-        "1 sandbox · $5.00 today (UTC day), $0.70 of it yours.",
-      );
+      expect(strip().textContent).toContain("$5.00 today");
     });
 
     it("falls back to the listed rows' sum when the server sends no per-environment totals", () => {
       mocks.costs = costsOf([], 20);
       renderPanel([row("sbx-a", {})]);
 
-      expect(header()).toBe("1 sandbox · $0.02 today (UTC day).");
-    });
-
-    it("leaves the viewer's share out when it is zero", () => {
-      mocks.configurations = [{ kind: "personal" }, TEAM_DAY];
-      host.environments = [
-        descriptor(PERSONAL_ENV, "user", "u1", "owner"),
-        descriptor(TEAM_DAY_ENV, "organization", "team-1", "viewer"),
-      ];
-      useSettingsEnvironmentPickStore.setState({
-        pick: { kind: "team", environmentId: TEAM_DAY_ENV },
-      });
-      mocks.costs = costsOf(
-        [
-          {
-            environmentId: TEAM_DAY_ENV,
-            todayMillicredits: 5_000,
-            todayYoursMillicredits: 0,
-          },
-        ],
-        20,
-      );
-      renderPanel([row("sbx-a", { environmentId: TEAM_DAY_ENV })]);
-
-      expect(header()).toBe("1 sandbox · $5.00 today (UTC day).");
-    });
-
-    function pickTeam(): void {
-      mocks.configurations = [{ kind: "personal" }, TEAM_DAY];
-      host.environments = [
-        descriptor(PERSONAL_ENV, "user", "u1", "owner"),
-        descriptor(TEAM_DAY_ENV, "organization", "team-1", "viewer"),
-      ];
-      useSettingsEnvironmentPickStore.setState({
-        pick: { kind: "team", environmentId: TEAM_DAY_ENV },
-      });
-    }
-
-    it("names the viewer's share on a team even when it is all of the day's total", () => {
-      pickTeam();
-      mocks.costs = costsOf(
-        [
-          {
-            environmentId: TEAM_DAY_ENV,
-            todayMillicredits: 40,
-            todayYoursMillicredits: 40,
-          },
-        ],
-        20,
-      );
-      renderPanel([row("sbx-a", { environmentId: TEAM_DAY_ENV })]);
-
-      expect(header()).toBe(
-        "1 sandbox · $0.04 today (UTC day), $0.04 of it yours.",
-      );
-    });
-
-    it("reads Automations only for a team with no sandboxes but a listed Automations row, with the share", () => {
-      pickTeam();
-      mocks.costs = costsOf(
-        [
-          {
-            environmentId: TEAM_DAY_ENV,
-            todayMillicredits: 40,
-            todayYoursMillicredits: 40,
-          },
-        ],
-        20,
-      );
-      renderPanel([
-        row("sbx-auto", {
-          kind: "automation",
-          hostId: "auto-host",
-          environmentId: TEAM_DAY_ENV,
-        }),
-      ]);
-
-      expect(header()).toBe(
-        "Automations only · $0.04 today (UTC day), $0.04 of it yours.",
-      );
-    });
-
-    it("reads Automations only, with no share, when only the unstarted Automations host is shown", () => {
-      mocks.automation = { available: true, sandbox: null, pods: [] };
-      mocks.costs = costsOf(
-        [
-          {
-            environmentId: "env-personal",
-            todayMillicredits: 40,
-            todayYoursMillicredits: 40,
-          },
-        ],
-        20,
-      );
-      renderPanel([]);
-
-      expect(header()).toBe("Automations only · $0.04 today (UTC day).");
+      expect(strip().textContent).toContain("$0.02 today");
     });
   });
 
@@ -3486,17 +3469,12 @@ describe("<SandboxesSettingsPanel />", () => {
       renderPanel([awake]);
       expect(within(rowOf(awake.id)).queryByText(/Paid by/)).toBeNull();
       expect(shapeOf(awake.id)).toContain("uses Acme's credits");
-      expect(
-        screen.getByRole("heading", { name: "Acme's sandboxes" }),
-      ).toBeTruthy();
+      expect(tab(/^Acme's sandboxes/)).toBeTruthy();
       expect(
         screen.getByText(
-          "Every sandbox running on Acme's settings, whoever started it, and what each one costs. Start one from a task's host picker.",
+          "Cloud machines your team's agents and shells run on.",
         ),
       ).toBeTruthy();
-      expect(screen.getByTestId("sandboxes-list-header").textContent).toBe(
-        "1 sandbox.",
-      );
       cleanup();
 
       viewAs("user-other");
@@ -4306,7 +4284,7 @@ describe("<SandboxesSettingsPanel />", () => {
       return screen.getByTestId("sandboxes-row-automations-unstarted");
     }
 
-    it("lists a released Automations row with Open terminal and no menu, and counts it in the header", () => {
+    it("lists a released Automations row with Open terminal and no menu, and counts it", () => {
       mocks.automation = NOT_CREATED;
       renderPanel([row("sbx-a", {}), row("sbx-b", {})]);
 
@@ -4336,9 +4314,8 @@ describe("<SandboxesSettingsPanel />", () => {
           name: /^More actions/,
         }),
       ).toBeNull();
-      expect(screen.getByTestId("sandboxes-list-header").textContent).toContain(
-        "2 sandboxes and Automations",
-      );
+      expect(tabCount()).toBe("3");
+      expect(figure("Awake now")).toBe("2of 3 sandboxes");
     });
 
     it("matches a Personal automation by its visible name while ordinary names keep their spacing", () => {
@@ -4467,6 +4444,247 @@ describe("<SandboxesSettingsPanel />", () => {
     });
   });
 
+  describe("the page's tabs", () => {
+    it("opens on the list", () => {
+      renderPanel([]);
+
+      expect(tab(LIST_TAB).getAttribute("aria-selected")).toBe("true");
+      expect(
+        screen.getByText("Cloud machines your agents and shells run on."),
+      ).toBeTruthy();
+    });
+
+    it.each([
+      {
+        way: "the Machine setup route",
+        open: (): void => {
+          const beforeLoad = MachineSetupRoute.options.beforeLoad;
+          if (beforeLoad === undefined) throw new Error("no beforeLoad");
+          let thrown: unknown = null;
+          try {
+            Reflect.apply(beforeLoad, undefined, []);
+          } catch (error) {
+            thrown = error;
+          }
+          expect(thrown).toMatchObject({
+            options: { to: "/settings/sandboxes" },
+          });
+          renderPanel([]);
+        },
+      },
+      {
+        way: "a remembered Machine setup section",
+        open: (): void => {
+          renderUi(<SettingsPanelForSection section="machine-setup" />);
+        },
+      },
+    ])("opens on Setup from $way", ({ open }) => {
+      open();
+
+      expect(tab("Setup").getAttribute("aria-selected")).toBe("true");
+    });
+
+    it("keeps an unsaved defaults edit through a visit to another tab", async () => {
+      mocks.catalogue = CATALOGUE;
+      renderPanel([]);
+      openTab("Defaults");
+      fireEvent.change(
+        await screen.findByTestId("sandboxes-defaults-idle-input"),
+        { target: { value: "77" } },
+      );
+
+      openTab(LIST_TAB);
+      openTab("Defaults");
+
+      expect(
+        screen.getByTestId("sandboxes-defaults-idle-input"),
+      ).toHaveProperty("value", "77");
+    });
+
+    it("keeps the segment and the search through a visit to another tab", () => {
+      renderPanel([
+        row("box-awake", {}),
+        row("box-asleep", { state: "suspended" }),
+        row("other", { state: "suspended" }),
+      ]);
+      fireEvent.click(segment("Asleep"));
+      searchFor("box");
+
+      openTab("Setup");
+      openTab(LIST_TAB);
+
+      expect(names()).toEqual(["box-asleep"]);
+      expect(segment("Asleep").getAttribute("aria-pressed")).toBe("true");
+      expect(screen.getByTestId("sandboxes-search")).toHaveProperty(
+        "value",
+        "box",
+      );
+    });
+
+    it("selects the list and clears the filter hiding a row that a link reveals", () => {
+      renderPanel([
+        row("wanted", { state: "suspended" }),
+        row("other", { state: "awake" }),
+      ]);
+      fireEvent.click(segment("Awake"));
+      openTab("Setup");
+
+      act(() => {
+        useSettingsSearchStore
+          .getState()
+          .requestReveal("sandboxes", sandboxSettingsRowAnchor("wanted"));
+      });
+
+      expect(tab(LIST_TAB).getAttribute("aria-selected")).toBe("true");
+      expect(segment("All").getAttribute("aria-pressed")).toBe("true");
+      expect(names()).toContain("wanted");
+    });
+
+    it("selects Setup when a link reveals it", () => {
+      renderPanel([]);
+
+      act(() => {
+        useSettingsSearchStore
+          .getState()
+          .requestReveal("sandboxes", SANDBOXES.definitions.setupTab.anchor);
+      });
+
+      expect(tab("Setup").getAttribute("aria-selected")).toBe("true");
+    });
+  });
+
+  describe("the strip and the Nothing running filter", () => {
+    const WAIT_ID = "0b6f3c1e-2a4d-4a53-9a57-1b1f7f0f4d21";
+    const NO_SESSIONS = liveSessionReport({ agents: [], terminals: [] }, false);
+    const ONE_SESSION = liveSessionReport(
+      { agents: [agentSessionFixture({})], terminals: [] },
+      false,
+    );
+
+    /** Four awake rows with nothing, something or no word on what runs. */
+    function reportedRows(): readonly SandboxSummary[] {
+      mocks.reports.set("empty", NO_SESSIONS);
+      mocks.reports.set("busy", ONE_SESSION);
+      mocks.reports.set("stale", { kind: "stale", count: 0, at: 1 });
+      mocks.reports.set("unknown", { kind: "unknown" });
+      mocks.reports.set("asleep", NO_SESSIONS);
+      return [
+        row("empty", {}),
+        row("busy", {}),
+        row("stale", {}),
+        row("unknown", {}),
+        row("asleep", { state: "suspended" }),
+      ];
+    }
+
+    function review(): void {
+      fireEvent.click(within(strip()).getByRole("button", { name: "Review" }));
+    }
+
+    it("counts awake and resuming rows and adds up their prices, leaving out a row waiting for a machine", () => {
+      renderPanel([
+        row("growing", {
+          priceMcPerHour: {
+            awakeMc: 130,
+            suspendedMc: 4,
+            stoppedMc: 2,
+            offer: { startAwakeMc: 130, ceilingAwakeMc: 1_440 },
+          },
+        }),
+        row("fixed", {}),
+        row("unpriced", { priceMcPerHour: null }),
+        row("resuming", { state: "resuming" }),
+        row("waiting", {
+          state: "resuming",
+          wakeOperationId: WAIT_ID,
+          capacityWait: { operationId: WAIT_ID, since: 1 },
+        }),
+        row("suspended", { state: "suspended" }),
+      ]);
+
+      expect(figure("Awake now")).toBe("4of 6 sandboxes");
+      expect(figure("Costing")).toBe("from $0.37–$1.68an hour");
+      expect(segmentCounts()).toEqual(["All6", "Awake4", "Asleep2"]);
+      fireEvent.click(segment("Asleep"));
+      expect(names().sort()).toEqual(["suspended", "waiting"]);
+    });
+
+    it("shows no sum where no awake row has a price", () => {
+      renderPanel([
+        row("unpriced", { priceMcPerHour: null }),
+        row("also-unpriced", { priceMcPerHour: null }),
+        row("suspended", { state: "suspended" }),
+      ]);
+
+      expect(figure("Costing")).toBe("—");
+      expect(strip().textContent).not.toContain("$0.00");
+      expect(strip().textContent).not.toContain("an hour");
+      expect(strip().textContent).toContain("Billed by the hour while awake");
+    });
+
+    it("counts as nothing running only an awake row with a live report of no session", () => {
+      renderPanel(reportedRows());
+
+      expect(figure("Awake with nothing running")).toBe("1Review");
+    });
+
+    it("reviews exactly the counted rows, until the chip is removed", () => {
+      renderPanel(reportedRows());
+      searchFor("busy");
+
+      review();
+
+      expect(names()).toEqual(["empty"]);
+      expect(screen.getByTestId("sandboxes-search")).toHaveProperty(
+        "value",
+        "",
+      );
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Remove filter: Nothing running",
+        }),
+      );
+      expect(names()).toHaveLength(5);
+    });
+
+    it("drops a reviewed row once a session starts on it", () => {
+      renderPanel(reportedRows());
+      review();
+
+      mocks.reports.set("empty", ONE_SESSION);
+      act(() => mocks.changes.announce());
+
+      expect(names()).toEqual([]);
+      expect(screen.getByText("No sandboxes match.")).toBeTruthy();
+      expect(figure("Awake with nothing running")).toBe("0");
+    });
+
+    it("drops the Nothing running filter when Asleep is chosen", () => {
+      renderPanel(reportedRows());
+      review();
+
+      fireEvent.click(segment("Asleep"));
+
+      expect(names()).toEqual(["asleep"]);
+      expect(
+        screen.queryByRole("button", {
+          name: "Remove filter: Nothing running",
+        }),
+      ).toBeNull();
+    });
+
+    it("keeps the figure when a segment or a search hides the counted row", () => {
+      renderPanel(reportedRows());
+
+      fireEvent.click(segment("Asleep"));
+      expect(figure("Awake with nothing running")).toBe("1Review");
+      searchFor("nowhere");
+
+      expect(screen.getByText("No sandboxes match.")).toBeTruthy();
+      expect(figure("Awake with nothing running")).toBe("1Review");
+    });
+  });
+
   describe("a team's usage link", () => {
     it("opens the team's usage under its environment", async () => {
       mocks.configurations = [
@@ -4485,7 +4703,7 @@ describe("<SandboxesSettingsPanel />", () => {
       useSettingsEnvironmentPickStore.setState({
         pick: { kind: "team", environmentId: TEAM_ENV },
       });
-      renderPanel([]);
+      renderPanel([row("team-box", { environmentId: TEAM_ENV })]);
 
       fireEvent.click(await screen.findByTestId("sandboxes-team-usage"));
 
