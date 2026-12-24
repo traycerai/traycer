@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 const ROWS_IN_BLOCK = 25;
 
 /** What a row that was never drawn is taken to measure. */
-const ROW_PX = 52;
+const ROW_PX = 46;
 
 /**
  * A table's rows, drawn only near the screen: with thousands of them, each
