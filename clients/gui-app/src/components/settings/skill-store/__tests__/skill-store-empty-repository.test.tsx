@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -152,6 +152,28 @@ describe("Add skill, a repository that has no skills yet", () => {
       );
     },
   );
+
+  it("has the tick go by where new skills go now, until the person sets it", async () => {
+    const shell = shellFindingNone({});
+    shell.repositories = [
+      { sourceId: "source-other", repo: "other", follow: {}, skills: [] },
+    ];
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await findAcmeWithoutSkills(user);
+    const tick = within(dialog).getByRole("checkbox", { name: TICK });
+    expect(checked(tick)).toBe(true);
+
+    shell.newSkillsIn = { sourceId: "source-other" };
+    await act(() => harness.queryClient.invalidateQueries());
+    expect(checked(tick)).toBe(false);
+
+    await user.click(tick);
+    await user.click(tick);
+    shell.newSkillsIn = null;
+    await act(() => harness.queryClient.invalidateQueries());
+    expect(checked(tick)).toBe(false);
+  });
 
   it("follows it for those chosen, and says no skills are on the way", async () => {
     const shell = shellFindingNone({});

@@ -218,12 +218,15 @@ export function EmptyRepositoryForm(props: {
   const [appliesTo, setAppliesTo] = useState<AppliesTo>({
     kind: "environment",
   });
-  // Ticked at first, since following brings nothing to see without it. Not where
-  // a box left as it is would do what nobody asked for: take new skills from the
-  // repository they go to now, or publish them.
-  const [newSkillsHere, setNewSkillsHere] = useState(
-    isPublic === false && !props.newSkillsGoElsewhere,
-  );
+  // What the person set. Until then it is ticked, since following brings nothing
+  // to see without it, but not where a box left as it is would do what nobody
+  // asked for: take new skills from the repository they go to now, or publish
+  // them.
+  const [pickedNewSkillsHere, setPickedNewSkillsHere] = useState<
+    boolean | null
+  >(null);
+  const newSkillsHere =
+    pickedNewSkillsHere ?? (isPublic === false && !props.newSkillsGoElsewhere);
   return (
     <>
       <div className="flex min-w-0 flex-col gap-4 px-5 py-4">
@@ -259,7 +262,7 @@ export function EmptyRepositoryForm(props: {
             isPublic={isPublic === true}
             checked={newSkillsHere}
             disabled={pending}
-            onChange={setNewSkillsHere}
+            onChange={setPickedNewSkillsHere}
           />
         )}
       </div>
@@ -269,13 +272,15 @@ export function EmptyRepositoryForm(props: {
         ready={!followedAlready}
         pending={pending}
         onCancel={props.onCancel}
-        onSubmit={() =>
+        onSubmit={() => {
+          // Followed, new skills go here, which would take the tick off again.
+          setPickedNewSkillsHere(newSkillsHere);
           props.onFollow({
             appliesTo,
             setting: startsOn(found, true, true, props.starts),
             newSkillsHere: mayPropose && newSkillsHere,
-          })
-        }
+          });
+        }}
       />
     </>
   );
