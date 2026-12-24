@@ -1,7 +1,7 @@
-import { act, waitFor } from "@testing-library/react";
+import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
-import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
+import { DEFAULT_INITIAL_BACKOFF_MS } from "@traycer-clients/shared/host-transport/transport-config";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
@@ -41,6 +41,7 @@ const BODY = "artifact.subscribe";
 const INDEX = "epic.index.subscribe";
 
 beforeEach(() => {
+  vi.useFakeTimers();
   window.localStorage.clear();
   resetFakeDurableStreamTransports();
 });
@@ -49,14 +50,19 @@ afterEach(() => {
   __getOpenEpicRegistryForTests().disposeAll();
   __resetEpicParkingForTests();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  vi.useRealTimers();
 });
 
-function openTask(endpoint: FakePoolEndpoint) {
+async function openTask(endpoint: FakePoolEndpoint) {
   const rig = installRealPoolEndpointEnvironment(endpoint, null);
   mountTestSelectionAuthority({ hosts: [] });
   openTestEpicTab(TAB_ID, EPIC_ID, "");
   const controller = getEpicSessionController();
-  controller.attachSurface(EPIC_ID, TAB_ID);
+  await act(async () => {
+    controller.attachSurface(EPIC_ID, TAB_ID);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(endpoint.sockets).toHaveLength(1);
   return {
     rig,
     snapshot: () => controller.readTabSnapshot(EPIC_ID, TAB_ID),
@@ -92,15 +98,15 @@ describe("pool task readiness with task-selected records", () => {
         },
         onClientStreamFrame: () => {},
       };
-      const { snapshot } = openTask(endpoint);
-      await waitFor(() => expect(endpoint.sockets).toHaveLength(1));
+      const { snapshot } = await openTask(endpoint);
       const [socket] = endpoint.sockets;
       expect(snapshot().presentation.kind).toBe("establishing");
 
-      const ackAt = Date.now();
-      act(() => socket.sendOpenAck());
-      await waitFor(() => expect(snapshot().presentation.kind).toBe("failed"));
-      expect(Date.now() - ackAt).toBeLessThan(ESTABLISHING_DEADLINE_MS);
+      await act(async () => {
+        socket.sendOpenAck();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(snapshot().presentation.kind).toBe("failed");
       expect(socket.subscriptions).toEqual([]);
       expect(snapshot().handle).toBeNull();
     },
@@ -120,24 +126,27 @@ describe("pool task readiness with task-selected records", () => {
           index === 0 ? "complete" : "status-only",
       },
     );
-    const { snapshot } = openTask(endpoint);
-    await waitFor(() => expect(endpoint.sockets).toHaveLength(1));
+    const { snapshot } = await openTask(endpoint);
     const [first] = endpoint.sockets;
-    act(() => first.sendOpenAck());
-    await waitFor(() =>
-      expect(first.subscriptions.map(({ method }) => method)).toEqual([STATUS]),
-    );
+    await act(async () => {
+      first.sendOpenAck();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(first.subscriptions.map(({ method }) => method)).toEqual([STATUS]);
 
-    act(() => first.closeFromServer());
-    await waitFor(() => expect(endpoint.sockets).toHaveLength(2));
+    await act(async () => {
+      first.closeFromServer();
+      await vi.advanceTimersByTimeAsync(DEFAULT_INITIAL_BACKOFF_MS);
+    });
+    expect(endpoint.sockets).toHaveLength(2);
     const second = endpoint.sockets[1];
     expect(second.backendId).toBe("status-only");
     expect(snapshot().presentation.kind).toBe("establishing");
-    const ackAt = Date.now();
-    act(() => second.sendOpenAck());
-
-    await waitFor(() => expect(snapshot().presentation.kind).toBe("failed"));
-    expect(Date.now() - ackAt).toBeLessThan(ESTABLISHING_DEADLINE_MS);
+    await act(async () => {
+      second.sendOpenAck();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(snapshot().presentation.kind).toBe("failed");
     expect(second.clientClosedStreamIds).toEqual(
       second.subscriptions.map(({ streamId }) => streamId),
     );
@@ -161,19 +170,16 @@ describe("pool task readiness with task-selected records", () => {
           },
         },
       );
-      const { rig, snapshot } = openTask(endpoint);
-      await waitFor(() =>
-        expect(
-          endpoint.sockets.at(0)?.subscriptions.map(({ method }) => method),
-        ).toEqual([STATUS]),
-      );
+      const { rig, snapshot } = await openTask(endpoint);
       const [socket] = endpoint.sockets;
+      expect(socket.subscriptions.map(({ method }) => method)).toEqual([
+        STATUS,
+      ]);
       expect(snapshot().presentation.kind).toBe("establishing");
       const [status] = socket.subscriptions;
       const [worker] = rig.workers;
       worker.setDelivery("queued");
-      const leadAt = Date.now();
-      act(() =>
+      await act(async () => {
         socket.sendStreamFrame(
           status.streamId,
           {
@@ -181,12 +187,11 @@ describe("pool task readiness with task-selected records", () => {
             artifactPair: "state2Index1",
           },
           null,
-        ),
-      );
-
-      await worker.flush();
-      await waitFor(() => expect(snapshot().presentation.kind).toBe("failed"));
-      expect(Date.now() - leadAt).toBeLessThan(ESTABLISHING_DEADLINE_MS);
+        );
+        // The queued bridge yields to a zero-delay timer as it drains.
+        await Promise.all([worker.flush(), vi.advanceTimersByTimeAsync(100)]);
+      });
+      expect(snapshot().presentation.kind).toBe("failed");
       expect(socket.subscriptions.map(({ method }) => method)).toEqual([
         STATUS,
       ]);
