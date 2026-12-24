@@ -471,7 +471,9 @@ function desktopTouchGestureSource(): string {
       controlSelection = {
         control, key, value,
         first: controlCaret(control, start, true), last: controlCaret(control, end, false),
-        drawn: !!control.createValueRange && control.type !== "password" && (style.direction === "rtl" || RIGHT_TO_LEFT.test(value)),
+        // A box or a text that forces its direction, and one that shows dots, keep the places above.
+        drawn: !!control.createValueRange && control.type !== "password" && (style.direction === "rtl" || RIGHT_TO_LEFT.test(value))
+          && !/override/.test(style.unicodeBidi) && !/[\u202D\u202E]/.test(value) && style.webkitTextSecurity === "none",
       };
     }
     const answer = controlSelection;

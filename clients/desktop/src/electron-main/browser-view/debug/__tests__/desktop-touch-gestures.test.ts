@@ -98,6 +98,7 @@ class FakeNode {
     paddingRight: "0px",
     textAlign: "start",
     unicodeBidi: "normal",
+    webkitTextSecurity: "none",
   };
   rect: FakeRect = { left: 0, top: 0, width: 390, height: 844 };
   href = "";
@@ -754,6 +755,7 @@ class TouchGesturesVmHarness {
         direction: el.rightToLeft ? "rtl" : "ltr",
         textAlign: el.style.textAlign,
         unicodeBidi: el.style.unicodeBidi,
+        webkitTextSecurity: el.style.webkitTextSecurity,
       }),
       addEventListener: (
         type: string,
@@ -3553,6 +3555,46 @@ describe("DesktopTouchGestures", () => {
       expect(letters.asked()).toBeLessThanOrEqual(15 * letters.askedFor(0));
       release();
     });
+
+    it.each([
+      {
+        name: "a box that forces its direction",
+        value: "\u05d0\u05d1\u05d2",
+        style: { unicodeBidi: "bidi-override" },
+        selected: [0, 3],
+        drawing: [[0, 1, 2]],
+        expected: handles(30, 100, 54, 100),
+      },
+      {
+        name: "a text that forces its direction",
+        value: "\u202d\u05d0\u05d1\u05d2",
+        style: {},
+        selected: [1, 4],
+        drawing: [[1, 2, 3]],
+        expected: handles(38, 100, 62, 100),
+      },
+      {
+        name: "a text box that shows dots",
+        value: "\u05d0\u05d1\u05d2",
+        style: { webkitTextSecurity: "disc" },
+        selected: [0, 3],
+        drawing: [[0, 1, 2]],
+        expected: handles(30, 100, 54, 100),
+      },
+    ] as const)(
+      "keeps the computed handles in $name",
+      async ({ value, style, selected, drawing, expected }) => {
+        vi.useFakeTimers();
+        const { harness, box, press } = textBox(value, false, selected);
+        Object.assign(box.style, style);
+        drawLetters(box, drawing);
+
+        const release = await pressSelection(harness, selected, press);
+
+        expect(selections(harness).at(-1)).toEqual(expected);
+        release();
+      },
+    );
 
     it("keeps the computed handles when the browser's ranges throw", async () => {
       vi.useFakeTimers();
