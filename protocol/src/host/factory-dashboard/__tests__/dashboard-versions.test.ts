@@ -1,0 +1,531 @@
+import { createHash } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import type { DowngradeResult } from "@traycer/protocol/framework/index";
+import { buildProtocolSurface } from "@traycer/protocol/framework/surface-build";
+import { validateVersionedRpcRegistry } from "@traycer/protocol/framework/versioned-rpc";
+import { validateVersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
+import {
+  hostFactoryDashboardGetDowngradeV20ToV10,
+  hostFactoryDashboardGetUpgradeV10ToV20,
+  hostFactoryDashboardResetDowngradeV20ToV10,
+  hostFactoryDashboardResetUpgradeV10ToV20,
+  hostWorkItemsListDowngradeV20ToV10,
+  hostWorkItemsListUpgradeV10ToV20,
+  hostWorkItemsReadUpgradeV10ToV11,
+} from "@traycer/protocol/host/factory-dashboard/contracts";
+import {
+  factoryDashboardConfigSchema,
+  type FactoryDashboardConfig,
+} from "@traycer/protocol/host/factory-dashboard/dashboard-config";
+import {
+  factoryDashboardSchemaV2,
+  type FactoryDashboardTab,
+  type HostFactoryDashboardResetRequestV20,
+} from "@traycer/protocol/host/factory-dashboard/dashboard-tabs";
+import {
+  DEFAULT_FACTORY_DASHBOARD_WIDGETS,
+  type FactoryWidget,
+} from "@traycer/protocol/host/factory-dashboard/widgets";
+import type { FactoryWidgetV2 } from "@traycer/protocol/host/factory-dashboard/widgets-v2";
+import {
+  hostWorkItemsReadResponseSchemaV11,
+  type HostWorkItemsListRequest,
+  type HostWorkItemsListRequestV20,
+} from "@traycer/protocol/host/factory-dashboard/work-items";
+import {
+  hostRpcRegistry,
+  hostStreamRpcRegistry,
+} from "@traycer/protocol/host/registry";
+import {
+  hostSandboxUsageSummaryDowngradeV20ToV10,
+  hostSandboxUsageSummaryUpgradeV10ToV20,
+} from "@traycer/protocol/host/usage-analytics/contracts";
+import type {
+  HostSandboxUsageSummaryRequestV10,
+  HostSandboxUsageSummaryRequest,
+  HostSandboxUsageSummaryResponseV10,
+} from "@traycer/protocol/host/usage-analytics/schemas";
+import {
+  customTab,
+  dashboardWith,
+  defaultTab,
+  defaultWidget,
+  defaultWidgetV1,
+  WORK_ITEM,
+  workItemHistoryEntry,
+} from "./factory-dashboard-fixtures";
+
+function downgraded<Value>(result: DowngradeResult<Value>): Value {
+  if (!result.ok) throw new Error(result.error.message);
+  return result.value;
+}
+
+const UNSUPPORTED = { ok: false, error: { code: "DOWNGRADE_UNSUPPORTED" } };
+
+/** What a `@1` host answers for a task with no saved changes. */
+const UNCHANGED_V1: FactoryDashboardConfig = {
+  epicId: "epic-1",
+  kind: "task",
+  version: 0,
+  inherited: [...DEFAULT_FACTORY_DASHBOARD_WIDGETS],
+  overrides: { widgets: {} },
+  effective: [...DEFAULT_FACTORY_DASHBOARD_WIDGETS],
+  overriddenWidgetIds: [],
+};
+
+/** `messages` hidden and `recentWork` retitled, as a `@1` host answers it. */
+const messages = defaultWidgetV1("messages");
+const SAVED_V1_WIDGETS: Record<string, FactoryWidget> = {
+  messages: { ...messages, layout: { ...messages.layout, hidden: true } },
+  recentWork: { ...defaultWidgetV1("recentWork"), title: "Latest" },
+};
+const SAVED_V1: FactoryDashboardConfig = {
+  ...UNCHANGED_V1,
+  version: 3,
+  overrides: { widgets: SAVED_V1_WIDGETS },
+  effective: DEFAULT_FACTORY_DASHBOARD_WIDGETS.map((widget) =>
+    Object.hasOwn(SAVED_V1_WIDGETS, widget.widgetId)
+      ? SAVED_V1_WIDGETS[widget.widgetId]
+      : widget,
+  ),
+  overriddenWidgetIds: ["messages", "recentWork"],
+};
+
+describe("host.factory.dashboard.get: a @1 client on a @2 host", () => {
+  // Overview and the custom tab each hold a chart @1 could draw, so a leak
+  // from either would show.
+  const overview: FactoryDashboardTab = {
+    ...defaultTab("overview"),
+    overrides: {
+      widgets: {
+        recentWork: {
+          ...defaultWidget("overview", "recentWork", "items"),
+          title: "Overview's work",
+        },
+      },
+    },
+    overriddenWidgetIds: ["recentWork"],
+  };
+  const release = customTab("release", [
+    {
+      ...defaultWidget("work", "firstDeliveries", "work"),
+      widgetId: "releaseDeliveries",
+    },
+  ]);
+
+  it("reads the Work tab alone, with only the charts @1 can draw", () => {
+    const retitled = {
+      ...defaultWidget("work", "costPerDelivery", "work"),
+      title: "Cost each",
+    };
+    const openDefects = defaultWidget("work", "openDefects", "items");
+    const widgets: Record<string, FactoryWidgetV2> = {
+      costPerDelivery: retitled,
+      openDefects,
+      allItems: {
+        ...openDefects,
+        widgetId: "allItems",
+        query: { ...openDefects.query, state: null },
+      },
+      revisedTable: {
+        ...defaultWidget("work", "revised", "items"),
+        widgetId: "revisedTable",
+        visualization: "table",
+      },
+      agentsTable: {
+        ...defaultWidget("overview", "byAgent", "agents"),
+        widgetId: "agentsTable",
+      },
+      output: defaultWidget("usage", "output", "usage"),
+    };
+    const work: FactoryDashboardTab = {
+      ...defaultTab("work"),
+      version: 4,
+      overrides: { widgets },
+      overriddenWidgetIds: Object.keys(widgets),
+    };
+
+    const answer = downgraded(
+      hostFactoryDashboardGetDowngradeV20ToV10.downgradeResponse(
+        dashboardWith([overview, work, release]),
+      ),
+    );
+
+    const [deliveries, , defectRate, ...rest] =
+      DEFAULT_FACTORY_DASHBOARD_WIDGETS;
+    expect(factoryDashboardConfigSchema.parse(answer)).toEqual({
+      ...UNCHANGED_V1,
+      version: 4,
+      overrides: { widgets: { costPerDelivery: retitled } },
+      // The override's place in the row is Work's, after the defect rate.
+      effective: [deliveries, defectRate, retitled, ...rest],
+      overriddenWidgetIds: ["costPerDelivery"],
+    });
+  });
+
+  it("reads the first added charts by layout order, up to @1's 28", () => {
+    const retitled = {
+      ...defaultWidget("work", "costPerDelivery", "work"),
+      title: "Cost each",
+      layout: { order: 500, span: 1 as const, hidden: false },
+    };
+    // Saved last to first, so layout order and saved order differ.
+    const added = Array.from({ length: 20 }, (_, index) => ({
+      ...defaultWidget("work", "firstDeliveries", "work"),
+      widgetId: `added${index}`,
+      layout: { order: 119 - index, span: 4 as const, hidden: false },
+    }));
+    const saved = [...added, retitled];
+    const work: FactoryDashboardTab = {
+      ...defaultTab("work"),
+      overrides: {
+        widgets: Object.fromEntries(
+          saved.map((widget) => [widget.widgetId, widget]),
+        ),
+      },
+      overriddenWidgetIds: saved.map((widget) => widget.widgetId),
+    };
+
+    const answer = downgraded(
+      hostFactoryDashboardGetDowngradeV20ToV10.downgradeResponse(
+        dashboardWith([work]),
+      ),
+    );
+
+    const kept = added.slice(4);
+    const shown = [...kept, retitled];
+    expect(factoryDashboardConfigSchema.parse(answer)).toEqual({
+      ...UNCHANGED_V1,
+      overrides: {
+        widgets: Object.fromEntries(
+          shown.map((widget) => [widget.widgetId, widget]),
+        ),
+      },
+      effective: [
+        ...DEFAULT_FACTORY_DASHBOARD_WIDGETS.filter(
+          (widget) => widget.widgetId !== "costPerDelivery",
+        ),
+        ...[...kept].reverse(),
+        retitled,
+      ],
+      overriddenWidgetIds: shown.map((widget) => widget.widgetId),
+    });
+  });
+
+  it("reads the @1 defaults where Work was removed", () => {
+    expect(
+      hostFactoryDashboardGetDowngradeV20ToV10.downgradeResponse(
+        dashboardWith([overview, release]),
+      ),
+    ).toEqual({ ok: true, value: UNCHANGED_V1 });
+  });
+});
+
+describe("host.factory.dashboard.get: a @1 host's answer", () => {
+  it("comes back unchanged after an upgrade and a downgrade", () => {
+    const upgraded =
+      hostFactoryDashboardGetUpgradeV10ToV20.upgradeResponse(SAVED_V1);
+    expect(
+      hostFactoryDashboardGetDowngradeV20ToV10.downgradeResponse(upgraded),
+    ).toEqual({ ok: true, value: SAVED_V1 });
+  });
+
+  it("reads as three tabs, Work with the saved charts and no usage", () => {
+    const upgraded = hostFactoryDashboardGetUpgradeV10ToV20.upgradeResponse({
+      ...SAVED_V1,
+      overrides: {
+        widgets: { ...SAVED_V1_WIDGETS, usage: defaultWidgetV1("usage") },
+      },
+      overriddenWidgetIds: ["messages", "recentWork", "usage"],
+    });
+
+    const asWork = (widget: FactoryWidget) =>
+      widget.source === "items"
+        ? {
+            ...widget,
+            query: {
+              ...widget.query,
+              columns: ["agent", "revisions", "openDefects"],
+              sortBy: "updated",
+              state: null,
+            },
+          }
+        : widget;
+    const withoutUsage = (widgets: readonly FactoryWidget[]) =>
+      widgets.filter((widget) => widget.widgetId !== "usage").map(asWork);
+    expect(factoryDashboardSchemaV2.parse(upgraded).tabs).toEqual([
+      defaultTab("overview"),
+      {
+        ...defaultTab("work"),
+        version: 3,
+        inherited: withoutUsage(SAVED_V1.inherited),
+        overrides: {
+          widgets: {
+            messages: SAVED_V1_WIDGETS.messages,
+            recentWork: asWork(SAVED_V1_WIDGETS.recentWork),
+          },
+        },
+        effective: withoutUsage(SAVED_V1.effective),
+        overriddenWidgetIds: ["messages", "recentWork"],
+      },
+      defaultTab("usage"),
+    ]);
+  });
+});
+
+describe("host.factory.dashboard.reset", () => {
+  const RESET_V1 = {
+    epicId: "epic-1",
+    operationId: "op-1",
+    expectedVersion: 3,
+    widgetIds: ["messages"],
+  };
+  const RESET_V2: HostFactoryDashboardResetRequestV20 = {
+    epicId: "epic-1",
+    operationId: "op-1",
+    versions: { layout: null, tabs: { work: 3 } },
+    tabId: "work",
+    widgetIds: ["messages"],
+  };
+  const { downgradeRequest, downgradeResponse } =
+    hostFactoryDashboardResetDowngradeV20ToV10;
+
+  it("upgrades to a reset of Work at its version", () => {
+    expect(
+      hostFactoryDashboardResetUpgradeV10ToV20.upgradeRequest(RESET_V1),
+    ).toEqual(RESET_V2);
+  });
+
+  it("downgrades a reset of Work with its version and widgets", () => {
+    expect(downgradeRequest(RESET_V2)).toEqual({ ok: true, value: RESET_V1 });
+  });
+
+  it("downgrades a reset of all tabs to a reset of Work", () => {
+    expect(
+      downgradeRequest({ ...RESET_V2, tabId: null, widgetIds: null }),
+    ).toEqual({ ok: true, value: { ...RESET_V1, widgetIds: null } });
+  });
+
+  it.each<[string, Partial<HostFactoryDashboardResetRequestV20>]>([
+    ["of another tab", { tabId: "usage" }],
+    [
+      "without Work's version",
+      { versions: { layout: null, tabs: { usage: 3 } } },
+    ],
+  ])("refuses to downgrade a reset %s", (_name, change) => {
+    expect(downgradeRequest({ ...RESET_V2, ...change })).toMatchObject(
+      UNSUPPORTED,
+    );
+  });
+
+  it("keeps a stale answer's outcome and dashboard both ways", () => {
+    const stale = { outcome: "stale", dashboard: SAVED_V1 } as const;
+    const upgraded =
+      hostFactoryDashboardResetUpgradeV10ToV20.upgradeResponse(stale);
+    expect(upgraded).toMatchObject({ outcome: "stale", refusal: null });
+    expect(downgradeResponse(upgraded)).toEqual({ ok: true, value: stale });
+  });
+
+  it("refuses to downgrade a refused answer", () => {
+    expect(
+      downgradeResponse({
+        outcome: "refused",
+        refusal: { rule: "preview_waiting", tabId: "work" },
+        dashboard: dashboardWith([defaultTab("work")]),
+      }),
+    ).toMatchObject(UNSUPPORTED);
+  });
+});
+
+describe("host.work.items.list", () => {
+  const LIST_V1: HostWorkItemsListRequest = {
+    epicId: "epic-1",
+    timezone: "UTC",
+    windowDays: 7,
+    kinds: ["answer"],
+    labels: null,
+    limit: 20,
+    cursor: "next",
+  };
+  const LIST_V2: HostWorkItemsListRequestV20 = {
+    ...LIST_V1,
+    basis: "updated",
+    state: null,
+    producerAgentId: null,
+    search: null,
+  };
+
+  it("upgrades a request to the list by last update, unfiltered", () => {
+    expect(hostWorkItemsListUpgradeV10ToV20.upgradeRequest(LIST_V1)).toEqual(
+      LIST_V2,
+    );
+  });
+
+  it("downgrades a plain request to the @1 fields", () => {
+    expect(
+      hostWorkItemsListDowngradeV20ToV10.downgradeRequest(LIST_V2),
+    ).toEqual({ ok: true, value: LIST_V1 });
+  });
+
+  it.each<[string, Partial<HostWorkItemsListRequestV20>]>([
+    ["by delivery", { basis: "delivered" }],
+    ["by state", { state: "revised" }],
+    ["by agent", { producerAgentId: "agent-1" }],
+    ["by title", { search: "cost" }],
+  ])("refuses to downgrade a list %s", (_name, change) => {
+    expect(
+      hostWorkItemsListDowngradeV20ToV10.downgradeRequest({
+        ...LIST_V2,
+        ...change,
+      }),
+    ).toMatchObject(UNSUPPORTED);
+  });
+
+  it("adds null counts to a @1 answer and takes them off again", () => {
+    const answer = { items: [WORK_ITEM], nextCursor: "next" };
+    const upgraded = hostWorkItemsListUpgradeV10ToV20.upgradeResponse(answer);
+    expect(upgraded).toEqual({ ...answer, counts: null });
+    expect(
+      hostWorkItemsListDowngradeV20ToV10.downgradeResponse(upgraded),
+    ).toEqual({ ok: true, value: answer });
+  });
+});
+
+describe("host.work.items.read@1.1", () => {
+  it("reads a @1.0 answer with no acting agents and no reports", () => {
+    const entries = [workItemHistoryEntry(1), workItemHistoryEntry(2)];
+    const upgraded = hostWorkItemsReadUpgradeV10ToV11.upgradeResponse({
+      item: WORK_ITEM,
+      history: entries,
+      historyTotal: 2,
+    });
+    expect(hostWorkItemsReadResponseSchemaV11.parse(upgraded)).toEqual({
+      item: WORK_ITEM,
+      history: entries.map((entry) => ({ ...entry, actorAgentId: null })),
+      historyTotal: 2,
+      reports: null,
+    });
+  });
+});
+
+describe("host.usage.sandboxSummary", () => {
+  const PAGE_V1: HostSandboxUsageSummaryRequestV10 = {
+    epicId: "epic-1",
+    owner: null,
+    timezone: "UTC",
+    windowDays: 7,
+    page: { limit: 10, cursor: "next" },
+    sandboxId: null,
+  };
+  const PAGE_V2: HostSandboxUsageSummaryRequest = {
+    ...PAGE_V1,
+    page: { limit: 10, cursor: "next", sortBy: "charge" },
+  };
+  const { upgradeRequest, upgradeResponse } =
+    hostSandboxUsageSummaryUpgradeV10ToV20;
+  const { downgradeRequest, downgradeResponse } =
+    hostSandboxUsageSummaryDowngradeV20ToV10;
+
+  it("upgrades a page to a page by charge", () => {
+    expect(upgradeRequest(PAGE_V1)).toEqual(PAGE_V2);
+  });
+
+  it("downgrades a page by charge to a @1 page", () => {
+    expect(downgradeRequest(PAGE_V2)).toEqual({ ok: true, value: PAGE_V1 });
+  });
+
+  it("refuses to downgrade a page by time awake", () => {
+    expect(
+      downgradeRequest({
+        ...PAGE_V2,
+        page: { limit: 10, cursor: null, sortBy: "awake" },
+      }),
+    ).toMatchObject(UNSUPPORTED);
+  });
+
+  it("leaves a read of one sandbox without a page both ways", () => {
+    const one = { ...PAGE_V1, page: null, sandboxId: "sandbox-1" };
+    expect(upgradeRequest(one)).toEqual(one);
+    expect(downgradeRequest(one)).toEqual({ ok: true, value: one });
+  });
+
+  it.each<
+    [string, HostSandboxUsageSummaryResponseV10["totals"], "charge" | null]
+  >([
+    ["a page", { settledAmountMc: 5, sandboxCount: 1 }, "charge"],
+    ["an answer without a page", null, null],
+  ])("says the order of %s, and drops it for @1", (_name, totals, sortedBy) => {
+    const answer: HostSandboxUsageSummaryResponseV10 = {
+      window: { fromAtMs: 1000, toAtMs: 2000 },
+      coverage: "complete",
+      totals,
+      nextCursor: null,
+      sandboxes: [],
+    };
+    const upgraded = upgradeResponse(answer);
+    expect(upgraded).toEqual({ ...answer, sortedBy });
+    expect(downgradeResponse(upgraded)).toEqual({ ok: true, value: answer });
+  });
+});
+
+describe("registry lines", () => {
+  it.each([
+    "host.factory.dashboard.get",
+    "host.factory.dashboard.reset",
+    "host.factory.dashboard.edit",
+    "host.factory.dashboard.undo",
+    "host.factory.dashboard.request",
+    "host.work.agents",
+    "host.work.items.list",
+    "host.work.items.read",
+    "host.usage.sandboxSummary",
+  ] as const)("%s is a valid line", (method) => {
+    expect(() =>
+      validateVersionedRpcRegistry({ [method]: hostRpcRegistry[method] }),
+    ).not.toThrow();
+  });
+
+  it("agent.activity.subscribe is a valid line", () => {
+    expect(() =>
+      validateVersionedStreamRpcRegistry({
+        "agent.activity.subscribe":
+          hostStreamRpcRegistry["agent.activity.subscribe"],
+      }),
+    ).not.toThrow();
+  });
+});
+
+function shapeHash(schema: unknown): string {
+  return createHash("sha256")
+    .update(JSON.stringify(schema))
+    .digest("hex")
+    .slice(0, 16);
+}
+
+describe("@1.0 shapes released apps read", () => {
+  // Read from the registry at `origin/main` 4170efb7b4, before `@2`. These
+  // methods are not in `released-baseline-surface.json`, so a mismatch here
+  // means a released `@1` line changed: fix the schema, not the hash.
+  it.each([
+    ["host.factory.dashboard.get", "0cde439bb7fc084b", "b5b77729105d934e"],
+    ["host.factory.dashboard.reset", "0d23439d7d5f37e1", "641e18e23b88838e"],
+    ["host.factory.metrics", "3687790e6acf4262", "44fb0d838bca4e03"],
+    ["host.factory.metrics.custom", "5e9b2d6017ab554a", "1aa1221a64ef04c9"],
+    ["host.factory.metrics.publish", "c9da26633d2f94c5", "0c42e8a3f500db5a"],
+    ["host.usage.sandboxSummary", "de5354e69e5cb7b4", "89163afe869bdd10"],
+    ["host.work.items.attention", "de3f8aa049069d34", "89e7154c2b53bb73"],
+    ["host.work.items.list", "d249ef72ee794c1c", "1925f367d0619c15"],
+    ["host.work.items.read", "383f5b8a55dc4d65", "314c77e5fd8131ee"],
+  ] as const)("%s@1.0 is unchanged", (method, request, response) => {
+    const surface = buildProtocolSurface({
+      unary: { [method]: hostRpcRegistry[method] },
+      unaryFloorMethodNames: [],
+      stream: {},
+    });
+    const shapes = surface.optionalUnary[method].schemas["1.0"];
+    expect({
+      request: shapeHash(shapes.request),
+      response: shapeHash(shapes.response),
+    }).toEqual({ request, response });
+  });
+});
