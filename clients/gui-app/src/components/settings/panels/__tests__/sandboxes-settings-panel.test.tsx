@@ -2594,7 +2594,7 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(names()).toEqual(["awake-a"]);
     });
 
-    it("rechecks a row Retry from a failed batch instead of destroying a target that woke", async () => {
+    it("asks again on a row Retry from a failed batch instead of destroying a target that woke", async () => {
       const { binding } = mount([first]);
       binding.auth.destroySandbox.mockResolvedValueOnce(
         refusal(503, "provider-error"),
@@ -2610,11 +2610,10 @@ describe("<SandboxesSettingsPanel />", () => {
         response: { sandboxes: [{ ...first, state: "awake" }] },
       });
       await chooseInRowMenu("idle-a", "Retry destroy");
-      await waitFor(() =>
-        expect(nextOf(first.id)).toBe(
-          "Skipped · no longer idle, left as it is",
-        ),
-      );
+      expect(
+        (await screen.findByRole("dialog", { name: "Destroy idle-a?" }))
+          .isConnected,
+      ).toBe(true);
       expect(binding.auth.destroySandbox.mock.calls).toEqual([
         [first.id, true, true],
       ]);

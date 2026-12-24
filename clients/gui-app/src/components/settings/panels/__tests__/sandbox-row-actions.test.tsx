@@ -673,7 +673,7 @@ describe("<SandboxRowActions />", () => {
     expect(statusLines()).toEqual(before);
   });
 
-  it("puts Retry destroy first on a failed create whose Destroy failed, and sends it again", async () => {
+  it("puts Retry destroy first on a failed create whose Destroy failed, and asks again", async () => {
     const client = new QueryClient();
     await leaveFailedSandboxOperation(client, "sbx-failed", "destroy", "u1");
     renderRowIn(
@@ -694,7 +694,10 @@ describe("<SandboxRowActions />", () => {
     await userEvent.click(
       within(menu).getByRole("menuitem", { name: "Retry destroy" }),
     );
-    expect(destroyMutate).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alertdialog").textContent).toBe(
+      "Destroy build-box?",
+    );
+    expect(destroyMutate).not.toHaveBeenCalled();
   });
 
   /** A Stop another surface left refused as the sandbox was changing. */

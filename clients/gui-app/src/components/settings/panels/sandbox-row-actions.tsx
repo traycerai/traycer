@@ -44,7 +44,6 @@ import {
   useCapacityWaitCancel,
   type CapacityWaitCancel,
 } from "@/hooks/sandboxes/use-capacity-wait-cancel";
-import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import {
   sandboxOperationShown,
   sandboxRetryConfirmation,
@@ -288,8 +287,11 @@ function FailedRowActions(props: SandboxRowActionsProps): ReactNode {
           runs: {
             retry: row.retry,
             destroy: row.destroy,
+            // Asks again, as Destroy does.
             "retry-failed":
-              operation?.kind === "failed" ? row.retryDestroy : null,
+              operation?.kind === "failed" && row.retryDestroy !== null
+                ? row.destroy
+                : null,
           },
         });
         return (
@@ -560,17 +562,18 @@ function retryFailedRun(input: {
   readonly kind: SandboxSummary["kind"];
   readonly shown: SandboxRowOperation | null;
   readonly onDialog: (dialog: "stop" | "destroy") => void;
-  readonly onDestroy: (
-    request: Extract<SandboxRowOperation, { kind: "failed" }>["destroyRequest"],
-  ) => void;
   readonly onWake: (verb: SandboxLifecycleVerb) => void;
 }): (() => void) | null {
   const { shown } = input;
   if (shown?.kind !== "failed") return null;
   return () => {
+    // A Destroy asks again, as Destroy does.
+    if (shown.verb === "destroy") {
+      input.onDialog("destroy");
+      return;
+    }
     const confirmation = sandboxRetryConfirmation(input.kind, shown.verb);
     if (confirmation !== null) input.onDialog(confirmation);
-    else if (shown.verb === "destroy") input.onDestroy(shown.destroyRequest);
     else input.onWake(shown.verb);
   };
 }
@@ -667,7 +670,6 @@ function SandboxLifecycleRowActions(
   const name = sandboxRowName(summary, props.pod);
   const chooseAnother = useChooseAnotherHost(summary.hostId);
   const verb = useSandboxVerb(summary);
-  const destroy = useSandboxDestroy(summary);
   const operation = useSandboxRowOperation(summary);
   const operationInFlight = useSandboxOperationInFlight(summary.id);
   const pendingVerb = pendingVerbOf(operation);
@@ -719,7 +721,6 @@ function SandboxLifecycleRowActions(
     kind: summary.kind,
     shown,
     onDialog: setDialog,
-    onDestroy: (request) => destroy.mutate(request),
     onWake: wake,
   });
   const giveAnother = (): void =>
