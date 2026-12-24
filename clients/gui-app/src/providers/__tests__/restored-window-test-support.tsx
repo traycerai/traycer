@@ -32,7 +32,7 @@ import type {
   DesktopPerWindowSnapshot,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
-import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
+import { SignedInShell } from "@/providers/__tests__/signed-in-shell-test-support";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
 import { WindowsBridgeProvider } from "@/providers/windows-bridge-provider";
@@ -113,14 +113,6 @@ export function openTasks(): readonly string[] {
 export function resetTabStores(): void {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
-}
-
-/** Shows `children` once the account gate of a signed-in window opens. */
-export function SignedInShell(props: { readonly children: ReactNode }) {
-  const signedIn = useAuthStore((state) => state.status === "signed-in");
-  return signedIn ? (
-    <AccountPreferencesGate>{props.children}</AccountPreferencesGate>
-  ) : null;
 }
 
 export async function createRestoredWindow(

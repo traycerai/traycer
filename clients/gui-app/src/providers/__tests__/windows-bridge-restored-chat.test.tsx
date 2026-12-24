@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Compiles the window's modules with the file, outside the first test's time.
 import "@/providers/__tests__/restored-chat-test-support";
 import type { RestoredChatWindow } from "@/providers/__tests__/restored-chat-test-support";
+import { RESTORED_ACCOUNT } from "@/providers/__tests__/restored-window-test-support";
 
 // The letter keeper is one per document and never starts twice, so each test
 // loads the window's modules anew.
@@ -44,7 +45,7 @@ function press(key: string): boolean {
 }
 
 function lettersFor(): string | null {
-  return keys.takeStartupKeys(restored.savedTile, support.RESTORED_ACCOUNT);
+  return keys.takeStartupKeys(restored.savedTile, RESTORED_ACCOUNT);
 }
 
 async function boxMayOpen(): Promise<void> {
