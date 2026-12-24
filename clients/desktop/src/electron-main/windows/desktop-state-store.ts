@@ -1807,6 +1807,41 @@ export class DesktopStateStore {
     });
   }
 
+  /**
+   * A closing window's drafts that still wait for the import index go, closed,
+   * to `heir`, a window of the same account that stays open.
+   */
+  handOverHeldDrafts(windowId: string, heir: string): void {
+    const owner = this.landingOwner;
+    if (owner === null || !this.landingOwnerIndexHeld) return;
+    const section = this.payload.landingByAccount?.[owner];
+    if (section === undefined) return;
+    const { [windowId]: held, ...windows } = section.windows;
+    if (held === undefined) return;
+    const handed = {
+      landingDrafts: held.landingDrafts.map((draft) => ({
+        ...draft,
+        closedOnThisDevice: true as const,
+      })),
+      activeLandingDraftId: null,
+      activeRoute: null,
+      placements: [],
+    };
+    this.payload = {
+      ...this.payload,
+      landingByAccount: {
+        ...this.payload.landingByAccount,
+        [owner]: {
+          ...section,
+          windows: {
+            ...windows,
+            [heir]: mergeLandingWindow(windows[heir], handed),
+          },
+        },
+      },
+    };
+  }
+
   /** `keepLanding` keeps the mounted account's drafts under this window. */
   deleteWindowSnapshot(windowId: string, keepLanding: boolean): void {
     // Tabs saved before accounts stay held until an account takes them.
@@ -1832,7 +1867,7 @@ export class DesktopStateStore {
     ) {
       const section = sections[owner];
       const landing = { ...section.windows };
-      // The window never showed the drafts still held for it.
+      // Drafts still held for the window stay with it when no other took them.
       if (
         !this.landingOwnerIndexHeld ||
         (landing[windowId]?.landingDrafts.length ?? 0) === 0

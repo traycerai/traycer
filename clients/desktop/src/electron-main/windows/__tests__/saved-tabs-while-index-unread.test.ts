@@ -165,6 +165,8 @@ interface App {
   readonly tabs: (windowId: string) => readonly string[];
   readonly drafts: (windowId: string) => readonly string[];
   readonly owners: () => readonly string[];
+  /** The id main gives the window for a new draft. */
+  readonly newDraftId: (windowId: string) => string;
   /** The window saves what it now has open. */
   readonly save: (
     windowId: string,
@@ -301,6 +303,16 @@ async function start(indexReadable: boolean): Promise<App> {
         .snapshot()
         .map(({ windowId, epicId }) => `${windowId}: ${epicId}`)
         .toSorted(),
+    newDraftId: (windowId) => {
+      const { response } = landing.call(
+        { kind: "allocate-draft" },
+        windowId,
+        {},
+      );
+      if (response.kind !== "draft-allocated")
+        throw new Error("main gave no id for a new draft");
+      return response.draftId;
+    },
     save: async (windowId, change) => {
       const answer = await windows.update(windowId, {
         ...change,
@@ -556,10 +568,10 @@ describe("a start-page draft held back while main cannot read its index", () => 
   });
 
   it.each(["before the index is read", "as the index is read"])(
-    "brings its window back, without the tabs, when that window was closed %s",
+    "goes to Drafts in the window that stays when its own was closed %s",
     async (when) => {
       await savedBy(ALICE, {
-        a: windowWith([saved]),
+        a: behindDraft(windowWith([saved]), "draft-a"),
         b: behindDraft(windowWith([other]), "draft-b"),
       });
       const app = await startAs(ALICE, false, ["a", "b"]);
@@ -567,16 +579,75 @@ describe("a start-page draft held back while main cannot read its index", () => 
       if (when === "as the index is read") app.whenIndexIsRead(closeB);
       else closeB();
       await app.readIndex();
+      const expectHandedOver = ({ served, tabs }: App): void => {
+        expect(tabs("a")).toEqual([saved.id]);
+        expect(served("a").activeRoute).toBe("/draft/draft-a");
+        const [own, handed] = served("a").landingDrafts;
+        expect(own.closedOnThisDevice).toBeUndefined();
+        expect(handed).toEqual({
+          ...draft("draft-b"),
+          closedOnThisDevice: true,
+        });
+      };
+      expectHandedOver(app);
       await app.quit();
 
-      const next = await start(true);
-      expect(next.restorable()).toEqual(["a", "b"]);
-      next.signIn(ALICE);
-      await next.bind("a");
-      await next.bind("b");
-      expect(next.drafts("b")).toEqual(["draft-b"]);
-      expect(next.tabs("b")).toEqual([]);
-      expect(next.tabs("a")).toEqual([saved.id]);
+      const next = await startAs(ALICE, true, ["a"]);
+      expect(next.restorable()).toEqual(["a"]);
+      expectHandedOver(next);
     },
   );
+
+  it("leaves its closed window closed at every start while the index stays unread", async () => {
+    await savedBy(ALICE, {
+      a: windowWith([saved]),
+      b: {
+        ...windowWith([other]),
+        landingDrafts: [{ ...draft("draft-b"), closedOnThisDevice: true }],
+      },
+    });
+    const app = await startAs(ALICE, false, ["a", "b"]);
+    app.close("b", ["a"]);
+    await app.quit();
+    for (const _start of [1, 2]) {
+      const next = await startAs(ALICE, false, ["a"]);
+      expect(next.restorable()).toEqual(["a"]);
+      expect(next.tabs("a")).toEqual([saved.id]);
+      await next.quit();
+    }
+
+    const read = await startAs(ALICE, true, ["a"]);
+    expect(read.drafts("a")).toEqual(["draft-b"]);
+  });
+
+  it("goes along with the drafts its window made in this start", async () => {
+    await savedBy(ALICE, {
+      a: windowWith([saved]),
+      b: { ...windowWith([other]), landingDrafts: [draft("draft-b")] },
+    });
+    const app = await startAs(ALICE, false, ["a", "b"]);
+    const made = app.newDraftId("b");
+    await app.save("b", inFront(made));
+    app.close("b", ["a"]);
+    await app.quit();
+
+    const next = await startAs(ALICE, true, ["a"]);
+    expect(next.restorable()).toEqual(["a"]);
+    expect(next.drafts("a").toSorted()).toEqual(["draft-b", made].toSorted());
+  });
+
+  it("stays with its window when no other window of the account is open", async () => {
+    await savedBy(ALICE, { b: behindDraft(windowWith([other]), "draft-b") });
+    const app = await startAs(ALICE, false, ["b"]);
+    app.whenIndexIsRead(() => app.close("b", ["signed-out-window"]));
+    await app.readIndex();
+    await app.quit();
+
+    const next = await start(true);
+    expect(next.restorable()).toEqual(["b"]);
+    next.signIn(ALICE);
+    await next.bind("b");
+    expect(next.drafts("b")).toEqual(["draft-b"]);
+    expect(next.tabs("b")).toEqual([]);
+  });
 });
