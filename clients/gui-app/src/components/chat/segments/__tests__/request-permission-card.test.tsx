@@ -296,6 +296,22 @@ describe("RequestPermissionCard open", () => {
     expect(reachedDocument).not.toHaveBeenCalled();
   });
 
+  it.each(["Deny", "Cancel"])(
+    "leaves the reason on Escape from its %s button too",
+    (name) => {
+      open("reason-escape", OWNER_ACCESS, {});
+      fireEvent.click(press("Deny with a reason…"));
+      press(name).focus();
+      fireEvent.keyDown(press(name), { key: "Escape" });
+
+      expect(
+        screen.queryByLabelText("Tell the agent why (optional)"),
+      ).toBeNull();
+      expect(document.activeElement).toBe(press("Deny with a reason…"));
+      expect(decisions()).toEqual([]);
+    },
+  );
+
   it("denies in one click, with no reason asked, and focuses none of its answers on its own", () => {
     const request = open("deny-at-once", OWNER_ACCESS, {});
     expect(document.activeElement).toBe(document.body);

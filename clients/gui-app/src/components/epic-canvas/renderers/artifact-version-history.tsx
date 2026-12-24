@@ -3,7 +3,15 @@ import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel } from "@/lib/host/host-name";
-import { use, useRef, useState, type ReactNode } from "react";
+import {
+  use,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import {
   AlertTriangleIcon,
@@ -752,7 +760,7 @@ function ArtifactVersionHistoryPanel(props: {
               </p>
             ) : null}
             <VersionObservationList
-              entries={availableEntries}
+              entries={entries}
               selectedId={selected === null ? null : selected.observationId}
               outcome={outcome}
               onSelect={(observationId) => {
@@ -1013,30 +1021,27 @@ function phoneFormatChanged(
 }
 
 /**
- * The rows of the version list. On the desktop, consecutive autosaves of one
- * day share a row; every other version has its own, and so does the newest,
- * whatever saved it.
+ * The rows of the version list. On the desktop, consecutive autosaves share a
+ * row, across midnight too; every other version has its own, and so does the
+ * newest, whatever saved it. A version that can no longer be opened is not
+ * listed, and still ends the run it was saved in unless it was an autosave.
  */
 function groupVersions(
   entries: readonly ArtifactVersionObservationEntry[],
   phone: boolean,
 ): readonly (readonly ArtifactVersionObservationEntry[])[] {
   const groups: ArtifactVersionObservationEntry[][] = [];
-  entries.forEach((entry, index) => {
-    const run = groups.at(-1);
-    const previous = run?.at(-1);
-    if (
-      !phone &&
-      index > 1 &&
-      entry.provenance.kind === "system" &&
-      previous?.provenance.kind === "system" &&
-      dayLabel(previous.capturedAt) === dayLabel(entry.capturedAt)
-    ) {
-      run?.push(entry);
-    } else {
-      groups.push([entry]);
+  let inRun = false;
+  for (const entry of entries) {
+    const autosave = entry.provenance.kind === "system";
+    if (!entry.available) {
+      inRun = inRun && autosave;
+      continue;
     }
-  });
+    if (inRun && autosave) groups.at(-1)?.push(entry);
+    else groups.push([entry]);
+    inRun = !phone && autosave && groups.length > 1;
+  }
   return groups;
 }
 
@@ -1051,91 +1056,133 @@ function VersionObservationList(props: {
   // Every version of each open run, so a run stays open when a refresh or an
   // older page changes where it starts or ends.
   const [openIds, setOpenIds] = useState<ReadonlySet<string>>(new Set());
+  // The version whose row has the focus, for the run that folds it away.
+  const focusedId = useRef<string | null>(null);
   const groups = groupVersions(props.entries, phone);
-  return groups.map((group, index) => {
-    const day = dayLabel(group[0].capturedAt);
-    const previous = index === 0 ? undefined : groups[index - 1].at(-1);
+  let shownDay: string | null = null;
+  // Every row is a direct child, keyed by its version, so a row keeps its
+  // element, and the focus in it, as the runs around it change.
+  return groups.flatMap((group, index) => {
+    const folds = group.length > 1;
     const open = group.some((entry) => openIds.has(entry.observationId));
-    const rows = group.map((entry) => (
-      <VersionObservationRow
-        key={entry.observationId}
-        entry={entry}
-        phone={phone}
-        formatChanged={phoneFormatChanged(
-          phone,
-          entry,
-          props.entries.at(index + 1),
-        )}
-        selected={props.selectedId === entry.observationId}
-        outcome={
-          props.outcome?.observationId === entry.observationId
-            ? props.outcome.status
-            : null
-        }
-        onSelect={props.onSelect}
-        onOpenChat={props.onOpenChat}
-      />
-    ));
-    return (
-      <div key={group[0].observationId}>
-        {previous === undefined || day !== dayLabel(previous.capturedAt) ? (
-          <p className="sticky top-0 z-1 border-b bg-background px-3 py-1.5 text-ui-xs font-medium text-muted-foreground">
-            {day}
-          </p>
-        ) : null}
-        {group.length === 1 ? (
-          rows
-        ) : (
-          <>
-            <AutosaveRunRow
-              run={group}
-              open={open}
-              onToggle={() => {
-                setOpenIds((current) => {
-                  const next = new Set(current);
-                  for (const entry of group) {
-                    if (open) next.delete(entry.observationId);
-                    else next.add(entry.observationId);
-                  }
-                  return next;
-                });
-              }}
-            />
-            {open ? <div className="pl-4">{rows}</div> : null}
-          </>
-        )}
-      </div>
-    );
+    const rows: ReactElement[] = [];
+    const startDay = (entry: ArtifactVersionObservationEntry): void => {
+      const day = new Date(entry.capturedAt).toDateString();
+      if (day === shownDay) return;
+      shownDay = day;
+      rows.push(
+        <p
+          key={`day-${entry.observationId}`}
+          className="sticky top-0 z-1 border-b bg-background px-3 py-1.5 text-ui-xs font-medium text-muted-foreground"
+        >
+          {dayLabel(entry.capturedAt)}
+        </p>,
+      );
+    };
+    startDay(group[0]);
+    if (folds) {
+      rows.push(
+        <AutosaveRunRow
+          key={`run-${group[group.length - 1].observationId}`}
+          run={group}
+          open={open}
+          selected={group.some(
+            (entry) => entry.observationId === props.selectedId,
+          )}
+          focusedId={focusedId}
+          onToggle={() => {
+            setOpenIds((current) => {
+              const next = new Set(current);
+              for (const entry of group) {
+                if (open) next.delete(entry.observationId);
+                else next.add(entry.observationId);
+              }
+              return next;
+            });
+          }}
+        />,
+      );
+    }
+    for (const entry of !folds || open ? group : []) {
+      startDay(entry);
+      rows.push(
+        <VersionObservationRow
+          key={entry.observationId}
+          entry={entry}
+          phone={phone}
+          nested={folds}
+          formatChanged={phoneFormatChanged(
+            phone,
+            entry,
+            groups.at(index + 1)?.[0],
+          )}
+          selected={props.selectedId === entry.observationId}
+          outcome={
+            props.outcome?.observationId === entry.observationId
+              ? props.outcome.status
+              : null
+          }
+          onSelect={props.onSelect}
+          onFocusChange={(focused) => {
+            focusedId.current = focused ? entry.observationId : null;
+          }}
+          onOpenChat={props.onOpenChat}
+        />,
+      );
+    }
+    return phone ? [<div key={group[0].observationId}>{rows}</div>] : rows;
   });
 }
 
 function AutosaveRunRow(props: {
   readonly run: readonly ArtifactVersionObservationEntry[];
   readonly open: boolean;
+  /** Holds the version shown beside the list. */
+  readonly selected: boolean;
+  readonly focusedId: RefObject<string | null>;
   readonly onToggle: () => void;
 }): ReactNode {
-  const newest = formatCapturedTime(props.run[0].capturedAt);
-  const oldest = formatCapturedTime(props.run[props.run.length - 1].capturedAt);
+  const { focusedId, open, run } = props;
+  const button = useRef<HTMLButtonElement>(null);
+  // A version can join a closed run while its row has the focus, as the newest
+  // one does when a newer one arrives. The focus goes to the run it is in.
+  useLayoutEffect(() => {
+    if (open || document.activeElement !== document.body) return;
+    if (!run.some((entry) => entry.observationId === focusedId.current)) return;
+    button.current?.focus({ preventScroll: true });
+  }, [focusedId, open, run]);
+  const { capturedAt: newest } = run[0];
+  const { capturedAt: oldest } = run[run.length - 1];
+  const oneDay =
+    new Date(oldest).toDateString() === new Date(newest).toDateString();
+  const from = oneDay ? formatCapturedTime(oldest) : formatCapturedAt(oldest);
+  const to = formatCapturedTime(newest);
+  const selected = props.selected && !open;
   return (
     <button
+      ref={button}
       type="button"
-      aria-expanded={props.open}
+      aria-expanded={open}
+      aria-current={selected ? "true" : undefined}
       data-testid="artifact-version-autosave-run"
       onClick={props.onToggle}
-      className="flex w-full items-center justify-between gap-2 border-b px-3 py-2.5 text-left transition-colors hover:bg-foreground/5"
+      className={cn(
+        "flex w-full items-center justify-between gap-2 border-b px-3 py-2.5 text-left transition-colors hover:bg-foreground/5",
+        selected && "bg-foreground/8",
+      )}
     >
       <span className="flex min-w-0 items-center gap-1.5 text-ui-sm font-medium">
         <ChevronRightIcon
           aria-hidden
           className={cn(
             "size-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none",
-            props.open && "rotate-90",
+            open && "rotate-90",
           )}
         />
-        {props.run.length} autosaves
+        <span className="whitespace-nowrap">{run.length} autosaves</span>
       </span>
-      <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
-        {oldest === newest ? newest : `${oldest} – ${newest}`}
+      <span className="text-right text-ui-xs text-muted-foreground tabular-nums">
+        {from === to ? to : `${from} – ${to}`}
       </span>
     </button>
   );
@@ -1144,10 +1191,13 @@ function AutosaveRunRow(props: {
 function VersionObservationRow(props: {
   readonly entry: ArtifactVersionObservationEntry;
   readonly phone: boolean;
+  /** One of an open run's versions. */
+  readonly nested: boolean;
   readonly formatChanged: boolean;
   readonly selected: boolean;
   readonly outcome: OutcomeNotice["status"] | null;
   readonly onSelect: (observationId: string) => void;
+  readonly onFocusChange: (focused: boolean) => void;
   readonly onOpenChat: (chatId: string) => void;
 }): ReactNode {
   const { entry, phone, formatChanged } = props;
@@ -1202,14 +1252,18 @@ function VersionObservationRow(props: {
     <div
       className={cn(
         "border-b border-l-2 border-l-transparent transition-colors hover:bg-foreground/5",
+        props.nested && "ml-4",
         props.selected && "border-l-primary bg-foreground/8",
       )}
     >
       <button
         type="button"
         aria-label={versionName}
+        aria-current={props.selected ? "true" : undefined}
         data-testid={`artifact-version-observation-${entry.observationId}`}
         onClick={() => props.onSelect(entry.observationId)}
+        onFocus={() => props.onFocusChange(true)}
+        onBlur={() => props.onFocusChange(false)}
         className="w-full px-3 py-2.5 text-left"
       >
         <span className="flex items-baseline justify-between gap-2">

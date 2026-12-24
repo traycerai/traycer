@@ -85,6 +85,36 @@ export function ComposerSlotFileEditApprovalQueue(
                 </span>
               </>
             ) : null}
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!props.canAct}
+                onClick={() => {
+                  for (const approval of props.approvals) {
+                    props.onDecision(approval.approvalId, false);
+                  }
+                }}
+              >
+                <X className="size-3.5" aria-hidden />
+                {bulkAnswerLabel("Deny", count, count)}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!props.canAct || bulkApprovable.length === 0}
+                onClick={() => {
+                  for (const approval of bulkApprovable) {
+                    props.onDecision(approval.approvalId, true);
+                  }
+                }}
+              >
+                <Check className="size-3.5" aria-hidden />
+                {bulkAnswerLabel("Allow", bulkApprovable.length, count)}
+              </Button>
+            </div>
           </>
         ) : null}
       </div>
@@ -105,39 +135,6 @@ export function ComposerSlotFileEditApprovalQueue(
           />
         ))}
       </div>
-      {showBulk ? (
-        // After the rows it answers: the widest answer comes once they are read.
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/30 pt-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={!props.canAct}
-            onClick={() => {
-              for (const approval of props.approvals) {
-                props.onDecision(approval.approvalId, false);
-              }
-            }}
-          >
-            <X className="size-3.5" aria-hidden />
-            {bulkAnswerLabel("Deny", count, count)}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={!props.canAct || bulkApprovable.length === 0}
-            onClick={() => {
-              for (const approval of bulkApprovable) {
-                props.onDecision(approval.approvalId, true);
-              }
-            }}
-          >
-            <Check className="size-3.5" aria-hidden />
-            {bulkAnswerLabel("Allow", bulkApprovable.length, count)}
-          </Button>
-        </div>
-      ) : null}
     </div>
   );
 }

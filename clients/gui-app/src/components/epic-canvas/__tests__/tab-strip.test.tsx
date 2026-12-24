@@ -1165,6 +1165,38 @@ describe("<TabStrip />", () => {
     expect(writeText).toHaveBeenCalledWith("/repo/a.md");
   });
 
+  it("draws one line above Close on a chat's tab with no row to reveal, as before the reveal row moved", () => {
+    renderTabStripForTab(
+      CHAT_TAB,
+      {
+        onClose: () => undefined,
+        onPromotePreview: () => undefined,
+        onOpenBlankTab: () => undefined,
+        onSplit: undefined,
+      },
+      [],
+    );
+
+    fireEvent.contextMenu(
+      screen.getByTestId(`tab-item-${CHAT_TAB.instanceId}`),
+    );
+
+    expect(
+      screen.queryByRole("menuitem", { name: "Reveal in task panel" }),
+    ).toBeNull();
+    const parts = Array.from(
+      screen
+        .getByRole("menu")
+        .querySelectorAll('[role="menuitem"], [role="separator"]'),
+    );
+    const close = parts.findIndex((part) =>
+      part.textContent.startsWith("Close"),
+    );
+    expect(
+      parts.slice(0, close).filter((part) => part.role === "separator"),
+    ).toHaveLength(1);
+  });
+
   it("does not offer the file-path action for non-file tabs", () => {
     renderTabStripForTab(
       ARTIFACT_TAB,

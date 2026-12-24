@@ -1,4 +1,10 @@
-import { useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
 import {
   ChevronDown,
   Ellipsis,
@@ -15,6 +21,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -354,6 +361,10 @@ function dimensionDraft(
   };
 }
 
+function isShown(element: HTMLElement | null): boolean {
+  return element !== null && getComputedStyle(element).display !== "none";
+}
+
 function ViewportPresetMenu({
   controller,
   besideButtons,
@@ -374,15 +385,26 @@ function ViewportPresetMenu({
   );
   // The menu opens outside the toolbar's container query, so it asks which
   // side of the breakpoint the toolbar is on as it opens.
+  const [open, setOpen] = useState(false);
   const [actionsBeside, setActionsBeside] = useState(false);
+  const mobile = useIsMobileViewport();
+  useEffect(() => {
+    const buttons = besideButtons.current;
+    if (!open || mobile || buttons === null) return;
+    // Crossing it closes the menu, which would otherwise repeat the buttons
+    // or be missing them.
+    const observer = new ResizeObserver(() => {
+      if (isShown(buttons) !== actionsBeside) setOpen(false);
+    });
+    observer.observe(buttons);
+    return () => observer.disconnect();
+  }, [actionsBeside, besideButtons, mobile, open]);
   return (
     <DropdownMenu
-      onOpenChange={(open) => {
-        const buttons = besideButtons.current;
-        if (open)
-          setActionsBeside(
-            buttons !== null && getComputedStyle(buttons).display !== "none",
-          );
+      open={open}
+      onOpenChange={(next) => {
+        if (next) setActionsBeside(!mobile && isShown(besideButtons.current));
+        setOpen(next);
       }}
     >
       <DropdownMenuTrigger asChild>

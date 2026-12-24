@@ -8,7 +8,7 @@
  * adapter is unchanged. Git badges are overlaid from the existing
  * `git.subscribeStatus` subscription - that pipeline stays the one source of
  * truth - and `ignored` entries are dimmed through the tree's own ignored
- * status, never hidden; only git's own `.git` is left out. A host that does not serve the stream, or that cannot
+ * status, never hidden; only git's own `.git` folder is left out. A host that does not serve the stream, or that cannot
  * be reached, gets the panel's unavailable state.
  *
  * Filtering has its own source, because lazy coverage makes a local filter

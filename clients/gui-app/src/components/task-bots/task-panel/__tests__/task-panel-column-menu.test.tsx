@@ -152,12 +152,13 @@ vi.mock("@/components/epic-canvas/panels/epic-write-commands-dialog", () => ({
 }));
 
 vi.mock("@/components/soundtrack/soundtrack-playback-controls", async () => {
-  const { DropdownMenuGroup, DropdownMenuSeparator } =
+  const { DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator } =
     await import("@/components/ui/dropdown-menu");
   return {
     SoundtrackMenuItems: () => (
       <DropdownMenuGroup data-testid="soundtrack-menu-items">
         <DropdownMenuSeparator />
+        <DropdownMenuItem>Next track</DropdownMenuItem>
       </DropdownMenuGroup>
     ),
   };
@@ -302,6 +303,7 @@ describe("the task menu in the desktop column's header", () => {
       "Dashboard",
       "Usage",
       "Worker office",
+      "Next track",
       "Clean up worktrees",
     ]);
 

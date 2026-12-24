@@ -19,6 +19,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -600,6 +601,102 @@ describe("<NewTerminalPicker />", () => {
     fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
 
     expect(screen.getByTestId("new-terminal-picker-popover")).toBeTruthy();
+    expect(launchedCwds(tabId)).toEqual([]);
+  });
+
+  it("opens one terminal for a double click or a held Enter on the plus", () => {
+    const { tabId } = renderPanelActions();
+    const plus = screen.getByRole("button", { name: "New terminal" });
+    fireEvent.click(plus, { detail: 1 });
+    fireEvent.click(plus, { detail: 2 });
+    expect(launchedCwds(tabId)).toEqual(["/work/traycer"]);
+    // A held key's repeats would each press the button.
+    expect(fireEvent.keyDown(plus, { key: "Enter", repeat: true })).toBe(false);
+  });
+
+  it.each(["epic-terminals-panel-add", "epic-terminals-empty-add"])(
+    "hands the focus back to %s when the picker it fell back to closes",
+    async (opener) => {
+      bindingsQuery.current = {
+        data: undefined,
+        isPending: false,
+        isError: true,
+        isFetching: false,
+      };
+      const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+      renderWithClient(
+        <TooltipProvider>
+          <TerminalsPanelActions epicId="epic-1" tabId={tabId} />
+          <TerminalsPanelBody epicId="epic-1" tabId={tabId} />
+        </TooltipProvider>,
+      );
+      const plus = screen.getByTestId(opener);
+      plus.focus();
+      fireEvent.click(plus);
+      fireEvent.keyDown(screen.getByTestId("new-terminal-picker-popover"), {
+        key: "Escape",
+      });
+      await waitFor(() => {
+        expect(document.activeElement).toBe(plus);
+      });
+      expect(launchedCwds(tabId)).toEqual([]);
+    },
+  );
+
+  it("opens the picker, not a terminal, when the press's computer is another one by the time the folders are known", () => {
+    bindingsQuery.current = {
+      data: undefined,
+      isPending: true,
+      isError: false,
+      isFetching: true,
+    };
+    const { tabId, redraw } = renderPanelActions();
+    const plus = screen.getByRole("button", { name: "New terminal" });
+    plus.focus();
+    fireEvent.click(plus);
+    // The wait keeps the keyboard's place.
+    expect(document.activeElement).toBe(plus);
+
+    stubLoadedBindings();
+    act(() => {
+      useSurfaceHostSelectionStore
+        .getState()
+        .setSelection(tabSurfaceKey("new-terminal", tabId), "host-2");
+    });
+    redraw();
+    expect(launchedCwds(tabId)).toEqual([]);
+    expect(screen.getByTestId("new-terminal-picker-popover")).toBeTruthy();
+  });
+
+  it("opens nothing once the panel is gone, or once the person has left its pane", () => {
+    const waiting = () => {
+      bindingsQuery.current = {
+        data: undefined,
+        isPending: true,
+        isError: false,
+        isFetching: true,
+      };
+    };
+    waiting();
+    const { tabId } = renderPanelActions();
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    cleanup();
+    stubLoadedBindings();
+    expect(launchedCwds(tabId)).toEqual([]);
+
+    waiting();
+    const pane = (focused: boolean) => (
+      <PaneSurfaceActivityContext.Provider value={{ visible: true, focused }}>
+        <TooltipProvider>
+          <TerminalsPanelActions epicId="epic-1" tabId={tabId} />
+        </TooltipProvider>
+      </PaneSurfaceActivityContext.Provider>
+    );
+    const view = renderWithClient(pane(true));
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    view.rerender(pane(false));
+    stubLoadedBindings();
+    view.rerender(pane(true));
     expect(launchedCwds(tabId)).toEqual([]);
   });
 

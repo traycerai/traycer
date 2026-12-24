@@ -23,7 +23,7 @@ import {
 } from "@/stores/layout/layout-store";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -449,12 +449,14 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
 describe("Split with… on the active task", () => {
   afterEach(() => {
     cleanup();
+    setPhoneLayoutOnly(false);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
 
-  it("keeps the task on the left and hands the focus to the task chooser on the right", () => {
-    const ref = { kind: "epic", id: EPIC_TAB.id } as const;
+  const ref = { kind: "epic", id: EPIC_TAB.id } as const;
+
+  function openActiveTaskMenu(): void {
     useEpicCanvasStore
       .getState()
       .openEpicTabWithId(ref.id, EPIC_TAB.epicId, EPIC_TAB.name);
@@ -487,6 +489,18 @@ describe("Split with… on the active task", () => {
       </ContextMenu>,
     );
     fireEvent.contextMenu(screen.getByText("Active task"));
+  }
+
+  it("keeps its earlier name on a phone", () => {
+    setPhoneLayoutOnly(true);
+    openActiveTaskMenu();
+    expect(
+      screen.getByRole("menuitem", { name: /^Add tab to new split view/ }),
+    ).toBeTruthy();
+  });
+
+  it("keeps the task on the left and hands the focus to the task chooser on the right", () => {
+    openActiveTaskMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: /^Split with…/ }));
 
     expect(useTabsStore.getState().items).toMatchObject([

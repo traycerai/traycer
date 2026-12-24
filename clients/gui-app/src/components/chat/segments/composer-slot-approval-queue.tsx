@@ -191,6 +191,44 @@ export function ComposerSlotApprovalQueue(
                   </span>
                 </>
               ) : null}
+              <div className="ml-auto flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!canAct}
+                  onClick={() => {
+                    for (const approval of actionable) {
+                      onDecision(approval.approvalId, false);
+                    }
+                  }}
+                >
+                  <X className="size-3.5" aria-hidden />
+                  {bulkAnswerLabel(
+                    "Deny",
+                    actionable.length,
+                    actionable.length,
+                  )}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!canAct || bulkApprovable.length === 0}
+                  onClick={() => {
+                    for (const approval of bulkApprovable) {
+                      onDecision(approval.approvalId, true);
+                    }
+                  }}
+                >
+                  <Check className="size-3.5" aria-hidden />
+                  {bulkAnswerLabel(
+                    "Allow",
+                    bulkApprovable.length,
+                    actionable.length,
+                  )}
+                </Button>
+              </div>
             </>
           ) : null}
         </div>
@@ -217,39 +255,6 @@ export function ComposerSlotApprovalQueue(
           />
         ))}
       </div>
-      {showBulk ? (
-        // After the rows it answers: the widest answer comes once they are read.
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/30 pt-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={!canAct}
-            onClick={() => {
-              for (const approval of actionable) {
-                onDecision(approval.approvalId, false);
-              }
-            }}
-          >
-            <X className="size-3.5" aria-hidden />
-            {bulkAnswerLabel("Deny", actionable.length, actionable.length)}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={!canAct || bulkApprovable.length === 0}
-            onClick={() => {
-              for (const approval of bulkApprovable) {
-                onDecision(approval.approvalId, true);
-              }
-            }}
-          >
-            <Check className="size-3.5" aria-hidden />
-            {bulkAnswerLabel("Allow", bulkApprovable.length, actionable.length)}
-          </Button>
-        </div>
-      ) : null}
     </div>
   );
 }

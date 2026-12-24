@@ -12,6 +12,7 @@ import {
   mintNewEpicTerminalTile,
   type TerminalLaunchTarget,
 } from "@/components/epic-canvas/sidebar/new-terminal-tile-ref";
+import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { useNewTerminalPickerDisabled } from "@/components/epic-canvas/sidebar/use-new-terminal-picker-disabled";
 import { useNewTerminalTarget } from "@/components/epic-canvas/sidebar/use-new-terminal-target";
 import { useTabSurfaceKey } from "@/hooks/host/use-surface-host-pin";
@@ -31,7 +32,8 @@ import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff
 /**
  * Opens a terminal where the picker would by default. When there is no such
  * place, or it is a sandbox that has yet to start, the picker opens instead:
- * a sandbox costs money, which the picker says first.
+ * a sandbox costs money, which the picker says first. One press opens one
+ * terminal, and none once the person has left the pane it was made in.
  */
 export function NewTerminalButton(props: {
   readonly epicId: string;
@@ -42,6 +44,7 @@ export function NewTerminalButton(props: {
   const { epicId, tabId } = props;
   const opening = useTaskAwaitingFirstSession(epicId);
   const { disabled, readDisabled } = useNewTerminalPickerDisabled(tabId);
+  const awaitingSession = opening && !disabled;
   const pickerOpen = usePanelHeaderMenuOpen(tabId, "terminals", "create");
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
   const { openTile } = useEpicTileNavigation();
@@ -49,6 +52,12 @@ export function NewTerminalButton(props: {
   // The picker answers the same question, so opening it ends the wait.
   const launching = pressed && !pickerOpen;
   if (pressed && pickerOpen) setPressed(false);
+  const paneFocused = usePaneFocused();
+  const [focusedLastRender, setFocusedLastRender] = useState(paneFocused);
+  if (paneFocused !== focusedLastRender) {
+    setFocusedLastRender(paneFocused);
+    if (!paneFocused) setPressed(false);
+  }
   const onTarget = useCallback(
     (target: TerminalLaunchTarget) => {
       setPressed(false);
@@ -74,14 +83,22 @@ export function NewTerminalButton(props: {
         type="button"
         variant="muted"
         size={props.inline ? "sm" : "icon-sm"}
-        disabled={opening || disabled || launching}
-        retainEnabledAppearance={(opening && !disabled) || launching}
+        disabled={opening || disabled}
+        // Not disabled, which would drop the keyboard's focus.
+        aria-disabled={launching}
+        retainEnabledAppearance={awaitingSession}
         aria-label="New terminal"
         data-testid={
           props.inline ? "epic-terminals-empty-add" : "epic-terminals-panel-add"
         }
-        onClick={() => {
-          if (!readDisabled()) setPressed(true);
+        onKeyDown={(event) => {
+          // A held key is one press.
+          if (event.repeat) event.preventDefault();
+        }}
+        onClick={(event) => {
+          // So is a double click, whose second half reads `detail` 2.
+          if (event.detail > 1 || launching || readDisabled()) return;
+          setPressed(true);
         }}
       >
         {launching ? (
@@ -122,7 +139,11 @@ function DefaultTerminalLaunch(props: {
     surfaceKey,
     null,
   );
-  const waiting = pin.resolvedHostId !== null && bindingsQuery.isFetching;
+  // The computer the press was for. Another one is the person's to choose.
+  const [pressedHostId] = useState(pin.resolvedHostId);
+  const hostChanged = pin.resolvedHostId !== pressedHostId;
+  const waiting =
+    !hostChanged && pin.resolvedHostId !== null && bindingsQuery.isFetching;
   const answered = useRef(false);
   useEffect(() => {
     if (answered.current || waiting) return;
@@ -134,8 +155,8 @@ function DefaultTerminalLaunch(props: {
         useAuthStore.getState().contextMetadata?.userId ?? null,
         surfaceKey,
       ) !== null;
-    if (sandboxFirst || launchTarget === null) onNoTarget();
+    if (hostChanged || sandboxFirst || launchTarget === null) onNoTarget();
     else onTarget(launchTarget);
-  }, [launchTarget, onNoTarget, onTarget, surfaceKey, waiting]);
+  }, [hostChanged, launchTarget, onNoTarget, onTarget, surfaceKey, waiting]);
   return null;
 }

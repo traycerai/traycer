@@ -2011,6 +2011,39 @@ describe("BrowsersPanelActions", () => {
 
     expect(screen.getByText("Loading hosts…")).toBeTruthy();
   });
+
+  it("reaches its buttons by arrow while there are no hosts to list, and the search once there are", async () => {
+    const user = userEvent.setup();
+    browserHostOptionsState.hosts = [];
+    browserHostOptionsState.listsFailed = true;
+    const panel = () =>
+      wrapper(<BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />);
+    const { rerender } = render(panel());
+    screen.getByRole("button", { name: "More browser actions" }).focus();
+    await user.keyboard("{Enter}{ArrowRight}");
+
+    const follow = screen.getByRole("button", { name: /Follow task host/ });
+    const retry = screen.getByRole("button", { name: "Retry loading hosts" });
+    await waitFor(() => expect(document.activeElement).toBe(follow));
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(retry);
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(follow);
+
+    browserHostOptionsState.listsFailed = false;
+    browserHostOptionsState.hosts = [
+      hostScopeOptionFixture({
+        hostId: "host-2",
+        name: "Work Mac",
+      }),
+    ];
+    rerender(panel());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("combobox", { name: "Search hosts" }),
+      ),
+    );
+  });
 });
 
 describe("grouped catalog list", () => {

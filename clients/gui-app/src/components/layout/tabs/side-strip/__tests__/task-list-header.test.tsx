@@ -318,8 +318,13 @@ describe("the view options", () => {
 
     expect(sectionKeys()).toEqual(["mine", "others"]);
     expect(viewOptions().hasAttribute("data-grouped")).toBe(true);
+    expect(viewOptions().getAttribute("aria-label")).toBe(
+      "View options, changed",
+    );
     expect(useSideTabStripStore.getState().groupBy).toBe("ownership");
     openViewOptions();
+    expect(screen.getByRole("group", { name: "Group by" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Sort by" })).toBeTruthy();
     expect(
       screen
         .getByRole("menuitemradio", { name: "Ownership" })

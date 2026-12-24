@@ -3,6 +3,7 @@ import {
   useId,
   useRef,
   useState,
+  type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
 } from "react";
@@ -721,6 +722,14 @@ function PermissionActions(props: {
   }
   if (step === "denyNote") {
     const trimmed = note.trim();
+    // Escape leaves the note, from any of its controls, and nothing around the
+    // card sees it.
+    const leaveOnEscape = (event: KeyboardEvent<HTMLElement>): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      backToChoice("reason");
+    };
     return (
       <form
         className="flex w-full min-w-0 flex-col gap-2"
@@ -741,13 +750,7 @@ function PermissionActions(props: {
           value={note}
           disabled={session.busy}
           onChange={(event) => setNote(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key !== "Escape") return;
-            // Escape leaves the note, and nothing around the card sees it.
-            event.preventDefault();
-            event.stopPropagation();
-            backToChoice("reason");
-          }}
+          onKeyDown={leaveOnEscape}
         />
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -756,6 +759,7 @@ function PermissionActions(props: {
             variant="destructive"
             className={REQUEST_PRIMARY_TARGET}
             disabled={session.busy}
+            onKeyDown={leaveOnEscape}
           >
             Deny
             {spinner("deny")}
@@ -767,6 +771,7 @@ function PermissionActions(props: {
             className={REQUEST_END_TARGET}
             disabled={session.busy}
             onClick={() => backToChoice("reason")}
+            onKeyDown={leaveOnEscape}
           >
             Cancel
           </Button>

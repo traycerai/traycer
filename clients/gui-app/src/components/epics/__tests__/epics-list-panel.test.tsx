@@ -6152,12 +6152,14 @@ describe("<EpicsListPanel />", () => {
     ["a query", { query: "no-such-task" }, "Clear search", "query"],
     ["a filter", { labelNames: ["Review"] }, "Clear filters", "labelNames"],
   ] as const)(
-    "offers one clear button for %s that matches nothing",
+    "offers one clear button for %s that matches nothing, which keeps the chosen sort",
     async (_what, narrowed, name, field) => {
       testState.items = [];
       const search: HistorySearchState = {
         ...DEFAULT_HISTORY_SEARCH,
         ...narrowed,
+        sort: "title-asc",
+        sortExplicit: true,
         labelNames: "labelNames" in narrowed ? [...narrowed.labelNames] : [],
       };
       useHistorySearchStore.setState({ search });
@@ -6169,11 +6171,34 @@ describe("<EpicsListPanel />", () => {
       expect(clears.map((button) => button.textContent)).toEqual([name]);
 
       fireEvent.click(clears[0]);
-      expect(useHistorySearchStore.getState().search[field]).toEqual(
-        DEFAULT_HISTORY_SEARCH[field],
-      );
+      expect(useHistorySearchStore.getState().search).toMatchObject({
+        [field]: DEFAULT_HISTORY_SEARCH[field],
+        sort: "title-asc",
+        sortExplicit: true,
+      });
     },
   );
+
+  it("puts the sort back from Clear on a phone, and offers it for a sort alone", async () => {
+    testState.mobileViewport = true;
+    useHistorySearchStore.setState({
+      search: {
+        ...DEFAULT_HISTORY_SEARCH,
+        sort: "title-asc",
+        sortExplicit: true,
+      },
+    });
+
+    renderPanel("page", "/");
+    fireEvent.click(await screen.findByRole("button", { name: "Clear" }));
+
+    await waitFor(() => {
+      expect(useHistorySearchStore.getState().search).toEqual(
+        DEFAULT_HISTORY_SEARCH,
+      );
+    });
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
+  });
 
   it("keeps the chosen sort when Clear drops the search and the filters", async () => {
     const sorted: HistorySearchState = {
@@ -6193,6 +6218,9 @@ describe("<EpicsListPanel />", () => {
     });
     // Nothing is left for Clear to do; the sort goes back in its own menu.
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByRole("searchbox", { name: /^Search tasks/ }),
+    );
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Title A → Z" }));
     await user.click(

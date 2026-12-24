@@ -19,7 +19,7 @@ import type {
 /**
  * True when the turn triggered by `fromMessageId` - or any turn after it -
  * captured at least one undoable file change. Drives whether the
- * "Submit from a previous message?" modal appears when editing a message:
+ * "Send the edited message?" modal appears when editing a message:
  * the modal only matters when there are reversible edits below the edit point.
  *
  * Mirrors the host's `scopedCheckpointEvents`: checkpoint manifests are
@@ -49,7 +49,7 @@ export function hasUndoableFileEditsFromMessage(
       if (!parsed.success) return false;
       // A no-op entry (touched but net-unchanged) reverts to nothing, so it
       // must not count as a reversible edit below the edit point - otherwise
-      // the "Submit from a previous message?" modal would appear with nothing
+      // the "Send the edited message?" modal would appear with nothing
       // to undo.
       return parsed.data.entries.some(
         (entry) => entry.undoable && !isNoOpCheckpointEntry(entry),

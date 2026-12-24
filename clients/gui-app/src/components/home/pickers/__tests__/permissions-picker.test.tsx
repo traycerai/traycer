@@ -566,6 +566,40 @@ describe("<PermissionsPicker /> - opened by keyboard", () => {
     },
   );
 
+  // Full access is saved, and this provider only runs Auto: the menu shows
+  // Auto, and picking it must save it.
+  const ONLY_AUTO = {
+    value: "full_access",
+    supportedPermissionModes: ["auto"],
+  } as const;
+
+  it("takes a click on the mode it shows in place of the saved one", async () => {
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+    renderPicker({ ...ONLY_AUTO, onChange });
+    await user.click(screen.getByRole("button"));
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: /Auto/ }),
+    );
+    expect(onChange).toHaveBeenCalledExactlyOnceWith("auto");
+  });
+
+  it("takes that mode by keyboard once the person has moved, and not on the Enter after opening", async () => {
+    const onChange = vi.fn();
+    const user = await openByKeyboard({ ...ONLY_AUTO, onChange });
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+    expect(onChange).not.toHaveBeenCalled();
+
+    screen.getByRole("button").focus();
+    await user.keyboard("{Enter}");
+    await screen.findByRole("menu");
+    await user.keyboard("{ArrowDown}{Home}{Enter}");
+    expect(onChange).toHaveBeenCalledExactlyOnceWith("auto");
+  });
+
   it("opens on no mode where the host runs a removed one, and the arrows still reach the rest", async () => {
     const onChange = vi.fn();
     const user = await openByKeyboard({

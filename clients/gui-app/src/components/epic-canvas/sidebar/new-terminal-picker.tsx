@@ -15,7 +15,13 @@ import { useNewTerminalPickerDisabled } from "./use-new-terminal-picker-disabled
  * (explicit row, launch latch) starts fresh every open without an imperative
  * reset. CMD-T uses the inline opener's own fuzzy workspace sub-page.
  */
-import { useCallback, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { ChevronDown, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -76,6 +82,13 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
     open: isOpen,
     minimumWidthRem: 28,
   });
+  // The "+" and the empty panel's button open this too, when they find no
+  // place for a terminal, and the focus goes back to the one pressed. Read
+  // before the content mounts and takes it.
+  const openerRef = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    if (isOpen) openerRef.current = document.activeElement;
+  }, [isOpen]);
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
   const setIsOpen = useCallback(
     (open: boolean) => {
@@ -150,6 +163,7 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
       </PopoverTrigger>
       <NewTerminalPickerContent
         contentRef={contentRef}
+        openerRef={openerRef}
         mobile={mobile}
         geometry={geometry}
         preferredAlign={placement?.align ?? "start"}
@@ -164,6 +178,7 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
 
 function NewTerminalPickerContent({
   contentRef,
+  openerRef,
   mobile,
   geometry,
   preferredAlign,
@@ -173,6 +188,7 @@ function NewTerminalPickerContent({
   onLaunch,
 }: {
   readonly contentRef: RefObject<HTMLDivElement | null>;
+  readonly openerRef: RefObject<Element | null>;
   readonly mobile: boolean;
   readonly geometry: {
     readonly side: "left" | "right" | "bottom";
@@ -203,6 +219,13 @@ function NewTerminalPickerContent({
         if (isHostSwitcherListInteraction(event.target)) {
           event.preventDefault();
         }
+      }}
+      onCloseAutoFocus={(event) => {
+        const opener = openerRef.current;
+        if (!(opener instanceof HTMLButtonElement) || !opener.isConnected)
+          return;
+        event.preventDefault();
+        opener.focus({ preventScroll: true });
       }}
       // The workspace search focuses itself when present. While it is still
       // loading, let Radix put keyboard focus on the first available control.
