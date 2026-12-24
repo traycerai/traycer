@@ -413,10 +413,10 @@ export function subscribeTileSurfacePaintHold(
 
 /**
  * Counts `frame`, an embedded page, for the record it stands in until the
- * returned release runs. A record that holds one stays drawn while hidden
- * (`StableTileSurfaceHost`): an engine stops a page whose place is not drawn,
- * and a hidden chat's app, artifact page or video plays on. A frame outside
- * every record counts for none.
+ * returned release runs. A record that holds one does not rest while hidden
+ * (`StableTileSurfaceHost`): at rest the browser tells the page that it is out
+ * of view, and a hidden chat's app, artifact page or video plays on. A frame
+ * outside every record counts for none.
  */
 export function holdTileSurfaceLiveFrame(frame: Element): () => void {
   const instanceId = frame

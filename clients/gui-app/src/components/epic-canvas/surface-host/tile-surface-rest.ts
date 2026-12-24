@@ -11,12 +11,14 @@
  * An engine draws no fade on in content it skips, so the record would return
  * with one frame in its old colours, and a change that comes during a fade
  * would start from there. Each fade is therefore noted before the record
- * rests, set on by the time gone since whenever it is laid out again, and the
- * record is laid out once more at the end of the last. An animation without an
- * end (a spinner) goes on from where it is.
+ * rests, and set on by the time gone since: in every frame until one ends,
+ * which measures the record again, and whenever the record is laid out. An
+ * animation without an end (a spinner) goes on from where it is. `finish` of an
+ * animation arrives at its end; `transitionend` and `animationend`, which a
+ * browser sends for drawn content only, arrive when the record is back.
  *
- * Only changes ask, so a record in which nothing changes is measured once,
- * after the switch that hid it is on screen.
+ * Only changes ask, so a record in which nothing changes or fades is measured
+ * once, after the switch that hid it is on screen, and takes no frame after.
  */
 
 const CONTENT_CHANGES: MutationObserverInit = {
@@ -45,8 +47,8 @@ interface RestingRecord {
   /** Those in the record, which its own observer and animations leave out. */
   readonly shadowRoots: Set<ShadowRoot>;
   fades: ReadonlyArray<NotedFade>;
-  /** Runs at the end of the last of `fades`. */
-  fadesOver: number | undefined;
+  /** The next frame that sets `fades` on, while there are any. */
+  fadesFrame: number;
 }
 
 const restingRecords = new Map<Element, RestingRecord>();
@@ -128,20 +130,37 @@ function noteFades(record: RestingRecord): void {
       endTime: Number(animation.effect?.getComputedTiming().endTime),
       notedAt: pageTime(),
     }));
-  window.clearTimeout(record.fadesOver);
-  if (record.fades.length === 0) return;
-  record.fadesOver = window.setTimeout(
-    () => askForMeasuringFrame(record),
-    Math.max(...record.fades.map(({ time, endTime }) => endTime - time)),
-  );
+  cancelAnimationFrame(record.fadesFrame);
+  if (record.fades.length > 0) setFadesOnInNextFrame(record);
+}
+
+/**
+ * Lays nothing out. It is for a part of the app that reads a size in the record
+ * in the instant something there changes: that read has the engine style the
+ * change, and a fade that turns back does so from where it stands.
+ */
+function setFadesOnInNextFrame(record: RestingRecord): void {
+  record.fadesFrame = requestAnimationFrame(() => {
+    if (record.fades.some((fade) => timeReached(fade) >= fade.endTime)) {
+      askForMeasuringFrame(record);
+      return;
+    }
+    setFadesOn(record);
+    setFadesOnInNextFrame(record);
+  });
+}
+
+function timeReached({ time, notedAt }: NotedFade): number {
+  return time + pageTime() - notedAt;
 }
 
 /** Sets each noted fade to where it would be had the record been drawn. */
 function setFadesOn(record: RestingRecord): void {
-  for (const { animation, time, endTime, notedAt } of record.fades) {
+  for (const fade of record.fades) {
+    const { animation, endTime } = fade;
     // A fade that was dropped since has no time, and stays dropped.
     if (animation.currentTime === null) continue;
-    const reached = time + pageTime() - notedAt;
+    const reached = timeReached(fade);
     if (reached >= endTime) {
       animation.finish();
       continue;
@@ -153,7 +172,6 @@ function setFadesOn(record: RestingRecord): void {
     animation.effect?.getComputedTiming();
     animation.currentTime = reached;
   }
-  record.fades = [];
 }
 
 function pageTime(): number {
@@ -242,7 +260,7 @@ export function restTileSurface(element: HTMLElement): () => void {
     element,
     shadowRoots: new Set(),
     fades: [],
-    fadesOver: undefined,
+    fadesFrame: 0,
   };
   let stopWatching = (): void => undefined;
   let frame = requestAnimationFrame(() => {
@@ -259,7 +277,7 @@ export function restTileSurface(element: HTMLElement): () => void {
     restingRecords.delete(element);
     asked.delete(record);
     laidOut.delete(record);
-    window.clearTimeout(record.fadesOver);
+    cancelAnimationFrame(record.fadesFrame);
     setFadesOn(record);
     element.style.removeProperty("content-visibility");
   };

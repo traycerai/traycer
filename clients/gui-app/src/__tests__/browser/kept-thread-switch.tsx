@@ -1063,12 +1063,18 @@ const LATE_PATCH = buildSnapshotUnifiedPatch({
   ignoreWhitespace: false,
 });
 
-/** A page that counts in `#count` by a timer, for as long as it runs. */
+/**
+ * A page that counts in `#count` by a timer, for as long as it runs, and keeps
+ * there whether the browser last told it that the number is in view.
+ */
 const LATE_PAGE = `<main><p id="count">0</p></main><script>
   const counted = document.getElementById("count");
   setInterval(() => {
     counted.textContent = String(Number(counted.textContent) + 1);
   }, 20);
+  new IntersectionObserver((entries) => {
+    counted.dataset.inView = String(entries.at(-1).isIntersecting);
+  }).observe(counted);
 </script>`;
 
 /**

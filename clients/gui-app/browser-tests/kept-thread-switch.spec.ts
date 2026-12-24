@@ -571,6 +571,7 @@ for (const { when, leave } of [
     leave: async (page: Page) => {
       await page.evaluate(() => window.__switchProbe.deliverLateContent());
       await expect(countIn(page)).not.toHaveText("0");
+      await expect(countIn(page)).toHaveAttribute("data-in-view", "true");
       await clickSwitch(page, "short");
     },
   },
@@ -583,7 +584,9 @@ for (const { when, leave } of [
     },
   },
 ]) {
-  test(`a page ${when} runs on there`, async ({ page }) => {
+  test(`a page ${when} runs on there, and is not told that it left the view`, async ({
+    page,
+  }) => {
     await open(page, false);
     await switchTo(page, "long");
     await putLateContent(page, "page");
@@ -593,6 +596,8 @@ for (const { when, leave } of [
       Number(await countIn(page).textContent());
     const before = await count();
     await expect.poll(count).toBeGreaterThan(before + STILL_FRAMES);
+    // A player pauses when it is told so.
+    expect(await countIn(page).getAttribute("data-in-view")).not.toBe("false");
   });
 }
 

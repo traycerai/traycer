@@ -665,7 +665,7 @@ describe("StableTileSurfaceHost presentation contract (design-review F1)", () =>
     expect(record.hasAttribute("inert")).toBe(true);
   });
 
-  it("keeps a hidden record drawn while it holds a live frame, also one that arrives there", () => {
+  it("does not rest a hidden record while it holds a live frame, also one that arrives there", () => {
     const { record, frame } = mountChatWithFrame();
     const releaseFirst = holdTileSurfaceLiveFrame(frame);
     publishChat(false, false);

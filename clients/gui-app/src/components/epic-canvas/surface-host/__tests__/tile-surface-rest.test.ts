@@ -58,9 +58,9 @@ async function changed(target: Node, change: () => void): Promise<void> {
   await heard;
 }
 
-it("measures a record once, in the frame after the switch, and a still one no more", () => {
+it("measures a record once, in the frame after the switch, and takes no frame for a still one after", () => {
   settle();
-  expect([frame(), frame(), frame()]).toEqual([false, false, false]);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("measures it once for each change in it", async () => {
@@ -162,7 +162,9 @@ function animate(tree: Element | ShadowRoot, endTime: number): Fade {
       fade.playState = "finished";
     },
   });
-  Object.defineProperty(tree, "getAnimations", { value: () => [animation] });
+  Object.defineProperty(tree, "getAnimations", {
+    value: () => (fade.currentTime === null ? [] : [animation]),
+  });
   return fade;
 }
 
@@ -184,6 +186,31 @@ it.each(["the record", "a shadow root in it"])(
     expect(fade).toMatchObject({ currentTime: 300, playState: "finished" });
   },
 );
+
+it("sets a fade on in every frame, with no layout, until it ends", () => {
+  const fade = animate(record, 300);
+  settle();
+  const atRest = Number(fade.currentTime) - performance.now();
+  for (let i = 0; i < 5; i += 1) {
+    expect(frame()).toBe(false);
+    expect(fade.currentTime).toBe(atRest + performance.now());
+  }
+  vi.advanceTimersByTime(300);
+  expect([frame(), frame()]).toEqual([true, false]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("takes no frame more once a fading part of the record is gone", async () => {
+  const fade = animate(record, 300);
+  settle();
+  expect(vi.getTimerCount()).toBe(1);
+  await changed(record, () => {
+    record.querySelector("p")?.remove();
+    fade.currentTime = null;
+  });
+  expect(frame()).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 it("sets a fade on when the record is shown, and asks for no frame at its end", () => {
   const fade = animate(record, 300);

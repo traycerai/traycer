@@ -38,6 +38,11 @@ const BOX = '[data-chat-composer] [contenteditable="true"]';
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
 /** Subpixel layout only: two layouts of one box can round a top differently. */
 const HELD_PX = 1;
+/**
+ * The caret leaves one task's message box for the other's, which restyles both
+ * boxes however a task is hidden.
+ */
+const RESTYLED_BY_THE_CARET = 60;
 
 interface Task {
   /** The number the task's tab answers to. */
@@ -524,31 +529,50 @@ test("a task whose message box gained a queued message while hidden comes back a
 });
 
 test("a switch between two tasks made on the Start Page restyles next to nothing in their chats", async () => {
-  // The bubble under the pointer restyles as a whole whenever the pointer
-  // enters or leaves it, also without a switch.
-  await page.mouse.move(0, 0);
-  await nextFrames(page, 20);
+  await movePointer(0, 0);
   const [inSecond, inFirst] = await restyledInChats();
-  expect(inSecond).toBeLessThan(RESTYLED_IN_CHATS);
-  expect(inFirst).toBeLessThan(RESTYLED_IN_CHATS);
+  expect(inSecond).toBeLessThan(RESTYLED_IN_CHATS + RESTYLED_BY_THE_CARET);
+  expect(inFirst).toBeLessThan(RESTYLED_IN_CHATS + RESTYLED_BY_THE_CARET);
 });
 
-test("with the pointer on a bubble a switch restyles that bubble, and next to nothing else in the chats", async () => {
+test("with the pointer on a bubble a switch restyles what the pointer alone does, and next to nothing else in the chats", async () => {
   const { x, y, width, height } = await boxOf(first.scroller);
-  await page.mouse.move(x + width / 3, y + height / 2);
-  await nextFrames(page, 20);
-  const underPointer = async (task: Task): Promise<number> => {
+  const onBubble = [x + width / 3, y + height / 2] as const;
+  const pointerAlone = async (
+    task: Task,
+  ): Promise<{ readonly leaves: number; readonly enters: number }> => {
     await show(task);
-    const bubble = task.record.locator("[data-courier-bubble]:hover");
-    await expect(bubble).toHaveCount(1);
-    return bubble.locator("*").count();
+    await movePointer(...onBubble);
+    await expect(
+      task.record.locator("[data-courier-bubble]:hover"),
+    ).toHaveCount(1);
+    return {
+      leaves: await restyledDuring(keys, () => movePointer(0, 0)),
+      enters: await restyledDuring(keys, () => movePointer(...onBubble)),
+    };
   };
-  const bubbleInSecond = await underPointer(second);
-  const bubbleInFirst = await underPointer(first);
-  const [inSecond, inFirst] = await restyledInChats();
-  expect(inSecond).toBeLessThan(bubbleInSecond + RESTYLED_IN_CHATS);
-  expect(inFirst).toBeLessThan(bubbleInFirst + RESTYLED_IN_CHATS);
+  const inTheSecond = await pointerAlone(second);
+  const inTheFirst = await pointerAlone(first);
+  const [toSecond, toFirst] = await restyledInChats();
+  expect(toSecond).toBeLessThan(
+    inTheFirst.leaves +
+      inTheSecond.enters +
+      RESTYLED_IN_CHATS +
+      RESTYLED_BY_THE_CARET,
+  );
+  expect(toFirst).toBeLessThan(
+    inTheSecond.leaves +
+      inTheFirst.enters +
+      RESTYLED_IN_CHATS +
+      RESTYLED_BY_THE_CARET,
+  );
 });
+
+/** Moves the pointer there and waits until what it changed has been painted. */
+async function movePointer(x: number, y: number): Promise<void> {
+  await page.mouse.move(x, y);
+  await nextFrames(page, 30);
+}
 
 /** What a switch to the second task and one back restyle inside the two chats. */
 async function restyledInChats(): Promise<readonly [number, number]> {

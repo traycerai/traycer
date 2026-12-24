@@ -40,9 +40,10 @@
  *   class changes on a record that goes to rest or returns: a rule that names
  *   an ancestor's class would restyle the transcript under it.
  * - A record that holds a live frame, and every record in the phone app, is
- *   `inert` and `invisible` instead. An engine stops a page in a frame it does
- *   not draw, and a hidden chat's app or video plays on; and the phones'
- *   engines are not known to keep focus, taps and scroll through a rest.
+ *   `inert` and `invisible` instead. A page in content the browser skips is
+ *   told that it is out of view, and an app or a player that pauses on that
+ *   would stop with its chat; and the phones' engines are not known to keep
+ *   focus, taps and scroll through a rest.
  *
  * The explicit focus-relinquishment protocol (`runPresentationLossBlur`) is
  * the "presentation-loss blur" - neither way of hiding reliably makes a
