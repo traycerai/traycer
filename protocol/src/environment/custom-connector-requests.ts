@@ -44,8 +44,12 @@ export const customConnectorKeyHeaderSchema = lazySchema(() =>
  * `customHeaderChanges` on a patch. `rename` moves a saved value to another
  * name, because the form never holds the value. The key's own header is not
  * one of these: only `keyHeader` names it.
- * Names compare without case, and a name in `set` takes the place of the saved
- * header of that name.
+ *
+ * `remove` and every `from` name the headers as they were saved, whatever else
+ * the patch changes. First each header in `remove` goes, then all renames
+ * happen at once, so two headers may swap names or one may take a removed
+ * one's name. `set` comes last: its names are the new ones, and a value in it
+ * takes the place of the header of that name. Names compare without case.
  */
 export const customHeaderChangesSchema = lazySchema(() =>
   z.strictObject({
@@ -102,7 +106,11 @@ export const customConnectorSignInAnswerSchema = lazySchema(() =>
     signIn: customConnectorSignInSchema,
     /** Null for the default header, and without a key. */
     keyHeader: z.string().min(1).nullable(),
-    /** The key. `owned` is one typed into the form, not a saved secret. */
+    /**
+     * The key. `owned` is one typed into the form, not a saved secret. Null
+     * beside `signIn: "key"` is a key that is still in the connector's own row:
+     * a patch keeps it as it keeps any other, but no check can try it.
+     */
     secret: z
       .strictObject({
         id: z.uuid(),
