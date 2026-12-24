@@ -15,8 +15,9 @@ import "@/index.css";
 
 /**
  * The boxes whose cursor stops blinking in a window left untouched, side by
- * side: the real message box, a CodeMirror editor, which draws a cursor of its
- * own, and a terminal drawn by the patched canvas add-on.
+ * side: the real message box, the two plain text boxes, a CodeMirror editor,
+ * which draws a cursor of its own, and a terminal drawn by the patched canvas
+ * add-on.
  * `browser-tests/caret-rests.spec.ts` moves the page's clock.
  */
 interface ProbeWindow extends Window {
@@ -85,6 +86,8 @@ export function Fixture() {
           onEditorReady={null}
         />
       </div>
+      <input aria-label="One line" defaultValue="a line" />
+      <textarea aria-label="Several lines" defaultValue="some lines" />
       <div className="h-40">
         <MarkdownEditPreview
           value={text}

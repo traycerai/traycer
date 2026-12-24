@@ -12,7 +12,11 @@ interface CaretRestsProbe {
     readonly isReady: () => boolean;
     readonly insertDictatedText: (text: string) => void;
   } | null;
-  readonly terminal: { readonly write: (data: string) => void } | null;
+  readonly terminal: {
+    readonly write: (data: string) => void;
+    readonly focus: () => void;
+    readonly blur: () => void;
+  } | null;
 }
 
 declare global {
@@ -79,6 +83,35 @@ test.describe("the message box", () => {
   }
 });
 
+for (const name of ["One line", "Several lines"]) {
+  test(`the caret of the plain text box "${name}" rests`, async ({ page }) => {
+    await open(page);
+    const box = page.getByRole("textbox", { name });
+    // The engine reports the caret a click placed in a task of its own. Coming
+    // after the clock has moved on, that report would be a new touch.
+    const caret = await box.evaluateHandle((element) => {
+      const report = { arrived: false };
+      element.ownerDocument.addEventListener(
+        "selectionchange",
+        () => {
+          report.arrived = true;
+        },
+        { once: true },
+      );
+      return report;
+    });
+    await box.click();
+    await expect
+      .poll(() => caret.evaluate(({ arrived }) => arrived))
+      .toBe(true);
+
+    await pass(page, ALMOST_FIVE_MINUTES);
+    expect(await styleOf(box, "caret-animation")).toBe("auto");
+    await pass(page, 1_000);
+    expect(await styleOf(box, "caret-animation")).toBe("manual");
+  });
+}
+
 test("a CodeMirror editor's own cursor rests, and blinks again at a key", async ({
   page,
 }) => {
@@ -143,11 +176,13 @@ test.describe("a terminal", () => {
         page.evaluate(() => window.__caretRests?.terminal?.write("done ")),
     },
     {
-      by: "a return from another box",
-      act: async (page: Page) => {
-        await page.getByRole("textbox", { name: "Document" }).click();
-        await page.getByTestId("terminal").click();
-      },
+      // No key and no press reaches the page: the focus alone counts.
+      by: "a return from another app",
+      act: (page: Page) =>
+        page.evaluate(() => {
+          window.__caretRests?.terminal?.blur();
+          window.__caretRests?.terminal?.focus();
+        }),
     },
   ]) {
     test(`rests, and blinks again at ${touch.by}`, async ({ page }) => {
@@ -157,4 +192,37 @@ test.describe("a terminal", () => {
       expect(blinks(await paintedOverTime(page))).toBe(true);
     });
   }
+
+  /** How often its cursor is painted or wiped while a minute passes. */
+  async function drawsInAMinute(page: Page): Promise<number> {
+    const draws = await page
+      .locator("canvas.xterm-cursor-layer")
+      .evaluateHandle((canvas: HTMLCanvasElement) => {
+        const count = { calls: 0 };
+        const context = canvas.getContext("2d");
+        if (context === null)
+          throw new Error("The cursor layer has no context");
+        const wipe = context.clearRect.bind(context);
+        context.clearRect = (x, y, width, height) => {
+          count.calls += 1;
+          wipe(x, y, width, height);
+        };
+        return count;
+      });
+    await page.clock.runFor(60_000);
+    return draws.evaluate(({ calls }) => calls);
+  }
+
+  test("left at rest, is not drawn again by typing in another box", async ({
+    page,
+  }) => {
+    await openAtRest(page);
+    await page.getByRole("textbox", { name: "Document" }).click();
+    await page.keyboard.type("hello");
+    await page.clock.runFor(TERMINAL_BLINK_MS);
+    expect(await drawsInAMinute(page)).toBe(0);
+
+    await page.getByTestId("terminal").click();
+    expect(await drawsInAMinute(page)).toBeGreaterThan(0);
+  });
 });
