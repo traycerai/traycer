@@ -24,9 +24,13 @@ import {
 } from "@traycer/protocol/host/factory-dashboard/dashboard-tabs";
 import {
   DEFAULT_FACTORY_DASHBOARD_WIDGETS,
+  FACTORY_DASHBOARD_WIDGETS_MAX,
   type FactoryWidget,
 } from "@traycer/protocol/host/factory-dashboard/widgets";
-import type { FactoryWidgetV2 } from "@traycer/protocol/host/factory-dashboard/widgets-v2";
+import {
+  factoryWidgetV2FromV1,
+  type FactoryWidgetV2,
+} from "@traycer/protocol/host/factory-dashboard/widgets-v2";
 import {
   hostWorkItemsReadResponseSchemaV11,
   type HostWorkItemsListRequest,
@@ -209,6 +213,130 @@ describe("host.factory.dashboard.get: a @1 client on a @2 host", () => {
         retitled,
       ],
       overriddenWidgetIds: shown.map((widget) => widget.widgetId),
+    });
+  });
+
+  it("reads a layout saved before tabs as it read then, though Work resolves to more than 28", () => {
+    // Today's row: every default the new Work tab lacks hidden, and 16 added.
+    const workIds = new Set(
+      defaultTab("work").inherited.map((widget) => widget.widgetId),
+    );
+    const retired = DEFAULT_FACTORY_DASHBOARD_WIDGETS.filter(
+      (widget) => !workIds.has(widget.widgetId),
+    ).map((widget) => ({
+      ...widget,
+      layout: { ...widget.layout, hidden: true },
+    }));
+    const added = Array.from({ length: 16 }, (_, index) => ({
+      ...defaultWidgetV1("firstDeliveries"),
+      widgetId: `added${String(index).padStart(2, "0")}`,
+      layout: { order: 200 + index, span: 2 as const, hidden: false },
+    }));
+    const saved: Record<string, FactoryWidget> = Object.fromEntries(
+      [...retired, ...added].map((widget) => [widget.widgetId, widget]),
+    );
+    const overriddenWidgetIds = Object.keys(saved).sort();
+    const today: FactoryDashboardConfig = {
+      ...UNCHANGED_V1,
+      version: 5,
+      overrides: { widgets: saved },
+      effective: [
+        ...DEFAULT_FACTORY_DASHBOARD_WIDGETS.map((widget) =>
+          Object.hasOwn(saved, widget.widgetId)
+            ? saved[widget.widgetId]
+            : widget,
+        ),
+        ...added,
+      ].sort((a, b) => a.layout.order - b.layout.order),
+      overriddenWidgetIds,
+    };
+    const inherited = defaultTab("work").inherited;
+    const work: FactoryDashboardTab = {
+      ...defaultTab("work"),
+      version: 5,
+      overrides: {
+        widgets: Object.fromEntries(
+          Object.entries(saved).map(([widgetId, widget]) => [
+            widgetId,
+            factoryWidgetV2FromV1(widget),
+          ]),
+        ),
+      },
+      effective: [
+        ...inherited,
+        ...[...retired, ...added].map(factoryWidgetV2FromV1),
+      ],
+      overriddenWidgetIds,
+    };
+    expect(work.effective.length).toBeGreaterThan(
+      FACTORY_DASHBOARD_WIDGETS_MAX,
+    );
+
+    const answer = factoryDashboardSchemaV2.parse(dashboardWith([work]));
+
+    expect(
+      hostFactoryDashboardGetDowngradeV20ToV10.downgradeResponse(answer),
+    ).toEqual({ ok: true, value: factoryDashboardConfigSchema.parse(today) });
+  });
+
+  it("breaks a tie in layout order by widget id, for what fits and for its place", () => {
+    // Seventeen added charts at one place, saved last to first: sixteen fit.
+    const added = Array.from({ length: 17 }, (_, index) => ({
+      ...defaultWidget("work", "firstDeliveries", "work"),
+      widgetId: `added${String(16 - index).padStart(2, "0")}`,
+      layout: { order: 500, span: 1 as const, hidden: false },
+    }));
+    const work: FactoryDashboardTab = {
+      ...defaultTab("work"),
+      overrides: {
+        widgets: Object.fromEntries(
+          added.map((widget) => [widget.widgetId, widget]),
+        ),
+      },
+      overriddenWidgetIds: added.map((widget) => widget.widgetId),
+    };
+
+    const answer = downgraded(
+      hostFactoryDashboardGetDowngradeV20ToV10.downgradeResponse(
+        dashboardWith([work]),
+      ),
+    );
+
+    const kept = [...added]
+      .sort((a, b) => a.widgetId.localeCompare(b.widgetId))
+      .slice(0, 16);
+    expect(answer.effective).toEqual([
+      ...DEFAULT_FACTORY_DASHBOARD_WIDGETS,
+      ...kept,
+    ]);
+  });
+
+  it("shows a list by delivery under @1's own title, and a list by update under its own", () => {
+    const byDelivery = {
+      ...defaultWidget("work", "recentWork", "items"),
+      title: "Delivered this week",
+    };
+    const byUpdate = {
+      ...byDelivery,
+      widgetId: "touched",
+      title: "Touched lately",
+      query: { ...byDelivery.query, sortBy: "updated" as const },
+    };
+    const work: FactoryDashboardTab = {
+      ...defaultTab("work"),
+      overrides: { widgets: { recentWork: byDelivery, touched: byUpdate } },
+      overriddenWidgetIds: ["recentWork", "touched"],
+    };
+
+    const answer = downgraded(
+      hostFactoryDashboardGetDowngradeV20ToV10.downgradeResponse(
+        dashboardWith([work]),
+      ),
+    );
+
+    expect(answer.overrides.widgets).toMatchObject({
+      recentWork: { title: null },
+      touched: { title: "Touched lately" },
     });
   });
 

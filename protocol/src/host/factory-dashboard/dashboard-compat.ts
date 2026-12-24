@@ -105,8 +105,11 @@ export function factoryDashboardV2FromV1(
   };
 }
 
+/** Layout order, ties by widget id, as the ledger resolves `@1`. */
 function byLayoutOrder(a: FactoryWidget, b: FactoryWidget): number {
-  return a.layout.order - b.layout.order;
+  return (
+    a.layout.order - b.layout.order || a.widgetId.localeCompare(b.widgetId)
+  );
 }
 
 /**
