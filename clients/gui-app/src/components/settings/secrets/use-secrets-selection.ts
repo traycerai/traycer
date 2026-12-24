@@ -73,9 +73,9 @@ export interface SecretsSelection {
  * confirmation end with it.
  *
  * Every row drawn from the list says itself whether it can be removed and at
- * which version, since only it knows its own writes. So a secret can be
- * confirmed only after this list has named it, which is what lets a lost
- * answer be settled by the list (`removedIn`).
+ * which version, since only it knows its own writes. So only a secret this
+ * list has named can be confirmed, and one that leaves the selection because
+ * the list no longer names it was there before.
  */
 export function useSecretsSelection(props: {
   readonly client: HostClient<HostRpcRegistry>;

@@ -4,11 +4,9 @@ import {
   type SecretRemoveResult,
   type SecretRemoveTarget,
 } from "@traycer-clients/shared/environment/configuration-secrets-broker";
-import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   REMOVE_FAILED,
-  removedIn,
   secretRemoveErrorLine,
 } from "@/components/settings/secrets/use-secret-row-actions";
 import {
@@ -22,7 +20,6 @@ import {
   useSecretsMayWriteNow,
   type SecretAccessFields,
 } from "@/hooks/environment/team/use-environment-secret-access";
-import { useSecretsListNow } from "@/hooks/environment/team/use-secrets-query";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
@@ -31,7 +28,6 @@ import {
   environmentCloudHostError,
   mayHaveLanded,
 } from "@/lib/environment/environment-cloud-calls";
-import { askSecretsList } from "@/lib/environment/secrets-list-asks";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { settingsDetailsMutationKeys } from "@/lib/query-keys/settings-details-query-keys";
 import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-copy";
@@ -51,7 +47,10 @@ export interface SecretsRemoval {
   readonly secrets: readonly SecretToRemove[];
 }
 
-/** By secret: null once it was removed, else the line that says why not. */
+/**
+ * By secret: null once the server said it is removed, else the line that says
+ * why not, for as long as the list still names the secret.
+ */
 export type SecretsRemoveLines = ReadonlyMap<string, string | null>;
 
 function lineOf(result: SecretRemoveResult): string | null {
@@ -79,11 +78,13 @@ function failureLine(error: unknown, name: string): string {
 
 /**
  * Removes the confirmed secrets, `max` to a request and one request after
- * another. Each request asks again, just before it is sent, whether this
- * viewer may still change keys, and stands on its own: one that fails leaves
- * its own secrets with why, and the next is still sent. A lost answer is
- * settled by the list, as one Remove's is. The mutation settles once the list
- * has been read again, so a removed secret's row is gone by then.
+ * another, each sent once the list has been read again after the one before.
+ * Each request asks again, just before it is sent, whether this viewer may
+ * still change keys, and stands on its own: one that fails leaves its own
+ * secrets with why, and the next is still sent. A lost answer reads the list
+ * too, and calls nothing removed: its secrets are left with why, and the
+ * selection keeps only those the list still names. By the time the mutation
+ * settles, a removed secret's row is gone.
  */
 export function useSecretsRemove(): UseMutationResult<
   SecretsRemoveLines,
@@ -93,31 +94,12 @@ export function useSecretsRemove(): UseMutationResult<
   const press = useCloudSavePress();
   const queryClient = useQueryClient();
   const mayWriteNow = useSecretsMayWriteNow();
-  const listNow = useSecretsListNow();
   const handOver = useEnvironmentHandOver();
 
-  const settleLost = async (
-    cloud: EnvironmentCloud,
-    environmentId: string,
-    error: unknown,
-    secrets: readonly SecretToRemove[],
-  ): Promise<SecretsRemoveLines> => {
-    const list =
-      (await listNow.readNow(environmentId, () =>
-        askSecretsList(cloud, environmentId),
-      )) ?? listNow.lastRead(environmentId);
-    void invalidateEnvironmentReads(queryClient, [
-      "environment.secrets.versions",
-    ]);
+  const readAgain = async (environmentId: string): Promise<void> => {
+    const read = invalidateEnvironmentReads(queryClient, SECRET_READS);
     void handOver(environmentId).catch(ignoreError);
-    return new Map(
-      secrets.map(({ secretId, name }) => [
-        secretId,
-        list !== null && removedIn(list, secretId)
-          ? null
-          : failureLine(error, name),
-      ]),
-    );
+    await read;
   };
 
   return usePressCapturedMutation<
@@ -138,28 +120,31 @@ export function useSecretsRemove(): UseMutationResult<
             throw hostClientUnavailableError("environment.secrets.destroy");
           }
           const lines = new Map<string, string | null>();
-          let listRead: Promise<void> = Promise.resolve();
-          for (let sent = 0; sent < secrets.length; sent += max) {
-            const batch = secrets.slice(sent, sent + max);
+          const removeBatch = async (
+            batch: readonly SecretToRemove[],
+          ): Promise<void> => {
             try {
               if (!mayWriteNow(environmentId)) throw new Error(REMOVE_FAILED);
               const results = await removeSecrets(cloud, environmentId, batch);
-              listRead = invalidateEnvironmentReads(queryClient, SECRET_READS);
-              void handOver(environmentId).catch(ignoreError);
               for (const result of results) {
                 lines.set(result.secretId, lineOf(result));
               }
             } catch (error) {
-              const settled = mayHaveLanded(error)
-                ? await settleLost(cloud, environmentId, error, batch)
-                : batch.map(
-                    ({ secretId, name }) =>
-                      [secretId, failureLine(error, name)] as const,
-                  );
-              for (const [secretId, line] of settled) lines.set(secretId, line);
+              for (const { secretId, name } of batch) {
+                lines.set(secretId, failureLine(error, name));
+              }
+              if (!mayHaveLanded(error)) return;
             }
-          }
-          await listRead;
+            await readAgain(environmentId);
+          };
+          const batches = Array.from(
+            { length: Math.ceil(secrets.length / max) },
+            (_, index) => secrets.slice(index * max, (index + 1) * max),
+          );
+          await batches.reduce(
+            (before, batch) => before.then(() => removeBatch(batch)),
+            Promise.resolve(),
+          );
           return lines;
         },
       ),

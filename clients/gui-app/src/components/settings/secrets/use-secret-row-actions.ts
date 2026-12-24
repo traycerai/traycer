@@ -70,12 +70,7 @@ export function useSecretVersions(props: SecretRowTarget) {
 
 export const REMOVE_FAILED = "That didn't go through.";
 
-/**
- * Whether `list` shows the secret removed. Only for a secret the page has
- * drawn from this list or an earlier one: a list that never named it says
- * nothing.
- */
-export function removedIn(list: SecretsList, secretId: string): boolean {
+function removedIn(list: SecretsList, secretId: string): boolean {
   return (
     list.removed.some((removed) => removed.id === secretId) ||
     !list.secrets.some((secret) => secret.secretId === secretId)

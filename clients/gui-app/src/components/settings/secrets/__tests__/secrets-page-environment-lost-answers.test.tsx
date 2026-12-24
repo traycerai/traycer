@@ -19,6 +19,7 @@ import {
   holdClock,
   holdLists,
   host,
+  liveNames,
   loseAdd,
   loseAnswer,
   loseRemove,
@@ -160,12 +161,6 @@ describe("an Add whose answer is lost", () => {
     expect(cached).not.toContain(TYPED_SECRET);
   });
 });
-
-function liveNames(): Array<string | null> {
-  return screen
-    .queryAllByTestId("secret-environment-row")
-    .map((row) => row.getAttribute("data-secret-name"));
-}
 
 /** Draws STRIPE_KEY and OTHER_KEY, each with its Remove panel open. */
 async function openBothRemoves(): Promise<

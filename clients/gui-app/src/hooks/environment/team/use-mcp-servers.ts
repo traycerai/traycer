@@ -362,12 +362,13 @@ export function useSecretMcpServerNames(
     poll: false,
   });
   if (!enabled || environmentId === null) return NO_SERVER_NAMES;
+  const ids = new Set(secretIds);
   return (servers.data ?? [])
     .filter(
       (server) =>
         server.credential.kind === "secret" &&
         server.credential.secretId !== null &&
-        secretIds.includes(server.credential.secretId),
+        ids.has(server.credential.secretId),
     )
     .map((server) => server.name);
 }

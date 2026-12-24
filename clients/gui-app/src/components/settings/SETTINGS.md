@@ -1367,8 +1367,8 @@ confirm STRIPE_KEY was saved. Try again." Any other change left unanswered reads
 "Couldn't confirm this change. Try again.", and a check that changes nothing
 "Couldn't check. Try again."
 
-**Removing several secrets.** Where the environment takes keys by name and
-value and its capabilities answer `bulkRemove` (asked with
+**Removing several secrets.** Where the environment takes keys by name and value
+and its capabilities answer `bulkRemove` (asked with
 `include=enabled,bulk_remove`), a person who may change keys selects rows and
 removes them together (`secrets/use-secrets-selection.ts`,
 `secrets/use-secrets-remove.ts`). Anywhere else the page draws no box. A row's
@@ -1380,12 +1380,14 @@ own: it drops keys the list no longer names, survives a failed read, and ends
 with the right to change keys. One confirmation names the keys under the cost of
 each type, and the connectors that use any; what it names and the versions it
 sends are fixed as it opens. It sends `POST …/secrets/remove`, at most
-`bulkRemove.max` keys to a request, one request after another. A removed key
-leaves with the list's next answer. One that stays is selected again with why
-under its row: "Not removed: its value changed.", or what its own Remove would
-say. A lost answer is settled by the list as one Remove's is, which holds only
-because every row a person can select was drawn from that list. Focus goes from
-the bar to Select all, else to the first row left.
+`bulkRemove.max` keys to a request, the next only once the list has been read
+after the one before. A removed key leaves with that read. One that stays is
+selected again with why under its row: "Not removed: its value changed.", or
+what its own Remove would say. A lost answer reads the list too: a key it still
+names reads "Couldn't confirm STRIPE_KEY was removed. Try again.", and one gone
+from it leaves the selection. Only a row the list drew can be selected, so a key
+is never taken for removed by a list that never named it. Focus goes from the
+bar to Select all, else to the first row left.
 
 **Environment ▸ Retrospective sheet and Stop using Personal.** On a 1.1
 host, Overview shows `Shared by an earlier version` / `This computer stopped

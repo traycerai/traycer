@@ -10,6 +10,8 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 // Whether a computer serves the app: a write's hand-over reaches its host.
 const servingComputer = vi.hoisted(() => ({ serves: false }));
+/** Who is signed in, as the page's reads name the viewer. */
+const viewer = vi.hoisted(() => ({ id: "user-me" }));
 vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
   const { mockLocalHostEntry } =
     await import("@traycer-clients/shared/host-client/mock/mock-host-directory");
@@ -27,7 +29,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
   >()),
-  useCloudChatViewerId: () => "user-me",
+  useCloudChatViewerId: () => viewer.id,
 }));
 
 vi.mock(
@@ -60,13 +62,18 @@ import type {
   EnvironmentSecretsListResponseV12,
   SecretVersion,
 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
+import type {
+  SecretRemoveResult,
+  SecretRemoveTarget,
+  SecretsCapabilitiesAnswer,
+} from "@traycer-clients/shared/environment/configuration-secrets-broker";
 import {
   sandboxSecretAccessPutRequestSchema,
   sandboxSecretValueCreateRequestSchema,
   type SandboxSecretAccessPutRequest,
   type SandboxSecretDelivery,
   type SandboxSecretValueCreateRequest,
-  type SandboxSecretsCapabilitiesResponse,
 } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import type {
   ConfigurationRole,
@@ -123,6 +130,7 @@ export const BASE_PATH = `/api/v3/environments/${ENV}/secrets`;
 export const LIST_KEY = `GET ${BASE_PATH}`;
 export const CAPABILITIES_KEY = `GET ${BASE_PATH}/capabilities`;
 export const CREATE_KEY = `POST ${BASE_PATH}/values`;
+export const REMOVE_KEY = `POST ${BASE_PATH}/remove`;
 export const accessPutKey = (secretId: string): string =>
   `PUT ${BASE_PATH}/${secretId}/access`;
 export const ACCESS_LIST_KEY_HEAD = "settings-secrets-access-list";
@@ -163,7 +171,13 @@ interface StaleAnswer {
 export interface HarnessState {
   /** The server trims the list as asked; off, it is an older server. */
   trimsList: boolean;
-  capabilities: SandboxSecretsCapabilitiesResponse;
+  capabilities: SecretsCapabilitiesAnswer;
+  /** The connectors the configuration declares. */
+  connectors: EnvironmentMcpServerDeclaration[];
+  /** Each bulk Remove's secrets, as its body carried them. */
+  removeBodies: SecretRemoveTarget[][];
+  /** A key's own outcome of a bulk Remove, in place of what its version earns. */
+  removeOutcomes: Map<string, RemoveOutcome>;
   secrets: FixtureSecret[];
   removed: EnvironmentSecretsListResponseV12["removed"];
   versions: SecretVersion[];
@@ -211,6 +225,16 @@ export interface HarnessState {
   /** Reads of a change the host has received. */
   readNowReceived: number;
 }
+
+type RemoveOutcome =
+  | { readonly outcome: "stale" | "not_found" }
+  | { readonly outcome: "refused"; readonly code: string };
+
+const removeBodySchema = z.strictObject({
+  secrets: z.array(
+    z.strictObject({ secretId: z.string(), versionId: z.string() }),
+  ),
+});
 
 export interface MountedPage {
   readonly state: HarnessState;
@@ -345,7 +369,7 @@ export function teamSource(role: "editor" | "viewer"): ConfigurationSource {
 }
 
 export function createRoleStore(): RoleStore {
-  return { override: undefined, listeners: new Set() };
+  return { override: undefined, source: null, listeners: new Set() };
 }
 
 export function setRole(
@@ -358,13 +382,24 @@ export function setRole(
   });
 }
 
+/** Puts the page on another configuration; `null` returns the mounted one. */
+export function setSource(
+  store: RoleStore,
+  source: ConfigurationSource | null,
+): void {
+  act(() => {
+    store.source = source;
+    for (const listener of store.listeners) listener();
+  });
+}
+
 export function setRoleUnknown(store: RoleStore, unknown: boolean): void {
   setRole(store, unknown ? null : undefined);
 }
 
 export function mountSecretsPage(options: {
   readonly source: ConfigurationSource;
-  readonly capabilities?: Partial<SandboxSecretsCapabilitiesResponse>;
+  readonly capabilities?: Partial<SecretsCapabilitiesAnswer>;
   readonly secrets: FixtureSecret[];
   readonly removed?: EnvironmentSecretsListResponseV12["removed"];
   readonly renderMode?: "panel" | "page" | "framed";
@@ -378,6 +413,9 @@ export function mountSecretsPage(options: {
 }): MountedPage {
   const state: HarnessState = {
     trimsList: false,
+    connectors: [],
+    removeBodies: [],
+    removeOutcomes: new Map(),
     capabilities: {
       environmentSecretsWrite: true,
       networkPolicy: { mode: "enforce", allow: [...EXAMPLE_NETWORK_ALLOW] },
@@ -454,6 +492,9 @@ export function mountSecretsPage(options: {
           enrolledByUserId: "user-me",
         },
       ],
+    }),
+    "environment.configuration.mcpServers.list": () => ({
+      servers: state.connectors,
     }),
     "environment.secrets.list": () => {
       return {
@@ -571,6 +612,27 @@ export function mountSecretsPage(options: {
       secretId: created.secretId,
       delivery: state.delivery,
     });
+  });
+
+  harness.cloudResponses.set(REMOVE_KEY, (request) => {
+    const { secrets } = removeBodySchema.parse(request.body);
+    state.removeBodies.push(secrets);
+    const results = secrets.map(
+      ({ secretId, versionId }): SecretRemoveResult => {
+        const own = state.removeOutcomes.get(secretId);
+        if (own !== undefined) return { secretId, ...own };
+        const found = state.secrets.find(
+          (entry) => entry.secretId === secretId,
+        );
+        if (found === undefined) return { secretId, outcome: "not_found" };
+        if (found.versionId !== versionId) {
+          return { secretId, outcome: "stale" };
+        }
+        state.secrets = state.secrets.filter((entry) => entry !== found);
+        return { secretId, outcome: "revoked" };
+      },
+    );
+    return authnAnswer(200, { results });
   });
 
   for (const id of [SECRET_1_ID, SECRET_2_ID, SECRET_NEW_ID]) {
@@ -900,6 +962,7 @@ beforeEach(() => {
 
 afterEach(() => {
   servingComputer.serves = false;
+  viewer.id = "user-me";
   vi.useRealTimers();
   cleanup();
   onlineManager.setOnline(true);
@@ -1122,4 +1185,11 @@ export function holdLists(harness: TeamPageHarness): Array<() => void> {
   return held;
 }
 
-export { servingComputer };
+/** The keys that have a row, in the list's order. */
+export function liveNames(): Array<string | null> {
+  return screen
+    .queryAllByTestId("secret-environment-row")
+    .map((row) => row.getAttribute("data-secret-name"));
+}
+
+export { navigateToSettingsSectionMock, servingComputer, viewer };

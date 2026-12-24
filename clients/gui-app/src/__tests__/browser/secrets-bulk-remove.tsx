@@ -117,7 +117,7 @@ function onRequest(
       environmentSecretsWrite: true,
       environmentSecretsEnabled: true,
       networkPolicy: null,
-      bulkRemove: { max: 100 },
+      bulkRemove: { max: 50 },
     });
   }
   return pathname === SECRETS_PATH
