@@ -41,14 +41,6 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 
-// The provisioning lane is narration DETAIL, and mounting its query would put a
-// host round-trip between this fixture and the one thing it is about. Every
-// other decision the narrator makes here - which surface, which cause - is a
-// function of the authority snapshot below.
-vi.mock("@/hooks/host/use-host-provisioning-progress", () => ({
-  useHostProvisioningProgress: () => null,
-}));
-
 // DISCOVERY HAS ANSWERED throughout this file, and saying so is what keeps
 // these cases about the gesture. The narrator holds its tongue on an ∅ no
 // listing has answered for (`windowNarrationAwaitsDiscovery`), so a fixture

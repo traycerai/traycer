@@ -222,9 +222,10 @@ export interface HostReadinessController {
    * the same reason: the gate's output is a function of it. Set once; cleared
    * once, when the wait ends (`startPageWaitEnded`): this machine's host serves
    * the window, or - with the server pool or another computer serving it
-   * meanwhile - that host's start has failed, been removed or gone slow, and the
-   * page falls back to that peer's composer. Being served does not end it by itself:
-   * the page keeps its composer until the computer it is waiting for answers.
+   * meanwhile - that host is still being installed, or its start has failed,
+   * been removed or gone slow, and the page falls back to that peer's
+   * composer. Being served does not end it by itself: the page keeps its
+   * composer until the computer it is waiting for answers.
    *
    * While set the window is past its cold-start block, so navigating off the
    * Start page before the host answers does not throw the app away again; a

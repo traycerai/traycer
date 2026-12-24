@@ -6,15 +6,7 @@ import type {
 
 /**
  * THE host-progress copy table. One wording per event, shared by the
- * window narrator and Settings ▸ Host.
- *
- * These two surfaces described the same mutation lane in two different
- * vocabularies: the boot overlay derived its heading from the progress STAGE
- * ("Downloading Traycer Host…" / "Setting up Traycer Host…") while Settings
- * derived it from the mutation KIND ("Setting up host", "Installing version"),
- * and the two even disagreed on units - MB against MiB - so the same install
- * read as two different sizes depending on which screen you watched it from.
- * Neither was wrong; there were simply two tables. This is the one table.
+ * host update action and Settings ▸ Host.
  *
  * Keyed on `(kind, stage)` and TOTAL over `MutationKind`: a new lane kind
  * fails to compile here naming its missing arm, rather than falling through to

@@ -190,7 +190,6 @@ function settledBody(): ReactNode {
 const FAILED: WindowHostModalProps = {
   cause: "cold-start",
   variant: { kind: "offline" },
-  progress: null,
   failureBody: settledBody(),
   onRetry: noop,
   retryPending: false,

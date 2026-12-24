@@ -245,9 +245,22 @@ export interface HostProvisioning {
   readonly reinstall: () => void;
 }
 
+/**
+ * The CLI's stages that fetch and unpack a host (`installer/install.ts`).
+ * They take as long as the network and the disk do, unlike a plain start.
+ */
+const INSTALL_STAGES: ReadonlySet<string> = new Set([
+  "resolve",
+  "download",
+  "verify",
+  "extract",
+]);
+
 export interface HostProvisioningLifecycle {
   readonly localHostState: "unknown" | "ready" | "unavailable";
   readonly slowStartStage: LocalHostStartupStage;
+  /** Whether this machine's host is being downloaded or unpacked right now. */
+  readonly installing: boolean;
   readonly provisioning: HostProvisioning;
 }
 
@@ -556,14 +569,13 @@ export function HostProvisioningController(props: {
   // THE LANE, not this renderer's own mutation state. A first launch is driven by
   // the desktop's launch reconciler, so `provisioning.isProvisioning` is false
   // and `provisioning.progress` is null throughout the very install that trips
-  // the staged wait - see `useHostProvisioningProgress`, which exists because a
-  // renderer-side observer "can only ever see the episodes it started". Keying
-  // the staged wait on that would have left the only population that hits this
-  // defect exactly as broken as before.
+  // the staged wait: a renderer-side observer sees only the work it started
+  // itself (see `useHostProvisioningProgress`).
   const laneStatus = useRunnerHostControllerStatusQuery();
-  const advanceKey = laneProgressAdvanceKey(
-    laneStatus.data?.mutation?.progress ?? null,
-  );
+  const laneProgress = laneStatus.data?.mutation?.progress ?? null;
+  const advanceKey = laneProgressAdvanceKey(laneProgress);
+  const laneStage = laneProgress?.stage ?? null;
+  const installing = laneStage !== null && INSTALL_STAGES.has(laneStage);
   const { state, stage } = useLocalHostStartupState(runnerHost, advanceKey);
   const provisioning = useHostProvisioning({
     enabled: props.enabled && state?.kind === "unavailable",
@@ -574,8 +586,8 @@ export function HostProvisioningController(props: {
   // controller memoizes on this object, so a fresh literal per render made
   // that memo - and the context value built from it - recompute every time.
   const lifecycle = useMemo<HostProvisioningLifecycle>(
-    () => ({ localHostState, slowStartStage: stage, provisioning }),
-    [localHostState, provisioning, stage],
+    () => ({ localHostState, slowStartStage: stage, installing, provisioning }),
+    [localHostState, provisioning, installing, stage],
   );
   return props.children(lifecycle);
 }

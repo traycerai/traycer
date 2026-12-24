@@ -62,12 +62,6 @@ vi.mock("sonner", () => ({
   }),
 }));
 
-// Narration DETAIL, and mounting its query would put a host round-trip between
-// these fixtures and the one thing they are about.
-vi.mock("@/hooks/host/use-host-provisioning-progress", () => ({
-  useHostProvisioningProgress: () => null,
-}));
-
 // The narrator's previous-account read resolves a requester for the window's
 // host; one with no serving computer never reaches a ready state, so that read
 // stays idle and these cases see only the discovery wait.

@@ -367,7 +367,6 @@ function hostNarration(isTargetHost: boolean): JSX.Element {
     <WindowHostModal
       cause="no-usable-host"
       variant={olderHostUpdateVariant(HOST_ID, isTargetHost, "1.5.4")}
-      progress={null}
       failureBody={null}
       onRetry={null}
       retryPending={false}

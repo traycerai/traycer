@@ -21,7 +21,6 @@ import {
   BootstrapLogDisclosure,
   LocalHostBodyShell,
 } from "@/components/local-host-loading";
-import { useHostProvisioningProgress } from "@/hooks/host/use-host-provisioning-progress";
 import { useWindowNarration } from "@/hooks/host/use-window-narration";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { retryHostDoor } from "@/lib/host/host-door-retry";
@@ -69,9 +68,8 @@ import {
  *     and the "where the install died" stage precisely when a wait resolves.
  *
  * So the lifecycle stays mounted above the router and this stays its reader.
- * Progress does not come through the presentation at all: see
- * `useHostProvisioningProgress`, which reads the mutation lane so a first
- * launch driven by the desktop's own reconciler still narrates here.
+ * A download or install in progress is not narrated here: it runs in the
+ * background, and Settings ▸ Host shows it.
  */
 export function WindowHostModalHost(props: {
   /**
@@ -160,7 +158,6 @@ function NarratingWindowHostModal(props: {
   const hostBinding = useHostBinding();
   const queryClient = useQueryClient();
   const signOutQuestionOpen = useSignOutConfirmStore((state) => state.open);
-  const progress = useHostProvisioningProgress();
   const controller = useHostReadinessController();
   const shellAdmission = useShellLocalPlaneAdmission();
   const { hostTokens } = useRunnerHost();
@@ -258,7 +255,6 @@ function NarratingWindowHostModal(props: {
           },
     cause: narration.cause,
     variant: narration.variant,
-    progress,
     failureBody: buildFailureBody({
       variant: narration.variant,
       presentation,

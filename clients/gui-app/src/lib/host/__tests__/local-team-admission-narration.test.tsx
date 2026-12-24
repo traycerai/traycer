@@ -51,7 +51,6 @@ function modalProps(
   return {
     cause: "no-usable-host",
     variant,
-    progress: null,
     failureBody: null,
     onRetry: null,
     retryPending: false,

@@ -558,6 +558,7 @@ function useStartPageWait(args: {
       localHostServing: isServingLease(
         findLease(args.leases, args.localHostId),
       ),
+      installing: args.lifecycle.installing,
       presentation: args.presentation,
     });
   const nextStartPageWaitSettled =
@@ -703,7 +704,8 @@ function authorityAimsAtThisMachine(args: {
  * (`HostReadinessController.startPageAwaitingHost`): that host serves the
  * window - the default host is ready and no other peer serves, or another peer
  * serves the window and this host's lease serves too - or, with another peer
- * serving, this host's start has failed, been removed or gone slow. The page
+ * serving, this host is still being installed, or its start has failed, been
+ * removed or gone slow. The page
  * then falls back to that peer's composer rather than wait on a start nothing
  * narrates while it serves.
  */
@@ -711,6 +713,7 @@ function startPageWaitEnded(args: {
   readonly computerReadiness: SurfaceReadiness;
   readonly servedElsewhere: boolean;
   readonly localHostServing: boolean;
+  readonly installing: boolean;
   readonly presentation: DefaultHostReadinessPresentation;
 }): boolean {
   if (!args.servedElsewhere) return args.computerReadiness.kind === "ready";
@@ -719,6 +722,7 @@ function startPageWaitEnded(args: {
   }
   const { presentation } = args;
   return (
+    args.installing ||
     presentation.provisioningError !== null ||
     presentation.ensureFailure !== null ||
     presentation.removed ||

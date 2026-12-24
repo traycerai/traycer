@@ -78,6 +78,7 @@ import {
   NO_LOCAL_HOST_RUN_HERE_LABEL,
 } from "@/lib/host/host-lifecycle-copy";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { useRunnerHostControllerStatusQuery } from "@/hooks/runner/use-runner-host-controller-status-query";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { LandingComposer } from "@/components/home/composer/landing-composer";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -989,6 +990,8 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       | null;
   }) {
     const controller = useHostReadinessController();
+    const laneStage =
+      useRunnerHostControllerStatusQuery().data?.mutation?.progress?.stage;
     useLayoutEffect(() => {
       props.onCommit?.(
         controller.startPageAwaitingHost,
@@ -1002,6 +1005,7 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
         data-restored-editor-wait={String(controller.openedBeforeHost === true)}
         data-has-been-ready={String(controller.hasBeenDefaultHostReady)}
         data-stage={controller.defaultHostPresentation.stage}
+        data-lane-stage={laneStage}
         data-readiness={controller.readinessFor("default-host", null).kind}
       />
     );
@@ -1010,6 +1014,7 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
   function createControllableManagement(deferRemoval: boolean) {
     let removedByUser = false;
     let lastEnsureFailure: HostEnsureFailure | null = null;
+    let mutation: HostControllerStatus["mutation"] = null;
     let resolveDeferredRemoval:
       | ((value: { readonly removedByUser: boolean }) => void)
       | null = null;
@@ -1022,7 +1027,7 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       getHostControllerStatus: (): Promise<HostControllerStatus> =>
         Promise.resolve({
           download: null,
-          mutation: null,
+          mutation,
           installedVersion: "1.2.3",
           latestVersion: "1.2.3",
           stagedVersion: null,
@@ -1095,6 +1100,20 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       },
       setRemoved: (value: boolean) => {
         removedByUser = value;
+      },
+      setLaneStage: (stage: string) => {
+        mutation = {
+          kind: "ensure",
+          progress: {
+            stage,
+            percent: 10,
+            bytes: 10,
+            totalBytes: 100,
+            message: null,
+            workUnits: null,
+          },
+          startedAt: "2026-05-15T00:00:00Z",
+        };
       },
       setEnsureFailure: (failure: HostEnsureFailure | null) => {
         lastEnsureFailure = failure;
@@ -1863,6 +1882,44 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
     });
   });
+
+  it.each([
+    ["download", "false"],
+    ["service-start", "true"],
+  ])(
+    "while the pool serves and this machine's host is at %s, the Start page's wait is %s",
+    async (stage, awaiting) => {
+      const scenario = await mountPoolProbe({
+        initialStartPageShown: true,
+        deferRemoval: false,
+      });
+      act(() => {
+        scenario.connectPool();
+      });
+      await waitFor(() => {
+        expect(scenario.probe().getAttribute("data-awaiting-host")).toBe(
+          "true",
+        );
+      });
+
+      scenario.controllable.setLaneStage(stage);
+      await act(async () => {
+        await scenario.queryClient.invalidateQueries({
+          queryKey: runnerQueryKeys.hostControllerStatus(
+            scenario.controllable.management,
+          ),
+        });
+      });
+      await waitFor(() => {
+        expect(scenario.probe().getAttribute("data-lane-stage")).toBe(stage);
+      });
+
+      expect(scenario.probe().getAttribute("data-stage")).toBe("loading");
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe(
+        awaiting,
+      );
+    },
+  );
 
   it("recovers a closed pool session alongside local provisioning when managed-desktop retryProvisioning runs", async () => {
     const poolEntry = poolHostDirectoryEntry(POOL_URL);

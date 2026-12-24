@@ -18,7 +18,6 @@ import { cn } from "@/lib/utils";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { usePressStartActivation } from "@/lib/host/press-start-activation";
 import { doorCoverCopy } from "@/lib/host/door-cover-copy";
-import type { HostProgressView } from "@/lib/host/host-progress-copy";
 import {
   hostUpdateSkew,
   isDoorStateCoverVariant,
@@ -63,7 +62,6 @@ export interface WindowHostModalProps {
   readonly onSwitchAccount?: () => void;
   readonly cause: WindowNarrationCause;
   readonly variant: WindowNarrationVariant;
-  readonly progress: HostProgressView | null;
   /**
    * The failed attempt's diagnostics, or `null` when this state has none to
    * draw. Decided by the host (`buildFailureBody`): they are drawn only when
@@ -354,9 +352,7 @@ function NarrationActions(
 }
 
 function WindowHostModalBody(props: {
-  readonly cause: WindowNarrationCause;
   readonly variant: WindowNarrationVariant;
-  readonly progress: HostProgressView | null;
   readonly failureBody: ReactNode | null;
 }): ReactNode {
   if (props.variant.kind === "update-host") {
@@ -368,46 +364,7 @@ function WindowHostModalBody(props: {
   if (props.variant.kind === "unrecognised-refusal") {
     return <RefusalDetail code={props.variant.code} />;
   }
-  // A lane running on this machine is not part of a door state's cover.
-  if (props.cause === "door-state") return null;
-  if (props.failureBody !== null) return props.failureBody;
-  if (props.progress === null) return null;
-  return <LaneProgressLine progress={props.progress} />;
-}
-
-/**
- * The lane's own words, for a face that has no diagnostics but whose controller
- * is demonstrably doing something: a settled ∅ on a fleet this machine is not
- * part of, while this machine's lane still runs underneath. Without it "Traycer
- * can't reach any host" reads as a dead end while an install is streaming.
- *
- * Heading and percentage only: the lane's byte count and message line are
- * Settings ▸ Host's.
- */
-function LaneProgressLine(props: {
-  readonly progress: HostProgressView;
-}): ReactNode {
-  const { progress } = props;
-  return (
-    <div
-      className="flex items-center gap-2 rounded-md border border-border/60 bg-foreground/8 px-3 py-2"
-      data-testid="window-host-modal-progress"
-    >
-      <AgentSpinningDots
-        className="size-3 shrink-0"
-        testId={undefined}
-        variant={undefined}
-      />
-      <span className="min-w-0 flex-1 truncate text-ui-sm text-foreground">
-        {progress.heading}
-      </span>
-      {progress.percent === null ? null : (
-        <span className="shrink-0 font-mono text-code-xs tabular-nums text-muted-foreground">
-          {progress.percent}%
-        </span>
-      )}
-    </div>
-  );
+  return props.failureBody;
 }
 
 /**

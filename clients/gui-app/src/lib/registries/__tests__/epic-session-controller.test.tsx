@@ -18752,6 +18752,124 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(status?.presentation.targetHostId).toBe("host-a");
   });
 
+  // As the app does, the transport refuses a host the directory does not list.
+  function installUnlistedHostEnvironment(): { listed: boolean } {
+    const directory = { listed: false };
+    const environment = defaultTestEpicSessionEnvironment();
+    installTestEpicSessionEnvironment({
+      ...environment,
+      hostListed: () => directory.listed,
+      openTransport: (hostId) => {
+        if (hostId !== POOL_HOST_ID && !directory.listed) {
+          throw new Error("The host directory does not list this host");
+        }
+        return environment.openTransport(hostId);
+      },
+    });
+    return directory;
+  }
+
+  function setHostLease(status: "connecting" | "ready"): void {
+    useSelectionAuthorityStore.setState({
+      leases: [{ hostId: "host-a", status, dead: null }],
+    });
+  }
+
+  it("stays loading while a connecting host is unlisted, then opens once it is listed and ready", () => {
+    const EPIC_ID = "epic-awaits-host-listing";
+    const controller = getEpicSessionController();
+    const directory = installUnlistedHostEnvironment();
+    setHostLease("connecting");
+
+    openTestEpicTab("tab-awaits-host-listing", EPIC_ID, "");
+
+    let status = controller.readEntryStatusForTests(EPIC_ID);
+    expect(status?.presentation).toMatchObject({
+      kind: "establishing",
+      targetHostId: "host-a",
+    });
+    expect(status?.hasSession).toBe(false);
+    expect(status?.constructionFailed).toBe(false);
+    expect(constructionCount).toBe(0);
+
+    directory.listed = true;
+    setHostLease("ready");
+
+    status = controller.readEntryStatusForTests(EPIC_ID);
+    expect(status?.hasSession).toBe(true);
+    expect(status?.presentation.targetHostId).toBe("host-a");
+    expect(constructionCount).toBe(1);
+  });
+
+  it("returns a failed open to loading when its unlisted host starts connecting again", () => {
+    const EPIC_ID = "epic-failed-then-connecting";
+    const controller = getEpicSessionController();
+    installUnlistedHostEnvironment();
+
+    openTestEpicTab("tab-failed-then-connecting", EPIC_ID, "");
+    expect(controller.readEntryStatusForTests(EPIC_ID)?.presentation.kind).toBe(
+      "failed",
+    );
+
+    setHostLease("connecting");
+
+    expect(
+      controller.readEntryStatusForTests(EPIC_ID)?.presentation,
+    ).toMatchObject({ kind: "establishing", targetHostId: "host-a" });
+  });
+
+  it("opens on the pool when the window moves there before the connecting host is listed", async () => {
+    const EPIC_ID = "epic-awaits-listing-then-pool";
+    const controller = getEpicSessionController();
+    const streams: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(streams);
+    installUnlistedHostEnvironment();
+    setHostLease("connecting");
+    openTestEpicTab("tab-awaits-listing-then-pool", EPIC_ID, "");
+    expect(controller.readEntryStatusForTests(EPIC_ID)?.presentation.kind).toBe(
+      "establishing",
+    );
+    expect(streams).toHaveLength(0);
+
+    setTestEffectiveHost(POOL_HOST_ID, true);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    act(() => serveTestLaneEpicTask(streams[0]));
+
+    await waitFor(() =>
+      expect(
+        controller.readEntryStatusForTests(EPIC_ID)?.presentation,
+      ).toMatchObject({ kind: "ready", targetHostId: POOL_HOST_ID }),
+    );
+    expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).not.toBeNull();
+  });
+
+  it("opens at once on a listed host that is still connecting", () => {
+    const EPIC_ID = "epic-listed-connecting-host";
+    setHostLease("connecting");
+
+    openTestEpicTab("tab-listed-connecting-host", EPIC_ID, "");
+
+    expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).not.toBeNull();
+    expect(constructionCount).toBe(1);
+  });
+
+  it("presents a failure for an unlisted host whose lease is dead", () => {
+    const EPIC_ID = "epic-unlisted-dead-host";
+    const controller = getEpicSessionController();
+    installUnlistedHostEnvironment();
+    useSelectionAuthorityStore.setState({
+      leases: [
+        { hostId: "host-a", status: "dead", dead: { reason: "offline" } },
+      ],
+    });
+
+    openTestEpicTab("tab-unlisted-dead-host", EPIC_ID, "");
+
+    expect(
+      controller.readEntryStatusForTests(EPIC_ID)?.presentation,
+    ).toMatchObject({ kind: "failed", targetHostId: "host-a" });
+  });
+
   it("a provider mounted later sees the failed presentation, and its retry rebuilds once the factory is fixed", async () => {
     const EPIC_ID = "epic-failed-then-mounted-retry";
     const TAB_ID = "tab-failed-then-mounted-retry";

@@ -63,7 +63,10 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import type { ITraycerCli } from "@traycer-clients/shared/platform/runner-host";
+import type {
+  ITraycerCli,
+  MutationLaneStatus,
+} from "@traycer-clients/shared/platform/runner-host";
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
   type HostLeaseSnapshot,
@@ -331,13 +334,7 @@ vi.mock("@/hooks/runner/use-runner-traycer-host-status-query", () => ({
  */
 const controllerStatus = vi.hoisted(() => ({
   data: undefined as
-    | {
-        readonly mutation: {
-          readonly kind: string;
-          readonly progress: null;
-          readonly startedAt: string;
-        } | null;
-      }
+    | { readonly mutation: MutationLaneStatus | null }
     | undefined,
 }));
 
@@ -3674,14 +3671,18 @@ describe("<WindowHostModalHost />", () => {
     });
   });
 
-  it("narrates a NON-ensure mutation lane: the card reads the lane's own kind", async () => {
-    // Actor- AND kind-agnostic. Filtering the lane to `ensure` is the shape the
-    // legacy install card used, and it is why a restart or an update running
-    // under a window that nothing can serve rendered a silent card.
+  it("says nothing about this machine's host download on the no-host card", async () => {
     controllerStatus.data = {
       mutation: {
-        kind: "respawn",
-        progress: null,
+        kind: "ensure",
+        progress: {
+          stage: "download",
+          percent: 42,
+          bytes: 42,
+          totalBytes: 100,
+          message: null,
+          workUnits: null,
+        },
         startedAt: "2026-01-01T00:00:00.000Z",
       },
     };
@@ -3701,9 +3702,8 @@ describe("<WindowHostModalHost />", () => {
     await waitFor(() => {
       expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
     });
-    expect(
-      screen.getByTestId("window-host-modal-progress").textContent,
-    ).toContain("Restarting Traycer Host…");
+    expect(document.body.textContent).not.toContain("Downloading");
+    expect(document.body.textContent).not.toContain("42");
   });
 
   it("update-host: offers Update now and Open settings, and no Report issue, when the HOST is the outdated leg", async () => {
@@ -3999,10 +3999,6 @@ describe("<WindowHostModalHost />", () => {
           .getAttribute("data-emphasis"),
         shell.name,
       ).toBe("link");
-      expect(
-        within(surface).queryByTestId("window-host-modal-progress"),
-        shell.name,
-      ).toBeNull();
 
       cleanup();
       useSelectionAuthorityStore.getState().reset();
@@ -4363,9 +4359,6 @@ describe("<WindowHostModalHost />", () => {
         .textContent,
     ).toBe(copy.description);
     expect(buttonsOf(surface)).toEqual(copy.actions);
-    expect(
-      within(surface).queryByTestId("window-host-modal-progress"),
-    ).toBeNull();
   }
 
   describe("board C1 covers on the phone and launch cards", () => {
