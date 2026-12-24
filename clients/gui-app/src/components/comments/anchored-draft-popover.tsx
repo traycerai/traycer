@@ -190,7 +190,7 @@ export function AnchoredDraftPopover(
     };
   }, [hostClient]);
   const createThread = useCreateCommentThreadForClient(hostClient);
-  const edit = useArtboardEdit(artifactId);
+  const edit = useArtboardEdit(artifactId, null);
   const [failure, setFailure] = useState<DraftFailure | null>(null);
   const composer = useRef<CommentComposerHandle | null>(null);
   const floatingRef = useRef<HTMLDialogElement | null>(null);

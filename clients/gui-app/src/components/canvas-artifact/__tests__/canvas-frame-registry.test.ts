@@ -75,18 +75,14 @@ describe("CanvasFrameRegistry retype request", () => {
     expect(second.registry.get(BOARD_PATH).retype?.id).toBe("request-1");
   });
 
-  it("is cleared when the served revision changes", () => {
-    const { registry } = registryWithRequest();
-    registry.update(BOARD_PATH, { sha256: "sha-newer" });
-    expect(registry.get(BOARD_PATH).retype).toBeNull();
-  });
-
-  it("is cleared when the board's source changes", () => {
+  // The page can take an edit in, or be reported at it, under an open field.
+  it("is kept when the board's source or served revision changes", () => {
     const { registry } = registryWithRequest();
     registry.update(BOARD_PATH, {
+      sha256: "sha-newer",
       source: { kind: "html", html: "<p>new</p>" },
     });
-    expect(registry.get(BOARD_PATH).retype).toBeNull();
+    expect(registry.get(BOARD_PATH).retype?.id).toBe("request-1");
   });
 
   it("belongs to one board and leaves the others alone", () => {

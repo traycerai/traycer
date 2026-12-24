@@ -546,6 +546,85 @@ describe("the canvas bootstrap in a running page", () => {
     });
   });
 
+  describe("a saved text on a live element", () => {
+    const BOARD = `<h1>Title</h1><p>Old<b>bold</b></p><p>Last</p>`;
+    const PARAGRAPH = BOARD.indexOf("<p>Old");
+    const ATTRIBUTE = ` data-tid="t1"`;
+    const EDIT = {
+      marker: PARAGRAPH,
+      tid: "t1",
+      index: 0,
+      before: "Old",
+      after: "Longer",
+      // Last place first, each a place in the file before the edit.
+      shifts: [
+        { at: BOARD.indexOf("Old"), delta: "Longer".length - "Old".length },
+        { at: PARAGRAPH + "<p".length, delta: ATTRIBUTE.length },
+      ],
+    };
+
+    function send(markup: string, edit: Record<string, unknown>) {
+      const page = runCanvasPage(markup);
+      loaded(page);
+      const before = page.window.document.body.innerHTML;
+      page.deliver(request(1, "set-text", edit));
+      const elements = Array.from(
+        page.window.document.body.querySelectorAll("*"),
+      );
+      return {
+        result: page.canvasPosts().at(-1)?.result,
+        before,
+        after: page.window.document.body.innerHTML,
+        elements,
+        markers: elements.map((element) => element.getAttribute(STAMP)),
+      };
+    }
+
+    it.each([
+      ["its marker", BOARD, EDIT],
+      [
+        "its id",
+        BOARD.replace("<p>Old", `<p${ATTRIBUTE}>Old`),
+        { ...EDIT, marker: null, shifts: [] },
+      ],
+    ])("changes the text of the element found by %s", (_by, markup, edit) => {
+      const { result, elements } = send(markup, edit);
+
+      expect(result).toMatchObject({ changed: true });
+      expect(elements[1].getAttribute("data-tid")).toBe("t1");
+      expect(elements[1].textContent).toBe("Longerbold");
+    });
+
+    it("moves the markers after each of the two places, as in the saved file", () => {
+      const { markers } = send(BOARD, EDIT);
+      const saved = `<h1>Title</h1><p${ATTRIBUTE}>Longer<b>bold</b></p><p>Last</p>`;
+
+      expect(markers).toEqual(
+        ["<h1", "<p data-tid", "<b>", "<p>Last"].map((tag) =>
+          String(saved.indexOf(tag)),
+        ),
+      );
+    });
+
+    it("changes nothing when the element's text is not the one that was retyped", () => {
+      const { result, before, after } = send(BOARD, {
+        ...EDIT,
+        before: "Other",
+      });
+
+      expect(result).toMatchObject({ changed: false });
+      expect(after).toBe(before);
+    });
+
+    it("leaves no text node behind for an emptied text", () => {
+      const { elements } = send(BOARD, { ...EDIT, after: "" });
+
+      expect(
+        Array.from(elements[1].childNodes, (node) => node.nodeName),
+      ).toEqual(["B"]);
+    });
+  });
+
   describe("describing an element by locator", () => {
     const TAGGED = `<p data-tid="hero" style="color: red">hello</p><p>other</p>`;
     const describeElement = (
