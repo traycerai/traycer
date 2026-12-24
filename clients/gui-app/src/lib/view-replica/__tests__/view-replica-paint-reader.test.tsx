@@ -41,6 +41,7 @@ function service(
     canonicalVersion: historyReplicaService.canonicalVersion,
     split: (page) => historyReplicaService.split(page),
     join,
+    asJoined: (page) => page,
     asCached: (page) => page,
   });
 }
