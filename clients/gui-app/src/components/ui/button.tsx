@@ -170,6 +170,21 @@ const buttonVariants = cva(
         // hover underline says it can be followed.
         "plain-link":
           "text-current underline-offset-4 hover:underline active:underline",
+        // `plain-link` in a list of names and figures, at the list's own
+        // weight. A finger has no hover to find it by, so touch keeps the
+        // underline at rest.
+        "name-link":
+          "font-normal text-current underline-offset-4 decoration-foreground/35 hover:underline focus-visible:underline active:underline pointer-coarse:underline",
+        // `name-link` for the one thing a list or card is about: a work
+        // item's title, a count that opens what it counts. Underlined at rest
+        // on every pointer.
+        underlined:
+          "font-normal text-current underline decoration-foreground/35 underline-offset-4 hover:decoration-current",
+        // The `warning` status pill as a control: a count that needs someone
+        // and opens what it counts. Quiet neighbours are what make it stand
+        // out, so nothing else on its surface takes a fill.
+        warning:
+          "border-warning/30 bg-warning/10 text-warning-foreground hover:bg-warning/20 active:press-scrim",
       },
       size: {
         default: DEFAULT_BUTTON_SIZE,

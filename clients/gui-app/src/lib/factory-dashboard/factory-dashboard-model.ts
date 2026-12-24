@@ -11,12 +11,13 @@ import {
   type FactoryMetricResult,
   type FactoryMetricUnavailableReason,
   type FactoryTraffic,
-  type FactoryWidget,
+  type FactoryWidgetV2,
   type FactoryWorkItemKind,
+  type FactoryWorkItemState,
   type FactoryWorkLabel,
   type HostFactoryMetricsResponse,
 } from "@traycer/protocol/host/factory-dashboard";
-import type { DashboardWidgetConfig } from "@/lib/factory-dashboard/factory-dashboard-layout";
+import type { DashboardWidgetOf } from "@/lib/factory-dashboard/dashboard-tabs";
 import {
   denominatorNoun,
   describeSide,
@@ -35,14 +36,7 @@ export type FactoryMetricsOkResult = Extract<
   FactoryMetricResult,
   { readonly status: "ok" }
 >;
-export type FactoryWorkWidget = Extract<
-  FactoryWidget,
-  { readonly source: "work" }
->;
-export type FactoryItemsWidget = Extract<
-  FactoryWidget,
-  { readonly source: "items" }
->;
+export type FactoryWorkWidget = DashboardWidgetOf<"work">;
 
 const ORIGIN_LABELS: Readonly<Record<FactoryMessageOrigin, string>> = {
   human: "Human",
@@ -201,7 +195,7 @@ const COMPANION_METRIC: Readonly<
 };
 
 export function planFactoryMetrics(
-  widgets: readonly FactoryWidget[],
+  widgets: readonly FactoryWidgetV2[],
   labelFilter: readonly FactoryWorkLabel[],
 ): FactoryMetricsPlan {
   const queries: FactoryMetricQuery[] = [];
@@ -493,18 +487,66 @@ export function ratioTitle(
   return `${metricTitle(metric, traffic)} per ${denominatorNoun(per, traffic)}`;
 }
 
-/** A widget's own title, else one named for what it counts. */
+const ITEMS_STAT_TITLES: Readonly<Record<FactoryWorkItemState, string>> = {
+  revised: "Revised",
+  open_defect: "Open defects",
+  fixed_defect: "Fixed defects",
+};
+
+function itemsWidgetTitle(widget: DashboardWidgetOf<"items">): string {
+  const { state } = widget.query;
+  if (state !== null) return ITEMS_STAT_TITLES[state];
+  return widget.visualization === "stat" ? "Delivered" : "Recent work";
+}
+
+export const USAGE_METRIC_TITLES: Readonly<
+  Record<DashboardWidgetOf<"usage">["query"]["metric"], string>
+> = {
+  "usage.cost": "Est. model cost",
+  "usage.tokens": "Tokens",
+  "usage.turns": "Turns",
+  "usage.output": "Output",
+  "usage.cacheSavings": "Cache savings",
+};
+
+function usageWidgetTitle(widget: DashboardWidgetOf<"usage">): string {
+  const { metric, bucket, groupBy } = widget.query;
+  const name = USAGE_METRIC_TITLES[metric];
+  const days = bucket === "day" ? " per day" : "";
+  return `${name}${days}${groupBy === null ? "" : ` by ${groupBy}`}`;
+}
+
+/** A widget's own title, else one named for what it shows. */
 export function factoryWidgetTitle(
-  widget: DashboardWidgetConfig,
+  widget: FactoryWidgetV2,
   traffic: FactoryTraffic,
 ): string {
   if (widget.title !== null) return widget.title;
-  if (widget.source === "items") return "Recent work";
-  if (widget.source === "custom") return widget.query.name;
-  const { metric, per } = widget.query;
-  if (per !== null) return ratioTitle(metric, per, traffic);
-  const cohort = COHORT_TITLE_SUFFIXES[metric] ?? "";
-  return `${metricTitle(metric, traffic)}${groupTitleSuffix(widget)}${cohort}`;
+  switch (widget.source) {
+    case "items":
+      return itemsWidgetTitle(widget);
+    case "custom":
+      return widget.query.name;
+    case "agents":
+      return "By agent";
+    case "sandboxes":
+      return "Sandboxes";
+    case "summary":
+      return widget.query.of === "work" ? "Work" : "Usage";
+    case "usage":
+      return usageWidgetTitle(widget);
+    case "work": {
+      const { metric, per } = widget.query;
+      if (per !== null) return ratioTitle(metric, per, traffic);
+      const cohort = COHORT_TITLE_SUFFIXES[metric] ?? "";
+      return `${metricTitle(metric, traffic)}${groupTitleSuffix(widget)}${cohort}`;
+    }
+  }
+}
+
+/** A chart's title once its bars are weeks. */
+export function perWeekTitle(title: string): string {
+  return title.replace(/\bper day\b/i, "per week");
 }
 
 const UNAVAILABLE_COPY: Readonly<
@@ -522,15 +564,19 @@ export function unavailableCopy(
   return UNAVAILABLE_COPY[reason];
 }
 
+export interface FactoryFreshness {
+  readonly lagging: boolean;
+  readonly ingestedThroughAt: number | null;
+}
+
 /**
  * Whether any count is behind its source, and how far it has caught up: the
  * oldest point among the lagging results, so the note never claims more
  * than every widget has.
  */
-export function factoryFreshness(results: Iterable<FactoryMetricResult>): {
-  readonly lagging: boolean;
-  readonly ingestedThroughAt: number | null;
-} {
+export function factoryFreshness(
+  results: Iterable<FactoryMetricResult>,
+): FactoryFreshness {
   let lagging = false;
   let ingestedThroughAt: number | null = null;
   let unknownPoint = false;
@@ -553,10 +599,7 @@ const CLOCK_FORMAT = new Intl.DateTimeFormat("en-US", {
 });
 
 /** The note a lagging dashboard carries; `null` when every count is current. */
-export function freshnessNote(freshness: {
-  readonly lagging: boolean;
-  readonly ingestedThroughAt: number | null;
-}): string | null {
+export function freshnessNote(freshness: FactoryFreshness): string | null {
   if (!freshness.lagging) return null;
   if (freshness.ingestedThroughAt === null) return "Counts are catching up.";
   return `Counts are catching up. Current to ${CLOCK_FORMAT.format(freshness.ingestedThroughAt)}.`;

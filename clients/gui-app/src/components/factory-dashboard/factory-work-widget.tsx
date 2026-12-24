@@ -1,25 +1,31 @@
-import { useState, type ReactNode } from "react";
-import type {
-  FactoryMetricResult,
-  FactoryTraffic,
-} from "@traycer/protocol/host/factory-dashboard";
+import { useMemo, useState, type ReactNode } from "react";
+import type { FactoryTraffic } from "@traycer/protocol/host/factory-dashboard";
 import { Skeleton } from "@/components/ui/skeleton";
-import { UsageDailyChart } from "@/components/usage-analytics/usage-daily-chart";
+import { DashboardBarChart } from "@/components/factory-dashboard/dashboard-bar-chart";
+import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
 import {
   FactoryBarsBody,
   FactoryChoiceToggle,
   FactoryRowsTable,
   FactoryStatBody,
   FactoryWidgetCard,
+  FactoryWidgetFailed,
 } from "@/components/factory-dashboard/factory-widget-card";
+import type { WorkWidgetMetrics } from "@/hooks/factory-dashboard/use-dashboard-tab-metrics";
+import {
+  chartDays,
+  dashboardChartHeight,
+} from "@/lib/factory-dashboard/dashboard-bar-chart";
 import {
   buildFactoryChart,
+  drawsWeeks,
   factoryWindowDays,
 } from "@/lib/factory-dashboard/factory-dashboard-chart";
 import {
   factoryStatFigure,
   factoryWidgetTitle,
   offersTrafficSwitch,
+  perWeekTitle,
   unavailableCopy,
   type FactoryMetricsOkResult,
   type FactoryWorkWidget as FactoryWorkWidgetConfig,
@@ -53,28 +59,17 @@ const BARS_MODE_OPTIONS: ReadonlyArray<{
   { value: "share", label: "Share" },
 ];
 
-interface FactoryWorkWidgetProps {
-  readonly widget: FactoryWorkWidgetConfig;
-  /** `null` while its request is on its way. */
-  readonly result: FactoryMetricResult | null;
-  /** The stat's second figure (`planFactoryMetrics`), when it has one. */
-  readonly companion: FactoryMetricResult | null;
-  readonly window: MetricsWindow | null;
-  /** A request behind this dashboard failed; the dashboard offers Retry. */
-  readonly failed: boolean;
-  readonly tooManyLabels: boolean;
-  /** A usage figure under a label filter: turns belong to no work item. */
-  readonly hiddenByLabels: boolean;
-  readonly labelFilterActive: boolean;
-}
-
 /**
  * One work or message widget as its configuration draws it. The traffic and
  * count/share switches are the person's own view of the widget for this
  * visit; the saved configuration stays as the bot left it.
  */
-export function FactoryWorkWidget(props: FactoryWorkWidgetProps): ReactNode {
+export function FactoryWorkWidget(props: {
+  readonly widget: FactoryWorkWidgetConfig;
+}): ReactNode {
   const { widget } = props;
+  const { labelFilter, metrics: tabMetrics, range } = useDashboardTabScope();
+  const metrics = tabMetrics.forWidget(widget.widgetId);
   const [traffic, setTraffic] = useState<FactoryTraffic>(
     widget.query.filters.traffic,
   );
@@ -84,8 +79,13 @@ export function FactoryWorkWidget(props: FactoryWorkWidgetProps): ReactNode {
   return (
     <FactoryWidgetCard
       widgetId={widget.widgetId}
-      title={factoryWidgetTitle(widget, traffic)}
+      title={
+        drawsWeeks(widget, range.weekly)
+          ? perWeekTitle(factoryWidgetTitle(widget, traffic))
+          : factoryWidgetTitle(widget, traffic)
+      }
       span={widget.layout.span}
+      frame="card"
       controls={
         <WorkWidgetControls
           widget={widget}
@@ -97,12 +97,18 @@ export function FactoryWorkWidget(props: FactoryWorkWidgetProps): ReactNode {
       }
       notes={workWidgetNotes({
         widget,
-        result: factoryOkResult(props.result),
-        window: props.window,
-        labelFilterActive: props.labelFilterActive,
+        result: factoryOkResult(metrics.result),
+        window: metrics.window,
+        labelFilterActive: labelFilter.length > 0,
       })}
     >
-      <WorkWidgetState {...props} traffic={traffic} barsMode={barsMode} />
+      <WorkWidgetState
+        widget={widget}
+        metrics={metrics}
+        weekly={drawsWeeks(widget, range.weekly)}
+        traffic={traffic}
+        barsMode={barsMode}
+      />
     </FactoryWidgetCard>
   );
 }
@@ -145,17 +151,20 @@ function WorkWidgetControls(props: {
 const MUTED_TEXT = "text-ui-sm text-muted-foreground";
 
 /** What the widget can show right now: a refusal, a wait, or its figures. */
-function WorkWidgetState(
-  props: FactoryWorkWidgetProps & {
-    readonly traffic: FactoryTraffic;
-    readonly barsMode: BarsMode;
-  },
-): ReactNode {
-  const { result } = props;
-  if (props.hiddenByLabels) {
-    return <p className={MUTED_TEXT}>Not shown with a label filter.</p>;
+function WorkWidgetState(props: {
+  readonly widget: FactoryWorkWidgetConfig;
+  readonly metrics: WorkWidgetMetrics;
+  readonly weekly: boolean;
+  readonly traffic: FactoryTraffic;
+  readonly barsMode: BarsMode;
+}): ReactNode {
+  const { metrics, widget } = props;
+  const { result } = metrics;
+  // A turn belongs to no work item, so no label narrows a usage figure.
+  if (metrics.hiddenByLabels) {
+    return <p className={MUTED_TEXT}>Not available by label</p>;
   }
-  if (props.tooManyLabels) {
+  if (metrics.tooManyLabels) {
     return (
       <p className={MUTED_TEXT}>
         Too many label filters for this widget. Remove one to see it.
@@ -163,8 +172,16 @@ function WorkWidgetState(
     );
   }
   if (result === null) {
-    if (props.failed) return <p className={MUTED_TEXT}>Couldn't load.</p>;
-    return <Skeleton className="h-10 w-full" />;
+    if (metrics.failed) return <FactoryWidgetFailed onRetry={metrics.retry} />;
+    return (
+      <Skeleton
+        className={
+          widget.visualization === "stat"
+            ? "h-13 w-full"
+            : dashboardChartHeight("wide")
+        }
+      />
+    );
   }
   if (result.status === "unavailable") {
     return (
@@ -175,10 +192,11 @@ function WorkWidgetState(
   }
   return (
     <WorkWidgetFigure
-      widget={props.widget}
+      widget={widget}
       result={result}
-      companion={factoryOkResult(props.companion)}
-      window={props.window}
+      companion={factoryOkResult(metrics.companion)}
+      window={metrics.window}
+      weekly={props.weekly}
       traffic={props.traffic}
       barsMode={props.barsMode}
     />
@@ -190,6 +208,7 @@ function WorkWidgetFigure(props: {
   readonly result: FactoryMetricsOkResult;
   readonly companion: FactoryMetricsOkResult | null;
   readonly window: MetricsWindow | null;
+  readonly weekly: boolean;
   readonly traffic: FactoryTraffic;
   readonly barsMode: BarsMode;
 }): ReactNode {
@@ -202,7 +221,12 @@ function WorkWidgetFigure(props: {
         companion: props.companion,
         traffic,
       });
-      return <FactoryStatBody value={figure.value} detail={figure.detail} />;
+      return (
+        <FactoryStatBody
+          value={figure.value}
+          details={figure.detail === null ? [] : [figure.detail]}
+        />
+      );
     }
     case "bars":
     case "share":
@@ -218,6 +242,7 @@ function WorkWidgetFigure(props: {
           widget={widget}
           result={result}
           window={props.window}
+          weekly={props.weekly}
           traffic={traffic}
         />
       );
@@ -236,25 +261,33 @@ function WorkWidgetChart(props: {
   readonly widget: FactoryWorkWidgetConfig;
   readonly result: FactoryMetricsOkResult;
   readonly window: MetricsWindow | null;
+  readonly weekly: boolean;
   readonly traffic: FactoryTraffic;
 }): ReactNode {
-  const { widget, traffic } = props;
-  if (props.window === null) return <Skeleton className="h-40 w-full" />;
-  const chart = buildFactoryChart({
-    widget,
-    result: props.result,
-    days: factoryWindowDays(props.window),
-    traffic,
-  });
+  const { widget, result, window, weekly, traffic } = props;
+  const chart = useMemo(
+    () =>
+      window === null
+        ? null
+        : buildFactoryChart({
+            widget,
+            result,
+            days: chartDays(factoryWindowDays(window), weekly),
+            traffic,
+          }),
+    [widget, result, window, weekly, traffic],
+  );
+  if (chart === null)
+    return <Skeleton className={dashboardChartHeight("wide")} />;
   return (
-    <UsageDailyChart
-      key={`${widget.widgetId}:${traffic}`}
+    <DashboardBarChart
       columns={chart.columns}
       scale={chart.scale}
-      metric="turns"
-      groupBy={{ caption: factoryWidgetTitle(widget, traffic) }}
+      weekly={weekly}
       formatValue={chart.formatValue}
-      missingAsGap={chart.ratio}
+      caption={factoryWidgetTitle(widget, traffic)}
+      totals={chart.totals}
+      size="wide"
     />
   );
 }

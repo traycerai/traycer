@@ -1,0 +1,452 @@
+import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
+import type { FactoryAgentsWidgetColumn } from "@traycer/protocol/host/factory-dashboard";
+import { Button } from "@/components/ui/button";
+import { DashboardAgentName } from "@/components/factory-dashboard/dashboard-agent-name";
+import { useOpenDashboardChat } from "@/components/factory-dashboard/use-open-dashboard-chat";
+import {
+  LIST_CELL,
+  LIST_HEAD,
+  LIST_HEAD_CELL,
+  LIST_ONLY_NARROW,
+  LIST_ONLY_WIDE,
+  LIST_ROW,
+  LIST_TABLE,
+} from "@/components/factory-dashboard/dashboard-list";
+import { DashboardListLoading } from "@/components/factory-dashboard/dashboard-list-loading";
+import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
+import {
+  FactoryWidgetCard,
+  FactoryWidgetFailed,
+} from "@/components/factory-dashboard/factory-widget-card";
+import {
+  useAgentStatuses,
+  type AgentStatus,
+} from "@/hooks/factory-dashboard/use-agent-statuses";
+import { useDashboardUsageQuery } from "@/hooks/factory-dashboard/use-dashboard-usage-query";
+import { useWorkAgentsQuery } from "@/hooks/factory-dashboard/use-work-agents-query";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import {
+  AGENT_COLUMN_LABELS,
+  agentCell,
+  agentCountsLine,
+  agentListFromUsage,
+  sortAgentRows,
+  USAGE_AGENT_COLUMNS,
+  type AgentFigures,
+  type AgentList,
+  type AgentRow,
+} from "@/lib/factory-dashboard/dashboard-agents";
+import {
+  chartDays,
+  type ChartDays,
+} from "@/lib/factory-dashboard/dashboard-bar-chart";
+import { retryDashboardRead } from "@/lib/factory-dashboard/dashboard-retry";
+import type { DashboardWidgetOf } from "@/lib/factory-dashboard/dashboard-tabs";
+import { usageWindowDays } from "@/lib/factory-dashboard/dashboard-usage";
+import { factoryWidgetTitle } from "@/lib/factory-dashboard/factory-dashboard-model";
+import { formatCount } from "@/lib/factory-dashboard/factory-metric-value";
+import { formatUsd } from "@/lib/usage-analytics/cost-format";
+import { formatDayLabel } from "@/lib/usage-analytics/format-metric-value";
+import { cn } from "@/lib/utils";
+
+interface AgentsRead {
+  readonly list: AgentList | null;
+  readonly days: readonly string[];
+  readonly columns: readonly FactoryAgentsWidgetColumn[];
+  readonly failed: boolean;
+  readonly retry: () => void;
+}
+
+/**
+ * The agents with their figures. A computer without `host.work.agents` still
+ * says what each one used, so the list draws that much.
+ */
+function useAgentsRead(
+  columns: readonly FactoryAgentsWidgetColumn[],
+): AgentsRead {
+  const scope = useDashboardTabScope();
+  const { client, epicId, hostId, open, range } = scope;
+  const supported = useHostSupportsMethod(hostId, "host.work.agents");
+  const agents = useWorkAgentsQuery({
+    client,
+    epicId,
+    range,
+    enabled: open && supported,
+  });
+  const usage = useDashboardUsageQuery(scope, {
+    withPrior: false,
+    enabled: !supported,
+  });
+  const query = supported ? agents : usage;
+  const list = useMemo((): AgentList | null => {
+    if (supported) return agents.data ?? null;
+    return usage.data === undefined ? null : agentListFromUsage(usage.data);
+  }, [supported, agents.data, usage.data]);
+  const window = supported ? agents.data?.window : usage.data?.summary.window;
+  return {
+    list,
+    days: window === undefined ? [] : usageWindowDays(window),
+    columns: supported ? columns : USAGE_AGENT_COLUMNS,
+    failed: query.error !== null,
+    retry: () => retryDashboardRead(hostId, query.refetch),
+  };
+}
+
+/** The task's bots and threads, each with what its workers did counted in. */
+export function DashboardAgentsWidget(props: {
+  readonly widget: DashboardWidgetOf<"agents">;
+}): ReactNode {
+  const { widget } = props;
+  const { epicId, labelFilter } = useDashboardTabScope();
+  const { list, days, columns, failed, retry } = useAgentsRead(
+    widget.query.columns,
+  );
+  const [expanded, setExpanded] = useState(false);
+  const agentIds = useMemo(
+    () => (list?.rows ?? []).map((row) => row.agentId),
+    [list],
+  );
+  const statuses = useAgentStatuses(epicId, agentIds);
+  const rows = useMemo(
+    () =>
+      sortAgentRows(
+        list?.rows ?? [],
+        widget.query.sortBy,
+        new Set(
+          [...statuses].flatMap(([agentId, status]) =>
+            status.needsYou === null ? [] : [agentId],
+          ),
+        ),
+      ),
+    [list, statuses, widget.query.sortBy],
+  );
+  const shown = expanded ? rows : rows.slice(0, widget.query.limit);
+  return (
+    <FactoryWidgetCard
+      widgetId={widget.widgetId}
+      title={factoryWidgetTitle(widget, "all")}
+      span={widget.layout.span}
+      frame="list"
+      controls={
+        shown.length < rows.length ? (
+          <Button
+            type="button"
+            variant="underlined"
+            size="inline-xs"
+            data-testid="dashboard-agents-more"
+            data-usage-export-exclude=""
+            onClick={() => setExpanded(true)}
+          >
+            Show all {formatCount(rows.length)}
+          </Button>
+        ) : null
+      }
+      notes={[]}
+    >
+      <AgentsState
+        filtered={labelFilter.length > 0}
+        failed={failed}
+        onRetry={retry}
+        list={list}
+        shown={shown}
+        columns={columns}
+        days={days}
+        statuses={statuses}
+      />
+    </FactoryWidgetCard>
+  );
+}
+
+const MUTED_TEXT = "text-ui-sm text-muted-foreground";
+
+function AgentsState(props: {
+  readonly filtered: boolean;
+  readonly failed: boolean;
+  readonly onRetry: () => void;
+  readonly list: AgentList | null;
+  readonly shown: readonly AgentRow[];
+  readonly columns: readonly FactoryAgentsWidgetColumn[];
+  readonly days: readonly string[];
+  readonly statuses: ReadonlyMap<string, AgentStatus>;
+}): ReactNode {
+  const { list, shown, columns, days } = props;
+  const { weekly } = useDashboardTabScope().range;
+  if (props.filtered)
+    return <p className={MUTED_TEXT}>Not available by label</p>;
+  if (list === null) {
+    return props.failed ? (
+      <FactoryWidgetFailed onRetry={props.onRetry} />
+    ) : (
+      <DashboardListLoading rows={3} />
+    );
+  }
+  if (shown.length === 0) {
+    return <p className={MUTED_TEXT}>No agents worked in this period.</p>;
+  }
+  const dayBars = buildDayBars(list.rows, chartDays(days, weekly));
+  return (
+    <table className={LIST_TABLE} data-testid="dashboard-agents">
+      <thead className={LIST_HEAD}>
+        <tr>
+          <th scope="col" className={LIST_HEAD_CELL}>
+            Agent
+          </th>
+          {columns.map((column) => (
+            <th
+              key={column}
+              scope="col"
+              className={cn(LIST_HEAD_CELL, "text-right")}
+            >
+              {AGENT_COLUMN_LABELS[column]}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {columns.includes("delivered") && list.rows.length > 1 ? (
+          <AgentFiguresRow
+            testId="dashboard-agents-total"
+            name="All agents"
+            figures={list.totals}
+            columns={columns}
+            dayBars={null}
+            strong
+          />
+        ) : null}
+        {shown.map((row) => (
+          <AgentFiguresRow
+            key={row.agentId}
+            testId={`dashboard-agent-row-${row.agentId}`}
+            name={
+              <AgentIdentity
+                row={row}
+                status={props.statuses.get(row.agentId) ?? null}
+              />
+            }
+            figures={row}
+            columns={columns}
+            dayBars={dayBars}
+            strong={false}
+          />
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function AgentFiguresRow(props: {
+  readonly testId: string;
+  readonly name: ReactNode;
+  readonly figures: AgentFigures;
+  readonly columns: readonly FactoryAgentsWidgetColumn[];
+  readonly dayBars: DayBars | null;
+  readonly strong: boolean;
+}): ReactNode {
+  const { figures, columns, strong } = props;
+  return (
+    <tr
+      className={cn(LIST_ROW, strong && "font-semibold")}
+      data-testid={props.testId}
+    >
+      <th
+        scope="row"
+        className={cn(LIST_CELL, "w-full", !strong && "font-normal")}
+      >
+        <span className="flex min-w-0 flex-col gap-0.5">
+          {props.name}
+          <span
+            className={cn("text-ui-xs text-muted-foreground", LIST_ONLY_NARROW)}
+          >
+            {agentCountsLine(figures, columns)}
+          </span>
+        </span>
+      </th>
+      {columns.map((column) => (
+        <td
+          key={column}
+          className={cn(
+            LIST_CELL,
+            LIST_ONLY_WIDE,
+            "text-right whitespace-nowrap tabular-nums",
+          )}
+        >
+          <AgentFigure
+            figures={figures}
+            column={column}
+            dayBars={props.dayBars}
+          />
+        </td>
+      ))}
+      <td
+        className={cn(
+          LIST_CELL,
+          LIST_ONLY_NARROW,
+          "text-right whitespace-nowrap tabular-nums",
+        )}
+      >
+        <NarrowFigures figures={figures} columns={columns} />
+      </td>
+    </tr>
+  );
+}
+
+function AgentFigure(props: {
+  readonly figures: AgentFigures;
+  readonly column: FactoryAgentsWidgetColumn;
+  readonly dayBars: DayBars | null;
+}): ReactNode {
+  const { figures, column, dayBars } = props;
+  if (column === "costByDay") {
+    return dayBars === null ? null : (
+      <CostByDay costs={dayCosts(figures, dayBars.days)} dayBars={dayBars} />
+    );
+  }
+  const cell = agentCell(figures, column);
+  return (
+    <span className={cn(cell.quiet && "text-muted-foreground")}>
+      {cell.text}
+    </span>
+  );
+}
+
+/** Cost, and what each delivery cost, where the columns do not fit. */
+function NarrowFigures(props: {
+  readonly figures: AgentFigures;
+  readonly columns: readonly FactoryAgentsWidgetColumn[];
+}): ReactNode {
+  const { figures, columns } = props;
+  const each = columns.includes("costPerDelivery")
+    ? agentCell(figures, "costPerDelivery")
+    : null;
+  return (
+    <span className="flex flex-col gap-0.5">
+      {columns.includes("cost") ? (
+        <span>{agentCell(figures, "cost").text}</span>
+      ) : null}
+      {each === null ? null : (
+        <span className="text-ui-xs text-muted-foreground">
+          {each.quiet ? each.text : `${each.text} each`}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** The small bars' days, and the cost a full-height one stands for. */
+interface DayBars {
+  readonly days: ChartDays;
+  readonly peakUsd: number;
+}
+
+function dayCosts(
+  figures: AgentFigures,
+  days: ChartDays,
+): ReadonlyMap<string, number> {
+  const costs = new Map<string, number>();
+  for (const { day, costUsd } of figures.costByDay ?? []) {
+    const bar = days.keyOf.get(day);
+    if (bar !== undefined) costs.set(bar, (costs.get(bar) ?? 0) + costUsd);
+  }
+  return costs;
+}
+
+/** One scale for every row, so a tall bar costs more than a short one. */
+function buildDayBars(rows: readonly AgentRow[], days: ChartDays): DayBars {
+  return {
+    days,
+    peakUsd: Math.max(
+      0,
+      ...rows.flatMap((row) => [...dayCosts(row, days).values()]),
+    ),
+  };
+}
+
+function CostByDay(props: {
+  readonly costs: ReadonlyMap<string, number>;
+  readonly dayBars: DayBars;
+}): ReactNode {
+  const { costs } = props;
+  const { days, peakUsd } = props.dayBars;
+  const most = [...costs].sort((a, b) => b[1] - a[1]).at(0);
+  if (most === undefined) return null;
+  return (
+    <span
+      role="img"
+      aria-label={`Most on ${formatDayLabel(most[0])}, ${formatUsd(most[1])}*`}
+      className="flex h-6 items-end justify-end gap-0.5"
+    >
+      {days.keys.map((day) => (
+        <span
+          key={day}
+          className="h-(--bar) w-2 rounded-t-xs bg-muted-foreground"
+          style={
+            {
+              "--bar": `${String(((costs.get(day) ?? 0) / peakUsd) * 100)}%`,
+            } as CSSProperties
+          }
+        />
+      ))}
+    </span>
+  );
+}
+
+/** An agent's name with what it is doing now, and the workers counted in it. */
+function AgentIdentity(props: {
+  readonly row: AgentRow;
+  readonly status: AgentStatus | null;
+}): ReactNode {
+  const { row } = props;
+  return (
+    <span className="flex min-w-0 flex-col gap-0.5">
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <DashboardAgentName
+          agentId={row.agentId}
+          fallback={row.kind === "thread" ? "Thread" : "Agent"}
+        />
+        <AgentStatusMark status={props.status} />
+      </span>
+      {row.workerCount === 0 ? null : (
+        <span className="text-ui-xs text-muted-foreground">
+          includes {formatCount(row.workerCount)}{" "}
+          {row.workerCount === 1 ? "worker" : "workers"}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Live, so it is left out of a copied image, which is not. */
+function AgentStatusMark(props: {
+  readonly status: AgentStatus | null;
+}): ReactNode {
+  const openChat = useOpenDashboardChat();
+  const { status } = props;
+  if (status === null) return null;
+  const { needsYou } = status;
+  if (needsYou !== null) {
+    return (
+      <Button
+        type="button"
+        variant="warning"
+        size="pill"
+        data-testid="dashboard-needs-you"
+        data-usage-export-exclude=""
+        onClick={() => openChat(needsYou.chatId)}
+      >
+        Needs you
+        <span className="sr-only">: {needsYou.ask}</span>
+        <ChevronRight data-icon="inline-end" aria-hidden />
+      </Button>
+    );
+  }
+  return status.working ? (
+    <span
+      className="flex items-center gap-1.5 text-ui-xs text-muted-foreground"
+      data-usage-export-exclude=""
+    >
+      <span aria-hidden className="size-1.5 rounded-full bg-foreground" />
+      Working
+    </span>
+  ) : null;
+}

@@ -97,6 +97,7 @@ function TaskCardStatusRows(props: {
               }
             />
             <EpicUsageLabelledButton
+              epicId={epicId}
               onSelect={() => {
                 openDialog({ epicId, tabId, dialog: "usage" });
               }}
@@ -191,6 +192,7 @@ function TaskCardDialogs(props: {
       {target.dialog === "usage" ? (
         <EpicUsageMenuDialog
           epicId={target.epicId}
+          viewTabId={target.tabId}
           open
           onOpenChange={onOpenChange}
         />

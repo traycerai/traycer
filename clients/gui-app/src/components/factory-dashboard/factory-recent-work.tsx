@@ -1,278 +1,339 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { ChevronRight } from "lucide-react";
 import {
   FACTORY_ITEMS_WIDGET_LIMIT_MAX,
   FACTORY_WORK_LABEL_FILTER_MAX,
-  type FactoryWorkLabel,
-  type HostWorkItemsListResponse,
+  type FactoryItemsWidgetColumn,
+  type FactoryWorkItemState,
+  type HostWorkItemsListResponseV20,
   type WorkItemSummary,
 } from "@traycer/protocol/host/factory-dashboard";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { FactoryWidgetCard } from "@/components/factory-dashboard/factory-widget-card";
+import { DashboardAgentName } from "@/components/factory-dashboard/dashboard-agent-name";
+import {
+  LIST_CELL,
+  LIST_HEAD,
+  LIST_HEAD_CELL,
+  LIST_ONLY_NARROW,
+  LIST_ONLY_WIDE,
+  LIST_ROW,
+  LIST_TABLE,
+} from "@/components/factory-dashboard/dashboard-list";
+import { DashboardListLoading } from "@/components/factory-dashboard/dashboard-list-loading";
+import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
+import {
+  FactoryStatBody,
+  FactoryWidgetCard,
+  FactoryWidgetFailed,
+} from "@/components/factory-dashboard/factory-widget-card";
 import {
   WorkItemHistory,
   WorkItemTitle,
 } from "@/components/factory-dashboard/factory-work-item-history";
-import { WorkProducerName } from "@/components/factory-dashboard/factory-work-producer";
-import { WorkRefLink } from "@/components/factory-dashboard/factory-work-ref-link";
-import { useWorkItemsListQuery } from "@/hooks/factory-dashboard/use-work-items-list-query";
+import {
+  useWorkItemsCounted,
+  useWorkItemsListQuery,
+} from "@/hooks/factory-dashboard/use-work-items-list-query";
 import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
-import type { HostRpcRegistry } from "@/lib/host";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { retryDashboardRead } from "@/lib/factory-dashboard/dashboard-retry";
+import type { DashboardWidgetOf } from "@/lib/factory-dashboard/dashboard-tabs";
 import {
   factoryWidgetTitle,
   mergeWorkLabels,
   workLabelDisplay,
   workLabelTitle,
-  type FactoryItemsWidget,
 } from "@/lib/factory-dashboard/factory-dashboard-model";
-import { formatCount } from "@/lib/factory-dashboard/factory-metric-value";
 import {
-  recentWorkCountLabel,
-  workItemQualityBadge,
+  formatCount,
+  NO_FIGURE,
+} from "@/lib/factory-dashboard/factory-metric-value";
+import {
+  formatDeliveredDay,
+  producerFallback,
   workItemSubtitle,
 } from "@/lib/factory-dashboard/factory-work-items";
+import { cn } from "@/lib/utils";
 
-/**
- * The task's recent work items, newest change first, with the label filter
- * applied. A label on a row adds itself to the filter. Its first page is the
- * widget's own size; "Show more" grows it to the host's page cap.
- */
-export function FactoryRecentWork(props: {
-  readonly widget: FactoryItemsWidget;
-  readonly epicId: string;
-  readonly client: HostClient<HostRpcRegistry> | null;
-  readonly windowDays: number;
-  readonly open: boolean;
-  readonly supported: boolean;
-  /** The host reads item history: rows open into it. */
-  readonly readSupported: boolean;
-  readonly labelFilter: readonly FactoryWorkLabel[];
-  readonly onAddLabel: ((label: FactoryWorkLabel) => void) | null;
+type ItemsWidget = DashboardWidgetOf<"items">;
+type ItemsQuery = SingleHostQueryResult<HostWorkItemsListResponseV20>;
+
+const MUTED_TEXT = "text-ui-sm text-muted-foreground";
+
+/** The task's work items: how many there are, or the newest of them. */
+export function FactoryItemsWidget(props: {
+  readonly widget: ItemsWidget;
 }): ReactNode {
   const { widget } = props;
-  const [limit, setLimit] = useState(widget.query.limit);
+  const { client, epicId, hostId, open, range, labelFilter } =
+    useDashboardTabScope();
+  const { query: config } = widget;
+  const [limit, setLimit] = useState(config.limit);
   const labels = useMemo(
-    () => mergeWorkLabels(widget.query.labels, props.labelFilter),
-    [widget.query.labels, props.labelFilter],
+    () => mergeWorkLabels(config.labels, labelFilter),
+    [config.labels, labelFilter],
   );
   const tooManyLabels =
     labels !== null && labels.length > FACTORY_WORK_LABEL_FILTER_MAX;
+  const supported = useHostSupportsMethod(hostId, "host.work.items.list");
   const query = useWorkItemsListQuery({
-    client: props.client,
-    epicId: props.epicId,
-    windowDays: props.windowDays,
-    kinds: widget.query.kinds,
+    client,
+    hostId,
+    epicId,
+    windowDays: range.windowDays,
+    basis: config.sortBy,
+    // A stat reads the counts, which hold every state, so stats and the list
+    // they open share one answer.
+    state: widget.visualization === "stat" ? null : config.state,
+    kinds: config.kinds,
     labels,
     limit,
-    enabled: props.open && props.supported && !tooManyLabels,
+    enabled: open && supported && !tooManyLabels,
   });
+  const note = useItemsNote(widget, supported, tooManyLabels);
+  const data = query.data;
+  const table = widget.visualization === "table";
+  const nothingYet =
+    data?.items.length === 0 && range.coversTask && labels === null;
+  if (nothingYet && table) return null;
+  const showsMore =
+    table &&
+    limit < FACTORY_ITEMS_WIDGET_LIMIT_MAX &&
+    typeof data?.nextCursor === "string";
   return (
     <FactoryWidgetCard
       widgetId={widget.widgetId}
       title={factoryWidgetTitle(widget, "all")}
       span={widget.layout.span}
-      controls={<RecentWorkCount data={query.data} />}
+      frame={table ? "list" : "card"}
+      controls={
+        showsMore ? (
+          <ShowAllItems
+            total={itemsCount(data, config.state)}
+            onShow={() => setLimit(FACTORY_ITEMS_WIDGET_LIMIT_MAX)}
+          />
+        ) : null
+      }
       notes={[]}
     >
-      <RecentWorkState
-        epicId={props.epicId}
-        client={props.client}
-        supported={props.supported}
-        readSupported={props.readSupported}
-        tooManyLabels={tooManyLabels}
-        query={query}
-        canShowMore={limit < FACTORY_ITEMS_WIDGET_LIMIT_MAX}
-        onShowMore={() => setLimit(FACTORY_ITEMS_WIDGET_LIMIT_MAX)}
-        onAddLabel={props.onAddLabel}
-      />
+      {note === null ? (
+        <ItemsState
+          widget={widget}
+          query={query}
+          onRetry={() => retryDashboardRead(hostId, query.refetch)}
+        />
+      ) : (
+        <p className={MUTED_TEXT}>{note}</p>
+      )}
     </FactoryWidgetCard>
   );
 }
 
-function RecentWorkCount(props: {
-  readonly data: HostWorkItemsListResponse | undefined;
+function ShowAllItems(props: {
+  readonly total: number | null;
+  readonly onShow: () => void;
 }): ReactNode {
-  if (props.data === undefined) return null;
+  const { total } = props;
   return (
-    <span className="text-ui-xs text-muted-foreground">
-      {recentWorkCountLabel(props.data)}
-    </span>
+    <Button
+      type="button"
+      variant="underlined"
+      size="inline-xs"
+      data-testid="factory-recent-work-more"
+      data-usage-export-exclude=""
+      onClick={props.onShow}
+    >
+      {total === null ? "Show all" : `Show all ${formatCount(total)}`}
+    </Button>
   );
 }
 
-const MUTED_TEXT = "text-ui-sm text-muted-foreground";
-
-/** What the list can show right now: a refusal, a wait, or its rows. */
-function RecentWorkState(props: {
-  readonly epicId: string;
-  readonly client: HostClient<HostRpcRegistry> | null;
-  readonly supported: boolean;
-  readonly readSupported: boolean;
-  readonly tooManyLabels: boolean;
-  readonly query: SingleHostQueryResult<HostWorkItemsListResponse>;
-  readonly canShowMore: boolean;
-  readonly onShowMore: () => void;
-  readonly onAddLabel: ((label: FactoryWorkLabel) => void) | null;
-}): ReactNode {
-  const { query } = props;
-  if (!props.supported) {
-    return <p className={MUTED_TEXT}>Not available here yet.</p>;
+/** Why the widget cannot answer here at all; `null` when it can. */
+function useItemsNote(
+  widget: ItemsWidget,
+  supported: boolean,
+  tooManyLabels: boolean,
+): string | null {
+  const { hostId } = useDashboardTabScope();
+  const counted = useWorkItemsCounted(hostId);
+  const needsCounts =
+    widget.visualization === "stat" || widget.query.state !== null;
+  if (!supported || (needsCounts && !counted)) return "Not available here yet.";
+  if (tooManyLabels) {
+    return "Too many label filters for this widget. Remove one to see it.";
   }
-  if (props.tooManyLabels) {
-    return (
-      <p className={MUTED_TEXT}>
-        Too many label filters for this widget. Remove one to see it.
-      </p>
+  return null;
+}
+
+/** How many items a state has; `null` where the computer did not count. */
+function itemsCount(
+  data: HostWorkItemsListResponseV20 | undefined,
+  state: FactoryWorkItemState | null,
+): number | null {
+  const counts = data?.counts ?? null;
+  if (counts === null) return null;
+  switch (state) {
+    case null:
+      return counts.all;
+    case "revised":
+      return counts.revised;
+    case "open_defect":
+      return counts.openDefects;
+    case "fixed_defect":
+      return counts.fixedDefects;
+  }
+}
+
+/** Defects count whenever they were found; the other states are the period's. */
+function itemsStatDetail(
+  data: HostWorkItemsListResponseV20,
+  state: FactoryWorkItemState | null,
+): string | null {
+  if (state === null) return null;
+  if (state === "open_defect") return "any date";
+  const all = data.counts?.all ?? null;
+  return all === null ? null : `of ${formatCount(all)} delivered`;
+}
+
+function ItemsState(props: {
+  readonly widget: ItemsWidget;
+  readonly query: ItemsQuery;
+  readonly onRetry: () => void;
+}): ReactNode {
+  const { widget, query } = props;
+  const { data } = query;
+  const stat = widget.visualization === "stat";
+  if (query.error !== null) {
+    return <FactoryWidgetFailed onRetry={props.onRetry} />;
+  }
+  if (data === undefined) {
+    return stat ? (
+      <Skeleton className="h-13 w-full" />
+    ) : (
+      <DashboardListLoading rows={3} />
     );
   }
-  if (query.error !== null) {
-    return <RecentWorkError onRetry={() => void query.refetch()} />;
-  }
-  if (query.data === undefined) return <Skeleton className="h-24 w-full" />;
-  if (query.data.items.length === 0) {
-    return <p className={MUTED_TEXT}>No work recorded in this period.</p>;
-  }
-  return (
-    <>
-      <RecentWorkTable
-        epicId={props.epicId}
-        client={props.client}
-        readSupported={props.readSupported}
-        items={query.data.items}
-        onAddLabel={props.onAddLabel}
+  if (stat) {
+    const count = itemsCount(data, widget.query.state);
+    return (
+      <FactoryStatBody
+        value={count === null ? NO_FIGURE : formatCount(count)}
+        details={[itemsStatDetail(data, widget.query.state)].filter(
+          (detail) => detail !== null,
+        )}
       />
-      {query.data.nextCursor !== null && props.canShowMore ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="self-start"
-          data-testid="factory-recent-work-more"
-          onClick={props.onShowMore}
-        >
-          Show more
-        </Button>
-      ) : null}
-    </>
-  );
+    );
+  }
+  if (data.items.length === 0) {
+    return <p className={MUTED_TEXT}>No work in this period.</p>;
+  }
+  return <ItemsTable columns={widget.query.columns} items={data.items} />;
 }
 
-function RecentWorkError(props: { readonly onRetry: () => void }): ReactNode {
-  return (
-    <div className="flex flex-wrap items-center gap-2 text-ui-sm">
-      <p className="text-destructive">Couldn't load recent work.</p>
-      <Button type="button" variant="outline" size="sm" onClick={props.onRetry}>
-        Retry
-      </Button>
-    </div>
-  );
-}
+const COLUMN_LABELS: Readonly<Record<FactoryItemsWidgetColumn, string>> = {
+  agent: "Agent",
+  revisions: "Revisions",
+  openDefects: "Open defects",
+  delivered: "Delivered",
+};
 
-function RecentWorkTable(props: {
-  readonly epicId: string;
-  readonly client: HostClient<HostRpcRegistry> | null;
-  readonly readSupported: boolean;
+function ItemsTable(props: {
+  readonly columns: readonly FactoryItemsWidgetColumn[];
   readonly items: readonly WorkItemSummary[];
-  readonly onAddLabel: ((label: FactoryWorkLabel) => void) | null;
 }): ReactNode {
   return (
-    <div className="max-h-80 overflow-auto">
-      <table
-        className="w-full text-left text-ui-sm"
-        data-testid="factory-recent-work-table"
-      >
-        <thead className="text-ui-xs text-muted-foreground">
-          <tr>
-            <th scope="col" className="py-1 pr-3 font-medium">
-              Work item
+    <table className={LIST_TABLE} data-testid="factory-recent-work-table">
+      <thead className={LIST_HEAD}>
+        <tr>
+          <th scope="col" className={LIST_HEAD_CELL}>
+            Work item
+          </th>
+          {props.columns.map((column) => (
+            <th
+              key={column}
+              scope="col"
+              className={cn(LIST_HEAD_CELL, column !== "agent" && "text-right")}
+            >
+              {COLUMN_LABELS[column]}
             </th>
-            <th scope="col" className="py-1 pr-3 font-medium">
-              Producer
-            </th>
-            <th scope="col" className="py-1 pr-3 font-medium">
-              Labels
-            </th>
-            <th scope="col" className="py-1 pr-3 text-right font-medium">
-              Iterations
-            </th>
-            <th scope="col" className="py-1 font-medium">
-              Defect reports
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {props.items.map((item) => (
-            <RecentWorkRow
-              key={item.itemId}
-              epicId={props.epicId}
-              client={props.client}
-              readSupported={props.readSupported}
-              item={item}
-              onAddLabel={props.onAddLabel}
-            />
           ))}
-        </tbody>
-      </table>
-    </div>
+        </tr>
+      </thead>
+      <tbody>
+        {props.items.map((item) => (
+          <ItemRow key={item.itemId} columns={props.columns} item={item} />
+        ))}
+      </tbody>
+    </table>
   );
 }
 
-const RECENT_WORK_COLUMNS = 5;
-
-function RecentWorkRow(props: {
-  readonly epicId: string;
-  readonly client: HostClient<HostRpcRegistry> | null;
-  readonly readSupported: boolean;
+function ItemRow(props: {
+  readonly columns: readonly FactoryItemsWidgetColumn[];
   readonly item: WorkItemSummary;
-  readonly onAddLabel: ((label: FactoryWorkLabel) => void) | null;
 }): ReactNode {
-  const { item } = props;
+  const { columns, item } = props;
+  const { client, epicId, hostId } = useDashboardTabScope();
+  const readable = useHostSupportsMethod(hostId, "host.work.items.read");
   const regionId = useId();
   const [expanded, setExpanded] = useState(false);
+  const openDefects = columns.includes("openDefects")
+    ? item.reports.confirmedOpen
+    : 0;
+  const openHistory = readable ? () => setExpanded(true) : null;
   return (
     <>
       <tr
-        className="border-t border-border/60 align-top"
+        className={cn(LIST_ROW, expanded && "border-b-0")}
         data-testid="factory-recent-work-row"
       >
-        <td className="py-1.5 pr-3">
-          <RecentWorkItemCell
-            item={item}
-            readSupported={props.readSupported}
-            expanded={expanded}
-            onExpandedChange={setExpanded}
-            regionId={regionId}
-          />
-        </td>
-        <td className="py-1.5 pr-3 text-muted-foreground">
-          <WorkProducerName
-            client={props.client}
-            epicId={props.epicId}
-            item={item}
-          />
-        </td>
-        <td className="py-1.5 pr-3">
-          <RecentWorkLabels
-            labels={item.labels}
-            onAddLabel={props.onAddLabel}
-          />
-        </td>
-        <td className="py-1.5 pr-3 text-right tabular-nums text-foreground">
-          {formatCount(item.iterationCount)}
-        </td>
-        <td className="py-1.5">
-          <RecentWorkQuality item={item} />
+        <th scope="row" className={cn(LIST_CELL, "font-normal")}>
+          <div className="flex min-w-0 flex-col items-start gap-0.5">
+            <WorkItemTitle
+              item={item}
+              canExpand={readable}
+              expanded={expanded}
+              onExpandedChange={setExpanded}
+              controlsId={regionId}
+            />
+            <ItemCaption item={item} />
+            <NarrowItemCaption item={item} columns={columns} />
+          </div>
+        </th>
+        {columns.map((column) => (
+          <td
+            key={column}
+            className={cn(
+              LIST_CELL,
+              LIST_ONLY_WIDE,
+              column !== "agent" && "text-right tabular-nums",
+            )}
+          >
+            <ItemCell column={column} item={item} onOpenDefects={openHistory} />
+          </td>
+        ))}
+        <td className={cn(LIST_CELL, LIST_ONLY_NARROW, "text-right")}>
+          <span className="flex items-center justify-end gap-3">
+            {openDefects === 0 ? null : (
+              <OpenDefectsPill
+                label={`${formatCount(openDefects)} open ${openDefects === 1 ? "defect" : "defects"}`}
+                onOpen={openHistory}
+              />
+            )}
+            {columns.includes("delivered") ? (
+              <DeliveredDay item={item} />
+            ) : null}
+          </span>
         </td>
       </tr>
       {expanded ? (
-        <tr>
-          <td colSpan={RECENT_WORK_COLUMNS} className="pb-2">
+        <tr className={LIST_ROW}>
+          <td colSpan={columns.length + 2} className="pb-2.5">
             <WorkItemHistory
-              client={props.client}
-              epicId={props.epicId}
+              client={client}
+              epicId={epicId}
               itemId={item.itemId}
               regionId={regionId}
               title={item.title}
@@ -284,70 +345,142 @@ function RecentWorkRow(props: {
   );
 }
 
-/** The item's title, opening its history, over its kind, state and result. */
-function RecentWorkItemCell(props: {
-  readonly item: WorkItemSummary;
-  readonly readSupported: boolean;
-  readonly expanded: boolean;
-  readonly onExpandedChange: (expanded: boolean) => void;
-  readonly regionId: string;
-}): ReactNode {
+const CAPTION = "min-w-0 text-ui-xs text-muted-foreground";
+
+/** The item's kind and its labels, each of which filters the tab by itself. */
+function ItemCaption(props: { readonly item: WorkItemSummary }): ReactNode {
   const { item } = props;
+  const { onAddLabel } = useDashboardTabScope();
   return (
-    <div className="flex min-w-0 flex-col">
-      <WorkItemTitle
-        item={item}
-        canExpand={props.readSupported}
-        expanded={props.expanded}
-        onExpandedChange={props.onExpandedChange}
-        controlsId={props.regionId}
-      />
-      <span className="flex min-w-0 flex-wrap gap-x-2 text-ui-xs text-muted-foreground">
-        <span>{workItemSubtitle(item)}</span>
-        {item.result === null ? null : (
-          <WorkRefLink workRef={item.result} className={undefined} />
-        )}
-      </span>
-    </div>
-  );
-}
-
-function RecentWorkLabels(props: {
-  readonly labels: readonly FactoryWorkLabel[];
-  readonly onAddLabel: ((label: FactoryWorkLabel) => void) | null;
-}): ReactNode {
-  return (
-    <div className="flex flex-wrap gap-1">
-      {props.labels.map((label) => (
-        <TooltipWrapper
-          key={workLabelTitle(label)}
-          label={`Filter by ${workLabelTitle(label)}`}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <Button
-            type="button"
-            variant="outline"
-            size="pill"
-            disabled={props.onAddLabel === null}
-            onClick={() => props.onAddLabel?.(label)}
-          >
-            {workLabelDisplay(label)}
-          </Button>
-        </TooltipWrapper>
+    <span className={cn(CAPTION, "hidden flex-wrap gap-x-1 @min-[36rem]:flex")}>
+      <span>{workItemSubtitle(item)}</span>
+      {item.labels.map((label) => (
+        <span key={workLabelTitle(label)} className="flex gap-x-1">
+          <span aria-hidden>·</span>
+          {onAddLabel === null ? (
+            workLabelDisplay(label)
+          ) : (
+            <TooltipWrapper
+              label={`Filter by ${workLabelTitle(label)}`}
+              side="top"
+              sideOffset={undefined}
+              align={undefined}
+            >
+              <Button
+                type="button"
+                variant="name-link"
+                size="inline-xs"
+                onClick={() => onAddLabel(label)}
+              >
+                {workLabelDisplay(label)}
+              </Button>
+            </TooltipWrapper>
+          )}
+        </span>
       ))}
-    </div>
+    </span>
   );
 }
 
-/** The item's defect reports: their state, or that none were reported. */
-function RecentWorkQuality(props: {
+/** `Pull request by Canvas comments, 3 revisions`, where columns do not fit. */
+function NarrowItemCaption(props: {
   readonly item: WorkItemSummary;
+  readonly columns: readonly FactoryItemsWidgetColumn[];
 }): ReactNode {
-  const quality = workItemQualityBadge(props.item.quality);
-  if (quality === null) {
-    return <span className="text-muted-foreground">None reported</span>;
+  const { item, columns } = props;
+  const revisions = item.iterationCount;
+  return (
+    <span className={cn(CAPTION, LIST_ONLY_NARROW)}>
+      {workItemSubtitle(item)}
+      {columns.includes("agent") ? (
+        <>
+          {" by "}
+          <ItemAgent item={item} />
+        </>
+      ) : null}
+      {columns.includes("revisions") && revisions > 0
+        ? `, ${formatCount(revisions)} ${revisions === 1 ? "revision" : "revisions"}`
+        : null}
+    </span>
+  );
+}
+
+function ItemAgent(props: { readonly item: WorkItemSummary }): ReactNode {
+  const { item } = props;
+  const { epicId } = useDashboardTabScope();
+  const { agentId, epicId: producerEpicId } = item.producer;
+  const fallback = producerFallback(item, epicId);
+  if (agentId === null || producerEpicId !== epicId) return fallback;
+  return <DashboardAgentName agentId={agentId} fallback={fallback} />;
+}
+
+function DeliveredDay(props: { readonly item: WorkItemSummary }): ReactNode {
+  const { firstDeliveredAt } = props.item;
+  return (
+    <span className="text-ui-xs whitespace-nowrap text-muted-foreground">
+      {firstDeliveredAt === null
+        ? NO_FIGURE
+        : formatDeliveredDay(firstDeliveredAt)}
+    </span>
+  );
+}
+
+function ItemCell(props: {
+  readonly column: FactoryItemsWidgetColumn;
+  readonly item: WorkItemSummary;
+  readonly onOpenDefects: (() => void) | null;
+}): ReactNode {
+  const { column, item } = props;
+  switch (column) {
+    case "agent":
+      return <ItemAgent item={item} />;
+    case "revisions":
+      return <Count value={item.iterationCount} />;
+    case "openDefects": {
+      const open = item.reports.confirmedOpen;
+      return open === 0 ? (
+        <Count value={open} />
+      ) : (
+        <OpenDefectsPill
+          label={`${formatCount(open)} open`}
+          onOpen={props.onOpenDefects}
+        />
+      );
+    }
+    case "delivered":
+      return <DeliveredDay item={item} />;
   }
-  return <Badge variant={quality.variant}>{quality.label}</Badge>;
+}
+
+/** A count that recedes at zero. */
+function Count(props: { readonly value: number }): ReactNode {
+  return (
+    <span className={cn(props.value === 0 && "text-muted-foreground")}>
+      {formatCount(props.value)}
+    </span>
+  );
+}
+
+function OpenDefectsPill(props: {
+  readonly label: string;
+  readonly onOpen: (() => void) | null;
+}): ReactNode {
+  const { onOpen } = props;
+  if (onOpen === null) return props.label;
+  return (
+    <Button
+      type="button"
+      variant="warning"
+      size="pill"
+      data-testid="factory-open-defects"
+      onClick={onOpen}
+    >
+      {props.label}
+      <ChevronRight
+        data-icon="inline-end"
+        aria-hidden
+        data-usage-export-exclude=""
+      />
+    </Button>
+  );
 }
