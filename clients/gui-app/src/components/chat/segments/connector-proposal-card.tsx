@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 
 const COPY = {
   connect: "Connect",
+  reconnect: "Reconnect",
   connected: "Connected",
   dismiss: "Dismiss",
 } as const;
@@ -21,16 +22,22 @@ interface ConnectorProposalCardProps {
   readonly connected: boolean;
   readonly dismissed: boolean;
   readonly showConnect: boolean;
+  /** Connect is for a service that is partly connected. */
+  readonly reconnect: boolean;
   readonly connectDisabled: boolean;
   readonly dismissDisabled: boolean;
   readonly onConnect: () => void;
   readonly onDismiss: () => void;
 }
 
+function connectVerb(props: ConnectorProposalCardProps): string {
+  return props.reconnect ? COPY.reconnect : COPY.connect;
+}
+
 function connectorCardPresentation(props: ConnectorProposalCardProps) {
   const title =
     !props.readOnly && props.environmentLabel
-      ? `Connect ${props.name} to ${props.environmentLabel}`
+      ? `${connectVerb(props)} ${props.name} to ${props.environmentLabel}`
       : props.name;
   const workspace = !props.readOnly && props.connected ? props.workspace : null;
   const returnControls = props.readOnly ? null : props.returnControls;
@@ -113,7 +120,7 @@ function ConnectorActions(props: ConnectorProposalCardProps) {
             props.onConnect();
           }}
         >
-          {COPY.connect}
+          {connectVerb(props)}
         </Button>
       ) : null}
       <Button

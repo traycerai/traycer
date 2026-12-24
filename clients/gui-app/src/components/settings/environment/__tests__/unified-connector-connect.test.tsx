@@ -2801,7 +2801,13 @@ describe("GitHub through the unified return broker", () => {
     return {
       ...test.press,
       name: "GitHub",
-      target: { kind: "github", row: OWN_ROW, purpose, connected },
+      target: {
+        kind: "github",
+        row: OWN_ROW,
+        purpose,
+        account: null,
+        connected,
+      },
     };
   }
 

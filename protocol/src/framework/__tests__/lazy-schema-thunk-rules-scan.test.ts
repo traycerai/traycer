@@ -136,6 +136,22 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "method-on-unknown-provenance names.includes (protocol/src/environment/connector-installs.ts)",
+    {
+      count: 3,
+      reason:
+        "githubRefusalNames returns a fresh array of string literals for the refusal's code; the calls sit in validGithubRefusal, which only a refine callback runs, and Array.includes only reads that array at parse time.",
+    },
+  ],
+  [
+    "method-on-unknown-provenance names.includes (protocol/src/environment/connector-returns.ts)",
+    {
+      count: 3,
+      reason:
+        "githubRefusalNames returns a fresh array of string literals for the refusal's code; the calls sit in the envelope reader's transform callback, and Array.includes only reads that array at parse time.",
+    },
+  ],
+  [
     "method-on-non-schema UNPAIRED_SURROGATE.test (protocol/src/host/environment/configuration-contracts.ts)",
     {
       count: 1,

@@ -22,6 +22,7 @@ function renderCard(props: {
       connected={props.connected}
       dismissed={props.dismissed}
       showConnect={props.showConnect}
+      reconnect={false}
       connectDisabled={props.connectDisabled}
       dismissDisabled={props.dismissDisabled}
       onConnect={props.onConnect}
@@ -33,7 +34,49 @@ function renderCard(props: {
   );
 }
 
+function renderTitled(props: {
+  readonly reconnect: boolean;
+  readonly readOnly: boolean;
+}) {
+  return render(
+    <ConnectorProposalCard
+      name="Slack"
+      returnControls={null}
+      waiting={false}
+      workspace={null}
+      connected={false}
+      dismissed={false}
+      showConnect={!props.readOnly}
+      reconnect={props.reconnect}
+      connectDisabled={false}
+      dismissDisabled={false}
+      onConnect={() => undefined}
+      onDismiss={() => undefined}
+      environmentLabel="Personal"
+      readOnly={props.readOnly}
+      renderRequest={undefined}
+    />,
+  );
+}
+
 describe("ConnectorProposalCard", () => {
+  it.each([
+    ["Reconnect", true],
+    ["Connect", false],
+  ])("says %s in its title and on its button", (verb, reconnect) => {
+    renderTitled({ reconnect, readOnly: false });
+
+    expect(screen.getByText(`${verb} Slack to Personal`)).toBeTruthy();
+    expect(screen.getByRole("button", { name: verb })).toBeTruthy();
+  });
+
+  it("titles a read-only card by the service's name alone", () => {
+    renderTitled({ reconnect: true, readOnly: true });
+
+    expect(screen.getByText("Slack", { exact: true })).toBeTruthy();
+    expect(screen.queryByText(/connect/iu)).toBeNull();
+  });
+
   it("runs Connect only after the person clicks it", () => {
     const onConnect = vi.fn();
     const onDismiss = vi.fn();

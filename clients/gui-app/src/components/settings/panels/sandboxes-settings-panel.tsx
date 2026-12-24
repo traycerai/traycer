@@ -2,6 +2,10 @@ import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
+import {
+  useSandboxSetupTab,
+  type SandboxSetupTab,
+} from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
 import { memo, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
@@ -187,104 +191,136 @@ export function SandboxesSettingsPanel(): ReactNode {
       }
       bodyClassName="overflow-visible rounded-none border-0 bg-transparent"
     >
-      <Tabs value={tab} onValueChange={selectTab} className="gap-5">
-        <TabsList variant="line" size="wrap" className="w-full">
-          <TabsTrigger
-            value="list"
-            className="max-w-full"
-            data-settings-anchor={SANDBOXES_TAB_GROUPS.list.anchor}
-          >
-            <span className="truncate">
-              {configuration.kind === "team"
-                ? `${configuration.teamName}'s sandboxes`
-                : SANDBOXES_TAB_GROUPS.list.label}
-            </span>
-            {listed.total === null ? null : (
-              <Badge
-                variant="muted"
-                size="xs"
-                data-testid="sandboxes-tab-count"
-              >
-                {listed.total}
-              </Badge>
-            )}
-          </TabsTrigger>
-          <TabsTrigger
-            value="setup"
-            data-settings-anchor={SANDBOXES_TAB_GROUPS.setup.anchor}
-          >
-            {SANDBOXES_TAB_GROUPS.setup.label}
-          </TabsTrigger>
-          <TabsTrigger
-            value="defaults"
-            data-settings-anchor={SANDBOXES_TAB_GROUPS.defaults.anchor}
-          >
-            {SANDBOXES_TAB_GROUPS.defaults.label}
-          </TabsTrigger>
-        </TabsList>
-        {/* Every tab is mounted while hidden, so a row's result, the filter and
-            an unsaved edit survive a look at another tab. Radix leaves a
-            force-mounted pane visible, hence the class. */}
-        <TabsContent
-          value="list"
-          forceMount
-          className="@container/sandboxes data-[state=inactive]:hidden"
-        >
+      <SandboxesTabs
+        // A list's filter and search, an unsaved script, and a defaults form
+        // and its save outcome are one configuration's own.
+        key={configurationKey(configuration)}
+        tab={tab}
+        onSelectTab={selectTab}
+        listLabel={
+          configuration.kind === "team"
+            ? `${configuration.teamName}'s sandboxes`
+            : SANDBOXES_TAB_GROUPS.list.label
+        }
+        listCount={listed.total}
+        list={
           <SandboxListSection
-            // A configuration's filter and search are its own.
-            key={configurationKey(configuration)}
             configuration={configuration}
             configurations={sandboxConfigurations}
             listed={listed}
           />
-        </TabsContent>
-        <TabsContent
-          value="setup"
-          forceMount
-          className="data-[state=inactive]:hidden"
-        >
-          <EnvironmentSandboxSetup
-            key={`setup:${configurationKey(configuration)}`}
-            configuration={configuration}
-            environmentId={
-              configuration.kind === "team"
-                ? configuration.environmentId
-                : personalEnvironmentId
-            }
-          />
-        </TabsContent>
-        <TabsContent
-          value="defaults"
-          forceMount
-          className="data-[state=inactive]:hidden"
-        >
-          <SandboxDefaultsSection
-            // A configuration's form and save outcome are its own: two can share a
-            // revision, so the form's own key does not tell them apart.
-            key={`defaults:${configurationKey(configuration)}`}
-            configuration={configuration}
-          />
-        </TabsContent>
-      </Tabs>
+        }
+        setupEnvironmentId={
+          configuration.kind === "team"
+            ? configuration.environmentId
+            : personalEnvironmentId
+        }
+        defaults={<SandboxDefaultsSection configuration={configuration} />}
+      />
     </SettingsPanelShell>
   );
 }
 
-function EnvironmentSandboxSetup(props: {
-  readonly configuration: SandboxPageConfiguration;
-  readonly environmentId: string | null;
+/**
+ * The page's tabs for one configuration, with what is typed into Setup held
+ * above them. The page draws the list and the defaults, so typing a script
+ * renders neither again.
+ */
+function SandboxesTabs(props: {
+  readonly tab: string;
+  readonly onSelectTab: (value: string) => void;
+  readonly listLabel: string;
+  /** `null` until the list has answered. */
+  readonly listCount: number | null;
+  readonly list: ReactNode;
+  /** `null` while the configuration's environment is unread. */
+  readonly setupEnvironmentId: string | null;
+  readonly defaults: ReactNode;
 }): ReactNode {
-  const { configuration, environmentId } = props;
+  const { listCount, setupEnvironmentId } = props;
+  const setup = useSandboxSetupTab(setupEnvironmentId);
+  return (
+    <Tabs value={props.tab} onValueChange={props.onSelectTab} className="gap-5">
+      <TabsList variant="line" size="wrap" className="w-full">
+        <TabsTrigger
+          value="list"
+          className="max-w-full"
+          data-settings-anchor={SANDBOXES_TAB_GROUPS.list.anchor}
+        >
+          <span className="truncate">{props.listLabel}</span>
+          {listCount === null ? null : (
+            <Badge variant="muted" size="xs" data-testid="sandboxes-tab-count">
+              {listCount}
+            </Badge>
+          )}
+        </TabsTrigger>
+        <TabsTrigger
+          value="setup"
+          data-settings-anchor={SANDBOXES_TAB_GROUPS.setup.anchor}
+        >
+          {SANDBOXES_TAB_GROUPS.setup.label}
+          {setup.unsaved ? (
+            <span
+              role="img"
+              aria-label="Unsaved"
+              className="size-1.5 shrink-0 rounded-full bg-warning"
+            />
+          ) : null}
+        </TabsTrigger>
+        <TabsTrigger
+          value="defaults"
+          data-settings-anchor={SANDBOXES_TAB_GROUPS.defaults.anchor}
+        >
+          {SANDBOXES_TAB_GROUPS.defaults.label}
+        </TabsTrigger>
+      </TabsList>
+      {/* Every tab is mounted while hidden, so a row's result, the filter and
+          an unsaved edit survive a look at another tab. Radix leaves a
+          force-mounted pane visible, hence the class. */}
+      <TabsContent
+        value="list"
+        forceMount
+        className="@container/sandboxes data-[state=inactive]:hidden"
+      >
+        {props.list}
+      </TabsContent>
+      <TabsContent
+        value="setup"
+        forceMount
+        className="data-[state=inactive]:hidden"
+      >
+        {setupEnvironmentId === null ? null : (
+          <EnvironmentSandboxSetup
+            environmentId={setupEnvironmentId}
+            setup={setup}
+          />
+        )}
+      </TabsContent>
+      <TabsContent
+        value="defaults"
+        forceMount
+        className="data-[state=inactive]:hidden"
+      >
+        {props.defaults}
+      </TabsContent>
+    </Tabs>
+  );
+}
+
+function EnvironmentSandboxSetup(props: {
+  readonly environmentId: string;
+  readonly setup: SandboxSetupTab;
+}): ReactNode {
+  const { environmentId } = props;
   const { close } = useSystemTabModalActions();
   const openFor = useOpenSandboxSetupDraft(environmentId, close);
-  if (environmentId === null) return null;
 
   const linux = openFor("linux");
   const windows = openFor("windows");
   return (
     <SandboxSetupSettingsSection
       environmentId={environmentId}
-      payerName={configuration.kind === "team" ? configuration.teamName : "You"}
+      setup={props.setup}
       beforeFixOpen={close}
       onNewTask={{
         linux:

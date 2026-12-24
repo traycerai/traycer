@@ -496,6 +496,7 @@ function SkillsFound(props: {
   const headingId = `${baseId}-heading`;
   const coming = skills.filter(comes).length;
   const full = ticked !== null && importIsFull(skills, ticked);
+  const unread = props.unreadable.length;
   return (
     <div
       role="group"
@@ -516,13 +517,23 @@ function SkillsFound(props: {
         <span id={headingId} className="text-ui-sm font-semibold">
           Skills found
         </span>
-        {coming === 0 ? null : (
-          <span className="ms-auto text-ui-xs text-muted-foreground tabular-nums">
-            {ticked === null
-              ? coming
-              : `${String(ticked.size)} of ${String(coming)}`}
-          </span>
-        )}
+        <span className="ms-auto flex gap-3 text-ui-xs text-muted-foreground tabular-nums">
+          {/* Which and why stands at the end of the list, out of sight in a long one. */}
+          {unread === 0 ? null : (
+            <span>
+              {unread === 1
+                ? "1 skill can't be read"
+                : `${String(unread)} skills can't be read`}
+            </span>
+          )}
+          {coming === 0 ? null : (
+            <span>
+              {ticked === null
+                ? coming
+                : `${String(ticked.size)} of ${String(coming)}`}
+            </span>
+          )}
+        </span>
       </div>
       <div className="flex max-h-[30dvh] flex-col divide-y divide-border/60 overflow-y-auto">
         {skills.map((skill) => {

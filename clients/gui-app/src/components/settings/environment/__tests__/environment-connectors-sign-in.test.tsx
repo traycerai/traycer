@@ -373,12 +373,10 @@ describe("Unified catalogue service rows", () => {
           within(selectedListItem).queryByText("Connected", { exact: true }),
         ).toBeNull();
       }
-      expect(
-        within(customRow).getByRole("button", { name: "Connect" }),
-      ).toBeTruthy();
-      expect(
-        within(customRow).getByRole("button", { name: "Disconnect" }),
-      ).toBeTruthy();
+      expect(rowActions(customRow)).toEqual([
+        "Connect",
+        "Remove Work Linear custom",
+      ]);
       expect(
         harness.cloudRequests.some(
           (request) =>
@@ -926,10 +924,7 @@ describe("Connector sign-in", () => {
     });
   });
 
-  // A server with no service row whose stored sign-in is unusable stays under
-  // Available: Connect, and a small Disconnect that clears the sign-in at once.
-  // The page's rules against that pair judge a row by its service; it has none.
-  it("offers Connect and Disconnect for a legacy OAuth row without a relay PAT", async () => {
+  it("offers Connect and Remove, and no Disconnect, under Available for a legacy OAuth row without a relay PAT", async () => {
     negotiateMethods(ALL_METHODS);
     const declaration = declaredServer({
       serverId: "srv-legacy-oauth",
@@ -960,10 +955,8 @@ describe("Connector sign-in", () => {
 
     await screen.findByRole("button", { name: "Remove Legacy Notion" });
     const row = serverRow("Legacy Notion");
-    expect(within(row).getByRole("button", { name: "Connect" })).toBeTruthy();
-    expect(
-      within(row).getByRole("button", { name: "Disconnect" }),
-    ).toBeTruthy();
+    expect(rowActions(row)).toEqual(["Connect", "Remove Legacy Notion"]);
+    expect(headingOver(row).startsWith("Available")).toBe(true);
   });
 
   it.each(["pat", "headers", "none"] as const)(

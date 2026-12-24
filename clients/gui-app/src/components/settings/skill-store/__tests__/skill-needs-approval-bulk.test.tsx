@@ -11,6 +11,7 @@ import {
   WHOLE_ENVIRONMENT,
   byBot,
   byPerson,
+  findNotice,
   listedSkill,
   minutesAgo,
   mountSkillsPage,
@@ -864,7 +865,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    // Add an ordinary row -> Also declining + Decline all 2 settles every waiting version.
+    // Add an ordinary row -> Also declining + Decline all 3 settles every waiting version.
     await tickSkill(user, strip, "triage");
     await user.click(within(strip).getByRole("button", { name: "Decline" }));
     const bothConfirm = await screen.findByRole("dialog", {
@@ -874,8 +875,10 @@ describe("Needs approval bulk Accept and Decline", () => {
       within(bothConfirm).getByText("Also declining: triage (change)."),
     ).toBeTruthy();
     await user.click(
-      within(bothConfirm).getByRole("button", { name: "Decline all 2" }),
+      within(bothConfirm).getByRole("button", { name: "Decline all 3" }),
     );
+
+    await findNotice("Declined 3 changes.");
 
     await waitFor(() => expect(shell.writes()).toHaveLength(2));
     expect(shell.writes()).toEqual([
