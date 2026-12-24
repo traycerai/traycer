@@ -2267,6 +2267,27 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(document.activeElement).toBe(browse);
     });
 
+    it("goes back to the filters when the group it browses is gone", async () => {
+      testState.repos = ["acme/a", "acme/b", "acme/c", "acme/d"];
+      renderPanel("page", "/");
+      const sheet = await openFilters();
+      fireEvent.click(
+        within(sectionOf(sheet, "Repositories")).getByRole("button", {
+          name: "Browse all",
+        }),
+      );
+      expect(within(sheet).getByRole("listbox")).not.toBeNull();
+
+      testState.repos = [];
+      act(() => useHistorySearchStore.getState().update({ query: "acme" }));
+
+      expect(within(sheet).queryByRole("listbox")).toBeNull();
+      expect(within(sheet).queryByRole("button", { name: "Back" })).toBeNull();
+      expect(
+        within(sheet).getByRole("button", { name: /^Sort/ }),
+      ).not.toBeNull();
+    });
+
     it.each([
       ["a task", [historyItem({})], "Show tasks"],
       ["nothing", [], "No matching tasks"],

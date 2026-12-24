@@ -76,6 +76,10 @@ export function MobileHistoryFilterSheet(
     if (!open) setSubPanel(null);
   };
   const browsed = props.sections.find((section) => section.group === subPanel);
+  // A group can go while it is browsed, when its last option does.
+  const browsedGone =
+    subPanel !== null && subPanel !== "sort" && browsed === undefined;
+  if (browsedGone) setSubPanel(null);
   const back = () => setSubPanel(null);
 
   return (
@@ -94,7 +98,7 @@ export function MobileHistoryFilterSheet(
       }
       fixedHeight
       cover={
-        subPanel === null
+        subPanel === null || browsedGone
           ? null
           : {
               onBack: back,
