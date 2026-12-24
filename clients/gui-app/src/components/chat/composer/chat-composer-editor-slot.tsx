@@ -22,7 +22,7 @@ import type {
 } from "./editor/extensions/chat-paste-handler";
 import type { ComposerPickerStore } from "./picker/composer-picker-store";
 
-const PLACEHOLDER = "Ask anything. @ for context, / for commands";
+const PLACEHOLDER = "Ask anything. @ for files and folders, / for commands";
 const NARROW_PLACEHOLDER = "Ask anything…";
 // Mid-turn steer discovery hint (decision 8): shown as the empty-composer
 // placeholder while a steer-capable turn runs, naming both keys.

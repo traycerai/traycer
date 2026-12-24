@@ -1,11 +1,5 @@
 import { useDraggable } from "@dnd-kit/core";
-import {
-  useCallback,
-  useId,
-  useMemo,
-  type MouseEvent,
-  type ReactNode,
-} from "react";
+import { useCallback, useId, useMemo, type MouseEvent } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
@@ -63,20 +57,6 @@ function ActivityDot(props: {
       aria-hidden
       className="size-1.5 shrink-0 rounded-full bg-muted-foreground/40"
     />
-  );
-}
-
-/**
- * On-hover reveal wrapper for a row's stop button, mirroring the per-file Undo
- * affordance in the accumulated-changes panel: the button stays mounted (so
- * keyboard focus still reaches it) but is invisible until the row is hovered or
- * a descendant gains focus.
- */
-function StopAffordance(props: { readonly children: ReactNode }) {
-  return (
-    <span className="inline-flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
-      {props.children}
-    </span>
   );
 }
 
@@ -180,6 +160,7 @@ function AgentStopRow(props: {
             {agent.title}
           </span>
           <span className="shrink-0 text-ui-xs text-muted-foreground">
+            {self ? "This chat · " : null}
             {activityWord(agent.activity)}
           </span>
         </button>
@@ -197,17 +178,15 @@ function AgentStopRow(props: {
           testId="agent-stop-all"
         />
       ) : (
-        <StopAffordance>
-          <AgentStopButton
-            epicId={epicId}
-            agentId={agent.id}
-            hostId={agent.hostId}
-            label={`Stop ${agent.title}`}
-            iconOnly
-            scope={null}
-            testId={undefined}
-          />
-        </StopAffordance>
+        <AgentStopButton
+          epicId={epicId}
+          agentId={agent.id}
+          hostId={agent.hostId}
+          label={`Stop ${agent.title}`}
+          iconOnly
+          scope={null}
+          testId={undefined}
+        />
       )}
     </li>
   );

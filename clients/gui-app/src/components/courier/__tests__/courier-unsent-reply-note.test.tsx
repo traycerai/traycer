@@ -10,6 +10,7 @@ import {
 } from "@/stores/courier/courier-detailed-view-store";
 
 const CHAT = "bot-1";
+const UNSENT = { chatId: CHAT, showItNext: () => undefined };
 
 /** The chat's own switch, which stays through a change of view. */
 function Tile(props: {
@@ -47,11 +48,11 @@ describe("CourierUnsentReplyNote", () => {
   it("switches the view as the chat's own switch does, and leaves the focus on it", async () => {
     const user = userEvent.setup();
     render(
-      <CourierUnsentReplyContext value={CHAT}>
+      <CourierUnsentReplyContext value={UNSENT}>
         <Tile eye="drawn" />
       </CourierUnsentReplyContext>,
     );
-    screen.getByRole("button", { name: "Switch to Detailed view" }).focus();
+    screen.getByRole("button", { name: "Show reply" }).focus();
 
     await user.keyboard("{Enter}");
 
@@ -66,11 +67,11 @@ describe("CourierUnsentReplyNote", () => {
     async (eye) => {
       const user = userEvent.setup();
       render(
-        <CourierUnsentReplyContext value={CHAT}>
+        <CourierUnsentReplyContext value={UNSENT}>
           <Tile eye={eye} />
         </CourierUnsentReplyContext>,
       );
-      screen.getByRole("button", { name: "Switch to Detailed view" }).focus();
+      screen.getByRole("button", { name: "Show reply" }).focus();
 
       await user.keyboard("{Enter}");
 

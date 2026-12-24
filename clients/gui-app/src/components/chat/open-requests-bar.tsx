@@ -215,7 +215,7 @@ export function OpenRequestsList(props: {
       ref={listRef}
       id={listId}
       role={tab === null ? "group" : "tabpanel"}
-      aria-label={tab === null ? "Open requests" : undefined}
+      aria-label={tab === null ? "Needs you" : undefined}
       aria-labelledby={tab ?? undefined}
       data-requests-list=""
       data-testid="open-requests-list"
@@ -242,7 +242,7 @@ export function OpenRequestsList(props: {
       {phone ? null : (
         <div className="flex items-center gap-2 ps-2">
           <span className="min-w-0 flex-1 truncate text-ui-xs font-medium text-muted-foreground">
-            Open requests
+            Needs you
           </span>
           <Button
             type="button"
@@ -679,7 +679,7 @@ export function OpenRequestsSheetChip(props: {
         }}
       >
         <DrawerHeader>
-          <DrawerTitle>Open requests</DrawerTitle>
+          <DrawerTitle>Needs you</DrawerTitle>
         </DrawerHeader>
         <div className="flex max-h-[50svh] flex-col gap-1 overflow-y-auto overscroll-contain px-4 pb-safe-bottom-gutter">
           <OpenRequestRows

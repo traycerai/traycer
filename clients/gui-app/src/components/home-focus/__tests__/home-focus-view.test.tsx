@@ -3642,7 +3642,7 @@ describe("<HomeFocusView /> narrow stop controls", () => {
     // Unchanged when wide - the scope is what tells two rows of one task apart
     // - but it truncates inside the actions track instead of spilling left
     // across the status cell and off the row.
-    expect(label.textContent).toBe(`Stop all on ${LONG_HOST_LABEL}`);
+    expect(label.textContent).toBe(`Stop 2 agents on ${LONG_HOST_LABEL}`);
     expect(label.className).toContain("truncate");
     expect(label.className).toContain("min-w-0");
     expect(stop.className).toContain("min-w-0");
@@ -3655,7 +3655,7 @@ describe("<HomeFocusView /> narrow stop controls", () => {
     expect(stop.classList.contains("shrink")).toBe(true);
     expect(stop.classList.contains("shrink-0")).toBe(false);
     expect(stop.getAttribute("aria-label")).toBe(
-      `Stop all agents in Checkout on ${LONG_HOST_LABEL}`,
+      `Stop 2 agents in Checkout on ${LONG_HOST_LABEL}`,
     );
   });
 

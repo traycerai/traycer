@@ -366,10 +366,10 @@ export function HomeFocusPromptRow(props: {
  * the word `Stop` would hand it straight to the control instead. The button
  * keeps its full sentence in `aria-label` and gains it as a tooltip, so nothing
  * is lost but the pixels - and the sentence it keeps is the scoped one
- * (`Stop all agents in Checkout on remote-box`), which is strictly more than
+ * (`Stop 2 agents in Checkout on remote-box`), which is strictly more than
  * the label ever said.
  *
- * The label also has to TRUNCATE, at every width. `Stop all on <host>` with a
+ * The label also has to TRUNCATE, at every width. `Stop 2 agents on <host>` with a
  * 64-character hostname is a `whitespace-nowrap` button inside a `w-24`
  * `justify-end` cell, so it overflowed leftwards across the status cell and the
  * name and off the row - the second half of the Home screenshot's damage, and
@@ -457,7 +457,7 @@ function FocusStopButton(props: {
 }
 
 /**
- * The agents "Stop all" actually calls: every listed agent that no OTHER
+ * The agents the whole-row stop actually calls: every listed agent that no OTHER
  * listed agent parents.
  *
  * `FocusTaskRow.agents` is flat - parents and children alike - and each stop
@@ -505,7 +505,7 @@ function taskTier(agents: ReadonlyArray<FocusAgentRow>): FocusAgentRow["tier"] {
  * Its agents are NOT rows underneath it. The activity plane knows their ids
  * and tiers but none of their names, and a list of rows all called `Agent`
  * told the reader nothing the count here does not - so this sentence, and the
- * `Stop all` beside it, are the whole account until the task is opened here
+ * the stop beside it, are the whole account until the task is opened here
  * and its chats have names.
  */
 export function ColdTaskAgents(props: {
@@ -580,7 +580,7 @@ export function HomeFocusTaskStopCluster(props: {
  * The asymmetry is about the dialog, not the blast radius: every stop cascades
  * (`cascade: true`), the way every other stop in the app does, so a user who
  * learned the gesture in chat gets the same behaviour here. What the second
- * form adds is a list - "Stop all" reaches subtrees the row does not name, and
+ * form adds is a list - it reaches subtrees the row does not name, and
  * the confirmation is where they are named.
  */
 function TaskStopControl(props: {
@@ -620,13 +620,14 @@ function TaskStopControl(props: {
     actions.stopping.has(agent.agentId),
   );
   // The label names the machine only when the row is one host's SHARE of a
-  // task: two `Stop all` buttons on two rows of the same task would otherwise
+  // task: two such buttons on two rows of the same task would otherwise
   // be indistinguishable, and each ends a different set of agents.
   const scope = props.hostLabel === null ? null : ` on ${props.hostLabel}`;
+  const stop = `Stop ${row.agents.length} agents`;
   return (
     <FocusStopButton
-      label={scope === null ? "Stop all" : `Stop all${scope}`}
-      ariaLabel={`Stop all agents in ${title}${scope ?? ""}`}
+      label={`${stop}${scope ?? ""}`}
+      ariaLabel={`${stop} in ${title}${scope ?? ""}`}
       reason={reason}
       disabled={pending || !row.stoppable}
       pending={pending}
@@ -652,7 +653,9 @@ function StopAllDialog(props: {
         data-testid="home-focus-stop-all-dialog"
       >
         <DialogHeader>
-          <DialogTitle>Stop all agents in {title}?</DialogTitle>
+          <DialogTitle>
+            Stop {row.agents.length} agents in {title}?
+          </DialogTitle>
           <DialogDescription>
             This stops the agents below and anything they started.
           </DialogDescription>
@@ -686,7 +689,7 @@ function StopAllDialog(props: {
             onClick={props.onConfirm}
             data-testid="home-focus-stop-all-confirm"
           >
-            Stop all
+            Stop {row.agents.length} agents
           </Button>
         </DialogFooter>
       </DialogContent>

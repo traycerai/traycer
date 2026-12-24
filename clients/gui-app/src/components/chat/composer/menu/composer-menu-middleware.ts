@@ -85,6 +85,39 @@ export function clearOfRow(
 }
 
 /**
+ * `reserved` with the composer being typed in, and the changes bar standing on
+ * it, added to the bottom edge: a preview over them hides the draft, the model
+ * and Send. A menu whose top (`menuTopPx`) is below that keeps `reserved`.
+ */
+export function clearOfComposer(
+  reserved: ComposerMenuReservedEdges,
+  menuTopPx: number,
+): ComposerMenuReservedEdges {
+  const shell =
+    document.activeElement?.closest<HTMLElement>("[data-composer-shell]") ??
+    null;
+  if (shell === null) return reserved;
+  // An open list makes the frame tall, and a preview above it is far from its
+  // row.
+  const bar = shell
+    .closest('[data-testid="chat-tile"]')
+    ?.querySelector<HTMLElement>(
+      '[data-testid="chat-dock-frame"]:not([data-dock-list-open])',
+    );
+  const barRect = bar?.getBoundingClientRect() ?? null;
+  const shellTop = shell.getBoundingClientRect().top;
+  const top =
+    barRect === null || barRect.height === 0
+      ? shellTop
+      : Math.min(shellTop, barRect.top);
+  if (menuTopPx >= top) return reserved;
+  return {
+    ...reserved,
+    bottomPx: Math.max(reserved.bottomPx, window.innerHeight - top),
+  };
+}
+
+/**
  * The padding the composer's floating surfaces keep from the viewport: a small
  * gutter on every side, plus that side's reserved edge.
  */

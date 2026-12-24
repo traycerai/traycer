@@ -114,14 +114,6 @@
 
   [data-mobile-shell-touch-scope]
     [data-slot="command"][data-variant="opener"]
-    [data-slot="input-group-addon"]:has([data-opener-back-button="true"]) {
-    padding-block: 0;
-    padding-inline-start: 0;
-    margin-inline-start: 0;
-  }
-
-  [data-mobile-shell-touch-scope]
-    [data-slot="command"][data-variant="opener"]
     [data-opener-back-button="true"] {
     width: 44px;
     height: 44px;

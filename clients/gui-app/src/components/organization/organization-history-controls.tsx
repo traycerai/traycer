@@ -33,7 +33,7 @@ export function HistoryManageLabelsButton() {
       onClick={() => organization.openDialog({ kind: "manage-labels" })}
     >
       <Tag />
-      Labels
+      Manage labels
     </Button>
   );
 }

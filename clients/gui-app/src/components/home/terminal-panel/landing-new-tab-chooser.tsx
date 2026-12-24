@@ -260,15 +260,15 @@ function LandingNewTabCard({
         <span className="mt-auto flex h-5 items-center gap-1.5">
           {/* An unbound action has nothing to press, so it shows nothing. */}
           {chord === null ? null : <Kbd>{formatChordForDisplay(chord)}</Kbd>}
-          <Kbd
-            aria-hidden
-            className={cn(
-              "hidden",
-              !disabled && "group-focus/new-tab-card:inline-flex",
-            )}
-          >
-            Enter
-          </Kbd>
+          {disabled ? null : (
+            <span
+              aria-hidden
+              className="hidden items-center gap-1.5 text-ui-xs text-muted-foreground group-focus/new-tab-card:inline-flex"
+            >
+              {chord === null ? null : "or"}
+              <Kbd>Enter</Kbd>
+            </span>
+          )}
         </span>
       </ShortcutHint>
       {disabledReason === null || disabledReason.length === 0 ? null : (

@@ -7,6 +7,9 @@ export const QUEUE_EDIT_STEER_OFF_NOTE = "Can't steer: folders changed";
 export const QUEUE_EDIT_SIDE_QUESTION_NOTE =
   "Starting the side conversation removes this message from the queue";
 
+/** Beside the pill while the text is `/btw` with nothing to ask after it. */
+export const QUEUE_EDIT_BARE_SIDE_NOTE = "This message stays in the queue";
+
 interface QueueEditDraftPillProps {
   readonly editingQueueItemId: string | null;
   readonly onCancel: (() => void) | null;

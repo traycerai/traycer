@@ -27,6 +27,7 @@ import type { MentionPathTree } from "@/lib/path";
 import { cn } from "@/lib/utils";
 
 import {
+  clearOfComposer,
   composerMenuViewportPadding,
   readComposerMenuReservedEdges,
 } from "./composer-menu-middleware";
@@ -62,11 +63,12 @@ export interface MentionPreviewPanelProps {
  * Anchored to the active row (via a floating-ui virtual reference reading
  * its live rect), so it tracks the highlighted row vertically as selection
  * changes. Placement prefers the right; `flip` falls back to the left;
- * `shift` clamps it inside the viewport horizontally, which overlaps the list
- * when neither side has room; the `size` gate caps it to the viewport and
- * hides it when too little space is left (see `panelFitFor`). The usable
- * viewport is the menu's own (`composerMenuViewportPadding`), so the panel
- * never occupies the strip the software keyboard covers either.
+ * `shift` clamps it inside the usable area, which overlaps the list when
+ * neither side has room, and lifts it above the composer under a low row; the
+ * `size` gate caps it to that area and hides it when too little space is left
+ * (see `panelFitFor`). The area is the menu's own
+ * (`composerMenuViewportPadding`) less the composer (`clearOfComposer`), so
+ * the panel never occupies the strip the software keyboard covers either.
  */
 export function MentionPreviewPanel(props: MentionPreviewPanelProps) {
   const { panelRef, listRef, activeIndex, title, preview, disabledReason } =
@@ -119,17 +121,19 @@ export function MentionPreviewPanel(props: MentionPreviewPanelProps) {
         setFits(false);
         return;
       }
-      // The same usable area as the menu it sits beside, so it never occupies
-      // the strip the software keyboard covers either.
+      // The menu's usable area, less the composer under it.
       const padding = composerMenuViewportPadding(
-        readComposerMenuReservedEdges(),
+        clearOfComposer(
+          readComposerMenuReservedEdges(),
+          listRef.current?.getBoundingClientRect().top ?? anchorRect.top,
+        ),
       );
       void computePosition(virtualReference, panel, {
         placement: "right-start",
         middleware: [
           offset(PANEL_GUTTER_PX),
           flip({ fallbackPlacements: ["left-start"], padding }),
-          shift({ mainAxis: false, crossAxis: true, padding }),
+          shift({ mainAxis: true, crossAxis: true, padding }),
           size({
             padding,
             apply: ({ availableWidth, availableHeight, elements }) => {

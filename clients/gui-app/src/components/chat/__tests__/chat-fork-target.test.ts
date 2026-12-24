@@ -658,9 +658,7 @@ describe("the fork notices name the source chat by its kind", () => {
   it("says what the fork copies, and warns only where work may be missing", () => {
     expect(
       chatForkDescription({ latest: false, crossHost: true, chatKind: "bot" }),
-    ).toBe(
-      "Copies the conversation up to this point into a new one. This bot keeps going.",
-    );
+    ).toBe("Copies this chat up to here. The original bot keeps going.");
     expect(
       chatForkDescription({
         latest: true,
@@ -668,7 +666,7 @@ describe("the fork notices name the source chat by its kind", () => {
         chatKind: "thread",
       }),
     ).toBe(
-      "Copies the conversation so far into a new one. This thread keeps going. Work still in progress may be missing.",
+      "Copies this chat so far. The original thread keeps going. Work still in progress may be missing.",
     );
     expect(
       chatForkDescription({ latest: true, crossHost: false, chatKind: "chat" }),

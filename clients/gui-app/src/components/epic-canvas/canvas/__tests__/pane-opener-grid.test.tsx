@@ -317,7 +317,7 @@ describe("PaneOpener categorized root", () => {
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
   });
 
-  it("pops one sub-page and clears the query on Back and on Escape, even while filtering", async () => {
+  it("pops one sub-page on Back, and on Escape clears the query before it pops", async () => {
     const { container } = renderRoot("tab-pop", "group-pop");
     fireEvent.click(screen.getByRole("option", { name: "Bots" }));
     fireEvent.change(searchInput(), { target: { value: "alp" } });
@@ -336,15 +336,19 @@ describe("PaneOpener categorized root", () => {
     fireEvent.change(searchInput(), { target: { value: "gam" } });
     fireEvent.keyDown(searchInput(), { key: "Escape" });
 
+    expect((searchInput() as HTMLInputElement).value).toBe("");
+    expect(backButton()).not.toBeNull();
+
+    fireEvent.keyDown(searchInput(), { key: "Escape" });
+
     await waitFor(() => {
       expect(layoutOf(container)).toBe("grid");
       expect(selectedName()).toBe("Bots");
     });
-    expect((searchInput() as HTMLInputElement).value).toBe("");
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
   });
 
-  it("does nothing on Escape at the root, searching or not", () => {
+  it("clears the search on Escape at the root, and does nothing with none", () => {
     const { container } = renderRoot("tab-esc", "group-esc");
 
     fireEvent.keyDown(searchInput(), { key: "Escape" });
@@ -353,8 +357,8 @@ describe("PaneOpener categorized root", () => {
     fireEvent.change(searchInput(), { target: { value: "bots" } });
     fireEvent.keyDown(searchInput(), { key: "Escape" });
 
-    expect((searchInput() as HTMLInputElement).value).toBe("bots");
-    expect(layoutOf(container)).toBe("list");
+    expect((searchInput() as HTMLInputElement).value).toBe("");
+    expect(layoutOf(container)).toBe("grid");
   });
 
   it("keeps two simultaneous panes' stacks and queries independent", () => {

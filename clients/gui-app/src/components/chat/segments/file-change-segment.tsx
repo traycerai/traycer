@@ -416,7 +416,7 @@ export function FileChangeHeader(props: FileChangeHeaderProps) {
         ·
       </span>
       {target === null ? (
-        <FilePathTooltip content={filePath} side="bottom">
+        <FilePathTooltip content={filePath} side="top">
           <StartTruncatedText className="min-w-0 flex-1 font-mono text-code text-foreground/85">
             <ShortPathText path={label} />
           </StartTruncatedText>
@@ -468,7 +468,7 @@ function OpenableFilePath(props: {
     // CollapsibleTrigger <button>; nesting buttons is invalid HTML
     // and triggers a hydration error. role=button + keydown keep
     // keyboard activation so the path is still openable.
-    <FilePathTooltip content={props.filePath} side="bottom">
+    <FilePathTooltip content={props.filePath} side="top">
       <StartTruncatedText
         ref={setNodeRef}
         {...listeners}

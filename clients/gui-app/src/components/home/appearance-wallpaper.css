@@ -9,6 +9,20 @@
   background-color: color-mix(in srgb, var(--foreground) 3%, var(--background));
 }
 
+/* Small text straight on the picture reads at no fixed contrast. */
+.landing-appearance-surface:has(.appearance-wallpaper)
+  [data-composer-workspace-row],
+.landing-appearance-surface:has(.appearance-wallpaper)
+  [data-testid="current-tasks-section"] {
+  border-radius: var(--radius-xl);
+  background-color: var(--canvas);
+}
+
+.landing-appearance-surface:has(.appearance-wallpaper)
+  [data-testid="current-tasks-section"] {
+  padding-block: 0.75rem;
+}
+
 .appearance-wallpaper-canvas {
   image-rendering: pixelated;
 }

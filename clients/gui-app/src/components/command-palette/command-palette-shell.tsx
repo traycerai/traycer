@@ -240,6 +240,7 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
         >
           <PaletteQueryProvider value={query}>
             <CommandInput
+              asHeader
               ref={inputRef}
               value={query}
               onValueChange={handleQueryChange}

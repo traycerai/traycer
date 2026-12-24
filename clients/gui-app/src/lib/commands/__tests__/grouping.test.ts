@@ -61,6 +61,21 @@ describe("bucketItems", () => {
       ["actions", "Actions"],
     ]);
   });
+
+  it("sorts a group by name, but keeps the tasks as their source lists them", () => {
+    const named = (group: "epics" | "actions") =>
+      ["Newest", "Older", "Aged"].map((label) =>
+        stub({ id: `${group}:${label}`, label, group }),
+      );
+    expect(
+      bucketItems([...named("epics"), ...named("actions")]).map((bucket) =>
+        bucket.items.map((item) => item.label),
+      ),
+    ).toEqual([
+      ["Newest", "Older", "Aged"],
+      ["Aged", "Newest", "Older"],
+    ]);
+  });
 });
 
 describe("filterByScope", () => {

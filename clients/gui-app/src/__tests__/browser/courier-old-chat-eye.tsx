@@ -144,6 +144,8 @@ const FIND = PARAMS.get("find") === "1";
 const LONG = PARAMS.get("long") === "1";
 /** `?subagent=1`: includes a subagent card that can be opened as a chat. */
 const SUBAGENT = PARAMS.get("subagent") === "1";
+/** `?unsent=1`: the bot's one reply is text it did not send to the person. */
+const UNSENT = PARAMS.get("unsent") === "1";
 const SUBAGENT_BLOCK_ID = "subagent-block-1";
 const TILE_INSTANCE_ID = "inst-old-chat-eye";
 
@@ -381,15 +383,38 @@ function subagentMessage(): Chat["messages"][number] {
 let currentHistory: HistoryParam = HISTORY;
 let currentHistoryRevision = 1;
 
-let transcript: Chat["messages"] = EMPTY
-  ? []
-  : [
-      ...(HISTORY === "new" ? [] : oldMessages()),
-      ...(HISTORY === "folded" || HISTORY === "new"
-        ? [...sendRows("Now add a tag to it"), ...extraFoldedRows()]
-        : []),
-      ...(SUBAGENT ? [subagentMessage()] : []),
-    ];
+function unsentRows(): Chat["messages"] {
+  const lines = Array.from(
+    { length: 40 },
+    (_, index) => `Line ${String(index + 1)} of the report.`,
+  );
+  return [
+    userMessage(
+      NEW_MESSAGE_ID,
+      // Tall enough to read off its end in a short pane.
+      Array.from(
+        { length: 30 },
+        (_, index) => `Point ${String(index + 1)} to check in the retry file.`,
+      ).join(" "),
+      NEW_AT,
+    ),
+    assistantMessage("message-unsent", lines.join("\n\n"), NEW_AT + 1),
+  ];
+}
+
+function firstTranscript(): Chat["messages"] {
+  if (EMPTY) return [];
+  if (UNSENT) return unsentRows();
+  return [
+    ...(HISTORY === "new" ? [] : oldMessages()),
+    ...(HISTORY === "folded" || HISTORY === "new"
+      ? [...sendRows("Now add a tag to it"), ...extraFoldedRows()]
+      : []),
+    ...(SUBAGENT ? [subagentMessage()] : []),
+  ];
+}
+
+let transcript: Chat["messages"] = firstTranscript();
 
 let liveCallbacks: ChatStreamCallbacks | null = null;
 

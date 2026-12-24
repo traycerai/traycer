@@ -120,8 +120,7 @@ for (const forcedColors of ["none", "active"] as const) {
       });
     const rest = await edge();
 
-    // Past Back.
-    await page.keyboard.press("Tab");
+    // Back is before the field, as it is drawn.
     await page.keyboard.press("Tab");
     await expect(clear).toBeFocused();
     await expect.poll(edge).not.toEqual(rest);

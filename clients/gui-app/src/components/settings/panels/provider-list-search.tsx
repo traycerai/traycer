@@ -1,4 +1,5 @@
-import { type ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
+import { useEscapeClearsSearch } from "@/hooks/ui/use-escape-clears-search";
 import { Search, X } from "lucide-react";
 import {
   InputGroup,
@@ -21,7 +22,13 @@ export function ProviderListSearch(props: {
   readonly resultCount: number | null;
   readonly resourceLabel: string;
 }): ReactNode {
+  const field = useRef<HTMLInputElement>(null);
   const active = isProviderListSearchActive(props.query);
+  useEscapeClearsSearch({
+    field,
+    filled: props.query.length > 0,
+    onClear: () => props.onQueryChange(""),
+  });
   const inputLabel = `Search ${props.resourceLabel.toLowerCase()}`;
   return (
     <div className="w-full">
@@ -30,6 +37,7 @@ export function ProviderListSearch(props: {
           <Search className="size-3.5" aria-hidden />
         </InputGroupAddon>
         <InputGroupInput
+          ref={field}
           type="text"
           value={props.query}
           onChange={(event) => props.onQueryChange(event.target.value)}
@@ -44,7 +52,10 @@ export function ProviderListSearch(props: {
               type="button"
               size="icon-xs"
               aria-label={`Clear ${props.resourceLabel.toLowerCase()} search`}
-              onClick={() => props.onQueryChange("")}
+              onClick={() => {
+                props.onQueryChange("");
+                field.current?.focus();
+              }}
             >
               <X className="size-3.5" aria-hidden />
             </InputGroupButton>

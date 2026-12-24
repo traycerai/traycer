@@ -71,7 +71,7 @@ export function HarnessModelPickerItem(props: HarnessModelPickerItemProps) {
         data-selected={selected}
         className={cn(
           "group flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-ui-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-          active && "bg-row-highlight",
+          active && "bg-row-highlight inset-ring inset-ring-row-cue",
         )}
         onMouseEnter={() => {
           onHover(row.id);

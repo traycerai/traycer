@@ -223,7 +223,7 @@ export function ChatAccumulatedChangesPanel(
         <span className="inline-flex">
           <Button
             type="button"
-            variant="muted"
+            variant="ghost"
             size="xs"
             disabled={!gate.enabled || !hasUndoable}
             aria-label="Undo all changes"
@@ -241,7 +241,7 @@ export function ChatAccumulatedChangesPanel(
                 variant={undefined}
               />
             ) : (
-              <RotateCcw className="size-3" aria-hidden />
+              <RotateCcw className="size-3 text-muted-foreground" aria-hidden />
             )}
             <span className="@max-[14.5rem]/changes:sr-only">Undo all</span>
           </Button>

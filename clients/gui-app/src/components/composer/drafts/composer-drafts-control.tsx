@@ -93,6 +93,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const restoreEditorFocusRef = useRef(false);
   const listRootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
   const pickerOpen = useStore(pickerStore, (state) => state.open);
@@ -173,6 +174,15 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
     [],
   );
 
+  // A row's buttons go with the highlight or the row, so the keyboard that is
+  // on one goes to the list itself first.
+  const keepFocusInList = useCallback(() => {
+    const root = listRootRef.current;
+    if (root?.contains(document.activeElement) === true) {
+      root.focus({ preventScroll: true });
+    }
+  }, []);
+
   const handleOpenRow = useCallback(
     (row: DraftInventoryRow, input: AnalyticsDraftInput) => {
       restoreEditorFocusRef.current = false;
@@ -197,10 +207,11 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
   // leave the projection), so a run of deletions needs one keystroke each.
   const handleDeleteRow = useCallback(
     (row: DraftInventoryRow, input: AnalyticsDraftInput) => {
+      keepFocusInList();
       setHighlightedId(neighbourRowId(rows, row.id));
       deleteRow(row, input);
     },
-    [deleteRow, rows],
+    [deleteRow, keepFocusInList, rows],
   );
 
   const claimCopyKey = useBareKeyClaimer("c", (event) => {
@@ -251,6 +262,9 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
         setOpen(false, "button");
         return;
       }
+      // The list opens with the focus left where it was, and is drawn at the
+      // end of the page: Tab goes into it, and from there around it.
+      if (entersList(listRootRef.current, event)) return;
       // A button of the list with the focus is pressed, whatever row is
       // highlighted. The editor keeps the focus otherwise.
       if (pressesButtonIn(listRootRef.current, event)) return;
@@ -267,6 +281,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
           ),
         );
         if (nextRow === undefined) return;
+        keepFocusInList();
         setHighlightedId(nextRow.id);
         scrollRowIntoView(nextRow.id);
         return;
@@ -295,6 +310,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
   }, [
     active,
     handleOpenRow,
+    keepFocusInList,
     mobile,
     open,
     rowHighlighted,
@@ -331,6 +347,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
           onClick={() => {
             // The dialog gives the focus back to what had it as it opened.
             if (restoreEditorFocusRef.current) focusEditor();
+            else triggerRef.current?.focus();
             restoreEditorFocusRef.current = false;
             setOpenState(false);
             useDesktopDialogStore.getState().openDrafts("button");
@@ -381,6 +398,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
   // is given, and a component that does not spread them would swallow them.
   const trigger = (
     <Button
+      ref={triggerRef}
       type="button"
       variant="muted-outline"
       size="xs"
@@ -447,6 +465,10 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
             const shouldRestore = restoreEditorFocusRef.current;
             restoreEditorFocusRef.current = false;
             if (shouldRestore) focusEditor();
+            // The focus was in the list, and went with it.
+            else if (document.activeElement === document.body) {
+              triggerRef.current?.focus();
+            }
           }}
         >
           {list}
@@ -480,6 +502,18 @@ function DraftsTriggerRail(props: { readonly children: ReactNode }) {
 function draftsTriggerLabel(count: number): string {
   if (count === 0) return "Drafts";
   return `Drafts: ${String(count)}. Open drafts.`;
+}
+
+/** Takes a Tab from outside `root` to its first control. */
+function entersList(root: HTMLElement | null, event: KeyboardEvent): boolean {
+  if (event.key !== "Tab" || event.shiftKey || event.ctrlKey) return false;
+  if (root === null || root.contains(document.activeElement)) return false;
+  const first = root.querySelector<HTMLElement>("button:not(:disabled)");
+  if (first === null) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  first.focus();
+  return true;
 }
 
 /** Whether `event` presses a button of `root` that has the focus. */

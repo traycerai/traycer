@@ -27,7 +27,9 @@ describe("EpicsSortMenu", () => {
 
     await user.click(screen.getByRole("button", { name: /last updated/i }));
 
-    expect(screen.getByRole("menuitemradio", { name: "Newest" })).toBeTruthy();
+    expect(
+      screen.getByRole("menuitemradio", { name: "Newest created" }),
+    ).toBeTruthy();
     expect(screen.queryByRole("menuitemradio", { name: "Oldest" })).toBeNull();
   });
 
@@ -41,7 +43,9 @@ describe("EpicsSortMenu", () => {
 
     await user.click(screen.getByRole("button", { name: /last updated/i }));
 
-    expect(screen.queryByRole("menuitemradio", { name: "Newest" })).toBeNull();
+    expect(
+      screen.queryByRole("menuitemradio", { name: "Newest created" }),
+    ).toBeNull();
     expect(
       screen.getByRole("menuitemradio", { name: "Title A → Z" }),
     ).toBeTruthy();
@@ -84,7 +88,9 @@ describe("EpicsSortMenu", () => {
     });
 
     await user.click(screen.getByRole("button", { name: /last updated/i }));
-    await user.click(screen.getByRole("menuitemradio", { name: "Newest" }));
+    await user.click(
+      screen.getByRole("menuitemradio", { name: "Newest created" }),
+    );
 
     expect(onChange).toHaveBeenCalledExactlyOnceWith("created-desc");
   });

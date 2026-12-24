@@ -66,8 +66,12 @@ test("a bot's chat shows the classic queue and its settled approvals read Allowe
 }, testInfo) => {
   await open(page);
   const queue = page.getByTestId("approval-prompt");
-  await expect(queue.getByRole("button", { name: /Allow all/ })).toBeVisible();
-  await expect(queue.getByRole("button", { name: /Deny all/ })).toBeVisible();
+  await expect(
+    queue.getByRole("button", { name: /^Allow (all|both)/ }),
+  ).toBeVisible();
+  await expect(
+    queue.getByRole("button", { name: /^Deny (all|both)/ }),
+  ).toBeVisible();
   await expect(queue.getByTestId("approval-individual-count")).toBeVisible();
   await expect(page.getByTestId("courier-pending-approval")).toHaveCount(0);
 
@@ -117,7 +121,7 @@ test("at phone width the queue's header wraps inside its card with a mixed batch
   await expect(
     page
       .getByTestId("approval-prompt")
-      .getByRole("button", { name: /Allow all/ }),
+      .getByRole("button", { name: /^Allow (all|both)/ }),
   ).toBeInViewport({ ratio: 1 });
 });
 
@@ -127,7 +131,7 @@ test("Allow all approves the two answerable approvals and leaves the cautious on
   await open(page);
   await page
     .getByTestId("approval-prompt")
-    .getByRole("button", { name: /Allow all/ })
+    .getByRole("button", { name: /^Allow (all|both)/ })
     .click();
   await expect
     .poll(() => page.evaluate(() => window.__botChatApprovals?.decisions()))

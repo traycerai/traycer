@@ -5145,7 +5145,7 @@ describe("ResourceMonitorPopover · host picker", () => {
     expect(
       screen.getByRole("option", {
         // Two hosts here have one name, so the start of the id follows it.
-        name: /^the host ?b Personal · Remote computer$/,
+        name: "the host b Personal · Remote computer",
       }),
     ).not.toBeNull();
   });

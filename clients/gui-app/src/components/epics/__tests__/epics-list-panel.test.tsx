@@ -6148,6 +6148,33 @@ describe("<EpicsListPanel />", () => {
     expect(within(filterButton).queryByText("1")).toBeNull();
   });
 
+  it.each([
+    ["a query", { query: "no-such-task" }, "Clear search", "query"],
+    ["a filter", { labelNames: ["Review"] }, "Clear filters", "labelNames"],
+  ] as const)(
+    "offers one clear button for %s that matches nothing",
+    async (_what, narrowed, name, field) => {
+      testState.items = [];
+      const search: HistorySearchState = {
+        ...DEFAULT_HISTORY_SEARCH,
+        ...narrowed,
+        labelNames: "labelNames" in narrowed ? [...narrowed.labelNames] : [],
+      };
+      useHistorySearchStore.setState({ search });
+
+      renderPanel("page", "/");
+      await screen.findByRole("button", { name });
+
+      const clears = screen.getAllByRole("button", { name: /^Clear/ });
+      expect(clears.map((button) => button.textContent)).toEqual([name]);
+
+      fireEvent.click(clears[0]);
+      expect(useHistorySearchStore.getState().search[field]).toEqual(
+        DEFAULT_HISTORY_SEARCH[field],
+      );
+    },
+  );
+
   it("offers Clear for a sort alone, which puts the sort back", async () => {
     useHistorySearchStore.setState({
       search: {

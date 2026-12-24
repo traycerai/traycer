@@ -8,7 +8,14 @@
  */
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { SearchIcon, XIcon } from "lucide-react";
 import { CHAT_SEARCH_MAX_QUERY_CHARS } from "@traycer/protocol/host/chat-search/schemas";
@@ -37,6 +44,7 @@ import {
 } from "@/hooks/chats/use-chat-search-query";
 import { useChatSearchTaskTitles } from "@/hooks/chats/use-chat-search-task-titles";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
+import { useEscapeClearsSearch } from "@/hooks/ui/use-escape-clears-search";
 import {
   CHAT_SEARCH_BODY_MIN_QUERY_CHARS,
   CHAT_SEARCH_DEBOUNCE_MS,
@@ -171,9 +179,15 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
+  useEscapeClearsSearch({
+    field: inputRef,
+    filled: query !== "",
+    onClear: () => setQuery(""),
+  });
   const { onInputKeyDown, onResultKeyDown } = useChatSearchKeyboardNav(
     inputRef,
     resultsRef,
+    status.kind === "ready" && debouncedQuery === query.trim(),
   );
 
   return (
@@ -228,26 +242,12 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
         ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
-        <ButtonGroup frame="shared" aria-label="Search scope">
-          <Button
-            variant="ghost"
-            size="xs"
-            aria-pressed={currentTaskScoped}
-            disabled={unsupported || activeEpicId === null}
-            onClick={() => setScope("current-task")}
-          >
-            This task
-          </Button>
-          <Button
-            variant="ghost"
-            size="xs"
-            aria-pressed={!currentTaskScoped}
-            disabled={unsupported}
-            onClick={() => setScope("all-accessible-tasks")}
-          >
-            All tasks
-          </Button>
-        </ButtonGroup>
+        <SearchScopeToggle
+          currentTask={currentTaskScoped}
+          taskOpen={activeEpicId !== null}
+          disabled={unsupported}
+          onChange={setScope}
+        />
         <ChatSearchFilters
           roleFilter={roleFilter}
           datePreset={datePreset}
@@ -260,7 +260,10 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
       <p role="status" className="sr-only">
         {resultCountLabel(status, messagesSearched)}
       </p>
-      <div ref={resultsRef} className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        ref={resultsRef}
+        className="group/results min-h-0 flex-1 overflow-y-auto"
+      >
         {unsupported ? (
           <p className="px-3 py-6 text-center text-ui-sm text-muted-foreground">
             Agent search isn&apos;t available on this host. Update Traycer Host
@@ -365,4 +368,35 @@ function resultCountLabel(
   const messages = `${messageMatches.length}${messageNextCursor === null ? "" : "+"}`;
   const messageNoun = messages === "1" ? "agent" : "agents";
   return `${chats} ${chatNoun} by title · ${messages} ${messageNoun} with message matches`;
+}
+
+function SearchScopeToggle(props: {
+  readonly currentTask: boolean;
+  readonly taskOpen: boolean;
+  readonly disabled: boolean;
+  readonly onChange: (scope: "current-task" | "all-accessible-tasks") => void;
+}): ReactNode {
+  const { currentTask, disabled, onChange } = props;
+  return (
+    <ButtonGroup frame="shared" aria-label="Search scope">
+      <Button
+        variant={currentTask ? "secondary" : "muted"}
+        size="xs"
+        aria-pressed={currentTask}
+        disabled={disabled || !props.taskOpen}
+        onClick={() => onChange("current-task")}
+      >
+        This task
+      </Button>
+      <Button
+        variant={currentTask ? "muted" : "secondary"}
+        size="xs"
+        aria-pressed={!currentTask}
+        disabled={disabled}
+        onClick={() => onChange("all-accessible-tasks")}
+      >
+        All tasks
+      </Button>
+    </ButtonGroup>
+  );
 }

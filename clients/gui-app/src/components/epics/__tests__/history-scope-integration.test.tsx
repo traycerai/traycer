@@ -783,15 +783,17 @@ describe("History scope bar: arrow traversal follows what is visible", () => {
 });
 
 describe("History scope bar: keyboard", () => {
-  it("Tab from the search box reaches the tablist, skipping the desktop clear icon", async () => {
+  it("Tab from the search box reaches its clear icon, then the tablist", async () => {
     seedSearch(readyHits(["chat-hit"], false));
     renderScoped("all");
     await screen.findByRole("tablist");
     const user = userEvent.setup();
 
-    const clear = screen.getByRole("button", { name: "Clear search" });
-    expect(clear.tabIndex).toBe(-1);
     searchBox().focus();
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Clear search" }),
+    );
     await user.tab();
 
     expect(document.activeElement).toBe(scopeTab("all"));
@@ -802,8 +804,7 @@ describe("History scope bar: keyboard", () => {
     const { onScopeSpy } = renderScoped("all");
     await screen.findByRole("tablist");
     const user = userEvent.setup();
-    searchBox().focus();
-    await user.tab();
+    scopeTab("all").focus();
 
     await user.keyboard("{ArrowRight}");
     await waitFor(() => {
@@ -824,6 +825,7 @@ describe("History scope bar: keyboard", () => {
       expect(isSelected("tasks")).toBe(true);
     });
 
+    await user.tab({ shift: true });
     await user.tab({ shift: true });
     expect(document.activeElement).toBe(searchBox());
     expect((searchBox() as HTMLInputElement).value).toBe("matching");
@@ -1528,7 +1530,7 @@ describe("History scope bar: the sr-only status", () => {
     const status = scopeStatus();
     expect(status.className).toContain("sr-only");
     expect(status.textContent).toBe(
-      "1 task · 2 matches in messages on Tanveer's MacBook",
+      "1 task · 2 found in messages on Tanveer's MacBook",
     );
     // No Tasks heading badge, no visible message count anywhere in a header.
     expect(tasksHeading()?.parentElement?.textContent).not.toMatch(/\d/);
@@ -1548,17 +1550,17 @@ describe("History scope bar: the sr-only status", () => {
     setHits(readyHits(["chat-hit"], false));
     expect(scopeStatus()).toBe(status);
     expect(status.textContent).toBe(
-      "1 task · 1 match in messages on this computer",
+      "1 task · 1 found in messages on this computer",
     );
 
     setHits(readyHits(["chat-hit", "chat-two"], true));
     expect(status.textContent).toBe(
-      "1 task · 2+ matches in messages on this computer",
+      "1 task · 2+ found in messages on this computer",
     );
 
     await user.click(scopeTab("messages"));
     expect(scopeStatus()).toBe(status);
-    expect(status.textContent).toBe("2+ matches in messages on this computer");
+    expect(status.textContent).toBe("2+ found in messages on this computer");
 
     await user.click(scopeTab("tasks"));
     expect(scopeStatus()).toBe(status);
@@ -1566,7 +1568,7 @@ describe("History scope bar: the sr-only status", () => {
 
     await user.click(scopeTab("all"));
     expect(scopeStatus()).toBe(status);
-    expect(status.textContent).toContain("2+ matches in messages");
+    expect(status.textContent).toContain("2+ found in messages");
   });
 
   it("has no ScopeNote and repeats no count in visible text", async () => {

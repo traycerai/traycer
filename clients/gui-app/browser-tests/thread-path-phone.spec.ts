@@ -214,6 +214,9 @@ for (const key of ["Enter", "Space"] as const) {
     const trigger = nav.getByRole("button", { name: "Show 1 more thread" });
     await trigger.focus();
     await page.keyboard.press("Enter");
+    // The bot leads the list, then its threads.
+    await expect(page.getByRole("menuitem").first()).toBeFocused();
+    await page.keyboard.press("ArrowDown");
     const item = page.getByRole("menuitem", { name: "Ancestor A" });
     await expect(item).toBeFocused();
     await page.keyboard.press(key);

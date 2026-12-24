@@ -73,6 +73,45 @@ async function hoverRow(page: Page, id: string) {
   return row;
 }
 
+test("the whole list works from the keyboard, and Tab never leaves it", async ({
+  page,
+}) => {
+  await openList(page);
+  const focusIsInList = () =>
+    page.evaluate(
+      (popover) =>
+        document.activeElement?.closest(popover) !== null &&
+        document.activeElement !== document.body,
+      POPOVER,
+    );
+
+  await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("button", { name: "Search all drafts…" }),
+  ).toBeFocused();
+  // Past the highlighted row's own buttons, and round again.
+  for (let press = 0; press < 6; press += 1) {
+    await page.keyboard.press("Tab");
+    expect(await focusIsInList()).toBe(true);
+  }
+  await page.keyboard.press("ArrowDown");
+  expect(await focusIsInList()).toBe(true);
+  await expect(page.locator(ROW)).toHaveCount(3);
+
+  const deleteDraft = page
+    .locator(`${ROW}[data-selected=true]`)
+    .getByRole("button", { name: "Delete draft" });
+  await deleteDraft.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(ROW)).toHaveCount(2);
+  expect(await focusIsInList()).toBe(true);
+
+  await page.keyboard.press("Escape");
+  await expect(page.locator(POPOVER)).toHaveCount(0);
+  // Where the focus was as the list opened.
+  await expect(page.locator(EDITOR)).toBeFocused();
+});
+
 test("Undo on the Deleted toast keeps the Drafts list open", async ({
   page,
 }) => {

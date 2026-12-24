@@ -623,6 +623,38 @@ describe("ComposerDraftsControl", () => {
     },
   );
 
+  it("takes Tab into the list from outside it, and keeps it open", async () => {
+    const user = userEvent.setup();
+    renderLandingControl("landing-active");
+    openList();
+    const row = document.querySelector<HTMLElement>("[data-draft-row-id]");
+    if (row === null) throw new Error("no row");
+
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Search all drafts…" }),
+    );
+
+    await user.tab();
+    expect(row.contains(document.activeElement)).toBe(true);
+    expect(listedRowIds()).toEqual(["landing-a"]);
+  });
+
+  it("keeps the focus in the list when its row's Delete goes", async () => {
+    const user = userEvent.setup();
+    renderLandingControl("landing-active");
+    openList();
+    const row = document.querySelector<HTMLElement>("[data-draft-row-id]");
+    if (row === null) throw new Error("no row");
+
+    within(row).getByRole("button", { name: "Delete draft" }).focus();
+    await user.keyboard("{Enter}");
+
+    expect(actions.deleteRow).toHaveBeenCalledTimes(1);
+    expect(document.activeElement?.contains(row)).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
   it.each(["{Enter}", " "])(
     "%j on a focused Copy or Delete does that, to its own row",
     async (key) => {

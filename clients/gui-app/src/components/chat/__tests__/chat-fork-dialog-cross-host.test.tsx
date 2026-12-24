@@ -1927,9 +1927,7 @@ describe("ChatForkDialog cross-host routing", () => {
   it("warns that work in progress may be missing only for another computer", () => {
     renderDialog(forkTarget({ assistantMessageId: null }), ignoreOpenChange);
 
-    expect(
-      screen.getByText(/Copies the conversation so far into a new one/),
-    ).not.toBeNull();
+    expect(screen.getByText(/Copies this chat so far/)).not.toBeNull();
     expect(
       screen.queryByText(/Work still in progress may be missing/),
     ).toBeNull();
@@ -1937,9 +1935,7 @@ describe("ChatForkDialog cross-host routing", () => {
 
     fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
 
-    expect(
-      screen.getByText(/Copies the conversation so far into a new one/),
-    ).not.toBeNull();
+    expect(screen.getByText(/Copies this chat so far/)).not.toBeNull();
     expect(
       screen.getByText(/Work still in progress may be missing/),
     ).not.toBeNull();

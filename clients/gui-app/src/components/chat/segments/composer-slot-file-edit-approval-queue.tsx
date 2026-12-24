@@ -9,6 +9,7 @@ import {
 } from "@/components/chat/chat-navigation-highlight";
 import {
   INDIVIDUAL_APPROVAL_MARKER,
+  bulkAnswerLabel,
   individualApprovalCountLine,
 } from "@/components/chat/segments/approval-card-disclosure";
 import {
@@ -119,7 +120,7 @@ export function ComposerSlotFileEditApprovalQueue(
             }}
           >
             <Check className="size-3.5" aria-hidden />
-            Allow all {bulkApprovable.length}
+            {bulkAnswerLabel("Allow", bulkApprovable.length, count)}
           </Button>
           <Button
             type="button"
@@ -133,7 +134,7 @@ export function ComposerSlotFileEditApprovalQueue(
             }}
           >
             <X className="size-3.5" aria-hidden />
-            Deny all {count}
+            {bulkAnswerLabel("Deny", count, count)}
           </Button>
         </div>
       ) : null}

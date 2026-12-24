@@ -13,7 +13,11 @@
  * target a row) must not drift between them.
  */
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
-import { useState, type ReactNode } from "react";
+import { use, useLayoutEffect, useState, type ReactNode } from "react";
+import {
+  HistoryNoMatchClearContext,
+  HistoryNoMessagesMatchContext,
+} from "@/components/epics/history-search-query-context";
 import { Layers } from "lucide-react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -481,15 +485,9 @@ export function EpicsListNoRows(props: {
   const searched = props.query.trim().length > 0;
   return (
     <>
-      <NoMatchState
-        things="tasks"
+      <NoTasksMatch
         query={searched ? props.query : null}
-        note={null}
-        onClear={() =>
-          props.onSearchChange(searched ? { query: "" } : NO_HISTORY_FILTERS)
-        }
-        size="panel"
-        testId="epics-list-filtered-empty"
+        onSearchChange={props.onSearchChange}
       />
       <EpicsListShowMore
         hasNextPage={props.hasNextPage}
@@ -498,6 +496,34 @@ export function EpicsListNoRows(props: {
         onLoadMore={props.onLoadMore}
       />
     </>
+  );
+}
+
+function NoTasksMatch(props: {
+  /** The search, or `null` when filters alone hid the rows. */
+  readonly query: string | null;
+  readonly onSearchChange: (patch: HistorySearchPatch) => void;
+}): ReactNode {
+  const setClears = use(HistoryNoMatchClearContext);
+  const noMessagesMatch = use(HistoryNoMessagesMatchContext);
+  const clears = props.query === null ? "filters" : "search";
+  useLayoutEffect(() => {
+    setClears(clears);
+    return () => setClears(null);
+  }, [clears, setClears]);
+  return (
+    <NoMatchState
+      things={noMessagesMatch ? "tasks or messages" : "tasks"}
+      query={props.query}
+      note={null}
+      onClear={() =>
+        props.onSearchChange(
+          clears === "search" ? { query: "" } : NO_HISTORY_FILTERS,
+        )
+      }
+      size="panel"
+      testId="epics-list-filtered-empty"
+    />
   );
 }
 

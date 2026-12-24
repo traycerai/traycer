@@ -290,3 +290,29 @@ test.describe("the phone drawer's Detailed view row, read from the tile's own se
     );
   });
 });
+
+test("Show reply opens the hidden reply, wherever Detailed view was last left", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 770, height: 310 });
+  await openOldChat(page, "new", null, "&unsent=1&w=480");
+  const note = page.getByTestId("courier-unsent-reply-note");
+  const lastLine = page.getByText("Line 40 of the report.");
+  const chooseView = (detailed: boolean) =>
+    page.evaluate((to) => window.__eyeProbe?.chooseView(to), detailed);
+
+  // Detailed view, left at its top.
+  await chooseView(true);
+  await expect(lastLine).toBeInViewport();
+  await page.mouse.move(300, 60);
+  await page.mouse.wheel(0, -5000);
+  await expect(page.getByText(/^Point 1 to check/)).toBeInViewport();
+  await expect(lastLine).not.toBeInViewport();
+  await chooseView(false);
+
+  await note.getByRole("button", { name: "Show reply" }).focus();
+  await page.keyboard.press("Enter");
+
+  await expect(note).toHaveCount(0);
+  await expect(lastLine).toBeInViewport();
+});

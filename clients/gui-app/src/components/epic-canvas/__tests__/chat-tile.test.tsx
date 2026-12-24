@@ -14231,7 +14231,9 @@ describe("<ChatTile />", () => {
       await loadedAs({ access: "owner", canAct: true });
       requestMixed();
 
-      fireEvent.click(screen.getByRole("button", { name: /Allow all/ }));
+      fireEvent.click(
+        screen.getByRole("button", { name: /^Allow (all|both)/ }),
+      );
 
       expect(decisionsSent()).toEqual([
         ["answerable-a", true],
@@ -14243,7 +14245,7 @@ describe("<ChatTile />", () => {
       await loadedAs({ access: "owner", canAct: true });
       requestMixed();
 
-      fireEvent.click(screen.getByRole("button", { name: /Deny all/ }));
+      fireEvent.click(screen.getByRole("button", { name: /^Deny (all|both)/ }));
 
       expect(decisionsSent()).toEqual([
         ["answerable-a", false],
@@ -14263,8 +14265,8 @@ describe("<ChatTile />", () => {
       });
 
       const buttons = [
-        screen.getByRole("button", { name: /Allow all/ }),
-        screen.getByRole("button", { name: /Deny all/ }),
+        screen.getByRole("button", { name: /^Allow (all|both)/ }),
+        screen.getByRole("button", { name: /^Deny (all|both)/ }),
         ...screen.getAllByRole("button", { name: "Allow" }),
         ...screen.getAllByRole("button", { name: "Deny" }),
       ];
@@ -17622,17 +17624,20 @@ describe("<ChatTile />", () => {
     expect(
       screen.getByRole("button", { name: "Start side conversation" }),
     ).toBeTruthy();
-    expect(screen.queryByTestId("queue-edit-draft-note")).toBeNull();
+    const stays = "This message stays in the queue";
+    expect(screen.getByTestId("queue-edit-draft-note").textContent).toBe(stays);
     // An annotation is sent as its picture: with none it asks nothing.
     type("/btw ", [canvasAnnotation({ imageHash: null, imageFileName: null })]);
-    expect(screen.queryByTestId("queue-edit-draft-note")).toBeNull();
+    expect(screen.getByTestId("queue-edit-draft-note").textContent).toBe(stays);
     type("/btw ", [
       canvasAnnotation({
         imageHash: "a".repeat(64),
         imageFileName: "crop.png",
       }),
     ]);
-    expect(screen.getByTestId("queue-edit-draft-note")).toBeTruthy();
+    expect(screen.getByTestId("queue-edit-draft-note").textContent).toBe(
+      "Starting the side conversation removes this message from the queue",
+    );
 
     fireEvent.click(
       screen.getByRole("button", {

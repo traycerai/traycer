@@ -1480,7 +1480,7 @@ function AssistantReplyCopyButton({ text }: { text: string }) {
   return (
     <TooltipWrapper
       label={copied ? "Copied" : "Copy reply"}
-      side="top"
+      side="bottom"
       sideOffset={undefined}
       align={undefined}
     >
@@ -1525,8 +1525,8 @@ function ReadAloudButton({
 
   return (
     <TooltipWrapper
-      label={reading ? "Stop reading" : "Read reply aloud"}
-      side="top"
+      label={reading ? "Sbottom reading" : "Read reply aloud"}
+      side="bottom"
       sideOffset={undefined}
       align={undefined}
     >

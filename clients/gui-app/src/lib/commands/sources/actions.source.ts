@@ -82,6 +82,7 @@ export const actionsSource: ReactCommandSource = {
         const meta = ACTION_META[id];
         if (
           !isPaletteEligible(meta, homeTabEnabled, stripCollapsible) ||
+          (!startPageActive && START_PAGE_ACTIONS.has(id)) ||
           (id === "tab.reopen" && !canRecover) ||
           ((id === "nav.back" || id === "nav.forward") && !historyNavAvailable)
         )
@@ -90,7 +91,7 @@ export const actionsSource: ReactCommandSource = {
           meta,
           advertisedChord(bindings[id] ?? null),
         );
-        if (id === "app.terminal.new" || id === "app.browser.new") {
+        if (START_PAGE_ACTIONS.has(id)) {
           const kind =
             id === "app.terminal.new" ? "terminalDisabled" : "browserDisabled";
           const disabled =
@@ -115,11 +116,25 @@ export const actionsSource: ReactCommandSource = {
       canRecover,
       historyNavAvailable,
       homeTabEnabled,
+      startPageActive,
       stripCollapsible,
       terminalDisabled,
     ]);
   },
 };
+
+/** Listed with the other ways to get around, not with what acts on a page. */
+const NAVIGATION_ACTIONS: ReadonlySet<ActionId> = new Set<ActionId>([
+  "nav.back",
+  "nav.forward",
+  "app.history.open",
+]);
+
+/** Run by the start page's panel (`landing-terminal-panel`), so only there. */
+const START_PAGE_ACTIONS: ReadonlySet<ActionId> = new Set<ActionId>([
+  "app.terminal.new",
+  "app.browser.new",
+]);
 
 function isPaletteEligible(
   meta: ActionMeta,
@@ -155,6 +170,7 @@ function isPaletteEligible(
 const ACTION_SYNONYMS: Partial<Record<ActionId, ReadonlyArray<string>>> = {
   "app.history.open": ["tasks", "epics", "list", "browse"],
   "app.notifications.open": ["inbox"],
+  "app.terminal.new": ["create new terminal"],
 };
 
 function buildActionItem(
@@ -167,7 +183,7 @@ function buildActionItem(
     label: meta.label,
     description: meta.description,
     keywords: [meta.category, ...(ACTION_SYNONYMS[actionId] ?? [])],
-    group: "actions",
+    group: NAVIGATION_ACTIONS.has(actionId) ? "navigation" : "actions",
     scope: "actions",
     shortcut,
     actionId,

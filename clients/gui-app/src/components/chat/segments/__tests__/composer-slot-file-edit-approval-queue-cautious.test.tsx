@@ -73,14 +73,14 @@ describe("a cautious file-edit card in the queue", () => {
       screen.getByTestId("file-edit-approval-individual-count").textContent,
     ).toBe("1 needs its own answer");
 
-    screen.getByRole("button", { name: /Allow all/ }).click();
+    screen.getByRole("button", { name: /^Allow (all|both)/ }).click();
     expect(onDecision.mock.calls).toEqual([
       ["a", true],
       ["c", true],
     ]);
 
     onDecision.mockClear();
-    screen.getByRole("button", { name: /Deny all/ }).click();
+    screen.getByRole("button", { name: /^Deny (all|both)/ }).click();
     expect(onDecision.mock.calls).toEqual([
       ["a", false],
       ["b", false],
@@ -129,11 +129,10 @@ describe("a cautious file-edit card in the queue", () => {
       ],
       onDecision,
     );
-    expect(screen.getByRole("button", { name: /Allow all/ })).toHaveProperty(
-      "disabled",
-      true,
-    );
-    screen.getByRole("button", { name: /Deny all/ }).click();
+    expect(
+      screen.getByRole("button", { name: /^Allow (all|both)/ }),
+    ).toHaveProperty("disabled", true);
+    screen.getByRole("button", { name: /^Deny (all|both)/ }).click();
     expect(onDecision.mock.calls).toEqual([
       ["a", false],
       ["b", false],
@@ -165,7 +164,7 @@ describe("a cautious file-edit card in the queue", () => {
     expect(
       screen.queryByTestId("file-edit-approval-individual-marker"),
     ).toBeNull();
-    screen.getByRole("button", { name: /Allow all/ }).click();
+    screen.getByRole("button", { name: /^Allow (all|both)/ }).click();
     expect(onDecision.mock.calls).toEqual([
       ["a", true],
       ["b", true],
@@ -175,7 +174,9 @@ describe("a cautious file-edit card in the queue", () => {
   it("a lone cautious card shows no bulk bar and no marker, and its own Approve works", () => {
     const onDecision = vi.fn();
     renderQueue([fileEdit({ approvalId: "solo", cautious: true })], onDecision);
-    expect(screen.queryByRole("button", { name: /Allow all/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Allow (all|both)/ }),
+    ).toBeNull();
     expect(
       screen.queryByTestId("file-edit-approval-individual-marker"),
     ).toBeNull();

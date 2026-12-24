@@ -15,6 +15,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -84,7 +85,7 @@ export function CourierThreadPathRow(props: {
         <PathChevron />
         {row.folded.length > 0 ? (
           <>
-            <PathFoldMenu press={press} folded={row.folded} />
+            <PathFoldMenu press={press} bot={row.bot} folded={row.folded} />
             <PathChevron />
           </>
         ) : null}
@@ -253,8 +254,9 @@ function PathCurrent(props: { readonly title: string }): ReactNode {
 }
 
 /**
- * "•••", whose menu lists the threads between the bot and the source, oldest
- * first, each by its full title. An archived or set-aside one is listed and
+ * "•••", whose menu lists the bot, which the line may draw as its face alone,
+ * then the threads between it and the source, oldest first, each by its full
+ * title. An archived or set-aside one is listed and
  * cannot be chosen. After a thread opens, its tab keeps the focus.
  *
  * The menu is its tile's: when the tile stops showing, as when another tab
@@ -264,9 +266,10 @@ function PathCurrent(props: { readonly title: string }): ReactNode {
  */
 function PathFoldMenu(props: {
   readonly press: PathPress;
+  readonly bot: TaskChatRow;
   readonly folded: ReadonlyArray<TaskChatRow>;
 }): ReactNode {
-  const { press, folded } = props;
+  const { press, bot, folded } = props;
   const opened = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const [dir, setDir] = useState<"ltr" | "rtl">("ltr");
@@ -301,6 +304,20 @@ function PathFoldMenu(props: {
           opened.current = false;
         }}
       >
+        <DropdownMenuItem
+          className="items-start"
+          onSelect={() => {
+            opened.current = openPathBot(press, bot);
+          }}
+        >
+          <span className="flex h-5 shrink-0 items-center">
+            <BotMascot chatId={bot.id} appearance={bot.appearance ?? null} />
+          </span>
+          <span className="min-w-0 whitespace-normal wrap-anywhere">
+            {displayTitle(bot.title, "bot")}
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
         {folded.map((thread) => (
           <PathFoldItem
             key={thread.id}
@@ -364,12 +381,12 @@ function closedWhy(thread: TaskChatRow, powers: ChatPowers): string | null {
  * Opens the path's bot as the header's bot button does ({@link openBotChat}),
  * only while the path the task holds now, with the owner the tile's session
  * names now, still starts at that bot, on the host and with the owner it was
- * drawn with.
+ * drawn with. Whether it opened.
  */
-function openPathBot(press: PathPress, bot: TaskChatRow): void {
+function openPathBot(press: PathPress, bot: TaskChatRow): boolean {
   const { tile } = press;
   const handle = getOpenEpicRegistry().peek(tile.taskId);
-  if (handle === null) return;
+  if (handle === null) return false;
   const held = readThreadPath(
     handle.store.getState(),
     tile,
@@ -381,7 +398,7 @@ function openPathBot(press: PathPress, bot: TaskChatRow): void {
     held.hostId !== bot.hostId ||
     held.userId !== bot.userId
   ) {
-    return;
+    return false;
   }
   openBotChat({
     taskId: tile.taskId,
@@ -391,6 +408,7 @@ function openPathBot(press: PathPress, bot: TaskChatRow): void {
     owner: tile.owner,
     instanceId: tile.instanceId,
   });
+  return true;
 }
 
 /**

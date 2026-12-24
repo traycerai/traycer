@@ -524,12 +524,7 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
               name={name}
               fullName={target.kind === "local" ? target.hostName : name}
             />
-            {shortId === null ? null : (
-              <>
-                {" "}
-                <HostShortId shortId={shortId} />
-              </>
-            )}
+            <HostShortId shortId={shortId} />
           </span>
           {subtitle === null ? null : (
             <span className="text-ui-xs text-muted-foreground">{subtitle}</span>

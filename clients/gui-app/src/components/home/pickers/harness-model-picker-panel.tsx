@@ -261,7 +261,7 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
         footer === null && sandboxPicker === null
           ? cn(PICKER_BODY_HEIGHT, PICKER_LEAST_HEIGHT)
           : "max-h-[var(--radix-popover-content-available-height)]",
-        "w-[min(86vw,30rem)]",
+        "w-[min(86vw,32rem)]",
       )}
       // Return focus to the active composer editor (not the trigger pill) on
       // close so the user can keep typing after picking a model. No-op when no
@@ -458,7 +458,7 @@ export function HarnessModelPickerPanelBody(
         />
         <div
           ref={bindProfileDropdownContainer}
-          className="flex min-h-0 min-w-0 flex-col overflow-hidden"
+          className="group/model-pane flex min-h-0 min-w-0 flex-col overflow-hidden"
         >
           {content === undefined ? (
             <>
@@ -544,7 +544,9 @@ export function HarnessModelPickerPanelBody(
                   />
                 ))
               )}
-              <div className="min-h-0 flex-1 overflow-hidden">
+              {/* The profile menu opens in this pane, and its edge would cut
+                  through a model's name. */}
+              <div className="min-h-0 flex-1 overflow-hidden group-has-[[data-slot=dropdown-menu-content]]/model-pane:invisible">
                 <HarnessModelPickerList
                   idPrefix={idPrefix}
                   listboxId={listboxId}

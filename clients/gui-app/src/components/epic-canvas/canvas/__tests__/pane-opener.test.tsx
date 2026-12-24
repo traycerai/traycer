@@ -815,21 +815,18 @@ describe("PaneOpener", () => {
   });
 });
 
-describe("the global palette stays unchanged", () => {
-  it("gives the standalone search input no unconditional placeholder color", () => {
-    const { container } = render(
-      <Command>
-        <CommandInput placeholder="Search" />
-      </Command>,
-    );
-
-    const input = container.querySelector('[data-slot="command-input"]');
-    expect(input).not.toBeNull();
-    expect((input?.getAttribute("class") ?? "").split(/\s+/)).not.toContain(
-      "placeholder:text-muted-foreground",
-    );
-    expect((input?.getAttribute("class") ?? "").split(/\s+/)).toContain(
-      "group-data-[variant=opener]/command:placeholder:text-muted-foreground",
-    );
-  });
+describe("a command list's search field", () => {
+  it.each(["standalone", "opener"] as const)(
+    "draws its hint in the muted text colour, not a half-clear one (%s)",
+    (variant) => {
+      render(
+        <Command variant={variant}>
+          <CommandInput placeholder="Search" />
+        </Command>,
+      );
+      const classes = screen.getByRole("combobox").className.split(/\s+/);
+      expect(classes).toContain("placeholder:text-muted-foreground");
+      expect(classes).toContain("placeholder:opacity-100");
+    },
+  );
 });

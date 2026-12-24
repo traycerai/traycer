@@ -31,6 +31,7 @@ export function ComposerWorkspaceRow(props: ComposerWorkspaceRowProps) {
           reaches above and below the row. */}
       <div
         ref={narrowRef}
+        data-composer-workspace-row=""
         className="@container grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 overflow-x-clip"
       >
         {props.workspaceControls}

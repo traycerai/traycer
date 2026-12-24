@@ -1,3 +1,4 @@
+import { fitWholeRows } from "@/lib/dom/fit-whole-rows";
 import {
   useCallback,
   useEffect,
@@ -132,6 +133,13 @@ function useWorkspaceRefreshUi(
     retryBlocked: refreshSpinner.refreshing && !externalDeadlineExceeded,
     triggerRefresh: refreshSpinner.trigger,
   };
+}
+
+/** No recent folder is cut by the footer under them. */
+function fitRecentRows(list: HTMLElement | null): (() => void) | undefined {
+  return list === null
+    ? undefined
+    : fitWholeRows(list, '[data-testid="recent-workspace-row"]');
 }
 
 export function WorkspaceFolderSummaryControl(props: {
@@ -314,6 +322,7 @@ export function WorkspaceFolderSummaryControl(props: {
 
   const folderRows = (
     <div
+      ref={fitRecentRows}
       className="min-h-0 w-full overflow-y-auto overscroll-contain px-3 pt-3 pb-2"
       data-testid="workspace-folder-scroll-region"
     >

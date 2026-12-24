@@ -1,3 +1,4 @@
+import { HistoryNoMessagesMatchContext } from "@/components/epics/history-search-query-context";
 import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -95,11 +96,15 @@ export function HistoryScopedResults(props: {
               ? " · "
               : null}
             {scope !== "tasks"
-              ? countStatus(messageCount, `matches in messages on ${hostLabel}`)
+              ? countStatus(messageCount, `found in messages on ${hostLabel}`)
               : null}
           </p>
           {scope === "messages" ? null : (
-            <TasksGroup controls={props.controls} taskList={props.taskList} />
+            <HistoryNoMessagesMatchContext
+              value={scope === "all" && messageCount === "0"}
+            >
+              <TasksGroup controls={props.controls} taskList={props.taskList} />
+            </HistoryNoMessagesMatchContext>
           )}
           <HistoryMessageHits
             {...props.messageHits}

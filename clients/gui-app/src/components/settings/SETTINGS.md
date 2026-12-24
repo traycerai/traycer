@@ -1165,10 +1165,10 @@ computer, so this fork starts from the folder you pick here.** It also shows
 computer.** A new sandbox shows **This fork starts in an empty sandbox, with no
 files.** instead of the folder-pick sentences, and **Uncommitted changes stay on
 the source computer.** when uncommitted changes would have been carried. The
-dialog description (`chatForkDescription`) is **Copies the conversation so far
-into a new one. This agent keeps going.** for the latest point, with **Work
-still in progress may be missing.** added on another computer, and **up to this
-point** in place of **so far** for a fork from one turn. Code identifiers remain workspace-based. Invitation review,
+dialog description (`chatForkDescription`) is **Copies this chat so far. The
+original agent keeps going.** for the latest point, with **Work still in
+progress may be missing.** added on another computer, and **up to here** in
+place of **so far** for a fork from one turn. Code identifiers remain workspace-based. Invitation review,
 Invite and Add an MCP server name the team or environment once in
 the heading; subsequent copy uses the team or this environment and keeps every
 grant, seat and sharing consequence. The first tab a member opens on a team

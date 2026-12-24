@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -447,6 +448,28 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
     expect(countLine().textContent).toBe(
       "2 agents by title · 1+ agents with message matches",
     );
+  });
+
+  it("marks the first result as what Enter opens, once it answers what is typed", async () => {
+    serveStatus(
+      ready({
+        chatMatches: [chatMatch({ chatId: "c1" }), chatMatch({ chatId: "c2" })],
+      }),
+    );
+    const user = userEvent.setup();
+    render(<ChatSearchPanel onClose={vi.fn()} />);
+    const field = screen.getByRole("searchbox", { name: "Search messages" });
+
+    await user.type(field, "ab");
+    await waitFor(() => {
+      expect(
+        document.querySelector("[data-enter-target]")?.textContent,
+      ).toContain("title-c1");
+    });
+    await user.keyboard("{Enter}");
+
+    expect(openResultMock).toHaveBeenCalledTimes(1);
+    expect(openResultMock.mock.calls[0][1]).toMatchObject({ chatId: "c1" });
   });
 
   it("counts only chats by title while the query is too short to search messages", async () => {

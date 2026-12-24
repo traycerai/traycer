@@ -24,7 +24,7 @@ interface FilePathTooltipProps {
    * but any string works (e.g., `"Open <path> in editor"`). */
   readonly content: string;
   /** Placement relative to the trigger. */
-  readonly side: "bottom" | "right";
+  readonly side: "top" | "bottom" | "right";
 }
 
 /**

@@ -24,7 +24,7 @@ const SORT_LABELS: Readonly<Record<HistorySortOption, string>> = {
   recent: "Last updated",
   "last-viewed": "Last viewed",
   relevance: "Relevance",
-  "created-desc": "Newest",
+  "created-desc": "Newest created",
   oldest: "Oldest",
   "title-asc": "Title A → Z",
   "title-desc": "Title Z → A",

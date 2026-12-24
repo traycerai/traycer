@@ -943,7 +943,8 @@ describe("the projected header path", () => {
     await user.click(
       screen.getByRole("button", { name: "Show 4 more threads" }),
     );
-    const items = screen.getAllByRole("menuitem");
+    const [bot, ...items] = screen.getAllByRole("menuitem");
+    expect(bot.textContent).toBe("Release helper");
     expect(items.map((item) => item.textContent)).toEqual([
       "Ancestor 1",
       "Ancestor 2Archived",

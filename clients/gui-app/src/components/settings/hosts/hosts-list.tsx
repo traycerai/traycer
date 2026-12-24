@@ -19,6 +19,7 @@ import type {
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useEscapeClearsSearch } from "@/hooks/ui/use-escape-clears-search";
 import { cn } from "@/lib/utils";
 import type { HostsListSegment } from "@/stores/settings/hosts-page-store";
 
@@ -59,6 +60,11 @@ export function HostsListPane(props: HostsListPaneProps): ReactNode {
       count: presentation.sandboxesCount,
     },
   ] as const;
+  useEscapeClearsSearch({
+    field: searchRef,
+    filled: props.query.length > 0,
+    onClear: () => props.onQueryChange(""),
+  });
   const showTopControls =
     presentation.searchVisible || presentation.differsButtonVisible;
 
@@ -95,7 +101,7 @@ export function HostsListPane(props: HostsListPaneProps): ReactNode {
                     searchRef.current?.focus();
                     props.onQueryChange("");
                   }}
-                  className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+                  className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <X className="size-3" aria-hidden />
                 </button>

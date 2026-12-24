@@ -46,6 +46,23 @@ function mixes(token: string): Readonly<Record<ResolvedThemeMode, number>> {
 const SURFACES = ["--background", "--canvas", "--card", "--popover"] as const;
 const MODES = ["light", "dark"] as const;
 
+/** The surfaces a dark list is on, with a menu's and a popover's lifted one. */
+function darkGrounds(
+  tokens: ReadonlyMap<string, string>,
+): ReadonlyArray<readonly [string, string]> {
+  return [
+    ...SURFACES.map((name) => [name, themeToken(tokens, name)] as const),
+    [
+      "raised",
+      compositeOverBackground(
+        themeToken(tokens, "--foreground"),
+        0.1,
+        themeToken(tokens, "--popover"),
+      ),
+    ],
+  ];
+}
+
 /** `--input` over `under`; the default dark theme's is itself see-through. */
 function inputFill(
   tokens: ReadonlyMap<string, string>,
@@ -177,18 +194,52 @@ describe("colours index.css mixes from every built-in theme", () => {
     }
   });
 
+  it("a dark list's active row is edged at 3:1", () => {
+    const cue =
+      /--row-cue: color-mix\(in srgb, var\(--foreground\) (\d+)%, transparent\)/.exec(
+        css,
+      );
+    if (cue === null) throw new Error("--row-cue: expected a dark mix");
+    for (const preset of themePresets()) {
+      const tokens = resolveThemeTokens(preset, "dark");
+      for (const [name, surface] of darkGrounds(tokens)) {
+        const edge = compositeOverBackground(
+          themeToken(tokens, "--foreground"),
+          Number(cue[1]) / 100,
+          surface,
+        );
+        expect(
+          contrastRatio(edge, surface),
+          `${preset} ${name}`,
+        ).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
   it.each(MODES)("a search match's text clears 4.5:1, mode=%s", (mode) => {
-    const tint = mixes("search-match")[mode];
-    const share = mixes("search-match-foreground")[mode];
+    const dark = mode === "dark";
+    const lightInkShare =
+      Number(
+        /--search-match-foreground: color-mix\(in srgb, var\(--foreground\) (\d+)%, black\)/.exec(
+          css,
+        )?.[1],
+      ) / 100;
+    const [fill, ink] = dark
+      ? [mixes("search-match")[mode], "--background"]
+      : [mixes("search-match")[mode], "--foreground"];
     for (const preset of themePresets()) {
       const tokens = resolveThemeTokens(preset, mode);
-      const text = compositeOverBackground(
-        themeToken(tokens, "--foreground"),
-        share,
-        mode === "light" ? "#000000" : "#ffffff",
-      );
-      for (const surface of SURFACES) {
-        const plain = themeToken(tokens, surface);
+      const text = dark
+        ? themeToken(tokens, ink)
+        : compositeOverBackground(
+            themeToken(tokens, ink),
+            lightInkShare,
+            "#000000",
+          );
+      const grounds = dark
+        ? darkGrounds(tokens)
+        : SURFACES.map((name) => [name, themeToken(tokens, name)] as const);
+      for (const [surface, plain] of grounds) {
         const rows = {
           plain,
           // The row a palette's keys are on (`ROW_CLASSNAME`), and a menu's.
@@ -205,14 +256,20 @@ describe("colours index.css mixes from every built-in theme", () => {
         };
         for (const [row, under] of Object.entries(rows)) {
           const mark = compositeOverBackground(
-            themeToken(tokens, "--primary"),
-            tint,
+            themeToken(tokens, dark ? "--foreground" : "--primary"),
+            fill,
             under,
           );
           expect(
             contrastRatio(text, mark),
             `${preset} ${surface} ${row}`,
           ).toBeGreaterThanOrEqual(4.5);
+          if (dark) {
+            expect(
+              contrastRatio(mark, plain),
+              `${preset} ${surface} ${row} fill`,
+            ).toBeGreaterThanOrEqual(3);
+          }
         }
       }
     }

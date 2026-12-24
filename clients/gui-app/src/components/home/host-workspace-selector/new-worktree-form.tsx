@@ -397,7 +397,7 @@ function autosaveStatusLabel(
   if (draftIntent === null) {
     return hasBranchName ? "Waiting for source…" : "Branch name required";
   }
-  return isSaved ? "Saved" : "Saving…";
+  return isSaved ? "Source and name saved" : "Saving…";
 }
 
 /** The active row's index in the filtered list: the arrow-highlighted row while
@@ -478,7 +478,9 @@ const SourceBranchList = memo(function SourceBranchList(props: {
     () => filtered.map((row) => row.id).join("\u0000"),
     [filtered],
   );
-  const listHeight = `min(${Math.max(filtered.length, 1) * SOURCE_ROW_BLOCK_SIZE_REM}rem, ${SOURCE_LIST_HEIGHT_LIMITS})`;
+  // As tall as every branch needs, matching or not: a popover that shrinks
+  // with the matches changes sides under the person typing.
+  const listHeight = `min(${Math.max(rows.length, 1) * SOURCE_ROW_BLOCK_SIZE_REM}rem, ${SOURCE_LIST_HEIGHT_LIMITS})`;
   // Pure render: aria-activedescendant tracks the current active row id.
   // During virtualized scroll it may briefly name an off-window option — an
   // accepted ARIA limitation vs mounted-gating state/effects that failed lint.
@@ -558,7 +560,7 @@ const SourceBranchList = memo(function SourceBranchList(props: {
         role="listbox"
         aria-label="Worktree source branch"
         className="overflow-y-auto overscroll-contain"
-        style={{ maxHeight: SOURCE_LIST_HEIGHT_CAP }}
+        style={{ height: listHeight }}
         data-testid="new-worktree-source-list"
       >
         {deferredQuery.trim().length > 0 ? (

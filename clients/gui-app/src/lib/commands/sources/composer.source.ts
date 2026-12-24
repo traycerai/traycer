@@ -113,15 +113,13 @@ function useComposerItems(ctx: CommandContext): ReadonlyArray<CommandItem> {
       buildDraftsItem(draftsControlActive ? draftsShortcut : null),
     ];
     if (kind === null) return items;
-    if (activeModelPicker !== null) {
-      items.push(
-        buildChangeModelItem(modelPickerShortcut ?? null, selectionSummary),
-      );
-    } else {
-      // A locked composer registers no picker to open, so its models come as a
-      // list to pick from.
-      items.push(buildSwitchModelItem());
-    }
+    items.push(
+      buildSwitchModelItem(
+        // The chord opens the composer's own picker, which a locked one lacks.
+        activeModelPicker === null ? null : (modelPickerShortcut ?? null),
+        selectionSummary,
+      ),
+    );
     items.push(buildSwitchProviderItem());
     if (
       kind === "chat-tile" &&
@@ -168,42 +166,6 @@ function buildDraftsItem(shortcut: ChordString | null): CommandItem {
 }
 
 // ---------------------------------------------------------------------------
-// Change model (open the focused composer's picker popover)
-// ---------------------------------------------------------------------------
-
-// Opens the picker popover via the centrally-dispatched
-// `composer.model-picker.toggle` action (so the palette and the shortcut stay in
-// lockstep). The subtitle reflects the active composer's current selection,
-// passed in from the snapshotted active picker so it tracks controller swaps.
-function buildChangeModelItem(
-  shortcut: ChordString | null,
-  description: string | null,
-): CommandItem {
-  return {
-    id: "composer:open-model-picker",
-    label: COMPOSER_ROW_LABELS["composer:open-model-picker"],
-    description,
-    keywords: [
-      "model",
-      "change",
-      "switch",
-      "picker",
-      "harness",
-      "provider",
-      "reasoning",
-    ],
-    group: "suggested",
-    scope: "actions",
-    shortcut,
-    actionId: "composer.model-picker.toggle",
-    subpage: null,
-    // Never reached: `runCommandItem` routes `actionId` items through
-    // `dispatchAction`, which toggles the active picker.
-    run: () => undefined,
-  };
-}
-
-// ---------------------------------------------------------------------------
 // Entry items (sub-page pushers)
 // ---------------------------------------------------------------------------
 
@@ -222,15 +184,18 @@ function buildSwitchProviderItem(): CommandItem {
   };
 }
 
-function buildSwitchModelItem(): CommandItem {
+function buildSwitchModelItem(
+  shortcut: ChordString | null,
+  selectionSummary: string | null,
+): CommandItem {
   return {
     id: "composer:switch-model",
     label: COMPOSER_ROW_LABELS["composer:switch-model"],
-    description: "For the message you are writing",
-    keywords: ["model", "switch", "change"],
+    description: selectionSummary ?? "For the message you are writing",
+    keywords: ["model", "switch", "change", "picker"],
     group: "suggested",
     scope: "actions",
-    shortcut: null,
+    shortcut,
     actionId: null,
     run: () => undefined,
     subpage: MODEL_SUBPAGE,

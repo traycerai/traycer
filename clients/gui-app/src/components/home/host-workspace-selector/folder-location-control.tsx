@@ -215,7 +215,8 @@ function FolderLocationMenu(props: {
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>{props.trigger}</DropdownMenuTrigger>
       <DropdownMenuContent
-        align="start"
+        align="end"
+        collisionPadding={12}
         data-testid="folder-location-menu"
         container={props.boundaryEl ?? undefined}
         className="w-[min(90vw,22rem)]"

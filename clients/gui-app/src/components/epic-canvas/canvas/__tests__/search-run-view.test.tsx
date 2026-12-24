@@ -298,6 +298,33 @@ describe("SearchRunView - code target", () => {
     expect(screen.getAllByText("a.ts")).toHaveLength(1);
   });
 
+  it("lists the files by path, whatever order the host finished them in", () => {
+    const line = (relPath: string) => ({
+      relPath,
+      lineNumber: 1,
+      column: 1,
+      preview: { text: "const retry = 1;", ranges: [] },
+    });
+    const headings = (): ReadonlyArray<string> =>
+      Array.from(
+        document.querySelectorAll("[cmdk-group-heading]"),
+        (heading) => heading.textContent,
+      );
+    for (const order of [
+      ["src/b.ts", "a.ts", "src/a.ts"],
+      ["src/a.ts", "src/b.ts", "a.ts"],
+    ]) {
+      state.codeResult = codeReady(order.map(line), false);
+      renderView(CODE_TARGET, "retry");
+      expect(headings()).toEqual([
+        expect.stringContaining("a.ts"),
+        expect.stringContaining("src/a.ts"),
+        expect.stringContaining("src/b.ts"),
+      ]);
+      cleanup();
+    }
+  });
+
   it("shows a distinct message for an invalid regex", () => {
     state.codeResult = {
       data: {

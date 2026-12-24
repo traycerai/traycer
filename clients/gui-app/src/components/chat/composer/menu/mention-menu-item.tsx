@@ -36,6 +36,8 @@ export function MentionMenuItem(props: MentionMenuItemProps) {
   // A path is told apart by its ends: the name's extension, and the folders
   // nearest to it.
   const isPath = entry.preview?.kind === "path";
+  // A computer's name too: a fleet's differ in their last characters.
+  const keepsEnds = isPath || entry.id.startsWith("host:");
   return (
     <div className="flex min-w-0 items-center gap-2 px-1 py-0.5">
       <span className="shrink-0">{entry.icon}</span>
@@ -46,8 +48,11 @@ export function MentionMenuItem(props: MentionMenuItemProps) {
           {entry.labelPrefix}
         </span>
       )}
-      {isPath ? (
-        <span className="min-w-0 flex-1 text-ui-sm font-medium text-foreground">
+      {keepsEnds ? (
+        <span
+          data-mention-label=""
+          className="min-w-0 flex-1 text-ui-sm font-medium text-foreground"
+        >
           <MiddleTruncatedText
             text={entry.label}
             className={undefined}

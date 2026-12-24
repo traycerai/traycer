@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { Check, ChevronRight, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -6,6 +6,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { RequestCommand } from "@/components/chat/segments/request-shell";
 import { ToolInputPanel } from "@/components/chat/segments/tool-input-panel";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
@@ -25,6 +26,7 @@ import {
 import {
   APPROVAL_PAUSED_LINE,
   INDIVIDUAL_APPROVAL_MARKER,
+  bulkAnswerLabel,
   JUDGE_FIX_IN_SETTINGS_LABEL,
   approvalWaitLine,
   individualApprovalCountLine,
@@ -230,7 +232,7 @@ export function ComposerSlotApprovalQueue(
             }}
           >
             <Check className="size-3.5" aria-hidden />
-            Allow all {bulkApprovable.length}
+            {bulkAnswerLabel("Allow", bulkApprovable.length, actionable.length)}
           </Button>
           <Button
             type="button"
@@ -244,7 +246,7 @@ export function ComposerSlotApprovalQueue(
             }}
           >
             <X className="size-3.5" aria-hidden />
-            Deny all {actionable.length}
+            {bulkAnswerLabel("Deny", actionable.length, actionable.length)}
           </Button>
         </div>
       ) : null}
@@ -283,11 +285,12 @@ function ApprovalRow(props: ApprovalRowProps) {
     approval.toolName,
     approval.input,
   );
+  const detail = deriveToolInputDetail(approval.toolName, approval.input);
   const text = approvalCardText(
     approval.toolName,
     derivedSummary,
     approval.description,
-    deriveToolInputDetail(approval.toolName, approval.input),
+    detail,
   );
   const reviewing = approval.reviewing;
   // The stage line this row shows itself: none while the card's header is
@@ -314,7 +317,11 @@ function ApprovalRow(props: ApprovalRowProps) {
       {reviewing === null ? (
         <ApprovalWaitLine requestedAt={approval.requestedAt} />
       ) : null}
-      <ApprovalCallDetails toolName={approval.toolName} text={text} />
+      {detail?.kind === "command" ? (
+        <ApprovalCommand command={detail.command} purpose={text.headline} />
+      ) : (
+        <ApprovalCallDetails toolName={approval.toolName} text={text} />
+      )}
       {approval.displayFacts !== undefined &&
       approval.displayFacts.length > 0 ? (
         <ApprovalDisplayFacts facts={approval.displayFacts} />
@@ -381,6 +388,46 @@ function ApprovalRow(props: ApprovalRowProps) {
         </div>
       ) : null}
     </div>
+  );
+}
+
+const COMMAND_LINES_AT_REST = 4;
+
+/** A shell call as it would run, on its own lines, with what it is for. */
+function ApprovalCommand(props: {
+  readonly command: string;
+  readonly purpose: string | null;
+}) {
+  const { command, purpose } = props;
+  const [whole, setWhole] = useState(false);
+  const lines = command.split("\n");
+  const hidden = whole ? 0 : lines.length - COMMAND_LINES_AT_REST;
+  return (
+    <>
+      {purpose === null || purpose === command ? null : (
+        <p className="m-0 min-w-0 whitespace-pre-wrap break-words text-foreground/85">
+          {purpose}
+        </p>
+      )}
+      <RequestCommand
+        command={
+          hidden > 0
+            ? lines.slice(0, COMMAND_LINES_AT_REST).join("\n")
+            : command
+        }
+      />
+      {hidden > 0 ? (
+        <Button
+          type="button"
+          variant="muted"
+          size="xs"
+          className="self-start"
+          onClick={() => setWhole(true)}
+        >
+          Show {hidden} more {hidden === 1 ? "line" : "lines"}
+        </Button>
+      ) : null}
+    </>
   );
 }
 

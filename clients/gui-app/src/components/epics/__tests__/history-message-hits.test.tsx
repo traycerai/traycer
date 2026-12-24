@@ -742,7 +742,7 @@ describe("HistoryMessageHits: the count it reports upward", () => {
     expect(onCountChange).toHaveBeenLastCalledWith(null);
   });
 
-  it("reports no number for agents found by name alone, never a zero beside them", () => {
+  it("counts its rows, an agent found by name alone with them", () => {
     const ready = readyStatus([]);
     testState.status = {
       ...ready,
@@ -754,7 +754,7 @@ describe("HistoryMessageHits: the count it reports upward", () => {
 
     const { onCountChange } = renderSection({ standalone: true });
 
-    expect(onCountChange).toHaveBeenLastCalledWith(null);
+    expect(onCountChange).toHaveBeenLastCalledWith("1");
     expect(screen.getByRole("button", { name: /Chat titled/ })).toBeTruthy();
   });
 
@@ -1173,7 +1173,7 @@ describe("HistoryMessageHits: a new request", () => {
 });
 
 describe("HistoryMessageHits: an agent matched by its title", () => {
-  it("lists it under Agents, counts its messages, opens it at no message and offers more", () => {
+  it("lists it under Agents, counts its row, opens it at no message and offers more", () => {
     const showMoreChats = vi.fn<(cursor: string) => void>();
     const ready = readyStatus([messageMatch("chat-2", 1)]);
     testState.status = {
@@ -1190,7 +1190,7 @@ describe("HistoryMessageHits: an agent matched by its title", () => {
 
     expect(screen.getByRole("heading", { name: "Agents" })).toBeTruthy();
     expect(screen.getByRole("status").textContent).toBe("2+ agents");
-    expect(onCountChange).toHaveBeenLastCalledWith("4+");
+    expect(onCountChange).toHaveBeenLastCalledWith("2+");
     fireEvent.click(screen.getByRole("button", { name: /Chat titled/ }));
     expect(testState.openResult.mock.calls[0][1]).toEqual({
       hostId: "host-test",

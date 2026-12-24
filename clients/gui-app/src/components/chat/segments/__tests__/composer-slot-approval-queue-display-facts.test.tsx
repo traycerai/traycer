@@ -117,13 +117,13 @@ describe("individual approval on cautious rows", () => {
     expect(screen.getByTestId("approval-individual-count").textContent).toBe(
       "1 needs its own answer",
     );
-    screen.getByRole("button", { name: /Allow all/ }).click();
+    screen.getByRole("button", { name: /^Allow (all|both)/ }).click();
     expect(onDecision.mock.calls).toEqual([
       ["a", true],
       ["c", true],
     ]);
     onDecision.mockClear();
-    screen.getByRole("button", { name: /Deny all/ }).click();
+    screen.getByRole("button", { name: /^Deny (all|both)/ }).click();
     expect(onDecision.mock.calls).toEqual([
       ["a", false],
       ["b", false],
@@ -168,9 +168,11 @@ describe("individual approval on cautious rows", () => {
       ],
       onDecision,
     );
-    const approveAll = screen.getByRole("button", { name: /Allow all/ });
+    const approveAll = screen.getByRole("button", {
+      name: /^Allow (all|both)/,
+    });
     expect(approveAll).toHaveProperty("disabled", true);
-    screen.getByRole("button", { name: /Deny all/ }).click();
+    screen.getByRole("button", { name: /^Deny (all|both)/ }).click();
     expect(onDecision.mock.calls).toEqual([
       ["a", false],
       ["b", false],
@@ -180,7 +182,9 @@ describe("individual approval on cautious rows", () => {
   it("a lone cautious card shows no bulk bar and no marker, and its own Approve works", () => {
     const onDecision = vi.fn();
     renderQueue([approval({ approvalId: "solo", cautious: true })], onDecision);
-    expect(screen.queryByRole("button", { name: /Allow all/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Allow (all|both)/ }),
+    ).toBeNull();
     expect(screen.queryByTestId("approval-individual-marker")).toBeNull();
     expect(screen.queryByTestId("approval-individual-count")).toBeNull();
     const row = screen.getByTestId("approval-row");
@@ -214,7 +218,7 @@ describe("individual approval on cautious rows", () => {
       .getAllByTestId("approval-row")
       .find((row) => row.contains(markers[0] ?? null));
     expect(markedRow?.getAttribute("data-approval-id")).toBe("careful");
-    screen.getByRole("button", { name: /Allow all/ }).click();
+    screen.getByRole("button", { name: /^Allow (all|both)/ }).click();
     expect(onDecision.mock.calls).toEqual([
       ["plain", true],
       ["plain-2", true],

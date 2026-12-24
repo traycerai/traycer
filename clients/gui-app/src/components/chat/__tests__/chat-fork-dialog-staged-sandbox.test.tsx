@@ -624,13 +624,11 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
       dialogMocks.selectHost?.(OLD_HOST_ID);
     });
 
-    expect(
-      screen.getByText(/Copies the conversation so far into a new one/),
-    ).not.toBeNull();
+    expect(screen.getByText(/Copies this chat so far/)).not.toBeNull();
     expect(
       screen.getByText(/Work still in progress may be missing/),
     ).not.toBeNull();
-    expect(screen.getByText(/This agent keeps going/)).not.toBeNull();
+    expect(screen.getByText(/The original agent keeps going/)).not.toBeNull();
     const controls = screen.getByTestId("fork-workspace");
     expect(dialogMocks.layout).toBe("stacked");
     expect(screen.queryByLabelText("Run location")).toBeNull();
@@ -643,9 +641,7 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
       controls.compareDocumentPosition(empty) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    const lead = screen.getByText(
-      /Copies the conversation so far into a new one/,
-    );
+    const lead = screen.getByText(/Copies this chat so far/);
     expect(lead.contains(empty)).toBe(false);
     expect(lead.textContent).not.toContain("empty sandbox");
     const session = screen.getByTestId("chat-fork-provider-session");

@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useLayoutEffect,
   useMemo,
   type KeyboardEvent,
   type RefObject,
@@ -16,6 +17,7 @@ import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
  * it the moment they mount.
  */
 const NAV_ATTRIBUTE = "data-chat-search-nav";
+const ENTER_TARGET_ATTRIBUTE = "data-enter-target";
 
 type NavKeyDown = (event: KeyboardEvent<HTMLElement>) => void;
 
@@ -51,16 +53,37 @@ function navStops(scope: HTMLElement | null): ReadonlyArray<HTMLElement> {
 /**
  * ArrowDown from the query input drops into the first result; ArrowUp/Down on
  * a result walks the results, and ArrowUp from the first returns to the input.
+ * Enter in the input presses the first result, which is drawn as its target
+ * (`data-enter-target`) while `answered`: the results are for what is typed.
  */
 export function useChatSearchKeyboardNav(
   inputRef: RefObject<HTMLInputElement | null>,
   scopeRef: RefObject<HTMLElement | null>,
+  answered: boolean,
 ): {
   readonly onInputKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
   readonly onResultKeyDown: NavKeyDown;
 } {
+  // Every commit: the rows come and go without this hook's inputs changing.
+  useLayoutEffect(() => {
+    const scope = scopeRef.current;
+    if (scope === null) return;
+    const first = answered ? navStops(scope).at(0) : undefined;
+    for (const marked of scope.querySelectorAll(
+      `[${ENTER_TARGET_ATTRIBUTE}]`,
+    )) {
+      if (marked !== first) marked.removeAttribute(ENTER_TARGET_ATTRIBUTE);
+    }
+    first?.setAttribute(ENTER_TARGET_ATTRIBUTE, "");
+  });
   const onInputKeyDown = useCallback(
     (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+        scopeRef.current
+          ?.querySelector<HTMLElement>(`[${ENTER_TARGET_ATTRIBUTE}]`)
+          ?.click();
+        return;
+      }
       if (listNavigationKey(event) !== "ArrowDown") return;
       const stops = navStops(scopeRef.current);
       if (stops.length === 0) return;

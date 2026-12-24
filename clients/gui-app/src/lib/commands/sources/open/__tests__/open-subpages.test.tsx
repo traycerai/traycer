@@ -1002,18 +1002,19 @@ describe("rendered Open palette on a cold pool", () => {
     expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
   });
 
-  it("finds New terminal by its former name, and opens the folder list from it", () => {
+  it("finds New terminal by its former name, and opens it at once in the only folder", () => {
     mountDefaultComputer();
     renderOpenPalette("Terminals");
     fireEvent.change(screen.getByRole("combobox"), {
       target: { value: "create new terminal" },
     });
 
-    fireEvent.click(screen.getByRole("option", { name: "New terminal" }));
+    fireEvent.click(screen.getByRole("option", { name: /^New terminal/ }));
 
     expect(
-      screen.getByPlaceholderText("Search folders and hosts…"),
-    ).toBeTruthy();
+      screen.queryByPlaceholderText("Search folders and hosts…"),
+    ).toBeNull();
+    expect(lastTileOpen().ref.type).toBe("terminal");
   });
 
   it("ignores click and Enter on the terminal folder Retry after the owner disappears", () => {
@@ -2854,10 +2855,10 @@ describe("Terminals opener sub-page", () => {
     function newTerminalItems(): ReadonlyArray<CommandItem> {
       const items = renderItems(useTerminalsOpenerItems);
       const newTerminal = items[0];
-      if (newTerminal.subpage === null) {
-        throw new Error("expected terminal workspace subpage");
-      }
-      return renderItems(newTerminal.subpage.useItems);
+      // Straight into this host's one folder where no other host is offered.
+      return newTerminal.subpage === null
+        ? items
+        : renderItems(newTerminal.subpage.useItems);
     }
 
     it("lists no row for a team's pod, whether or not it can be dialed", () => {
@@ -3238,27 +3239,15 @@ describe("Terminals opener sub-page", () => {
   });
 
   describe("new-terminal task-default host resolution", () => {
-    it("lists the sole task host's own workspaces directly when it differs from the app's effective host", () => {
+    it("opens in the sole task host's own only folder when it differs from the app's effective host", () => {
       activeEpicProjectionMock.current = soleHostProjection("terminal-host");
       effectiveHostIdMock.current = "default-host";
       const items = renderItems(useTerminalsOpenerItems);
-      const newTerminal = items[0];
-      if (newTerminal.subpage === null) {
-        throw new Error("expected terminal workspace subpage");
-      }
+      // The only folder, on the only host: no list to pick it from.
+      expect(items[0].subpage).toBeNull();
+      expect(items[0].description).toBe("/remote/feature-worktree");
 
-      const workspaces = renderItems(newTerminal.subpage.useItems);
-      const remoteWorkspace = workspaces.find(
-        (item) => item.label === "/remote/feature-worktree",
-      );
-      // Listed directly on the top-level subpage - not nested behind a
-      // "Remote Terminal Mac" host row, since it's already the resolved host.
-      expect(remoteWorkspace?.subpage).toBeNull();
-      expect(
-        workspaces.some((item) => item.label === "Remote Terminal Mac"),
-      ).toBe(false);
-
-      runById(workspaces, remoteWorkspace?.id ?? "missing");
+      runById(items, "open:terminals:new");
       const opened = lastTileOpen();
       expect(opened.ref.type).toBe("terminal");
       expect(opened.ref.hostId).toBe("terminal-host");

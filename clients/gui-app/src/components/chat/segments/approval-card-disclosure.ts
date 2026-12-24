@@ -356,6 +356,17 @@ export const APPROVAL_PAUSED_LINE = "This turn is paused until you answer.";
  */
 export const INDIVIDUAL_APPROVAL_MARKER = "Needs its own answer";
 
+/** A button that answers `count` of the `pending` requests at once. */
+export function bulkAnswerLabel(
+  verb: "Allow" | "Deny",
+  count: number,
+  pending: number,
+): string {
+  return count === 2 && pending === 2
+    ? `${verb} both`
+    : `${verb} all (${count})`;
+}
+
 /** The header's count of the answerable rows "Allow all" leaves out. */
 export function individualApprovalCountLine(count: number): string {
   return count === 1

@@ -91,10 +91,24 @@ function useFocusFollowsPicker(
       : (slot.querySelector<HTMLElement>(
           '[role="tab"][aria-selected="true"]',
         ) ?? null);
-    if (next === null) return;
+    if (next === null) {
+      // One section, and room for it: neither shape is drawn. From here Tab
+      // goes on into the section.
+      if (lost) focusItself(picker);
+      return;
+    }
     drawnAsMenu.current = menu;
     next.focus({ preventScroll: true });
   });
+}
+
+function focusItself(picker: HTMLElement): void {
+  if (picker.ownerDocument.activeElement === picker) return;
+  picker.tabIndex = -1;
+  picker.addEventListener("blur", () => picker.removeAttribute("tabindex"), {
+    once: true,
+  });
+  picker.focus({ preventScroll: true });
 }
 
 function menuTrigger(picker: Element): HTMLElement | null {

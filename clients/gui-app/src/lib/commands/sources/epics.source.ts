@@ -18,14 +18,18 @@
  * found BY its PR number would be fetched and then hidden, since neither its
  * id nor its title contains the number.
  *
- * Rendered inside a single "Tasks" group, alphabetical by label.
+ * Rendered inside a single "Tasks" group, the latest first as History lists
+ * them; an open tab whose task that page does not hold comes after.
  *
  * Items dispatch through the router adapter, which resolves the target
  * epic to a concrete local tab id before navigating.
  */
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { HistoryItem } from "@/components/home/data/home-page.data";
+import {
+  historyRowTimeLabel,
+  type HistoryItem,
+} from "@/components/home/data/home-page.data";
 import {
   DEFAULT_HISTORY_SEARCH,
   patchHistorySearch,
@@ -90,18 +94,15 @@ function useEpicsItems(_ctx: CommandContext): ReadonlyArray<CommandItem> {
     const seen = new Set<string>(deletingEpicIds);
     const items: Array<CommandItem> = [];
 
-    for (const tab of openTabs) {
-      if (seen.has(tab.epicId)) continue;
-      seen.add(tab.epicId);
-      items.push(
-        buildOpenItem(tab.epicId, tab.name, rowsByEpicId.get(tab.epicId)),
-      );
-    }
-
-    for (const row of rows) {
-      if (seen.has(row.epicId)) continue;
-      seen.add(row.epicId);
-      items.push(buildRecentItem(row));
+    const tabNames = new Map(openTabs.map((tab) => [tab.epicId, tab.name]));
+    for (const epicId of [...rowsByEpicId.keys(), ...tabNames.keys()]) {
+      if (seen.has(epicId)) continue;
+      seen.add(epicId);
+      const row = rowsByEpicId.get(epicId);
+      const tabName = tabNames.get(epicId);
+      if (tabName !== undefined)
+        items.push(buildOpenItem(epicId, tabName, row));
+      else if (row !== undefined) items.push(buildRecentItem(row));
     }
 
     return items;
@@ -142,7 +143,7 @@ function taskHint(row: HistoryItem | undefined): { hint?: string } {
   if (row === undefined) return {};
   const repo = row.linkedRepos.at(0)?.split("/").at(-1);
   return {
-    hint: [repo, row.recentLabel ?? row.updatedLabel]
+    hint: [repo, historyRowTimeLabel(row, "recent")]
       .filter(Boolean)
       .join(" · "),
   };

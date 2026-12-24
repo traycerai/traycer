@@ -199,12 +199,12 @@ export function chatForkDescription(input: {
   /** The source chat's kind, which the sentence names it by. */
   readonly chatKind: ChatTitleKind;
 }): string {
-  const copied = input.latest ? "so far" : "up to this point";
+  const copied = input.latest ? "so far" : "up to here";
   const missing =
     input.latest && input.crossHost
       ? " Work still in progress may be missing."
       : "";
-  return `Copies the conversation ${copied} into a new one. This ${chatNoun(input.chatKind)} keeps going.${missing}`;
+  return `Copies this chat ${copied}. The original ${chatNoun(input.chatKind)} keeps going.${missing}`;
 }
 
 /**

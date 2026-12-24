@@ -44,7 +44,8 @@ const DEFAULT_GROUP_ORDER: ReadonlyArray<CommandGroupId> = [
 
 /**
  * Partition items into their declared groups, drop empty groups,
- * and sort each group's items alphabetically by label. Returns the
+ * and sort each group's items alphabetically by label; Tasks keep their
+ * source's order, the latest first. Returns the
  * groups in `DEFAULT_GROUP_ORDER`; the pin groups and `recents` are
  * composed separately by the renderer, on top of everything but the
  * main bots.
@@ -66,7 +67,10 @@ export function bucketItems(
   for (const id of DEFAULT_GROUP_ORDER) {
     const list = byGroup.get(id);
     if (list === undefined || list.length === 0) continue;
-    const sorted = list.toSorted((a, b) => a.label.localeCompare(b.label));
+    const sorted =
+      id === "epics"
+        ? list
+        : list.toSorted((a, b) => a.label.localeCompare(b.label));
     buckets.push({ id, label: GROUP_LABELS[id], items: sorted });
   }
   return buckets;
@@ -95,15 +99,13 @@ export function buildRecentsBucket(
 
 /**
  * Rows that do another's job, by the id a saved pin or recent may hold. Where
- * its own row is not listed, it shows and runs the other one. The two model
- * rows stand for each other: a composer lists the one it can open.
+ * its own row is not listed, it shows and runs the other one.
  */
 const MERGED_ROW_IDS: ReadonlyMap<string, string> = new Map([
   ["nav:epics", "action:app.history.open"],
   ["action:app.settings.open", "nav:settings"],
   ["history:back", "action:nav.back"],
   ["history:forward", "action:nav.forward"],
-  ["composer:switch-model", "composer:open-model-picker"],
   ["composer:open-model-picker", "composer:switch-model"],
 ]);
 

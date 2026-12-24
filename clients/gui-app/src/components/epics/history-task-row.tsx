@@ -172,7 +172,9 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
       <div
         className={historyRowContentClassName(
           props.hasSweepControl,
-          historyRowHasMenuButton(props),
+          // Its room stays while tasks are being selected, or the columns
+          // before it would jump.
+          !isDeleting && props.openMenuItems !== null,
         )}
       >
         <span className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden max-md:basis-full">
@@ -697,10 +699,11 @@ function historyRowCardClassName(args: {
   readonly isDeleting: boolean;
 }): string {
   return cn(
-    "group relative min-w-0 flex-1 rounded-md transition-colors hover:bg-accent/40 active:press-scrim pointer-coarse:touch-chrome",
+    "group relative min-w-0 flex-1 rounded-md transition-colors hover:bg-accent/40 hover:inset-ring hover:inset-ring-row-cue data-[state=open]:bg-accent/40 data-[state=open]:inset-ring data-[state=open]:inset-ring-row-cue active:press-scrim pointer-coarse:touch-chrome",
     args.selectionDisabled && "opacity-50",
     args.selectedForDelete && "bg-accent/40 ring-1 ring-inset ring-primary/40",
-    args.isDeleting && "opacity-60 hover:bg-transparent",
+    args.isDeleting &&
+      "opacity-60 hover:bg-transparent hover:inset-ring-transparent",
   );
 }
 

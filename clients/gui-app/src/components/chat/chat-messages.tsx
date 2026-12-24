@@ -164,7 +164,10 @@ import { buildChatActivityTimeline } from "@/components/chat/chat-activity-group
 import { resolveScrollToEndPillState } from "@/components/chat/chat-scroll-to-end-pill-state";
 import { ScrollToEndPill } from "@/components/chat/scroll-to-end-pill";
 import { endsOnUnsentReply } from "@/components/courier/courier-unsent-reply";
-import { CourierUnsentReplyContext } from "@/components/courier/courier-unsent-reply-context";
+import {
+  CourierUnsentReplyContext,
+  type CourierUnsentReply,
+} from "@/components/courier/courier-unsent-reply-context";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import { useAnimationFrameThrottle } from "@/hooks/use-animation-frame-throttle";
 import {
@@ -5106,6 +5109,33 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [cancelUnissuedScrollRequest, revealChatEnd, scrollListToEnd],
   );
 
+  const unsentReplyNote = useMemo<CourierUnsentReply | null>(
+    () =>
+      unsentReply
+        ? {
+            chatId: taskId,
+            showItNext: () => {
+              // Detailed view's own key, which is without this view's prefix.
+              const detailed: ChatTabPersistenceIdentity = {
+                tileInstanceId: instanceId,
+                epicId,
+                chatId: taskId,
+                hostId,
+              };
+              forgetPendingHydrationRestore(detailed);
+              saveChatTabState({
+                identity: detailed,
+                mode: "following-end",
+                anchorMessageId: null,
+                anchorIndex: null,
+                offset: 0,
+              });
+            },
+          }
+        : null,
+    [epicId, hostId, instanceId, taskId, unsentReply],
+  );
+
   // Render/persistence mirror of the latch's ONE live follow authority.
   // LegendList's cached `isAtEnd` never writes this state.
   const onFollowIntentChange = useCallback(
@@ -9025,9 +9055,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   {courierSkin ? (
                     <CourierThreadProvider rows={chatRows} chatId={taskId}>
                       <CourierTouchLayer holdView={holdCourierView}>
-                        <CourierUnsentReplyContext
-                          value={unsentReply ? taskId : null}
-                        >
+                        <CourierUnsentReplyContext value={unsentReplyNote}>
                           {timeline}
                         </CourierUnsentReplyContext>
                       </CourierTouchLayer>

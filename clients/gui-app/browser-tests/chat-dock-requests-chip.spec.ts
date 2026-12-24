@@ -683,7 +683,7 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
         ).toBeVisible();
         await nextFrames(page, 4);
 
-        const listHeader = list.getByText("Open requests", { exact: true });
+        const listHeader = list.getByText("Needs you", { exact: true });
         await expect
           .poll(
             async () => {

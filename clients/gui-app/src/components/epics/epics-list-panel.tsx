@@ -145,6 +145,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import {
+  NO_HISTORY_FILTERS,
   DEFAULT_HISTORY_SEARCH,
   hasActiveHistoryFilters,
   normalizeTrimmedSortedStrings,
@@ -153,7 +154,11 @@ import {
   type HistorySearchState,
 } from "@/lib/history-search";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
-import { HistorySearchQueryContext } from "@/components/epics/history-search-query-context";
+import {
+  HistoryNoMatchClearContext,
+  HistorySearchQueryContext,
+  type HistoryNoMatchClear,
+} from "@/components/epics/history-search-query-context";
 
 const EMPTY_REPOS: ReadonlyArray<string> = [];
 const EMPTY_WORKSPACES: ReadonlyArray<HistoryWorkspaceRef> = [];
@@ -452,6 +457,21 @@ function useHistoryDeleteConfirmation(
   };
 }
 
+/**
+ * Not for a query alone, which its field clears, nor beside the same thing
+ * under "No tasks match".
+ */
+function offersClearAll(
+  search: HistorySearchState,
+  noMatchClears: HistoryNoMatchClear,
+): boolean {
+  return hasActiveHistoryFilters({
+    ...search,
+    ...(noMatchClears === "filters" ? NO_HISTORY_FILTERS : {}),
+    query: "",
+  });
+}
+
 function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   const { variant, onSelectEpic, onOpenItem, historySearch } = props;
   // Destructure the stable `update`/`clear` functions (the hook returns a fresh
@@ -528,6 +548,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   // Judged on the sort the rows are in: a saved Newest created that this host
   // serves as Most recent narrows nothing.
   const hasActiveFilters = hasActiveHistoryFilters({ ...search, sort });
+  const [noMatchClears, setNoMatchClears] = useState<HistoryNoMatchClear>(null);
   // The same bounded activity projection drives this panel and the drawer.
   // Its active edge covers the short gap before the cloud record stamp lands.
   const items = useOptimisticActivityHistoryItems({
@@ -1215,6 +1236,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
       }}
       onKeyDown={keyboardNav.onSearchKeyDown}
       clearOnEscape={!selectionMode}
+      clearable={noMatchClears !== "search"}
       isFetching={isFetching}
       focusOnMount={props.autoFocusSearch}
       scope={selectionMode ? "tasks" : props.scope}
@@ -1227,7 +1249,10 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   const controls: HistoryTaskControlsProps = {
     // The whole search: the query and the sort with the filters. The filter
     // menu's own Clear filters is the one that keeps them.
-    filters: { active: hasActiveFilters, onClear: clearSearch },
+    filters: {
+      active: offersClearAll({ ...search, sort }, noMatchClears),
+      onClear: clearSearch,
+    },
     showSelection: selectionEnabled,
     selection: selectionMode
       ? {
@@ -1304,78 +1329,83 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
       >
         <HistoryTitleRenameContext.Provider value={historyRenameRoute}>
           <HistorySearchQueryContext value={search.query}>
-            <NotificationIndicatorsProvider indicators={notificationIndicators}>
-              <HistoryListBody
-                sort={sort}
-                isCountPending={isCountPending}
-                isBulkSelectionPending={selectAllPending}
-                scope={selectionMode ? "tasks" : props.scope}
-                onScopeChange={selectionMode ? () => {} : props.onScopeChange}
-                pageSearch={pageSearch}
-                chrome={
-                  <PanelChromeBar
-                    leading={
-                      showToolbarSearch ? (
-                        <PanelSearchInput
-                          inputRef={searchInputRef}
-                          value={search.query}
-                          onChange={(next) => {
-                            updateSearch({ query: next });
-                          }}
-                          onKeyDown={keyboardNav.onSearchKeyDown}
-                          clearOnEscape={!selectionMode}
-                          isFetching={isFetching}
-                          focusOnMount={props.autoFocusSearch}
-                          scope="tasks"
-                          hostId={hostId}
-                          placement="toolbar"
-                          placeholder="Search by title, repo, branch, or PR"
-                          ariaLabel="Search tasks"
-                        />
-                      ) : null
-                    }
-                    controls={controls}
-                  />
-                }
-                controls={controls}
-                variant={variant}
-                error={error}
-                isPending={isPending}
-                isFetching={isFetching}
-                hasActiveFilters={hasActiveFilters}
-                query={search.query}
-                onSearchChange={updateSearch}
-                chatHostFilterUnsupported={chatHostFilterUnsupported}
-                filterUnsupported={filterUnsupported}
-                hostRequiresCloudToList={hostRequiresCloudToList}
-                items={items}
-                onRetry={handleRetry}
-                selectionMode={selectionMode}
-                selectionEnabled={selectionEnabled}
-                selectedIds={selectedIds}
-                onToggleSelection={toggleSelection}
-                onRequestDelete={requestDelete}
-                onRequestSweep={requestSweep}
-                onSetPinned={handleSetPinned}
-                pendingSetPinnedEpicIds={pendingSetPinnedEpicIds}
-                hasNextPage={hasNextPage}
-                isFetchingNextPage={isFetchingNextPage}
-                onLoadMore={fetchNextPage}
-                onSelectEpic={onSelectEpic}
-                onOpenItem={onOpenItem}
-                onOpenInNewWindow={openInNewWindowFlow.requestOpen}
-                openInNewWindowAvailable={openInNewWindowFlow.isAvailable}
-                worktreesByEpicId={worktreesByEpicId}
-                surfaceHostId={hostId}
-                openEpicIds={openEpicIdSet}
-                completeness={view.completeness}
-                cloudPagePending={cloudPagePending}
-                rowsScopeRef={rowsScopeRef}
-                onRowKeyDown={keyboardNav.onRowKeyDown}
-                messageHits={messageHits}
-                onRefresh={refreshHistory}
-              />
-            </NotificationIndicatorsProvider>
+            <HistoryNoMatchClearContext value={setNoMatchClears}>
+              <NotificationIndicatorsProvider
+                indicators={notificationIndicators}
+              >
+                <HistoryListBody
+                  sort={sort}
+                  isCountPending={isCountPending}
+                  isBulkSelectionPending={selectAllPending}
+                  scope={selectionMode ? "tasks" : props.scope}
+                  onScopeChange={selectionMode ? () => {} : props.onScopeChange}
+                  pageSearch={pageSearch}
+                  chrome={
+                    <PanelChromeBar
+                      leading={
+                        showToolbarSearch ? (
+                          <PanelSearchInput
+                            inputRef={searchInputRef}
+                            value={search.query}
+                            onChange={(next) => {
+                              updateSearch({ query: next });
+                            }}
+                            onKeyDown={keyboardNav.onSearchKeyDown}
+                            clearOnEscape={!selectionMode}
+                            clearable={noMatchClears !== "search"}
+                            isFetching={isFetching}
+                            focusOnMount={props.autoFocusSearch}
+                            scope="tasks"
+                            hostId={hostId}
+                            placement="toolbar"
+                            placeholder="Search by title, repo, branch, or PR"
+                            ariaLabel="Search tasks"
+                          />
+                        ) : null
+                      }
+                      controls={controls}
+                    />
+                  }
+                  controls={controls}
+                  variant={variant}
+                  error={error}
+                  isPending={isPending}
+                  isFetching={isFetching}
+                  hasActiveFilters={hasActiveFilters}
+                  query={search.query}
+                  onSearchChange={updateSearch}
+                  chatHostFilterUnsupported={chatHostFilterUnsupported}
+                  filterUnsupported={filterUnsupported}
+                  hostRequiresCloudToList={hostRequiresCloudToList}
+                  items={items}
+                  onRetry={handleRetry}
+                  selectionMode={selectionMode}
+                  selectionEnabled={selectionEnabled}
+                  selectedIds={selectedIds}
+                  onToggleSelection={toggleSelection}
+                  onRequestDelete={requestDelete}
+                  onRequestSweep={requestSweep}
+                  onSetPinned={handleSetPinned}
+                  pendingSetPinnedEpicIds={pendingSetPinnedEpicIds}
+                  hasNextPage={hasNextPage}
+                  isFetchingNextPage={isFetchingNextPage}
+                  onLoadMore={fetchNextPage}
+                  onSelectEpic={onSelectEpic}
+                  onOpenItem={onOpenItem}
+                  onOpenInNewWindow={openInNewWindowFlow.requestOpen}
+                  openInNewWindowAvailable={openInNewWindowFlow.isAvailable}
+                  worktreesByEpicId={worktreesByEpicId}
+                  surfaceHostId={hostId}
+                  openEpicIds={openEpicIdSet}
+                  completeness={view.completeness}
+                  cloudPagePending={cloudPagePending}
+                  rowsScopeRef={rowsScopeRef}
+                  onRowKeyDown={keyboardNav.onRowKeyDown}
+                  messageHits={messageHits}
+                  onRefresh={refreshHistory}
+                />
+              </NotificationIndicatorsProvider>
+            </HistoryNoMatchClearContext>
           </HistorySearchQueryContext>
         </HistoryTitleRenameContext.Provider>
       </section>
@@ -1513,6 +1543,8 @@ interface PanelSearchInputProps {
   readonly onChange: (next: string) => void;
   readonly onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => void;
   readonly clearOnEscape: boolean;
+  /** `false` while the list under it offers to clear the search itself. */
+  readonly clearable: boolean;
   readonly isFetching: boolean;
   readonly focusOnMount: boolean;
   readonly placement: "page" | "toolbar";
@@ -1550,8 +1582,7 @@ function ScopedPanelSearchInput(props: PanelSearchInputProps): ReactNode {
 function PanelSearchInputBody(
   props: PanelSearchInputProps & { readonly searchesMessages: boolean },
 ): ReactNode {
-  const { inputRef, searchesMessages } = props;
-  const clearOnEscape = searchesMessages && props.clearOnEscape;
+  const { clearOnEscape, inputRef, searchesMessages } = props;
   // Defer the focus to the next frame so it lands after Radix Dialog's
   // own mount focus-trap runs (the modal host wraps this surface). A
   // synchronous focus here would be clobbered by the dialog's
@@ -1614,14 +1645,14 @@ function PanelSearchInputBody(
           placeholder={props.placeholder}
           aria-label={props.ariaLabel}
         />
-        {props.value.length > 0 ? (
+        {props.value.length > 0 && props.clearable ? (
           <InputGroupAddon align="inline-end">
             <InputGroupButton
               size="icon-xs"
-              tabIndex={searchesMessages ? -1 : 0}
               aria-label="Clear search"
               onClick={() => {
                 props.onChange("");
+                inputRef.current?.focus();
               }}
             >
               <X />

@@ -134,7 +134,7 @@ describe("RequestPermissionCard for a file edit", () => {
     fireEvent.click(press("Allow in this chat"));
     expect(
       screen.getByText(
-        "The agent can edit src/a.ts again in this chat without asking. Agents working with it may not be asked either.",
+        "The agent can edit src/a.ts again in this chat without asking. This may also cover the chat that started it and that chat's other workers.",
       ),
     ).toBeDefined();
     cleanup();
@@ -143,7 +143,7 @@ describe("RequestPermissionCard for a file edit", () => {
     fireEvent.click(press("Allow in this chat"));
     expect(
       screen.getByText(
-        "The agent can edit these files again in this chat without asking. Agents working with it may not be asked either.",
+        "The agent can edit these files again in this chat without asking. This may also cover the chat that started it and that chat's other workers.",
       ),
     ).toBeDefined();
   });

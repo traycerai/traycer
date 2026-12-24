@@ -236,12 +236,15 @@ export function SandboxStatusRowButtonsView(props: {
         />
       )}
       {offer.destroy ? (
-        <SandboxVerbButton
-          verb="destroy"
-          name={props.name}
-          pendingVerb={pendingVerb}
-          onClick={props.onDestroy}
-        />
+        <>
+          <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-border" />
+          <SandboxVerbButton
+            verb="destroy"
+            name={props.name}
+            pendingVerb={pendingVerb}
+            onClick={props.onDestroy}
+          />
+        </>
       ) : null}
     </>
   );
@@ -257,8 +260,7 @@ function SandboxVerbButton(props: {
   return (
     <Button
       type="button"
-      // Destroy recedes until pointed at, so the row's weight stays on Open.
-      variant={props.verb === "destroy" ? "muted-destructive" : "outline"}
+      variant={props.verb === "destroy" ? "destructive-ghost" : "outline"}
       size="sm"
       disabled={props.pendingVerb !== null}
       aria-label={`${label} ${props.name}`}

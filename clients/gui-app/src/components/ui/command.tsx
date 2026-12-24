@@ -9,10 +9,14 @@ import {
 } from "@/components/ui/input-group";
 import { SearchIcon, CheckIcon, XIcon } from "lucide-react";
 import { Kbd } from "@/components/ui/kbd";
-import { ClearSearchShownContext } from "@/components/ui/clear-search-context";
+import {
+  ClearSearchShownContext,
+  useClearSearchShown,
+} from "@/components/ui/clear-search-context";
 import { NoMatchState } from "@/components/ui/empty-state";
 import { ShortcutHint } from "@/components/ui/shortcut-hint";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useEscapeClearsSearch } from "@/hooks/ui/use-escape-clears-search";
 import { fitWholeRows } from "@/lib/dom/fit-whole-rows";
 import { mergeRefs } from "@/lib/merge-refs";
 
@@ -61,14 +65,14 @@ function Command({
 }) {
   const [search, setSearch] = React.useState("");
   const clearRef = React.useRef<(() => void) | null>(null);
-  const [clearShown, setClearShown] = React.useState(false);
+  const { shown: clearShown, report: reportClear } = useClearSearchShown();
   const heldSearch = React.useMemo(
     () => ({ search, setSearch, clearRef, clearShown }),
     [search, clearShown],
   );
   return (
     <CommandSearchContext value={heldSearch}>
-      <ClearSearchShownContext value={setClearShown}>
+      <ClearSearchShownContext value={reportClear}>
         <CommandPrimitive
           data-slot="command"
           data-variant={variant}
@@ -90,15 +94,18 @@ function Command({
 function CommandInput({
   className,
   leading,
+  asHeader = false,
   value,
   onValueChange,
   ...props
 }: React.ComponentProps<typeof CommandPrimitive.Input> & {
   /**
-   * Optional leading affordance before the search icon - e.g. a back button
-   * when the surface has drilled into a sub-page.
+   * Optional leading affordance before the field - e.g. a back button when the
+   * surface has drilled into a sub-page.
    */
   leading?: React.ReactNode;
+  /** The surface's own header: its line is the edge, and no box is drawn. */
+  readonly asHeader?: boolean;
 }) {
   const held = React.use(CommandSearchContext);
   const hasLeading = leading !== undefined && leading !== null;
@@ -107,39 +114,49 @@ function CommandInput({
     onValueChange?.(next);
   };
   React.useImperativeHandle(held.clearRef, () => () => changeSearch(""));
+  const wrapper = React.useRef<HTMLDivElement>(null);
+  const filled = (value ?? held.search) !== "";
+  useEscapeClearsSearch({
+    field: wrapper,
+    filled,
+    onClear: () => changeSearch(""),
+  });
   return (
     <div
+      ref={wrapper}
       data-slot="command-input-wrapper"
       className={cn(
-        "p-1 pb-0 group-data-[variant=opener]/command:p-0",
+        "flex items-center p-1 pb-0 group-data-[variant=opener]/command:p-0",
         hasLeading && "@container",
+        asHeader && "border-b border-border pb-1",
       )}
     >
+      {leading}
       <InputGroup
-        variant="search"
-        className="group-data-[variant=standalone]/command:h-8! group-data-[variant=embedded]/command:h-8! group-data-[variant=opener]/command:h-8 bg-[color-mix(in_srgb,var(--input)_30%,var(--popover))]! group-data-[variant=opener]/command:focus-within:border-[color-mix(in_srgb,var(--primary)_65%,var(--border))]"
+        variant={asHeader ? "header" : "search"}
+        className={cn(
+          "min-w-0 flex-1 group-data-[variant=standalone]/command:h-8! group-data-[variant=embedded]/command:h-8! group-data-[variant=opener]/command:h-8 group-data-[variant=opener]/command:focus-within:border-[color-mix(in_srgb,var(--primary)_65%,var(--border))]",
+          !asHeader &&
+            "bg-[color-mix(in_srgb,var(--input)_30%,var(--popover))]!",
+        )}
       >
         <CommandPrimitive.Input
           data-slot="command-input"
           value={value ?? held.search}
           onValueChange={changeSearch}
           className={cn(
-            "w-full text-ui-sm outline-hidden disabled:cursor-not-allowed disabled:opacity-50 group-data-[variant=opener]/command:pr-2 group-data-[variant=opener]/command:placeholder:text-muted-foreground group-data-[variant=opener]/command:placeholder:opacity-100",
+            "w-full text-ui-sm outline-hidden disabled:cursor-not-allowed disabled:opacity-50 group-data-[variant=opener]/command:pr-2 placeholder:text-muted-foreground placeholder:opacity-100",
             className,
           )}
           {...props}
         />
-        <InputGroupAddon>
-          {leading}
-          <SearchIcon
-            className={cn(
-              "size-4 shrink-0 opacity-50 group-data-[variant=opener]/command:opacity-100",
-              // Beside a Back button in a narrow pane, the words need its room.
-              hasLeading && "@max-[16rem]:hidden",
-            )}
-          />
+        {/* Beside a Back button in a narrow pane, the words need its room. */}
+        <InputGroupAddon
+          className={hasLeading ? "@max-[16rem]:hidden" : undefined}
+        >
+          <SearchIcon className="size-4 shrink-0 opacity-50 group-data-[variant=opener]/command:opacity-100" />
         </InputGroupAddon>
-        {(value ?? held.search) === "" || held.clearShown ? null : (
+        {!filled || held.clearShown ? null : (
           <InputGroupAddon align="inline-end">
             <TooltipWrapper
               label="Clear search"
@@ -324,9 +341,9 @@ function CommandItem({
       data-checked={checked}
       aria-current={checked === true || checked === "true" ? "true" : undefined}
       className={cn(
-        "group/command-item relative flex cursor-default items-center gap-2 rounded-sm border border-transparent px-2 py-1.5 text-ui-sm outline-hidden select-none transition-[background-color,border-color,box-shadow,color] duration-150 in-data-[slot=dialog-content]:rounded-lg active:press-scrim data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-[selected=true]:border-primary/35 data-[selected=true]:bg-[color-mix(in_srgb,var(--primary)_14%,var(--popover))] data-[selected=true]:text-foreground data-[selected=true]:shadow-sm [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[selected=true]:*:[svg]:text-primary",
+        "group/command-item relative flex cursor-default items-center gap-2 rounded-sm border border-transparent px-2 py-1.5 text-ui-sm outline-hidden select-none transition-[background-color,border-color,box-shadow,color] duration-150 in-data-[slot=dialog-content]:rounded-lg active:press-scrim data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-[selected=true]:border-primary/35 dark:data-[selected=true]:border-row-cue data-[selected=true]:bg-[color-mix(in_srgb,var(--primary)_14%,var(--popover))] data-[selected=true]:text-foreground data-[selected=true]:shadow-sm [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[selected=true]:*:[svg]:text-primary",
         // `selection="flat"` (see `Command`): a menu's highlight.
-        "group-data-[selection=flat]/command:data-[selected=true]:border-transparent group-data-[selection=flat]/command:data-[selected=true]:bg-row-highlight group-data-[selection=flat]/command:data-[selected=true]:shadow-none group-data-[selection=flat]/command:data-[selected=true]:*:[svg]:text-current",
+        "group-data-[selection=flat]/command:data-[selected=true]:border-row-cue group-data-[selection=flat]/command:data-[selected=true]:bg-row-highlight group-data-[selection=flat]/command:data-[selected=true]:shadow-none group-data-[selection=flat]/command:data-[selected=true]:*:[svg]:text-current",
         className,
       )}
       {...props}

@@ -6,6 +6,7 @@ import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
 import { useOpenLink, type OpenLink } from "@/lib/links/open-link";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
@@ -30,6 +31,45 @@ import {
 } from "@/components/onboarding/getting-started-checklist";
 import "@/components/settings/panels/getting-started-settings.css";
 
+/** The press that opens a card, whose keys say where a link goes. */
+interface CardPress {
+  readonly altKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly shiftKey: boolean;
+  readonly button: number;
+}
+
+/** Opens a card's step. `entries` are those the caller offers. */
+function useOpenGettingStartedCard(
+  entries: readonly GettingStartedEntry[],
+): (id: GettingStartedCardId, event: CardPress) => void {
+  const navigate = useNavigate();
+  const openLink = useOpenLink();
+  const setPick = useSettingsEnvironmentPickStore((state) => state.setPick);
+  // The computer the move card offers to move, and the one its dialog is for.
+  const computer = useThisComputer();
+  const hasMoveCard = entries.some((entry) => entry.card.id === "move");
+  const thisComputersMove = useThisComputersMove(computer, hasMoveCard);
+  const moveTarget =
+    computer.hostId === null
+      ? null
+      : { hostId: computer.hostId, hostName: computer.hostName };
+  const signInUrl = useRunnerHostOrNull()?.signInUrl;
+  const downloadUrl = `${resolvePlatformBaseUrl(signInUrl === undefined || signInUrl.length === 0 ? "https://traycer.ai/sign-in" : signInUrl)}/download`;
+  return (id, event) => {
+    openGettingStartedCard(id, {
+      navigate,
+      openLink,
+      setPick,
+      moveTarget,
+      thisComputersMove,
+      downloadUrl,
+      event,
+    });
+  };
+}
+
 /**
  * The card grid. `settings` is the Getting started page itself; `home` is the
  * Home tab's copy of it, which is denser because it sits above the task
@@ -41,19 +81,7 @@ export function GettingStartedCards(props: {
   readonly entries: readonly GettingStartedEntry[];
   readonly surface: CardSurface;
 }) {
-  const navigate = useNavigate();
-  const openLink = useOpenLink();
-  const setPick = useSettingsEnvironmentPickStore((state) => state.setPick);
-  // The computer the move card offers to move, and the one its dialog is for.
-  const computer = useThisComputer();
-  const hasMoveCard = props.entries.some((entry) => entry.card.id === "move");
-  const thisComputersMove = useThisComputersMove(computer, hasMoveCard);
-  const moveTarget =
-    computer.hostId === null
-      ? null
-      : { hostId: computer.hostId, hostName: computer.hostName };
-  const signInUrl = useRunnerHostOrNull()?.signInUrl;
-  const downloadUrl = `${resolvePlatformBaseUrl(signInUrl === undefined || signInUrl.length === 0 ? "https://traycer.ai/sign-in" : signInUrl)}/download`;
+  const openCard = useOpenGettingStartedCard(props.entries);
   return (
     <div
       className={cn(
@@ -66,20 +94,28 @@ export function GettingStartedCards(props: {
           key={entry.card.id}
           entry={entry}
           surface={props.surface}
-          onOpen={(event) => {
-            openGettingStartedCard(entry.card.id, {
-              navigate,
-              openLink,
-              setPick,
-              moveTarget,
-              thisComputersMove,
-              downloadUrl,
-              event,
-            });
-          }}
+          onOpen={(event) => openCard(entry.card.id, event)}
         />
       ))}
     </div>
+  );
+}
+
+/** One step's own action, for where its card is not drawn. */
+export function GettingStartedStepButton(props: {
+  readonly entry: GettingStartedEntry;
+}) {
+  const openCard = useOpenGettingStartedCard([props.entry]);
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="xs"
+      className="shrink-0"
+      onClick={(event) => openCard(props.entry.card.id, event)}
+    >
+      {props.entry.presentation.action}
+    </Button>
   );
 }
 
@@ -93,13 +129,7 @@ function openGettingStartedCard(
     readonly moveTarget: MoveSheetTarget | null;
     readonly thisComputersMove: ThisComputersMove;
     readonly downloadUrl: string;
-    readonly event: {
-      readonly altKey: boolean;
-      readonly ctrlKey: boolean;
-      readonly metaKey: boolean;
-      readonly shiftKey: boolean;
-      readonly button: number;
-    };
+    readonly event: CardPress;
   },
 ): void {
   // The provider and secret steps read this window's own machine, so their
@@ -218,13 +248,7 @@ const CARD_SPACING: Record<
 function GettingStartedCardButton(props: {
   readonly entry: GettingStartedEntry;
   readonly surface: CardSurface;
-  readonly onOpen: (event: {
-    readonly altKey: boolean;
-    readonly ctrlKey: boolean;
-    readonly metaKey: boolean;
-    readonly shiftKey: boolean;
-    readonly button: number;
-  }) => void;
+  readonly onOpen: (event: CardPress) => void;
 }) {
   const { card, presentation } = props.entry;
   const spacing = CARD_SPACING[props.surface];

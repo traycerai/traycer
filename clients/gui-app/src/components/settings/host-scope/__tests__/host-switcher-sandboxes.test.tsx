@@ -530,5 +530,12 @@ describe("<HostSwitcher /> sandbox names", () => {
         sleeping("sbx-b", "studio.internal"),
       ]),
     ).toEqual([lone, lone]);
+    // One name for both: the short id beside it tells them apart.
+    expect(
+      wakeCues([
+        sleeping("sbx-a", "studio.lan"),
+        sleeping("sbx-b", "studio.lan"),
+      ]),
+    ).toEqual([lone, lone]);
   });
 });

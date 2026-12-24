@@ -49,12 +49,15 @@ export function HostShortId(props: {
 }): ReactNode {
   if (props.shortId === null) return null;
   return (
-    <span
-      data-slot="host-short-id"
-      // The tint of a highlighted or picked row is too close to the muted text.
-      className="shrink-0 font-mono text-ui-xs text-muted-foreground in-aria-selected:text-foreground in-data-highlighted:text-foreground"
-    >
-      {props.shortId}
-    </span>
+    <>
+      {/* For the spoken name, which runs the two together without it. */}{" "}
+      <span
+        data-slot="host-short-id"
+        // The tint of a highlighted or picked row is too close to the muted text.
+        className="shrink-0 font-mono text-ui-xs text-muted-foreground in-aria-selected:text-foreground in-data-highlighted:text-foreground"
+      >
+        {props.shortId}
+      </span>
+    </>
   );
 }

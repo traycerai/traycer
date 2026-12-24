@@ -937,7 +937,7 @@ class TaskBotMentionProvider extends ComposerMentionProvider {
   readonly id = "bots" as const;
   readonly rootOrder = 50;
   protected readonly label = "Bots";
-  protected readonly description = "";
+  protected readonly description = "This task";
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
     if (context.currentEpicId === null || context.botEntries.length === 0)
@@ -985,7 +985,7 @@ class TaskThreadMentionProvider extends ComposerMentionProvider {
   readonly id = "threads" as const;
   readonly rootOrder = 60;
   protected readonly label = "Threads";
-  protected readonly description = "";
+  protected readonly description = "This task";
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
     if (context.currentEpicId === null || context.threadEntries.length === 0)

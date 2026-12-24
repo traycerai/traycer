@@ -577,7 +577,7 @@ describe("NewWorktreeForm — new-branch name", () => {
     );
     flushAutosave();
     expect(screen.getByTestId("new-worktree-save-status").textContent).toBe(
-      "Saved",
+      "Source and name saved",
     );
     expect(emitted).toEqual([
       {
@@ -634,7 +634,7 @@ describe("NewWorktreeForm — new-branch name", () => {
 
     expect(onEmit).not.toHaveBeenCalled();
     expect(screen.getByTestId("new-worktree-save-status").textContent).toBe(
-      "Saved",
+      "Source and name saved",
     );
   });
 
@@ -687,7 +687,7 @@ describe("NewWorktreeForm — new-branch name", () => {
       screen.getByTestId<HTMLInputElement>("new-worktree-branch-name").value,
     ).toBe("traycer/fresh-otter");
     expect(screen.getByTestId("new-worktree-save-status").textContent).toBe(
-      "Saved",
+      "Source and name saved",
     );
     flushAutosave();
     expect(onEmit).not.toHaveBeenCalled();
@@ -816,7 +816,7 @@ describe("NewWorktreeForm — new-branch name", () => {
 
     flushAutosave();
     expect(screen.getByTestId("new-worktree-save-status").textContent).toBe(
-      "Saved",
+      "Source and name saved",
     );
 
     await selectSource("origin/release-9");
@@ -1088,7 +1088,7 @@ describe("NewWorktreeForm — new-branch name", () => {
     });
     expect(onEmit).not.toHaveBeenCalled();
     expect(screen.getByTestId("new-worktree-save-status").textContent).toBe(
-      "Saved",
+      "Source and name saved",
     );
 
     const form = screen.getByTestId("new-worktree-form");
@@ -1217,7 +1217,7 @@ describe("NewWorktreeForm — new-branch name", () => {
         .getAttribute("aria-selected"),
     ).toBe("true");
     expect(screen.getByTestId("new-worktree-save-status").textContent).toBe(
-      "Saved",
+      "Source and name saved",
     );
     expectActiveSourceOptionMounted();
     flushAutosave();
@@ -1497,7 +1497,7 @@ describe("NewWorktreeForm — new-branch name", () => {
       },
     });
     const status = screen.getByTestId("new-worktree-save-status");
-    expect(status.textContent).toBe("Saved");
+    expect(status.textContent).toBe("Source and name saved");
     fireEvent.change(screen.getByTestId("new-worktree-branch-name"), {
       target: { value: "feat/changed" },
     });
@@ -1525,7 +1525,7 @@ describe("NewWorktreeForm — autosave lifecycle", () => {
     });
 
     expect(screen.getByTestId("new-worktree-save-status").textContent).toBe(
-      "Saved",
+      "Source and name saved",
     );
     flushAutosave();
     expect(onEmit).not.toHaveBeenCalled();
@@ -1555,7 +1555,7 @@ describe("NewWorktreeForm — autosave lifecycle", () => {
 
     await selectSource("development");
     expect(screen.getByTestId("new-worktree-save-status").textContent).toBe(
-      "Saved",
+      "Source and name saved",
     );
     flushAutosave();
     expect(onEmit).not.toHaveBeenCalled();
@@ -1729,7 +1729,7 @@ describe("NewWorktreeForm — autosave lifecycle", () => {
     expect(document.activeElement).toBe(name);
     expect((name as HTMLInputElement).value).toBe("feat/changed");
     expect(screen.getByTestId("new-worktree-save-status").textContent).toBe(
-      "Saved",
+      "Source and name saved",
     );
 
     await selectSource("chore/cleanup");
@@ -1768,7 +1768,7 @@ describe("NewWorktreeForm — autosave lifecycle", () => {
     expect(screen.getByTestId("new-worktree-branch-name")).toBe(name);
     expect(document.activeElement).toBe(name);
     expect(screen.getByTestId("new-worktree-save-status").textContent).toBe(
-      "Saved",
+      "Source and name saved",
     );
   });
 

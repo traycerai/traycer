@@ -18,19 +18,21 @@ function focusTile(tile: HTMLElement): void {
  * only Detailed view draws it.
  */
 export function CourierUnsentReplyNote(): ReactNode {
-  const chatId = use(CourierUnsentReplyContext);
-  if (chatId === null) return null;
+  const unsent = use(CourierUnsentReplyContext);
+  if (unsent === null) return null;
   return (
     <div
       className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 px-4 py-2 text-ui-xs text-muted-foreground"
       data-testid="courier-unsent-reply-note"
     >
-      <span>The bot finished without sending you a message.</span>
+      <span>This reply is only in Detailed view.</span>
       <Button
         type="button"
         size="xs"
         variant="outline"
         onClick={(event) => {
+          // Each view keeps its own place, and this press names the reply.
+          unsent.showItNext();
           // The eye is the same switch and keeps the focus it is pressed with,
           // where this button goes away with the view it is in.
           const tile = event.currentTarget.closest<HTMLElement>(
@@ -43,11 +45,11 @@ export function CourierUnsentReplyNote(): ReactNode {
           eye?.focus({ preventScroll: true });
           // An eye with no room is not drawn, and takes no focus.
           if (tile !== null && document.activeElement !== eye) focusTile(tile);
-          if (eye === null) setCourierDetailedView(chatId, true);
+          if (eye === null) setCourierDetailedView(unsent.chatId, true);
           else eye.click();
         }}
       >
-        Switch to Detailed view
+        Show reply
       </Button>
     </div>
   );

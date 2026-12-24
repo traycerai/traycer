@@ -298,7 +298,7 @@ export function LandingDraftSurface() {
             <div
               className={cn(
                 layout.recentTasks &&
-                  "flex min-h-0 flex-1 flex-col pb-6 @max-[54rem]/start-page:pb-12",
+                  "flex min-h-0 flex-1 flex-col pb-2 @max-[54rem]/start-page:pb-12",
               )}
             >
               {!systemModalOpen && activity.visible ? (

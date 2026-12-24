@@ -479,33 +479,16 @@ function chatCountLabel(results: ChatSearchMergedResults): string {
   return count === 1 ? "1 agent" : `${count} agents`;
 }
 
-/**
- * The matching messages in the agents listed so far. An agent found by its
- * title counts for its messages alone.
- */
-function listedMessages(results: ChatSearchMergedResults): number {
-  const byTitle = results.chatMatches.map((match) => match.messageMatchCount);
-  const byMessage = results.messageMatches.map((match) => match.matchCount);
-  return [...byTitle, ...byMessage].reduce((sum, count) => sum + count, 0);
-}
-
+/** Its rows, as the Tasks tab counts its own. */
 function messageCountProjection(
   status: ChatSearchMessageHitsStatus,
 ): HistoryCount {
   if (status.kind === "computer-needed") return null;
-  // Agents found by name alone: a 0 beside them would say there is nothing.
-  if (
-    status.kind === "ready" &&
-    status.results.chatMatches.length > 0 &&
-    listedMessages(status.results) === 0
-  )
-    return null;
   const projection = projectSearchCount(
     status.kind === "ready"
       ? {
           kind: "ready",
-          count: listedMessages(status.results),
-          more: listedAgents(status.results).more,
+          ...listedAgents(status.results),
         }
       : status,
   );

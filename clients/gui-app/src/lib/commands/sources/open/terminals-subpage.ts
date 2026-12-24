@@ -543,6 +543,13 @@ const NEW_TERMINAL_WORKSPACE_SUBPAGE: CommandSubpage = {
   useItems: useNewTerminalWorkspaceItems,
 };
 
+/** The one row, where it is a folder a terminal opens in as it is. */
+function soleReadyFolder(rows: ReadonlyArray<CommandItem>): CommandItem | null {
+  const only = rows.length === 1 ? rows[0] : null;
+  if (only === null || only.disabled === true) return null;
+  return only.statusBadge === undefined ? only : null;
+}
+
 export function useTerminalsOpenerItems(
   ctx: CommandContext,
 ): ReadonlyArray<CommandItem> {
@@ -576,6 +583,12 @@ export function useTerminalsOpenerItems(
     [otherHosts],
   );
   const createDisabled = readDisabled(noComputer);
+  const folders = useHostTerminalWorkspaceItems(
+    ctx,
+    resolvedHostId ?? UNKNOWN_HOST_PLACEHOLDER,
+    resolvedHostId !== null,
+  );
+  const onlyFolder = otherHosts.length === 0 ? soleReadyFolder(folders) : null;
   const defaultHostId = activeEpicHostId ?? UNKNOWN_HOST_PLACEHOLDER;
   const hostClient = useHostClientForHostId(activeEpicHostId);
   const scope = { kind: "epic" as const, epicId: ctx.activeEpicId ?? "" };
@@ -626,6 +639,14 @@ export function useTerminalsOpenerItems(
     return [
       {
         ...newTerminal,
+        // One folder to open it in is no question to ask.
+        ...(onlyFolder === null
+          ? {}
+          : {
+              subpage: null,
+              run: onlyFolder.run,
+              description: onlyFolder.label,
+            }),
         disabled: createDisabled,
         readDisabled: () =>
           readDisabled(readPoolComputerUnavailable(resolvedHostId)),
@@ -636,6 +657,7 @@ export function useTerminalsOpenerItems(
     createDisabled,
     ctx,
     defaultHostId,
+    onlyFolder,
     readDisabled,
     resolvedHostId,
     scope.epicId,

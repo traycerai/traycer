@@ -1627,7 +1627,7 @@ function HomeWorkspaceSummaryControl(props: {
         </div>
       )}
       {props.sandboxStaged ? null : (
-        <div className="min-w-0 flex-[1_1_auto] max-w-[min(100%,34rem)] overflow-hidden">
+        <div className="min-w-0 flex-[1_100_auto] max-w-[min(100%,34rem)] overflow-hidden">
           <WorkspaceFolderSummaryControl
             onFirstTaskSetupComplete={
               guidedSetup && props.items.length > 0 && !props.disabled
@@ -3273,7 +3273,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         >
           {hostSwitcherSlot}
         </div>
-        <div className="min-w-0 flex-[1_1_auto] max-w-[min(100%,34rem)] overflow-hidden">
+        <div className="min-w-0 flex-[1_100_auto] max-w-[min(100%,34rem)] overflow-hidden">
           <WorkspaceFolderSummaryControl
             items={recentAwareWorkspaceRunItems}
             readOnly={readOnly}

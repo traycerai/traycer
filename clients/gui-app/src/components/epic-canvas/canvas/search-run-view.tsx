@@ -322,7 +322,13 @@ function SearchRun({
       return <StatusRow>Invalid regular expression.</StatusRow>;
     }
     if (data.results.length === 0) return <StatusRow>No lines match</StatusRow>;
-    const files = Map.groupBy(data.results, (match) => match.relPath);
+    // By path: the host searches files side by side and answers in the order
+    // they finish.
+    const files = new Map(
+      [...Map.groupBy(data.results, (match) => match.relPath)].toSorted(
+        ([left], [right]) => left.localeCompare(right),
+      ),
+    );
     return (
       <>
         <p

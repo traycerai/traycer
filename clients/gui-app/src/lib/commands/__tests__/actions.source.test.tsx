@@ -202,7 +202,7 @@ describe("actionsSource", () => {
     expect(terminalAction()?.disabled).toBe(true);
   });
 
-  it("disables app.terminal.new and app.browser.new (including readDisabled) only on the Start page while startPageAwaitingHost is true", () => {
+  it("disables app.terminal.new and app.browser.new (including readDisabled), which only the Start page lists, while startPageAwaitingHost is true", () => {
     mountTestSelectionAuthority({
       hosts: [
         { hostId: "h1", kind: "local", teamOwned: false, route: "relay" },
@@ -265,7 +265,10 @@ describe("actionsSource", () => {
       useTabsStore.getState().focusRef(epicTab);
     });
 
-    expect(newTabStates()).toStrictEqual([offered, offered]);
+    expect([terminalItem(), browserItem()]).toStrictEqual([
+      undefined,
+      undefined,
+    ]);
 
     const draftTab = { kind: "draft", id: "draft-tab-1" } as const;
     act(() => {
@@ -408,6 +411,13 @@ describe("actionsSource", () => {
     );
     expect(item).toBeDefined();
     expect(item?.keywords).toContain("inbox");
+  });
+
+  it("keeps 'create new terminal', the pane opener's old name, for New terminal", () => {
+    const item = captureItems().find(
+      (row) => row.id === "action:app.terminal.new",
+    );
+    expect(item?.keywords).toContain("create new terminal");
   });
 
   // `isPaletteEligible` (actions.source.ts) special-cases app.home.open: its

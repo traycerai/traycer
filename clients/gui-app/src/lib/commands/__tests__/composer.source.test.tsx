@@ -579,35 +579,27 @@ describe("composerSource", () => {
       getSelectionSummary: () => "Claude Opus 4.8",
     });
     const item = captureItems(null, "landing").find(
-      (i) => i.id === "composer:open-model-picker",
+      (i) => i.id === "composer:switch-model",
     );
-    expect(item).not.toBeUndefined();
     expect(item?.description).toBe("Claude Opus 4.8");
+    // The palette lists the models itself, with a way back.
+    expect(item?.subpage).not.toBeNull();
   });
 
-  it.each(["composer:switch-model", "composer:open-model-picker"])(
-    "shows a pin saved as %s on whichever model row the composer lists",
-    (savedId) => {
-      registerFocusedComposerControls(
-        "landing",
-        stubControls({}),
-        TEST_HOST_CLIENT,
-        null,
-      );
-      const pinnedRows = (): ReadonlyArray<string> => [
-        ...resolveSavedRows(
-          [savedId],
-          captureItems(null, "landing"),
-        ).savedIdsByRowId.keys(),
-      ];
-      expect(pinnedRows()).toEqual(["composer:switch-model"]);
-      registerActiveModelPicker({
-        toggle: () => undefined,
-        getSelectionSummary: () => "Claude Opus 4.8",
-      });
-      expect(pinnedRows()).toEqual(["composer:open-model-picker"]);
-    },
-  );
+  it("shows a pin saved as the composer's own picker on the model row", () => {
+    registerFocusedComposerControls(
+      "landing",
+      stubControls({}),
+      TEST_HOST_CLIENT,
+      null,
+    );
+    expect([
+      ...resolveSavedRows(
+        ["composer:open-model-picker"],
+        captureItems(null, "landing"),
+      ).savedIdsByRowId.keys(),
+    ]).toEqual(["composer:switch-model"]);
+  });
 
   it("refreshes the Change model… summary when the top picker is swapped", () => {
     registerFocusedComposerControls(
@@ -628,7 +620,7 @@ describe("composerSource", () => {
     }
     render(<Probe />);
     const description = () =>
-      captured.find((i) => i.id === "composer:open-model-picker")?.description;
+      captured.find((i) => i.id === "composer:switch-model")?.description;
     expect(description()).toBe("base");
 
     // Push an overlay picker on top (non-empty -> non-empty): the snapshot is
@@ -676,7 +668,7 @@ describe("composerSource", () => {
     }
     render(<Probe />);
     const description = () =>
-      captured.find((i) => i.id === "composer:open-model-picker")?.description;
+      captured.find((i) => i.id === "composer:switch-model")?.description;
     expect(description()).toBe("Claude Opus 4.8");
 
     picker.rerender(<ModelPicker summary="GPT-5.5" />);

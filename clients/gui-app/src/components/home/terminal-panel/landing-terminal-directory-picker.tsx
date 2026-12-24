@@ -146,8 +146,9 @@ export function LandingTerminalDirectoryPicker(
                 >
                   <Folder className="mt-0.5 size-4 text-muted-foreground" />
                   <span className="min-w-0 flex-1">
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span className="truncate font-medium">
+                    {/* The badge goes under a name it has no room beside. */}
+                    <span className="flex min-w-0 flex-wrap items-center gap-x-2">
+                      <span className="max-w-full truncate font-medium">
                         {workspaceFolderName(workspacePath)}
                       </span>
                       {workspacePath === props.primaryWorkspacePath ? (

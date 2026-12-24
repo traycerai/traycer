@@ -222,6 +222,7 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
   }, [kind, menuCopy, step]);
 
   const chrome = kind === "mention" ? stepChrome : null;
+  const inCategory = kind === "mention" && step.kind !== "root";
   // Focus goes back to the EDITOR, never to the popover's trigger: the caret
   // lives in the composer and Radix's default restore would strand it in the
   // menu chrome. `dismiss`/`commit` are already how this layer reaches the
@@ -367,8 +368,20 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
           className="flex shrink-0 items-center gap-2 border-b border-border/60 px-3 py-1.5"
         >
           <div className="flex min-w-0 shrink items-center gap-1.5">
-            <MentionBackButton pickerStore={pickerStore} />
-            <div className="min-w-0 truncate text-ui-xs font-medium text-muted-foreground">
+            {inCategory ? (
+              <>
+                <MentionBackButton pickerStore={pickerStore} />
+                <span aria-hidden className="h-4 w-px shrink-0 bg-border" />
+              </>
+            ) : null}
+            <div
+              className={cn(
+                "min-w-0 truncate",
+                inCategory
+                  ? "text-ui-sm font-semibold text-foreground"
+                  : "text-ui-xs font-medium text-muted-foreground",
+              )}
+            >
               {headerLabel}
             </div>
             {fetching && !loading ? (
@@ -546,7 +559,9 @@ function renderPickerItem(
  */
 function rowHighlightClass(isActive: boolean, disabled: boolean): string {
   if (!isActive) return "";
-  return disabled ? "bg-foreground/5" : "bg-row-highlight";
+  return disabled
+    ? "bg-foreground/5"
+    : "bg-row-highlight inset-ring inset-ring-row-cue";
 }
 
 interface ComposerMenuBodyProps {
@@ -694,16 +709,11 @@ function MentionBackButton(props: {
   readonly pickerStore: ComposerPickerStore;
 }): ReactNode {
   const { pickerStore } = props;
-  const inCategory = useStore(
-    pickerStore,
-    (state) => state.kind === "mention" && state.step.kind !== "root",
-  );
-  if (!inCategory) return null;
   return (
     <Button
       type="button"
       variant="muted"
-      size="xs"
+      size="sm"
       className="-ml-1.5"
       aria-label="Back to mentions"
       // The caret stays in the editor, and with it a phone's keyboard.

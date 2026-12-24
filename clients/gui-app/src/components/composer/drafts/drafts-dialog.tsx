@@ -213,7 +213,7 @@ export function DraftsDialog(
               onValueChange={setHighlightedId}
               className="min-h-0 flex-1"
             >
-              <div className="flex items-start pr-1">
+              <div className="flex items-start pr-1 pb-2">
                 <div className="min-w-0 flex-1">
                   <CommandInput
                     placeholder="Search drafts"

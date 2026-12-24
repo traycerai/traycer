@@ -7,16 +7,11 @@ const PANEL_MIN_HEIGHT_PX = 48;
  * shows at all, and cap it to that space below its CSS-declared
  * `w-[min(90vw,22rem)]` ceiling so it never renders past the viewport edge.
  *
- * What that space is differs by axis, because the panel's `shift` clamps it
- * horizontally but not vertically:
- * - Width: with a horizontal shift enabled, `size` reports the whole
- *   boundary's width less padding, NOT the room beside the anchor row. The
- *   width check therefore only hides the panel on a viewport too narrow for
- *   it; a panel with no room on either side of the menu is slid back on
- *   screen, over the list, and still shows.
- * - Height: measured from the anchor row's top to the bottom of the usable
- *   area - the viewport less the padding and the strip a software keyboard
- *   covers - so a row too close to that edge hides the panel.
+ * The panel's `shift` clamps it on both axes, so `size` reports the usable
+ * area's whole width and height, NOT the room beside or under the anchor row.
+ * The check therefore only hides the panel where that area is too small for
+ * it: a panel with no room beside the menu is slid over the list, one whose
+ * row is near the bottom edge is lifted, and both still show.
  *
  * `availableWidth`/`availableHeight` can go negative (the reference itself
  * already overflows the boundary before this middleware runs); clamp to 0

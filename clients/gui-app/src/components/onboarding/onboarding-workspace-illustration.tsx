@@ -1328,7 +1328,7 @@ function DioramaComposer() {
           <div className="px-4 pt-3">
             <p className="min-h-9 text-ui leading-relaxed text-muted-foreground">
               <span className="@max-lg:hidden">
-                Ask anything. @ for context, / for commands
+                Ask anything. @ for files and folders, / for commands
               </span>
               <span className="hidden @max-lg:inline">Ask anything…</span>
             </p>

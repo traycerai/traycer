@@ -330,7 +330,8 @@ function SettledPermissionCard(props: {
  * agent whose folder it cannot know, only this chat. The request does not say
  * which, so the card says "may".
  */
-const FAMILY_REACH = "Agents working with it may not be asked either.";
+const FAMILY_REACH =
+  "This may also cover the chat that started it and that chat's other workers.";
 
 /**
  * Whether this chat's host saves "Always allow" as a repo rule. A host that
@@ -675,7 +676,7 @@ function PermissionActions(props: {
     decide("allowAlways", null);
   };
   if (step === "confirmChat") {
-    let covers = "run this same call";
+    let covers = "run exactly this";
     if (subject.kind === "fileEdit") {
       covers =
         subject.paths.length === 1

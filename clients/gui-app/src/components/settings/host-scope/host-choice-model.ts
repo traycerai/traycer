@@ -409,19 +409,10 @@ function qualifyCompactGroup(
   );
   for (const row of group) {
     const label = final.get(row.hostId);
-    if (!label || label === (row.wakeLabel ?? row.compactLabel)) continue;
-    replacements.set(
-      row,
-      row.wakeLabel
-        ? {
-            ...row,
-            wakeLabel: label,
-            wakeCue: label.startsWith(row.wakeLabel)
-              ? `${WAKE_CUE}${label.slice(row.wakeLabel.length)}`
-              : label,
-          }
-        : { ...row, compactLabel: label, identityCue: true },
-    );
+    // What a wake costs reads the same beside a twin: the name's own id tells
+    // the two apart, and terms made longer would ask for a second press.
+    if (row.wakeLabel || !label || label === row.compactLabel) continue;
+    replacements.set(row, { ...row, compactLabel: label, identityCue: true });
   }
 }
 

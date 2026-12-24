@@ -193,7 +193,7 @@ describe("<ComposerSlotApprovalQueue />", () => {
 
     expect(screen.getByText("2 pending")).toBeTruthy();
 
-    screen.getByRole("button", { name: /Allow all/ }).click();
+    screen.getByRole("button", { name: /^Allow (all|both)/ }).click();
 
     expect(onDecision).toHaveBeenCalledTimes(2);
     expect(onDecision).toHaveBeenCalledWith("actionable-a", true);
@@ -267,14 +267,14 @@ describe("<ComposerSlotApprovalQueue />", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /Allow all/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Allow (all|both)/ }));
     expect(onDecision.mock.calls).toEqual([
       ["answerable-a", true],
       ["answerable-b", true],
     ]);
 
     onDecision.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: /Deny all/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Deny (all|both)/ }));
     expect(onDecision.mock.calls).toEqual([
       ["answerable-a", false],
       ["answerable-b", false],
@@ -299,8 +299,8 @@ describe("<ComposerSlotApprovalQueue />", () => {
     );
 
     const buttons = [
-      screen.getByRole("button", { name: /Allow all/ }),
-      screen.getByRole("button", { name: /Deny all/ }),
+      screen.getByRole("button", { name: /^Allow (all|both)/ }),
+      screen.getByRole("button", { name: /^Deny (all|both)/ }),
       ...screen.getAllByRole("button", { name: "Allow" }),
       ...screen.getAllByRole("button", { name: "Deny" }),
     ];
@@ -329,8 +329,12 @@ describe("<ComposerSlotApprovalQueue />", () => {
     );
 
     expect(screen.queryByText(/pending$/)).toBeNull();
-    expect(screen.queryByRole("button", { name: /Allow all/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Deny all/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Allow (all|both)/ }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Deny (all|both)/ }),
+    ).toBeNull();
   });
 });
 
@@ -430,13 +434,13 @@ describe("<ComposerSlotApprovalQueue /> approval text", () => {
     expect(within(row).getAllByText("echo parity-check")).toHaveLength(1);
   });
 
-  it("shows no headline when the description is the tool name", () => {
+  it("shows the command alone when the description is the tool name", () => {
     const row = renderOne({
       toolName: "run_command",
       input: { command: "echo hi" },
       description: "run_command",
     });
-    expect(within(row).getAllByText("run_command")).toHaveLength(1);
+    expect(within(row).queryByText("run_command")).toBeNull();
     expect(within(row).getAllByText("echo hi")).toHaveLength(1);
   });
 
@@ -461,7 +465,7 @@ describe("<ComposerSlotApprovalQueue /> approval text", () => {
     expect(row.textContent).not.toContain("…");
   });
 
-  it("keeps the cut summary when the description only shares the command's prefix", () => {
+  it("shows the whole command when the description only shares its prefix", () => {
     const shared = `echo ${"a".repeat(90)}`;
     const row = renderOne({
       toolName: "run_command",
@@ -469,18 +473,21 @@ describe("<ComposerSlotApprovalQueue /> approval text", () => {
       description: `${shared} # tidy`,
     });
     expect(within(row).getAllByText(`${shared} # tidy`)).toHaveLength(1);
-    expect(row.textContent).toContain("…");
+    expect(within(row).getByText(`${shared}; rm -rf ~`)).toBeTruthy();
   });
 
-  it("opens the whole command from a cut summary", () => {
-    const command = `cd /Users/someone/${"w".repeat(90)} && ls`;
+  it("keeps a command's own lines, and says how many a long one hides", () => {
+    const command = ["one", "two", "three", "four", "five", "six"].join("\n");
     const row = renderOne({
       toolName: "Bash",
       input: { command },
       description: "List the worktree",
     });
-    expect(row.textContent).not.toContain("&& ls");
-    fireEvent.click(within(row).getByRole("button", { name: "Full command" }));
+    expect(row.textContent).toContain("three\nfour");
+    expect(row.textContent).not.toContain("five");
+    fireEvent.click(
+      within(row).getByRole("button", { name: "Show 2 more lines" }),
+    );
     expect(row.textContent).toContain(command);
   });
 

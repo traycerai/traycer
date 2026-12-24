@@ -141,6 +141,7 @@ describe("searchOpenVsxThemes and icon themes", () => {
       "Material Icon Theme",
       "Seti Icons",
       "Icons and Color Theme",
+      "Northstar Colors and Icons",
     ];
     vi.stubGlobal("fetch", () =>
       Promise.resolve(
@@ -168,6 +169,7 @@ describe("searchOpenVsxThemes and icon themes", () => {
 
     expect(found.map((extension) => extension.name)).toEqual([
       "Icons and Color Theme",
+      "Northstar Colors and Icons",
     ]);
   });
 });

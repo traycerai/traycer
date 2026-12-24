@@ -10,6 +10,7 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useEscapeClearsSearch } from "@/hooks/ui/use-escape-clears-search";
 import { cn } from "@/lib/utils";
 import { tierDisplayName, type RoutingTier } from "./routing-draft";
 import { modelsIn, rowLabel, useRoutingCatalogs } from "./routing-catalogs";
@@ -103,6 +104,11 @@ export function RoutingTierRail(props: {
   const { tiers, query, onQueryChange, selectedKey, readOnly, onMove } = props;
   const catalogs = useRoutingCatalogs();
   const searchBox = useRef<HTMLInputElement>(null);
+  useEscapeClearsSearch({
+    field: searchBox,
+    filled: query !== "",
+    onClear: () => onQueryChange(""),
+  });
   const hintId = useId();
   const searchable = tiers.length > SEARCH_ABOVE;
   const needle = searchable ? query.trim().toLowerCase() : "";
