@@ -6,6 +6,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { useRouterState } from "@tanstack/react-router";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
@@ -21,8 +22,10 @@ import {
   useRestoredWindowChat,
   type RestoredWindowChat,
 } from "@/providers/windows-bridge-context";
+import type { AppRouter } from "@/router";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { epicPathname } from "@/lib/routes";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import {
   composerDraftRowIsForeign,
@@ -31,6 +34,7 @@ import {
 } from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
@@ -109,7 +113,12 @@ export function useRestoredChatDraft(
     installedAccountPreferences,
     () => null,
   );
-  const tab = useTabsStore(selectHostFocusedRef);
+  // The answer and not the tab: every task switch focuses another one, and the
+  // readiness controller above the whole app reads this.
+  const tabFocused = useTabsStore((state) => {
+    const ref = selectHostFocusedRef(state);
+    return ref?.kind === "epic" && ref.id === viewTabId;
+  });
   const canvas = useEpicCanvasStore((state) => state.canvasByTabId[viewTabId]);
   const [accepted, setAccepted] = useState<{
     readonly restore: RestoredWindowChat;
@@ -136,7 +145,7 @@ export function useRestoredChatDraft(
       preferenceAccount !== admittedUser ||
       lifetime?.accountId !== admittedUser ||
       !accountWriteLifetimeCurrent(lifetime) ||
-      tab?.kind !== "epic" ||
+      !tabFocused ||
       !matchesRestoredTile(restored.tile, focusedChatTile()) ||
       !matchesRestoredView(restored.tile, epicId, viewTabId, tileInstanceId) ||
       !provesDraftOwner(tile, restored, admittedUser) ||
@@ -191,7 +200,7 @@ export function useRestoredChatDraft(
     namedHost,
     preferenceAccount,
     restored,
-    tab,
+    tabFocused,
     tileInstanceId,
     viewTabId,
   ]);
@@ -236,7 +245,7 @@ function matchesRestoredView(
   );
 }
 
-export function useSelectedRestoredChatDraft(): BoundRestoredChatDraft | null {
+function useSelectedRestoredChatDraft(): BoundRestoredChatDraft | null {
   const restore = useRestoredWindowChat();
   return useRestoredChatDraft(
     restore?.tile.epicId ?? "",
@@ -277,4 +286,33 @@ export function useClaimedRestoredChatDraft(
       mayConfirm: () => readClaim() && draft.mayConfirm(),
     };
   }, [claimed, draft, readClaim]);
+}
+
+/**
+ * The restored draft while the window shows its page, and `null` for every
+ * other. Takes the router rather than reading it from context, as
+ * `useStartPageShown` does for the same reader.
+ */
+export function useShownRestoredChatDraft(
+  router: AppRouter,
+): BoundRestoredChatDraft | null {
+  const draft = useSelectedRestoredChatDraft();
+  const restoredPathname =
+    draft === null
+      ? null
+      : epicPathname({
+          epicId: draft.tile.epicId,
+          tabId: draft.tile.viewTabId,
+        });
+  // The answer and not the path, which every task switch changes.
+  const onRestoredRoute = useRouterState({
+    router,
+    select: (state) => state.location.pathname === restoredPathname,
+  });
+  const onboardingDone = useOnboardingStore(
+    (state) => state.completedAt !== null,
+  );
+  return useClaimedRestoredChatDraft(
+    onboardingDone && onRestoredRoute ? draft : null,
+  );
 }

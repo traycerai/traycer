@@ -44,8 +44,10 @@ import {
   clearClosedLandingSelection,
   isLandingDraftOpenHere,
   isLandingDraftRoute,
+  keepFrontLandingDraftOpen,
   projectLandingLayout,
   retainLandingPlacements,
+  selectRoutedLandingDraft,
   stripShowsTabs,
 } from "./landing-layout";
 
@@ -619,11 +621,10 @@ export class DesktopStateStore {
         throw error;
       }
       const payload = recoverWindowArchive(raw);
-      const text = JSON.stringify(
-        { ...payload, landingByAccount: payload.landingByAccount ?? {} },
-        null,
-        2,
-      );
+      const text = desktopStateFileText({
+        ...payload,
+        landingByAccount: payload.landingByAccount ?? {},
+      });
       if (!savedJsonEquals(raw, text)) await this.writeWindowFile(path, text);
     }
     await syncDirectory(directory);
@@ -806,16 +807,7 @@ export class DesktopStateStore {
   }
 
   private intakeUnclaimed(windowId: string, snapshot: PerWindowSnapshot): void {
-    snapshot = clearClosedLandingSelection(snapshot);
-    if (snapshot.activeLandingDraftId === null) {
-      const routed = snapshot.landingDrafts.find(
-        (draft) =>
-          isLandingDraftOpenHere(draft) &&
-          isLandingDraftRoute(snapshot.activeRoute, draft.id),
-      );
-      if (routed !== undefined)
-        snapshot = { ...snapshot, activeLandingDraftId: routed.id };
-    }
+    snapshot = selectRoutedLandingDraft(clearClosedLandingSelection(snapshot));
     if (
       snapshot.landingPlacements !== undefined &&
       snapshot.activeLandingDraftId !== null &&
@@ -935,7 +927,11 @@ export class DesktopStateStore {
     const windows: Record<string, AccountLandingWindow> = {};
     for (const [id, snapshot] of Object.entries(this.unclaimedLanding)) {
       if (!hasLandingRows(snapshot)) continue;
-      const landing = splitLandingSnapshot(snapshot).landing;
+      // The build that wrote these rows opened a tab for every draft the
+      // account held, so its open rows are not the person's own tabs.
+      const landing = keepFrontLandingDraftOpen(
+        splitLandingSnapshot(snapshot).landing,
+      );
       const neutralRoute = this.payload.windows[id]?.activeRoute;
       windows[id] = {
         ...landing,
@@ -2141,10 +2137,7 @@ export class DesktopStateStore {
       clearGeneration: written.landingClearGeneration ?? 0,
     };
     try {
-      await this.writeWindowFile(
-        this.filePath,
-        JSON.stringify(written, null, 2),
-      );
+      await this.writeWindowFile(this.filePath, desktopStateFileText(written));
     } finally {
       this.writingLanding = null;
     }
@@ -3666,6 +3659,16 @@ function recoverWindowArchive(raw: string): DesktopStatePayload {
   return parseDesktopStatePayload(parsed);
 }
 
+/**
+ * The file as saved, marked `severalDraftTabs`: the open drafts of its account
+ * sections are tabs the person opened, and the next read keeps every one. A
+ * file without the mark can hold a tab for every draft the account had, so
+ * its sections are read with one open draft per window.
+ */
+function desktopStateFileText(payload: DesktopStatePayload): string {
+  return JSON.stringify({ ...payload, severalDraftTabs: true }, null, 2);
+}
+
 function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return {
@@ -3686,7 +3689,12 @@ function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
     windows: parseWindowSnapshots(obj.windows),
     ownership: parseOwnershipEntries(obj.ownership),
     ...(isRecord(obj.landingByAccount)
-      ? { landingByAccount: parseLandingAccounts(obj.landingByAccount) }
+      ? {
+          landingByAccount: parseLandingAccounts(
+            obj.landingByAccount,
+            obj.severalDraftTabs === true,
+          ),
+        }
       : {}),
     ...(lineage === undefined ? {} : { landingDraftLineage: lineage }),
     ...(typeof obj.landingClearGeneration === "number" &&
@@ -3725,6 +3733,7 @@ function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
 
 function parseLandingAccounts(
   value: Record<string, unknown>,
+  severalDraftTabs: boolean,
 ): Readonly<Record<string, AccountLandingSection>> {
   return Object.fromEntries(
     Object.entries(value).flatMap(([hash, raw]) => {
@@ -3742,18 +3751,21 @@ function parseLandingAccounts(
             (entry.activeRoute != null && typeof entry.activeRoute !== "string")
           )
             throw new Error("Saved account drafts are unreadable");
+          const landing = {
+            landingDrafts: snapshot.landingDrafts,
+            activeLandingDraftId: snapshot.activeLandingDraftId,
+            activeRoute: snapshot.activeRoute ?? null,
+            tasks: isRecord(entry.tasks)
+              ? taskWindow(parsePerWindowSnapshot(entry.tasks))
+              : undefined,
+            placements: Array.isArray(placements) ? placements : [],
+          };
           return [
             [
               id,
-              {
-                landingDrafts: snapshot.landingDrafts,
-                activeLandingDraftId: snapshot.activeLandingDraftId,
-                activeRoute: snapshot.activeRoute ?? null,
-                tasks: isRecord(entry.tasks)
-                  ? taskWindow(parsePerWindowSnapshot(entry.tasks))
-                  : undefined,
-                placements: Array.isArray(placements) ? placements : [],
-              },
+              severalDraftTabs
+                ? landing
+                : keepFrontLandingDraftOpen(selectRoutedLandingDraft(landing)),
             ],
           ];
         }),

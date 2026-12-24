@@ -15,6 +15,7 @@ import {
   makeSecret,
   pollList,
   removedKey,
+  rowOf,
   secretRequests,
   settled,
   toListRow,
@@ -31,6 +32,7 @@ import {
   removeSelected,
   rowAlert,
   selectAll,
+  selectButton,
   selectedLine,
   tick,
 } from "./secrets-bulk-remove-test-support";
@@ -44,6 +46,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { authnAnswer } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { openLimitsEditor } from "@/components/settings/secrets/__tests__/secret-row-test-support";
 
 const unconfirmed = (name: string): string =>
   `Couldn't confirm ${name} was removed. Try again.`;
@@ -83,7 +86,7 @@ describe("a bulk Remove whose answer is lost", () => {
 
     // A key listed among the removed ones has no row either.
     expect(liveNames()).toEqual(["THIRD_KEY"]);
-    expect(screen.getByTestId("secrets-removed-disclosure")).toBeTruthy();
+    expect(screen.queryByText("OTHER_KEY")).toBeNull();
     expect(isChecked(boxOf("THIRD_KEY"))).toBe(true);
     expect(rowAlert("THIRD_KEY")).toBe(unconfirmed("THIRD_KEY"));
     expect(selectedLine()).toBe("1 selected");
@@ -146,10 +149,13 @@ describe("a bulk Remove whose answer is lost", () => {
         removed: [],
       });
     });
-    await act(() => harness.queryClient.invalidateQueries());
+    // Domain limits is what reads access by itself.
+    const panel = await openLimitsEditor(user, rowOf("STRIPE_KEY"));
+    await user.click(within(panel).getByTestId("secret-access-cancel"));
     await settled(harness);
     expect(widened).toBeGreaterThan(0);
 
+    await user.click(selectButton());
     await user.click(selectAll());
     expect(selectedLine()).toBe("2 selected");
     const dialog = await openConfirmation(user);

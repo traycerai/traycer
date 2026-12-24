@@ -2,12 +2,15 @@ interface BridgeHarness {
   hostId: string;
   methods: Set<string>;
   client: HostClient<HostRpcRegistry> | null;
+  /** How often the component that holds the host's reads was drawn. */
+  readsDrawn: number;
 }
 
 const harness = vi.hoisted((): BridgeHarness => ({
   hostId: "host-env",
   methods: new Set<string>(),
   client: null,
+  readsDrawn: 0,
 }));
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
@@ -15,7 +18,10 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => harness.client,
+  useHostClientForHostId: () => {
+    harness.readsDrawn += 1;
+    return harness.client;
+  },
 }));
 
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
@@ -38,6 +44,7 @@ import {
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   __resetSupportContextRegistryForTests,
   getSupportEnvironmentSection,
@@ -229,6 +236,7 @@ afterEach(() => {
   authnTransport.restore();
   authRuntime.dispose();
   __resetSupportContextRegistryForTests();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   vi.useRealTimers();
 });
 
@@ -769,5 +777,43 @@ describe("SupportEnvironmentBridge", () => {
     if (field.status !== "known") throw new Error("the section is not known");
     expect(field.value.reachDenials).toEqual(reach.denials);
     expect(field.value.servedTask).toEqual(reach.servedTask);
+  });
+
+  it("asks about the task that arrived without drawing the host's other reads", async () => {
+    harness.methods.add("environment.status");
+    harness.methods.add("environment.reachDiagnostics");
+    const store = useEpicCanvasStore.getState();
+    const first = store.openEpicTab("epic-a", "A");
+    store.openEpicTab("epic-b", "B");
+    const { client } = buildEnvironmentClient({
+      hostId: HOST_ID,
+      handlers: {
+        "environment.status": () => environmentStatusFixture({}),
+        "environment.reachDiagnostics": ({ epicId }) => ({
+          denials: [],
+          servedTask: { taskRef: `ref-of-${epicId}`, otherHostPrincipals: [] },
+        }),
+      },
+    });
+    renderBridge(client);
+    const servedTask = (taskRef: string) => ({
+      status: "known",
+      value: { servedTask: { taskRef } },
+    });
+    await waitFor(() => {
+      expect(getSupportEnvironmentSection()).toMatchObject(
+        servedTask("ref-of-epic-b"),
+      );
+    });
+
+    const before = harness.readsDrawn;
+    act(() => useEpicCanvasStore.getState().setActiveTab(first));
+    expect(harness.readsDrawn).toBe(before);
+
+    await waitFor(() => {
+      expect(getSupportEnvironmentSection()).toMatchObject(
+        servedTask("ref-of-epic-a"),
+      );
+    });
   });
 });

@@ -201,6 +201,7 @@ function OpenPermissionCard(props: {
   const approval = live?.payload.approval ?? null;
   return (
     <RequestShell
+      find={null}
       label="Permission request from the agent"
       kind="Permission"
       askedAt={approval?.card.requestedAt ?? null}
@@ -265,6 +266,7 @@ function SettledPermissionCard(props: {
   const answerLink = useRequestAnswerDownLink(props.requestId, settlement);
   return (
     <RequestShell
+      find={null}
       label="Permission request from the agent"
       kind="Permission"
       askedAt={null}

@@ -145,8 +145,11 @@ export function CanvasSelectionOverlay(props: {
   /** Shift+Enter on the shield; `null` where the selection cannot widen. */
   readonly onSelectParent: (() => void) | null;
 }) {
-  useSyncExternalStore(props.registry.subscribe, props.registry.getSnapshot);
-  const entry = props.registry.get(props.boardPath);
+  // This board's entry alone: another board's page can come in without a draw
+  // here.
+  const entry = useSyncExternalStore(props.registry.subscribe, () =>
+    props.registry.get(props.boardPath),
+  );
   const selection = useCanvasSelectionStore((state) =>
     state.selection?.artifactId === props.scope.artifactId &&
     state.selection.boardPath === props.boardPath

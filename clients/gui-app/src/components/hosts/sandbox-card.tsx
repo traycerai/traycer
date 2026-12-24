@@ -659,7 +659,7 @@ function SandboxSettingsFact(props: {
     useSandboxList(false).isError,
   );
   const awake = props.state === "awake" && setup?.state === "awake";
-  const status = useSandboxSettingsStatus(awake ? setup : null).data;
+  const status = useSandboxSettingsStatus(awake ? setup : null, true).data;
   if (!awake) {
     return summary.guestConfigured === false ? (
       <SandboxFact
