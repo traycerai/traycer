@@ -1035,6 +1035,9 @@ describe("a command's password, in the list and in Edit", () => {
     "docker run -e API_TIMEOUT=30000 acme/mcp",
     "docker run --env=NODE_ENV=production acme/mcp",
     "npx acme-mcp --viewportSize=1280x720",
+    "npx acme-mcp --bypass proxy1",
+    "npx acme-mcp --server.port 8080",
+    "npx acme-mcp --auth.type oauth",
   ])("leaves a plain setting readable: %s", (line) => {
     const [command = "", ...args] = commandWords(line);
     expect(shownIn(command, args)).toEqual([line, line]);
@@ -1049,6 +1052,12 @@ describe("a command's password, in the list and in Edit", () => {
     [["--json", '{"token":"q"}'], `--json '{"token":"••••"}'`],
     [["-e", "API_KEY=zq7x"], "-e API_KEY=••••"],
     [["--env=DB_PASSWORD=hunter22"], "--env=DB_PASSWORD=••••"],
+    ...["--dbpass", "--db.password", "--mypwd", "--userpass"].flatMap(
+      (name): [readonly string[], string][] => [
+        [[name, "abc"], `${name} ••••`],
+        [[name, "hunter22"], `${name} ••••`],
+      ],
+    ),
     [["-e", `${NAMED_KEY}=x`], "-e ••••Cd=x"],
   ])("hides only the secret of %j", (args, shown) => {
     const line = `acme-mcp ${shown}`;

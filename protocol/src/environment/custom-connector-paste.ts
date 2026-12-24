@@ -88,7 +88,7 @@ const SITE = new RegExp(
 );
 const LOCAL_SITE = /^(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:\/\S*)?$/;
 const SECRET_LABEL =
-  /(?:api[-_]?key|access[-_]?(?:key|code)|private[-_]?key|token|secret|signature|passw(?:or)?d|passcode|passphrase|credential|bearer$|^(?:pat|key|sig|pass|pw|pwd|jwt|auth|authorization|cookie|session)$|_pat$|[-_](?:key|pass|pwd)$|^(?!no[-_]).*[-_]auth$)/i;
+  /(?:api[-_]?key|access[-_]?(?:key|code)|private[-_]?key|token|secret|signature|passw(?:or)?d|passcode|passphrase|credential|bearer$|^(?:pat|key|sig|pass|pw|pwd|jwt|auth|authorization|cookie|session)$|_pat$|[-_]key$|(?<!by|com|tres)pass$|pwd$|^(?!no[-_]).*[-_]auth$)/i;
 const ENV_ASSIGNMENT = /^[A-Z_][A-Z0-9_]*=/;
 const AUTHORIZATION = /^authorization$/i;
 /** `sam@acme.example:password` */
@@ -198,7 +198,7 @@ function isSecretLabel(label: string): boolean {
  * `--password`, `DB_PASSWORD`, `--api-key`, but not `--max-tokens`.
  */
 const SHORT_SECRET_LABEL =
-  /(?:(?:api|access|secret|private|auth)[-_]?key|access[-_]?code|token|secret|passw(?:or)?d|passcode|passphrase|credential|authorization|(?:^|[-_])(?:pass|pwd|pw|pat))$/i;
+  /(?:(?:api|access|secret|private|auth)[-_]?key|access[-_]?code|token|secret|passw(?:or)?d|passcode|passphrase|credential|authorization|(?<!by|com|tres)pass|pwd|(?:^|[-_])(?:pw|pat))$/i;
 /** A setting, never a secret: `--require-token true`. */
 const PLAIN_SETTING = /^(?:true|false|none|null|on|off|yes|no)$/i;
 
@@ -318,7 +318,7 @@ function secretsAndPlaces(text: string): {
   );
   for (const [, value = ""] of text.matchAll(/\bbearer\s+([^\s"'`<>]+)/gi))
     if (!isPlainWord(value)) add(value.replace(/[.,;!?)]+$/, ""));
-  addLabelled(/(?<!\S)(--?[A-Za-z][\w-]*)\s+(?=[^\s-])/g, (value) => value);
+  addLabelled(/(?<!\S)(--?[A-Za-z][\w.:-]*)\s+(?=[^\s-])/g, (value) => value);
   for (const [, phrase = ""] of text.matchAll(
     /^[^\n:"'{]{0,40}\bpass(?:word|code|phrase)[ \t]*:[ \t]*([^\s"'].*)$/gim,
   ))
