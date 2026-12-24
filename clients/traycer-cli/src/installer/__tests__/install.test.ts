@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -78,7 +79,29 @@ const mocks = vi.hoisted(() => ({
   diskEvents: null as string[] | null,
   // The one path whose flush fails.
   forceSyncFailureForPath: null as string | null,
+  // Runs before each rename that is let through, with its destination.
+  onRename: null as ((to: string) => void) | null,
 }));
+
+// Paths whose bytes the disk refuses to give, as a program holding one does.
+const unreadable = vi.hoisted(() => new Set<string>());
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    createReadStream: (path: PathLike) => {
+      const stream = actual.createReadStream(path);
+      if (unreadable.has(String(path))) {
+        stream.destroy(
+          Object.assign(new Error("simulated read refusal"), {
+            code: "EACCES",
+          }),
+        );
+      }
+      return stream;
+    },
+  };
+});
 
 vi.mock("../bundled-descriptor", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../bundled-descriptor")>();
@@ -149,6 +172,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
           });
         }
       }
+      mocks.onRename?.(toKey);
       await actual.rename(from, to);
       mocks.diskEvents?.push(`rename:${toKey}`);
     },
@@ -2679,6 +2703,8 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
     mocks.assertStoreFormatFloorAtCommitMock.mockReset();
     mocks.assertStoreFormatFloorAfterStopMock.mockReset();
     mocks.observeSwapQuiescenceMock.mockReset();
+    mocks.onRename = null;
+    unreadable.clear();
     rmSync(sandboxRoot, { recursive: true, force: true });
   });
 
@@ -2731,24 +2757,119 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
     };
   }
 
-  it("restores a missing install/ from its .old-* aside before atomicSwap's entry sweep can destroy it, so a later swap failure still leaves a restorable install", async () => {
+  // An aside whose record attests to its executable, which cannot be read.
+  function seedUnreadableAside(): string {
+    const asideDir = seedRecoverableAside("1.0.0");
+    const recordPath = join(asideDir, "install.json");
+    writeFileSync(
+      recordPath,
+      JSON.stringify({
+        ...JSON.parse(readFileSync(recordPath, "utf8")),
+        executableSha256: "a".repeat(64),
+      }),
+    );
+    unreadable.add(join(asideDir, "traycer-host"));
+    return asideDir;
+  }
+
+  // `install/` with its record and no executable.
+  function seedDamagedInstall(): void {
+    const asideDir = seedRecoverableAside("2.0.0");
+    rmSync(join(asideDir, "traycer-host"));
+    renameSync(asideDir, installDirFor(ENV));
+  }
+
+  it("keeps an unreadable earlier install through a swap that fails over a damaged install/", async () => {
+    seedDamagedInstall();
+    const aside = seedUnreadableAside();
+    const installDir = installDirFor(ENV);
+    const dead = `${installDir}.dead-500`;
+    mkdirSync(dead);
+    const atSwapRenames: { dead: boolean; aside: boolean }[] = [];
+    mocks.onRename = (to) => {
+      if (to === installDir || to.startsWith(`${installDir}.old-`)) {
+        atSwapRenames.push({
+          dead: existsSync(dead),
+          aside: existsSync(aside),
+        });
+      }
+    };
+    // The swap-in fails; the rollback after it goes through.
+    mocks.forceRenameFailureForDestination = installDir;
+    mocks.forceRenameFailureForDestinationOnCall = 1;
+
+    await expect(
+      commitHostInstallSource({
+        freshWindowsSlot: false,
+        environment: ENV,
+        staged: freshStagedSource("3.0.0"),
+        onProgress: () => {},
+        lifecycle: null,
+        onWillSwap: null,
+        storeFormatFloor: ungatedStoreFormatFloorEvidence(
+          "host install",
+          false,
+        ),
+        onSwapCommitted: null,
+      }),
+    ).rejects.toMatchObject({ code: "E_HOST_INSTALL_FAILED" });
+
+    // The move aside and the rollback; the swap-in was refused.
+    expect(atSwapRenames).toEqual([
+      { dead: false, aside: true },
+      { dead: false, aside: true },
+    ]);
+    expect(existsSync(aside)).toBe(true);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
+  });
+
+  // No reconcile around this call, so only the swap itself can drop them.
+  it.each(["damaged", "missing"])(
+    "drops an unreadable earlier install once the new one is in place, over a %s install/",
+    async (state) => {
+      if (state === "damaged") seedDamagedInstall();
+      seedUnreadableAside();
+      const staged = freshStagedSource("3.0.0");
+
+      await commitInstallFromSource({
+        freshWindowsSlot: false,
+        environment: ENV,
+        sourceDir: staged.stagingDir,
+        executablePath: staged.executablePath,
+        version: staged.version,
+        runtimeVersion: null,
+        acquiredFromLocalSource: true,
+        source: staged.source,
+        archiveSha256: null,
+        signatureVerifiedAt: staged.signatureVerifiedAt,
+        signatureKeyId: staged.signatureKeyId,
+        sizeBytes: 0,
+        onProgress: () => {},
+        lifecycle: null,
+        onSwapCommitted: null,
+        storeFormatFloor: ungatedStoreFormatFloorEvidence(
+          "host install",
+          false,
+        ),
+        onCommitted: () => {},
+      });
+
+      expect((await readHostInstallRecord(ENV))?.version).toBe("3.0.0");
+      expect(
+        readdirSync(hostHomeFor(ENV)).filter((name) =>
+          name.startsWith("install.old-"),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it("restores a missing install/ from its .old-* aside before the swap, so a later swap failure still leaves an install", async () => {
     seedRecoverableAside("1.0.0");
     expect(existsSync(installDirFor(ENV))).toBe(false);
 
-    // Let the FIRST rename onto `install/` succeed (reconcile's own
-    // target-missing recovery, restoring the aside) and force the SECOND
-    // one (atomicSwap's swap-in of the fresh staged tree) to fail - the
-    // exact "sweep already ran, then the new rename also failed" window
-    // Finding 2 closes. Verified by temporarily reverting the fix: WITHOUT
-    // it, `install/` is still missing when atomicSwap runs, so only ONE
-    // rename ever targets it (the swap-in) - this gate's "fail on call 2"
-    // never fires, the swap-in (call 1) succeeds using the fresh v2.0.0
-    // tree, and the promise resolves instead of rejecting, failing the
-    // assertion below. That divergence is itself the regression signal:
-    // reconcile not running first means the entry sweep silently destroyed
-    // the only recovery copy of v1.0.0 moments earlier with nothing to
-    // show for it - exactly the "sweep already ran, nothing left to roll
-    // back to" case Finding 2 requires never happen.
+    // Let the reconcile's restore through and fail the swap-in after it.
+    // Without the reconcile first there is only one rename onto `install/`,
+    // and nothing to roll back to if it fails.
     mocks.forceRenameFailureForDestination = installDirFor(ENV);
     mocks.forceRenameFailureForDestinationOnCall = 2;
 

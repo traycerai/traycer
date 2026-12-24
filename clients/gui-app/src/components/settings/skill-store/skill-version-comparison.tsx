@@ -5,31 +5,30 @@ import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-ma
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { useSkillFileTextQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  useSkillFileTextQuery,
+  type SkillFileRef,
+} from "@/hooks/skill-store/use-skill-store-reads";
 import { statusBadgeStyle } from "@/lib/git/status-icon";
 import type {
-  SkillInUse,
   SkillOwner,
   SkillPlace,
 } from "@/lib/skill-store/skill-store-answers";
-import {
-  ownerEnvironmentName,
-  reachWords,
-} from "@/lib/skill-store/skill-store-words";
+import { ownerEnvironmentName } from "@/lib/skill-store/skill-store-words";
 import {
   NO_CHANGES,
   NO_FILE_CHANGES,
   NO_PREVIEW,
-  REMOVES_SKILL,
-  movesBetween,
-  renamesTo,
   type DiffHeadings,
 } from "./skill-dialog-words";
 import type { ChangedSkillFile } from "./skill-files";
+import { SkillFileText } from "./skill-files-tab";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillTextDiff } from "./skill-text-diff";
 import {
   movesOnly,
+  nonEmptyPlaces,
+  shiftLine,
   type ComparedChange,
   type VersionChange,
 } from "./skill-version-change";
@@ -44,14 +43,15 @@ interface ComparedSkill {
  * Two versions of one skill side by side, as History, the review of a change
  * and Activity's View show them: what the later one does besides its files,
  * and the files that differ, one at a time. A move to other places is said in
- * a sentence, or `movedAs: "chips"` draws the old and new place chips.
+ * a sentence, or `movedAs: "chips"` draws the old and new place chips. Null
+ * says nothing besides the files: History says it on top of the comparison.
  */
 export function SkillVersionComparison(props: {
   readonly environmentId: string;
   readonly skill: ComparedSkill;
   readonly compared: ComparedChange;
   readonly headings: DiffHeadings;
-  readonly movedAs: "sentence" | "chips";
+  readonly movedAs: "sentence" | "chips" | null;
   readonly readFailed: string;
   /** Beside the file switcher: History's "Restore this version", or null. */
   readonly action: ReactNode;
@@ -106,7 +106,7 @@ function ReadComparison(props: {
   readonly skill: ComparedSkill;
   readonly change: VersionChange;
   readonly headings: DiffHeadings;
-  readonly movedAs: "sentence" | "chips";
+  readonly movedAs: "sentence" | "chips" | null;
   readonly readFailed: string;
   readonly action: ReactNode;
   readonly entryFileWhole: boolean;
@@ -139,14 +139,16 @@ function ReadComparison(props: {
           {props.action}
         </div>
       )}
-      <BesidesFiles
-        change={props.change}
-        movedAs={props.movedAs}
-        owner={props.skill.owner}
-      />
+      {props.movedAs === null ? null : (
+        <BesidesFiles
+          change={props.change}
+          movedAs={props.movedAs}
+          owner={props.skill.owner}
+        />
+      )}
       {chosen === undefined ? null : (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <ChangedFileDiff
+          <ChosenFile
             key={chosen.path}
             environmentId={props.environmentId}
             skillId={props.skill.skillId}
@@ -242,13 +244,6 @@ export function MovedChips(props: {
   );
 }
 
-function nonEmptyPlaces(
-  places: readonly SkillPlace[],
-): SkillInUse["places"] | null {
-  const first = places.at(0);
-  return first === undefined ? null : [first, ...places.slice(1)];
-}
-
 /** One changed file shown alone; several, as a row of choices that wraps and scrolls on its own. */
 function SkillFileSwitcher(props: {
   readonly files: readonly ChangedSkillFile[];
@@ -289,7 +284,7 @@ function ChangedFileMark(props: {
   readonly file: ChangedSkillFile;
 }): ReactNode {
   const { before, after } = props.file;
-  if (before?.sha256 === after?.sha256) return null;
+  if (sameOnBothSides(props.file) !== null) return null;
   const changed = after === null ? "deleted" : "modified";
   return (
     <GitStatusBadge
@@ -299,8 +294,15 @@ function ChangedFileMark(props: {
   );
 }
 
-/** A file's two sides, each read by its fingerprint; a side the file does not exist on is empty. */
-function ChangedFileDiff(props: {
+/** The file as both sides have it; null for one that changed. */
+function sameOnBothSides({
+  before,
+  after,
+}: ChangedSkillFile): SkillFileRef | null {
+  return before?.sha256 === after?.sha256 ? after : null;
+}
+
+interface ChosenFileProps {
   readonly environmentId: string;
   readonly skillId: string;
   readonly file: ChangedSkillFile;
@@ -308,7 +310,25 @@ function ChangedFileDiff(props: {
   readonly whole: boolean;
   readonly readFailed: string;
   readonly onDrawn: (() => void) | undefined;
-}): ReactNode {
+}
+
+/** Two sides of a file that changed; the text once of one that did not, which only History offers. */
+function ChosenFile(props: ChosenFileProps): ReactNode {
+  const { path } = props.file;
+  const unchanged = sameOnBothSides(props.file);
+  if (unchanged === null) return <ChangedFileDiff {...props} />;
+  return (
+    <SkillFileText
+      environmentId={props.environmentId}
+      skillId={props.skillId}
+      version={unchanged.version}
+      file={{ path, sha256: unchanged.sha256 }}
+    />
+  );
+}
+
+/** A file's two sides, each read by its fingerprint; a side the file does not exist on is empty. */
+function ChangedFileDiff(props: ChosenFileProps): ReactNode {
   const before = useSkillFileTextQuery(
     props.environmentId,
     props.skillId,
@@ -357,26 +377,4 @@ function NoPreview(props: {
 }): ReactNode {
   useReportDrawn(props.onDrawn, true);
   return <p className="text-muted-foreground">{NO_PREVIEW}</p>;
-}
-
-/**
- * What a version does besides its files: a removal, or a new name or new
- * places. Null when it does neither, or when there is no live version before
- * it to compare with. A move with a side holding no place the person may see
- * here goes unsaid, as its chips leave that side out.
- */
-function shiftLine(change: VersionChange, environment: string): string | null {
-  if (change.removes) return REMOVES_SKILL;
-  const from = change.moved === null ? null : nonEmptyPlaces(change.moved.from);
-  const to = change.moved === null ? null : nonEmptyPlaces(change.moved.to);
-  const sentences = [
-    change.renamedTo === null ? null : renamesTo(change.renamedTo),
-    from === null || to === null
-      ? null
-      : movesBetween(
-          reachWords(from, environment).text,
-          reachWords(to, environment).text,
-        ),
-  ].filter((sentence) => sentence !== null);
-  return sentences.length === 0 ? null : sentences.join(" ");
 }

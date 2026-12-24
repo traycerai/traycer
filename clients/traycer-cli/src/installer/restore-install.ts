@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { access, readFile } from "node:fs/promises";
+import { access } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
-import { executableMatches } from "@traycer-clients/shared/host-version/file-sha256";
+import {
+  executableState,
+  isNoFileError,
+} from "@traycer-clients/shared/host-version/file-sha256";
+import {
+  readHostInstallRecordAtPath,
+  type HostInstallRecord,
+} from "@traycer/protocol/config/installation";
 import type { Environment } from "../runner/environment";
 import { hostInstallDir } from "../store/paths";
 import { listAsideDirsNewestFirst } from "./aside-dirs";
@@ -19,9 +26,19 @@ export type InstallRestoreOutcome =
       readonly version: string;
       /** What `install/` named before; `null` when it was gone or unreadable. */
       readonly replacedVersion: string | null;
+      /**
+       * A newer earlier install was passed over because a read in it was
+       * refused. It may be whole, so this pass must not sweep it.
+       */
+      readonly unreadAside: boolean;
     }
   /** `install/` is gone or damaged, and so is every earlier one. */
-  | { readonly kind: "none-usable" };
+  | { readonly kind: "none-usable" }
+  /**
+   * A read was refused, so nobody can say which install is whole. Nothing was
+   * moved, and nothing may be swept: an earlier install may still be needed.
+   */
+  | { readonly kind: "unread" };
 
 /**
  * Puts the newest earlier install (`install.old-*`) back when `install/` is
@@ -40,13 +57,14 @@ export async function restoreInstallFromAside(
   const installDir = hostInstallDir(environment);
   const asides = await listAsideDirsNewestFirst(installDir, "old-");
   if (asides.length === 0) return { kind: "no-aside" };
-  const placed = await readInstallAt(installDir, installDir);
-  if (placed !== null && (await placed.executableIntact())) {
-    return { kind: "intact" };
-  }
+  const placed = await inspectInstall(installDir, installDir);
+  if (placed.state === "whole") return { kind: "intact" };
+  if (placed.state === "unread") return { kind: "unread" };
+  let unreadAside = false;
   for (const aside of asides) {
-    const candidate = await readInstallAt(aside, installDir);
-    if (candidate === null || !(await candidate.executableIntact())) continue;
+    const candidate = await inspectInstall(aside, installDir);
+    if (candidate.state === "unread") unreadAside = true;
+    if (candidate.state !== "whole") continue;
     if (await pathExists(installDir)) {
       await renameWithRetry(
         installDir,
@@ -59,47 +77,53 @@ export async function restoreInstallFromAside(
     return {
       kind: "restored",
       version: candidate.version,
-      replacedVersion: placed?.version ?? null,
+      replacedVersion: placed.version,
+      unreadAside,
     };
   }
-  return { kind: "none-usable" };
+  return { kind: unreadAside ? "unread" : "none-usable" };
 }
 
+type InspectedInstall =
+  | { readonly state: "whole"; readonly version: string }
+  | { readonly state: "damaged"; readonly version: string | null }
+  | { readonly state: "unread" };
+
 /**
- * The install a directory holds, read from its own `install.json`, or `null`
- * when that file is unreadable or names another machine. Lighter than
- * `readHostInstallRecord`, which reads one fixed path and throws. The recorded
- * path always lies under `install/`, wherever the directory is now.
+ * The install a directory holds, by its own `install.json`. The recorded path
+ * always lies under `install/`, wherever the directory is now.
  */
-async function readInstallAt(
+async function inspectInstall(
   dir: string,
   installDir: string,
-): Promise<{
-  readonly version: string;
-  readonly executableIntact: () => Promise<boolean>;
-} | null> {
-  let parsed: unknown;
+): Promise<InspectedInstall> {
+  let record: HostInstallRecord | null;
   try {
-    parsed = JSON.parse(await readFile(join(dir, "install.json"), "utf8"));
-  } catch {
-    return null;
+    record = await readHostInstallRecordAtPath(join(dir, "install.json"));
+  } catch (cause) {
+    // Half a file is damage, and so is no file where one belongs. A record
+    // this version cannot make sense of may come from a newer one, and is no
+    // more damage than a refused read.
+    return cause instanceof SyntaxError || isNoFileError(cause)
+      ? { state: "damaged", version: null }
+      : { state: "unread" };
   }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return null;
+  if (
+    record === null ||
+    record.platform !== currentInstallPlatform() ||
+    record.arch !== currentInstallArch()
+  ) {
+    return { state: "damaged", version: null };
   }
-  const obj = parsed as Record<string, unknown>;
-  if (typeof obj.version !== "string") return null;
-  if (obj.platform !== currentInstallPlatform()) return null;
-  if (obj.arch !== currentInstallArch()) return null;
-  if (typeof obj.executablePath !== "string") return null;
-  const executable = relative(installDir, obj.executablePath);
-  if (executable.startsWith("..") || isAbsolute(executable)) return null;
-  const attested =
-    typeof obj.executableSha256 === "string" ? obj.executableSha256 : null;
-  return {
-    version: obj.version,
-    executableIntact: () => executableMatches(join(dir, executable), attested),
-  };
+  const executable = relative(installDir, record.executablePath);
+  if (executable.startsWith("..") || isAbsolute(executable)) {
+    return { state: "damaged", version: null };
+  }
+  const state = await executableState(
+    join(dir, executable),
+    record.executableSha256,
+  );
+  return state === "unread" ? { state } : { state, version: record.version };
 }
 
 async function pathExists(path: string): Promise<boolean> {

@@ -1,3 +1,8 @@
+import { HIDDEN_FLUSH_INTERVAL_MS } from "@/stores/chats/stream-flush-coordinator";
+import { resetPendingHydrationRestoreForTesting } from "@/stores/chats/chat-tab-pending-hydration-restore";
+import { resetReadingPositionServiceForTests } from "@/lib/reading-position";
+import { REVEAL_PAINT_HOLD_CAP_MS } from "@/components/epic-canvas/renderers/chat-tile-reveal-paint-hold";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import * as courierChatModule from "@/components/courier/use-courier-chat";
 import * as chatCloneModule from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
@@ -106,6 +111,7 @@ import {
   within,
 } from "@testing-library/react";
 import {
+  advanceLegendListFrames,
   advanceLegendListTime,
   installLegendListTestClock,
   installLegendListViewportMetrics,
@@ -114,6 +120,7 @@ import {
   setLegendListScrollContainerScrollHeightOverride,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { modLabel } from "@/lib/keybindings/platform";
+import { appLogger } from "@/lib/logger";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
@@ -1386,7 +1393,10 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
 });
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  PaneSurfaceActivityContext,
+  PaneVisibilityContext,
+} from "@/components/epic-tabs/pane-visibility-context";
 import { isAppFullscreenBlocked } from "@/lib/sandbox/overlay-owner";
 import {
   choiceField,
@@ -1627,8 +1637,10 @@ import {
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
+  isTileSurfacePaintHeld,
   publishTileSurfaceEnvironment,
   resetTileSurfaceEnvironmentRegistryForTesting,
+  subscribeTileSurfacePaintHold,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
@@ -5005,6 +5017,8 @@ describe("<ChatTile />", () => {
 
   afterEach(() => {
     cleanup();
+    resetReadingPositionServiceForTests();
+    resetPendingHydrationRestoreForTesting();
     __resetChatOpenExpectationsForTests();
     reportChatTileComposing(CHAT_ARTIFACT.instanceId, false);
     dockChat.forced = false;
@@ -20896,6 +20910,201 @@ describe("<ChatTile />", () => {
       });
       return tile;
     }
+
+    it("catches up a frozen streaming transcript on reveal, holds paint through layout, and skips the hold when current", async () => {
+      advanceElapsedTimeWithListClock();
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const tile = await mountHiddenStreamingTile();
+      emitStreamingSnapshot({
+        messages: [hostUserMessage(), streamingAssistantMessage()],
+        pendingInterviews: [],
+        queueItems: [],
+      });
+      await screen.findByText("Weighing the options.", { exact: false });
+      const instanceId = CHAT_ARTIFACT.instanceId;
+      const holds: boolean[] = [];
+      onTestFinished(
+        subscribeTileSurfacePaintHold(instanceId, () => {
+          holds.push(isTileSurfacePaintHeld(instanceId));
+        }),
+      );
+      const handle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        CHAT_ARTIFACT.id,
+        HOST_ID,
+      );
+      if (!handle) throw new Error("missing streaming session");
+      const visibility = vi.spyOn(handle, "setSurfaceVisibility");
+      const body = vi.spyOn(courierChatModule, "useDrawnOldHistory");
+      const debug = vi.spyOn(appLogger, "debug");
+      tile.setPaneVisible(false);
+      expect(
+        body.mock.invocationCallOrder.filter(
+          (call) => call < visibility.mock.invocationCallOrder[0],
+        ),
+      ).toHaveLength(1);
+      deliverBlockEvent({
+        type: "reasoning.delta",
+        blockId: "think-live",
+        timestamp: 4,
+        delta: " Comparing costs.",
+      });
+      await advanceLegendListTime(HIDDEN_FLUSH_INTERVAL_MS);
+      expect(
+        screen.queryByText("Comparing costs.", { exact: false }),
+      ).toBeNull();
+      expect(
+        screen.getByText("Weighing the options.", { exact: false }),
+      ).toBeTruthy();
+      visibility.mockClear();
+      body.mockClear();
+      tile.setPaneVisible(true);
+      expect(
+        body.mock.invocationCallOrder.filter(
+          (call) => call < visibility.mock.invocationCallOrder[0],
+        ),
+      ).toHaveLength(1);
+      expect(holds).toEqual([true]);
+      await screen.findByText("Comparing costs.", { exact: false });
+      let heldMs = 0;
+      while (isTileSurfacePaintHeld(instanceId)) {
+        if (heldMs >= REVEAL_PAINT_HOLD_CAP_MS) {
+          throw new Error("the hold was never released by the transcript");
+        }
+        await advanceLegendListFrames(1);
+        heldMs += 16;
+      }
+      expect(heldMs).toBeLessThan(REVEAL_PAINT_HOLD_CAP_MS / 2);
+      // The wait above can outlast the cap before `heldMs` starts counting.
+      expect(debug).not.toHaveBeenCalledWith(
+        "[chat-tile] revealed transcript painted before laid out",
+        expect.anything(),
+      );
+      expect(holds).toEqual([true, false]);
+      // Unchanged hide + reveal takes no paint hold.
+      tile.setPaneVisible(false);
+      tile.setPaneVisible(true);
+      expect(holds).toEqual([true, false]);
+      // Streaming delta followed by turn end catches up at idle, so a later
+      // reveal is already current and takes no paint hold.
+      tile.setPaneVisible(false);
+      deliverBlockEvent({
+        type: "reasoning.delta",
+        blockId: "think-live",
+        timestamp: 5,
+        delta: " Settled at rest.",
+      });
+      await advanceLegendListTime(HIDDEN_FLUSH_INTERVAL_MS);
+      expect(
+        screen.queryByText("Settled at rest.", { exact: false }),
+      ).toBeNull();
+      act(() => {
+        chatHarness.callbacks().onTurnStateChanged({
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          runStatus: "idle",
+          activeTurn: null,
+        });
+      });
+      await waitFor(() => {
+        expect(
+          screen.getByText("Settled at rest.", { exact: false }),
+        ).toBeTruthy();
+      });
+      await settleLegendList();
+      tile.setPaneVisible(true);
+      expect(holds).toEqual([true, false]);
+    });
+
+    it("keeps a visible unfocused split partner following live rows while a hidden tab on the same handle stays frozen", async () => {
+      advanceElapsedTimeWithListClock();
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const twin = { ...CHAT_ARTIFACT, instanceId: "inst-split-partner" };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      onTestFinished(() => queryClient.clear());
+      const splitTree = (secondSelected: boolean) =>
+        chatTileProviders(
+          queryClient,
+          <>
+            <div data-testid="visible-unfocused-partner">
+              <PaneSurfaceActivityContext
+                value={{ visible: true, focused: false }}
+              >
+                <TabBodySelectedContext value>
+                  <ChatTile
+                    node={CHAT_ARTIFACT}
+                    viewTabId="tab-split-visible"
+                    tileId="pane-visible"
+                    isActive={false}
+                  />
+                </TabBodySelectedContext>
+              </PaneSurfaceActivityContext>
+            </div>
+            <div data-testid="hidden-background-partner">
+              <PaneSurfaceActivityContext
+                value={{ visible: true, focused: false }}
+              >
+                <TabBodySelectedContext value={secondSelected}>
+                  <ChatTile
+                    node={twin}
+                    viewTabId="tab-split-hidden"
+                    tileId="pane-hidden"
+                    isActive={false}
+                  />
+                </TabBodySelectedContext>
+              </PaneSurfaceActivityContext>
+            </div>
+          </>,
+          HOST_ID,
+        );
+      const mounted = render(splitTree(true));
+      onTestFinished(() => mounted.unmount());
+      await waitFor(() => {
+        expect(
+          screen.queryAllByTestId("chat-tile-pre-content-chat-1"),
+        ).toHaveLength(0);
+      });
+      await settleLegendList();
+      emitStreamingSnapshot({
+        messages: [hostUserMessage(), streamingAssistantMessage()],
+        pendingInterviews: [],
+        queueItems: [],
+      });
+      const visiblePartner = screen.getByTestId("visible-unfocused-partner");
+      const hiddenPartner = screen.getByTestId("hidden-background-partner");
+      await within(visiblePartner).findByText("Weighing the options.", {
+        exact: false,
+      });
+      await within(hiddenPartner).findByText("Weighing the options.", {
+        exact: false,
+      });
+      // Hide only the second view on the shared handle, then stream.
+      mounted.rerender(splitTree(false));
+      deliverBlockEvent({
+        type: "reasoning.delta",
+        blockId: "think-live",
+        timestamp: 4,
+        delta: " Unfocused split keeps up.",
+      });
+      await within(visiblePartner).findByText("Unfocused split keeps up.", {
+        exact: false,
+      });
+      await advanceLegendListTime(HIDDEN_FLUSH_INTERVAL_MS);
+      expect(
+        within(hiddenPartner).getByText("Weighing the options.", {
+          exact: false,
+        }),
+      ).toBeTruthy();
+      expect(
+        within(hiddenPartner).queryByText("Unfocused split keeps up.", {
+          exact: false,
+        }),
+      ).toBeNull();
+    });
 
     it("B1 - an approval answered elsewhere releases the fullscreen blocker while hidden", async () => {
       const tile = await mountHiddenStreamingTile();

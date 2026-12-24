@@ -1,4 +1,3 @@
-import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const electronState = vi.hoisted(() => ({
@@ -76,6 +75,7 @@ vi.mock("electron", () => ({
     readonly webContents = {
       setVisualZoomLevelLimits: vi.fn(() => Promise.resolve()),
       setWindowOpenHandler: vi.fn(),
+      isDestroyed: (): boolean => false,
       getBackgroundThrottling: (): boolean => electronState.throttlingAllowed,
       setBackgroundThrottling: (allowed: boolean) => {
         electronState.throttlingAllowed = allowed;
@@ -185,6 +185,7 @@ import {
   type MainWindowLoadTarget,
 } from "../window-factory";
 import { createFirstLaunchWindowPlacement } from "../window-geometry";
+import { PageWithHosts } from "./page-with-hosts";
 
 const originalResourcesPathDescriptor = Object.getOwnPropertyDescriptor(
   process,
@@ -799,7 +800,7 @@ interface FakeLoadTarget extends MainWindowLoadTarget {
   readonly loadedUrls: string[];
   /** Whether the page's process is a background one, as each load began. */
   readonly backgroundDuringLoad: boolean[];
-  readonly webContents: FakePage;
+  readonly webContents: PageWithHosts;
   /** The page being loaded arrives: Chromium shows it, even in a window that was never shown. */
   arrive(): void;
   /** Chromium's error page arrives in its place, which is no navigation. */
@@ -812,96 +813,20 @@ interface FakeLoadTarget extends MainWindowLoadTarget {
   isBackground(): boolean;
 }
 
-/** One of a page's hosts: what Chromium shows or hides, and Electron pins. */
-interface FakePageHost {
-  neverHide: boolean;
-  shown: boolean;
-}
-
-/**
- * The page of a hidden window as Electron 45 treats it. It has no host until
- * its first load is asked for, so a throttling call made before that shows
- * nothing. A new host starts hidden, takes "never hide" from the throttling
- * setting as it is made, and is shown when its page arrives. Every load after
- * the first gets a host of its own, which takes over only then. Allowing
- * throttling again hides the current host of a hidden window, and no other.
- */
-class FakePage extends EventEmitter {
-  current: FakePageHost | null = null;
-  pending: FakePageHost | null = null;
-  private windowHidden = false;
-  private throttlingAllowed = true;
-  private destroyed = false;
-
-  beginLoad(): void {
-    const host = { neverHide: !this.throttlingAllowed, shown: false };
-    if (this.current === null) this.current = host;
-    else this.pending = host;
-  }
-
-  getBackgroundThrottling(): boolean {
-    this.assertAlive();
-    return this.throttlingAllowed;
-  }
-
-  setBackgroundThrottling(allowed: boolean): void {
-    this.assertAlive();
-    this.throttlingAllowed = allowed;
-    if (this.current === null) return;
-    this.current.neverHide = !allowed;
-    if (!allowed) this.current.shown = true;
-    this.hideCurrent();
-  }
-
-  arrive(): void {
-    this.showArrived();
-    this.emit("did-navigate");
-  }
-
-  showArrived(): void {
-    this.current = this.pending ?? this.current;
-    this.pending = null;
-    if (this.current !== null) this.current.shown = true;
-    this.hideCurrent();
-  }
-
-  hideWindow(): void {
-    this.windowHidden = true;
-    this.hideCurrent();
-  }
-
-  private hideCurrent(): void {
-    if (this.current === null || this.current.neverHide) return;
-    if (this.windowHidden) this.current.shown = false;
-  }
-
-  isDestroyed(): boolean {
-    return this.destroyed;
-  }
-
-  destroy(): void {
-    this.destroyed = true;
-  }
-
-  private assertAlive(): void {
-    if (this.destroyed) throw new Error("Object has been destroyed");
-  }
-}
-
 function createLoadTarget(
   load: (url: string, target: FakeLoadTarget) => Promise<void>,
 ): FakeLoadTarget {
-  const page = new FakePage();
+  const page = new PageWithHosts();
   const target: FakeLoadTarget = {
     loadedUrls: [],
     backgroundDuringLoad: [],
     webContents: page,
     arrive: () => page.arrive(),
-    arriveAsErrorPage: () => page.showArrived(),
+    arriveAsErrorPage: () => page.arriveAsErrorPage(),
     beginReload: () => page.beginLoad(),
     hide: () => page.hideWindow(),
     destroyPage: () => page.destroy(),
-    isBackground: () => page.current?.shown !== true,
+    isBackground: () => page.isBackground(),
     loadURL: async (url) => {
       target.loadedUrls.push(url);
       page.beginLoad();

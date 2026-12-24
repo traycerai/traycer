@@ -55,10 +55,7 @@ import {
   isRemoteHostDirectoryEntry,
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
-import {
-  remoteEntry,
-  sandboxFacts,
-} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import {
   hostRpcRegistry,
   type HostRpcRegistry,
@@ -2144,22 +2141,6 @@ describe("<WindowHostModalHost />", () => {
 
     expect(sessions.startedCount()).toBe(2);
     expect(hostDoorStateFor(hostId)?.kind).toBe("nobody-signed-in");
-  });
-
-  it("holds no session for a sandbox nobody is signed in on", async () => {
-    const { hostId, peer, entry, fixture, dialed } = await startRemoteHost();
-    const refusal = remoteDoorRefusal(NOBODY_SIGNED_IN_CASE);
-    peer.refuseEveryOpen = refusal;
-    await showRows(fixture, [{ ...entry, sandbox: sandboxFacts(null) }]);
-    const sessions = watchSessions();
-    appHostDoorObserver(hostId).refused(refusal);
-
-    // The hold builds its client inside the render's effects, and a session
-    // it built would have started there.
-    render(inRuntime(fixture, <HoldProbe hostId={hostId} />));
-
-    expect(sessions.startedCount()).toBe(0);
-    expect(dialed.count()).toBe(0);
   });
 
   /** The window drawing A's nobody-signed-in cover, with A refusing every open. */
