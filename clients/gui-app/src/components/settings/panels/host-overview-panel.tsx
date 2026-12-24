@@ -54,10 +54,7 @@ import {
   hostPolicyWritable,
   useHostPolicyWriteRoute,
 } from "@/hooks/auth/use-host-policy-write-route";
-import {
-  hostOverviewTabFillsPane,
-  type HostOverviewTab,
-} from "@/components/settings/panels/host-overview.definitions";
+import { type HostOverviewTab } from "@/components/settings/panels/host-overview.definitions";
 import {
   HostOverviewHeaderActions,
   HostOverviewNameAction,
@@ -108,7 +105,6 @@ import {
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
 import { HostVariablesTab } from "@/components/settings/hosts/tabs/host-variables-tab";
 import { HostDiagnosticsTab } from "@/components/settings/panels/diagnostics-settings-panel";
-import { HostWorktreesTab } from "@/components/settings/panels/worktrees-settings-panel";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useHostOverviewUpdates } from "@/components/settings/panels/host-overview-updates-state";
 import { useDesktopAppUpdates } from "@/hooks/runner/use-desktop-app-updates";
@@ -2207,11 +2203,6 @@ export function HostOverviewPanel(props: {
       focusKey={focusKey}
     />
   );
-  const worktreesTab = (
-    <HostOverviewTabSections fillsPane>
-      <HostWorktreesTab scope={scope} />
-    </HostOverviewTabSections>
-  );
   const portsTab = (
     <HostOverviewPortsTab
       ports={portForwards}
@@ -2342,7 +2333,6 @@ export function HostOverviewPanel(props: {
         healthAction={<HostUpdateRequiredSlot host={host} />}
         lifecycleLine={host.isLocalMachine ? <HostLifecycleModeLine /> : null}
         embedded={embedded}
-        fillsPane={hostOverviewTabFillsPane(props.tab)}
       >
         {notices}
         {host.sandbox === null ? null : (
@@ -2377,7 +2367,6 @@ export function HostOverviewPanel(props: {
             updates: updatesTab,
             providers: providersTab,
             variables: variablesTab,
-            worktrees: worktreesTab,
             ports: portsTab,
             simulators: simulatorsTab,
             data: dataTab,

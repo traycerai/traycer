@@ -258,18 +258,6 @@ describe("find in a bot's focused view", () => {
     });
   });
 
-  it("opens the old-history fold a match is in", async () => {
-    const { adapter } = mountWithFind(scene(FOLDED, TRANSCRIPT));
-    await settle();
-    expect(rowOf("message-1")).toBeNull();
-
-    await search(adapter(), "Old answer");
-
-    expect(adapter().getSnapshot()).toMatchObject({ current: 1, total: 1 });
-    expect(rowOf("message-1")).not.toBeNull();
-    expect(activeUnit(adapter())?.textContent).toContain("Old answer prose");
-  });
-
   it("leaves the fold closed once the reader closes it again", async () => {
     const { adapter } = mountWithFind(scene(FOLDED, TRANSCRIPT));
     await settle();

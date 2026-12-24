@@ -1,5 +1,5 @@
 import { use, useState, type ReactNode } from "react";
-import { Check, Clock } from "lucide-react";
+import { Check, Clock, Star } from "lucide-react";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -98,11 +98,6 @@ function answerOf(
     optionIds: [...draft.optionIds],
     text: draft.otherSelected && text.length > 0 ? text : null,
   };
-}
-
-/** Short enough to answer in one view: a text field or a choice of two. */
-function isShortField(field: RequestField): boolean {
-  return field.type === "text" || field.options.length <= 2;
 }
 
 /**
@@ -547,9 +542,8 @@ interface CardActions {
 }
 
 /**
- * The open question in the request shell: what it asks, the fields (all at
- * once when every one is short, else paged), the option the agent
- * recommends, and the actions in the footer.
+ * The open question in the request shell: what it asks, the fields (one per
+ * page), the option the agent recommends, and the actions in the footer.
  */
 function QuestionCardBody(props: {
   readonly requestId: string;
@@ -576,14 +570,13 @@ function QuestionCardBody(props: {
     input.fields.length,
     find,
   );
-  const paged = input.fields.length > 1 && !input.fields.every(isShortField);
-  const shown = paged ? [input.fields[safePage]] : input.fields;
+  const paged = input.fields.length > 1;
+  const field = input.fields[safePage];
   // A frozen card's footer is the last page's: what was sent, or skipped.
-  const isLast =
-    settled !== null || !paged || safePage === input.fields.length - 1;
+  const isLast = settled !== null || safePage === input.fields.length - 1;
   // A page shows one field: with no title of its own, that field's question
   // is what the page asks.
-  const titleIsLabel = input.title === null && shown.length === 1;
+  const titleIsLabel = input.title === null;
   const next = (): void => setPage(safePage + 1);
   const onEnter = enterAction(props.disabled, isLast, actions, next);
   const sentence = settled && settled.outcomeLine;
@@ -622,30 +615,22 @@ function QuestionCardBody(props: {
       <QuestionTitle
         requestId={requestId}
         input={input}
-        field={titleIsLabel ? shown[0] : null}
+        field={titleIsLabel ? field : null}
       />
-      {shown.map((field) => (
-        <FieldControl
-          key={field.fieldId}
-          findUnits={{
-            label: questionLabelFindUnitId(
-              requestId,
-              input.fields.indexOf(field),
-            ),
-            body: questionBodyFindUnitId(
-              requestId,
-              input.fields.indexOf(field),
-            ),
-          }}
-          field={field}
-          showLabel={!titleIsLabel}
-          draft={props.draftOf(field)}
-          disabled={props.disabled}
-          mentionRoots={props.mentionRoots}
-          onEnter={onEnter}
-          onChange={(draft) => props.onChange(field.fieldId, draft)}
-        />
-      ))}
+      <FieldControl
+        key={field.fieldId}
+        findUnits={{
+          label: questionLabelFindUnitId(requestId, safePage),
+          body: questionBodyFindUnitId(requestId, safePage),
+        }}
+        field={field}
+        showLabel={!titleIsLabel}
+        draft={props.draftOf(field)}
+        disabled={props.disabled}
+        mentionRoots={props.mentionRoots}
+        onEnter={onEnter}
+        onChange={(draft) => props.onChange(field.fieldId, draft)}
+      />
       {sentence === null ? null : <RequestWhy>{sentence}</RequestWhy>}
     </RequestShell>
   );
@@ -986,14 +971,23 @@ function OtherAnswer(props: {
   );
 }
 
-/** "Recommended" next to the option or answer the agent recommends. */
+/**
+ * "Recommended" at the far end of the row of the option or answer the agent
+ * recommends, wherever that row's text ends. On a narrow card a star stands
+ * for the word, which would take the option's own room; the word stays for a
+ * screen reader.
+ */
 function RecommendedTag(): ReactNode {
   return (
     <span
       data-find-skip=""
-      className="pointer-events-none relative z-10 shrink-0 text-ui-xs text-muted-foreground"
+      className="pointer-events-none relative z-10 ml-auto flex shrink-0 items-center text-ui-xs text-muted-foreground"
     >
-      Recommended
+      <Star
+        aria-hidden
+        className="hidden size-3.5 fill-warning text-warning @max-md:block"
+      />
+      <span className="@max-md:sr-only">Recommended</span>
     </span>
   );
 }

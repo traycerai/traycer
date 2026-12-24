@@ -2,80 +2,53 @@ import "../../../../../__tests__/test-browser-apis";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BotSkillsField } from "@/components/task-bots/bot-skills-field";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { resetSettingsOpenIntentForTests } from "@/stores/tabs/settings-open-intent-store";
 import {
   RELEASE_TASK,
-  RELEASE_TASK_ID,
   TEAM_OWNER,
   WHOLE_ENVIRONMENT,
   skillOn,
-  skillWithCopy,
 } from "./skill-list-world";
 import {
-  ACME_PLACE,
-  ENVIRONMENT_ID,
   PERSONAL_ENVIRONMENT_ID,
   SkillStoreShell,
   findListRow,
   mountSkillsPage,
-  mountSkillsPageBesideChat,
   searchBoxText,
-  taskBotRow,
-  tooltipOf,
   unmountSkillsPage,
   waitingChange,
-  type ListedSkill,
 } from "./skill-store-test-support";
 import {
   WORLD_NAMES,
   box,
   columnHead,
   funnel,
+  groupBy,
+  heading,
   hotfixBot,
   mountWorld,
   openFilter,
-  releaseBot,
   searchBox,
   showsRows,
   showsRowsInOrder,
   skill,
   sortOf,
-  startingWith,
   table,
-  ticked,
   world,
 } from "./skill-store-list-test-support";
 
 afterEach(() => {
   unmountSkillsPage();
-  resetSettingsOpenIntentForTests();
 });
-
-async function groupBy(
-  user: UserEvent,
-  choice: "None" | "Who gets it" | "Source",
-): Promise<void> {
-  await user.click(screen.getByRole("button", { name: /^Group by/ }));
-  await user.click(await screen.findByRole("menuitemradio", { name: choice }));
-}
 
 async function pressInGroupMenu(user: UserEvent, item: string): Promise<void> {
   await user.click(screen.getByRole("button", { name: /^Group by/ }));
   await user.click(await screen.findByRole("menuitem", { name: item }));
 }
 
-/** A heading over rows, by what it starts with. */
-function heading(label: string): HTMLElement {
-  return within(table()).getByRole("button", { name: startingWith(label) });
-}
-
 function headingIsOpen(label: string): boolean {
   return heading(label).getAttribute("aria-expanded") === "true";
 }
-
-const BOT_LINE = "Everything that reaches Release bot.";
 
 describe("Group by", () => {
   it("puts the rows under headings by who gets it, each with its count and a dot where something waits, which fold", async () => {
@@ -279,136 +252,5 @@ describe("what was set on the list", () => {
     expect(sortOf("Last changed")).toBe("descending");
     expect(funnel("Who gets it").textContent).toBe("");
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
-  });
-});
-
-describe("a bot's Browse", () => {
-  /**
-   * The team's page with the Release bot's settings beside it, on `skills`:
-   * pressing Browse there is how the list is opened for the bot.
-   */
-  function mountBesideBot(skills: readonly ListedSkill[]): UserEvent {
-    const shell = new SkillStoreShell();
-    shell.places = [
-      taskBotRow({
-        taskId: RELEASE_TASK_ID,
-        taskName: "Release 2.1",
-        chatId: "chat-release",
-        name: "Release bot",
-        appearance: null,
-        environment: ACME_PLACE,
-      }),
-    ];
-    shell.skills = [...skills];
-    mountSkillsPageBesideChat(
-      shell,
-      "admin",
-      <BotSkillsField taskId={RELEASE_TASK_ID} chatId="chat-release" />,
-    );
-    // The page is on the bot's environment already, so Browse changes what is
-    // set on a list that is on screen.
-    act(() => {
-      useSettingsEnvironmentPickStore
-        .getState()
-        .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
-    });
-    return userEvent.setup();
-  }
-
-  const docsBot = { ...releaseBot, chatId: "chat-docs", name: "Docs bot" };
-
-  async function browse(user: UserEvent): Promise<void> {
-    await user.click(screen.getByRole("button", { name: "Browse" }));
-    await screen.findByText(BOT_LINE);
-  }
-
-  it("opens the list on what reaches the bot: the environment, Everywhere, its task and itself, with nothing searched or grouped", async () => {
-    // The bot has no skill of its own, and another bot of its task has one.
-    const user = mountBesideBot([
-      ...world().filter(({ skillId }) => skillId !== "delta"),
-      skill("docs-only", [docsBot], 30),
-    ]);
-    await findListRow("epsilon");
-    await user.type(searchBox(), "eps");
-    await groupBy(user, "Source");
-    expect(screen.queryByText(BOT_LINE)).toBeNull();
-
-    await browse(user);
-
-    await showsRows("alpha", "beta", "gamma");
-    expect(screen.queryByRole("button", { name: /^docs-only/ })).toBeNull();
-    expect(searchBoxText()).toBe("");
-    expect(
-      within(table()).queryByRole("button", { name: /^Made here/ }),
-    ).toBeNull();
-    expect(await tooltipOf(funnel("Who gets it"))).toBe(
-      "Who gets it: All of Acme, Everywhere, Release 2.1, Release bot",
-    );
-  });
-
-  it("says what the list is over a search, a grouping, a Source tick and a visit to another tab, until who gets it changes, also back again", async () => {
-    const user = mountBesideBot(world());
-    await findListRow("epsilon");
-    await browse(user);
-
-    await user.type(searchBox(), "a");
-    await groupBy(user, "Who gets it");
-    const source = await openFilter(user, "Source");
-    await user.click(box(source, "Made here"));
-    await user.keyboard("{Escape}");
-    await user.click(screen.getByRole("tab", { name: "Deleted" }));
-    await user.click(screen.getByRole("tab", { name: "Skills" }));
-    expect(screen.getByText(BOT_LINE)).toBeTruthy();
-
-    const who = await openFilter(user, "Who gets it");
-    await user.click(box(who, "Everywhere"));
-    await waitFor(() => {
-      expect(screen.queryByText(BOT_LINE)).toBeNull();
-    });
-    await user.click(box(who, "Everywhere"));
-    expect(ticked(who, "Everywhere")).toBe("true");
-    expect(screen.queryByText(BOT_LINE)).toBeNull();
-  });
-
-  it("no longer says it after Clear", async () => {
-    const user = mountBesideBot(world());
-    await findListRow("epsilon");
-    await browse(user);
-
-    await user.click(screen.getByRole("button", { name: "Clear" }));
-
-    await showsRows(...WORLD_NAMES);
-    expect(screen.queryByText(BOT_LINE)).toBeNull();
-  });
-
-  it("marks a skill the bot does not use, having another of its name, only while the list is the bot's", async () => {
-    const user = mountBesideBot([
-      skillWithCopy(TEAM_OWNER, "gamma", {
-        places: [releaseBot],
-        name: "review",
-      }),
-      skillWithCopy(TEAM_OWNER, "beta", {
-        places: [WHOLE_ENVIRONMENT],
-        name: "review",
-      }),
-    ]);
-    await screen.findAllByRole("button", { name: /^review/ });
-    expect(screen.queryByText("not in use")).toBeNull();
-
-    await browse(user);
-
-    const marked = await screen.findByText("not in use");
-    const row = marked.closest("button");
-    expect(row?.textContent).toContain("All of Acme");
-    expect(await tooltipOf(marked)).toBe(
-      "Another skill with this name is used instead.",
-    );
-
-    const who = await openFilter(user, "Who gets it");
-    await user.click(box(who, "Everywhere"));
-
-    await waitFor(() => {
-      expect(screen.queryByText("not in use")).toBeNull();
-    });
   });
 });

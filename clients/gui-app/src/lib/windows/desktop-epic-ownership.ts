@@ -45,14 +45,41 @@ export async function releaseDesktopEpicOwnership(
   return desktopWindowsBridge.ownership.release(tabId, admission);
 }
 
+/**
+ * The tasks open in other windows, or `null` when main does not answer for the
+ * account this window asked under.
+ */
+export async function epicsOpenInOtherWindows(): Promise<ReadonlySet<string> | null> {
+  if (desktopWindowsBridge === null) return new Set();
+  const bridge = desktopWindowsBridge;
+  const admission = readAdmission?.();
+  const entries = await bridge.ownership.snapshot(admission);
+  if (
+    entries === null ||
+    bridge !== desktopWindowsBridge ||
+    admission !== readAdmission?.()
+  )
+    return null;
+  return new Set(
+    entries.flatMap(({ windowId, epicId }) =>
+      windowId === bridge.windowId ? [] : [epicId],
+    ),
+  );
+}
+
 export async function releaseDesktopEpicOwnershipForEpic(
   epicId: string,
 ): Promise<void> {
   if (desktopWindowsBridge === null) return;
   const bridge = desktopWindowsBridge;
   const token = readAdmission?.();
-  const entries = await bridge.ownership.snapshot();
-  if (bridge !== desktopWindowsBridge || token !== readAdmission?.()) return;
+  const entries = await bridge.ownership.snapshot(token);
+  if (
+    entries === null ||
+    bridge !== desktopWindowsBridge ||
+    token !== readAdmission?.()
+  )
+    return;
   const { ownership } = bridge;
   await Promise.all(
     entries.flatMap((entry) =>

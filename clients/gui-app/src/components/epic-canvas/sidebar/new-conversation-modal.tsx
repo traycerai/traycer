@@ -276,7 +276,6 @@ import { useProfilePinRemoved } from "@/hooks/providers/use-profile-pin-removed"
 import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
 import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
 import { ComposerStagedSurfaceKeyProvider } from "@/components/composer/composer-staged-sandbox-context";
-import { useSandboxAgentGate } from "@/hooks/sandboxes/use-sandbox-agent-gate";
 import {
   useStagedSendSignInCheck,
   type StagedSendSignInCheck,
@@ -1924,13 +1923,11 @@ function ComputerNewConversationModalBody(
   const {
     hint: agentHint,
     blocked: agentBlocked,
-    refusal: sandboxAgentRefusal,
     sendRefusal,
     stagedSignInCheck,
     checking: stagedCatalogueNotice,
   } = usePlacementAgentGates({
     client: hostClient,
-    hostId: resolvedHostId,
     harnessId,
     modelSlug,
     chipModel,
@@ -2734,10 +2731,6 @@ function ComputerNewConversationModalBody(
         refuseImagePrep(accountChangedNotice);
         return;
       }
-      if (sandboxAgentRefusal !== null) {
-        raiseSendRefusal();
-        return;
-      }
       const editor = editorRef.current;
       if (editor === null) return;
       const editorContent = editor.getJSON();
@@ -3010,9 +3003,7 @@ function ComputerNewConversationModalBody(
       canSubmit,
       epicId,
       raiseHostNotice,
-      raiseSendRefusal,
       resolvedHostId,
-      sandboxAgentRefusal,
       sandboxStaging,
       // The client the by-hash upload dispatches on, and it must be the CURRENT
       // one: the host picker stays live while the upload runs, and bytes put on
@@ -3364,15 +3355,12 @@ function useNewConversationDraftFields(
 /**
  * The placement host's own gates for an agent's first message, as the
  * landing composer's: a managed pack still installing holds the send with
- * its hint, and on a sandbox an agent that cannot run there is refused at
- * Send, with the configuration's Providers, never swapped or held behind a
- * disabled button. A staged sandbox's send (`stagedAhead`) waits for its own
- * agent on the sandbox instead, checked by `stagedSignInCheck`. `sendRefusal`
- * is what Send would be refused for now, by whichever of the two applies.
+ * its hint. A staged sandbox's send (`stagedAhead`) waits for its own agent
+ * on the sandbox instead, checked by `stagedSignInCheck`. `sendRefusal` is
+ * what Send would be refused for now by that check.
  */
 function usePlacementAgentGates(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
-  readonly hostId: string | null;
   readonly harnessId: GuiHarnessId | null;
   readonly modelSlug: string;
   readonly chipModel: string;
@@ -3387,19 +3375,12 @@ function usePlacementAgentGates(input: {
 }): {
   readonly hint: string | null;
   readonly blocked: boolean;
-  readonly refusal: ComposerHostNoticeState | null;
   readonly sendRefusal: ComposerHostNoticeState | null;
   readonly checking: ComposerHostNoticeState | null;
   readonly stagedSignInCheck: StagedSendSignInCheck;
 } {
-  const { client, hostId, harnessId, active, stagedAhead } = input;
+  const { client, harnessId, active, stagedAhead } = input;
   const packGate = useProviderPackGateForClient(client, harnessId, active);
-  const sandboxAgentGate = useSandboxAgentGate({
-    hostId,
-    client,
-    harnessId,
-    active,
-  });
   const stagedSignInCheck = useStagedSendSignInCheck({
     harnessId: input.harnessId,
     modelSlug: input.modelSlug,
@@ -3424,7 +3405,6 @@ function usePlacementAgentGates(input: {
     return {
       hint,
       blocked: hint !== null,
-      refusal: null,
       sendRefusal: stagedCheck,
       stagedSignInCheck,
       checking,
@@ -3434,8 +3414,7 @@ function usePlacementAgentGates(input: {
     hint: packGate.hint ?? accountHint,
     blocked:
       packGate.blocked || !input.defaultAccountReady || input.profileRemoved,
-    refusal: sandboxAgentGate.notice,
-    sendRefusal: sandboxAgentGate.notice,
+    sendRefusal: null,
     stagedSignInCheck,
     checking,
   };

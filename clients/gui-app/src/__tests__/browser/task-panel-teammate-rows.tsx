@@ -143,11 +143,7 @@ const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV13> = [
     threadOf: THEIR_BOT_ID,
   }),
 ];
-const TEAMMATES = teammateTaskBots(
-  CLOUD_ROWS,
-  { heldParentKind: () => null },
-  new Set(),
-);
+const TEAMMATES = teammateTaskBots(CLOUD_ROWS, new Set());
 
 const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();

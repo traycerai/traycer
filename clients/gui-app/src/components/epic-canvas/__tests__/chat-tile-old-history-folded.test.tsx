@@ -105,7 +105,7 @@ function renderChatTileWithFind(registered: { adapters: number }): void {
   );
 }
 
-describe("find in a bot chat drawn as a conversation", () => {
+describe("find in an old chat drawn as a conversation", () => {
   async function openWithFind(
     oldHistory: ChatOldHistory | undefined,
   ): Promise<{ adapters: number }> {
@@ -120,12 +120,24 @@ describe("find in a bot chat drawn as a conversation", () => {
     return registered;
   }
 
-  it.each([
-    ["with nothing sent since", { version: 1, state: "unfolded" } as const],
-    ["once it has folded", FOLDED_AT_NEW_MESSAGE],
-    ["with no old conversation", { version: 1, state: "new" } as const],
-    ["while its history is still pending", undefined],
-  ])("is offered %s", async (_when, oldHistory) => {
+  it.each<{
+    readonly when: string;
+    readonly oldHistory: ChatOldHistory | undefined;
+  }>([
+    {
+      when: "nothing has been sent since, so the old rows are drawn whole",
+      oldHistory: { version: 1, state: "unfolded" },
+    },
+    {
+      when: "the old conversation has folded",
+      oldHistory: FOLDED_AT_NEW_MESSAGE,
+    },
+    {
+      when: "the bot chat has no old conversation",
+      oldHistory: { version: 1, state: "new" },
+    },
+    { when: "history is still pending", oldHistory: undefined },
+  ])("works when $when", async ({ oldHistory }) => {
     const registered = await openWithFind(oldHistory);
 
     expect(registered.adapters).toBeGreaterThan(0);

@@ -121,7 +121,7 @@ export function terminalSessionFixture(
 export function liveSessionReport(
   sessions: HostStatusSessions,
   busy: boolean,
-): SandboxSessionReport {
+): Extract<SandboxSessionReport, { kind: "live" }> {
   return {
     kind: "live",
     count: sessions.agents.length + sessions.terminals.length,
@@ -130,6 +130,7 @@ export function liveSessionReport(
       agents: sessions.agents.length,
       terminals: sessions.terminals.length,
     },
+    shells: 0,
     sessions,
   };
 }

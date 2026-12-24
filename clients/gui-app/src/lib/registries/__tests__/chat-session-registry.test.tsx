@@ -55,10 +55,6 @@ import {
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { NegotiatingChatClient, type WireOpen } from "./negotiating-chat-wire";
 import {
-  installHostDirectoryRows,
-  resetHostDirectoryRows,
-} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
-import {
   CHAT_EXPECTATION_MISMATCH_CODE,
   CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
   openChatWindowedSnapshotSchema,
@@ -1786,8 +1782,8 @@ describe("a tile holding an open expectation follows the line of the peer servin
 
   /**
    * Serves the chat from a machine of the user's own, at the expectation
-   * line: not a sandbox, so a session released by its last tile stays warm in
-   * the registry (`retainWhenIdle`), and no serving peer is asked about it.
+   * line, so no serving peer is asked about it and a session released by its
+   * last tile stays warm in the registry (`retainWhenIdle`).
    * Returns the opens the peer sees.
    */
   function serveFromAMachine(): WireOpen[] {
@@ -1965,24 +1961,6 @@ describe("a tile holding an open expectation follows the line of the peer servin
     expect(checked()).toBe(true);
     expect(opened).toHaveLength(1);
     expect(opened[0]?.session.closed).toBe(false);
-  });
-
-  it("keeps the one session of a sandbox chat it would not keep warm when acceptance marks the expectation checked", async () => {
-    // The registry reads the directory to learn this host is a sandbox.
-    installHostDirectoryRows([ownableTeamSandbox()]);
-    onTestFinished(resetHostDirectoryRows);
-    const { opened, serve, unmount } = await openExpectingTile(undefined);
-    serve("live");
-    await waitFor(() => expect(opened).toHaveLength(1));
-
-    firstFrame(opened[0]);
-
-    expect(checked()).toBe(true);
-    expect(opened).toHaveLength(1);
-    expect(opened[0]?.session.closed).toBe(false);
-    // Released, the session goes at once: it was never held warm.
-    unmount();
-    await waitFor(() => expect(opened[0]?.session.closed).toBe(true));
   });
 
   it("sends no request to a computer below the line for an unchecked expectation: the pinned open is refused first", async () => {
