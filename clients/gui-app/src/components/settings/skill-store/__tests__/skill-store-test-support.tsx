@@ -34,10 +34,7 @@ import {
   PERSONAL_PICK,
   UNRESOLVED_PICK,
 } from "@/lib/settings-environment-pages";
-import {
-  type SkillPlacesKind,
-  type SkillsPick,
-} from "@/lib/skill-store/skills-pick";
+import { type SkillsPick } from "@/lib/skill-store/skills-pick";
 import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
 import { useSkillReviewRequestsStore } from "@/stores/notifications/skill-review-requests-store";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
@@ -656,21 +653,6 @@ export class SkillStoreShell {
     };
   }
 
-  private readonly heldPlaces = new Map<string, Promise<void>>();
-
-  /**
-   * Holds every search for one `kind` of row unanswered until the returned
-   * function is called, while the searches for the other kinds are answered.
-   */
-  holdPlaces(kind: SkillPlacesKind): () => void {
-    const released = Promise.withResolvers<void>();
-    this.heldPlaces.set(kind, released.promise);
-    return () => {
-      this.heldPlaces.delete(kind);
-      released.resolve();
-    };
-  }
-
   private readonly heldVersions = new Map<string, Promise<void>>();
 
   /**
@@ -705,7 +687,6 @@ export class SkillStoreShell {
     }
     this.calls.push({ route, body: fields });
     await this.held.get(route);
-    if (route === "places") await this.heldPlaces.get(String(fields.kind));
     if (route === "version")
       await this.heldVersions.get(String(fields.version));
     const failing =
@@ -1429,54 +1410,9 @@ export function searchBoxText(): string {
   return box.value;
 }
 
-/** The picker's panel, opened from its button, which reads the current pick. */
-export async function openPicker(
-  user: UserEvent,
-  buttonName: string | RegExp,
-): Promise<HTMLElement> {
-  await user.click(await screen.findByRole("button", { name: buttonName }));
-  return screen.findByRole("dialog", { name: "Show skills for" });
-}
-
-/**
- * The picker's button once its panel has closed: a pick closes the panel, and
- * until it has the panel's rows answer to the same names the button does.
- */
-export async function waitForTrigger(
-  name: string | RegExp,
-): Promise<HTMLElement> {
-  await waitFor(() => {
-    expect(
-      screen.queryByRole("dialog", { name: "Show skills for" }),
-    ).toBeNull();
-  });
-  return screen.findByRole("button", { name });
-}
-
-/** A row of the open picker, by the name it starts with. */
-export function pickerRow(panel: HTMLElement, name: string): HTMLElement {
-  return within(panel).getByRole("button", { name: new RegExp(`^${name}`) });
-}
-
 /** What a button or row says, with the spaces its separators are drawn with read as spaces. */
 export function said(element: HTMLElement): string {
   return element.textContent.replaceAll("\u00a0", " ");
-}
-
-/**
- * The open picker's rows by name, top to bottom. A row's name is the first
- * text it draws: a bot's sprite before it has none.
- */
-export function pickerRowNames(panel: HTMLElement): string[] {
-  return within(panel)
-    .getAllByRole("listitem")
-    .map(
-      (item) =>
-        [...item.querySelectorAll("span")].find(
-          (span) =>
-            span.children.length === 0 && span.textContent.trim() !== "",
-        )?.textContent ?? "",
-    );
 }
 
 /**
@@ -1490,31 +1426,6 @@ export function spriteIn(
   return within(root)
     .getByTestId(`bot-mascot-${chatId}`)
     .querySelector('svg[data-slot="bot-mascot"]')?.innerHTML;
-}
-
-/** Opens the picker from the button that reads `current` and picks the row `name`. */
-export async function pickInPicker(
-  user: UserEvent,
-  current: string | RegExp,
-  name: string,
-): Promise<void> {
-  const panel = await openPicker(user, current);
-  await user.click(
-    await within(panel).findByRole("button", {
-      name: new RegExp(`^${name}`),
-    }),
-  );
-}
-
-/** One person's places: Personal and Acme, a task and a bot in Acme, a task in Personal. */
-export function placesInTwoEnvironments(): PlaceRow[] {
-  return [
-    environmentRow(PERSONAL_PLACE),
-    environmentRow(ACME_PLACE),
-    taskRow("task-roadmap", "Roadmap", ACME_PLACE),
-    botRow("task-roadmap", "chat-scribe", "Scribe", ACME_PLACE),
-    taskRow("task-journal", "Journal", PERSONAL_PLACE),
-  ];
 }
 
 /** The opened skill's setting dropdown trigger (`Skill setting`). */

@@ -16,7 +16,6 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  ACME_PLACE,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,

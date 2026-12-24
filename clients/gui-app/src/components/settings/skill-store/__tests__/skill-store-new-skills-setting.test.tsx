@@ -406,8 +406,11 @@ describe("the New skills control on the Settings tab", () => {
     expect(
       await screen.findByText("These settings are no longer available."),
     ).toBeTruthy();
-    // A stored pick cannot mount the page inside an unavailable team.
-    expect(screen.queryByRole("button", { name: "Add skill" })).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Add skill" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
     expect(shell.callsTo("list")).toEqual([]);
     expect(screen.queryByText(/New skills in/)).toBeNull();
     expect(screen.queryByRole("button", { name: /New skills in/ })).toBeNull();
