@@ -25,6 +25,7 @@ import {
   mountSkillsPage,
   mountSkillsPageWithHandlers,
   openMoreMenu,
+  openSettingsTab,
   rowUnderDeleted,
   tooltipOf,
   traycerSkill,
@@ -33,6 +34,7 @@ import {
   type ListedSkill,
 } from "./skill-store-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
+import { importedRepository } from "./skill-repository-world";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -313,6 +315,21 @@ describe("the Skills page for a viewer of the team", () => {
   });
 });
 
+describe("the count of a partly imported repository, for a viewer", () => {
+  it("is plain words, and no way into Add skill", async () => {
+    const shell = shellOf(notes({}));
+    shell.repositories = [importedRepository()];
+    mountSkillsPage(shell, "team", "viewer");
+
+    await openSettingsTab();
+
+    expect(await screen.findByText("12 of 40 skills")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "12 of 40 skills" }),
+    ).toBeNull();
+  });
+});
+
 describe("where a viewer's seat locks nothing", () => {
   it("leaves a team's skill open in the viewer's Personal", async () => {
     mountSkillsPage(shellOf(notes({})), "personal", "viewer");
@@ -365,6 +382,21 @@ describe("where a viewer's seat locks nothing", () => {
     expect(shell.writes()).toEqual([
       { kind: "delete", skillId: "notes", base: "v2", reason: "Removed" },
     ]);
+  });
+
+  it("leaves a team open that the list could not place, which it gives as a viewer's without a handle", async () => {
+    mountSkillsPageWithHandlers(shellOf(notes({})), "team", "editor", {
+      "environment.list": () => ({
+        environments: environmentsWithSeat("viewer").environments.map(
+          (environment) => ({ ...environment, providerHandle: null }),
+        ),
+      }),
+    });
+    const user = userEvent.setup();
+
+    await addSkillComesOn();
+
+    expect(isOpen(appliesToOf(await openSkill(user, "notes")))).toBe(true);
   });
 
   it("lifts the lock once the list of environments cannot be read again", async () => {

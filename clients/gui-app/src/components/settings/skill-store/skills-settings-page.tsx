@@ -125,9 +125,12 @@ function EnvironmentSkillsPage(props: {
         canAdd={descriptor?.environmentId === environmentId}
         // Not `useCanEditConfiguration`, which is also false in a person's own
         // Personal while the app's window runs on a team's computer.
+        // A team the list could not place reads as a viewer's too, without a
+        // handle: nobody is locked for that.
         viewsOnly={
           descriptor !== undefined &&
           !environments.isError &&
+          descriptor.providerHandle !== null &&
           configurationRoleOf(descriptor) === "viewer"
         }
       />

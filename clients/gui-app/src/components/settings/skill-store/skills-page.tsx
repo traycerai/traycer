@@ -270,7 +270,7 @@ export function SkillsPage(props: {
               onShowTraycerSkills={() =>
                 showList({ ...NO_TICKS, source: new Set([TRAYCER_SOURCE]) })
               }
-              onImportMore={addSkill.openAddSkill}
+              onImportMore={canAdd ? addSkill.openAddSkill : null}
             />
           </TabsContent>
         </Tabs>

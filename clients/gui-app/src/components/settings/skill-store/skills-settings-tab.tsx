@@ -68,7 +68,7 @@ export function SkillsSettingsTab(
 interface SkillsSettingsActions {
   readonly onShowTraycerSkills: () => void;
   /** Opens Add skill on a repository, by its link. */
-  readonly onImportMore: (repositoryLink: string) => void;
+  readonly onImportMore: ((repositoryLink: string) => void) | null;
 }
 
 function SkillsSettings(

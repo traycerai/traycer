@@ -36,9 +36,10 @@ export function SkillRepositoriesSettings(props: {
   readonly environmentId: string;
   readonly list: SkillList;
   readonly repositories: readonly SkillRepository[];
-  readonly onImportMore: (repositoryLink: string) => void;
+  /** Null while the person may not add a skill. */
+  readonly onImportMore: ((repositoryLink: string) => void) | null;
 }): ReactNode {
-  const { list } = props;
+  const { list, onImportMore } = props;
   return (
     <SettingsGroup
       group={SKILLS.definitions.repositories}
@@ -55,7 +56,11 @@ export function SkillRepositoriesSettings(props: {
           reviewer={list.reviewer}
           followed={isFollowed(repository, props.repositories)}
           takesNewSkills={list.newSkillsIn?.sourceId === repository.sourceId}
-          onImportMore={() => props.onImportMore(repositoryLink(repository))}
+          onImportMore={
+            onImportMore === null
+              ? null
+              : () => onImportMore(repositoryLink(repository))
+          }
         />
       ))}
     </SettingsGroup>
@@ -69,7 +74,7 @@ function RepositoryRow(props: {
   /** By this row, or by another one beside an earlier import. */
   readonly followed: boolean;
   readonly takesNewSkills: boolean;
-  readonly onImportMore: () => void;
+  readonly onImportMore: (() => void) | null;
 }): ReactNode {
   const { repository } = props;
   // A tag or a commit never changes, so there is nothing to ask of it.
@@ -110,22 +115,25 @@ function RepositoryRow(props: {
 function SkillCount(props: {
   readonly repository: SkillRepository;
   readonly followed: boolean;
-  readonly onImportMore: () => void;
+  readonly onImportMore: (() => void) | null;
 }): ReactNode {
   const { skills, skillsHeld } = props.repository;
   const here = skills.length;
-  if (!props.followed && skillsHeld !== null && skillsHeld > here)
-    return (
-      <Button
-        type="button"
-        variant="link"
-        size="inline"
-        onClick={props.onImportMore}
-      >
-        {here} of {skillsHeld} skills
-      </Button>
-    );
-  return <span>{here === 1 ? "1 skill" : `${String(here)} skills`}</span>;
+  if (props.followed || skillsHeld === null || skillsHeld <= here)
+    return <span>{here === 1 ? "1 skill" : `${String(here)} skills`}</span>;
+  const some = `${String(here)} of ${String(skillsHeld)} skills`;
+  return props.onImportMore === null ? (
+    <span>{some}</span>
+  ) : (
+    <Button
+      type="button"
+      variant="link"
+      size="inline"
+      onClick={props.onImportMore}
+    >
+      {some}
+    </Button>
+  );
 }
 
 /** When it was last checked, or why that failed, and what Traycer may not do there. */
