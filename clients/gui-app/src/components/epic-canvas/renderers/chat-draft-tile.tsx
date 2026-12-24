@@ -276,12 +276,12 @@ export function ChatDraftTile(props: TileProps) {
   const { id } = props.node;
   const draft = useChatDrafts((s) => s.get(id));
   const showsSent = useInitialChatHandoffStore((s) => s.sentDrafts.has(id));
-  const [failed, setFailed] = useState(false);
+  const [problem, setProblem] = useState<"missing" | "unreadable" | null>(null);
   const load = useCallback(() => {
     if (!userId) return;
     void readChatDraft(userId, id)
-      .then((value) => setFailed(!value))
-      .catch(() => setFailed(true));
+      .then((value) => setProblem(value ? null : "missing"))
+      .catch(() => setProblem("unreadable"));
   }, [id, userId]);
   useEffect(load, [load]);
   if (
@@ -292,14 +292,7 @@ export function ChatDraftTile(props: TileProps) {
   ) {
     return (
       <div className="p-4">
-        {failed || !userId ? (
-          <>
-            This local draft isn't available for this account.{" "}
-            <Button onClick={load}>Retry</Button>
-          </>
-        ) : (
-          "Opening draft…"
-        )}
+        <UnopenedDraft problem={problem} retry={load} />
       </div>
     );
   }
@@ -317,6 +310,24 @@ export function ChatDraftTile(props: TileProps) {
     );
   }
   return <ConfirmedDraft draft={draft} chatId={destination} />;
+}
+
+function UnopenedDraft({
+  problem,
+  retry,
+}: {
+  problem: "missing" | "unreadable" | null;
+  retry: () => void;
+}) {
+  if (problem === "missing")
+    return "This draft is no longer saved on this device. Close this tab.";
+  if (problem === "unreadable")
+    return (
+      <>
+        Couldn't open this draft. <Button onClick={retry}>Retry</Button>
+      </>
+    );
+  return "Opening draft…";
 }
 
 /** Turns a sent draft's tab into its chat, or stops drawing it as sent when it cannot. */

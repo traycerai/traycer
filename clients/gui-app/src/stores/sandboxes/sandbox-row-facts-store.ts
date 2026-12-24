@@ -7,6 +7,10 @@ export interface SandboxRowFacts {
   readonly awake: boolean;
   /** Its host's live report counts no session. */
   readonly nothingRunning: boolean;
+  /** One of its dialogs is open. */
+  readonly dialogOpen: boolean;
+  /** Something the person sent from it has not settled. */
+  readonly inFlight: boolean;
 }
 
 /** By sandbox id. One list owns it: its rows write, the page around them reads. */
@@ -14,26 +18,59 @@ export type SandboxRowFactsStore = StoreApi<
   ReadonlyMap<string, SandboxRowFacts>
 >;
 
+const NOTHING_KNOWN: SandboxRowFacts = {
+  awake: false,
+  nothingRunning: false,
+  dialogOpen: false,
+  inFlight: false,
+};
+
 export function createSandboxRowFactsStore(): SandboxRowFactsStore {
   return createStore<ReadonlyMap<string, SandboxRowFacts>>(() => new Map());
 }
 
-/** Publishes a row's facts while it is mounted. */
-export function usePublishSandboxRowFacts(
+function publish(
   store: SandboxRowFactsStore,
   sandboxId: string,
-  { awake, nothingRunning }: SandboxRowFacts,
+  facts: Partial<SandboxRowFacts>,
+): void {
+  store.setState(
+    (rows) =>
+      new Map(rows).set(sandboxId, {
+        ...(rows.get(sandboxId) ?? NOTHING_KNOWN),
+        ...facts,
+      }),
+    true,
+  );
+}
+
+/** Publishes what a row reads of its sandbox, and forgets the row once it goes. */
+export function usePublishSandboxRowReads(
+  store: SandboxRowFactsStore,
+  sandboxId: string,
+  { awake, nothingRunning }: Pick<SandboxRowFacts, "awake" | "nothingRunning">,
 ): void {
   useLayoutEffect(() => {
-    store.setState(
-      (rows) => new Map(rows).set(sandboxId, { awake, nothingRunning }),
-      true,
-    );
-    return () =>
+    publish(store, sandboxId, { awake, nothingRunning });
+  }, [store, sandboxId, awake, nothingRunning]);
+  useLayoutEffect(
+    () => () =>
       store.setState((rows) => {
         const rest = new Map(rows);
         rest.delete(sandboxId);
         return rest;
-      }, true);
-  }, [store, sandboxId, awake, nothingRunning]);
+      }, true),
+    [store, sandboxId],
+  );
+}
+
+/** Publishes what the person is doing on a row, from whichever actions it draws. */
+export function usePublishSandboxRowUse(
+  store: SandboxRowFactsStore,
+  sandboxId: string,
+  { dialogOpen, inFlight }: Pick<SandboxRowFacts, "dialogOpen" | "inFlight">,
+): void {
+  useLayoutEffect(() => {
+    publish(store, sandboxId, { dialogOpen, inFlight });
+  }, [store, sandboxId, dialogOpen, inFlight]);
 }

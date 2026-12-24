@@ -31,6 +31,7 @@ import { usePanePortalContainer } from "@/components/epic-tabs/pane-visibility-c
 import type { HostRpcRegistry } from "@/lib/host";
 import { useEpicCommentThreadsForClient } from "@/hooks/comments/use-epic-comment-threads";
 import { resolveArtifactCommentThreads } from "@/hooks/comments/use-lane-comment-threads";
+import { useThreadsWithPending } from "@/hooks/comments/use-threads-with-pending";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { CommentContent } from "./comment-content-renderer";
 
@@ -143,21 +144,22 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
     // required so no call site can silently omit the lane's liveness.
     options: { enabled: false, laneDroppedAt },
   });
-  const threadsById = useMemo(() => {
-    const map = new Map<string, CommentThreadWire>();
-    const { threads } = resolveArtifactCommentThreads({
-      laneThreads,
-      laneDroppedAt,
-      pollThreads:
-        threadsQuery.data === undefined ? null : threadsQuery.data.threads,
-      pollRequestedAt: threadsQuery.data?.requestedAt ?? null,
-    });
-    if (threads === null) return map;
-    for (const thread of threads) {
-      map.set(thread.threadId, thread);
-    }
-    return map;
-  }, [laneDroppedAt, laneThreads, threadsQuery.data]);
+  const resolved = useMemo(
+    () =>
+      resolveArtifactCommentThreads({
+        laneThreads,
+        laneDroppedAt,
+        pollThreads:
+          threadsQuery.data === undefined ? null : threadsQuery.data.threads,
+        pollRequestedAt: threadsQuery.data?.requestedAt ?? null,
+      }).threads,
+    [laneDroppedAt, laneThreads, threadsQuery.data],
+  );
+  const threads = useThreadsWithPending(epicId, artifactId, resolved);
+  const threadsById = useMemo(
+    () => new Map(threads?.map((thread) => [thread.threadId, thread])),
+    [threads],
+  );
 
   const cancelTimers = useCallback(() => {
     if (showTimerRef.current !== null) {

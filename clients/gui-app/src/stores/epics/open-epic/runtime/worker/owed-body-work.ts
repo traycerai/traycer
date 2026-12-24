@@ -14,7 +14,11 @@ import type {
   ServedBlock,
 } from "@/lib/editor/place-uncovered-body-changes";
 import type { ServedBody } from "./served-body";
-import type { ArrivedEdits, SessionRecords } from "../session-records";
+import type {
+  ArrivedEdits,
+  SessionRecords,
+  UnansweredDeletes,
+} from "../session-records";
 import {
   OwnBodyEdits,
   type OwnEditId,
@@ -455,7 +459,7 @@ interface PlacementTarget {
   readonly attempt?: BodyCarryAttempt | undefined;
   readonly served?: ServedBody | undefined;
   /** Undefined where the server said which edits of the source arrived. */
-  readonly takenBack?: Y.Snapshot["ds"] | undefined;
+  readonly unanswered?: UnansweredDeletes | undefined;
   readonly readSource: ReadSnapshot;
   readonly raw: Uint8Array | undefined;
   readonly authority: Y.Snapshot | null;
@@ -467,11 +471,8 @@ export interface BodyReplayBlocks {
   readonly translated: Map<string, BodyBlockTarget>;
   readonly served: ServedBlock | undefined;
   readonly client: number | undefined;
-  /**
-   * What the writer typed and deleted again, where the server does not say
-   * which of their edits arrived. It is not typed again.
-   */
-  readonly takenBack: Y.Snapshot["ds"] | undefined;
+  /** Undefined where the server said which of the writer's edits arrived. */
+  readonly unanswered: UnansweredDeletes | undefined;
 }
 
 type Translate = (
@@ -1527,7 +1528,7 @@ export class OwedBodyWork {
             }),
             translated,
             ...servedBlocks(plan.target.served),
-            takenBack: plan.target.takenBack,
+            unanswered: plan.target.unanswered,
           },
         );
         if (result.kind === "unplaced") return false;

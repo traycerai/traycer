@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import { useFixSandboxSetup } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
 import { useSandboxSetupVersionAction } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
 import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { SandboxSetupTab } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
@@ -24,7 +25,11 @@ import {
   SandboxSetupBuilds,
   type UseSetupBuildInput,
 } from "./sandbox-setup-builds";
-import { SandboxSetupError } from "./sandbox-setup-cards";
+import {
+  SandboxSetupError,
+  SandboxSetupReadFailed,
+} from "./sandbox-setup-cards";
+import { SandboxSetupLogDialog } from "./sandbox-setup-log-dialog";
 import type { PlatformSetupSettings } from "./sandbox-setup-platforms";
 import { SandboxSetupProposalCard } from "./sandbox-setup-proposal-card";
 import { SandboxSetupRepositories } from "./sandbox-setup-repositories";
@@ -45,9 +50,8 @@ interface SetupSettingsProps {
 type SettingsReviewEntry = SandboxSetupSettings["waiting"][number];
 
 export function SandboxSetupSettingsSection(props: SetupSettingsProps) {
-  const { platforms, failed } = props.setup;
-  if (platforms.length === 0)
-    return failed ? <SandboxSetupError operation="load" /> : null;
+  if (props.setup.platforms.length === 0)
+    return <SetupReadError setup={props.setup} />;
   return <SetupSettingsBody {...props} />;
 }
 
@@ -58,6 +62,14 @@ function SetupSettingsBody(props: SetupSettingsProps) {
     (SetupSelection & { readonly entry: SettingsReviewEntry }) | null
   >(null);
   const { rebuild, useBuild } = useSandboxSetupBuildActions(environmentId);
+  // The open log and the fix are held here, not in a row: the row they were
+  // pressed in can change or go. The log stays open, and the fix's task still
+  // opens once its log is ready.
+  const [openLogBuildId, setOpenLogBuildId] = useState<string | null>(null);
+  const fix = useFixSandboxSetup({
+    environmentId,
+    beforeFixOpen: props.beforeFixOpen,
+  });
   const now = useNowMs(30_000, true);
   const reviewedPlatform = editableSetup(platforms, review);
   if (review !== null && reviewedPlatform === undefined) setReview(null);
@@ -69,7 +81,7 @@ function SetupSettingsBody(props: SetupSettingsProps) {
       <SetupIntro
         canEdit={platforms.some(({ settings }) => settings.canEdit)}
       />
-      {setup.failed ? <SandboxSetupError operation="load" /> : null}
+      <SetupReadError setup={setup} />
       <SettingsWaiting platforms={platforms} onReview={setReview} />
       <SandboxSetupScriptBox
         setup={setup}
@@ -88,9 +100,13 @@ function SetupSettingsBody(props: SetupSettingsProps) {
         }}
         onNewTask={props.onNewTask}
       />
-      <SandboxSetupRepositories platforms={platforms} />
-      <SandboxSetupBuilds
+      <SandboxSetupRepositories
         environmentId={environmentId}
+        setup={setup}
+        fix={fix}
+        onOpenLog={setOpenLogBuildId}
+      />
+      <SandboxSetupBuilds
         platforms={platforms}
         now={now}
         useBuild={{
@@ -100,8 +116,16 @@ function SetupSettingsBody(props: SetupSettingsProps) {
             : null,
           failed: useBuild.isError,
         }}
-        beforeFixOpen={props.beforeFixOpen}
+        fix={fix}
+        onOpenLog={setOpenLogBuildId}
       />
+      {openLogBuildId === null ? null : (
+        <SandboxSetupLogDialog
+          environmentId={environmentId}
+          buildId={openLogBuildId}
+          onClose={() => setOpenLogBuildId(null)}
+        />
+      )}
       {review === null || reviewedPlatform === undefined ? null : (
         <SettingsReview
           target={reviewedPlatform.target}
@@ -111,6 +135,16 @@ function SetupSettingsBody(props: SetupSettingsProps) {
         />
       )}
     </section>
+  );
+}
+
+function SetupReadError(props: { readonly setup: SandboxSetupTab }) {
+  const { failedReads } = props.setup;
+  return failedReads === null ? null : (
+    <SandboxSetupReadFailed
+      retrying={failedReads.retrying}
+      onRetry={failedReads.retry}
+    />
   );
 }
 

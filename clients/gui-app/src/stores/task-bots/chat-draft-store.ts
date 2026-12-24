@@ -408,10 +408,12 @@ export function awaitsHandOver(draft: ChatDraft): boolean {
 
 /** Reconcile only the account and window whose layout just finished loading.
  * A task transferred to a sibling window can still carry this window's id.
+ * `openIds` answers `null` once that layout is no longer the one read: every
+ * draft not judged yet is then kept.
  * Returns the closed drafts whose later text their chats are still owed. */
 export async function sweepClosedChatDrafts(
   userId: string,
-  openIds: ReadonlySet<string> | (() => ReadonlySet<string>),
+  openIds: ReadonlySet<string> | (() => ReadonlySet<string> | null),
 ): Promise<ReadonlyArray<ChatDraft>> {
   const desktop = getDesktopEpicOwnershipBridge();
   const windowId = desktop?.windowId ?? browserTabId();
@@ -434,6 +436,7 @@ export async function sweepClosedChatDrafts(
         if (!entry) return;
         const draft = entry.value as ChatDraft;
         const liveOpenIds = typeof openIds === "function" ? openIds() : openIds;
+        if (liveOpenIds === null) return;
         if (liveOpenIds.has(draft.id) || openedDuringSweep.has(draft.id)) {
           if (draft.windowId !== windowId) entry.update({ ...draft, windowId });
         } else if (

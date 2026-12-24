@@ -29,6 +29,9 @@ import { createPageQueryClient } from "./page-query-client";
  * `skill-000` changed last and `skill-299` first, so the table starts in that
  * order; the first half are on the environment and the rest on one task.
  * `?group=who` starts it under headings.
+ *
+ * A `skills-change` event changes the list while it is looked at, as others
+ * do: `detail` is a `SkillsChange`.
  */
 
 const NOW = Date.now();
@@ -43,33 +46,67 @@ const ENVIRONMENT = {
 const GROUPED =
   new URLSearchParams(window.location.search).get("group") === "who";
 
-const SKILLS: SkillList = skillListSchema.parse({
-  reviewer: true,
-  newSkillsMode: "self_evolving",
-  skills: Array.from({ length: SKILL_COUNT }, (_, index) => {
-    const name = `skill-${String(index).padStart(3, "0")}`;
-    return {
-      skillId: name,
-      owner: { kind: "team", name: "Acme", environmentId: null },
-      mode: "self_evolving",
-      reviewer: true,
-      shared: `${name}-v1`,
-      inUse: {
-        version: `${name}-v1`,
-        name,
-        description: "Sort the incoming reports.",
-        places: [
-          index < SKILL_COUNT / 2
-            ? { kind: "environment" }
-            : { kind: "factory", taskId: "task-release", name: "Release" },
-        ],
-        changedAt: NOW - index * MINUTE,
-        by: null,
-      },
-      waiting: [],
-    };
-  }),
-});
+/** Changed `age` minutes ago, on the environment or on one task. */
+function skillChanged(name: string, age: number, everywhere: boolean) {
+  return {
+    skillId: name,
+    owner: { kind: "team", name: "Acme", environmentId: null },
+    mode: "self_evolving",
+    reviewer: true,
+    shared: `${name}-v1`,
+    inUse: {
+      version: `${name}-v1`,
+      name,
+      description: "Sort the incoming reports.",
+      places: [
+        everywhere
+          ? { kind: "environment" }
+          : { kind: "factory", taskId: "task-release", name: "Release" },
+      ],
+      changedAt: NOW - age * MINUTE,
+      by: null,
+    },
+    waiting: [],
+  };
+}
+
+const SKILLS = Array.from({ length: SKILL_COUNT }, (_, index) =>
+  skillChanged(
+    `skill-${String(index).padStart(3, "0")}`,
+    index,
+    index < SKILL_COUNT / 2,
+  ),
+);
+
+interface SkillsChange {
+  /** How many new skills come in on top. */
+  readonly added: number;
+  /** How many of the oldest go. */
+  readonly dropped: number;
+  /** Skills changed just now, which puts them on top. */
+  readonly changed: readonly string[];
+}
+
+function changedSkills({ added, dropped, changed }: SkillsChange) {
+  return [
+    ...Array.from({ length: added }, (_, index) =>
+      skillChanged(`newer-${index}`, -2 - index, true),
+    ),
+    ...SKILLS.slice(0, SKILL_COUNT - dropped).map((skill, index) =>
+      changed.includes(skill.skillId)
+        ? skillChanged(skill.skillId, -1, index < SKILL_COUNT / 2)
+        : skill,
+    ),
+  ];
+}
+
+function skillList(skills: typeof SKILLS): SkillList {
+  return skillListSchema.parse({
+    reviewer: true,
+    newSkillsMode: "self_evolving",
+    skills,
+  });
+}
 
 function noop(): void {
   // The table is only looked through.
@@ -77,7 +114,7 @@ function noop(): void {
 
 const SKILL_LIST_QUERY = queryOptions({
   queryKey: ["skill-table-long"],
-  queryFn: () => Promise.resolve<SkillList | null>(SKILLS),
+  queryFn: () => Promise.resolve<SkillList | null>(skillList(SKILLS)),
   staleTime: Infinity,
 });
 
@@ -132,5 +169,13 @@ export function Page(): ReactNode {
     </TestRouterProvider>
   );
 }
+
+window.addEventListener("skills-change", (event) => {
+  if (!(event instanceof CustomEvent)) return;
+  queryClient.setQueryData(
+    SKILL_LIST_QUERY.queryKey,
+    skillList(changedSkills(event.detail as SkillsChange)),
+  );
+});
 
 mountFixturePage(Page);

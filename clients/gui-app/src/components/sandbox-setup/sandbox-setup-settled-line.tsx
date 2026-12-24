@@ -20,7 +20,7 @@ export function SandboxSetupSettledLine(props: {
     <OutcomeLine
       {...outcomes[props.outcome]}
       verdictKind="words"
-      subject={sandboxSetupRepositoryWords(props.repositories)}
+      subject={sandboxSetupRepositoryWords(props.repositories, [])}
       mono={false}
       at={null}
       details={props.details}

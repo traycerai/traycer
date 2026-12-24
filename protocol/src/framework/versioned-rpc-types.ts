@@ -480,6 +480,26 @@ export const RPC_ERROR_CODES = [
   // lets it through. The cloud's own code, passed through. Additive, as
   // above: an older peer narrows it to RPC_ERROR and keeps the status.
   "CHAT_PARENT_PRIVATE",
+  // ─── A comment create (`epic.createCommentThread`) ─────────────────────
+  //
+  // The call saved no comment on any of them. Additive, as above.
+  //
+  // The board is no longer the one `insert.servedSha256` names (409).
+  "E_COMMENT_BOARD_STALE",
+  // The server that took the call, a computer or Traycer cloud, cannot write
+  // the board's file (409). Sending again to it is refused again.
+  "E_COMMENT_BOARD_UNAVAILABLE",
+  // The board already uses the element id to insert, on another element (409).
+  "E_COMMENT_TID_COLLISION",
+  // `ids.threadId` belongs to another comment (409).
+  "E_COMMENT_THREAD_ID_TAKEN",
+  // The comment these ids name was saved earlier and deleted since (409). The
+  // save did succeed, so a client drops its copy rather than show a failure.
+  "E_COMMENT_CREATED_THEN_DELETED",
+  // The artifact holds as many threads as it can (409).
+  "E_COMMENT_ARTIFACT_FULL",
+  // The quoted selection is over the size a thread can store (400).
+  "E_COMMENT_QUOTE_TOO_LONG",
 ] as const;
 
 export type RpcErrorCode = (typeof RPC_ERROR_CODES)[number];

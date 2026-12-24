@@ -4,175 +4,234 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import { RowsNearScreen } from "../rows-near-screen";
 
-/** What the observer of one block of rows tells it: whether it is near, and how wide it is. */
-type Tell = (near: boolean, width: number) => void;
+const ROW_PX = 50;
+const PANE_PX = 500;
+const SKILLS = Array.from({ length: 200 }, (_, index) => `skill-${index}`);
 
-let blocks: Tell[] = [];
+let scrolled = 0;
+let width = 800;
+/** The empty spaces' observers, as the browser calls them. */
+let spaces = new Set<() => void>();
 
-class ObserverStandIn implements IntersectionObserver {
+class SpaceObserver implements IntersectionObserver {
   readonly root = null;
   readonly rootMargin = "";
   readonly scrollMargin = "";
   readonly thresholds = [];
+  private readonly tell: () => void;
 
-  constructor(private readonly callback: IntersectionObserverCallback) {}
+  constructor(callback: IntersectionObserverCallback) {
+    this.tell = () => callback([], this);
+  }
 
   observe(): void {
-    blocks.push((near, width) => {
-      this.callback(
-        [
-          {
-            isIntersecting: near,
-            boundingClientRect: new DOMRect(0, 0, width),
-          } as IntersectionObserverEntry,
-        ],
-        this,
-      );
-    });
+    spaces.add(this.tell);
+  }
+
+  disconnect(): void {
+    spaces.delete(this.tell);
   }
 
   unobserve(): void {}
-  disconnect(): void {}
   takeRecords(): IntersectionObserverEntry[] {
     return [];
   }
 }
 
+/** A pane of ten rows over a list that starts at its top. */
+function boxOnPage(this: Element): DOMRect {
+  if (this.matches("[data-settings-panel-pane]"))
+    return new DOMRect(0, 0, width, PANE_PX);
+  if (this.matches("button")) return new DOMRect(0, 0, width, ROW_PX);
+  return new DOMRect(0, -scrolled, width, 0);
+}
+
 beforeEach(() => {
-  blocks = [];
-  vi.stubGlobal("IntersectionObserver", ObserverStandIn);
+  vi.useFakeTimers({
+    toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+  });
+  scrolled = 0;
+  width = 800;
+  spaces = new Set();
+  vi.stubGlobal("IntersectionObserver", SpaceObserver);
   vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    boxOnPage,
+  );
 });
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-function rowsNamed(names: readonly string[]) {
-  return names.map((name) => (
-    <button key={name} type="button">
-      {name}
-    </button>
-  ));
-}
-
-const SKILLS = Array.from({ length: 120 }, (_, index) => `skill-${index}`);
-
-function drawn(): readonly HTMLElement[] {
-  return screen.queryAllByRole("button");
-}
-
-/** A block's box gets a size of the browser's. */
-function resize(box: Element, width: number, height: number): void {
-  vi.spyOn(box, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, width, height),
+function table(names: readonly string[], always: number) {
+  return (
+    <div data-settings-panel-pane="">
+      <div role="table">
+        <RowsNearScreen
+          always={always}
+          rows={names.map((name) => (
+            <button key={name} type="button">
+              {name}
+            </button>
+          ))}
+        />
+      </div>
+    </div>
   );
-  act(() => DeliverableResizeObserver.deliver());
 }
 
-function boxOf(container: HTMLElement, block: number): HTMLElement {
-  const box = container.children[block];
-  if (!(box instanceof HTMLElement)) throw new Error(`no block ${block}`);
-  return box;
+/** The two frames in which the browser holds the reader's place. */
+function letThePlaceBeHeld(): void {
+  act(() => {
+    vi.advanceTimersToNextFrame();
+    vi.advanceTimersToNextFrame();
+  });
 }
 
-/** The table's second block of rows: its box, the names in it, and how to tell it where it is. */
-function secondBlock(container: HTMLElement) {
-  const box = boxOf(container, 1);
-  const names = [...box.children].map((row) => row.textContent);
-  return {
-    box,
-    names,
-    tell: (near: boolean, width: number) => act(() => blocks[1](near, width)),
-  };
+function scrollTo(row: number): void {
+  letThePlaceBeHeld();
+  scrolled = row * ROW_PX;
+  act(() => [...spaces].forEach((tell) => tell()));
+}
+
+function names(): readonly string[] {
+  return screen.queryAllByRole("button").map((row) => row.textContent);
+}
+
+/** Every row and space of the list, from the top down: a name, or the space's height. */
+function onPage(container: HTMLElement): readonly string[] {
+  const list = container.querySelector("[role=table] > div");
+  return [...(list?.children ?? [])].map((child) =>
+    child instanceof HTMLElement && child.matches("div")
+      ? child.style.height
+      : child.textContent,
+  );
 }
 
 describe("a long table's rows", () => {
-  it("are all drawn near the top, and a block told it is away empties, keeping its height, until it is near again", () => {
-    const { container } = render(
-      <RowsNearScreen always={-1} rows={rowsNamed(SKILLS)} />,
-    );
-    expect(drawn()).toHaveLength(SKILLS.length);
-    const { box, names, tell } = secondBlock(container);
+  it("are drawn near the screen, with a space as high as the others above and below", () => {
+    const { container } = render(table(SKILLS, -1));
+    expect(names().at(0)).toBe("skill-0");
+    expect(names().length).toBeLessThan(60);
 
-    resize(box, 800, 2500);
-    tell(false, 800);
+    scrollTo(100);
 
-    expect(drawn().map((row) => row.textContent)).toEqual(
-      SKILLS.filter((name) => !names.includes(name)),
-    );
-    expect(box.style.height).toBe("2500px");
-
-    tell(true, 800);
-
-    expect(drawn()).toHaveLength(SKILLS.length);
-    expect(box.style.height).toBe("");
+    const page = onPage(container);
+    expect(page.at(0)).toBe(`${80 * ROW_PX}px`);
+    expect(page.slice(1, -1)).toEqual(SKILLS.slice(80, 130));
+    expect(page.at(-1)).toBe(`${70 * ROW_PX}px`);
   });
 
-  it("take the height the drawn rows have at the list's width, where they were never drawn", () => {
+  it("stay the same elements, the keyboard's among them, as others come in above and go below", () => {
+    const { rerender } = render(table(SKILLS, -1));
+    scrollTo(100);
+    const before = screen.getAllByRole("button");
+    act(() => before[20].focus());
+
+    rerender(table(["new-a", "new-b", "new-c", ...SKILLS.slice(0, 196)], -1));
+
+    const after = new Set(screen.getAllByRole("button"));
+    expect(before.filter((row) => !after.has(row))).toEqual([]);
+    expect(document.activeElement).toBe(before[20]);
+  });
+
+  it("go on as the same element, with the keyboard, when one moves to the top while the table's top is in view", () => {
+    const { rerender } = render(table(SKILLS, -1));
+    letThePlaceBeHeld();
+    const row = screen.getByRole("button", { name: "skill-5" });
+    act(() => row.focus());
+
+    rerender(
+      table(["skill-5", ...SKILLS.filter((name) => name !== "skill-5")], -1),
+    );
+    letThePlaceBeHeld();
+
+    expect(names().slice(0, 3)).toEqual(["skill-5", "skill-0", "skill-1"]);
+    expect(document.activeElement).toBe(row);
+  });
+
+  it("leave one behind that moves to the top while the reader is further down, also the keyboard's", () => {
+    const { rerender } = render(table(SKILLS, -1));
+    scrollTo(100);
+    const before = screen.getAllByRole("button");
+    const row = screen.getByRole("button", { name: "skill-103" });
+    act(() => row.focus());
+
+    rerender(
+      table(
+        ["skill-103", ...SKILLS.filter((name) => name !== "skill-103")],
+        -1,
+      ),
+    );
+
+    const after = new Set(screen.getAllByRole("button"));
+    expect(before.filter((other) => !after.has(other))).toEqual([row]);
+  });
+
+  it("do not pile up while the list is scrolled and only its size is told of", () => {
+    render(table(SKILLS, -1));
+    letThePlaceBeHeld();
+
+    for (let row = 10; row <= 150; row += 10) {
+      scrolled = row * ROW_PX;
+      width += 1;
+      act(() => DeliverableResizeObserver.deliver());
+    }
+
+    expect(names()).toEqual(SKILLS.slice(130, 180));
+  });
+
+  it("stand between two spaces when the keyboard's is far from the screen", () => {
+    const { container } = render(table(SKILLS, -1));
+    act(() => screen.getByRole("button", { name: "skill-3" }).focus());
+
+    scrollTo(100);
+
+    expect(onPage(container).slice(0, 6)).toEqual([
+      `${2 * ROW_PX}px`,
+      "skill-2",
+      "skill-3",
+      "skill-4",
+      `${75 * ROW_PX}px`,
+      "skill-80",
+    ]);
+  });
+
+  it("include one that must be drawn, as a row just added is", () => {
+    render(table(SKILLS, 150));
+
+    expect(names()).toContain("skill-150");
+    expect(names()).not.toContain("skill-149");
+  });
+
+  it("are measured again when the page changes its width, with nothing scrolled", () => {
+    const { container } = render(table(SKILLS, -1));
+    const drawn = names().length;
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
       function (this: Element) {
-        // Only the first block is near when the list opens.
-        return new DOMRect(0, this.previousElementSibling === null ? 0 : 5000);
+        return this.matches("button")
+          ? new DOMRect(0, 0, 400, 80)
+          : boxOnPage.call(this);
       },
     );
-    const { container } = render(
-      <RowsNearScreen always={-1} rows={rowsNamed(SKILLS)} />,
-    );
-    const drawnFirst = boxOf(container, 0);
-    const rowsDrawn = drawnFirst.childElementCount;
-    const neverDrawn = boxOf(container, 1);
+    width = 400;
 
-    resize(drawnFirst, 800, rowsDrawn * 50);
-    expect(neverDrawn.style.height).toBe(`${25 * 50}px`);
+    act(() => DeliverableResizeObserver.deliver());
 
-    // Narrower, with nothing scrolled.
-    resize(drawnFirst, 400, rowsDrawn * 65);
-    expect(neverDrawn.style.height).toBe(`${25 * 65}px`);
+    expect(onPage(container).at(-1)).toBe(`${(200 - drawn) * 80}px`);
   });
 
-  it("stay while their tab is not in front, when a block has no size to be far away with", () => {
-    const { container } = render(
-      <RowsNearScreen always={-1} rows={rowsNamed(SKILLS)} />,
-    );
+  it("stay while their tab is not in front, when nothing is near or far", () => {
+    render(table(SKILLS, -1));
+    const before = names();
+    width = 0;
 
-    secondBlock(container).tell(false, 0);
+    scrollTo(100);
 
-    expect(drawn()).toHaveLength(SKILLS.length);
-  });
-
-  it("stay while one of them holds the focus, so that the keyboard still scrolls", () => {
-    const { container } = render(
-      <RowsNearScreen always={-1} rows={rowsNamed(SKILLS)} />,
-    );
-    const { names, tell } = secondBlock(container);
-    const focused = screen.getByRole("button", { name: names[3] ?? "" });
-    act(() => focused.focus());
-
-    tell(false, 800);
-    expect(drawn()).toHaveLength(SKILLS.length);
-
-    act(() => focused.blur());
-    tell(false, 800);
-    expect(drawn()).toHaveLength(SKILLS.length - names.length);
-  });
-
-  it("stay for the block with the row that must be drawn, as a row just added is", () => {
-    const { container, rerender } = render(
-      <RowsNearScreen always={-1} rows={rowsNamed(SKILLS)} />,
-    );
-    const { names, tell } = secondBlock(container);
-    rerender(
-      <RowsNearScreen
-        always={SKILLS.indexOf(names[3] ?? "")}
-        rows={rowsNamed(SKILLS)}
-      />,
-    );
-
-    tell(false, 800);
-
-    expect(drawn()).toHaveLength(SKILLS.length);
+    expect(names()).toEqual(before);
   });
 });
