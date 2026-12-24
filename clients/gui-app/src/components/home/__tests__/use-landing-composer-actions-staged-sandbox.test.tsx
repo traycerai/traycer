@@ -1018,7 +1018,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       expect(taskCanvas(send.epicId)?.tiles ?? []).toEqual([]);
       const drafts = useLandingDraftStore.getState().drafts;
       expect(drafts).toHaveLength(1);
-      expect(drafts[0].content).toEqual({
+      expect(drafts.at(0)?.content).toEqual({
         type: "doc",
         content: [...(MESSAGE_CONTENT.content ?? []), ...typed.content],
       });

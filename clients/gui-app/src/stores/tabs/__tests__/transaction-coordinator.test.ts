@@ -8,7 +8,14 @@
  * commands finalize with exactly one normalize + one project; nested dirty
  * repair is an in-boundary deferred pass before projection/clear.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
@@ -47,6 +54,7 @@ import {
 } from "@/stores/workspace/workspace-folders-store";
 import {
   flattenLayoutRefs,
+  tabItemId,
   tabRefKey,
   type PersistedTabStripLayout,
 } from "@/stores/tabs/layout";
@@ -59,6 +67,7 @@ import {
   type TabCommandCoordinatorDiagnostics,
 } from "@/stores/tabs/tab-command-coordinator";
 import { useTabsStore } from "@/stores/tabs/store";
+import { registerTabCloseLockPredicate } from "@/stores/tabs/tab-structural-lock";
 import type {
   EpicCanvasTileRef,
   EpicViewTab,
@@ -697,6 +706,121 @@ describe("tab command coordinator transactions", () => {
       const canvas = useEpicCanvasStore.getState();
       expect(canvas.openTabOrder).not.toContain(TAB_ID);
       expect(canvas.tabsById[TAB_ID]).toBeUndefined();
+    });
+
+    /** The strip's refs, in order, as keys. */
+    function stripKeys(): string[] {
+      return flattenLayoutRefs(layoutFromTabsState()).map(tabRefKey);
+    }
+
+    /**
+     * A Send places its tab in its draft's slot, with `before` tabs ahead of
+     * it and `after` tabs behind, and the app activates it right after.
+     */
+    function placeActivated(before: number, after: number) {
+      const ahead = Array.from({ length: before }, (_, at) =>
+        openEpicSource(`epic-before-${at}`, "Before"),
+      );
+      const draftRef = openDraftSource();
+      const behind = Array.from({ length: after }, (_, at) =>
+        openEpicSource(`epic-after-${at}`, "After"),
+      );
+      const placed = replaceGuarded(
+        draftRef.id,
+        { epicId: EPIC_ID, tabId: TAB_ID },
+        null,
+        true,
+      );
+      if (placed.kind !== "replaced") throw new Error("the tab was not placed");
+      const ref: TabRef = { kind: "epic", id: TAB_ID };
+      expect(
+        tabCommandCoordinator.activateTab({ kind: "ref", ref }),
+      ).not.toBeNull();
+      return { placed, ref, ahead, behind };
+    }
+
+    it.each([
+      { before: 0, after: 0 },
+      { before: 1, after: 1 },
+    ])(
+      "removes the activated tab once its opening tile was retired, with $before tab before it and $after after",
+      ({ before, after }) => {
+        const { placed, ahead, behind } = placeActivated(before, after);
+        openTile(OPENING);
+        retireOpening();
+
+        expect(placed.discardUnissued(() => true)).toBe(true);
+
+        expect(stripKeys()).toEqual(
+          [...ahead, ...behind].map(({ ref }) => tabRefKey(ref)),
+        );
+        expect(useEpicCanvasStore.getState().tabsById[TAB_ID]).toBeUndefined();
+      },
+    );
+
+    it("removes the activated tab after another tab was opened and one was closed", () => {
+      const { placed, ahead, behind } = placeActivated(1, 1);
+      const opened = openEpicSource("epic-meanwhile", "Meanwhile");
+      const closed = behind.at(0);
+      if (closed === undefined) throw new Error("no tab behind");
+      expect(tabCommandCoordinator.closeRef(closed.ref)).toBe(true);
+
+      expect(placed.discardUnissued(() => true)).toBe(true);
+
+      expect(stripKeys()).toEqual(
+        [...ahead.map(({ ref }) => ref), opened.ref].map(tabRefKey),
+      );
+    });
+
+    it.each([
+      {
+        why: "the person paired it into a split",
+        change: (ref: TabRef, other: TabRef) =>
+          tabCommandCoordinator.pairTabs({
+            left: ref,
+            right: other,
+            focusedRef: ref,
+            splitId: "split-1",
+            leftRatio: 0.5,
+          }),
+      },
+      {
+        why: "the person moved it along the strip past another tab",
+        change: (ref: TabRef) =>
+          tabCommandCoordinator.moveStripItem({
+            itemId: tabItemId(ref),
+            targetIndex: 2,
+          }),
+      },
+      {
+        why: "another tile is open in it",
+        change: () => {
+          openTile(BESIDE);
+          return true;
+        },
+      },
+      {
+        why: "the tab is close-locked",
+        change: (ref: TabRef) => {
+          const unlock = registerTabCloseLockPredicate(
+            (locked) => tabRefKey(locked) === tabRefKey(ref),
+          );
+          onTestFinished(unlock);
+          return true;
+        },
+      },
+    ])("keeps the activated tab when $why", ({ change }) => {
+      const { placed, ref, behind } = placeActivated(0, 2);
+      const other = behind.at(0);
+      if (other === undefined) throw new Error("no tab behind");
+      expect(change(ref, other.ref)).toBe(true);
+      const before = stripKeys();
+
+      expect(placed.discardUnissued(() => true)).toBe(false);
+
+      expect(stripKeys()).toEqual(before);
+      expect(stripKeys()).toContain(tabRefKey(ref));
+      expect(useEpicCanvasStore.getState().tabsById[TAB_ID]).toBeDefined();
     });
 
     it("keeps the tab when the person opened another tile in it", () => {
