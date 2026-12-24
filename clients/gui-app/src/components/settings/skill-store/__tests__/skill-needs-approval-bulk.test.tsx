@@ -457,6 +457,8 @@ describe("Needs approval rows and Variation A header", () => {
       name: "Clear selection",
     });
     expect(mixedHeader.getAttribute("aria-checked")).toBe("mixed");
+    // The box's fill follows this state.
+    expect(mixedHeader.getAttribute("data-state")).toBe("indeterminate");
     expect(mixedHeader.querySelector("svg.lucide-minus")).toBeTruthy();
     expect(within(strip).getByText("1 selected")).toBeTruthy();
     expect(
@@ -549,8 +551,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const strip = await openNeedsApproval();
-    const box = (name: string) =>
-      within(strip).getByRole("checkbox", { name });
+    const box = (name: string) => within(strip).getByRole("checkbox", { name });
     act(() => box("Select all waiting changes").focus());
 
     await user.keyboard(" ");

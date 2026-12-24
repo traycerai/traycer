@@ -5,7 +5,8 @@ import { fixture } from "./support/fixtures.ts";
 // A window that closes over Needs approval leaves the keyboard somewhere on the
 // page, never on the Settings window as a whole. The real `SkillsPage` is
 // mounted inside a modal window by the `skill-review-keyboard` fixture, over
-// three waiting changes: `alpha`, `bravo` and `imported-notes`, newest first.
+// three waiting changes, listed oldest first: `alpha`, `bravo` and
+// `imported-notes`.
 
 async function openNeedsApproval(page: Page): Promise<Locator> {
   await page.goto(fixture("skill-review-keyboard"));

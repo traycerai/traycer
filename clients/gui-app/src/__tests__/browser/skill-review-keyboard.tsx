@@ -9,6 +9,7 @@ import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/share
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { SkillsPage } from "@/components/settings/skill-store/skills-page";
 import { useHostBinding } from "@/lib/host";
+import { ThemeProvider } from "@/providers/theme-provider";
 import { TestRouterProvider } from "../with-test-router";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -28,7 +29,7 @@ import { createPageQueryClient } from "./page-query-client";
  * page says where. Real focus is the claim; jsdom keeps it on a control that a
  * browser would drop it from.
  *
- * Three changes wait, newest first: `alpha` and `bravo`, ordinary ones, and
+ * Three changes wait, listed oldest first: `alpha` and `bravo`, ordinary ones, and
  * `imported-notes`, a repository's update to a skill the team has edited, which
  * is accepted only through "Replace & accept". The store settles whatever it is
  * asked to.
@@ -68,9 +69,9 @@ interface Waiting {
 }
 
 const WAITING: readonly Waiting[] = [
-  { name: "alpha", minutesAgo: 10, source: null },
+  { name: "alpha", minutesAgo: 30, source: null },
   { name: "bravo", minutesAgo: 20, source: null },
-  { name: "imported-notes", minutesAgo: 30, source: "acme/kit" },
+  { name: "imported-notes", minutesAgo: 10, source: "acme/kit" },
 ];
 
 const settled = new Set<string>();
@@ -120,6 +121,19 @@ const VERSIONS = new Map(
   ),
 );
 
+/** A write is taken as asked: its skill no longer waits. */
+function settle(operation: unknown): object {
+  if (
+    typeof operation !== "object" ||
+    operation === null ||
+    !("skillId" in operation)
+  )
+    throw new Error("A write names its skill.");
+  const skillId = String(operation.skillId);
+  settled.add(skillId);
+  return { outcome: "live", skillId, version: `${skillId}-settled` };
+}
+
 function answerTo(route: SkillsRoute, body: object): object {
   if (route === "list")
     return {
@@ -136,22 +150,10 @@ function answerTo(route: SkillsRoute, body: object): object {
         content: btoa(String(sha).replace(/^sha-/, "")),
       })),
     };
-  if (route === "write" && "operation" in body) {
-    const operation = body.operation;
-    if (
-      typeof operation === "object" &&
-      operation !== null &&
-      "skillId" in operation
-    ) {
-      const skillId = String(operation.skillId);
-      settled.add(skillId);
-      return { outcome: "live", skillId, version: `${skillId}-settled` };
-    }
-  }
+  if (route === "write" && "operation" in body) return settle(body.operation);
   if (route === "history") return { versions: [] };
   if (route === "deleted") return { skills: [] };
-  if (route === "activity")
-    return { readAt: NOW, seenUpTo: NOW, skills: [] };
+  if (route === "activity") return { readAt: NOW, seenUpTo: NOW, skills: [] };
   if (route === "seen") return { seenUpTo: NOW };
   throw new Error(`The page does not ask for ${route}.`);
 }
@@ -245,7 +247,9 @@ export function Page(): ReactNode {
         runnerHost={runnerHost}
         messengerFactory={messengerFactory}
       >
-        <SignedInSettings />
+        <ThemeProvider>
+          <SignedInSettings />
+        </ThemeProvider>
       </FixtureProviders>
     </TestRouterProvider>
   );

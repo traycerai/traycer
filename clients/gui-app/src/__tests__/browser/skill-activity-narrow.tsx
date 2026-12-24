@@ -23,7 +23,7 @@ import { createPageQueryClient } from "./page-query-client";
  * THE ACTIVITY TABLE AT A WIDE AND A NARROW WIDTH, in real Chrome.
  *
  * The real `ActivityTab` over two changes and two pull requests, some by a bot
- * with a very long name. Whether the columns sit under their heads, or a
+ * with a very long name, and a repository's own update, whose words are long. Whether the columns sit under their heads, or a
  * row stacks and nothing runs over, is grid layout, which jsdom does not do.
  * `?width=<px>` is the tab's width.
  *
@@ -86,6 +86,29 @@ const ACTIVITY = {
             avatarUrl: null,
             bot: null,
             source: null,
+            agent: null,
+          },
+          mine: false,
+          told: false,
+        },
+      ],
+    },
+    {
+      skillId: "lint-rules",
+      name: "lint-rules",
+      owner: { kind: "team", name: "Acme" },
+      now: "lint-v2",
+      places: [{ kind: "environment" }],
+      changes: [
+        {
+          version: "lint-v2",
+          before: "lint-v1",
+          at: NOW - 100 * MINUTE,
+          change: { kind: "changed", text: true, places: false },
+          by: {
+            person: null,
+            bot: null,
+            source: "tinyforge/agent-skills",
             agent: null,
           },
           mine: false,

@@ -762,6 +762,47 @@ describe("the Activity tab", () => {
     },
   );
 
+  it("offers no View of a change from a server that does not say what it made", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    // Left out of the answer, which is not the null of a change that left
+    // nothing of the skill here.
+    function unsaid<Change extends object>(change: Change) {
+      return { ...change, version: undefined };
+    }
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: readAt,
+      skills: [
+        activitySkill({
+          skillId: "edited",
+          changes: [unsaid(activityChange({ at: at(1) }))],
+        }),
+        activitySkill({
+          skillId: "removed",
+          changes: [unsaid(activityChange({ at: at(2), kind: "removed" }))],
+        }),
+        activitySkill({
+          skillId: "moved",
+          changes: [
+            unsaid(activityChange({ at: at(3), text: false, places: true })),
+          ],
+        }),
+      ],
+      pullRequests: [],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+
+    const table = await openActivity(userEvent.setup());
+
+    expect(happenedIn(table)).toEqual([
+      "Edited",
+      "Removed",
+      "Applies to changed",
+    ]);
+    expect(within(table).queryByRole("button", { name: "View" })).toBeNull();
+  });
+
   it("View shows the old and new chips when only where a skill applies changed", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();

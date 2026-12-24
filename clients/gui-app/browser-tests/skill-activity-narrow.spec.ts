@@ -6,7 +6,8 @@ import { boxOf, fixture } from "./support/fixtures.ts";
 // breakpoint the heads hide and each row stacks, as the app's other tables in
 // Settings do. The real `ActivityTab` is mounted by the `skill-activity-narrow`
 // fixture over two changes and two pull requests, one of each by a bot with a
-// very long name; `?width=` is the tab's width in px.
+// very long name, and a repository's update; `?width=` is the tab's width in
+// px.
 
 const HEADS = ["Skill", "What happened", "Who", "When"] as const;
 const LONG_BOT_NAME =
@@ -16,7 +17,7 @@ const NARROW_WIDTHS = [276, 360] as const;
 async function openActivity(page: Page, width: number): Promise<Locator> {
   await page.goto(`${fixture("skill-activity-narrow")}?width=${String(width)}`);
   const table = page.getByRole("table", { name: "Activity" });
-  // The head row and the four things that happened.
+  // The head row and the five things that happened.
   await expect(table.getByRole("row")).not.toHaveCount(0);
   await expect(table.getByText("Pull request #1234 merged")).toBeVisible();
   return table;
@@ -32,6 +33,7 @@ const ROWS = [
   "Pull request #1234 merged",
   "Created",
   "Pull request #7 raised",
+  "Updated from tinyforge/agent-skills",
 ] as const;
 
 test("puts every row's cells under their heads in a wide table", async ({
@@ -140,6 +142,18 @@ test('keeps every row on one line in a 553px table, dropping "Proposed by" where
     expect(await isShownIn(name, line)).toBe(true);
     expect(await isShownIn(lead, line)).toBe(false);
   }
+  // "What happened" gives up "Pull request" the same way.
+  const what = cellsOf(table, "Pull request #1234 merged").nth(1);
+  const number = what.getByText("#1234 merged", { exact: true });
+  const numberLine = number.locator("..");
+  await expect(number).toBeVisible();
+  expect(await isShownIn(number, numberLine)).toBe(true);
+  expect(
+    await isShownIn(
+      what.getByText("Pull request", { exact: true }),
+      numberLine,
+    ),
+  ).toBe(false);
   const short = cellsOf(table, "Pull request #7 raised")
     .nth(2)
     .getByText("Scribe", { exact: true });
@@ -161,4 +175,32 @@ test('shows "Proposed by" beside a name it fits with', async ({ page }) => {
   expect(
     await isShownIn(who.getByText("Proposed by", { exact: true }), line),
   ).toBe(true);
+  const what = cellsOf(table, "Pull request #1234 merged").nth(1);
+  const number = what.getByText("#1234 merged", { exact: true });
+  await expect(number).toBeVisible();
+  expect(
+    await isShownIn(
+      what.getByText("Pull request", { exact: true }),
+      number.locator(".."),
+    ),
+  ).toBe(true);
+});
+
+test("shows what happened whole on hover where it is cut", async ({ page }) => {
+  const table = await openActivity(page, 600);
+  const words = table.getByText("Updated from tinyforge/agent-skills", {
+    exact: true,
+  });
+  await expect(words).toBeVisible();
+  expect(
+    await words.evaluate(
+      (element) => element.scrollWidth > element.clientWidth,
+    ),
+  ).toBe(true);
+
+  await words.hover();
+
+  await expect(page.getByRole("tooltip")).toHaveText(
+    "Updated from tinyforge/agent-skills",
+  );
 });
