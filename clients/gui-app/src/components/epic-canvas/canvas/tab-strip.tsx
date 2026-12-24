@@ -536,7 +536,11 @@ export function TabStrip(props: TabStripProps) {
             className="hidden md:inline-flex"
             aria-label="New tab"
             data-testid="tab-strip-new-tab"
-            disabledReason={readOnly ? "Task is not ready" : null}
+            // While the task opens a press does nothing, but the button looks
+            // as it will once it is open.
+            disabledReason={
+              presentation?.kind === "failed" ? "Task is not ready" : null
+            }
             onClick={() => {
               if (!readOnly) onOpenBlankTab(groupId);
             }}

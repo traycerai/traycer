@@ -286,11 +286,14 @@ test.describe("the pull zone on the row", () => {
     await expect(open).toBeVisible();
     await nextFrames(page, 2);
 
+    // The thumbnail holds Open and, over its corner, Remove.
     const hits = await open.evaluate((button) => {
+      const thumbnail = button.parentElement;
+      if (thumbnail === null) throw new Error("Open is in no thumbnail");
       const { top, left, right } = button.getBoundingClientRect();
       return [left + 4, (left + right) / 2, right - 4].flatMap((x) =>
         [top + 0.5, top + 1.5].map((y) =>
-          button.contains(document.elementFromPoint(x, y)),
+          thumbnail.contains(document.elementFromPoint(x, y)),
         ),
       );
     });
