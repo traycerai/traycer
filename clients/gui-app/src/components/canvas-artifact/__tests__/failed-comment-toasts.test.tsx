@@ -1,42 +1,30 @@
 // A comment that failed and has neither a pin nor a card on screen: the real
 // selection provider, board frames, pins, sender and toaster, with only the
 // pages and the computer faked.
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
-import { installServedPageHooks } from "@/components/sandbox/__tests__/served-page-test-support";
 import {
   answerError,
   ARTIFACT_ID,
-  closeCommentSession,
   EPIC_ID,
   HOST_ID,
-  openCommentSession,
   type CommentSession,
 } from "@/lib/comments/__tests__/pending-comment-test-support";
-import { clearCommentEditorRegistryForTests } from "@/lib/comments/comment-editor-registry";
 import { Toaster } from "@/components/ui/sonner";
 import { retryPendingComment } from "@/lib/comments/pending-comment-sender";
 import { SELECT_AGAIN } from "@/lib/comments/pending-comment-text";
-import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
-import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
-import { useCanvasSelectionStore } from "../canvas-selection-store";
 import {
   BOARD,
   BOARD_HTML,
+  installLiveCommentHooks,
   openLiveBoards,
   openTwoSurfaces,
+  pinNames,
   type LiveBoards,
 } from "./live-board-test-support";
 
@@ -51,31 +39,10 @@ vi.mock("@/lib/sandbox/artifact-serving", async (importOriginal) => {
   return spiedArtifactServing(await importOriginal());
 });
 
-installServedPageHooks();
-
 let session: CommentSession;
-
-beforeEach(() => {
-  session = openCommentSession();
-  useAnchoredDraftStore.setState({ byEpicId: {} });
-  useAnchorPositionsStore.setState({ mapByKey: {} });
-  useCommentThreadsStore.setState({ activeByEpicId: {} });
-  useCanvasSelectionStore.getState().clear();
+installLiveCommentHooks((opened) => {
+  session = opened;
 });
-
-afterEach(() => {
-  cleanup();
-  closeCommentSession();
-  clearCommentEditorRegistryForTests();
-  useAnchoredDraftStore.setState({ byEpicId: {} });
-  useCanvasSelectionStore.getState().clear();
-  vi.restoreAllMocks();
-});
-
-const pinNames = (): (string | null)[] =>
-  Array.from(document.querySelectorAll("[data-comment-pin]"), (pin) =>
-    pin.getAttribute("aria-label"),
-  ).sort();
 
 describe("a failed comment with no pin and no card in the panel", () => {
   const VIEW_TAB = "tab-1";
@@ -363,6 +330,18 @@ describe("a failed comment with no pin and no card in the panel", () => {
     expect(toasts()).toEqual([]);
 
     boards.setPaneVisible(true);
+    await wait(RAISED_MS);
+    expect(toasts()).toHaveLength(1);
+  });
+
+  it("has no toast while another tab covers the canvas, and has it back after", async () => {
+    const boards = await raiseToast();
+
+    boards.setTabFront(false, "visibility-hidden");
+    await wait(QUIET_MS);
+    expect(toasts()).toEqual([]);
+
+    boards.setTabFront(true, "visibility-hidden");
     await wait(RAISED_MS);
     expect(toasts()).toHaveLength(1);
   });
