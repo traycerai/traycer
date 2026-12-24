@@ -400,6 +400,11 @@ function assignRef(
   else if (ref !== null) ref.current = node;
 }
 
+/** Every frame of the app but the pages that wait behind another. */
+function isFrameOnScreen(frame: HTMLIFrameElement): boolean {
+  return !frame.hasAttribute("data-off-screen");
+}
+
 /** The nearest ancestor that scrolls: where a wheel the page gave up goes. */
 function scrollContainerOf(element: Element): Element | null {
   const view = element.ownerDocument.defaultView;
@@ -699,8 +704,9 @@ function SandboxFrameInstance(props: {
     if (stage !== "waiting") return;
     // This outlives the swap by a moment, in which the caller may move the
     // keyboard into the page on purpose.
-    return attachWaitingFrameFocusReturn(() =>
-      gateRef.current ? null : frameRef.current,
+    return attachWaitingFrameFocusReturn(
+      () => (gateRef.current ? null : frameRef.current),
+      isFrameOnScreen,
     );
   }, [stage]);
   const bridgeRef = useRef<SandboxBridgeHost | null>(null);
@@ -1183,6 +1189,7 @@ function SandboxFrameInstance(props: {
         ref={setRef}
         // Only the page on screen goes by the name, so it finds one frame.
         title={stage === "presented" ? title : undefined}
+        data-off-screen={stage === "presented" ? undefined : true}
         src={served?.url ?? loaderUrl}
         sandbox="allow-scripts allow-forms"
         allow={sandboxAllowAttribute(artifact, declared)}
