@@ -413,3 +413,28 @@ it("announces the next text put in after a restore that threw", async () => {
   await main.flush();
   expect(boxText(renderer, address)).toContain(PUT_IN);
 });
+
+it("after a message that held only an annotation, keeps the next annotation", async () => {
+  const { main, ledger, renderer } = await windowAfterSend(harness);
+  const annotate = (annotationId: string) =>
+    renderer.composer.useComposerDraftStore
+      .getState()
+      .addBrowserAnnotation(address, { ...CARDS[0], annotationId });
+  const annotationsIn = ({ composer }: Renderer) =>
+    composer
+      .readComposerDraftSnapshot(address)
+      .browserAnnotations.map(({ annotationId }) => annotationId);
+  annotate("sent");
+  await main.flush();
+  await renderer.mirror.submitComposerDraft(address);
+  await main.flush();
+  expect(annotationsIn(renderer)).toEqual([]);
+
+  annotate("next");
+  typeInto(renderer, otherChat, "Typed on in the other chat");
+  await main.flush();
+
+  expect(annotationsIn(renderer)).toEqual(["next"]);
+  const reopened = await harness.openRenderer(main, ledger, "w2");
+  expect(annotationsIn(reopened)).toEqual(["next"]);
+});

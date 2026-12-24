@@ -1013,6 +1013,19 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       clearDraft: (address) => {
         const key = writableChatDraftKey(address);
         if (key === null) return;
+        // A box that held only cards has no draft id, and clearing it gives it
+        // none: the desktop's main process refuses a row whose id it never saw,
+        // so its next record would drop a card added after the send.
+        if (ensureDraft(get().drafts, key).draftId === null) {
+          set((state) => ({
+            drafts: {
+              ...state.drafts,
+              [key]: clearedSubmittedRow(ensureDraft(state.drafts, key)),
+            },
+          }));
+          scheduleLandingImageReconcile();
+          return;
+        }
         // Sidecar first, document second: `replaceComposerRow` is the broadcast
         // (resetEpoch bump + host notify), and the sidecar wipe must already
         // be in the state that broadcast is observed against.
