@@ -18,11 +18,9 @@ const inputGroupVariants = cva(
     variants: {
       variant: {
         default: "",
-        search:
-          "rounded-lg bg-input/25 md:border-foreground/25 md:hover:border-control-border",
+        search: "rounded-lg bg-input/25",
         // A filter box inside a panel HEADER: a fill that comes up on focus.
-        filter:
-          "bg-muted/25 shadow-none focus-within:bg-muted/35 md:border-foreground/25 md:hover:border-control-border",
+        filter: "bg-muted/25 shadow-none focus-within:bg-muted/35",
         // A whole surface's own field, whose edge is the line under it.
         header:
           "border-transparent bg-transparent has-[[data-slot=command-input]:focus-visible]:border-transparent has-[[data-slot=command-input]:focus-visible]:ring-0 dark:bg-transparent",

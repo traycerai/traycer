@@ -517,7 +517,7 @@ function SystemLabels(props: {
  * never takes focus from a field.
  */
 const PANEL_ROW_CLASS =
-  "flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-start text-ui-sm outline-hidden select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-active:bg-accent data-active:text-accent-foreground disabled:opacity-50 aria-disabled:opacity-50 pointer-coarse:min-h-11";
+  "flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-start text-ui-sm outline-hidden select-none hover:bg-row-highlight hover:row-ink focus-visible:bg-row-highlight focus-visible:row-ink data-active:bg-row-highlight data-active:row-ink disabled:opacity-50 aria-disabled:opacity-50 pointer-coarse:min-h-11";
 
 /** A group of rows under a separator and a heading, as a menu draws one. */
 function PanelGroup(props: {

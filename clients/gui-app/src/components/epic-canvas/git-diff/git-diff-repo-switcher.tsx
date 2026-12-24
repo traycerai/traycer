@@ -255,7 +255,7 @@ function RepoSwitcherRowButton(props: {
       className={cn(
         "group flex min-h-11 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui-sm transition-colors",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
-        "hover:bg-row-highlight focus-visible:bg-row-highlight",
+        "hover:bg-row-highlight hover:row-ink focus-visible:bg-row-highlight focus-visible:row-ink",
         disabled && "cursor-default opacity-50 hover:bg-transparent",
       )}
     >

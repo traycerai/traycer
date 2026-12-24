@@ -1,13 +1,11 @@
 import { expect, test, type Locator } from "@playwright/test";
 import { THEME_PRESETS, type ThemePreset } from "../src/lib/theme-presets";
 import { fixture, nextFrames } from "./support/fixtures.ts";
-import { compositeColor, paintedContrast } from "./support/color-contrast.ts";
+import { paintedContrast } from "./support/color-contrast.ts";
 
-function shadowInk(shadow: string): string {
-  const color = /^(.*?\))\s/.exec(shadow)?.[1];
-  if (color === undefined) throw new Error(`Missing inset row edge: ${shadow}`);
-  return color;
-}
+/** How far a highlighted row's fill stands off the surface it is on: 1.35,
+ * less what rounding a painted colour to 8 bits can take. */
+const MIN_ROW_FILL = 1.34;
 
 declare global {
   interface Window {
@@ -182,7 +180,7 @@ test("desktop editor floating surfaces use the raised menu fill", async ({
 });
 
 for (const mode of ["light", "dark"] as const) {
-  test(`one-pixel row cues in real controls, ${mode}`, async ({ page }) => {
+  test(`one row fill in real controls, ${mode}`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(fixture("raised-dialog-menu"));
     await page.addStyleTag({
@@ -209,11 +207,11 @@ for (const mode of ["light", "dark"] as const) {
         (element) => getComputedStyle(element).backgroundColor,
       );
       expect(colors.outline, name).toBe("none");
-      expect(colors.edge, name).toMatch(/1px.*inset/);
+      expect(colors.edge, name).not.toMatch(/1px.*inset/);
       expect(
-        paintedContrast(shadowInk(colors.edge), plate, plate),
+        paintedContrast(colors.fill, plate, plate),
         name,
-      ).toBeGreaterThanOrEqual(3);
+      ).toBeGreaterThanOrEqual(MIN_ROW_FILL);
       expect(
         paintedContrast(colors.text, colors.fill, plate),
         name,
@@ -222,7 +220,7 @@ for (const mode of ["light", "dark"] as const) {
         path: test.info().outputPath(`${mode}-${name}.png`),
         animations: "disabled",
       });
-      return colors.edge;
+      return colors.fill;
     };
 
     await page.getByRole("combobox", { name: "Notification level" }).click();
@@ -235,7 +233,9 @@ for (const mode of ["light", "dark"] as const) {
     await page.keyboard.press("ArrowDown");
     await expect(option).toHaveAttribute("data-highlighted", "");
     expect(
-      await option.evaluate((element) => getComputedStyle(element).boxShadow),
+      await option.evaluate(
+        (element) => getComputedStyle(element).backgroundColor,
+      ),
     ).toBe(pointerSelect);
     await page.keyboard.press("Escape");
 
@@ -246,7 +246,9 @@ for (const mode of ["light", "dark"] as const) {
     const pointerDropdown = await verify(item, dropdown, "dropdown");
     await page.keyboard.press("Home");
     expect(
-      await item.evaluate((element) => getComputedStyle(element).boxShadow),
+      await item.evaluate(
+        (element) => getComputedStyle(element).backgroundColor,
+      ),
     ).toBe(pointerDropdown);
     await page.keyboard.press("Escape");
 
@@ -263,7 +265,7 @@ for (const mode of ["light", "dark"] as const) {
     await page.keyboard.press("Home");
     expect(
       await contextItem.evaluate(
-        (element) => getComputedStyle(element).boxShadow,
+        (element) => getComputedStyle(element).backgroundColor,
       ),
     ).toBe(pointerContext);
     await page.keyboard.press("Escape");
@@ -278,7 +280,9 @@ for (const mode of ["light", "dark"] as const) {
     await folderPicker.getByRole("combobox").focus();
     await page.keyboard.press("ArrowDown");
     expect(
-      await folder.evaluate((element) => getComputedStyle(element).boxShadow),
+      await folder.evaluate(
+        (element) => getComputedStyle(element).backgroundColor,
+      ),
     ).toBe(pointerFolder);
     await page.emulateMedia({ forcedColors: "active" });
     await expect(folder).toHaveCSS("outline-style", "solid");
@@ -338,7 +342,7 @@ test("destructive text and keyboard outlines remain readable in every built-in t
   const danger = page.getByRole("menuitem", { name: "Sign out" });
   const measured: Record<
     string,
-    { rest: number; focused: number; outline: number }
+    { rest: number; focused: number; fill: number }
   > = {};
   for (const mode of ["light", "dark"] as const) {
     for (const { id } of THEME_PRESETS) {
@@ -359,7 +363,6 @@ test("destructive text and keyboard outlines remain readable in every built-in t
           return {
             ink: style.color,
             fill: style.backgroundColor,
-            shadow: style.boxShadow,
             outlineStyle: style.outlineStyle,
             plate: getComputedStyle(plate).backgroundColor,
           };
@@ -375,7 +378,6 @@ test("destructive text and keyboard outlines remain readable in every built-in t
           return {
             ink: style.color,
             fill: style.backgroundColor,
-            shadow: style.boxShadow,
             plate: getComputedStyle(plate).backgroundColor,
           };
         });
@@ -384,34 +386,24 @@ test("destructive text and keyboard outlines remain readable in every built-in t
         `${mode}/${id} ordinary focused`,
       ).toBeGreaterThanOrEqual(4.5);
       expect(
-        paintedContrast(
-          shadowInk(ordinary.shadow),
-          ordinary.plate,
-          ordinary.plate,
-        ),
-        `${mode}/${id} ordinary edge`,
-      ).toBeGreaterThanOrEqual(3);
+        paintedContrast(ordinary.fill, ordinary.plate, ordinary.plate),
+        `${mode}/${id} ordinary fill`,
+      ).toBeGreaterThanOrEqual(MIN_ROW_FILL);
       await page.keyboard.press("ArrowDown");
       await expect(danger).toBeFocused();
       const focus = await read();
       const entry = {
         rest: paintedContrast(rest.ink, rest.fill, rest.plate),
         focused: paintedContrast(focus.ink, focus.fill, focus.plate),
-        outline: paintedContrast(
-          shadowInk(focus.shadow),
-          focus.plate,
-          focus.plate,
-        ),
+        fill: paintedContrast(focus.fill, focus.plate, focus.plate),
       };
       measured[`${mode}/${id}`] = entry;
-      expect(compositeColor(shadowInk(focus.shadow), focus.plate)).not.toMatch(
-        /^rgb\((0, 0, 0|255, 255, 255)\)$/,
-      );
       expect(entry.rest, `${mode}/${id} rest`).toBeGreaterThanOrEqual(4.5);
       expect(entry.focused, `${mode}/${id} focus`).toBeGreaterThanOrEqual(4.5);
-      expect(entry.outline, `${mode}/${id} outline`).toBeGreaterThanOrEqual(3);
+      expect(entry.fill, `${mode}/${id} fill`).toBeGreaterThanOrEqual(
+        MIN_ROW_FILL,
+      );
       expect(focus.outlineStyle).toBe("none");
-      expect(focus.shadow).toMatch(/1px.*inset/);
     }
   }
   console.warn(`PAINTED_MENU_CONTRAST ${JSON.stringify(measured)}`);
@@ -455,7 +447,6 @@ test("normal focused Select options stay readable in built-in themes", async ({
         return {
           ink: getComputedStyle(item.lastElementChild ?? item).color,
           fill: style.backgroundColor,
-          shadow: style.boxShadow,
           plate: getComputedStyle(menu).backgroundColor,
         };
       });
@@ -464,9 +455,9 @@ test("normal focused Select options stay readable in built-in themes", async ({
         `${mode}/${id} select ink`,
       ).toBeGreaterThanOrEqual(4.5);
       expect(
-        paintedContrast(shadowInk(colors.shadow), colors.plate, colors.plate),
-        `${mode}/${id} select edge`,
-      ).toBeGreaterThanOrEqual(3);
+        paintedContrast(colors.fill, colors.plate, colors.plate),
+        `${mode}/${id} select fill`,
+      ).toBeGreaterThanOrEqual(MIN_ROW_FILL);
     }
   }
 });
@@ -483,10 +474,7 @@ test("dark highlighted menu rows have a visible cue in every built-in theme", as
   await page.getByRole("button", { name: "Account actions" }).click();
   const row = page.getByRole("menuitem", { name: "Settings" });
   await row.hover();
-  const measured: Record<
-    string,
-    { cue: number; inside: number; text: number }
-  > = {};
+  const measured: Record<string, { cue: number; text: number }> = {};
   for (const { id } of THEME_PRESETS) {
     await page.evaluate(
       (preset) => window.__setRaisedPreset(preset, "dark"),
@@ -500,22 +488,12 @@ test("dark highlighted menu rows have a visible cue in every built-in theme", as
       return {
         ink: getComputedStyle(item.querySelector("span") ?? item).color,
         fill: style.backgroundColor,
-        shadow: style.boxShadow,
         outline: style.outlineStyle,
         plate: getComputedStyle(menu).backgroundColor,
       };
     });
     const result = {
-      cue: paintedContrast(
-        shadowInk(colors.shadow),
-        colors.plate,
-        colors.plate,
-      ),
-      inside: paintedContrast(
-        shadowInk(colors.shadow),
-        colors.fill,
-        colors.plate,
-      ),
+      cue: paintedContrast(colors.fill, colors.plate, colors.plate),
       text: paintedContrast(colors.ink, colors.fill, colors.plate),
     };
     measured[id] = result;
@@ -536,10 +514,9 @@ test("dark highlighted menu rows have a visible cue in every built-in theme", as
       paintedContrast(disabled.ink, disabled.plate, disabled.plate),
       `${id} disabled text`,
     ).toBeGreaterThanOrEqual(4.5);
-    expect(result.cue, `${id} cue`).toBeGreaterThanOrEqual(3);
+    expect(result.cue, `${id} cue`).toBeGreaterThanOrEqual(MIN_ROW_FILL);
     expect(result.text, `${id} text`).toBeGreaterThanOrEqual(4.5);
     expect(colors.outline).toBe("none");
-    expect(colors.shadow).toMatch(/1px.*inset/);
   }
   console.warn(`DARK_MENU_ROW_CONTRAST ${JSON.stringify(measured)}`);
 });
@@ -564,7 +541,6 @@ test("hidden tab search and selection remain legible in every dark theme", async
       cue: number;
       text: number;
       placeholder: number;
-      labelCue: number;
       taskCue: number;
     }
   > = {};
@@ -581,10 +557,8 @@ test("hidden tab search and selection remain legible in every dark theme", async
       const style = getComputedStyle(element);
       return {
         ink: style.color,
-        cue: style.boxShadow,
         fill: style.backgroundColor,
         surface: getComputedStyle(surface).backgroundColor,
-        shadow: style.boxShadow,
         outline: style.outlineStyle,
       };
     });
@@ -599,20 +573,6 @@ test("hidden tab search and selection remain legible in every dark theme", async
         surface: getComputedStyle(surface).backgroundColor,
       };
     });
-    const label = await page
-      .locator("[data-labels-panel-row][data-active]")
-      .evaluate((element) => {
-        const surface = element.closest("[data-hidden-tabs-picker]");
-        if (!(surface instanceof HTMLElement))
-          throw new Error("Missing label surface");
-        const style = getComputedStyle(element);
-        return {
-          cue: style.boxShadow,
-          fill: style.backgroundColor,
-          surface: getComputedStyle(surface).backgroundColor,
-          shadow: style.boxShadow,
-        };
-      });
     const task = await page
       .locator('[data-task-list-row][data-card-open="true"]')
       .evaluate((element) => {
@@ -621,31 +581,20 @@ test("hidden tab search and selection remain legible in every dark theme", async
           throw new Error("Missing task surface");
         const style = getComputedStyle(element);
         return {
-          cue: style.boxShadow,
           fill: style.backgroundColor,
           surface: getComputedStyle(parent).backgroundColor,
-          shadow: style.boxShadow,
         };
       });
     const entry = {
-      cue: paintedContrast(shadowInk(row.cue), row.surface, row.surface),
+      cue: paintedContrast(row.fill, row.surface, row.surface),
       text: paintedContrast(row.ink, row.fill, row.surface),
       placeholder: paintedContrast(search.ink, search.fill, search.surface),
-      labelCue: paintedContrast(
-        shadowInk(label.cue),
-        label.surface,
-        label.surface,
-      ),
-      taskCue: paintedContrast(shadowInk(task.cue), task.surface, task.surface),
+      taskCue: paintedContrast(task.fill, task.surface, task.surface),
     };
-    expect(label.shadow, id).toContain("inset");
-    expect(task.shadow, id).toContain("inset");
-    expect(entry.labelCue, id).toBeGreaterThanOrEqual(3);
-    expect(entry.taskCue, id).toBeGreaterThanOrEqual(3);
+    expect(entry.taskCue, id).toBeGreaterThanOrEqual(MIN_ROW_FILL);
     measured[id] = entry;
     expect(row.outline, id).toBe("none");
-    expect(row.shadow, id).toContain("inset");
-    expect(entry.cue, id).toBeGreaterThanOrEqual(3);
+    expect(entry.cue, id).toBeGreaterThanOrEqual(MIN_ROW_FILL);
     expect(entry.text, id).toBeGreaterThanOrEqual(4.5);
     expect(entry.placeholder, id).toBeGreaterThanOrEqual(4.5);
   }
@@ -665,9 +614,7 @@ test("submenu cues stay on rows without painting the labels search field", async
     page.getByRole("menuitem", { name: "Nested option" }),
   ).toBeVisible();
   await expect(parent).toHaveAttribute("data-state", "open");
-  expect(
-    await parent.evaluate((element) => getComputedStyle(element).boxShadow),
-  ).toMatch(/1px.*inset/);
+  await expect(parent).toHaveCSS("background-color", /0\.14\)$/);
   await page.emulateMedia({ forcedColors: "active" });
   await expect(parent).toHaveCSS("outline-style", "solid");
   await page.keyboard.press("Escape");
@@ -696,10 +643,6 @@ test("desktop-width touch menus retain their own appearance", async ({
   expect(
     await row.evaluate((element) => getComputedStyle(element).boxShadow),
   ).not.toMatch(/1px.*inset/);
-  await page.emulateMedia({ forcedColors: "active" });
-  expect(
-    await row.evaluate((element) => getComputedStyle(element).outlineOffset),
-  ).not.toBe("-2px");
 });
 
 for (const width of [390, 1440]) {
@@ -778,7 +721,6 @@ test("picker details and unavailable rows stay readable in all themes", async ({
               fill: style.backgroundColor,
               plate: getComputedStyle(surface).backgroundColor,
               opacity: style.opacity,
-              edge: style.boxShadow,
             };
           },
           { surfaceSelector, details },
@@ -790,13 +732,9 @@ test("picker details and unavailable rows stay readable in all themes", async ({
         ).toBeGreaterThanOrEqual(4.5);
         if (row === hidden || row === folder) {
           expect(
-            paintedContrast(shadowInk(colors.edge), colors.fill, colors.plate),
-            `${mode}/${id} inside edge`,
-          ).toBeGreaterThanOrEqual(3);
-          expect(
-            paintedContrast(shadowInk(colors.edge), colors.plate, colors.plate),
-            `${mode}/${id} outside edge`,
-          ).toBeGreaterThanOrEqual(3);
+            paintedContrast(colors.fill, colors.plate, colors.plate),
+            `${mode}/${id} fill`,
+          ).toBeGreaterThanOrEqual(MIN_ROW_FILL);
         }
       }
     }

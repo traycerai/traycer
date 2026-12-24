@@ -341,9 +341,9 @@ function CommandItem({
       data-checked={checked}
       aria-current={checked === true || checked === "true" ? "true" : undefined}
       className={cn(
-        "group/command-item relative flex cursor-default items-center gap-2 rounded-sm border border-transparent px-2 py-1.5 text-ui-sm outline-hidden select-none transition-[background-color,border-color,box-shadow,color] duration-150 in-data-[slot=dialog-content]:rounded-lg active:press-scrim data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-[selected=true]:border-row-cue data-[selected=true]:bg-[color-mix(in_srgb,var(--primary)_14%,var(--popover))] data-[selected=true]:text-foreground data-[selected=true]:shadow-sm [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[selected=true]:*:[svg]:text-primary",
+        "group/command-item relative flex cursor-default items-center gap-2 rounded-sm border border-transparent px-2 py-1.5 text-ui-sm outline-hidden select-none transition-[background-color,border-color,box-shadow,color] duration-150 in-data-[slot=dialog-content]:rounded-lg active:press-scrim data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-[selected=true]:bg-row-highlight data-[selected=true]:row-ink [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[selected=true]:*:[svg]:text-primary",
         // `selection="flat"` (see `Command`): a menu's highlight.
-        "group-data-[selection=flat]/command:data-[selected=true]:border-row-cue group-data-[selection=flat]/command:data-[selected=true]:bg-row-highlight group-data-[selection=flat]/command:data-[selected=true]:shadow-none group-data-[selection=flat]/command:data-[selected=true]:*:[svg]:text-current",
+        "group-data-[selection=flat]/command:data-[selected=true]:*:[svg]:text-current",
         className,
       )}
       {...props}

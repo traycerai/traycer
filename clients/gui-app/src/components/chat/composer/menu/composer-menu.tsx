@@ -559,9 +559,7 @@ function renderPickerItem(
  */
 function rowHighlightClass(isActive: boolean, disabled: boolean): string {
   if (!isActive) return "";
-  return disabled
-    ? "bg-foreground/5"
-    : "bg-row-highlight inset-ring inset-ring-row-cue";
+  return disabled ? "bg-foreground/5" : "bg-row-highlight row-ink";
 }
 
 interface ComposerMenuBodyProps {

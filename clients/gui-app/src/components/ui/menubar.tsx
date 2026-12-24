@@ -32,7 +32,7 @@ export function MenubarTrigger(
 const CONTENT_CLASS =
   "z-50 max-h-(--radix-menubar-content-available-height) max-w-safe-dvw min-w-48 overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 [-webkit-app-region:no-drag]";
 const ITEM_CLASS =
-  "relative flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-ui-sm outline-none select-none data-highlighted:bg-foreground/8 data-disabled:pointer-events-none data-disabled:opacity-40 pointer-coarse:min-h-11";
+  "relative flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-ui-sm outline-none select-none data-highlighted:bg-row-highlight data-highlighted:row-ink data-disabled:pointer-events-none data-disabled:opacity-40 pointer-coarse:min-h-11";
 
 export function MenubarContent(
   props: ComponentProps<typeof Primitive.Content>,

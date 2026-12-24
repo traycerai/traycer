@@ -114,9 +114,11 @@ describe("GitChangedFileRow panel density", () => {
       pathRanges: NO_HIGHLIGHT,
     });
 
-    expect(
-      screen.getByText("selected-repo-changes-section-state.test.tsx"),
-    ).toBeDefined();
+    // Only the stem may be cut; the extension stays whole at its end.
+    const stem = screen.getByText("selected-repo-changes-section-state.test");
+    expect(stem.className).toContain("truncate");
+    expect(stem.nextElementSibling?.textContent).toBe(".tsx");
+    expect(stem.nextElementSibling?.className).toContain("shrink-0");
     const directory = screen.getByText(
       "clients/gui-app/src/components/epic-canvas/git-diff",
     );

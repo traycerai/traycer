@@ -193,7 +193,7 @@ test("wide installed phone keeps its Git tree ordering", async ({ page }) => {
   expect(listColors.delta).toBe(listColors.expected);
 });
 
-test("long Git names leave their counts visible in tree and list", async ({
+test("a long Git name keeps its counts in the tree, and is whole before them in the list", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -215,16 +215,11 @@ test("long Git names leave their counts visible in tree and list", async ({
     treeBox.x + treeBox.width + 1,
   );
   const list = page.getByTestId("git-long-list-row");
-  const name = list.locator("span.relative").first();
-  const listStats = list.getByTestId("git-changed-file-stats");
-  const [nameBox, listStatsBox] = await Promise.all([
-    name.boundingBox(),
-    listStats.boundingBox(),
-  ]);
-  if (nameBox === null || listStatsBox === null)
-    throw new Error("Missing list bounds");
-  expect(nameBox.width).toBeGreaterThan(100);
-  expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(listStatsBox.x + 1);
+  const stem = list.locator("span.truncate").first();
+  await expect(stem).toHaveText("normalize-delivery-update");
+  expect(
+    await stem.evaluate((el) => el.scrollWidth - el.clientWidth),
+  ).toBeLessThanOrEqual(0);
   await page.screenshot({
     path: test.info().outputPath("git-long-name.png"),
     animations: "disabled",

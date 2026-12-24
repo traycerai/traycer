@@ -215,18 +215,17 @@ for (const mode of ["light", "dark"] as const) {
     await first.hover();
     await expect(first).toHaveAttribute("data-selected", "true");
     const pointer = await first.evaluate(
-      (element) => getComputedStyle(element).boxShadow,
+      (element) => getComputedStyle(element).backgroundColor,
     );
-    expect(pointer).toMatch(/1px.*inset/);
+    expect(pointer).toMatch(/0\.14\)$/);
+    await expect(first).toHaveCSS("box-shadow", "none");
     await picker.getByRole("combobox", { name: "Search hidden tabs" }).focus();
     await page.keyboard.press("ArrowDown");
     const selected = picker.locator(
       '[data-slot="command-item"][data-selected="true"]',
     );
     await expect(selected).toHaveCount(1);
-    expect(
-      await selected.evaluate((element) => getComputedStyle(element).boxShadow),
-    ).toBe(pointer);
+    await expect(selected).toHaveCSS("background-color", pointer);
     await expect(selected).toHaveCSS("outline-style", "none");
     await picker.screenshot({
       path: test.info().outputPath(`${mode}-hidden-tabs.png`),
@@ -257,7 +256,7 @@ test("describes the hidden tab count while its tooltip is open", async ({
     '[data-hidden-tabs-picker] [data-slot="command-item"][data-selected="true"]',
   );
   await expect(selected).toHaveCSS("outline-style", "none");
-  await expect(selected).not.toHaveCSS("box-shadow", "none");
+  await expect(selected).toHaveCSS("background-color", /0\.14\)$/);
   const list = page.locator("[cmdk-list]");
   const lastRow = list.locator("[cmdk-item]").last();
   await expect(lastRow).toBeAttached();
