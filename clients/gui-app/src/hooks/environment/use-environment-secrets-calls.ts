@@ -31,7 +31,9 @@ import type {
   EnvironmentCloudMethod,
   EnvironmentCloudResponse,
   EnvironmentCloudSend,
+  EnvironmentHandOver,
 } from "@/lib/environment/environment-cloud-calls";
+import { ignoreError } from "@/lib/browser-view/ignore-error";
 import type { HostRpcRegistry } from "@/lib/host";
 
 type SecretsMethod = Extract<
@@ -85,9 +87,10 @@ export function useSecretsRead<Method extends SecretsMethod>(args: {
 
 /**
  * A Secrets press keeps its own senders; typed values remain dispatch-time
- * reads. A write the page reads again after goes through `sendFollowed`, so
- * that read starts at authn's answer. Once its sign-in has ended it fails
- * with the page's `failedText`.
+ * reads. A page's write goes through `sendFollowed`: it settles on authn's
+ * answer and what the page does with it, while the computers catch up after
+ * it. One sent through `send` settles once the computers have read it. Once
+ * its sign-in has ended a press fails with the page's `failedText`.
  */
 export function useSecretsOperationMutation<
   TData,
@@ -109,6 +112,10 @@ export function useSecretsOperationMutation<
   const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
   const { mutationFn, failedText, ...options } = args;
+  const startHandOver: EnvironmentHandOver = (environmentId) => {
+    void handOver(environmentId).catch(ignoreError);
+    return Promise.resolve();
+  };
   return usePressCapturedMutation<
     TData,
     HostRpcError,
@@ -123,7 +130,7 @@ export function useSecretsOperationMutation<
         return mutationFn(
           variables,
           beginEnvironmentCloudOperation(source, handOver),
-          beginFollowedEnvironmentCloudOperation(source, handOver),
+          beginFollowedEnvironmentCloudOperation(source, startHandOver),
         );
       }),
   });
@@ -137,7 +144,7 @@ export function useSecretsWrite<Method extends SecretsMethod>(args: {
   readonly mayWrite: (
     request: RequestOfMethod<HostRpcRegistry, Method>,
   ) => boolean;
-  /** Starts at authn's answer; the write settles once it and the hand-over have. */
+  /** Starts at authn's answer; the write settles once it has. */
   readonly onAnswer: (
     answer: EnvironmentCloudResponse<Method>,
   ) => Promise<void> | void;

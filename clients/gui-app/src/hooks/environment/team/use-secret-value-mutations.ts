@@ -134,12 +134,13 @@ export function useEnvironmentSecretsVerifyCandidateMutation(
   >({
     mutationKey: settingsDetailsMutationKeys.secretVerifyCandidate(),
     failedText: "Couldn't check.",
-    mutationFn: async (_variables, send) => {
+    mutationFn: async (_variables, _send, sendFollowed) => {
       if (!mayWriteNow(environmentId)) throw new Error("Couldn't check.");
-      return send("environment.secrets.verify", {
-        ...readRequest(),
-        environmentId,
-      });
+      return sendFollowed(
+        "environment.secrets.verify",
+        { ...readRequest(), environmentId },
+        () => undefined,
+      );
     },
   });
 }

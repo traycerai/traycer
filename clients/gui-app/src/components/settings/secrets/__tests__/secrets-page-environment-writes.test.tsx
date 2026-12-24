@@ -53,6 +53,7 @@ import {
   patternValues,
   removalFixture,
 } from "@/components/settings/secrets/__tests__/secret-row-test-support";
+import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-copy";
 import { secretNameTakenByRowMessage } from "@/lib/sandboxes/secrets-page-copy";
 
 describe("Secrets page where the environment takes keys by name", () => {
@@ -259,6 +260,38 @@ describe("Secrets page where the environment takes keys by name", () => {
       hold.resolve();
       await settled(harness);
       expect(plainListReads(harness)).toBe(reads + 1);
+    });
+
+    it("shows why a Remove was refused and lets Cancel close the panel, while the host's read of the change is still held", async () => {
+      const user = userEvent.setup();
+      servingComputer.serves = true;
+      const { harness, state } = mountOne([]);
+      const row = await environmentRow("API_KEY");
+      await openRowMenuAction(user, row, "secret-row-remove");
+      const confirm = await screen.findByTestId("secret-remove-confirm");
+      await settled(harness);
+      state.destroyRefused = true;
+      const hold = openGate();
+      state.readNowGate = hold.promise;
+
+      await user.click(confirm);
+
+      expect(
+        (await screen.findByTestId("secret-remove-error")).textContent,
+      ).toBe(secretChangeRefusalLine("destroy", "version_current"));
+      const cancel = screen.getByTestId("secret-remove-cancel");
+      await waitFor(() => {
+        expect(cancel).toHaveProperty("disabled", false);
+      });
+      await user.click(cancel);
+      expect(screen.queryByTestId("secret-inline-delete-panel")).toBeNull();
+      await waitFor(() => {
+        expect(state.readNowReceived).toBe(1);
+      });
+
+      hold.resolve();
+      await settled(harness);
+      expect(state.readNowReceived).toBe(1);
     });
 
     /** What a write set going after it answered. */
