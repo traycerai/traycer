@@ -40,6 +40,8 @@ import {
 } from "./artifact-pages-frame";
 
 const noop = (): void => undefined;
+/** The items drawn on an html page, which takes none. */
+const NOTHING_DRAWN: ReadonlyMap<string, never> = new Map<string, never>();
 
 type ArtifactSource = Extract<SandboxSource, { kind: "artifact" }>;
 
@@ -373,7 +375,9 @@ function HtmlArtifactCommentFrame(
         if (path !== page) pagesFrame.current?.openPage(path);
         return true;
       },
-      revealCanvasPoint: () => false,
+      notePages: NOTHING_DRAWN,
+      placedNotesOn: () => NOTHING_DRAWN,
+      revealCanvasPin: () => false,
       clearNodeSelection: noop,
     }),
     [commenting, setCommenting, order, pageSources, page],

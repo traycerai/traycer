@@ -740,7 +740,9 @@ async function openSurfaces(
         setCommenting: () => undefined,
         sourceForBoard: (path) => files.source(path, heads.get(path) ?? ""),
         revealBoard: () => true,
-        revealCanvasPoint: () => true,
+        notePages: new Map(),
+        placedNotesOn: () => new Map(),
+        revealCanvasPin: () => true,
         clearNodeSelection: () => undefined,
       });
     });
@@ -840,6 +842,7 @@ async function openSurfaces(
             screen: { x: 300, y: 200 },
             canvas: { x: 40, y: 12 },
             page: spotPage,
+            on: null,
           });
         });
         await until(() => expect(screen.getByRole("dialog")).toBeDefined());

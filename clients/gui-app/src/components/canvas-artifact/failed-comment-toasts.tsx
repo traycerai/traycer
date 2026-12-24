@@ -50,9 +50,12 @@ function hasPinPlace(
 ): boolean | null {
   const { view } = registry;
   if (view === null) return null;
-  const { anchorKind, page, artboard } = data;
-  if (anchorKind === "canvas-point")
+  const { anchorKind, artboard, noteId } = data;
+  if (anchorKind === "canvas-point") {
+    // A comment on a drawn item is wherever the item is now.
+    const page = noteId === undefined ? data.page : view.notePages.get(noteId);
     return !view.play && page !== undefined && view.drawn.pages.includes(page);
+  }
   if (artboard === undefined) return false;
   const { crashed, unplacedComments } = registry.get(artboard);
   return (

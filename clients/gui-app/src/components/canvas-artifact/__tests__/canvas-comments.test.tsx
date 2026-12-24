@@ -134,7 +134,9 @@ function viewOf(
     drawn: { pages: [""], boards: [BOARD] },
     sourceForBoard: () => null,
     revealBoard,
-    revealCanvasPoint: () => true,
+    notePages: new Map(),
+    placedNotesOn: () => new Map(),
+    revealCanvasPin: () => true,
     clearNodeSelection: () => undefined,
     ...extra,
   };
@@ -326,7 +328,12 @@ describe("<CanvasCommentPointPins />", () => {
   function pinsTree(page: string) {
     return (
       <QueryClientProvider client={createAppQueryClient()}>
-        <CanvasCommentPointPins scope={scope} page={page} viewport={VIEWPORT} />
+        <CanvasCommentPointPins
+          scope={scope}
+          page={page}
+          viewport={VIEWPORT}
+          notes={new Map()}
+        />
       </QueryClientProvider>
     );
   }

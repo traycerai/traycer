@@ -7,6 +7,7 @@ import type {
   CanvasElementLocator,
 } from "@/lib/sandbox/canvas-bridge";
 import { frameCommentStatus } from "@/lib/comments/frame-comment-positions";
+import { stackPinsOnOneSpot } from "@/lib/comments/stack-comment-pins";
 import {
   useCommentThreadsStore,
   useActiveThreadId,
@@ -121,30 +122,6 @@ function unplacedThreads(
   return threads.flatMap(({ threadId }) =>
     placed.has(threadId) ? [] : [threadId],
   );
-}
-
-/**
- * Comments on one element measure the same box, so their pins would land on
- * one spot and hide each other. Each later pin there steps down, lowest number
- * on top, so a new comment leaves the earlier pins where they were.
- */
-function stackPinsOnOneSpot(
-  pins: readonly { threadId: string; box: CanvasBox; number: number }[],
-): readonly {
-  threadId: string;
-  box: CanvasBox;
-  number: number;
-  stacked: number;
-}[] {
-  const taken = new Map<string, number>();
-  return [...pins]
-    .sort((a, b) => a.number - b.number)
-    .map((pin) => {
-      const spot = `${Math.round(pin.box.x)}:${Math.round(pin.box.y)}`;
-      const stacked = taken.get(spot) ?? 0;
-      taken.set(spot, stacked + 1);
-      return { ...pin, stacked };
-    });
 }
 
 function samePins(
@@ -320,6 +297,7 @@ export function FrameCommentPins(props: {
               <PendingPinChip
                 threadId={pin.threadId}
                 status={pendingStatuses.get(pin.threadId)}
+                side="left"
               />
             </button>
           ))}

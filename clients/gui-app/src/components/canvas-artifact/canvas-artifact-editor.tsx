@@ -32,17 +32,22 @@ import type {
 } from "@traycer/protocol/host/epic/canvas-subscribe";
 import type {
   CanvasBoard,
+  CanvasBoardFrame,
   CanvasNote,
   CanvasLayoutSnapshot,
 } from "@traycer/protocol/persistence/epic/canvas-layout";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
-import type { CanvasLayoutStorePort } from "./canvas-layout-store";
+import type {
+  CanvasLayoutStorePort,
+  CanvasRemoteDrag,
+} from "./canvas-layout-store";
 import { useCanvasLayoutState } from "./use-canvas-layout";
 import {
   boardFrame,
   canvasDrawnItems,
+  canvasNoteQuote,
   canvasPageItems,
   canvasToolForKey,
   createCursorThrottle,
@@ -50,8 +55,11 @@ import {
   isInkNote,
   noteDimensions,
   shownNoteColor,
+  type CanvasPageItems,
   type CanvasPoint,
   type CanvasTool,
+  type CommentedNote,
+  type PlacedNote,
 } from "./canvas-model";
 import {
   CanvasNodeContext,
@@ -74,6 +82,10 @@ import {
   FrameFullscreenContext,
   FrameCommentPortalContext,
 } from "@/components/comments/frame-comment-surface-context";
+import {
+  pinStackDrop,
+  type StackedPin,
+} from "@/lib/comments/stack-comment-pins";
 import { cn } from "@/lib/utils";
 import { CanvasCursors } from "./canvas-presence";
 import { useCanvasPointer } from "./use-canvas-pointer";
@@ -287,16 +299,25 @@ function canvasInteractionMode({
   };
 }
 
-function canvasCommentSurfaces(
-  events: CanvasFrameEvents | null,
-  fullscreen: boolean,
-  page: string,
-  viewport: Viewport,
-) {
+function canvasCommentSurfaces({
+  events,
+  fullscreen,
+  page,
+  viewport,
+  placedNotes,
+}: {
+  readonly events: CanvasFrameEvents | null;
+  readonly fullscreen: boolean;
+  readonly page: string;
+  readonly viewport: Viewport;
+  readonly placedNotes: ReadonlyMap<string, PlacedNote>;
+}) {
   return {
     draft: events?.renderCommentDraft?.(),
     // Point pins live outside every board, so a fullscreen board shows none.
-    pointPins: fullscreen ? null : events?.renderCanvasPins?.(page, viewport),
+    pointPins: fullscreen
+      ? null
+      : events?.renderCanvasPins?.(page, viewport, placedNotes),
   };
 }
 
@@ -561,33 +582,42 @@ export function CanvasArtifactEditor(props: CanvasArtifactEditorProps) {
   );
 }
 
+interface RemoteDrags {
+  readonly remoteBoardDrags: ReadonlyMap<string, CanvasDragItemWire>;
+  readonly remoteNoteDrags: ReadonlyMap<string, CanvasDragItemWire>;
+}
+
+function remoteDragsOn(
+  page: string,
+  drags: readonly CanvasRemoteDrag[],
+): RemoteDrags {
+  const boards = new Map<string, CanvasDragItemWire>();
+  const notes = new Map<string, CanvasDragItemWire>();
+  const onPage = drags
+    .filter((drag) => drag.page === page)
+    .sort((a, b) => a.updatedAtMs - b.updatedAtMs);
+  for (const drag of onPage) {
+    for (const item of drag.items) {
+      if (item.kind === "board") boards.set(item.id, item);
+      else notes.set(item.id, item);
+    }
+  }
+  return { remoteBoardDrags: boards, remoteNoteDrags: notes };
+}
+
 function useRemoteCanvasPresence(
   presence: CanvasLayoutStorePort["presence"],
   page: string,
-): {
-  readonly remoteBoardDrags: ReadonlyMap<string, CanvasDragItemWire>;
-  readonly remoteNoteDrags: ReadonlyMap<string, CanvasDragItemWire>;
-} {
+): RemoteDrags {
   const remotePresence = useSyncExternalStore(
     presence.subscribe,
     presence.getSnapshot,
     presence.getSnapshot,
   );
-  return useMemo(() => {
-    const boards = new Map<string, CanvasDragItemWire>();
-    const notes = new Map<string, CanvasDragItemWire>();
-    const onPage = remotePresence.drags
-      .filter((drag) => drag.page === page)
-      .slice()
-      .sort((a, b) => a.updatedAtMs - b.updatedAtMs);
-    for (const drag of onPage) {
-      for (const item of drag.items) {
-        if (item.kind === "board") boards.set(item.id, item);
-        else notes.set(item.id, item);
-      }
-    }
-    return { remoteBoardDrags: boards, remoteNoteDrags: notes };
-  }, [remotePresence.drags, page]);
+  return useMemo(
+    () => remoteDragsOn(page, remotePresence.drags),
+    [remotePresence.drags, page],
+  );
 }
 
 function resolveBoardNodePosition(
@@ -613,6 +643,30 @@ function resolveNoteNodePosition(
     };
   }
   return notePosition(note);
+}
+
+function shownNoteFrame(
+  note: CanvasNote,
+  local: NodeInteraction | undefined,
+  remoteDrag: CanvasDragItemWire | undefined,
+): CanvasBoardFrame {
+  const { x, y } = resolveNoteNodePosition(local, remoteDrag, note);
+  const { width, height } = local?.dimensions ?? noteDimensions(note);
+  return { x, y, w: width, h: height };
+}
+
+function placeNotes(
+  notes: CanvasPageItems["notes"],
+  interactions: Readonly<Record<string, NodeInteraction | undefined>>,
+  remoteDrags: RemoteDrags["remoteNoteDrags"],
+): ReadonlyMap<string, PlacedNote> {
+  return new Map(
+    notes.map(([id, note]) => {
+      const local = interactions[`note:${id}`];
+      const frame = shownNoteFrame(note, local, remoteDrags.get(id));
+      return [id, { note, frame }];
+    }),
+  );
 }
 
 function isBoardNodeHidden(
@@ -701,37 +755,36 @@ function buildBoardFlowNode(input: {
 
 function buildNoteFlowNode(input: {
   readonly path: string;
-  readonly note: CanvasNote;
+  readonly placed: PlacedNote;
   readonly zIndex: number;
   readonly local: NodeInteraction | undefined;
-  readonly remoteDrag: CanvasDragItemWire | undefined;
   readonly editingDisabled: boolean;
   readonly activeFullscreen: string | null;
 }): CanvasFlowNode {
-  const dimensions = noteDimensions(input.note);
+  const { note, frame } = input.placed;
   return {
     id: `note:${input.path}`,
-    type: input.note.type ?? "sticky",
-    position: resolveNoteNodePosition(
-      input.local,
-      input.remoteDrag,
-      input.note,
-    ),
-    width: input.local?.dimensions?.width ?? dimensions.width,
-    height: input.local?.dimensions?.height ?? dimensions.height,
+    type: note.type ?? "sticky",
+    position: { x: frame.x, y: frame.y },
+    width: frame.w,
+    height: frame.h,
     measured: input.local?.measured,
     selected: !input.editingDisabled && (input.local?.selected ?? false),
     zIndex: input.zIndex,
     style: {
       visibility: input.activeFullscreen === null ? "visible" : "hidden",
       // React Flow gives a node's whole box the pointer. A mark's box covers
-      // what it was drawn around, so only its ink takes it back.
-      ...(isInkNote(input.note) ? { pointerEvents: "none" as const } : {}),
+      // what it was drawn around, so only its ink takes it back. A Text's box
+      // is where it can be picked and moved; with nothing to edit, as while
+      // commenting, it is no wider than its words.
+      ...(isInkNote(note) || (input.editingDisabled && note.type === "title")
+        ? { pointerEvents: "none" as const }
+        : {}),
     },
     data: {
       path: input.path,
       board: null,
-      note: input.note,
+      note,
       live: false,
       play: false,
     },
@@ -997,12 +1050,17 @@ function CanvasEditorSurface({
     () => canvasInteractionMode({ readOnly, commenting, spaceHeld, tool }),
     [readOnly, commenting, spaceHeld, tool],
   );
-  const commentSurfaces = canvasCommentSurfaces(
-    frameEvents,
-    presentation.fullscreen,
+  const placedNotes = useMemo<ReadonlyMap<string, PlacedNote>>(
+    () => placeNotes(items.notes, interactions, remoteNoteDrags),
+    [items.notes, interactions, remoteNoteDrags],
+  );
+  const commentSurfaces = canvasCommentSurfaces({
+    events: frameEvents,
+    fullscreen: presentation.fullscreen,
     page,
     viewport,
-  );
+    placedNotes,
+  });
   const selectEnabled = canvasSelectionEnabled(readOnly, activeTool);
   const nodes = useMemo<CanvasFlowNode[]>(
     () => [
@@ -1020,13 +1078,12 @@ function CanvasEditorSurface({
           play: playingBoard === path,
         }),
       ),
-      ...items.notes.map(([path, note]): CanvasFlowNode =>
+      ...Array.from(placedNotes, ([path, placed]): CanvasFlowNode =>
         buildNoteFlowNode({
           path,
-          note,
+          placed,
           zIndex: items.boards.length + 1,
           local: interactions[`note:${path}`],
-          remoteDrag: remoteNoteDrags.get(path),
           editingDisabled,
           activeFullscreen,
         }),
@@ -1037,7 +1094,7 @@ function CanvasEditorSurface({
       renderedBoards,
       interactions,
       remoteBoardDrags,
-      remoteNoteDrags,
+      placedNotes,
       liveBoards,
       editingDisabled,
       playingBoard,
@@ -1088,19 +1145,6 @@ function CanvasEditorSurface({
     },
     [playingBoard],
   );
-  // The one handler React Flow gives every node: a new one draws them all.
-  const clickNode = useCallback<NodeMouseHandler<CanvasFlowNode>>(
-    (_event, node) => {
-      if (!readOnly && node.data.board !== null)
-        frameEvents?.onBoardSelect?.(node.data.path);
-    },
-    [readOnly, frameEvents],
-  );
-  const toCanvas = useCallback(
-    (point: CanvasPoint): CanvasPoint =>
-      flow?.screenToFlowPosition(point) ?? point,
-    [flow],
-  );
   const {
     start: startReveal,
     stop: stopReveal,
@@ -1120,6 +1164,7 @@ function CanvasEditorSurface({
     cancel: cancelWheel,
     settling: wheelSettling,
     onShown: onShownViewport,
+    seenPoint,
   } = useCanvasWheelCamera({
     flow,
     stageRef,
@@ -1131,6 +1176,11 @@ function CanvasEditorSurface({
     onSettle: setSettledViewport,
     onSeen: seenViewport.show,
   });
+  const toCanvas = useCallback(
+    (point: CanvasPoint): CanvasPoint =>
+      flow === null ? point : seenPoint(flow.screenToFlowPosition(point)),
+    [flow, seenPoint],
+  );
   // Every camera move that takes over the view calls this, so it also ends a
   // reveal still waiting to refit to a pane that is changing size. It hands a
   // zoom still on the layer to `viewportRef`, so read the camera after it.
@@ -1198,8 +1248,8 @@ function CanvasEditorSurface({
       return next;
     });
   }, [playingBoard]);
-  const revealCanvasPoint = useCallback(
-    (pageId: string, x: number, y: number): boolean => {
+  const revealCanvasPin = useCallback(
+    (pageId: string, pin: StackedPin): boolean => {
       // A vanished page keeps the sidebar thread where it is: no silent
       // relocation to another page.
       if (flow === null || !snapshot.pages.some((item) => item.id === pageId))
@@ -1213,6 +1263,8 @@ function CanvasEditorSurface({
       // show one: leave fullscreen before revealing the spot.
       setChosenPage(pageId);
       const zoom = Math.min(1, current.zoom);
+      const { x } = pin.box;
+      const y = pin.box.y + pinStackDrop(pin) / zoom;
       if (activeFullscreen !== null) {
         closeFullscreen();
         // While fullscreen, onMove ignores the flow's viewport events, so
@@ -1244,6 +1296,26 @@ function CanvasEditorSurface({
       closeFullscreen,
       setViewport,
     ],
+  );
+  const notePages = useMemo(() => {
+    const first = snapshot.pages.at(0)?.id ?? "";
+    return new Map(
+      Object.entries(snapshot.notes).map(([id, note]) => [
+        id,
+        note.page ?? first,
+      ]),
+    );
+  }, [snapshot]);
+  const placedNotesOn = useCallback(
+    (pageId: string): ReadonlyMap<string, PlacedNote> => {
+      const { drags } = store.presence.getSnapshot();
+      return placeNotes(
+        canvasPageItems(snapshot, pageId, null).notes,
+        {},
+        remoteDragsOn(pageId, drags).remoteNoteDrags,
+      );
+    },
+    [snapshot, store.presence],
   );
   const revealCommentBoard = useCallback(
     (path: string): boolean => {
@@ -1342,7 +1414,9 @@ function CanvasEditorSurface({
       drawn,
       sourceForBoard,
       revealBoard: revealCommentBoard,
-      revealCanvasPoint,
+      notePages,
+      placedNotesOn,
+      revealCanvasPin,
       clearNodeSelection,
     });
     return () => frameEvents?.onCanvasView?.(null);
@@ -1357,7 +1431,9 @@ function CanvasEditorSurface({
     drawn,
     sourceForBoard,
     revealCommentBoard,
-    revealCanvasPoint,
+    notePages,
+    placedNotesOn,
+    revealCanvasPin,
     clearNodeSelection,
   ]);
   const zoomAt = useCallback(
@@ -1526,6 +1602,34 @@ function CanvasEditorSurface({
     ],
   );
   const commentMode = canvasCommentMode(activeTool, frameEvents);
+  // A comment-mode click outside the boards: on an item drawn there, which the
+  // comment is then tied to, or on blank canvas.
+  const pinComment = useCallback(
+    (
+      event: { readonly clientX: number; readonly clientY: number },
+      on: CommentedNote | null,
+    ): void => {
+      const screen = { x: event.clientX, y: event.clientY };
+      frameEvents?.onPaneComment?.({
+        screen,
+        canvas: toCanvas(screen),
+        page,
+        on,
+      });
+    },
+    [frameEvents, toCanvas, page],
+  );
+  // The one handler React Flow gives every node: a new one draws them all.
+  const clickNode = useCallback<NodeMouseHandler<CanvasFlowNode>>(
+    (event, node) => {
+      if (readOnly) return;
+      const { board, note, path } = node.data;
+      if (board !== null) frameEvents?.onBoardSelect?.(path);
+      else if (commentMode && note !== null)
+        pinComment(event, { noteId: path, quote: canvasNoteQuote(note) });
+    },
+    [readOnly, frameEvents, commentMode, pinComment],
+  );
   const actions = useMemo<CanvasNodeActions>(
     () => ({
       sourceForBoard,
@@ -1880,18 +1984,7 @@ function CanvasEditorSurface({
                     onNodeClick={clickNode}
                     onPaneClick={(event) => {
                       if (readOnly) return;
-                      if (
-                        activeTool === "comment" &&
-                        frameEvents?.commentsEnabled === true
-                      )
-                        frameEvents.onPaneComment?.({
-                          screen: { x: event.clientX, y: event.clientY },
-                          canvas: toCanvas({
-                            x: event.clientX,
-                            y: event.clientY,
-                          }),
-                          page,
-                        });
+                      if (commentMode) pinComment(event, null);
                       else if (activeTool === "select") {
                         frameEvents?.onBoardSelect?.(null);
                         clearNodeSelection();

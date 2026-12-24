@@ -18,6 +18,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -31,11 +32,15 @@ import {
   disposeBridges,
   realBridgeWithPages,
 } from "./canvas-edit-test-support";
+import { BoardFiles } from "./live-board-test-support";
 import { CanvasSelectionOverlay } from "../canvas-selection-overlay";
 import { CanvasFrameEventsContext } from "../canvas-surface-context";
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
-import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import {
+  registerOpenDraftBox,
+  useAnchoredDraftStore,
+} from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 
 // The panels and annotation action are other tests' subjects, and the real ones
@@ -323,6 +328,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   commentsFlag.enabled = false;
   useAnchoredDraftStore.setState({ byEpicId: {} });
@@ -357,6 +363,29 @@ describe("CanvasSelectionProvider picks", () => {
     provider.setOverlayShown(false);
 
     expect(selectedSelector()).toBeNull();
+  });
+
+  // An element can run past its board's frame, where only part is outlined.
+  it("names a hovered element by its own size, not the part in sight", async () => {
+    const provider = mountProvider("artifact-a");
+    const frame = document.createElement("iframe");
+    Object.defineProperty(frame, "clientWidth", { value: 640 });
+    Object.defineProperty(frame, "clientHeight", { value: 420 });
+    vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 640, 420),
+    );
+    vi.spyOn(provider.host, "hitTest").mockResolvedValue({
+      ...element("div.tall"),
+      box: { x: 10, y: 20, width: 200, height: 900 },
+    });
+    act(() => {
+      provider.events().onFrame?.(BOARD, frame);
+    });
+
+    fireEvent.pointerMove(provider.shield(), { clientX: 50, clientY: 50 });
+
+    const badge = await screen.findByText("div · 200×900");
+    expect(badge.parentElement?.style.height).toBe("400px");
   });
 
   it("lets only the newest pick win when two providers compete, whichever answers last", async () => {
@@ -544,6 +573,21 @@ describe("CanvasSelectionProvider board selection", () => {
  * A minimal `onCanvasView` report with comment mode wired to the given spy,
  * matching the shape the toolbar/editor's real view supplies.
  */
+/** Stands in for the box of the open draft, to see it given the keyboard. */
+function watchOpenBox(): Mock<() => void> {
+  const draftId = useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId;
+  if (draftId === undefined) throw new Error("no comment box is open");
+  const focus = vi.fn<() => void>();
+  onTestFinished(
+    registerOpenDraftBox("epic-1", {
+      draftId,
+      discard: () => false,
+      focus,
+    }),
+  );
+  return focus;
+}
+
 function reportCommentingView(
   provider: MountedProvider,
   commenting: boolean,
@@ -551,7 +595,8 @@ function reportCommentingView(
 ): void {
   act(() =>
     provider.events().onCanvasView?.({
-      tool: "select",
+      // As the editor reports it: comment mode is the armed tool.
+      tool: commenting ? "comment" : "select",
       play: false,
       playedBoard: null,
       commenting,
@@ -560,10 +605,36 @@ function reportCommentingView(
       drawn: { pages: [""], boards: [] },
       sourceForBoard: () => null,
       revealBoard: () => true,
-      revealCanvasPoint: () => true,
+      notePages: new Map(),
+      placedNotesOn: () => new Map(),
+      revealCanvasPin: () => true,
       clearNodeSelection: () => undefined,
     }),
   );
+}
+
+/** A view whose pick can become a comment box, once the page describes it. */
+function commentingOnBoard(
+  description: Promise<CanvasElement | null>,
+): MountedProvider {
+  vi.useFakeTimers();
+  commentsFlag.enabled = true;
+  const provider = mountProvider("artifact-a");
+  vi.spyOn(provider.host, "describeElement").mockReturnValue(description);
+  act(() => {
+    provider.events().onFrame?.(BOARD, document.createElement("iframe"));
+  });
+  reportCommentingView(provider, true, vi.fn<(enabled: boolean) => void>());
+  return provider;
+}
+
+/**
+ * Lets everything the page has answered reach the draft store, on the test's
+ * clock (`commentingOnBoard`): advancing it runs every pending promise, and
+ * what they set to run now.
+ */
+async function settle(): Promise<void> {
+  await act(() => vi.advanceTimersByTimeAsync(0));
 }
 
 describe("CanvasSelectionProvider comment mode", () => {
@@ -612,6 +683,7 @@ describe("CanvasSelectionProvider comment mode", () => {
         screen: { x: 300, y: 200 },
         canvas: { x: 40, y: -12 },
         page: "flow",
+        on: null,
       }),
     );
 
@@ -627,6 +699,247 @@ describe("CanvasSelectionProvider comment mode", () => {
     expect(
       useCommentThreadsStore.getState().activeByEpicId[EPIC_ID],
     ).toBeNull();
+  });
+
+  // The board's page answers a click a moment later. A comment started on a
+  // drawn item in the meantime keeps its box.
+  it("keeps a drawn item's comment box when an earlier board pick answers late", async () => {
+    commentsFlag.enabled = true;
+    const provider = mountProvider("artifact-a");
+    reportCommentingView(provider, true, vi.fn<(enabled: boolean) => void>());
+    const pick = provider.pick();
+
+    act(() =>
+      provider.events().onPaneComment?.({
+        screen: { x: 300, y: 200 },
+        canvas: { x: 40, y: -12 },
+        page: "flow",
+        on: { noteId: "note-7", quote: "rectangle" },
+      }),
+    );
+    await answer(pick, element("div.late"));
+
+    expect(
+      useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor,
+    ).toMatchObject({ kind: "canvas-point", noteId: "note-7" });
+    expect(selectedSelector()).toBeNull();
+  });
+
+  describe("a board pick answered after a comment was started in another view", () => {
+    function commentOnItemElsewhere(): void {
+      const other = mountProvider("artifact-b");
+      act(() =>
+        other.events().onPaneComment?.({
+          screen: { x: 300, y: 200 },
+          canvas: { x: 40, y: -12 },
+          page: "flow",
+          on: { noteId: "note-7", quote: "rectangle" },
+        }),
+      );
+    }
+
+    function expectCommentElsewhereKept(): void {
+      expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toMatchObject({
+        artifactId: "artifact-b",
+        anchor: { kind: "canvas-point", noteId: "note-7" },
+      });
+    }
+
+    it("leaves that comment's box when the page answers the press late", async () => {
+      const provider = commentingOnBoard(Promise.resolve(null));
+      const pick = provider.pick();
+
+      commentOnItemElsewhere();
+      await answer(pick, element("div.late"));
+      await settle();
+
+      expectCommentElsewhereKept();
+    });
+
+    it("leaves that comment's box when the pick was still being made ready", async () => {
+      let answerDescription: (value: CanvasElement | null) => void = () =>
+        undefined;
+      const provider = commentingOnBoard(
+        new Promise((resolve) => {
+          answerDescription = resolve;
+        }),
+      );
+      await answer(provider.pick(), element("div.picked"));
+
+      commentOnItemElsewhere();
+      act(() => answerDescription(null));
+      await settle();
+
+      expectCommentElsewhereKept();
+    });
+
+    it("keeps the keyboard from that view's box on a press here", async () => {
+      commentsFlag.enabled = true;
+      commentOnItemElsewhere();
+      const focus = watchOpenBox();
+      const provider = commentingOnBoard(Promise.resolve(null));
+
+      await answer(provider.pick(), element("div.a"));
+      await settle();
+      act(() =>
+        provider.events().onPaneComment?.({
+          screen: { x: 10, y: 10 },
+          canvas: { x: 10, y: 10 },
+          page: "flow",
+          on: null,
+        }),
+      );
+
+      expect(focus).not.toHaveBeenCalled();
+      expectCommentElsewhereKept();
+    });
+  });
+
+  // The page can answer a press on the element commented on once the reader
+  // has moved on. Each of these happens while it still describes the element.
+  describe("a box kept open by a press the page answers late", () => {
+    it.each([
+      { meanwhile: "nothing else happens", given: 1, happen: () => undefined },
+      {
+        meanwhile: "focus moves on",
+        given: 0,
+        happen: () => screen.getByRole("textbox", { name: "Note" }).focus(),
+      },
+      {
+        meanwhile: "the selection is cleared",
+        given: 0,
+        happen: () => useCanvasSelectionStore.getState().clear(),
+      },
+      {
+        meanwhile: "Escape lets the element go",
+        given: 0,
+        happen: (provider: MountedProvider) =>
+          fireEvent.keyDown(provider.shield(), { key: "Escape" }),
+      },
+    ])(
+      "is given the keyboard $given times when $meanwhile",
+      async ({ given, happen }) => {
+        const provider = commentingOnBoard(Promise.resolve(null));
+        await answer(provider.pick(), element("div.a"));
+        await settle();
+        const focus = watchOpenBox();
+        let describeAgain: (value: CanvasElement | null) => void = () =>
+          undefined;
+        vi.spyOn(provider.host, "describeElement").mockReturnValue(
+          new Promise((resolve) => {
+            describeAgain = resolve;
+          }),
+        );
+        await answer(provider.pick(), element("div.a"));
+
+        act(() => {
+          happen(provider);
+        });
+        act(() => describeAgain(null));
+        await settle();
+
+        expect(focus).toHaveBeenCalledTimes(given);
+      },
+    );
+  });
+
+  describe("a page's report of the text selected on it", () => {
+    const first = element("div.a");
+    const second = { ...element("div.b"), marker: 2 };
+
+    /** A board whose file can be read, as the words selected on it are. */
+    function commentingOnReadableBoard(): MountedProvider {
+      const provider = commentingOnBoard(Promise.resolve(null));
+      const files = new BoardFiles();
+      const hash = files.write(BOARD, "<div>big</div>");
+      act(() => {
+        provider.events().onSource?.(BOARD, files.source(BOARD, hash));
+        provider.events().onServedSource?.(BOARD, hash);
+      });
+      return provider;
+    }
+
+    function reportSelected(
+      provider: MountedProvider,
+      path: string,
+      on: CanvasElement,
+    ): void {
+      act(() =>
+        provider.events().onTextSelection?.(path, {
+          element: on,
+          start: 0,
+          end: 3,
+          quote: "big",
+          rects: [],
+        }),
+      );
+    }
+
+    function commentedElement(): string | undefined {
+      return useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.selection
+        ?.element.selector;
+    }
+
+    // Selecting text picks nothing, so the report belongs to an earlier press.
+    it("opens no comment while a later press still waits for the page's answer", async () => {
+      const provider = commentingOnReadableBoard();
+      await answer(provider.pick(), first);
+      await settle();
+      const pick = provider.pick();
+
+      reportSelected(provider, BOARD, first);
+      await settle();
+      await answer(pick, second);
+      await settle();
+
+      expect(commentedElement()).toBe("div.b");
+    });
+
+    // The reader is selecting in the page, and a press there is what hands
+    // the keyboard back to the box.
+    it("leaves the keyboard where it is, which a press does not", async () => {
+      const provider = commentingOnReadableBoard();
+      await answer(provider.pick(), first);
+      await settle();
+      const focus = watchOpenBox();
+
+      reportSelected(provider, BOARD, first);
+      await settle();
+      expect(focus).not.toHaveBeenCalled();
+
+      await answer(provider.pick(), first);
+      await settle();
+      expect(focus).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      { about: "the element picked before", path: BOARD, reported: first },
+      { about: "another board's element", path: OTHER_BOARD, reported: second },
+    ])(
+      "moves no box for a late report about $about",
+      async ({ path, reported }) => {
+        const provider = commentingOnReadableBoard();
+        await answer(provider.pick(), first);
+        await settle();
+        // With the select tool the box stays, and a press only picks.
+        reportCommentingView(
+          provider,
+          false,
+          vi.fn<(enabled: boolean) => void>(),
+        );
+        await answer(provider.pick(), second);
+        await settle();
+
+        reportSelected(provider, path, reported);
+        await settle();
+        expect(commentedElement()).toBe("div.a");
+
+        // A report about the element selected now does move it.
+        reportSelected(provider, BOARD, second);
+        await settle();
+        expect(commentedElement()).toBe("div.b");
+      },
+    );
   });
 
   it("turns comment mode off on Escape, alongside the selection - composer lifecycle, not the editor's own state", () => {
@@ -668,6 +981,7 @@ describe("CanvasSelectionProvider turning Comments off", () => {
         screen: { x: 300, y: 200 },
         canvas: { x: 40, y: -12 },
         page: "flow",
+        on: null,
       }),
     );
     const draft = useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
@@ -802,7 +1116,9 @@ describe("CanvasSelectionProvider Escape", () => {
         drawn: { pages: [""], boards: [] },
         sourceForBoard: () => null,
         revealBoard: () => true,
-        revealCanvasPoint: () => true,
+        notePages: new Map(),
+        placedNotesOn: () => new Map(),
+        revealCanvasPin: () => true,
         clearNodeSelection,
       }),
     );
@@ -829,7 +1145,9 @@ describe("CanvasSelectionProvider Escape", () => {
         drawn: { pages: [""], boards: [] },
         sourceForBoard: () => null,
         revealBoard: () => true,
-        revealCanvasPoint: () => true,
+        notePages: new Map(),
+        placedNotesOn: () => new Map(),
+        revealCanvasPin: () => true,
         clearNodeSelection,
       }),
     );
