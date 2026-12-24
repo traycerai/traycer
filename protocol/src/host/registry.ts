@@ -827,6 +827,11 @@ import {
   draftsUpsertDowngradeV20ToV10,
 } from "@traycer/protocol/host/drafts/contracts";
 import {
+  draftsDeleteForHostV10,
+  draftsListForHostV10,
+  draftsSaveForHostV10,
+} from "@traycer/protocol/host/drafts/for-host";
+import {
   chatLocateRowV10,
   chatReadAccumulatedFileChangeV10,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
@@ -14809,6 +14814,39 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
  * methods outside the released floor.
  */
 const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
+  "drafts.listForHost": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: draftsListForHostV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "drafts.saveForHost": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: draftsSaveForHostV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "drafts.deleteForHost": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: draftsDeleteForHostV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "drafts.mutateWhole": {
     degrade: { kind: "unsupported" },
     1: {
