@@ -679,6 +679,95 @@ describe("how new skills start", () => {
 
   it.each([
     {
+      setting: "what happens when Traycer adds a skill",
+      route: "later-traycer-skills" as const,
+      there: (user: UserEvent) => user.click(button("Leave it off")),
+      back: (user: UserEvent) => user.click(button("Turn it on")),
+      shows: () =>
+        button("Leave it off").getAttribute("aria-pressed") === "true"
+          ? "Leave it off"
+          : "Turn it on",
+      before: "Turn it on",
+      pressed: "Leave it off",
+      sent: [{ enabled: false }, { enabled: true }],
+    },
+    {
+      setting: "Made here",
+      route: "new-skills" as const,
+      there: (user: UserEvent) =>
+        choose(user, "Made here", "Wait for approval"),
+      back: (user: UserEvent) => choose(user, "Made here", "Used at once"),
+      shows: () => modeValue(select("Made here")),
+      before: "Used at once",
+      pressed: "Wait for approval",
+      sent: [{ mode: "supervised" }, { mode: "self_evolving" }],
+    },
+    {
+      setting: "From a followed repository",
+      route: "new-skills" as const,
+      there: (user: UserEvent) =>
+        choose(user, "From a followed repository", PROPOSING_OPTION),
+      back: (user: UserEvent) =>
+        choose(user, "From a followed repository", AUTO_UPDATE_OPTION),
+      shows: () => modeValue(select("From a followed repository")),
+      before: "Auto-update",
+      pressed: "Auto-update, agents propose",
+      sent: [{ followedSkillsPropose: true }, { followedSkillsPropose: false }],
+    },
+    {
+      setting: "the Skills switch",
+      route: "switch" as const,
+      there: (user: UserEvent) => user.click(skillsSwitch()),
+      back: (user: UserEvent) => user.click(skillsSwitch()),
+      shows: () => (isOn(skillsSwitch()) ? "on" : "off"),
+      before: "on",
+      pressed: "off",
+      sent: [{ on: false }, { on: true }],
+    },
+  ])(
+    "shows what was pressed on $setting while it saves, so that a press back is sent after it",
+    async ({ route, there, back, shows, before, pressed, sent }) => {
+      const shell = new SkillStoreShell();
+      shell.repositories = [writableRepository()];
+      const { harness } = await openSettings(shell, "admin");
+      const user = userEvent.setup();
+      const release = shell.hold(route);
+
+      await there(user);
+      await waitFor(() => {
+        expect(shows()).toBe(pressed);
+      });
+      await back(user);
+      await waitFor(() => {
+        expect(shows()).toBe(before);
+      });
+      // The second waits for the first.
+      expect(shell.callsTo(route)).toHaveLength(1);
+
+      release();
+      await waitFor(() => {
+        expect(harness.queryClient.isMutating()).toBe(0);
+      });
+      await drawn();
+      expect(shell.callsTo(route).map(({ body }) => body)).toMatchObject(sent);
+      expect(shows()).toBe(before);
+
+      // A save that fails brings the old value back.
+      shell.failing.set(route, NO_ANSWER);
+      const fail = shell.hold(route);
+      await there(user);
+      await waitFor(() => {
+        expect(shows()).toBe(pressed);
+      });
+      fail();
+      await waitFor(() => {
+        expect(shows()).toBe(before);
+      });
+    },
+  );
+
+  it.each([
+    {
       change: "turning skills off",
       startsOn: true,
       route: "switch" as const,
