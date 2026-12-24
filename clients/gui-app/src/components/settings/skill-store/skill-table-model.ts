@@ -330,8 +330,17 @@ export function rowsWith(
   value: TableValue,
   rows: readonly ListRow[],
 ): readonly ListRow[] {
+  return rowsWithAny(table, column, new Set(value.keys), rows);
+}
+
+function rowsWithAny(
+  table: TableContents,
+  column: ValueColumn,
+  keys: ReadonlySet<string>,
+  rows: readonly ListRow[],
+): readonly ListRow[] {
   return rows.filter((row) =>
-    keysIn(table, column, row).some((key) => value.keys.includes(key)),
+    keysIn(table, column, row).some((key) => keys.has(key)),
   );
 }
 
@@ -450,8 +459,8 @@ export interface RowGroup {
 
 /**
  * The headings with rows, in their column's order; under "Who gets it",
- * Everywhere comes last. While the column has ticks, only ticked values are
- * headings: the other places of a skill are not what was asked for.
+ * Everywhere comes last. While the column has ticks, a row stands only under
+ * what is ticked: its other places are not what was asked for.
  */
 export function groupedRows(
   table: TableContents,
@@ -459,16 +468,18 @@ export function groupedRows(
   column: ValueColumn,
   ticks: SkillTicks,
 ): readonly RowGroup[] {
+  const values = table.values[column];
   const ticked = ticks[column];
-  const values = table.values[column].filter(
-    (value) => ticked.size === 0 || tickState(value, ticked) !== false,
-  );
   const everywhere = (value: TableValue) => value.mark?.kind === "everywhere";
   return [
     ...values.filter((value) => !everywhere(value)),
     ...values.filter(everywhere),
   ].flatMap((value) => {
-    const under = rowsWith(table, column, value, rows);
+    const keys =
+      ticked.size === 0
+        ? value.keys
+        : value.keys.filter((key) => ticked.has(key));
+    const under = rowsWithAny(table, column, new Set(keys), rows);
     return under.length === 0
       ? []
       : [{ value, rows: under, how: howItComes(table, value) }];

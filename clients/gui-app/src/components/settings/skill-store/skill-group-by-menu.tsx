@@ -48,7 +48,7 @@ export function SkillGroupByMenu(props: {
           />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-44">
+      <DropdownMenuContent align="start" className="w-max min-w-0">
         <DropdownMenuRadioGroup
           value={groupBy ?? "none"}
           onValueChange={(picked) => {
