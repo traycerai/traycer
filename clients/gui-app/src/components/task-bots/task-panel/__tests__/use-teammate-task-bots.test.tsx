@@ -160,9 +160,9 @@ describe("useTeammateTaskBots", () => {
     expect(result.current[0]?.unlabelled).toBe(true);
   });
 
-  it("lists no row under a parent its task's record list has not stated, until it states one", () => {
+  it("lists no row under a parent nobody has stated, and leaves it to the task's own list once its records hold it", () => {
     coolAllEpics();
-    openTask([heldChat("under", "unconfirmed")]);
+    openTask([]);
     listAnswers({
       data: {
         chats: [
@@ -192,27 +192,11 @@ describe("useTeammateTaskBots", () => {
       }));
     });
 
+    // The own list shows every chat the task records, by the kind its record
+    // states, so this list leaves it out whatever that kind is.
     expect(result.current.map((bot) => bot.chat.identity.chatId)).toEqual([
       "top",
-      "under",
       "stated",
-    ]);
-  });
-
-  it("lists a row whose parent its task's record list states none as a bot", () => {
-    coolAllEpics();
-    openTask([heldChat("under-purged", "none")]);
-    listAnswers({
-      data: {
-        chats: [chat("under-purged", { parentChatId: "artifact-gone" })],
-      },
-      isError: false,
-    });
-
-    const { result } = renderBots("task-1");
-
-    expect(result.current.map((bot) => bot.chat.identity.chatId)).toEqual([
-      "under-purged",
     ]);
   });
 

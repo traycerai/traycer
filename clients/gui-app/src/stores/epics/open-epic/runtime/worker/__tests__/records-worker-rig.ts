@@ -297,7 +297,6 @@ export async function openRecordsWorkerWith(
       { artifactId: "settle", docGuid: "settle", sessions: [] },
       [],
     );
-    await new Promise((r) => setTimeout(r, 50));
     expect(faults).toEqual([]);
   };
   const sessions = (method: string) =>

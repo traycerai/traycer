@@ -34,9 +34,11 @@ vi.mock("@/components/epic-tabs/pane-visibility-context", () => ({
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => prewarm.mobile,
 }));
-vi.mock("@/lib/epics/epic-parking", () => ({
+vi.mock("@/lib/epics/epic-parking", async () => ({
+  ...(
+    await import("@/lib/registries/test-support/session-controller-load-stubs")
+  ).EPIC_PARKING_LOAD_STUBS,
   useEpicParked: () => false,
-  subscribeEpicParking: () => () => undefined,
 }));
 vi.mock("@/lib/registries/chat-session-registry", async () => {
   const React = await import("react");

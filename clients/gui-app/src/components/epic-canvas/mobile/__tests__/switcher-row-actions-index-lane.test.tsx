@@ -18,6 +18,7 @@ import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { EpicIndexSummarizeSubtreesResponse } from "@traycer/protocol/host/epic/index-questions";
 import { SwitcherRowActions } from "@/components/epic-canvas/mobile/switcher-row-actions";
 import {
@@ -360,7 +361,7 @@ describe("a switcher artifact row on the index lane", () => {
           authorityEpoch: PLAN_EPOCH,
           identityGuard: null,
         },
-        7,
+        ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
       ]),
     );
     expect(mutations.exports).toEqual([]);

@@ -17,6 +17,7 @@ import {
 import { unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { openSeededArtifactStore } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import { EpicLeftPanelLoneSection } from "@/components/epic-canvas/sidebar/epic-sidebar";
@@ -594,10 +595,13 @@ describe("the Artifacts header's Export on the index lane", () => {
     await waitFor(() =>
       expect(toasts.messages).toContain("Failed to export artifacts"),
     );
-    expect(stream.bodies.map((body) => body.version.minor)).toEqual([7, 1]);
+    expect(stream.bodies.map((body) => body.version.minor)).toEqual([
+      ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
+      1,
+    ]);
     expect(stream.stream.getMethodSchemaVersion("artifact.subscribe")).toEqual({
       major: 1,
-      minor: 7,
+      minor: ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
     });
     expect(saves.blobs).toHaveLength(0);
   });

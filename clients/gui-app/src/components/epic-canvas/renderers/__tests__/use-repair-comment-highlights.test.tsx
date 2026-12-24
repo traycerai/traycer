@@ -20,6 +20,8 @@ import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schema
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { CommentThreadCard } from "@/components/comments/comment-thread-card";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
+import { EMPTY_TREE_SLICE } from "@/stores/epics/open-epic/types";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
 import { scanThreadAnchorsFromDoc } from "@/lib/comments/comment-filter-utils";
@@ -52,6 +54,8 @@ type BodyStoreState = Pick<
   | "deletedArtifacts"
   | "artifactRooms"
   | "isArtifactBodyReconnecting"
+  | "tree"
+  | "indexWrites"
 >;
 
 function createBodyStore() {
@@ -62,6 +66,8 @@ function createBodyStore() {
     deletedArtifacts: { byId: {}, allIds: [] },
     artifactRooms: { stateByArtifactId: {}, bodySyncingByArtifactId: {} },
     isArtifactBodyReconnecting: () => false,
+    tree: EMPTY_TREE_SLICE,
+    indexWrites: NO_INDEX_WRITES,
   }));
 }
 

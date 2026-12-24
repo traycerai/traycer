@@ -34,6 +34,8 @@ import type {
   OpenEpicState,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
+import { EMPTY_TREE_SLICE } from "@/stores/epics/open-epic/types";
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
 import { CollabTileBody } from "../collab-tile-body";
 
 const { editorLife, queryHash } = vi.hoisted(() => ({
@@ -172,6 +174,8 @@ type StoreState = Pick<
   | "deletedArtifacts"
   | "artifactRooms"
   | "isArtifactBodyReconnecting"
+  | "tree"
+  | "indexWrites"
 >;
 
 interface TestHandle {
@@ -191,6 +195,8 @@ function makeHandle(): TestHandle {
       stateByArtifactId: { [ARTIFACT_ID]: "ready" },
       bodySyncingByArtifactId: {},
     },
+    tree: EMPTY_TREE_SLICE,
+    indexWrites: NO_INDEX_WRITES,
   }));
   return { store, epicId: "epic-1" };
 }

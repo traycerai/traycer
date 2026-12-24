@@ -117,7 +117,7 @@ describe("startEpicRuntimeWorkerHost", () => {
     expect(fatal).toHaveLength(1);
     expect(events.filter((event) => event.kind === "ready")).toHaveLength(0);
     expect(fatal[0].message).toContain("30");
-    expect(fatal[0].message).toContain("31");
+    expect(fatal[0].message).toContain(String(RUNTIME_BRIDGE_PROTOCOL_VERSION));
     host.shutdown();
     main.dispose();
   });

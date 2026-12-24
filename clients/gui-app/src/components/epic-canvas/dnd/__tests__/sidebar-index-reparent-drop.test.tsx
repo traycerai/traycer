@@ -702,16 +702,17 @@ describe("a drag of a drawn row of a task read through the index lane, on the ca
     expect(openedIds(opened?.tabId ?? "")).toEqual(["m"]);
   });
 
-  it("inserts the @-menu's chip for the row into a box of the same host, and refuses one of another host", async () => {
+  it("inserts the indexed row's @-menu chip into a box on either computer", async () => {
     await openTask();
 
+    const expected = {
+      contextType: "spec",
+      path: `spec:${EPIC_ID}/s`,
+      artifactId: "s",
+      label: "s",
+    };
     expect(mentionAttachmentFromDragSource(sourceOf("s"), BOX_A)).toMatchObject(
-      {
-        contextType: "spec",
-        path: `spec:${EPIC_ID}/s`,
-        artifactId: "s",
-        label: "s",
-      },
+      expected,
     );
     expect(
       mentionAttachmentFromDragSource(sourceOf("s"), {
@@ -719,7 +720,7 @@ describe("a drag of a drawn row of a task read through the index lane, on the ca
         chatId: null,
         mentionRoots: [],
       }),
-    ).toBeNull();
+    ).toMatchObject(expected);
   });
 
   describe.each([

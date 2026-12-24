@@ -608,7 +608,7 @@ describe("fresh status and records on an open task", () => {
     },
   );
 
-  it("requires a fresh status snapshot after a security-epoch permission transition", async () => {
+  it("keeps the indexed lanes on an editor to owner grant and drains after records continue", async () => {
     const rig = await openRecordsWorker({ major: 2, statusMinor: 4 });
     try {
       const records = rig.latest(RECORDS);
@@ -634,27 +634,14 @@ describe("fresh status and records on an open task", () => {
       ).resolves.toMatchObject({ outcome: "enqueued" });
       grantOwner(rig.status, 2);
       await rig.settle();
-      const newStatus = rig.latest(STATUS);
-      expect(newStatus).not.toBe(rig.status);
+      expect(rig.latest(STATUS)).toBe(rig.status);
+      expect(rig.latest(RECORDS)).toBe(records);
       expect(rig.writes).toEqual([]);
-      openOn(newStatus, 1, 4);
 
-      newStatus.emitFrame(
-        {
-          ...statusSnapshot(EPOCH, "state2Index1"),
-          securityEpoch: 2,
-          permissionRole: "owner",
-        },
-        null,
-      );
+      records.emitContinuity("open", "continued");
       await rig.settle();
-      expect(rig.view().artifactRecordMode).toBeNull();
-      expect(rig.writes).toEqual([]);
-      const newRecords = rig.latest(RECORDS);
-      openOn(newRecords, 2, 0);
-      newRecords.emitFrame(stateSnapshot(EPOCH, "Current title"), null);
-      await rig.settle();
-      expect(rig.view().artifactRecordMode?.cycle).not.toBe(before);
+      expect(rig.view().artifactRecordMode?.cycle).toBe(before);
+      expect(rig.view().permissionRole).toBe("owner");
       expect(rig.writes).toHaveLength(1);
     } finally {
       rig.handle.dispose();
@@ -939,7 +926,7 @@ it.each(["records first", "status first"] as const)(
   },
 );
 
-it("restores status and records after a security reset on a downgraded connection", async () => {
+it("keeps the downgraded lanes on an editor to owner grant and drains after records continue", async () => {
   const rig = await openRecordsWorker({ major: 2, statusMinor: 4 });
   try {
     const records = rig.latest(RECORDS);
@@ -977,26 +964,14 @@ it("restores status and records after a security reset on a downgraded connectio
     ).resolves.toMatchObject({ outcome: "enqueued" });
     grantOwner(rig.status, 2);
     await rig.settle();
-    const status = rig.latest(STATUS);
-    expect(status).not.toBe(rig.status);
-    expect(rig.writes).toEqual([]);
-    openOn(status, 1, 3);
-    status.emitFrame(
-      {
-        ...statusSnapshot(EPOCH, null),
-        securityEpoch: 2,
-        permissionRole: "owner",
-      },
-      null,
-    );
-    await rig.settle();
+    expect(rig.latest(STATUS)).toBe(rig.status);
+    expect(rig.latest(RECORDS)).toBe(records);
     expect(rig.writes).toEqual([]);
 
-    const newRecords = rig.latest(RECORDS);
-    expect(newRecords).not.toBe(records);
-    openOn(newRecords, 1, 7);
-    newRecords.emitFrame(whole, null);
+    records.emitContinuity("open", "continued");
     await rig.settle();
+    expect(rig.view().artifacts?.allIds).toEqual(["artifact"]);
+    expect(rig.view().permissionRole).toBe("owner");
     expect(rig.writes).toHaveLength(1);
   } finally {
     rig.handle.dispose();

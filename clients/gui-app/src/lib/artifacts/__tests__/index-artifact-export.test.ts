@@ -6,6 +6,7 @@
  * against the protocol's schemas.
  */
 import { afterEach, describe, expect, it } from "vitest";
+import { ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { EpicIndexExportSelectionOpenRequestV10 } from "@traycer/protocol/host/epic/index-export";
 import {
   createFakeIndexExportStreamClient,
@@ -115,7 +116,11 @@ describe("readIndexedArtifactExport", () => {
       bodyRequest("a-2"),
       bodyRequest("a-3"),
     ]);
-    expect(client.bodies.every((body) => body.version.minor === 7)).toBe(true);
+    expect(client.bodies.map((body) => body.version.minor)).toEqual([
+      ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
+      ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
+      ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
+    ]);
     // The window is two: one credit, for the first entry, releases the third
     // frame and the terminal end, and the reader closes the plan at end, so no
     // later credit is sent for the bodies it was already reading.

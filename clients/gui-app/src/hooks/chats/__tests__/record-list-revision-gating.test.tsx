@@ -5659,7 +5659,26 @@ describe("an ingest-only chat projection still reconciles mounted writers", () =
     });
     await fixture.handle.flush();
 
+    // The writer's artifact is live in the projection: only a live record
+    // lets a lost writer become writable again.
     fixture.handle.store.setState({
+      artifacts: {
+        byId: {
+          [writerId]: {
+            id: writerId,
+            kind: "spec",
+            title: "Mounted writer",
+            folderName: "mounted-writer",
+            parentId: null,
+            artifactRoomId: writerId,
+            createdAt: 1,
+            updatedAt: 1,
+            status: null,
+            createdManually: true,
+          },
+        },
+        allIds: [writerId],
+      },
       artifactRooms: {
         stateByArtifactId: { [writerId]: "ready" },
         bodySyncingByArtifactId: {},

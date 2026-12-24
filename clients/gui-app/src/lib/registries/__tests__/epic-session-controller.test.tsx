@@ -21930,7 +21930,10 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
         expect(opened.open.method).toBe("epic.status.subscribe");
         const { streamId } = opened.open;
 
-        const retiredLead = statusLaneSnapshot("retired-probe-epoch");
+        const retiredLead = {
+          ...statusLaneSnapshot("retired-probe-epoch"),
+          artifactPair: "state1",
+        };
         const deliverToWorker = worker.postMessage.bind(worker);
         const heldLeads: Array<() => void> = [];
         const workerPost = vi
@@ -22005,7 +22008,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       }
 
       const epoch = "return-after-local-upgrade";
-      const lead = statusLaneSnapshot(epoch);
+      const lead = { ...statusLaneSnapshot(epoch), artifactPair: "state1" };
       act(() => completeHandshake(probe));
       await advance(0);
       expect(sockets).toHaveLength(socketCount);

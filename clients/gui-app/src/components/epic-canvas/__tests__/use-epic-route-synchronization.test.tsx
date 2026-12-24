@@ -2223,6 +2223,7 @@ describe("useEpicRouteSynchronization", () => {
           const chat = {
             ...kindlessBotChat("late-team-chat"),
             parentId: "parent-not-arrived",
+            parentKind: "none" as const,
             userId: "user-1",
             hostId: "host-1",
           };
@@ -4865,7 +4866,12 @@ describe("useEpicRouteSynchronization", () => {
       hostId: "host-1",
     };
 
+    // The file's setup cleans up per file, not per test: a sweep left mounted
+    // would render on into the cases after it.
+    const mounted: Array<() => void> = [];
+
     afterEach(() => {
+      for (const unmount of mounted.splice(0)) unmount();
       for (const session of sessions.splice(0)) session.dispose();
     });
 
@@ -4876,7 +4882,7 @@ describe("useEpicRouteSynchronization", () => {
     }
 
     function mountSweep(session: ArtifactIndexSession | null) {
-      return renderHook(
+      const hook = renderHook(
         (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
         {
           initialProps: INTENT,
@@ -4887,6 +4893,8 @@ describe("useEpicRouteSynchronization", () => {
           ),
         },
       );
+      mounted.push(() => hook.unmount());
+      return hook;
     }
 
     /** The projection of a real state@2 session holds no artifact rows. */
