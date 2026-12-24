@@ -159,7 +159,11 @@ import {
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
+import {
+  packAgentName,
+  useProviderPackGateForClient,
+} from "@/hooks/providers/use-provider-pack-gate";
+import { providerPackSendOffReason } from "@/components/providers/provider-pack-readiness";
 import { useTabProvidersList } from "@/hooks/providers/use-tab-providers-list-query";
 import type {
   ProviderCliState,
@@ -276,6 +280,7 @@ import {
   pairCourierReactions,
 } from "@/components/courier/courier-reaction-pairing";
 import { CourierReactionsContext } from "@/components/courier/courier-reactions-context";
+import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason-context";
 import { usePersonReactionsValue } from "@/components/epic-canvas/renderers/use-person-reactions-value";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
 import {
@@ -3989,7 +3994,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   return (
     <CourierReactionsContext value={view.reactions}>
       <ChatSurfaceAttentionContext value={surfaceAttention}>
-        {tile}
+        <ChatSendOffReasonContext value={view.sendOffReason}>
+          {tile}
+        </ChatSendOffReasonContext>
         <ChatReadReceipt
           chatId={view.node.id}
           visible={view.surfaceVisible}
@@ -6117,6 +6124,7 @@ function useChatTileSessionViewModel(
     activeInlineEdit,
     canModifyMessages,
     agentInstalling: agentInstall.installing,
+    agentInstallRefusal: agentInstall.refusal,
     canAct,
     interviewDeliveryRetryProtocolSupported:
       state.interviewDeliveryRetryProtocolSupported,
@@ -6768,15 +6776,15 @@ function useChatTileSessionViewModel(
     queueEditWorkspace,
   });
   const agentInstallRefusal = agentInstall.refusal;
-  const canSendNextStep =
+  const canSendOnceInstalled =
     canAct &&
     !inputClosed &&
-    !agentInstall.installing &&
     !turnStopBusy &&
     !composerHasBlockingApprovals(
       state.pendingApprovals,
       state.pendingFileEditApprovals.length,
     );
+  const canSendNextStep = canSendOnceInstalled && !agentInstall.installing;
   // `canSendNextStep`, re-derived from LIVE store state for the consent
   // dialog's deferred dispatch. The render-scope boolean above is what the
   // click checked, and it can be a whole open dialog stale by confirm time —
@@ -6854,7 +6862,8 @@ function useChatTileSessionViewModel(
     viewerUserId: profile === null ? null : profile.userId,
     hostId: handle.servingHostId ?? chatHostId,
     settings: chatSettingsSeed,
-    canSend: canSendNextStep,
+    canSend: canSendOnceInstalled,
+    agentInstallRefusal,
     chatActions,
     queue: state.queue,
   });
@@ -7612,6 +7621,7 @@ function useChatTileSessionViewModel(
     restoreContext,
     messages: pinnedTodoRenderState.messages,
     reactions: reactionsValue,
+    sendOffReason: canSendOnceInstalled ? agentInstall.reason : null,
     pendingInlineEditMessageId: uiState.inlineEdit?.pendingMessageId ?? null,
     reopenedInlineEditTargetMessageId:
       uiState.inlineEdit?.pendingMessageId &&
@@ -8021,7 +8031,8 @@ function useViewSwitchFade(input: {
  * Whether the chat's agent is still being installed on the tab's host. The
  * composer holds its Send for that; the sends that never touch it (next steps,
  * Implement, reactions, an edit's Save, a queued message's Send now) read it
- * here. `refusal` answers as of the call, for a send confirmed in a dialog.
+ * here. `reason` is what their buttons say meanwhile; `refusal` answers it as of
+ * the call, for a send confirmed in a dialog.
  */
 function useChatAgentInstall(
   client: HostClient<HostRpcRegistry> | null,
@@ -8029,19 +8040,24 @@ function useChatAgentInstall(
   active: boolean,
 ): {
   readonly installing: boolean;
+  readonly reason: string | null;
   readonly refusal: () => string | null;
 } {
-  const { blocked, hint } = useProviderPackGateForClient(
+  const { blocked, preparing } = useProviderPackGateForClient(
     client,
     harnessId,
     active,
   );
-  const liveHint = useRef(hint);
+  const reason =
+    blocked && preparing !== null
+      ? providerPackSendOffReason(preparing, packAgentName(harnessId))
+      : null;
+  const liveReason = useRef(reason);
   useLayoutEffect(() => {
-    liveHint.current = hint;
-  }, [hint]);
-  const refusal = useCallback(() => liveHint.current, []);
-  return { installing: blocked, refusal };
+    liveReason.current = reason;
+  }, [reason]);
+  const refusal = useCallback(() => liveReason.current, []);
+  return { installing: blocked, reason, refusal };
 }
 
 function useChatTileComposerSettingsSeeds(input: {

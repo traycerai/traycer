@@ -2,9 +2,15 @@ import {
   REACTIONS_MINOR,
   botConversation,
   openPicker,
+  reactButton,
 } from "./chat-tile-courier-reactions-harness";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { toast } from "sonner";
+import type {
+  ProviderCliState,
+  ProviderManagedInstallState,
+} from "@traycer/protocol/host/provider-schemas";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
@@ -28,6 +34,68 @@ import {
   SEND_BLOCK_ID,
   SEND_RECORD_ID,
 } from "./chat-tile-courier-reactions-fixtures";
+import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+
+// The tab's computer's `providers.list`, which its mock client never answers.
+// `null` leaves the real query.
+const tabProviders = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const state = {
+    providers: null as ReadonlyArray<ProviderCliState> | null,
+    subscribe: (listener: () => void): (() => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    publish: (providers: ReadonlyArray<ProviderCliState>): void => {
+      state.providers = providers;
+      listeners.forEach((listener) => listener());
+    },
+  };
+  return state;
+});
+vi.mock(
+  "@/hooks/providers/use-providers-list-query",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/providers/use-providers-list-query")
+      >();
+    const { useSyncExternalStore } = await import("react");
+    return {
+      ...actual,
+      useProvidersListForClient: (
+        client: Parameters<typeof actual.useProvidersListForClient>[0],
+        activity: Parameters<typeof actual.useProvidersListForClient>[1],
+      ) => {
+        const query = actual.useProvidersListForClient(client, activity);
+        const providers = useSyncExternalStore(
+          tabProviders.subscribe,
+          () => tabProviders.providers,
+        );
+        return providers === null ? query : { ...query, data: { providers } };
+      },
+    };
+  },
+);
+
+beforeEach(() => {
+  tabProviders.providers = null;
+});
+
+/** What the tab's computer says about installing the chat's Claude Code. */
+function publishClaudeInstall(pack: ProviderManagedInstallState): void {
+  act(() => tabProviders.publish([providerRow("claude-code", pack)]));
+}
+
+const PREPARING = "Preparing Claude Code… 40%";
+
+function toastTexts(): string[] {
+  return toast
+    .getToasts()
+    .flatMap((entry) =>
+      "title" in entry && typeof entry.title === "string" ? [entry.title] : [],
+    );
+}
 
 const STAGED_PICK: WorktreeIntent = {
   entries: [
@@ -126,6 +194,43 @@ describe("React on a bot's bubble, through the chat tile", () => {
       expect(frame.deliveryPolicy).toBe(policy);
     },
   );
+
+  it("keeps React off while the agent installs, saying why at a press, and sends once installed", async () => {
+    await botConversation(REACTIONS_MINOR);
+    publishClaudeInstall({ status: "downloading", percent: 40 });
+    const sentBefore = chatHarness.sent.length;
+    const toastsBefore = toastTexts().length;
+    expect(reactButton()?.getAttribute("aria-disabled")).toBe("true");
+
+    openPicker();
+    await settleLegendList();
+
+    expect(screen.queryByRole("button", { name: "Heart" })).toBeNull();
+    expect(chatHarness.sent).toHaveLength(sentBefore);
+    expect(toastTexts().slice(toastsBefore)).toEqual([PREPARING]);
+
+    publishClaudeInstall({ status: "installed" });
+    expect(reactButton()?.getAttribute("aria-disabled")).toBeNull();
+    await pickHeart();
+    await waitFor(() => {
+      expect(chatHarness.sent.at(-1)?.kind).toBe("send");
+    });
+  });
+
+  it("sends nothing and says why when a reaction is picked from a row opened before the install began", async () => {
+    await botConversation(REACTIONS_MINOR);
+    openPicker();
+    const heart = await screen.findByRole("button", { name: "Heart" });
+    publishClaudeInstall({ status: "downloading", percent: 40 });
+    const sentBefore = chatHarness.sent.length;
+    const toastsBefore = toastTexts().length;
+
+    fireEvent.click(heart);
+    await settleLegendList();
+
+    expect(chatHarness.sent).toHaveLength(sentBefore);
+    expect(toastTexts().slice(toastsBefore)).toEqual([PREPARING]);
+  });
 
   describe("a reaction the host parks in a paused queue", () => {
     function emitQueued(status: "pending" | "paused"): void {
