@@ -160,7 +160,7 @@ describe("sandbox state words in the settings list", () => {
         words.set(name, row.getByTestId("sandboxes-row-state").textContent);
         if (row.queryByText(HOST_FROZEN_WORD) !== null) frozen.push(name);
       }
-      if (next.hasAttribute("disabled")) break;
+      if (next.getAttribute("aria-disabled") === "true") break;
       fireEvent.click(next);
     }
 

@@ -16,6 +16,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
+import { create } from "zustand";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxLifecycleVerbFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -56,6 +57,8 @@ const mocks = vi.hoisted(() => ({
   environmentListFailed: false,
 }));
 export { mocks };
+/** Whether the rows draw their controls, as a row on another page does not. */
+export const useRowDrawingStore = create(() => ({ drawn: true }));
 const environmentListClientHosts: number[] = [];
 export let billingBinding: HostRuntimeBinding<HostRpcRegistry> | null = null;
 vi.mock("@/lib/host/fleet-refresh", () => ({ requestFleetRefresh: vi.fn() }));
@@ -176,6 +179,7 @@ beforeEach(() => {
   billingBinding = null;
   mocks.binding = createFakeSandboxBinding();
   mocks.entry = null;
+  useRowDrawingStore.setState({ drawn: true });
   useStoppedSandboxSendReceiptStore.setState({ receipts: {}, strips: {} });
   mocks.configuration = { kind: "personal" };
   mocks.environmentRole = "admin";
@@ -268,6 +272,7 @@ function Rows(): ReactNode {
   const list = useSandboxList();
   const now = useSampledNow();
   const [facts] = useState(createSandboxRowFactsStore);
+  const drawn = useRowDrawingStore((state) => state.drawn);
   return list.data?.sandboxes.map((summary) => (
     <section key={summary.id} aria-label={summary.displayName}>
       <SandboxRowActions
@@ -282,7 +287,7 @@ function Rows(): ReactNode {
         listFailed={list.isError}
         facts={facts}
       >
-        {(controls) => controls}
+        {(controls) => (drawn ? controls : null)}
       </SandboxRowActions>
     </section>
   ));

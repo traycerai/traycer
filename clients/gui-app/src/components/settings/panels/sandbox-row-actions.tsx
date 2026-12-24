@@ -51,7 +51,7 @@ import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutatio
 import {
   sandboxOperationShown,
   sandboxRetryConfirmation,
-  suspendTarget,
+  suspendAnywayTarget,
   useSandboxOperation,
   useSandboxOperationInFlight,
   type SandboxRowOperation,
@@ -157,13 +157,14 @@ function useRowDialog(
 
 /**
  * The confirmation "Suspend anyway" opens, held above the failure that offers
- * it. A newer refusal, a changed row or a row that is `held` closes it, as
+ * it. A newer refusal, a changed row or a busy one closes it, as
  * `useRowDialog` closes the others.
  */
 function useSuspendAnyway(input: {
   readonly summary: SandboxSummary;
   readonly offered: boolean;
-  readonly held: boolean;
+  readonly listFailed: boolean;
+  readonly busy: boolean;
   readonly failure: SandboxRowOperation | null;
 }): {
   readonly dialog: ReactNode;
@@ -171,20 +172,15 @@ function useSuspendAnyway(input: {
   /** `null` while nothing may be suspended anyway. */
   readonly onOpen: (() => void) | null;
 } {
-  const { summary, failure } = input;
+  const { failure } = input;
   const [confirming, setConfirming] = useState<string | null>(null);
   const refusal = failure?.kind === "failed" ? failure.busySuspend : undefined;
-  const target = input.held ? null : suspendTarget(summary, input.offered);
+  const target = input.busy ? null : suspendAnywayTarget(input);
   // One refusal, of one stretch awake.
   const key =
     target === null || refusal === undefined
       ? null
-      : JSON.stringify([
-          refusal,
-          target.hostId,
-          target.environmentId,
-          target.lastTransitionAt,
-        ]);
+      : `${refusal} ${target.key}`;
   if (confirming !== null && confirming !== key) setConfirming(null);
   if (target === null || key === null) {
     return { dialog: null, dialogOpen: false, onOpen: null };
@@ -193,7 +189,7 @@ function useSuspendAnyway(input: {
     dialog: (
       <SandboxSuspendAnywayDialog
         key={key}
-        sandbox={target}
+        sandbox={target.sandbox}
         open={confirming === key}
         onOpenChange={(open) => setConfirming(open ? key : null)}
       />
@@ -409,7 +405,8 @@ function SandboxLifecycleRowActions(
   const suspendAnyway = useSuspendAnyway({
     summary,
     offered: offered("suspend"),
-    held: busy || props.listFailed,
+    listFailed: props.listFailed,
+    busy,
     failure: shownFailure,
   });
   usePublishSandboxRowUse(props.facts, summary.id, {

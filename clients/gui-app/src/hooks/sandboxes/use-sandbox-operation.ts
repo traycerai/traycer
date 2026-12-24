@@ -202,6 +202,31 @@ export function suspendTarget(
     : null;
 }
 
+/**
+ * What "Suspend anyway" may act on, on every surface that offers it: a sandbox
+ * its Suspend may act on, from a list whose last read answered. `key` names
+ * the one stretch awake, so a confirmation opened on another is out of date.
+ */
+export function suspendAnywayTarget(input: {
+  readonly summary: SandboxSummary | undefined;
+  readonly offered: boolean;
+  readonly listFailed: boolean;
+}): { readonly sandbox: SandboxSummary; readonly key: string } | null {
+  const { summary } = input;
+  if (summary === undefined || input.listFailed) return null;
+  const sandbox = suspendTarget(summary, input.offered);
+  if (sandbox === null) return null;
+  return {
+    sandbox,
+    key: JSON.stringify([
+      sandbox.id,
+      sandbox.hostId,
+      sandbox.environmentId,
+      sandbox.lastTransitionAt,
+    ]),
+  };
+}
+
 function isRowVerb(value: unknown): value is SandboxRowVerb {
   return (
     value === "start" ||

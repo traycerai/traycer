@@ -1097,7 +1097,9 @@ link to a row, or a search result on a tab, selects its tab first
 survive a look at another tab; picking another configuration or leaving the page
 drops them. The tab, the segment, the filter, the search and the page are kept
 for the session, each configuration's its own
-(`stores/sandboxes/sandboxes-page-store.ts`). A dot on **Setup** says a script
+(`stores/sandboxes/sandboxes-page-store.ts`); a host picker's **Manage
+sandboxes in Settings** opens the list whichever tab was last used, with the
+rest kept. A dot on **Setup** says a script
 there is unsaved. On **Defaults**, editors see the **Size**, **Suspend when idle
 for** and **Destroy when asleep for** rows with **Save defaults**; viewers see
 the same rows read-only. Viewers see the named editors and admins, with loading,
@@ -1126,10 +1128,13 @@ the person is acting on (a dialog open, or an action not settled) keeps its
 place, and stays even when that action ends its match with the filter; the
 others sort and filter around it (`lib/sandboxes/sandbox-row-placement.ts`). It
 takes its sorted place once the action settles, and the person's own change of
-filter lets go of it at once. A new segment, filter or search opens page 1, and
-a page that empties gives way to the last one. A link to a row clears the
-segment, the filter and the search, then opens the row's page. An Automations
-row that has not started yet is first on page 1.
+filter lets go of it at once. A new segment, filter or search opens page 1;
+picking the current one again changes nothing. A page that empties gives way to
+the last one for good, under every filter, so a row that joins later does not
+move the person on. Changing page with the pager brings the top of the list
+into view. A link to a row clears the segment, the filter and the search, then
+opens the row's page. An Automations row that has not started yet is first on
+page 1.
 
 Each row gives the full name its own wrapping line, then starter and keeper. The
 next line is **{Linux|Windows} · {n} vCPU · {memory}**, then **{rate} an hour

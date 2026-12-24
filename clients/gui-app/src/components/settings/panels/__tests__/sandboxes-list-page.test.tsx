@@ -147,21 +147,46 @@ describe("the sandboxes list's pages", () => {
     expect(result.current.page).toBe(2);
   });
 
-  it("comes back to the page under Nothing running once its rows return", () => {
-    const { result, rerender } = renderList(list(idsOf(20), []));
+  it("stays on page 1 when another row starts to match after a held one left page 2", () => {
+    const ids = idsOf(11);
+    const { result, rerender } = renderList({
+      ...list(ids, []),
+      changedIds: ["box-11"],
+    });
     act(() =>
       filterSandboxesList("personal", {
         ...SANDBOX_ROW_FILTER_NONE,
         nothingRunning: true,
       }),
     );
-    goTo("personal", 3);
+    goTo("personal", 2);
+    rerender({ ...list(ids, ["box-10"]), changedIds: ["box-11"] });
 
-    rerender(list(idsOf(19), []));
-    expect(result.current.page).toBe(2);
+    rerender({ ...list(ids, []), changedIds: ["box-10", "box-11"] });
+    expect(result.current.page).toBe(1);
 
-    rerender(list(idsOf(20), []));
-    expect(result.current.page).toBe(3);
+    rerender({ ...list(ids, []), changedIds: ["box-10"] });
+    expect([result.current.total, result.current.page]).toEqual([11, 1]);
+  });
+
+  it("changes nothing when what is already picked is picked again", () => {
+    const ids = idsOf(11);
+    const filter = {
+      segment: "awake",
+      nothingRunning: true,
+      kind: "sandbox",
+      startedBy: "you",
+      search: "box",
+    } as const;
+    const { result, rerender } = renderList(list(ids, []));
+    act(() => filterSandboxesList("personal", filter));
+    goTo("personal", 2);
+    rerender(list(ids, ["box-11"]));
+    rerender({ ...list(ids, ["box-11"]), changedIds: ["box-11"] });
+
+    act(() => filterSandboxesList("personal", { ...filter }));
+
+    expect([result.current.page, result.current.shownIds]).toEqual([2, ids]);
   });
 
   it("keeps each configuration's own page and search", () => {

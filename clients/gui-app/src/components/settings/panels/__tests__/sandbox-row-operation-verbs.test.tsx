@@ -10,6 +10,7 @@ import {
   setup,
   STOP_CASE,
   SUSPEND_CASE,
+  useRowDrawingStore,
 } from "./sandbox-row-operation-fixture";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { describe, expect, it } from "vitest";
@@ -723,6 +724,79 @@ describe("sandbox row operations", () => {
     expect(
       within(freshFailure).getByRole("button", { name: "Suspend anyway" }),
     ).toBeTruthy();
+  });
+
+  it("keeps the force confirmation open and working while its row is not drawn", async () => {
+    const { answer, binding, main } = setup(SUSPEND_CASE, null);
+    const row = await press(SUSPEND_CASE);
+    await act(async () => {
+      answer.resolve({
+        ...refusal(409, "sandbox_busy"),
+        forceSuspendSupported: true,
+      });
+      await answer.promise;
+    });
+    const failure = await within(row).findByRole("alert");
+    await userEvent.click(
+      within(failure).getByRole("button", { name: "Suspend anyway" }),
+    );
+
+    act(() => useRowDrawingStore.setState({ drawn: false }));
+    expect(failure.isConnected).toBe(false);
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Suspend anyway",
+      }),
+    );
+
+    expect(binding.auth.runSandboxVerb).toHaveBeenNthCalledWith(
+      2,
+      main.id,
+      "suspend",
+      { gesture: null, answerOnceRecorded: true, force: true },
+      expect.any(Number),
+    );
+  });
+
+  it("keeps a capacity wait's Cancel pending, then failed, across its row not being drawn", async () => {
+    const operationId = "2eb2c9b3-c253-4df7-8758-ae43392a8447";
+    const cancellation = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+    setup(SUSPEND_CASE, {
+      state: "starting",
+      capacityWait: { operationId, since: 1_791_000_020_000 },
+      wakeOperationId: operationId,
+      capacityWaitSupported: true,
+    });
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("Expected the signed-in binding");
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    binding.auth.cancelSandboxWake.mockReturnValue(cancellation.promise);
+    const row = await screen.findByRole("region", { name: "build-box" });
+    await userEvent.click(
+      await within(row).findByRole("button", { name: "Cancel" }),
+    );
+    const setDrawn = (drawn: boolean): void =>
+      act(() => useRowDrawingStore.setState({ drawn }));
+
+    setDrawn(false);
+    expect(within(row).queryByRole("button", { name: "Cancel" })).toBeNull();
+    setDrawn(true);
+    expect(
+      within(row)
+        .getByRole("button", { name: /Cancel/ })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    setDrawn(false);
+    await act(async () => {
+      cancellation.resolve(refusal(503, "provider_unavailable"));
+      await cancellation.promise;
+    });
+    setDrawn(true);
+
+    expect((await within(row).findByRole("alert")).textContent).toBe(
+      "Couldn't cancel the wait. Try again.",
+    );
   });
 
   it("closes force confirmation when a list refresh no longer offers Suspend", async () => {

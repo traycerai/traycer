@@ -7,7 +7,7 @@ import {
   type SandboxSetupTab,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
-import { memo, useMemo, useState, type ReactNode } from "react";
+import { memo, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useStore } from "zustand";
 import { replaceEqualDeep, type UseQueryResult } from "@tanstack/react-query";
@@ -99,8 +99,8 @@ import {
   type SandboxRowFacts,
   type SandboxRowFactsStore,
 } from "@/stores/sandboxes/sandbox-row-facts-store";
-import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
+import { scrollPaneUpTo } from "@/components/settings/use-settings-anchor-reveal";
 import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { useRefreshSandboxCosts } from "@/hooks/sandboxes/use-refresh-sandbox-costs";
 import { useSandboxRowSessionReport } from "@/hooks/sandboxes/use-sandbox-session-report";
@@ -119,6 +119,8 @@ import {
   SANDBOX_ROW_FILTER_NONE,
   SANDBOX_STARTER_FILTER_LABEL,
   automationsShapeLine,
+  configurationForPick,
+  configurationKeyOf,
   rowInConfiguration,
   sandboxClockLine,
   type SandboxClockInput,
@@ -347,32 +349,6 @@ function EnvironmentSandboxSetup(props: {
       }}
     />
   );
-}
-
-function configurationKeyOf(configuration: SandboxPageConfiguration): string {
-  return configuration.kind === "personal"
-    ? "personal"
-    : `team:${configuration.teamId}`;
-}
-
-/**
- * The Environment group's pick as this page's configuration: Personal, or the
- * team whose environment it names. Personal while that team is unresolved;
- * its list waits for the teams there.
- */
-function configurationForPick(
-  configurations: readonly SandboxPageConfiguration[],
-  pick: EnvironmentPick,
-): SandboxPageConfiguration {
-  const team =
-    pick.kind === "team"
-      ? configurations.find(
-          (candidate) =>
-            candidate.kind === "team" &&
-            candidate.environmentId === pick.environmentId,
-        )
-      : undefined;
-  return team ?? configurations[0];
 }
 
 // ── Defaults ────────────────────────────────────────────────────────────────
@@ -716,6 +692,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     readonly SandboxSummary[] | null
   >(null);
   const onOpenTeamUsage = useOpenTeamUsage(configuration);
+  const listCard = useRef<HTMLDivElement>(null);
   const costBySandboxId = useMemo(
     () =>
       new Map(
@@ -825,7 +802,10 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
             }
             onDestroyAllIdle={setDestroyAllTargets}
           />
-          <div className="rounded-xl border border-border/60 bg-card/40">
+          <div
+            ref={listCard}
+            className="rounded-xl border border-border/60 bg-card/40"
+          >
             {listPage.total === 0 ? (
               <p className="px-5 py-6 text-ui-sm text-muted-foreground">
                 No sandboxes match.
@@ -874,9 +854,10 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
             pageSize={SANDBOXES_PAGE_SIZE}
             total={listPage.total}
             noun="sandboxes"
-            onPageChange={(page) =>
-              selectSandboxesListPage(configurationKey, page)
-            }
+            onPageChange={(page) => {
+              selectSandboxesListPage(configurationKey, page);
+              scrollPaneUpTo(listCard.current);
+            }}
           />
         </>
       )}

@@ -247,6 +247,8 @@ const mocks = vi.hoisted(() => ({
   sessionFailed: false,
   resumePending: false,
   realSessions: false,
+  /** How many times the list, and any of its rows, has rendered. */
+  renders: { list: 0, rows: 0 },
   costs: null as UserSandboxCost | null,
   /** `GET /api/sandboxes/automation`; `null` while it has not answered. */
   automation: null as SandboxAutomationResponse | null,
@@ -359,7 +361,9 @@ vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
   useSandboxCosts: () => ({ data: mocks.costs }),
 }));
 vi.mock("@/hooks/sandboxes/use-refresh-sandbox-costs", () => ({
-  useRefreshSandboxCosts: () => undefined,
+  useRefreshSandboxCosts: () => {
+    mocks.renders.list += 1;
+  },
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({ data: mocks.catalogue }),
@@ -447,6 +451,7 @@ vi.mock(
         failed: mocks.sessionFailed,
       }),
       useSandboxRowSessionReport: (summary: SandboxSummary) => {
+        mocks.renders.rows += 1;
         useSyncExternalStore(mocks.changes.subscribe, mocks.changes.version);
         const real = original.useSandboxRowSessionReport(summary);
         return mocks.realSessions
@@ -897,6 +902,7 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.sessionFailed = false;
     mocks.resumePending = false;
     mocks.realSessions = false;
+    mocks.renders = { list: 0, rows: 0 };
     host.status.mockClear();
     mocks.costs = null;
     mocks.automation = null;
@@ -2125,6 +2131,147 @@ describe("<SandboxesSettingsPanel />", () => {
   });
 
   describe("row ordering", () => {
+    /** The page with its real row actions, signed in so they can be sent. */
+    function renderActionableRows(rows: readonly SandboxSummary[]) {
+      mocks.realActions = true;
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "u1", username: "ada" },
+      });
+      if (mocks.fallbackBinding === null) throw new Error("no sandbox binding");
+      // The dialogs read the local entry.
+      Object.assign(mocks.fallbackBinding.directory, {
+        getLocalEntry: () => null,
+      });
+      mocks.sandboxes = rows;
+      const view = renderUi(<SandboxesSettingsPanel />);
+      return {
+        binding: mocks.fallbackBinding,
+        /** A list read in which `id` is awake and has just been active. */
+        readAwake: (id: string, lastActivityAt: number): void => {
+          mocks.sandboxes = mocks.sandboxes.map((summary) =>
+            summary.id === id
+              ? { ...summary, state: "awake", lastActivityAt }
+              : summary,
+          );
+          view.rerender(<SandboxesSettingsPanel />);
+        },
+      };
+    }
+
+    it("keeps a row in its place while its Suspend confirmation is open", async () => {
+      const page = renderActionableRows([
+        row("first", { lastActivityAt: 300 }),
+        row("held", { lastActivityAt: 200 }),
+        row("last", { state: "suspended", lastActivityAt: 100 }),
+      ]);
+      fireEvent.click(within(rowOf("held")).getByTestId("sandbox-row-suspend"));
+      const dialog = await screen.findByRole("dialog");
+
+      page.readAwake("last", 400);
+      expect(names()).toEqual(["last", "held", "first"]);
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => {
+        expect(names()).toEqual(["last", "first", "held"]);
+      });
+    });
+
+    it("keeps a failed row in its place while its Destroy is confirmed and while it runs", async () => {
+      const page = renderActionableRows([
+        row("first", { state: "stopped", lastActivityAt: 300 }),
+        row("held", { state: "failed", lastActivityAt: 200 }),
+        row("last", { state: "stopped", lastActivityAt: 100 }),
+      ]);
+      const answer = Promise.withResolvers<{
+        readonly kind: "ok";
+        readonly settled: boolean;
+      }>();
+      page.binding.auth.destroySandbox.mockImplementation(() => answer.promise);
+      fireEvent.click(
+        within(rowOf("held")).getByTestId("sandbox-row-menu-destroy"),
+      );
+      const dialog = await screen.findByRole("dialog");
+
+      page.readAwake("last", 400);
+      expect(names()).toEqual(["last", "held", "first"]);
+
+      fireEvent.change(
+        within(dialog).getByTestId("sandbox-confirm-destroy-typed"),
+        { target: { value: "held" } },
+      );
+      fireEvent.click(within(dialog).getByRole("button", { name: "Destroy" }));
+      await waitFor(() => {
+        expect(page.binding.auth.destroySandbox).toHaveBeenCalled();
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      page.readAwake("first", 500);
+      expect(names()).toEqual(["first", "held", "last"]);
+
+      await act(async () => {
+        answer.resolve({ kind: "ok", settled: true });
+        await answer.promise;
+      });
+      await waitFor(() => {
+        expect(names()).toEqual(["first", "last", "held"]);
+      });
+    });
+
+    it("brings the top of the list into view for the pager, not for a page the list resets", () => {
+      mocks.sandboxes = Array.from({ length: 11 }, (_, index) =>
+        row(`box-${index + 10}`, {}),
+      );
+      const scrollTo = vi.fn();
+      function Paged() {
+        return (
+          <div data-testid="pane" style={{ overflowY: "auto" }}>
+            <SandboxesSettingsPanel />
+          </div>
+        );
+      }
+      const view = renderUi(<Paged />);
+      const pane = screen.getByTestId("pane");
+      const card = screen
+        .getByTestId("sandboxes-list")
+        .querySelector("ul")?.parentElement;
+      if (!card) throw new Error("no list card");
+      Object.defineProperties(pane, {
+        scrollTo: { value: scrollTo },
+        scrollHeight: { value: 2000 },
+        clientHeight: { value: 400 },
+        scrollTop: { value: 500 },
+      });
+      vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 100, 600, 400),
+      );
+      vi.spyOn(card, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, -200, 600, 900),
+      );
+      const next = (): void => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Go to next page" }),
+        );
+        expect(names()).toEqual(["box-20"]);
+      };
+
+      next();
+      expect(scrollTo.mock.calls).toEqual([
+        [expect.objectContaining({ top: 200 })],
+      ]);
+
+      scrollTo.mockClear();
+      searchFor("box");
+      expect(names()).toHaveLength(10);
+      expect(scrollTo).not.toHaveBeenCalled();
+
+      next();
+      scrollTo.mockClear();
+      mocks.sandboxes = mocks.sandboxes.slice(0, 10);
+      view.rerender(<Paged />);
+      expect(names()).toHaveLength(10);
+      expect(scrollTo).not.toHaveBeenCalled();
+    });
+
     it("holds row positions through activity reports while rendering fresh data", () => {
       mocks.sandboxes = [
         row("sleeping", { state: "suspended", lastActivityAt: 300 }),
@@ -5008,6 +5155,25 @@ describe("<SandboxesSettingsPanel />", () => {
       typeScript(editor, TYPED_SCRIPT);
 
       expect(unsavedMark()).not.toBeNull();
+    });
+
+    it("leaves the list's rows alone while a setup script is typed", async () => {
+      mocks.catalogue = CATALOGUE;
+      mocks.personalEnvironmentId = PERSONAL_ENV;
+      mocks.setupDataByOs.set("linux", approvedScript(PERSONAL_SCRIPT));
+      renderPanel([row("first", {}), row("second", {})]);
+      openTab(SETUP_TAB);
+      const editor = await scriptEditor("Linux");
+      const rows = screen.getAllByTestId("sandboxes-row");
+      const renders = { ...mocks.renders };
+
+      typeScript(editor, TYPED_SCRIPT);
+
+      expect(unsavedMark()).not.toBeNull();
+      expect(mocks.renders).toEqual(renders);
+      screen.getAllByTestId("sandboxes-row").forEach((node, index) => {
+        expect(node).toBe(rows[index]);
+      });
     });
 
     it("starts another configuration's list with All shown and nothing searched", () => {

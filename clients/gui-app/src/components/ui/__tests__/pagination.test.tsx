@@ -1,4 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Pagination } from "@/components/ui/pagination";
 
@@ -15,6 +17,20 @@ function renderPagination(
       noun="sandboxes"
       onPageChange={onPageChange}
     />,
+  );
+}
+
+/** The list's foot with its page held, as a list holds it. */
+function HeldPagination(props: { readonly firstPage: number }): ReactNode {
+  const [page, setPage] = useState(props.firstPage);
+  return (
+    <Pagination
+      page={page}
+      pageSize={10}
+      total={43}
+      noun="sandboxes"
+      onPageChange={setPage}
+    />
   );
 }
 
@@ -51,16 +67,44 @@ describe("<Pagination />", () => {
     renderPagination(5, 43, () => undefined);
 
     expect(line("Showing 41 to 43 of 43 sandboxes")).toBeTruthy();
-    expect(button("Go to next page").disabled).toBe(true);
-    expect(button("Go to previous page").disabled).toBe(false);
+    expect(button("Go to next page").getAttribute("aria-disabled")).toBe(
+      "true",
+    );
+    expect(
+      button("Go to previous page").getAttribute("aria-disabled"),
+    ).toBeNull();
   });
 
   it("offers no previous page on the first one", () => {
     renderPagination(1, 43, () => undefined);
 
-    expect(button("Go to previous page").disabled).toBe(true);
-    expect(button("Go to next page").disabled).toBe(false);
+    expect(button("Go to previous page").getAttribute("aria-disabled")).toBe(
+      "true",
+    );
+    expect(button("Go to next page").getAttribute("aria-disabled")).toBeNull();
   });
+
+  it.each([
+    { name: "Go to next page", from: 4, end: "Page 5 of 5" },
+    { name: "Go to previous page", from: 2, end: "Page 1 of 5" },
+  ])(
+    "keeps focus on $name when a key press reaches that end",
+    async ({ name, from, end }) => {
+      render(<HeldPagination firstPage={from} />);
+      const step = button(name);
+      step.focus();
+
+      await userEvent.keyboard("{Enter}");
+      expect(line(end)).toBeTruthy();
+      expect(document.activeElement).toBe(step);
+      // A browser takes the focus of a button that becomes disabled; jsdom
+      // leaves it.
+      expect(step.disabled).toBe(false);
+
+      await userEvent.keyboard("{Enter}");
+      expect(line(end)).toBeTruthy();
+    },
+  );
 
   it("goes to the previous, next or numbered page that is pressed", () => {
     const onPageChange = vi.fn<(page: number) => void>();

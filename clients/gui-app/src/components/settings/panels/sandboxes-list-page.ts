@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { shallow } from "zustand/shallow";
 import {
   SANDBOX_ROW_FILTER_NONE,
   type SandboxRowFilter,
@@ -70,9 +71,7 @@ export function useSandboxesListPage(input: {
   const lastPage = pageOf(Math.max(0, total - 1));
   const page = Math.min(view.page, lastPage);
   // Given up for good, so a row that joins later does not move the person on.
-  // Not under Nothing running: its rows, and so the page, are back once their
-  // hosts have reported again.
-  const emptied = read && !view.filter.nothingRunning && page !== view.page;
+  const emptied = read && page !== view.page;
   useEffect(() => {
     if (emptied) clampSandboxesListPage(configurationKey, lastPage);
   }, [configurationKey, emptied, lastPage]);
@@ -103,7 +102,7 @@ export function useRevealSandboxRow(input: {
     revealed === undefined ? 0 : pageOf(leading + shownIds.indexOf(revealed));
   useLayoutEffect(() => {
     if (revealed === undefined || applied.current === request) return;
-    if (filter !== SANDBOX_ROW_FILTER_NONE) {
+    if (!shallow(filter, SANDBOX_ROW_FILTER_NONE)) {
       filterSandboxesList(configurationKey, SANDBOX_ROW_FILTER_NONE);
       return;
     }

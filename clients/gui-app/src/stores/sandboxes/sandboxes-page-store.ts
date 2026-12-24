@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { shallow } from "zustand/shallow";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxCreateBelongsTo } from "@/components/hosts/sandbox-create-model";
 import {
@@ -112,11 +113,18 @@ export function selectSandboxesTab(
   changeView(configurationKey, () => ({ tab }));
 }
 
-/** A new segment, filter or search starts at the first page. */
+/**
+ * A new segment, filter or search starts at the first page. Picking what is
+ * already picked is no change: the page and the rows held on it stay.
+ */
 export function filterSandboxesList(
   configurationKey: string,
   filter: SandboxRowFilter,
 ): void {
+  const { views } = useSandboxesPageStore.getState();
+  if (shallow((views.get(configurationKey) ?? FIRST_VIEW).filter, filter)) {
+    return;
+  }
   changeView(configurationKey, () => ({ filter, page: 1 }));
 }
 
