@@ -76,13 +76,26 @@ import {
 } from "./canvas-annotation-action";
 
 /**
- * The selection owners whose pane has focus. Every one of them hears each
- * Escape, and the one that made the window's selection is the one to clear it.
- * Each owner is in it only while its Escape listener is attached with its pane
- * focused: the listener's effect removes it when the pane loses focus and when
- * the provider unmounts.
+ * The selection owners whose pane has focus, each with the tile it is in. Every
+ * one of them hears each Escape, and of those it is for, the one that made the
+ * window's selection is the one to clear it. Each owner is in it only while its
+ * Escape listener is attached with its pane focused: the listener's effect
+ * removes it when the pane loses focus and when the provider unmounts.
  */
-const focusedSelectionOwners = new Set<symbol>();
+const focusedSelectionOwners = new Map<symbol, string | null>();
+
+/**
+ * Whether an Escape is for the views in that tile. The views in every pane of a
+ * split task hear the key.
+ */
+function takesEscape(tileInstanceId: string | null): boolean {
+  const active = getActiveTileOwner();
+  return (
+    tileInstanceId === null ||
+    active === null ||
+    active.tileInstanceId === tileInstanceId
+  );
+}
 
 /**
  * Copies the text selected in a board. The selection is painted over the
@@ -344,19 +357,26 @@ export function CanvasSelectionProvider(
     state.retire(selectionOwner, null);
     if (state.selection?.artifactId === artifactId) state.clear();
   }, [artifactId, selectionOwner]);
-  const escapeSelection = useCallback((): void => {
-    registry.view?.setCommenting(false);
-    requestSequence.current += 1;
-    // Another view of the same artifact (a tile beside a chat card) keeps the
-    // selection it made; a selection nobody owns, such as a revealed comment's
-    // element, is this view's to clear.
+  /**
+   * Whether a board element is picked, or being picked, that is this view's to
+   * let go. Another view of the same artifact (a tile beside a chat card) keeps
+   * the selection it made; a selection nobody owns, such as a revealed
+   * comment's element, is this view's.
+   */
+  const holdsElement = useCallback((): boolean => {
     const state = useCanvasSelectionStore.getState();
-    const hadElement =
+    return (
       (state.selection?.artifactId === artifactId &&
         (state.selectionOwner === selectionOwner ||
           state.selectionOwner === null)) ||
-      state.pendingPick?.owner === selectionOwner;
-    state.retire(selectionOwner, null);
+      state.pendingPick?.owner === selectionOwner
+    );
+  }, [artifactId, selectionOwner]);
+  const escapeSelection = useCallback((): void => {
+    registry.view?.setCommenting(false);
+    requestSequence.current += 1;
+    const hadElement = holdsElement();
+    useCanvasSelectionStore.getState().retire(selectionOwner, null);
     const left = useCanvasSelectionStore.getState();
     if (
       left.selection?.artifactId === artifactId &&
@@ -368,7 +388,7 @@ export function CanvasSelectionProvider(
       parent?.onBoardSelect?.(null);
     }
     setErrorAttachment(null);
-  }, [artifactId, selectionOwner, registry, parent]);
+  }, [artifactId, selectionOwner, holdsElement, registry, parent]);
   // Leaving comment mode settles this view's unsent comment the way Escape
   // does: typed text is asked about, and kept along with the mode if the
   // person says so; an empty box just closes.
@@ -414,6 +434,7 @@ export function CanvasSelectionProvider(
         parent?.onCanvasView?.(gated);
       },
       onLeaveCommentMode: leaveCommentMode,
+      holdsElement,
       onPaneComment: (point) => {
         if (!commentsEnabled) return;
         const { byEpicId, setDraft } = useAnchoredDraftStore.getState();
@@ -742,6 +763,7 @@ export function CanvasSelectionProvider(
       retire,
       dropElement,
       escapeSelection,
+      holdsElement,
       leaveCommentMode,
       scope,
       selectionOwner,
@@ -806,14 +828,7 @@ export function CanvasSelectionProvider(
     const escape = (event: KeyboardEvent): void => {
       if (event.key !== "Escape" || event.defaultPrevented || !paneFocused)
         return;
-      // The view in every pane of a split task hears the key.
-      const tile = getActiveTileOwner();
-      if (
-        tileInstanceId !== null &&
-        tile !== null &&
-        tile.tileInstanceId !== tileInstanceId
-      )
-        return;
+      if (!takesEscape(tileInstanceId)) return;
       if (
         ownsAnchoredDraft(
           useAnchoredDraftStore.getState().byEpicId[epicId],
@@ -828,17 +843,14 @@ export function CanvasSelectionProvider(
       // A view that keeps another's selection must not take the key from the
       // view that made it, when both hear it from one pane.
       const holder = useCanvasSelectionStore.getState().selectionOwner;
-      if (
-        raised === null &&
-        holder !== null &&
-        holder !== selectionOwner &&
-        focusedSelectionOwners.has(holder)
-      )
-        return;
+      if (raised === null && holder !== null && holder !== selectionOwner) {
+        const holderTile = focusedSelectionOwners.get(holder);
+        if (holderTile !== undefined && takesEscape(holderTile)) return;
+      }
       escapeSelection();
       event.preventDefault();
     };
-    if (paneFocused) focusedSelectionOwners.add(selectionOwner);
+    if (paneFocused) focusedSelectionOwners.set(selectionOwner, tileInstanceId);
     window.addEventListener("keydown", escape);
     return () => {
       focusedSelectionOwners.delete(selectionOwner);

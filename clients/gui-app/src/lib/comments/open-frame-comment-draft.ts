@@ -19,6 +19,7 @@ import {
 import {
   type AnchoredCommentDraft,
   type AnchoredDraftOwner,
+  ownsAnchoredDraft,
   takeDraftTurn,
   useAnchoredDraftStore,
   yieldOpenDraft,
@@ -26,6 +27,7 @@ import {
 
 function matchesDraft(
   current: AnchoredCommentDraft | undefined,
+  owner: AnchoredDraftOwner,
   selection: CanvasSelection,
 ): current is AnchoredCommentDraft {
   if (
@@ -33,16 +35,20 @@ function matchesDraft(
     current.selection?.boardPath !== selection.boardPath
   )
     return false;
-  const { element } =
-    followInsertedIds(current.selection, selection.servedSha256) ??
-    current.selection;
-  return (
-    element.marker === selection.element.marker &&
+  const { marker, tid } = selection.element;
+  const followed = followInsertedIds(current.selection, selection.servedSha256);
+  const { element } = followed ?? current.selection;
+  if (
+    element.marker !== marker ||
     // The page may not show the id written for this comment yet.
-    (element.tid === selection.element.tid ||
-      (current.insertedId !== undefined &&
-        current.insertedId === selection.element.tid))
-  );
+    (element.tid !== tid &&
+      (current.insertedId === undefined || current.insertedId !== tid))
+  )
+    return false;
+  // In a page something else changed, an element without an id is known only
+  // by its place, where another can be now. That keeps the text in the pane
+  // it was written in, and does not take it to another.
+  return followed !== null || tid !== null || ownsAnchoredDraft(current, owner);
 }
 
 function sameCommentAnchor(
@@ -77,6 +83,7 @@ function withInsertedId(
  */
 function keptFromDraft(
   current: AnchoredCommentDraft | undefined,
+  owner: AnchoredDraftOwner,
   selection: CanvasSelection,
   target: Pick<AnchoredCommentDraft, "anchor" | "quotedText">,
 ):
@@ -91,7 +98,7 @@ function keptFromDraft(
     current.selectAgain === true
   )
     return { draftId: crypto.randomUUID(), content: current.content };
-  if (!matchesDraft(current, selection)) return null;
+  if (!matchesDraft(current, owner, selection)) return null;
   const { draftId, content } = current;
   // An id is this element's only on the page it was picked in: on another
   // version the same place can hold a different element.
@@ -170,7 +177,7 @@ export async function openFrameCommentDraft(
   );
   const store = useAnchoredDraftStore.getState();
   const current = store.byEpicId[args.epicId];
-  const kept = keptFromDraft(current, selection, anchor);
+  const kept = keptFromDraft(current, args, selection, anchor);
   if (!yieldOpenDraft(args.epicId, kept !== null)) return null;
   store.setDraft(args.epicId, {
     tileId: args.tileId,

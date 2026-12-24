@@ -72,7 +72,6 @@ import { CanvasToolbar, CanvasViewControls } from "./canvas-toolbar";
 import { CanvasDotGrid } from "./canvas-dot-grid";
 import { createCanvasSeenViewport } from "./canvas-seen-viewport";
 import { CanvasPageViews } from "./canvas-page-views";
-import { useCanvasSelectionStore } from "./canvas-selection-store";
 import { CanvasFullscreen } from "./canvas-fullscreen";
 import { useCanvasPresentation } from "./use-canvas-presentation";
 import { usePublishVisibleCanvasCounts } from "./use-publish-visible-canvas-counts";
@@ -880,9 +879,6 @@ function CanvasEditorSurface({
   const [pageErrors, setPageErrors] = useState<
     Readonly<Record<string, CanvasPageError | null | undefined>>
   >({});
-  const elementSelection = useCanvasSelectionStore((state) =>
-    state.selection?.artifactId === artifactId ? state.selection : null,
-  );
   // Holding Space pans from any tool, as in design tools, without changing it.
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [editingNote, setEditingNote] = useState<string | null>(null);
@@ -1833,7 +1829,8 @@ function CanvasEditorSurface({
       return;
     }
     const selectionHeld =
-      elementSelection !== null || nodes.some((node) => node.selected);
+      frameEvents?.holdsElement?.() === true ||
+      nodes.some((node) => node.selected);
     if (!selectionHeld && playingBoard !== null) {
       event.preventDefault();
       event.stopPropagation();

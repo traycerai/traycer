@@ -644,6 +644,13 @@ export function AnchoredDraftPopover(
               composer.current?.getContent() ?? { type: "doc", content: [] }
             }
             disabled={pending}
+            // The box closes once the send lands, so until then its text stays
+            // what was sent, and no other pane takes it over.
+            onSending={(submitting) =>
+              useAnchoredDraftStore
+                .getState()
+                .updateDraft(epicId, draft.draftId, { submitting })
+            }
             onSent={() => {
               // Sent, not saved: the box closes without the discard prompt,
               // because the text now lives in the chat composer.
