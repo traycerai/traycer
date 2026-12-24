@@ -256,6 +256,7 @@ describe("a command", () => {
         command: "/opt/acme tools/run",
         args,
         signIn: null,
+        connected: false,
       }),
     );
     expect(customConnectorDefinition(form)).toMatchObject({
@@ -479,5 +480,66 @@ it("defines a web connector by its address", () => {
     url: ADDRESS,
     command: null,
     args: [],
+  });
+});
+
+describe("a key authn still keeps in the connector's row", () => {
+  const legacy = () =>
+    openEditForm(savedConnector({}, { secret: null, headerNames: [] }));
+
+  it.each([
+    ["the name changes", typeName(legacy(), "Acme 2")],
+    ["its header changes", typeKeyHeader(legacy(), "X-API-Key")],
+  ])("is kept, and never tried, when %s", (_name, form) => {
+    const ready = saved(form);
+    const body = patch(ready);
+    expect(body).not.toHaveProperty("pat");
+    expect(body).not.toHaveProperty("patSecretId");
+    expect(trial(ready)).toBeNull();
+  });
+});
+
+describe("header changes that name the headers as saved", () => {
+  const two = () =>
+    openEditForm(savedConnector({}, { headerNames: ["X-A", "X-B"] }));
+  const one = () => openEditForm(savedConnector({}, {}));
+
+  it.each([
+    [
+      "a swap",
+      typeHeaderName(typeHeaderName(two(), 0, "X-B"), 1, "X-A"),
+      {
+        set: {},
+        remove: [],
+        rename: [
+          { from: "X-A", to: "X-B" },
+          { from: "X-B", to: "X-A" },
+        ],
+      },
+    ],
+    [
+      "a remove with a rename onto the freed name",
+      typeHeaderName(removeHeader(two(), 1), 0, "X-B"),
+      { set: {}, remove: ["X-B"], rename: [{ from: "X-A", to: "X-B" }] },
+    ],
+    [
+      "a rename with a new header of the old name",
+      typeHeaderValue(
+        typeHeaderName(
+          addHeader(typeHeaderName(one(), 0, "X-Team")),
+          1,
+          "X-Workspace",
+        ),
+        1,
+        "v2",
+      ),
+      {
+        set: { "X-Workspace": "v2" },
+        remove: [],
+        rename: [{ from: "X-Workspace", to: "X-Team" }],
+      },
+    ],
+  ])("are sent for %s", (_name, form, changes) => {
+    expect(patch(saved(form))).toMatchObject({ customHeaderChanges: changes });
   });
 });

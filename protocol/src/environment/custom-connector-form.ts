@@ -1,16 +1,17 @@
 import { CONNECTOR_CATALOGUE, isGithubMcpUrl } from "./connector-catalogue";
 import { GITHUB_ACCOUNT_COPY } from "./connector-installs";
 import {
-  commandName,
+  commandLine,
   commandWords,
   hasShellOperators,
   hideSecrets,
   holdsBrokenMark,
   isCommandLine,
+  isPlaceholder,
   keyEnding,
   looksLikeKey,
-  commandLine,
   readableName,
+  readCommand,
   readPaste,
   revealSecrets,
   webAddress,
@@ -34,9 +35,12 @@ import {
  * `custom-connector-form-body.ts` what it sends.
  *
  * Every function returns a new form and does nothing else. The caller settles
- * the box a moment after the last key press, asks authn about an address while
- * `addressToCheck` names one, and sends what `submitCustomConnector` answers.
+ * the box `BOX_SETTLE_MS` after the last change to it, asks authn about an
+ * address while `addressToCheck` names one, and sends what
+ * `submitCustomConnector` answers.
  */
+
+export const BOX_SETTLE_MS = 500;
 
 /** A connector as the edit form opens on it. No value of it is ever here. */
 export interface SavedCustomConnector {
@@ -46,6 +50,8 @@ export interface SavedCustomConnector {
   readonly args: readonly string[];
   /** Null for a command, which holds no credential. */
   readonly signIn: CustomConnectorSignInAnswer | null;
+  /** Signed in through the browser, which ties it to its address and sign-in. */
+  readonly connected: boolean;
 }
 
 export type CustomConnectorMode =
@@ -86,8 +92,6 @@ export type CustomConnectorKey =
       readonly kind: "typed";
       readonly value: string;
       readonly pasted: boolean;
-      /** The site it was given for. Null for a key that came before any address. */
-      readonly origin: string | null;
     }
   | { readonly kind: "picked"; readonly secretId: string | null }
   /** The key already saved with the connector. */
@@ -121,6 +125,8 @@ export interface CustomConnectorForm {
   /** The box as shown: each secret in it is a mark. */
   readonly box: string;
   readonly marks: SecretMarks;
+  /** The last change put more into the box at once than a person types. */
+  readonly arrived: boolean;
   /** The box's real text when it was last read. */
   readonly read: string;
   readonly target: CustomConnectorTarget | null;
@@ -133,6 +139,13 @@ export interface CustomConnectorForm {
   readonly signIn: CustomConnectorSignIn | null;
   readonly signInChosen: boolean;
   readonly key: CustomConnectorKey;
+  /**
+   * The site the key, or the keys to choose from, were given for. Null for a
+   * key that came before any address.
+   */
+  readonly keySite: string | null;
+  /** The site the header values were given for. */
+  readonly headerSite: string | null;
   /** Null for the address's default header. */
   readonly keyHeader: string | null;
   /** The paste says a key is needed but holds none. */
@@ -162,12 +175,12 @@ const NO_KEY: CustomConnectorKey = {
   kind: "typed",
   value: "",
   pasted: false,
-  origin: null,
 };
 
 const EMPTY_FORM: Omit<CustomConnectorForm, "mode" | "services"> = {
   box: "",
   marks: {},
+  arrived: false,
   read: "",
   target: null,
   asCommand: false,
@@ -177,6 +190,8 @@ const EMPTY_FORM: Omit<CustomConnectorForm, "mode" | "services"> = {
   signIn: null,
   signInChosen: false,
   key: NO_KEY,
+  keySite: null,
+  headerSite: null,
   keyHeader: null,
   keyWanted: false,
   headers: [],
@@ -219,14 +234,20 @@ export function openKeyOnlyForm(connector: {
     nameTyped: true,
     signIn: "key",
     signInChosen: true,
+    keySite: siteOf(connector.url),
+    headerSite: siteOf(connector.url),
   };
 }
 
+/** What the box holds of a saved connector. */
+function savedText(saved: SavedCustomConnector): string {
+  return saved.url ?? commandLine([saved.command ?? "", ...saved.args]);
+}
+
 export function openEditForm(saved: SavedCustomConnector): CustomConnectorForm {
-  const line = saved.url ?? commandLine([saved.command ?? "", ...saved.args]);
+  const line = savedText(saved);
   const { text, marks } = hideSecrets(line, false);
   const signIn = saved.signIn?.signIn ?? null;
-  const secret = saved.signIn?.secret ?? null;
   const headers = saved.signIn?.headerNames ?? [];
   return {
     ...EMPTY_FORM,
@@ -252,8 +273,10 @@ export function openEditForm(saved: SavedCustomConnector): CustomConnectorForm {
     name: saved.name,
     nameTyped: true,
     signIn,
-    signInChosen: true,
-    key: savedKey(secret),
+    signInChosen: signIn !== null,
+    key: savedKey(saved),
+    keySite: siteOf(saved.url),
+    headerSite: siteOf(saved.url),
     keyHeader: saved.signIn?.keyHeader ?? null,
     headers: headers.map((name, id) => ({
       id,
@@ -266,13 +289,11 @@ export function openEditForm(saved: SavedCustomConnector): CustomConnectorForm {
   };
 }
 
-function savedKey(
-  secret: CustomConnectorSignInAnswer["secret"],
-): CustomConnectorKey {
-  if (secret === null) return NO_KEY;
-  return secret.owned
+function savedKey({ signIn }: SavedCustomConnector): CustomConnectorKey {
+  if (signIn?.signIn !== "key") return NO_KEY;
+  return signIn.secret === null || signIn.secret.owned
     ? { kind: "kept" }
-    : { kind: "picked", secretId: secret.id };
+    : { kind: "picked", secretId: signIn.secret.id };
 }
 
 /** What stands for the box: each mark in it back as its secret. */
@@ -326,6 +347,10 @@ function hasTypedKey(form: CustomConnectorForm): boolean {
   return form.key.kind === "typed" && form.key.value.trim() !== "";
 }
 
+function hasKey(form: CustomConnectorForm): boolean {
+  return form.key.kind !== "typed" || hasTypedKey(form);
+}
+
 /** The connector still points at the site its saved values were saved for. */
 export function onSavedSite(form: CustomConnectorForm): boolean {
   return (
@@ -339,11 +364,29 @@ export function onSavedSite(form: CustomConnectorForm): boolean {
 export function canKeepSavedKey(form: CustomConnectorForm): boolean {
   return (
     form.mode.kind === "edit" &&
-    form.mode.saved.signIn?.secret?.owned === true &&
+    savedKey(form.mode.saved).kind === "kept" &&
     form.key.kind !== "kept" &&
     onSavedSite(form)
   );
 }
+
+/** What a connected connector may not change before it is disconnected. */
+export function lockedChange(
+  form: CustomConnectorForm,
+): "address" | "signIn" | null {
+  const { mode, target } = form;
+  if (mode.kind !== "edit" || !mode.saved.connected || target === null)
+    return null;
+  if (target.kind !== "web" || target.url !== mode.saved.url) return "address";
+  return form.signIn === null || form.signIn === mode.saved.signIn?.signIn
+    ? null
+    : "signIn";
+}
+
+export const DISCONNECT_FIRST = {
+  address: "Disconnect it before changing the address",
+  signIn: "Disconnect it before changing the sign-in",
+} as const;
 
 /** A secret of this environment, as the settings list it. */
 export interface SavedSecret {
@@ -462,6 +505,8 @@ function noteWords(note: PasteNote): string {
       return "Key is split over two lines, not used";
     case "link-not-server":
       return "Link found, not a server";
+    case "unused-key":
+      return "Key found, not used";
   }
 }
 
@@ -475,31 +520,111 @@ function foundWords(server: PastedServer): string | null {
 }
 
 function serverWarnings(server: PastedServer): readonly string[] {
-  return server.variables.length > 0
-    ? [`${listed(server.variables)} not saved: commands can’t use keys`]
-    : server.notes.map(noteWords);
+  return [
+    ...(server.variables.length > 0
+      ? [`${listed(server.variables)} not saved: commands can’t use keys`]
+      : []),
+    ...server.notes.map(noteWords),
+  ];
 }
 
-/** Fills the form from one pasted server. An edit of the same site keeps its saved headers. */
+/**
+ * Clears what was given for a site other than this one. An edit that comes back
+ * to the saved site has its saved values again.
+ */
+function moveTo(form: CustomConnectorForm, site: string): CustomConnectorForm {
+  const { key, keys, headers, keySite, headerSite } = form;
+  const saved = form.mode.kind === "edit" ? form.mode.saved : null;
+  const back = saved !== null && siteOf(saved.url) === site ? saved : null;
+  const keyMoves = keySite !== null && keySite !== site;
+  const headersMove = headerSite !== null && headerSite !== site;
+  const keyGoes =
+    keyMoves &&
+    (keys.length > 0 ||
+      (key.kind === "typed"
+        ? key.value !== ""
+        : key.kind === "kept" || key.secretId !== null));
+  const headersGo =
+    headersMove && headers.some((row) => row.kept || row.value !== "");
+  const wasSaved =
+    (keyGoes && key.kind !== "typed") ||
+    (headersGo && headers.some((row) => row.kept));
+  let next = form;
+  if (keyMoves)
+    next = {
+      ...next,
+      key: keyGoes ? NO_KEY : key,
+      keys: [],
+      keySite: null,
+      keyWanted: false,
+    };
+  if (headersMove)
+    next = {
+      ...next,
+      headers: headers.map((row) => ({ ...row, value: "", kept: false })),
+      headerSite: null,
+    };
+  if (back !== null && next.keySite === null && !hasKey(next))
+    next = {
+      ...next,
+      key: savedKey(back),
+      keySite: site,
+      ...(form.signInChosen || back.signIn === null
+        ? {}
+        : { signIn: back.signIn.signIn, signInChosen: true }),
+    };
+  if (back !== null && headerSite !== site)
+    next = {
+      ...next,
+      headers: next.headers.map((row) =>
+        row.savedName === null || row.value !== ""
+          ? row
+          : { ...row, kept: true },
+      ),
+      headerSite: site,
+    };
+  return keyGoes || headersGo
+    ? {
+        ...next,
+        found: null,
+        warnings: [
+          `New address, ${wasSaved ? "saved " : ""}${listed([
+            ...(keyGoes ? [keys.length > 0 ? "keys" : "key"] : []),
+            ...(headersGo ? ["header values"] : []),
+          ])} cleared`,
+        ],
+      }
+    : next;
+}
+
+/**
+ * Fills the form from one server that was read. A paste starts anew, but an edit
+ * keeps what was saved, and text that was only `typed` keeps all it says
+ * nothing about. A key without a site is still waiting for this address.
+ */
 function takeServer(
   form: CustomConnectorForm,
   server: PastedServer,
+  typed: boolean,
 ): CustomConnectorForm {
   const editing = form.mode.kind === "edit";
   const site = siteOf(webAddress(server.address));
-  const sameSite = editing && site !== null && site === targetSite(form);
-  const held = editing
-    ? form.headers
-        .filter(
-          (row) =>
-            row.savedName !== null &&
-            !server.headers.some((header) =>
-              sameHeaderName(header.name, row.name),
-            ),
-        )
-        .map((row) => (sameSite ? row : { ...row, value: "", kept: false }))
-    : [];
-  const keepsKey = sameSite && form.key.kind !== "typed" && server.key === "";
+  const bringsKey = server.key !== "" || server.keys.length > 0;
+  const keepsKey =
+    !bringsKey && (editing || typed || (hasTypedKey(form) && !form.keySite));
+  const before: CustomConnectorForm = {
+    ...form,
+    ...(keepsKey ? {} : { key: NO_KEY, keys: [], keySite: null }),
+    headers: form.headers.filter(
+      (row) =>
+        (typed || (editing && row.savedName !== null)) &&
+        !server.headers.some((header) => sameHeaderName(header.name, row.name)),
+    ),
+    warnings: [],
+  };
+  const held = site === null ? before : moveTo(before, site);
+  const stays =
+    keepsKey && (editing || typed) && (site === null || held.keySite === site);
   const next: CustomConnectorForm = {
     ...form,
     ...EMPTY_FORM,
@@ -508,21 +633,20 @@ function takeServer(
     name: server.name === "" && editing ? form.name : server.name,
     nameTyped: server.name !== "" || editing,
     asCommand: server.kind === "command",
-    key: keepsKey
-      ? form.key
-      : {
-          kind: "typed",
-          value: server.key,
-          pasted: server.key !== "",
-          origin: site,
-        },
-    keyHeader: keepsKey ? form.keyHeader : server.keyHeader,
-    signIn: sameSite && server.key === "" ? form.signIn : null,
-    signInChosen: sameSite && server.key === "",
+    key: bringsKey
+      ? { kind: "typed", value: server.key, pasted: server.key !== "" }
+      : held.key,
+    keys: bringsKey ? server.keys : held.keys,
+    keySite: bringsKey ? site : held.keySite,
+    keyHeader: stays
+      ? form.keyHeader
+      : (server.keyHeader ??
+        (hasKey(held) && !bringsKey ? form.keyHeader : null)),
     keyWanted: server.wantsKey && server.key === "",
-    keys: server.keys,
+    signIn: stays ? held.signIn : null,
+    signInChosen: stays && held.signInChosen,
     headers: [
-      ...held,
+      ...held.headers,
       ...server.headers.map((header, index) => ({
         id: form.nextHeaderId + index,
         name: header.name,
@@ -531,11 +655,22 @@ function takeServer(
         kept: false,
       })),
     ],
+    headerSite: server.headers.length > 0 ? site : held.headerSite,
     nextHeaderId: form.nextHeaderId + server.headers.length,
     found: foundWords(server),
-    warnings: serverWarnings(server),
+    warnings: [...held.warnings, ...serverWarnings(server)],
   };
   return settleBox(showText(next, server.address, false));
+}
+
+/** What the form holds for a web address and leaves out for anything else. */
+function unusedLines(form: CustomConnectorForm): readonly string[] {
+  return [
+    ...(hasTypedKey(form) || form.keys.length > 0 ? ["Key not used"] : []),
+    ...(form.headers.some((row) => row.value !== "")
+      ? ["Headers not used"]
+      : []),
+  ];
 }
 
 /** A key given without an address: it fills the key field, never the box. */
@@ -554,12 +689,8 @@ function takeKey(
   const web = form.target?.kind === "web";
   const next: CustomConnectorForm = {
     ...form,
-    key: {
-      kind: "typed",
-      value: key,
-      pasted: true,
-      origin: targetSite(form),
-    },
+    key: { kind: "typed", value: key, pasted: true },
+    keySite: targetSite(form),
     keyHeader: header ?? form.keyHeader,
     keys: [],
     found: `Found ${keyWords(key)}`,
@@ -567,7 +698,7 @@ function takeKey(
     errors: {},
     boxOffer: null,
     keyTrial: null,
-    signIn: web ? "key" : form.signIn,
+    signIn: web || form.signInChosen ? "key" : form.signIn,
     signInChosen: web || form.signInChosen,
   };
   return form.target === null || form.target.kind === "service"
@@ -669,15 +800,18 @@ function takeUnread(
     target: null,
     read: "",
     keys: reading.keys,
+    ...(reading.keys.length === 0 ? {} : { key: NO_KEY, keySite: null }),
   });
 }
 
 function takeReading(
   form: CustomConnectorForm,
   reading: PasteReading,
+  typed: boolean,
 ): CustomConnectorForm {
   const [first] = reading.servers;
   const next = changed(form, {
+    arrived: false,
     servers: reading.servers.length > 1 ? reading.servers : [],
     serverIndex: 0,
     keys: [],
@@ -688,7 +822,7 @@ function takeReading(
     keyTrial: null,
     asCustom: false,
   });
-  if (first !== undefined) return takeServer(next, first);
+  if (first !== undefined) return takeServer(next, first, typed);
   return reading.key === null
     ? takeUnread(next, reading)
     : takeKey(next, reading.key.value, reading.key.header, reading.notes);
@@ -706,8 +840,22 @@ export function pasteIntoBox(
   const reading = readPaste(pasted);
   const loneKey = reading.servers.length === 0 && reading.key !== null;
   return replacesAll || loneKey || /\n/.test(pasted.trim())
-    ? takeReading(form, reading)
+    ? takeReading(form, reading, false)
     : null;
+}
+
+/** Whether one change put in more than a person types between two of them. */
+function arrivesAtOnce(before: string, after: string): boolean {
+  let start = 0;
+  while (start < before.length && before[start] === after[start]) start += 1;
+  let end = 0;
+  while (
+    end < before.length - start &&
+    end < after.length - start &&
+    before.at(-1 - end) === after.at(-1 - end)
+  )
+    end += 1;
+  return after.length - start - end > 8;
 }
 
 export function typeInBox(
@@ -716,6 +864,7 @@ export function typeInBox(
 ): CustomConnectorForm {
   return changed(form, {
     box,
+    arrived: arrivesAtOnce(form.box, box),
     found: null,
     warnings: [],
     errors: withoutErrors(form.errors, ["box"]),
@@ -724,43 +873,13 @@ export function typeInBox(
   });
 }
 
-/** Clears what was given for the site the address has left. */
-function leaveSite(
-  form: CustomConnectorForm,
-  url: string,
-): CustomConnectorForm {
-  const from = siteOf(webAddress(form.read));
-  const to = siteOf(url);
-  if (from === null || from === to) return form;
-  const { key } = form;
-  const saved = key.kind !== "typed" || form.headers.some((row) => row.kept);
-  const keyGoes =
-    key.kind === "typed"
-      ? key.value !== "" && key.origin !== null && key.origin !== to
-      : true;
-  const headersGo = form.headers.some((row) => row.kept || row.value !== "");
-  const next = { ...form, keyWanted: false };
-  if (!keyGoes && !headersGo) return next;
-  return {
-    ...next,
-    key: keyGoes ? NO_KEY : key,
-    headers: form.headers.map((row) => ({ ...row, value: "", kept: false })),
-    found: null,
-    warnings: [
-      `New address, ${saved ? "saved " : ""}${listed([
-        ...(keyGoes ? ["key"] : []),
-        ...(headersGo ? ["header values"] : []),
-      ])} cleared`,
-    ],
-  };
-}
-
 function settleAddress(
   form: CustomConnectorForm,
   text: string,
   url: string,
 ): CustomConnectorForm {
-  const next = { ...leaveSite(form, url), read: text };
+  const site = siteOf(url);
+  const next = { ...(site === null ? form : moveTo(form, site)), read: text };
   const service =
     form.mode.kind === "add" && !form.asCustom
       ? serviceAt(url, form.services)
@@ -769,10 +888,7 @@ function settleAddress(
     return {
       ...next,
       target: { kind: "service", catalogueId: service, url },
-      warnings:
-        hasTypedKey(next) || next.keys.length > 0
-          ? ["Key not used"]
-          : next.warnings,
+      warnings: [...next.warnings, ...unusedLines(next)],
     };
   return {
     ...next,
@@ -787,12 +903,70 @@ function settleAddress(
   };
 }
 
+/** Reads text that is in the box without having been pasted over all of it. */
+function readBox(form: CustomConnectorForm, text: string): PasteReading {
+  const reading = readPaste(text);
+  // The reader knows its own commands. Any other text is one if the person says so.
+  return form.asCommand && reading.text !== null && !hasShellOperators(text)
+    ? { ...reading, servers: [readCommand(text)], text: null }
+    : reading;
+}
+
+/** Whether a command says the same as its reading, so it may stay as written. */
+function isPlainCommand(text: string, reading: PasteReading): boolean {
+  const [server] = reading.servers;
+  return (
+    server?.kind === "command" &&
+    ((server.variables.length === 0 && isCommandLine(text)) ||
+      commandWords(server.address).join("\0") === commandWords(text).join("\0"))
+  );
+}
+
+/** Takes what the box was read as. A name the person typed stays. */
+function takeTyped(
+  form: CustomConnectorForm,
+  reading: PasteReading,
+): CustomConnectorForm {
+  const next = takeReading(form, reading, true);
+  return form.nameTyped && form.name !== ""
+    ? { ...next, name: form.name, nameTyped: true }
+    : next;
+}
+
+function settleCommand(
+  form: CustomConnectorForm,
+  text: string,
+): CustomConnectorForm {
+  const server = hasShellOperators(text) ? null : readCommand(text);
+  const told =
+    form.warnings.length > 0 || server?.kind !== "command"
+      ? form.warnings
+      : serverWarnings(server);
+  return {
+    ...showSettled(form, text),
+    read: text,
+    target: { kind: "command" },
+    name: form.nameTyped ? form.name : (server?.name ?? ""),
+    warnings: [
+      ...told,
+      ...(form.mode.kind === "add"
+        ? unusedLines(form).filter((line) => !told.includes(line))
+        : []),
+    ],
+  };
+}
+
 /** Reads the box once the person stops typing. Unread text stays as it is. */
 export function settleBox(form: CustomConnectorForm): CustomConnectorForm {
   const text = boxText(form);
   if (holdsBrokenMark(text)) return { ...form, target: null, read: "" };
   if (text === form.read) return showSettled(form, text);
-  if (looksLikeKey(text) && (!text.includes(".") || text.startsWith("eyJ")))
+  if (
+    looksLikeKey(text) &&
+    (!text.includes(".") || text.startsWith("eyJ")) &&
+    // `NAME=key` is for the reader, which takes only the key of it.
+    !/^[A-Za-z_]\w*=[^=]/.test(text)
+  )
     return takeKey(form, text, null, []);
   const service =
     form.mode.kind === "add" ? serviceNamed(text, form.services) : null;
@@ -806,14 +980,16 @@ export function settleBox(form: CustomConnectorForm): CustomConnectorForm {
     };
   const url = webAddress(text);
   if (url !== null) return settleAddress(showSettled(form, text), text, url);
-  if (form.asCommand || isCommandLine(text))
-    return {
-      ...showSettled(form, text),
-      read: text,
-      target: { kind: "command" },
-      name: form.nameTyped ? form.name : commandName(commandWords(text)),
-    };
-  return text === "" ? { ...form, target: null, read: "" } : form;
+  if (text === "") return { ...form, target: null, read: "" };
+  if (form.arrived) {
+    const reading = readBox(form, text);
+    if (!isPlainCommand(text, reading)) return takeTyped(form, reading);
+  }
+  if (form.asCommand || isCommandLine(text)) return settleCommand(form, text);
+  // A word that was hidden whole stays hidden.
+  return Object.values(form.marks).includes(text)
+    ? form
+    : showSettled(form, text);
 }
 
 /** "mcp.acme.example" is Acme. An address of numbers stays as it is. */
@@ -826,26 +1002,22 @@ function nameFromAddress(url: string): string {
 
 /** Whether the address itself holds the key. */
 export function keyInAddress(form: CustomConnectorForm): boolean {
-  return form.target?.kind === "web" && Object.keys(form.marks).length > 0;
+  return (
+    form.target?.kind === "web" &&
+    Object.values(form.marks).some((secret) => !isPlaceholder(secret))
+  );
 }
 
 function detectedSignIn(
   form: CustomConnectorForm,
   check: AddressCheck,
 ): CustomConnectorSignIn | null {
-  if (
-    hasTypedKey(form) ||
-    form.key.kind !== "typed" ||
-    form.keys.length > 0 ||
-    form.keyWanted
-  )
-    return "key";
-  if (
-    keyInAddress(form) ||
-    form.headers.some((row) => sameHeaderName(row.name, "Authorization"))
-  )
+  if (hasKey(form) || form.keys.length > 0 || form.keyWanted) return "key";
+  if (form.headers.some((row) => sameHeaderName(row.name, "Authorization")))
     return "none";
-  return check.kind === "answered" ? check.signIn : null;
+  const asked = check.kind === "answered" ? check.signIn : null;
+  // The check sent the whole address, so it asks for a browser despite a key in it.
+  return keyInAddress(form) && asked !== "browser" ? "none" : asked;
 }
 
 /**
@@ -863,8 +1035,12 @@ export function addressChecked(
     signIn === null
       ? { kind: "failed" }
       : { kind: "answered", signIn, tools: answer?.tools ?? null };
+  // A key that came first is now for the site that answered.
+  const site = signIn === null ? null : siteOf(url);
   return {
     ...form,
+    keySite: form.keySite ?? site,
+    headerSite: form.headerSite ?? site,
     target: { kind: "web", url, check, open: true },
     signIn: form.signInChosen ? form.signIn : detectedSignIn(form, check),
     name: form.nameTyped ? form.name : (answer?.name ?? nameFromAddress(url)),
@@ -886,9 +1062,17 @@ export function chooseServer(
   index: number,
 ): CustomConnectorForm {
   const server = form.servers[index];
-  return server === undefined
-    ? form
-    : takeServer(changed(form, { serverIndex: index }), server);
+  if (server === undefined) return form;
+  // The key of the server that was chosen before goes with it.
+  const taken = form.key.kind === "typed" && form.key.pasted;
+  return takeServer(
+    changed(form, {
+      serverIndex: index,
+      ...(taken ? { key: NO_KEY, keySite: null } : {}),
+    }),
+    server,
+    false,
+  );
 }
 
 /** The form for the pasted servers that are left, or null. */
@@ -905,6 +1089,7 @@ export function openNextServer(
           servers: left.length > 1 ? left : [],
         },
         next,
+        false,
       );
 }
 
@@ -916,12 +1101,8 @@ export function chooseKey(
   return chosen === undefined
     ? form
     : changed(form, {
-        key: {
-          kind: "typed",
-          value: chosen.key,
-          pasted: true,
-          origin: targetSite(form),
-        },
+        key: { kind: "typed", value: chosen.key, pasted: true },
+        keySite: targetSite(form),
         keys: [],
         errors: {},
         found: form.target === null ? `Found ${keyWords(chosen.key)}` : null,
@@ -977,6 +1158,7 @@ function changeKey(
 ): CustomConnectorForm {
   return changed(form, {
     key,
+    keySite: targetSite(form),
     keyTrial: null,
     errors: withoutErrors(form.errors, ["key", "secret"]),
   });
@@ -986,12 +1168,7 @@ export function typeKey(
   form: CustomConnectorForm,
   value: string,
 ): CustomConnectorForm {
-  return changeKey(form, {
-    kind: "typed",
-    value,
-    pasted: false,
-    origin: targetSite(form),
-  });
+  return changeKey(form, { kind: "typed", value, pasted: false });
 }
 
 export function replaceSavedKey(
@@ -1049,6 +1226,7 @@ function changeHeader(
     headers: form.headers.map((row) =>
       row.id === id ? { ...row, ...change } : row,
     ),
+    headerSite: targetSite(form),
     keyTrial: null,
     errors: withoutErrors(form.errors, [error]),
   });
@@ -1088,6 +1266,15 @@ export function removeHeader(
   });
 }
 
+/** What authn's schemas take of a connector's fields. */
+const ADDRESS_LIMIT = 2048;
+const COMMAND_LIMIT = 1024;
+const ARGUMENTS_LIMIT = 64;
+const ARGUMENT_LIMIT = 4096;
+const NAME_LIMIT = 128;
+const KEY_LIMIT = 4096;
+const HEADER_VALUE_LIMIT = 8192;
+
 const INSTALL_COMMAND =
   /^(?:npm|pnpm|yarn|bun|pipx?|cargo|go|uv)\s+(?:i|install|add|get)\b/;
 
@@ -1125,6 +1312,8 @@ function boxProblem(form: CustomConnectorForm): CustomConnectorForm | null {
     );
   const { target } = form;
   if (target === null || text !== form.read) {
+    if (/^https?:\/\//i.test(text) && text.length > ADDRESS_LIMIT)
+      return stopped("This address is too long", null);
     if (isUnknownWord(text)) return stopped("Not an address", "key");
     return stopped("Not an address", mayBeCommand(text) ? "command" : null);
   }
@@ -1132,13 +1321,27 @@ function boxProblem(form: CustomConnectorForm): CustomConnectorForm | null {
     if (hasShellOperators(text)) return stopped("Paste one command only", null);
     if (INSTALL_COMMAND.test(text))
       return stopped("This only installs it", null);
+    const [command = "", ...args] = commandWords(text);
+    if (
+      command.length > COMMAND_LIMIT ||
+      args.length > ARGUMENTS_LIMIT ||
+      args.some((arg) => arg.length > ARGUMENT_LIMIT)
+    )
+      return stopped("This command is too long", null);
   }
   if (target.kind === "web" && isGithubMcpUrl(target.url))
     return stopped(GITHUB_ACCOUNT_COPY.reserved, null);
+  if (lockedChange(form) === "address")
+    return stopped(DISCONNECT_FIRST.address, null);
   return null;
 }
 
 type Problems = Partial<Record<CustomConnectorField, string>>;
+
+/** Whether a header can carry this value. */
+function canBeSent(value: string): boolean {
+  return /^[ -~]*$/.test(value);
+}
 
 function nameProblems(
   form: CustomConnectorForm,
@@ -1146,6 +1349,7 @@ function nameProblems(
 ): Problems {
   const name = form.name.trim();
   if (name === "") return { name: "Add a name" };
+  if (name.length > NAME_LIMIT) return { name: "This name is too long" };
   const own = form.mode.kind === "edit" ? form.mode.saved.name : null;
   return name !== own && taken.includes(name)
     ? { name: "This name is taken" }
@@ -1159,22 +1363,37 @@ function headerNameProblem(name: string): string | null {
 
 function keyProblems(form: CustomConnectorForm): Problems {
   if (form.signIn === null) return { signIn: "Choose a sign-in" };
+  if (lockedChange(form) === "signIn")
+    return { signIn: DISCONNECT_FIRST.signIn };
   if (form.signIn !== "key" || keyReplacedByHeader(form)) return {};
   const problems: Problems = {};
   if (form.keys.length > 0) problems.keys = "Choose a key";
   else if (form.key.kind === "picked") {
     if (form.key.secretId === null) problems.secret = "Choose a secret";
-  } else if (form.key.kind === "typed" && form.key.value === "")
-    problems.key = "Paste the key";
+  } else if (form.key.kind === "typed") {
+    const { value } = form.key;
+    if (value === "") problems.key = "Paste the key";
+    else if (!canBeSent(value)) problems.key = "This key can’t be sent";
+    else if (value.length > KEY_LIMIT) problems.key = "This key is too long";
+  }
   const header = headerNameProblem(shownKeyHeader(form));
   if (header !== null) problems.keyHeader = header;
   return problems;
+}
+
+function headerValueProblem(row: CustomConnectorHeader): string | null {
+  if (row.kept) return null;
+  const value = row.value.trim();
+  if (value === "") return "Add a value";
+  if (!canBeSent(value)) return "This value can’t be sent";
+  return value.length > HEADER_VALUE_LIMIT ? "This value is too long" : null;
 }
 
 function headerProblems(headers: readonly CustomConnectorHeader[]): Problems {
   const problems: Problems = {};
   headers.forEach((row, index) => {
     const name = headerNameProblem(row.name);
+    const value = headerValueProblem(row);
     if (name !== null) problems[`headerName${row.id}`] = name;
     else if (
       headers
@@ -1182,8 +1401,7 @@ function headerProblems(headers: readonly CustomConnectorHeader[]): Problems {
         .some((earlier) => sameHeaderName(earlier.name, row.name))
     )
       problems[`headerName${row.id}`] = "This name is taken";
-    else if (!row.kept && row.value.trim() === "")
-      problems[`headerValue${row.id}`] = "Add a value";
+    else if (value !== null) problems[`headerValue${row.id}`] = value;
   });
   return problems;
 }
@@ -1196,14 +1414,17 @@ function cleanKey(form: CustomConnectorForm): CustomConnectorKey {
   return {
     ...key,
     value: sameHeaderName(shownKeyHeader(form), "Authorization")
-      ? value.replace(/^(?:authorization:\s*)?bearer\s+/i, "")
+      ? value.replace(/^(?:authorization:\s*)?bearer(?:\s+|$)/i, "")
       : value,
   };
 }
 
 /** What Add, Save or Connect does next. */
 export type CustomConnectorStep =
-  /** Something is missing: `errors` says what. */
+  /**
+   * Something is missing: `errors` says what. Without an error, Add has just
+   * left something out, and `warnings` says so before the next press saves.
+   */
   | "stopped"
   /** The address is still being checked. Submit again on its answer. */
   | "waiting"
@@ -1211,17 +1432,41 @@ export type CustomConnectorStep =
   | "use-service"
   | "save";
 
+/** Reads what was typed letter by letter, which the box still holds as written. */
+function readBeforeSave(form: CustomConnectorForm): CustomConnectorForm {
+  const { mode, target } = form;
+  const text = boxText(form);
+  if (
+    text === "" ||
+    holdsBrokenMark(text) ||
+    (target !== null && target.kind !== "command" && text === form.read) ||
+    (mode.kind === "edit" && text === savedText(mode.saved).trim())
+  )
+    return form;
+  const reading = readBox(form, text);
+  return reading.text !== null || isPlainCommand(text, reading)
+    ? form
+    : takeTyped(form, reading);
+}
+
 export function submitCustomConnector(
   form: CustomConnectorForm,
   taken: readonly string[],
 ): { readonly form: CustomConnectorForm; readonly step: CustomConnectorStep } {
-  const settled = settleBox({ ...form, pressed: false, formError: null });
-  if (addressToCheck(settled) !== null)
-    return { form: { ...settled, pressed: true }, step: "waiting" };
+  const settled = readBeforeSave(
+    settleBox({ ...form, pressed: false, formError: null }),
+  );
+  const unseen = settled.warnings.some(
+    (warning) => !form.warnings.includes(warning),
+  );
   const stopped = boxProblem(settled);
   if (stopped !== null) return { form: stopped, step: "stopped" };
+  if (addressToCheck(settled) !== null)
+    return unseen
+      ? { form: settled, step: "stopped" }
+      : { form: { ...settled, pressed: true }, step: "waiting" };
   if (settled.target?.kind === "service")
-    return { form: settled, step: "use-service" };
+    return { form: settled, step: unseen ? "stopped" : "use-service" };
   const ready: CustomConnectorForm = {
     ...settled,
     boxOffer: null,
@@ -1240,7 +1485,7 @@ export function submitCustomConnector(
   };
   return {
     form: { ...ready, errors },
-    step: Object.keys(errors).length > 0 ? "stopped" : "save",
+    step: unseen || Object.keys(errors).length > 0 ? "stopped" : "save",
   };
 }
 
@@ -1264,9 +1509,9 @@ export function firstProblem(
 }
 
 /**
- * The answer to trying the key and headers before a save, null when there was
- * none. Only a key that was not accepted stops the save, and the person may
- * add it anyway.
+ * The answer to a try of the key and headers before a save. Null when the try
+ * gave none, so this is not for a save that tried nothing. Only a key that was
+ * not accepted stops the save, and the person may add it anyway.
  */
 export function trialAnswered(
   form: CustomConnectorForm,
@@ -1295,7 +1540,8 @@ export function saveRefused(
   code: string | null,
   secretName: string | null,
 ): CustomConnectorForm {
-  const editing = form.mode.kind === "edit";
+  const { mode, target } = form;
+  const editing = mode.kind === "edit";
   switch (code) {
     case "name_taken":
       return { ...form, errors: { name: "This name is taken" } };
@@ -1312,6 +1558,16 @@ export function saveRefused(
           formError: "This connector changed. Reopen it to edit.",
         };
       break;
+    case "connector_connected": {
+      const moved =
+        !editing || target?.kind !== "web" || target.url !== mode.saved.url;
+      return {
+        ...form,
+        errors: moved
+          ? { box: DISCONNECT_FIRST.address }
+          : { signIn: DISCONNECT_FIRST.signIn },
+      };
+    }
     case "secret_destination_mismatch":
     case "secret_not_bindable":
       if (secretName !== null && form.key.kind === "picked")

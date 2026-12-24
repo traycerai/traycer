@@ -77,6 +77,7 @@ export function savedConnector(
     url: ADDRESS,
     command: null,
     args: [],
+    connected: false,
     signIn: {
       signIn: "key",
       keyHeader: null,

@@ -1,9 +1,14 @@
-import type { CustomConnectorOutcome } from "./custom-connector-form-body";
 import {
+  savedKeyHeader,
+  type CustomConnectorOutcome,
+} from "./custom-connector-form-body";
+import {
+  DISCONNECT_FIRST,
   boxText,
   fieldsOpen,
   keyInAddress,
   keyReplacedByHeader,
+  lockedChange,
   sameHeaderName,
   serviceName,
   shownKeyHeader,
@@ -26,6 +31,7 @@ export const CUSTOM_CONNECTOR_WORDS = {
   name: "Name",
   signIn: "Sign-in",
   key: "API key",
+  showKey: "Show key",
   useSavedSecret: "Use a saved secret",
   typeKey: "Type a key",
   keepSaved: "Keep saved",
@@ -39,6 +45,7 @@ export const CUSTOM_CONNECTOR_WORDS = {
   headers: "Custom headers",
   headerName: "Header name",
   headerValue: "Header value",
+  showHeaderValue: "Show header value",
   keyHeaderName: "Header name for the API key",
   bearer: "Bearer",
   addHeader: "+ Add header",
@@ -102,6 +109,8 @@ export function boxLines(form: CustomConnectorForm): readonly BoxLine[] {
       busy: false,
       action: boxOffer(form),
     });
+  else if (lockedChange(form) === "address")
+    lines.push(plainLine("warning", DISCONNECT_FIRST.address));
   if (target?.kind === "web" && target.check.kind === "checking")
     lines.push({
       tone: "muted",
@@ -139,9 +148,9 @@ export function signInStatus(
 ): { readonly tone: "good" | "muted"; readonly text: string } | null {
   if (form.target?.kind !== "web" || !fieldsOpen(form)) return null;
   const { check } = form.target;
-  if (form.signIn === "none" && keyInAddress(form))
-    return { tone: "good", text: "Key is in the address" };
   const detected = check.kind === "answered" ? check.signIn : null;
+  if (form.signIn === "none" && detected !== "browser" && keyInAddress(form))
+    return { tone: "good", text: "Key is in the address" };
   if (
     form.signIn === "key" &&
     form.key.kind === "typed" &&
@@ -160,16 +169,40 @@ export function signInStatus(
   };
 }
 
-/** A team's keys and headers never reach a computer. */
-export function teamLine(
+/** Whether a sandbox can send headers to this address. */
+function takesHeadersInSandbox(address: string): boolean {
+  const { protocol, username, password, hash } = new URL(address);
+  return (
+    protocol === "https:" && username === "" && password === "" && hash === ""
+  );
+}
+
+/**
+ * The line under the sign-in choices: what this choice can't do. A team's key
+ * and headers never reach a computer. A sandbox sends headers only to some
+ * addresses, but sends the default key to any, and a browser login's headers go
+ * by another way.
+ */
+export function signInLine(
   form: CustomConnectorForm,
   team: boolean,
 ): string | null {
-  return team &&
-    (form.signIn === "key" ||
-      (form.signIn === "none" && form.headers.length > 0))
+  const { target, signIn } = form;
+  if (lockedChange(form) === "signIn")
+    // The same words stand as the error once Save was pressed.
+    return form.errors.signIn === undefined ? DISCONNECT_FIRST.signIn : null;
+  if (signIn !== "key" && signIn !== "none") return null;
+  const hasHeaders = form.headers.length > 0;
+  const computers = !team || (signIn === "none" && !hasHeaders);
+  const sandboxes =
+    target?.kind !== "web" ||
+    !(hasHeaders || (signIn === "key" && savedKeyHeader(form) !== null)) ||
+    takesHeadersInSandbox(target.url);
+  if (computers)
+    return sandboxes ? null : "Works on computers, not in sandboxes";
+  return sandboxes
     ? "Works in sandboxes, not on computers"
-    : null;
+    : "Won’t work with this address";
 }
 
 /** What a header does to the sign-in, under its row. */
@@ -297,6 +330,12 @@ export function outcomeWords(
       };
     case "key-refused":
       return { title: `${name} added`, detail: "Key refused", settled: false };
+    case "headers-refused":
+      return {
+        title: `${name} added`,
+        detail: "Headers refused",
+        settled: false,
+      };
     case "not-checked":
       return {
         title: `${name} added`,
