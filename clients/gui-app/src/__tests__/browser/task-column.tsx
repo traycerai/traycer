@@ -83,6 +83,7 @@ interface TaskColumnProbe {
   readonly showOverflowWithTrailingStack: () => void;
   readonly setActivePanel: (panelId: RailPanelId) => void;
   readonly setWarningStatus: (warning: boolean) => void;
+  readonly setSaving: (saving: boolean) => void;
   readonly setPendingChange: (present: boolean) => void;
   readonly setWorktrees: (count: number) => Promise<void>;
   readonly setRejectedChange: (present: boolean) => void;
@@ -465,6 +466,18 @@ export function Column(): ReactNode {
         SESSION.store.setState({
           hostTransportStatus: warning ? "reconnecting" : "open",
           hasConnectedOnce: true,
+        });
+      },
+      setSaving: (saving) => {
+        SESSION.store.setState({
+          hostTransportStatus: "open",
+          hasConnectedOnce: true,
+          cloudSyncStatus: "connected",
+          hasFreshCloudSyncStatus: true,
+          hasDirtySnapshotForOpenCycle: true,
+          rootDirty: saving,
+          durabilityStatus: "cloud",
+          localProtection: "armed",
         });
       },
       setPendingChange: (present) => {

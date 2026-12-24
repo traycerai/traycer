@@ -19,6 +19,7 @@ declare global {
       readonly showOverflowWithTrailingStack: () => void;
       readonly setActivePanel: (panelId: string) => void;
       readonly setWarningStatus: (warning: boolean) => void;
+      readonly setSaving: (saving: boolean) => void;
       readonly setPendingChange: (present: boolean) => void;
       readonly setWorktrees: (count: number) => Promise<void>;
       readonly setRejectedChange: (present: boolean) => void;
@@ -777,6 +778,46 @@ test.describe("column header menu and status dot", () => {
       )
       .toBe(true);
   });
+
+  for (const collapsed of [false, true]) {
+    test(`keeps the open menu's rows in place while a change saves and syncs (collapsed: ${collapsed})`, async ({
+      page,
+    }) => {
+      await openColumn(page);
+      await setCollapsed(page, collapsed);
+      await page.evaluate(() => {
+        window.__taskColumnProbe?.setSaving(true);
+      });
+      await page.getByTestId("task-panel-more").click();
+      const status = page.getByTestId("epic-connection-status");
+      await expect(status).toHaveText("Saving changes");
+      await page.waitForFunction(() =>
+        document
+          .getAnimations()
+          .every((animation) => animation.playState !== "running"),
+      );
+
+      // Every frame from the save to the settled claim, which comes later.
+      const seen = await page.evaluate(async () => {
+        const line = document.querySelector(
+          '[data-testid="epic-connection-status"]',
+        );
+        const row = document.querySelector(
+          '[data-testid="epic-usage-menu-item"]',
+        );
+        if (line === null || row === null) throw new Error("no menu rows");
+        const tops = new Set([row.getBoundingClientRect().top]);
+        window.__taskColumnProbe?.setSaving(false);
+        while (!line.textContent.startsWith("All changes synced")) {
+          await new Promise(requestAnimationFrame);
+          tops.add(row.getBoundingClientRect().top);
+        }
+        return { tops: [...tops], text: line.textContent };
+      });
+      expect(seen.text).toBe("All changes synced");
+      expect(seen.tops).toHaveLength(1);
+    });
+  }
 
   test("opens Pending changes from the menu by keyboard and restores focus on close", async ({
     page,
