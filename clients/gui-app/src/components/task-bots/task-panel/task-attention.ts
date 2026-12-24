@@ -10,12 +10,13 @@ export interface AttentionItem {
   readonly kind: "chat" | "artifact" | "terminal";
 }
 
-export type AttentionFilter = AttentionTone | "pending" | null;
+/** The ticked statuses, a chat of any of them matching; none is no filter. */
+export type AttentionFilter = readonly AttentionTone[];
 export function matchesAttention(
   item: AttentionItem | undefined,
   filter: AttentionFilter,
 ) {
-  return item !== undefined && (filter === "pending" || item.tone === filter);
+  return item !== undefined && filter.includes(item.tone);
 }
 
 interface Attention {
@@ -28,7 +29,7 @@ interface Attention {
 }
 export const AttentionContext = createContext<Attention>({
   counts: { "needs-you": 0, failed: 0, unread: 0 },
-  filter: null,
+  filter: [],
   setFilter: () => {},
   items: [],
   chats: new Map(),
