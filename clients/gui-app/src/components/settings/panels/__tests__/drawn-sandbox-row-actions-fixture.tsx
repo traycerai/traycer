@@ -43,6 +43,8 @@ export function DrawnSandboxRow(
       cost={sandboxRowCost(summary, credits, null)}
       menu={props.use.menu}
       fold={null}
+      tick="none"
+      onTick={() => undefined}
     />
   );
 }

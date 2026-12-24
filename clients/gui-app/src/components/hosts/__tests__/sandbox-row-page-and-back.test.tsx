@@ -118,6 +118,10 @@ function findRow(): Promise<HTMLElement> {
   return screen.findByTestId("sandboxes-row", {}, { timeout: 5_000 });
 }
 
+function tickBox(): HTMLElement {
+  return screen.getByRole("checkbox", { name: "Select build-box" });
+}
+
 function pane(): Element {
   const found = document.querySelector(PANEL_PANE_SELECTOR);
   if (found === null) throw new Error("Settings has no pane");
@@ -131,8 +135,9 @@ async function showsItsPage(): Promise<void> {
 }
 
 describe("a row's page on Settings › Hosts, and back", () => {
-  it("opens at its top, and comes back to the open row once", async () => {
+  it("opens at its top, and comes back once to the open row, still ticked", async () => {
     const harness = await mountOpenRow();
+    fireEvent.click(tickBox());
     pane().scrollTop = SCROLLED;
 
     fireEvent.click(screen.getByRole("button", { name: "More in Hosts" }));
@@ -143,6 +148,8 @@ describe("a row's page on Settings › Hosts, and back", () => {
     fireEvent.click(screen.getByTestId("hosts-return-link"));
     const row = await findRow();
     expect(scrolledTo).toEqual([SANDBOX_ID]);
+    expect(screen.getByRole("button", { name: "More in Hosts" })).toBeTruthy();
+    expect(tickBox().getAttribute("aria-checked")).toBe("true");
 
     account.sandboxes = [{ ...OPEN_ROW, displayName: "renamed" }];
     await act(() => harness.queryClient.invalidateQueries());

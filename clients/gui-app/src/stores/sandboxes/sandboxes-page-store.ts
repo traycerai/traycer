@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { shallow } from "zustand/shallow";
+import { useShallow } from "zustand/react/shallow";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxCreateBelongsTo } from "@/components/hosts/sandbox-create-model";
 import {
@@ -35,6 +36,8 @@ interface SandboxesPageView {
   readonly page: number;
   /** The sandbox whose row is folded out, one at a time. */
   readonly openRow: string | null;
+  /** The rows ticked, on any page. */
+  readonly selectedIds: ReadonlySet<string>;
 }
 
 const FIRST_VIEW: SandboxesPageView = {
@@ -42,6 +45,7 @@ const FIRST_VIEW: SandboxesPageView = {
   filter: SANDBOX_ROW_FILTER_NONE,
   page: 1,
   openRow: null,
+  selectedIds: new Set(),
 };
 
 interface SandboxesPageStore {
@@ -64,6 +68,11 @@ interface SandboxesPageStore {
   readonly creditsPressedFor: ReadonlySet<number>;
   /** A row's page on Settings › Hosts was opened, and the list not shown since. */
   readonly rowPageOpened: boolean;
+  /**
+   * The refused actions the rows have dropped, by mutation id, so that none
+   * returns to its row while the mutation cache keeps it.
+   */
+  readonly droppedActions: ReadonlySet<number>;
 }
 
 const INITIAL: SandboxesPageStore = {
@@ -72,11 +81,12 @@ const INITIAL: SandboxesPageStore = {
   views: new Map(),
   creditsPressedFor: new Set(),
   rowPageOpened: false,
+  droppedActions: new Set(),
 };
 
 export const useSandboxesPageStore = create<SandboxesPageStore>(() => INITIAL);
 
-/** Nothing requested and no view kept: the account changed. */
+/** Nothing requested, kept or dropped: the account changed. */
 export function resetSandboxesPage(): void {
   useSandboxesPageStore.setState(INITIAL);
 }
@@ -96,6 +106,30 @@ export function requestSandboxesPageConfiguration(
 
 export function clearRequestedSandboxesConfiguration(): void {
   useSandboxesPageStore.setState({ requestedConfiguration: null });
+}
+
+/** Which of `actions` their row has dropped. */
+export function useDroppedSandboxActions(
+  actions: readonly number[],
+): readonly number[] {
+  return useSandboxesPageStore(
+    useShallow(({ droppedActions }) =>
+      actions.filter((action) => droppedActions.has(action)),
+    ),
+  );
+}
+
+/** `recorded` is every action the cache still keeps: the others are forgotten. */
+export function dropSandboxActions(
+  actions: readonly number[],
+  recorded: ReadonlySet<number>,
+): void {
+  useSandboxesPageStore.setState(({ droppedActions }) => ({
+    droppedActions: new Set([
+      ...[...droppedActions].filter((action) => recorded.has(action)),
+      ...actions,
+    ]),
+  }));
 }
 
 export function useSandboxesPageView(
@@ -198,4 +232,16 @@ export function clampSandboxesListPage(
   changeView(configurationKey, (view) => ({
     page: Math.min(view.page, lastPage),
   }));
+}
+
+/** `update` returns the set it was given where nothing changes. */
+export function selectSandboxes(
+  configurationKey: string,
+  update: (selectedIds: ReadonlySet<string>) => ReadonlySet<string>,
+): void {
+  const { views } = useSandboxesPageStore.getState();
+  const { selectedIds } = views.get(configurationKey) ?? FIRST_VIEW;
+  const next = update(selectedIds);
+  if (next !== selectedIds)
+    changeView(configurationKey, () => ({ selectedIds: next }));
 }

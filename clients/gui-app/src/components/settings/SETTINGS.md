@@ -1101,13 +1101,14 @@ link to a row, or a search result on a tab, selects its tab first
 (`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
 **Setup**. Every tab stays mounted, so a row's result and an unsaved edit
 survive a look at another tab; picking another configuration or leaving the page
-drops them. The tab, the segment, the filter, the search and the open row are
-kept for the session, each configuration's its own
+drops them. The tab, the segment, the filter, the search, the open row and the
+ticked rows are kept for the session, each configuration's its own
 (`stores/sandboxes/sandboxes-page-store.ts`). So is the page, until the list no
 longer reaches it: the last page then takes its place for good. **Nothing
 running** can therefore reopen on page 1, since its rows match only once their
-hosts have answered. A row left open takes the person to the page it is on now,
-or is folded in where it no longer matches. A host picker's **Manage sandboxes
+hosts have answered; until then the open row and the ticks wait. A row left open
+takes the person to the page it is on now, or is folded in where it no longer
+matches. A host picker's **Manage sandboxes
 in Settings** opens the list whichever tab was last used, with the rest kept. A
 dot on **Setup** says a script there is unsaved. On **Defaults**, editors see the
 **Size**, **Suspend when idle for** and **Destroy when asleep for** rows with
@@ -1126,8 +1127,7 @@ strip, the **Awake** segment and the order all use it, and **Asleep** is every
 other row. The counts cover the whole list whatever the filter hides, so a
 hidden row still reads its host and publishes what it found
 (`stores/sandboxes/sandbox-row-facts-store.ts`). Kind and Started by are behind
-the Filter button. **Destroy all idle** is offered on **Asleep** and takes the
-suspended and stopped sandboxes shown, on every page.
+the Filter button.
 
 The list is paged in tens (`panels/sandboxes-list-page.ts`), with the pager
 drawn once there is a second page. Every row of the configuration stays mounted
@@ -1146,25 +1146,51 @@ with the pager brings the top of the list into view. A link to a row clears the
 segment, the filter and the search, then goes to the row's page and folds it
 out. An Automations row that has not started yet is first on page 1.
 
+Whoever's role can edit the configuration, whatever computer the window is on,
+has a tick box on every row whose menu offers **Destroy**, awake ones included;
+Automations rows and a row that is resuming, starting or waiting for a machine
+have none (`panels/sandboxes-selection.ts`). The box beside the search takes the
+current page only, and ticks on other pages stay. A tick goes once its row is on
+no page or cannot be ticked, so none is ever hidden. A tick and an open row do
+not touch each other: the box never folds its row, and the row never ticks its
+box. While any row is ticked, a bar at the foot of the list counts them and holds
+**Destroy {n}** and **Clear**, which hands the focus to the box beside the
+search. A row that is scrolled to stops above the bar.
+
+**Destroy {n}** opens one confirmation for all of them
+(`components/hosts/sandbox-destroy-selected-dialog.tsx`), listing each with what
+it is doing now. While sessions run on any of them, it says how many end and
+asks for the word **destroy** once; where it cannot tell, it asks and states no
+number. Sessions kept in a suspended sandbox are not running, so nothing is
+asked for one. A sandbox is destroyed awake only if the confirmation showed it
+awake at the press, **Retry** included: one that was suspended, stopped or failed
+when it opened, or is at the press, is destroyed only if it still rests, and one
+shown out of credits only if it still is. Any other is left as it is and listed
+as skipped, with the reason. The list is read again while a long batch runs, so
+no sandbox goes on an old answer. One that has left the list is not sent, and
+counts as gone. **Retry** sends the failed ones again. The confirmation closes
+once every one is gone, and stays while any was skipped or failed.
+
 Every row is one line on the list's shared subgrid (`panels/sandbox-row-layout.tsx`):
-a state dot, the name over what the sandbox is for, what it is doing over what
-happens next (a capped share of the row), its cost (sized to its content across
-the rows with a cap), and **⋯**. What it is for is the task's title, else
-**Created by {agent}**; a team's row leads with who started it. An awake row
-says how many sessions run and when it suspends, a sleeping one how it rests and
-when it is removed, and a row that needs the person names the problem, with a
-failure's support reference below it (`sandboxRowStatus` in
-`lib/sandboxes/sandbox-row-lines.ts`). The cost is the hourly price while awake
-and today's cost otherwise. Below the list width where a 20-character name,
-idle rule and cost range fit on one line, what it is for has a line of its own
-under the name, and the two status lines become one under that.
+its tick box where the list has them, a state dot, the name over what the
+sandbox is for, what it is doing over what happens next (a capped share of the
+row), its cost (sized to its content across the rows with a cap), and **⋯**.
+What it is for is the task's title, else **Created by {agent}**; a team's row
+leads with who started it. An awake row says how many sessions run and when it
+suspends, a sleeping one how it rests and when it is removed, and a row that
+needs the person names the problem, with a failure's support reference below it
+(`sandboxRowStatus` in `lib/sandboxes/sandbox-row-lines.ts`). The cost is the
+hourly price while awake and today's cost otherwise. Below the list width where
+a 20-character name, idle rule and cost range fit on one line, what it is for
+has a line of its own under the name, and the two status lines become one under
+that.
 
 Pressing a row folds it out in place, one row at a time
 (`panels/sandbox-row-quick-look.tsx`), unless the press selects text on it; its
-name is the button for the keyboard and assistive technology. A row that needs the person says why in one sentence
-(`lib/sandboxes/sandbox-row-need.ts`), for a failed action the reason the server
-gave where the app has words for it, over the first item of its **⋯** menu,
-where that item is the fix. Any other row lists the sessions on it that have a
+name is the button for the keyboard and assistive technology. A row that needs
+the person says why in one sentence (`lib/sandboxes/sandbox-row-need.ts`), for a
+failed action the reason the server gave where the app has words for it, over the
+first item of its **⋯** menu, where that item is the fix. Any other row lists the sessions on it that have a
 name, three at first, with **Show all {n}**. **More in Hosts** is on the right of
 every fold-out: it opens the sandbox's page, **Hosts › Overview**, for its
 status, settings diagnostics, history and export, or says why there is none, and
@@ -1181,15 +1207,18 @@ after **Stop**, and **Add credits** on a frozen row for whoever can add them,
 **Resume** for everyone else. A row waiting for a machine offers only
 **Cancel**. While an action is in flight the row names it and **⋯** opens
 nothing. One that failed reads **Couldn't {verb}**, and **Retry {verb}** leads
-the menu, while the sandbox rests in the state it was pressed from; while the
-sandbox is moving the row shows the movement instead, and once it comes to rest
-in any other state the failure is dropped. Where the action was refused for
-credits this person can add, **Add credits** leads until it is pressed for that
-refusal, and then follows the Retry; where the refusal is over their seat's
-payment, it follows from the start. A dialog opened from a row's menu
-returns focus to that row's **⋯** when it closes without the row leaving, one
-opened by the fix in its fold-out returns it to the row, and the one from **More
-in Hosts** returns it to that link. A state with nothing to offer has no **⋯**.
+the menu, while the sandbox rests in the state it was pressed from, or was
+headed for when it was pressed on the way; while the sandbox is moving the row
+shows the movement instead, and once it comes to rest in any other state, or a
+later action goes through, the row drops the failure for good. Each failure is
+judged on its own, so an older one that still holds shows again, in the row and
+its fold-out alike. The chat, the Hosts card and the composer keep theirs. Where
+the action was refused for credits this person can add, **Add credits** leads
+until it is pressed for that refusal, and then follows the Retry; where the
+refusal is over their seat's payment, it follows from the start. A dialog opened
+from a row's menu returns focus to that row's **⋯** when it closes without the
+row leaving, one opened by the fix in its fold-out returns it to the row, and
+the one from **More in Hosts** returns it to that link. A state with nothing to offer has no **⋯**.
 Keep states who pays while it is awake (you, or the team) once.
 
 A team pod's row reads **{name} (Pod {n})**, numbered from the environment's pod
@@ -6186,9 +6215,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
     plus a tri-state toolbar select-all toggle (`WorktreeSelectAllToggle`,
     scoped to currently-visible selectable rows) instead of a permanent
     header row. Selecting rows never inserts chrome above the list; a
-    contextual selection bar (`WorktreeSelectionActionBar`) floats over the
-    bottom of the list, out of flow, so entering or leaving selection never
-    shifts rows under the cursor. If any selected row is still `Checking`,
+    contextual selection bar (`controls/selection-action-bar.tsx`, shared with
+    Sandboxes) floats over the bottom of the list, out of flow, so entering or
+    leaving selection never shifts rows under the cursor. If any selected row is still `Checking`,
     bulk delete is disabled with a count of how many are still pending. The
     bulk confirmation (`WorktreeBulkDeleteDialog` /
     `summarizeBulkWorktreeDelete`) aggregates the selected rows by class

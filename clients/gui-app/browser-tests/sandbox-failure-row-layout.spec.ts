@@ -66,8 +66,7 @@ test("at 1280px the sandbox rows share their columns and each keeps its actions 
   expect(second.menu).toBeCloseTo(first.menu, 0);
 
   const failed = page.locator('[data-sandbox-row="settings-failure"]');
-  const trigger = failed.getByRole("button");
-  await expect(trigger).toHaveCount(1);
+  const trigger = failed.getByTestId("sandbox-row-menu");
   await expect(trigger).toHaveAccessibleName(
     "Actions for Sandbox — environment settings could not be applied",
   );
@@ -79,10 +78,32 @@ test("at 1280px the sandbox rows share their columns and each keeps its actions 
     "Stop",
     "Choose another host",
     "Rename",
-    "Details",
     "Destroy",
   ]);
   await expect(menu).toBeInViewport({ ratio: 1 });
+});
+
+test("at 1280px a cost wider than its share is cut at 24% of the list, and leaves the name and the status their room", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openPanel(page, "?rows=wide-cost");
+  const row = page.getByTestId("sandboxes-row").first();
+  const cost = row.getByTestId("sandboxes-row-cost");
+  const listWidth = (await box(page.getByRole("list").filter({ has: row })))
+    .width;
+  expect((await box(cost)).width).toBeLessThanOrEqual(listWidth * 0.24);
+  expect(
+    await cost.evaluate((element) => ({
+      cut: element.scrollWidth > element.clientWidth,
+      textOverflow: getComputedStyle(element).textOverflow,
+    })),
+  ).toEqual({ cut: true, textOverflow: "ellipsis" });
+  const name = await box(row.getByTestId("sandboxes-row-name"));
+  const state = await box(row.getByTestId("sandboxes-row-state"));
+  expect(name.width).toBeGreaterThan((await box(cost)).width);
+  expect(state.width).toBeGreaterThan(0);
+  expect(state.x + state.width).toBeLessThanOrEqual((await box(cost)).x);
 });
 
 test("at the width the list has in the Settings window of a 1100px app window, a row keeps a 20-character name, its idle rule and its cost whole on two lines", async ({
@@ -113,7 +134,10 @@ test("at the width the list has in the Settings window of a 1100px app window, a
     expect(stateBox.x).toBeGreaterThanOrEqual(nameBox.x + nameBox.width);
     expect(stateBox.y).toBeLessThan(nameBox.y + nameBox.height);
     const costText = await textBox(cost);
+    const tick = row.getByTestId("sandboxes-row-select");
+    await expect(tick).toBeVisible();
     columns.push({
+      tick: (await box(tick)).x,
       state: stateBox.x,
       costEnd: costText.right,
       costWidth: costText.right - costText.left,
@@ -122,6 +146,7 @@ test("at the width the list has in the Settings window of a 1100px app window, a
   }
   const [first, second] = columns;
   expect(Math.abs(first.costWidth - second.costWidth)).toBeGreaterThan(8);
+  expect(second.tick).toBeCloseTo(first.tick, 0);
   expect(second.state).toBeCloseTo(first.state, 0);
   expect(second.costEnd).toBeCloseTo(first.costEnd, 0);
   expect(second.menu).toBeCloseTo(first.menu, 0);
@@ -153,8 +178,9 @@ test("at 390px a sandbox row puts its status under the name and cuts a long name
       .evaluate((element) =>
         Number.parseFloat(getComputedStyle(element).paddingLeft),
       );
-    const dot = await box(row.getByTestId("sandboxes-row-dot"));
-    expect(dot.x - bounds.x).toBeCloseTo(padding, 0);
+    // The first cell, which the tick box leads, starts at the row's padding.
+    const tick = await box(row.getByTestId("sandboxes-row-select"));
+    expect(tick.x - bounds.x).toBeCloseTo(padding, 0);
     for (const line of await row
       .locator(
         '[data-testid="sandboxes-row-state"], [data-testid="sandboxes-row-next"]',
@@ -205,4 +231,65 @@ test("at 390px a sandbox row puts its status under the name and cuts a long name
       };
     }),
   ).toEqual({ overflows: true, textOverflow: "ellipsis", lines: 1 });
+});
+
+test("at 390px ticking a row brings the Destroy bar into view without moving the rows, and it ends up below them", async ({
+  page,
+}) => {
+  // Short enough that the place after the rows is below the fold.
+  await page.setViewportSize({ width: 390, height: 600 });
+  await openPanel(page, "");
+  const rows = page.getByTestId("sandboxes-row");
+  const before = await box(rows.first());
+
+  await page
+    .getByRole("checkbox", {
+      name: "Select Sandbox — environment settings could not be applied",
+    })
+    .click();
+  const bar = page.getByTestId("sandboxes-selection-action-bar");
+  await expect(bar).toBeInViewport({ ratio: 1 });
+  expect((await box(rows.first())).y).toBeCloseTo(before.y, 0);
+
+  await page.evaluate(() =>
+    window.scrollTo(0, document.documentElement.scrollHeight),
+  );
+  await nextFrames(page, 2);
+  const last = await box(rows.last());
+  expect((await box(bar)).y).toBeGreaterThanOrEqual(last.y + last.height);
+  await expect(bar).toBeInViewport({ ratio: 1 });
+});
+
+test("at 390px a row folds out under its name, and what it scrolls to stops above the Destroy bar", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 600 });
+  await openPanel(page, "");
+  const last = page.getByTestId("sandboxes-row").last();
+  await last.getByRole("checkbox").click();
+  await last.getByTestId("sandboxes-row-state").click();
+  const foldOut = last.getByTestId("sandboxes-row-quick-look");
+  const link = foldOut.getByRole("button", { name: "More in Hosts" });
+  const bar = page.getByTestId("sandboxes-selection-action-bar");
+  await expect(link).toBeVisible();
+  expect((await box(foldOut.locator(":scope > div"))).x).toBeCloseTo(
+    (await box(last.getByTestId("sandboxes-row-name"))).x,
+    0,
+  );
+
+  // Scrolled so that the bar is over the link.
+  await link.evaluate((element) => {
+    const { bottom } = element.getBoundingClientRect();
+    window.scrollBy(0, bottom - window.innerHeight + 30);
+  });
+  await nextFrames(page, 2);
+  const covered = await box(link);
+  expect(covered.y + covered.height).toBeGreaterThan((await box(bar)).y);
+  await last.getByTestId("sandbox-row-menu").focus();
+  await page.keyboard.press("Tab");
+  await expect(link).toBeFocused();
+  await nextFrames(page, 2);
+
+  const clear = await box(link);
+  expect(clear.y + clear.height).toBeLessThanOrEqual((await box(bar)).y);
 });

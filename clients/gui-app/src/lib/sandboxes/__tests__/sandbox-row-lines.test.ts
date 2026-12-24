@@ -20,14 +20,13 @@ import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   SANDBOX_ROW_FILTER_NONE,
   sandboxFailedChatLine,
-  sandboxDestroyAllIdleOffered,
   sandboxIdlePolicyLine,
   sandboxRestingPolicyLine,
   sandboxReleasedChatLine,
   sandboxFilterCount,
   sandboxFrozenClock,
   sandboxPeriodRefusal,
-  sandboxDestroyAllIdleTarget,
+  sandboxRowSelectable,
   sandboxesAwakePrice,
   sortSandboxRows,
   unstartedAutomationsMatches,
@@ -257,6 +256,44 @@ describe("sandboxRowActions (Flow 6 matrix)", () => {
   });
 });
 
+describe("sandboxRowSelectable", () => {
+  it.each([
+    { name: "awake", summary: { state: "awake" } },
+    { name: "creating", summary: { state: "creating" } },
+    { name: "suspending", summary: { state: "suspending" } },
+    { name: "stopping", summary: { state: "stopping" } },
+    { name: "suspended", summary: { state: "suspended" } },
+    { name: "stopped", summary: { state: "stopped" } },
+    { name: "failed", summary: { state: "failed" } },
+    { name: "out of credits", summary: { state: "suspended", frozen: true } },
+  ] as const)("can tick a row that is $name", ({ summary }) => {
+    expect(sandboxRowSelectable(sandboxSummaryFixture(summary))).toBe(true);
+  });
+
+  it.each([
+    { name: "resuming", summary: { state: "resuming" } },
+    { name: "starting", summary: { state: "starting" } },
+    {
+      name: "waiting for a machine",
+      summary: {
+        state: "starting",
+        // Out of credits offers Destroy whatever the state: only the wait holds it.
+        frozen: true,
+        wakeOperationId: "operation-1",
+        capacityWait: { operationId: "operation-1", since: 1_791_000_020_000 },
+      },
+    },
+    { name: "destroying", summary: { state: "destroying" } },
+    { name: "an Automations host", summary: { kind: "automation" } },
+    {
+      name: "a team pod",
+      summary: { kind: "automation", environmentId: "env-team" },
+    },
+  ] as const)("cannot tick a row that is $name", ({ summary }) => {
+    expect(sandboxRowSelectable(sandboxSummaryFixture(summary))).toBe(false);
+  });
+});
+
 describe("sandboxRowActions, the Automations row", () => {
   const actionsOf = (summary: Partial<SandboxSummary>) =>
     sandboxRowActions({
@@ -329,28 +366,6 @@ describe("sandbox row filters", () => {
     expect(only({ search: "TASK-77" })).toEqual(["a"]);
     expect(only({ search: "rElEaSe nOtEs" })).toEqual(["a"]);
     expect(only({ search: "no-such-match" })).toEqual([]);
-  });
-
-  it("offers Destroy all idle on the Asleep segment alone", () => {
-    const offered = (segment: SandboxRowFilter["segment"]) =>
-      sandboxDestroyAllIdleOffered({ ...SANDBOX_ROW_FILTER_NONE, segment });
-    expect(offered("all")).toBe(false);
-    expect(offered("awake")).toBe(false);
-    expect(offered("asleep")).toBe(true);
-  });
-
-  it("destroys as idle the suspended and stopped rows that are not Automations", () => {
-    const taken = HOST_SANDBOX_STATES.filter((state) =>
-      sandboxDestroyAllIdleTarget(sandboxSummaryFixture({ state })),
-    );
-    expect(taken).toEqual(["suspended", "stopped"]);
-    for (const state of taken) {
-      expect(
-        sandboxDestroyAllIdleTarget(
-          sandboxSummaryFixture({ kind: "automation", state }),
-        ),
-      ).toBe(false);
-    }
   });
 
   it("keeps only rows with nothing running once asked to", () => {

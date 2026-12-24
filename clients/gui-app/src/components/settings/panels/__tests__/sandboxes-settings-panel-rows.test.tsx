@@ -26,6 +26,7 @@ import {
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
   createFakeSandboxBinding,
+  refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import {
@@ -47,6 +48,10 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  requestPrimaryFocus,
+  resetPrimaryFocusCoordinatorForTests,
+} from "@/lib/focus/primary-focus-coordinator";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { menuLines } from "./sandbox-row-menu-fixture";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
@@ -514,6 +519,16 @@ function menuButtonOf(index: number): HTMLElement {
   });
 }
 
+function tickBoxOf(index: number): HTMLElement {
+  return within(rowOf(index)).getByRole("checkbox", {
+    name: `Select box-${index}`,
+  });
+}
+
+function ticked(index: number): boolean {
+  return tickBoxOf(index).getAttribute("aria-checked") === "true";
+}
+
 function foldOutOf(index: number): HTMLElement | null {
   return within(rowOf(index)).queryByTestId("sandboxes-row-quick-look");
 }
@@ -524,31 +539,14 @@ function openFoldOutOf(index: number): HTMLElement {
   return foldOut;
 }
 
-/** The cloud refusing an action, as it sends it. */
-function refusal(code: string, detail: object): never {
-  return {
-    kind: "refused",
-    status: 409,
-    code,
-    reason: null,
-    message: null,
-    shortfallMc: null,
-    newRateMcPerHour: null,
-    currentAwakeBurnMcPerHour: null,
-    ...detail,
-  } as never;
-}
-
 /** Refuses a Resume of the first row for want of $0.21. */
 async function refuseResume(w: World, detail: object): Promise<void> {
-  w.binding.auth.runSandboxVerb.mockResolvedValue(
-    refusal("insufficient_credit", {
-      status: 402,
-      reason: "denied",
-      shortfallMc: 210,
-      ...detail,
-    }),
-  );
+  w.binding.auth.runSandboxVerb.mockResolvedValue({
+    ...refusal(402, "insufficient_credit"),
+    reason: "denied",
+    shortfallMc: 210,
+    ...detail,
+  });
   await mountPanel(w);
   click(within(openMenu(0)).getByRole("menuitem", { name: "Resume" }));
   await advanceUntil(() => stateOf(0) === "Couldn't resume");
@@ -645,6 +643,18 @@ async function suspendRow(w: World, index: number): Promise<void> {
   await confirmSuspend(w);
 }
 
+/** Sends the row's Destroy, with its name typed where the dialog asks. */
+async function destroyFromMenu(index: number): Promise<void> {
+  const dialog = await chooseFromMenu(index, "Destroy");
+  const typed = within(dialog).queryByRole("textbox");
+  if (typed !== null) {
+    act(() => {
+      fireEvent.change(typed, { target: { value: `box-${index}` } });
+    });
+  }
+  click(within(dialog).getByRole("button", { name: "Destroy" }));
+}
+
 /** Leaves the next Suspend unanswered until the returned function is called. */
 function holdSuspend(w: World): () => Promise<void> {
   const held = Promise.withResolvers<never>();
@@ -661,14 +671,60 @@ function listAllAs(w: World, state: SandboxSummary["state"]): void {
   w.state.rows = w.state.rows.map((row) => ({ ...row, state }));
 }
 
+function listRowWith(
+  w: World,
+  index: number,
+  change: Partial<SandboxSummary>,
+): void {
+  w.state.rows = w.state.rows.map((row) =>
+    row.id === rowId(index) ? { ...row, ...change } : row,
+  );
+}
+
 function listRowAs(
   w: World,
   index: number,
   state: SandboxSummary["state"],
 ): void {
-  w.state.rows = w.state.rows.map((row) =>
-    row.id === rowId(index) ? { ...row, state } : row,
-  );
+  listRowWith(w, index, { state });
+}
+
+/** Has the row's Suspend refused as busy, which offers "Suspend anyway". */
+async function refuseSuspendAsBusy(w: World, index: number): Promise<void> {
+  w.binding.auth.runSandboxVerb.mockResolvedValue({
+    ...refusal(409, "sandbox_busy"),
+    forceSuspendSupported: true,
+  });
+  await suspendRow(w, index);
+  await advanceUntil(() => stateOf(index) === "Couldn't suspend");
+}
+
+/** Lets a closed menu or dialog hand focus back, which it does a tick later. */
+async function focusReturned(): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(50);
+  });
+}
+
+/** Opens a dialog from the row's menu, once the menu is done with focus. */
+async function chooseFromMenu(
+  index: number,
+  name: string,
+): Promise<HTMLElement> {
+  const item = within(openMenu(index)).getByRole("menuitem", { name });
+  act(() => {
+    fireEvent.click(item);
+  });
+  await focusReturned();
+  return screen.queryByRole("alertdialog") ?? screen.getByRole("dialog");
+}
+
+async function closeWithEscape(dialog: HTMLElement): Promise<void> {
+  act(() => {
+    fireEvent.keyDown(dialog, { key: "Escape" });
+  });
+  await advanceUntil(() => !dialog.isConnected);
+  await focusReturned();
 }
 
 /** Wait for the list's queued observer notifications before counting renders. */
@@ -710,6 +766,8 @@ describe("Settings › Sandboxes with a long list", () => {
     clearSandboxPageRequest();
     setSystemTabModalApi(null);
     useHostsPageStore.getState().reset();
+    resetPrimaryFocusCoordinatorForTests();
+    resetSandboxesPage();
     vi.useRealTimers();
   });
 
@@ -1025,6 +1083,91 @@ describe("Settings › Sandboxes with a long list", () => {
     },
   );
 
+  it.each<{
+    readonly item: string;
+    readonly listed: Partial<SandboxSummary>;
+    readonly refused: boolean;
+  }>([
+    { item: "Stop", listed: {}, refused: false },
+    { item: "Destroy", listed: {}, refused: false },
+    { item: "Idle settings…", listed: {}, refused: false },
+    { item: "Keep this sandbox", listed: { burst: true }, refused: false },
+    { item: "Suspend anyway", listed: {}, refused: true },
+    { item: "Destroy", listed: { state: "failed" }, refused: false },
+  ])(
+    "puts focus back on the row's menu button when $item is closed ($listed)",
+    async ({ item, listed, refused }) => {
+      const w = world(0);
+      listRowWith(w, 0, listed);
+      await mountPanel(w);
+      // A row that is not awake sorts behind the awake ones.
+      if (queryRow(0) === null) goToPage(LAST_PAGE);
+      if (refused) await refuseSuspendAsBusy(w, 0);
+      const trigger = within(rowOf(0)).getByRole("button", {
+        name: "Actions for box-0",
+      });
+
+      await closeWithEscape(await chooseFromMenu(0, item));
+
+      expect(document.activeElement).toBe(trigger);
+    },
+  );
+
+  it("leaves focus off the menu button when another part of the app has asked for it", async () => {
+    const w = world(0);
+    await mountPanel(w);
+    const trigger = within(rowOf(0)).getByRole("button", {
+      name: "Actions for box-0",
+    });
+    const dialog = await chooseFromMenu(0, "Stop");
+
+    act(() => {
+      requestPrimaryFocus({ kind: "composer", surfaceId: "elsewhere" });
+    });
+    await closeWithEscape(dialog);
+
+    expect(document.activeElement).not.toBe(trigger);
+  });
+
+  it("keeps a failed row whose menu is open on the page until the menu is closed", async () => {
+    const w = world(0);
+    listAllAs(w, "failed");
+    await mountPanel(w);
+    const last = PAGE_ROWS - 1;
+    const menu = openMenu(last);
+
+    const created = joinNewest(w);
+    await readList(w);
+    expect(drawnRows()).toEqual([
+      created,
+      ...[0, 1, 2, 3, 4, 5, 6, 7, last].map(rowId),
+    ]);
+
+    act(() => {
+      fireEvent.keyDown(menu, { key: "Escape" });
+    });
+    await advanceUntil(() => queryRow(last) === null);
+  });
+
+  it("keeps a row on the page while its Suspend anyway confirmation is open", async () => {
+    const w = world(0);
+    await mountPanel(w);
+    await everyRowRead(w);
+    const last = PAGE_ROWS - 1;
+    await refuseSuspendAsBusy(w, last);
+    const dialog = await chooseFromMenu(last, "Suspend anyway");
+
+    const created = joinNewest(w);
+    await readList(w);
+    expect(drawnRows()).toEqual([
+      created,
+      ...[0, 1, 2, 3, 4, 5, 6, 7, last].map(rowId),
+    ]);
+
+    await closeWithEscape(dialog);
+    await advanceUntil(() => queryRow(last) === null);
+  });
+
   it("keeps a row under Awake until its own Suspend settles", async () => {
     const w = world(0);
     const settle = holdSuspend(w);
@@ -1101,6 +1244,21 @@ describe("Settings › Sandboxes with a long list", () => {
 
       click(menuButtonOf(0));
 
+      expect(foldOutOf(0)).toBeNull();
+    });
+
+    it("keeps an open row open when it is ticked, and a ticked row ticked when it is folded in", async () => {
+      const w = world(0);
+      await mountPanel(w);
+      pressRow(0);
+      expect(ticked(0)).toBe(false);
+
+      click(tickBoxOf(0));
+      expect(ticked(0)).toBe(true);
+      expect(foldOutOf(0)).not.toBeNull();
+
+      pressRow(0);
+      expect(ticked(0)).toBe(true);
       expect(foldOutOf(0)).toBeNull();
     });
 
@@ -1200,7 +1358,7 @@ describe("Settings › Sandboxes with a long list", () => {
       const w = world(0);
       w.state.hostStatus = () => ONE_TERMINAL;
       w.binding.auth.runSandboxVerb.mockResolvedValue(
-        refusal("a_refusal_with_no_words", {}),
+        refusal(409, "a_refusal_with_no_words"),
       );
       await mountPanel(w);
       await advanceUntil(() => stateOf(0) === "1 session running");
@@ -1231,7 +1389,7 @@ describe("Settings › Sandboxes with a long list", () => {
     it("says a Suspend was refused because the sandbox is in use", async () => {
       const w = world(0);
       w.binding.auth.runSandboxVerb.mockResolvedValue(
-        refusal("sandbox_busy", {}),
+        refusal(409, "sandbox_busy"),
       );
       await mountPanel(w);
       await suspendRow(w, 0);
@@ -1244,6 +1402,45 @@ describe("Settings › Sandboxes with a long list", () => {
           "It's in use (an agent turn or a running shell), so it stays awake.",
         ),
       ).toBeTruthy();
+    });
+
+    it("says the failure its row shows: an older one that still holds, then none", async () => {
+      const w = world(0);
+      const inUse =
+        "It's in use (an agent turn or a running shell), so it stays awake.";
+      w.binding.auth.runSandboxVerb.mockResolvedValue(
+        refusal(409, "sandbox_busy"),
+      );
+      w.binding.auth.destroySandbox.mockResolvedValue(
+        refusal(500, "provider_unavailable"),
+      );
+      await mountPanel(w);
+      await suspendRow(w, 0);
+      await advanceUntil(() => stateOf(0) === "Couldn't suspend");
+      pressRow(0);
+
+      // Pressed on the way to suspended, so its failure belongs there.
+      listRowAs(w, 0, "suspending");
+      await readList(w);
+      await destroyFromMenu(0);
+      await advanceUntil(
+        () =>
+          w.harness.queryClient.getMutationCache().findAll({ status: "error" })
+            .length === 2,
+      );
+      expect(openFoldOutOf(0).textContent).not.toContain(inUse);
+
+      listRowAs(w, 0, "awake");
+      await readList(w);
+      expect(stateOf(0)).toBe("Couldn't suspend");
+      expect(openFoldOutOf(0).textContent).toContain(inUse);
+
+      listRowAs(w, 0, "suspended");
+      await readList(w);
+      listRowAs(w, 0, "awake");
+      await readList(w);
+      expect(stateOf(0)).not.toBe("Couldn't suspend");
+      expect(openFoldOutOf(0).textContent).not.toContain(inUse);
     });
 
     it("says how short a team is when its credits refuse a Resume, naming the team", async () => {
@@ -1311,20 +1508,18 @@ describe("Settings › Sandboxes with a long list", () => {
     it.each([
       {
         refused: "out of credits, to someone who can buy",
-        code: "sandbox_frozen",
-        detail: { status: 402 },
+        answer: refusal(402, "sandbox_frozen"),
         says: "This sandbox is out of credits. Add credits to wake it.",
       },
       {
         refused: "while the sandbox was changing state",
-        code: SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
-        detail: {},
+        answer: refusal(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
         says: "Resume did not finish, so this sandbox is still suspended.",
       },
-    ])("words a Resume refused $refused", async ({ code, detail, says }) => {
+    ])("words a Resume refused $refused", async ({ answer, says }) => {
       const w = world(0);
       listAllAs(w, "suspended");
-      w.binding.auth.runSandboxVerb.mockResolvedValue(refusal(code, detail));
+      w.binding.auth.runSandboxVerb.mockResolvedValue(answer);
       await mountPanel(w);
       click(within(openMenu(0)).getByRole("menuitem", { name: "Resume" }));
       await advanceUntil(() => stateOf(0) === "Couldn't resume");
@@ -1386,17 +1581,10 @@ describe("Settings › Sandboxes with a long list", () => {
         burst: true,
       }));
       w.binding.auth.destroySandbox.mockResolvedValue(
-        refusal("provider_unavailable", { status: 500 }),
+        refusal(500, "provider_unavailable"),
       );
       await mountPanel(w);
-      click(within(openMenu(0)).getByRole("menuitem", { name: "Destroy" }));
-      const dialog = screen.getByRole("dialog");
-      act(() => {
-        fireEvent.change(within(dialog).getByRole("textbox"), {
-          target: { value: "box-0" },
-        });
-      });
-      click(within(dialog).getByRole("button", { name: "Destroy" }));
+      await destroyFromMenu(0);
       await advanceUntil(() => stateOf(0) === "Couldn't destroy");
       pressRow(0);
       const fix = within(openFoldOutOf(0)).getByRole("button", {
@@ -1515,7 +1703,7 @@ describe("Settings › Sandboxes with a long list", () => {
         },
       });
       w.binding.auth.runSandboxVerb.mockResolvedValue(
-        refusal("a_refusal_with_no_words", {}),
+        refusal(409, "a_refusal_with_no_words"),
       );
       await mountPanel(w);
       pressRow(0);
@@ -1832,11 +2020,11 @@ describe("Settings › Sandboxes with a long list", () => {
     );
 
     it.each([
-      { answers: "nothing running", terminals: 0, open: true },
-      { answers: "a terminal running", terminals: 1, open: false },
+      { answers: "nothing running", terminals: 0, kept: true },
+      { answers: "a terminal running", terminals: 1, kept: false },
     ])(
-      "waits under Nothing running for the row's host, which answers $answers",
-      async ({ terminals, open }) => {
+      "keeps the row open and ticked under Nothing running until its host answers, here $answers",
+      async ({ terminals, kept }) => {
         const w = world(0);
         await mountPanel(w);
         await advanceUntil(() => stateOf(0) === "Nothing running");
@@ -1845,6 +2033,7 @@ describe("Settings › Sandboxes with a long list", () => {
         );
         click(screen.getByRole("button", { name: "Review" }));
         pressRow(0);
+        click(tickBoxOf(0));
         const idle = w.state.hostStatus;
         const answer = Promise.withResolvers<unknown>();
 
@@ -1865,7 +2054,7 @@ describe("Settings › Sandboxes with a long list", () => {
           await answer.promise;
         });
 
-        if (!open) {
+        if (!kept) {
           // Its host goes quiet later: the row is listed again.
           await advanceUntil(() =>
             [...useSandboxesPageStore.getState().views.values()].every(
@@ -1880,7 +2069,8 @@ describe("Settings › Sandboxes with a long list", () => {
           });
         }
         await advanceUntil(() => queryRow(0) !== null);
-        expect(foldOutOf(0) !== null).toBe(open);
+        expect(foldOutOf(0) !== null).toBe(kept);
+        expect(ticked(0)).toBe(kept);
       },
     );
   });

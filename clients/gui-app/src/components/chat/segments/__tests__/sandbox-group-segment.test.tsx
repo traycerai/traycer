@@ -1311,7 +1311,7 @@ describe("the sandbox card", () => {
     await region(sandboxId).findByRole("button", {
       name: `View usage for ${sandboxId}`,
     });
-    // The idle-only destroy Settings sends for a sandbox it saw resting.
+    // The guarded destroy Settings sends for a sandbox it saw resting.
     const { result } = renderHook(() => useSandboxDestroy(sandbox), {
       wrapper: ({ children }) => (
         <QueryClientProvider client={queryClient}>
@@ -1320,7 +1320,7 @@ describe("the sandbox card", () => {
       ),
     });
 
-    act(() => result.current.mutate({ idleOnly: true, startedBy: "u1" }));
+    act(() => result.current.mutate({ startedBy: "u1", guard: "idle" }));
 
     expect((await region(sandboxId).findByRole("status")).textContent).toBe(
       `Skipped ${sandboxId} · no longer idle, left as it is`,

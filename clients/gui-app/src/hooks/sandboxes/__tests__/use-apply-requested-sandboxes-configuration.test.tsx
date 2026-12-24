@@ -14,6 +14,7 @@ import {
   sandboxSettingsRowAnchor,
   selectSandboxesListPage,
   selectSandboxesTab,
+  selectSandboxes,
   useSandboxesPageStore,
 } from "@/stores/sandboxes/sandboxes-page-store";
 import {
@@ -147,6 +148,7 @@ describe("useApplyRequestedSandboxesConfiguration", () => {
     selectSandboxesTab("team:team-a", "setup");
     filterSandboxesList("team:team-a", filter);
     selectSandboxesListPage("team:team-a", 2);
+    selectSandboxes("team:team-a", () => new Set(["sbx_1"]));
     renderHook(() => useApplyRequestedSandboxesConfiguration());
 
     act(() => {
@@ -159,6 +161,7 @@ describe("useApplyRequestedSandboxesConfiguration", () => {
       filter,
       page: 2,
       openRow: null,
+      selectedIds: new Set(["sbx_1"]),
     });
     expect(views.get("personal")?.tab).toBe("setup");
   });

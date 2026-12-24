@@ -41,9 +41,9 @@ export function SandboxRowQuickLook(props: {
     <div
       id={props.id}
       data-testid="sandboxes-row-quick-look"
-      className="col-span-full grid grid-cols-subgrid px-3.5 pb-3 @min-[34rem]/sandboxes:px-4"
+      className="col-span-full grid grid-cols-subgrid px-3.5 pb-3 @min-[36rem]/sandboxes:px-4"
     >
-      <div className="-col-start-4 -col-end-1 flex min-w-0 flex-col gap-1 @min-[34rem]/sandboxes:-col-start-5">
+      <div className="-col-start-4 -col-end-1 flex min-w-0 flex-col gap-1 @min-[36rem]/sandboxes:-col-start-5">
         <HostSessionsPreview
           hostId={props.hostId}
           sessions={sessions.kind === "live" ? sessions.sessions : NO_SESSIONS}

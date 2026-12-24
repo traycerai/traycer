@@ -1,4 +1,7 @@
 import type { ComponentPropsWithRef, MouseEvent, ReactNode, Ref } from "react";
+import { SandboxRowDot } from "@/components/hosts/sandbox-row-dot";
+import { SelectionCheckbox } from "@/components/settings/controls/selection-checkbox";
+import type { SandboxRowTick } from "@/components/settings/panels/sandboxes-selection";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import type {
   SandboxRowCost,
@@ -7,14 +10,6 @@ import type {
   SandboxRowStatus,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { cn } from "@/lib/utils";
-
-const DOT: Record<SandboxRowStatus["dot"], string> = {
-  awake: "bg-success",
-  moving: "border-2 border-warning",
-  resting: "border-2 border-muted-foreground/70",
-  warning: "bg-warning",
-  failed: "bg-destructive",
-};
 
 const TONE: Record<Exclude<SandboxRowLine["tone"], "plain">, string> = {
   warning: "text-warning-foreground",
@@ -30,7 +25,7 @@ export function SandboxRowList(props: {
   readonly children: ReactNode;
 }): ReactNode {
   return (
-    <ul className="divide-y divide-border/60 @min-[34rem]/sandboxes:grid @min-[34rem]/sandboxes:grid-cols-[auto_minmax(0,1fr)_minmax(0,min(30%,23ch))_fit-content(24%)_auto] @min-[34rem]/sandboxes:gap-x-3.5">
+    <ul className="divide-y divide-border/60 @min-[36rem]/sandboxes:grid @min-[36rem]/sandboxes:grid-cols-[auto_minmax(0,1fr)_minmax(0,min(30%,23ch))_fit-content(24%)_auto] @min-[36rem]/sandboxes:gap-x-3.5">
       {props.children}
     </ul>
   );
@@ -42,7 +37,7 @@ export function SandboxRowItem(props: ComponentPropsWithRef<"li">): ReactNode {
     <li
       {...props}
       className={cn(
-        "grid grid-cols-[auto_minmax(0,1fr)_auto_auto] gap-x-3 first:rounded-t-xl last:rounded-b-xl has-[[data-sandbox-row-toggle]]:hover:bg-foreground/5 has-[[data-sandbox-row-toggle][aria-expanded=true]]:bg-foreground/5 has-[[data-sandbox-row-toggle]:focus-visible]:ring-3 has-[[data-sandbox-row-toggle]:focus-visible]:ring-ring/50 has-[[data-sandbox-row-toggle]:focus-visible]:ring-inset @min-[34rem]/sandboxes:col-span-full @min-[34rem]/sandboxes:grid-cols-subgrid @min-[34rem]/sandboxes:gap-x-3.5",
+        "group/selectable-row grid grid-cols-[auto_minmax(0,1fr)_auto_auto] gap-x-3 first:rounded-t-xl last:rounded-b-xl has-[[aria-checked=true]]:bg-foreground/3 has-[[data-sandbox-row-toggle]]:hover:bg-foreground/5 has-[[data-sandbox-row-toggle][aria-expanded=true]]:bg-foreground/5 has-[[data-sandbox-row-toggle]:focus-visible]:ring-3 has-[[data-sandbox-row-toggle]:focus-visible]:ring-ring/50 has-[[data-sandbox-row-toggle]:focus-visible]:ring-inset @min-[36rem]/sandboxes:col-span-full @min-[36rem]/sandboxes:grid-cols-subgrid @min-[36rem]/sandboxes:gap-x-3.5",
         props.className,
       )}
     />
@@ -88,11 +83,10 @@ function textSelectedIn(element: Element): boolean {
 }
 
 /**
- * One line of the list on the grid every row shares: which sandbox, what it is
- * doing and what happens next, what it costs, and its menu. Where the list is
- * narrow, what it is for has a line of its own under the name, and the two
- * status lines become one under that. Columns are counted from the row's end,
- * where they are the same whatever the list puts in front of the dot.
+ * One line of the list on the grid every row shares: its tick box where the
+ * list has them, which sandbox, what it is doing and what happens next, what
+ * it costs, and its menu. Where the list is narrow, what it is for has a line
+ * of its own under the name, and the two status lines become one under that.
  *
  * A row that folds out does so wherever it is pressed. Its name is the button
  * for the keyboard and assistive technology, and its press reaches the row.
@@ -105,8 +99,10 @@ export function SandboxRowLayout(props: {
   readonly menu: ReactNode;
   /** `null` for a row with nothing to fold out. */
   readonly fold: SandboxRowFold | null;
+  readonly tick: SandboxRowTick;
+  readonly onTick: () => void;
 }): ReactNode {
-  const { status, cost, fold } = props;
+  const { status, cost, fold, tick } = props;
   const name = (
     <TruncatedTextWithTooltip text={props.name} className="block truncate" />
   );
@@ -114,22 +110,31 @@ export function SandboxRowLayout(props: {
     <div
       role="presentation"
       className={cn(
-        "col-span-full grid grid-cols-subgrid items-center gap-y-0.5 py-2.5 pr-1.5 pl-3.5 @min-[34rem]/sandboxes:min-h-15 @min-[34rem]/sandboxes:pr-2.5 @min-[34rem]/sandboxes:pl-4",
+        "col-span-full grid grid-cols-subgrid items-center gap-y-0.5 py-2.5 pr-1.5 pl-3.5 @min-[36rem]/sandboxes:min-h-15 @min-[36rem]/sandboxes:pr-2.5 @min-[36rem]/sandboxes:pl-4",
         fold !== null && "cursor-pointer",
       )}
       onClick={(event) => {
         if (fold !== null && pressesRow(event)) fold.onToggle();
       }}
     >
-      <span
-        aria-hidden
-        data-testid="sandboxes-row-dot"
-        className={cn(
-          "-col-start-5 row-start-1 size-2 rounded-full @min-[34rem]/sandboxes:-col-start-6",
-          DOT[status.dot],
+      <div className="-col-start-5 row-start-1 flex items-center gap-x-3 @min-[36rem]/sandboxes:-col-start-6 @min-[36rem]/sandboxes:gap-x-3.5">
+        {tick === "none" ? null : (
+          <div className="size-4">
+            {tick === "empty" ? null : (
+              <SelectionCheckbox
+                label={`Select ${props.name}`}
+                description={null}
+                testId="sandboxes-row-select"
+                checked={tick === "on"}
+                canSelect
+                onToggle={props.onTick}
+              />
+            )}
+          </div>
         )}
-      />
-      <div className="contents @min-[34rem]/sandboxes:-col-start-5 @min-[34rem]/sandboxes:row-start-1 @min-[34rem]/sandboxes:block @min-[34rem]/sandboxes:min-w-0">
+        <SandboxRowDot dot={status.dot} />
+      </div>
+      <div className="contents @min-[36rem]/sandboxes:-col-start-5 @min-[36rem]/sandboxes:row-start-1 @min-[36rem]/sandboxes:block @min-[36rem]/sandboxes:min-w-0">
         <p
           className="-col-start-4 row-start-1 min-w-0 text-ui-sm font-medium text-foreground"
           data-testid="sandboxes-row-name"
@@ -153,11 +158,11 @@ export function SandboxRowLayout(props: {
         // its role with its text is not read out.
         key={status.role}
         role={status.role ?? undefined}
-        className="-col-start-4 -col-end-1 row-start-3 flex min-w-0 gap-x-1.5 @min-[34rem]/sandboxes:-col-end-3 @min-[34rem]/sandboxes:row-start-1 @min-[34rem]/sandboxes:block"
+        className="-col-start-4 -col-end-1 row-start-3 flex min-w-0 gap-x-1.5 @min-[36rem]/sandboxes:-col-end-3 @min-[36rem]/sandboxes:row-start-1 @min-[36rem]/sandboxes:block"
       >
         <p
           className={cn(
-            "max-w-full shrink-0 text-ui-xs text-foreground @min-[34rem]/sandboxes:text-ui-sm",
+            "max-w-full shrink-0 text-ui-xs text-foreground @min-[36rem]/sandboxes:text-ui-sm",
             toneClass(status.state),
           )}
           data-testid="sandboxes-row-state"
@@ -170,7 +175,7 @@ export function SandboxRowLayout(props: {
         {status.next === null ? null : (
           <p
             className={cn(
-              "flex min-w-0 text-ui-xs text-muted-foreground before:mr-1.5 before:content-['·'] @min-[34rem]/sandboxes:before:content-none",
+              "flex min-w-0 text-ui-xs text-muted-foreground before:mr-1.5 before:content-['·'] @min-[36rem]/sandboxes:before:content-none",
               toneClass(status.next),
             )}
             data-testid="sandboxes-row-next"
@@ -196,7 +201,7 @@ export function SandboxRowLayout(props: {
       </p>
       <div
         data-sandbox-row-control=""
-        className="-col-start-2 row-start-1 -my-1 size-7 @min-[34rem]/sandboxes:my-0"
+        className="-col-start-2 row-start-1 -my-1 size-7 @min-[36rem]/sandboxes:my-0"
       >
         {props.menu}
       </div>

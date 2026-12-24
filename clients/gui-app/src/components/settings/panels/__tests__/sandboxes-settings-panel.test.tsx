@@ -124,7 +124,6 @@ import {
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { SANDBOXES_CANT_BE_CREATED } from "@/lib/sandboxes/sandbox-strings";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
-import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import {
   SettingsModalContent,
   SettingsPanelForSection,
@@ -2413,8 +2412,8 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(segmentCounts()).toEqual(["All3", "Awake1", "Asleep2"]);
   });
 
-  describe("Destroy all idle through the Settings list query", () => {
-    function prepareList(rows: readonly SandboxSummary[]) {
+  describe("destroying ticked rows through the Settings list query", () => {
+    function mount(rows: readonly SandboxSummary[]) {
       const binding = createFakeSandboxBinding();
       // The Destroy dialog's focus and notification hooks read the local entry.
       Object.assign(binding.directory, { getLocalEntry: () => null });
@@ -2428,244 +2427,47 @@ describe("<SandboxesSettingsPanel />", () => {
         kind: "ok",
         response: { sandboxes: rows },
       });
-      return binding;
-    }
-
-    function mount(rows: readonly SandboxSummary[]) {
-      const binding = prepareList(rows);
-      const page = hostPage();
+      hostPage();
       renderUi(<SandboxesSettingsPanel />);
-      return { binding, client: page.queryClient };
+      return { binding };
     }
 
-    async function choose(group: string, value: string): Promise<void> {
-      await userEvent.click(
-        screen.getByRole("button", { name: "Filter sandboxes" }),
-      );
-      await userEvent.click(
-        screen.getByTestId(`sandboxes-filter-${group}-${value}`),
-      );
-      await userEvent.keyboard("{Escape}");
-    }
-
-    async function chooseSegment(name: "All" | "Asleep"): Promise<void> {
-      await userEvent.click(segment(name));
-    }
-
-    async function confirmIdle(): Promise<HTMLElement> {
+    /** Ticks each row and presses the bar's Destroy; answers the dialog. */
+    async function confirmTicked(
+      rows: readonly SandboxSummary[],
+    ): Promise<HTMLElement> {
+      for (const target of rows) {
+        fireEvent.click(
+          await screen.findByRole("checkbox", {
+            name: `Select ${target.displayName}`,
+          }),
+        );
+      }
+      const noun = rows.length === 1 ? "sandbox" : "sandboxes";
       fireEvent.click(
-        await screen.findByRole("button", { name: "Destroy all idle" }),
+        screen.getByRole("button", {
+          name: `Destroy ${rows.length} selected ${noun}`,
+        }),
       );
-      return screen.getByRole("dialog", { name: /Destroy \d+ idle sandbox/ });
+      return screen.getByRole("dialog", {
+        name: `Destroy ${rows.length} ${noun}?`,
+      });
+    }
+
+    function targetLines(dialog: HTMLElement): readonly string[] {
+      return within(dialog)
+        .getAllByTestId("sandbox-destroy-selected-target")
+        .map((target) => target.textContent);
     }
 
     const first = row("idle-a", { state: "suspended", burst: true });
     const second = row("idle-b", { state: "suspended", burst: false });
-    const automation = row("Automations", {
-      state: "suspended",
-      kind: "automation",
-    });
 
-    it.each(["suspended", "stopped"] as const)(
-      "offers Destroy all idle on Asleep only, for %s rows that are not Automations",
-      async (state) => {
-        mount([
-          { ...second, state },
-          { ...automation, state },
-        ]);
-        await screen.findByText("idle-b");
-        const offer = () =>
-          screen.queryByRole<HTMLButtonElement>("button", {
-            name: "Destroy all idle",
-          });
-        expect(offer()).toBeNull();
-        await userEvent.click(segment("Awake"));
-        expect(offer()).toBeNull();
-
-        await chooseSegment("Asleep");
-        for (const kind of ["sandbox", "automation", "all"]) {
-          await choose("kind", kind);
-          expect(offer()?.disabled).toBe(kind === "automation");
-        }
-      },
-    );
-
-    it("disables Destroy all idle when no sleeping row is suspended or stopped", async () => {
-      mount([
-        row("broken", { state: "failed", failureCode: "boom" }),
-        row("chilled", { state: "awake", frozen: true, frozenAt: 1 }),
-      ]);
-      await screen.findByText("broken");
-      await chooseSegment("Asleep");
-      expect(names().sort()).toEqual(["broken", "chilled"]);
-      expect(
-        screen.getByRole<HTMLButtonElement>("button", {
-          name: "Destroy all idle",
-        }).disabled,
-      ).toBe(true);
-    });
-
-    it("disables Destroy all idle for a picked team viewer and restores it for an editor", async () => {
-      mocks.catalogue = CATALOGUE;
-      const environmentId = "env-a";
-      mocks.configurations.push({
-        kind: "team",
-        teamId: "team-a",
-        teamName: "Acme",
-        environmentId,
-      });
-      host.environments.push(
-        descriptor(environmentId, "organization", "team-a", "viewer"),
-      );
-      useSettingsEnvironmentPickStore.setState({
-        pick: { kind: "team", environmentId },
-      });
-      prepareList([{ ...first, environmentId }]);
-      const panel = (role: "viewer" | "editor") => (
-        <ConfigurationSourceContext.Provider value={poolSource(role)}>
-          <SandboxesSettingsPanel />
-        </ConfigurationSourceContext.Provider>
-      );
-      const view = renderUi(panel("viewer"));
-
-      await screen.findByText(first.displayName);
-      await chooseSegment("Asleep");
-      const opener = screen.getByRole<HTMLButtonElement>("button", {
-        name: "Destroy all idle",
-      });
-      expect(opener.disabled).toBe(true);
-      view.rerender(panel("editor"));
-      expect(opener.disabled).toBe(false);
-    });
-
-    it("confirms the enumerated filtered names and count without Automations, then keeps that set", async () => {
-      mocks.configurations.push({
-        kind: "team",
-        teamId: "t1",
-        teamName: "Acme",
-        environmentId: TEAM_ENV,
-      });
-      const { binding, client } = mount([
-        first,
-        second,
-        automation,
-        row("elsewhere", { state: "suspended", environmentId: TEAM_ENV }),
-        row("awake", { state: "awake" }),
-      ]);
-      await screen.findByText("idle-a");
-      await chooseSegment("Asleep");
-      const dialog = await confirmIdle();
-      expect(within(dialog).getByRole("heading").textContent).toBe(
-        "Destroy 2 idle sandboxes?",
-      );
-      expect(
-        within(dialog).getByTestId("sandbox-destroy-all-idle-targets")
-          .textContent,
-      ).toBe("idle-aidle-b");
-      expect(dialog.textContent).toContain(
-        "Files on these sandboxes cannot be recovered; published conversations stay readable.",
-      );
-      const expanded = [
-        first,
-        second,
-        automation,
-        row("idle-new", { state: "suspended" }),
-      ];
-      binding.auth.listSandboxes.mockResolvedValue({
-        kind: "ok",
-        response: { sandboxes: expanded },
-      });
-      await act(async () => {
-        await client.invalidateQueries({
-          queryKey: sandboxQueryKeys.listAll(),
-        });
-      });
-      expect(within(dialog).getByRole("heading").textContent).toBe(
-        "Destroy 2 idle sandboxes?",
-      );
-      fireEvent.click(
-        within(dialog).getByRole("button", { name: "Destroy 2" }),
-      );
-      await waitFor(() =>
-        expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [first.id, true, true],
-          [second.id, true, true],
-        ]),
-      );
-    });
-
-    it("destroys only the kept Stopped row matching Kind, Started by and search", async () => {
-      const kept = row("keep-match", { state: "stopped", burst: false });
-      const { binding } = mount([
-        kept,
-        row("keep-agent", { state: "stopped", burst: true }),
-        row("keep-other", {
-          state: "stopped",
-          createdBy: { userId: "u2", displayName: "Bea" },
-        }),
-        row("other-name", { state: "stopped" }),
-        { ...automation, state: "stopped" },
-      ]);
-      await screen.findByText(kept.displayName);
-      await chooseSegment("Asleep");
-      await choose("kind", "sandbox");
-      await choose("started", "you");
-      fireEvent.change(
-        screen.getByRole("textbox", { name: "Search by name or task" }),
-        { target: { value: "keep" } },
-      );
-      const dialog = await confirmIdle();
-      expect(within(dialog).getByRole("heading").textContent).toBe(
-        "Destroy 1 idle sandbox?",
-      );
-      expect(
-        within(dialog).getByTestId("sandbox-destroy-all-idle-targets")
-          .textContent,
-      ).toBe("keep-match");
-      fireEvent.click(
-        within(dialog).getByRole("button", { name: "Destroy 1" }),
-      );
-      await waitFor(() =>
-        expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [kept.id, true, true],
-        ]),
-      );
-    });
-
-    it("requires the running target's typed name before destroying any target", async () => {
-      mocks.report = liveSessionReport(
-        { agents: [agentSessionFixture({ working: true })], terminals: [] },
-        true,
-      );
-      const { binding } = mount([first]);
-      await screen.findByText("idle-a");
-      await chooseSegment("Asleep");
-      const dialog = await confirmIdle();
-      const confirm = within(dialog).getByRole("button", { name: "Destroy 1" });
-      expect(confirm.hasAttribute("disabled")).toBe(true);
-      const input = within(dialog).getByRole("textbox", {
-        name: "Type the name to confirm",
-      });
-      fireEvent.change(input, { target: { value: "wrong" } });
-      fireEvent.click(confirm);
-      expect(binding.auth.destroySandbox).not.toHaveBeenCalled();
-      fireEvent.change(input, { target: { value: "idle-a" } });
-      fireEvent.click(confirm);
-      await waitFor(() =>
-        expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [first.id, true, true],
-        ]),
-      );
-    });
-
-    it("rechecks each target and skips one that wakes, loses authority, or becomes Automations", async () => {
+    it("skips a ticked row that woke, became an Automations host or left the viewer's reach, saying why", async () => {
       const lost = row("idle-lost", { state: "suspended" });
       const changed = row("idle-changed", { state: "suspended" });
-      const raced = row("idle-race", { state: "suspended" });
-      const { binding } = mount([first, second, lost, changed, raced]);
-      await screen.findByText("idle-a");
-      await chooseSegment("Asleep");
-      const dialog = await confirmIdle();
+      const { binding } = mount([first, second, changed, lost]);
+      const dialog = await confirmTicked([first, second, changed, lost]);
       binding.auth.listSandboxes.mockResolvedValue({
         kind: "ok",
         response: {
@@ -2673,121 +2475,88 @@ describe("<SandboxesSettingsPanel />", () => {
             first,
             { ...second, state: "awake" },
             { ...changed, kind: "automation" },
-            raced,
           ],
         },
       });
-      binding.auth.destroySandbox.mockImplementation((sandboxId) =>
-        Promise.resolve(
-          sandboxId === raced.id
-            ? refusal(409, "sandbox_transition_conflict")
-            : { kind: "ok", settled: true },
-        ),
-      );
       fireEvent.click(
-        within(dialog).getByRole("button", { name: "Destroy 5" }),
+        within(dialog).getByRole("button", { name: "Destroy 4" }),
       );
+
       await waitFor(() =>
-        expect(dialog.textContent).toContain(
-          "idle-lost · no longer available to destroy, left as it is",
-        ),
-      );
-      expect(dialog.textContent).toContain(
-        "idle-b · no longer idle, left as it is",
-      );
-      expect(dialog.textContent).toContain(
-        "idle-changed · no longer available to destroy, left as it is",
-      );
-      expect(dialog.textContent).toContain(
-        "idle-race · no longer idle, left as it is",
+        expect(targetLines(dialog)).toEqual([
+          "idle-aDestroyed",
+          "idle-bSkipped · no longer idle, left as it is",
+          "idle-changedSkipped · no longer available to destroy, left as it is",
+          "idle-lostSkipped · no longer available to destroy, left as it is",
+        ]),
       );
       expect(binding.auth.destroySandbox.mock.calls).toEqual([
         [first.id, true, true],
-        [raced.id, true, true],
       ]);
+      expect(names()).toContain(second.displayName);
     });
 
-    it("shows per-row pending and failure, and retries only failed targets after the list grows", async () => {
-      const { binding, client } = mount([first, second]);
-      const pending = Promise.withResolvers<SandboxVerbFetchResult>();
-      binding.auth.destroySandbox
-        .mockReturnValueOnce(pending.promise)
-        .mockResolvedValueOnce(refusal(503, "provider-error"));
-      await screen.findByText("idle-a");
-      await chooseSegment("Asleep");
-      const dialog = await confirmIdle();
+    it("says Destroying… on each row while the batch runs, then puts Retry destroy on the row that failed and Retry in the dialog", async () => {
+      const { binding } = mount([first, second]);
+      const firstAnswer = Promise.withResolvers<SandboxVerbFetchResult>();
+      const secondAnswer = Promise.withResolvers<SandboxVerbFetchResult>();
+      binding.auth.destroySandbox.mockImplementation((sandboxId) =>
+        sandboxId === first.id ? firstAnswer.promise : secondAnswer.promise,
+      );
+      const dialog = await confirmTicked([first, second]);
       fireEvent.click(
         within(dialog).getByRole("button", { name: "Destroy 2" }),
       );
-      await within(rowOf(first.id)).findByRole("status", { hidden: true });
-      expect(stateOf(first.id)).toBe("Destroying…");
+      await waitFor(() =>
+        expect([stateOf(first.id), stateOf(second.id)]).toEqual([
+          "Destroying…",
+          "Destroying…",
+        ]),
+      );
       await act(async () => {
-        pending.resolve({ kind: "ok", settled: true });
-        await pending.promise;
+        firstAnswer.resolve({ kind: "ok", settled: true });
+        secondAnswer.resolve(refusal(503, "provider-error"));
+        await Promise.all([firstAnswer.promise, secondAnswer.promise]);
       });
+
       await within(rowOf(second.id)).findByRole("alert", { hidden: true });
       expect(stateOf(second.id)).toBe("Couldn't destroy");
       expect(nextOf(second.id)).toBe("SBX-0413");
-      const newcomer = row("idle-new", { state: "suspended" });
-      binding.auth.listSandboxes.mockResolvedValue({
-        kind: "ok",
-        response: { sandboxes: [first, second, newcomer] },
-      });
-      await act(async () => {
-        await client.invalidateQueries({
-          queryKey: sandboxQueryKeys.listAll(),
-        });
-      });
-      fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
-      await waitFor(() =>
-        expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [first.id, true, true],
-          [second.id, true, true],
-          [second.id, true, true],
-        ]),
-      );
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Retry" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+      expect((await menuOfRow(second.id))[0]).toBe("Retry destroy");
     });
 
-    it.each([
-      {
-        status: 409,
-        code: "sandbox_transition_conflict",
-        message: "no longer idle, left as it is",
-      },
-      {
-        status: 404,
-        code: "sandbox_not_found",
-        message: "no longer available to destroy, left as it is",
-      },
-    ])(
-      "sends the idle precondition and renders $code as that target's skip",
-      async ({ status, code, message }) => {
-        const { binding } = mount([first]);
-        binding.auth.destroySandbox.mockResolvedValueOnce(
-          refusal(status, code),
-        );
-        await screen.findByText("idle-a");
-        await chooseSegment("Asleep");
-        const dialog = await confirmIdle();
-        fireEvent.click(
-          within(dialog).getByRole("button", { name: "Destroy 1" }),
-        );
-        await waitFor(() =>
-          expect(dialog.textContent).toContain(`idle-a · ${message}`),
-        );
-        expect(binding.auth.destroySandbox.mock.calls).toEqual([
-          [first.id, true, true],
-        ]);
-        expect(
-          within(dialog)
-            .getByRole("button", { name: "Retry" })
-            .hasAttribute("disabled"),
-        ).toBe(true);
-        expect(
-          within(rowOf(first.id)).queryByRole("alert", { hidden: true }),
-        ).toBeNull();
-      },
-    );
+    it("says a target the server no longer finds was left, with nothing to retry and no failure on its row", async () => {
+      const { binding } = mount([first]);
+      binding.auth.destroySandbox.mockResolvedValueOnce(
+        refusal(404, "sandbox_not_found"),
+      );
+      const dialog = await confirmTicked([first]);
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Destroy 1" }),
+      );
+
+      await waitFor(() =>
+        expect(dialog.textContent).toContain(
+          "Skipped · no longer available to destroy, left as it is",
+        ),
+      );
+      expect(binding.auth.destroySandbox.mock.calls).toEqual([
+        [first.id, true, true],
+      ]);
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Retry" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(
+        within(rowOf(first.id)).queryByRole("alert", { hidden: true }),
+      ).toBeNull();
+    });
 
     it("shows a refused Destroy (HTTP 400) on an awake row and keeps the row", async () => {
       const awake = row("awake-a", { state: "awake", burst: false });
@@ -2830,15 +2599,12 @@ describe("<SandboxesSettingsPanel />", () => {
       binding.auth.destroySandbox.mockResolvedValueOnce(
         refusal(503, "provider-error"),
       );
-      await screen.findByText("idle-a");
-      await chooseSegment("Asleep");
-      const dialog = await confirmIdle();
+      const dialog = await confirmTicked([first]);
       fireEvent.click(
         within(dialog).getByRole("button", { name: "Destroy 1" }),
       );
       await within(rowOf(first.id)).findByRole("alert", { hidden: true });
       fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-      await chooseSegment("All");
       binding.auth.listSandboxes.mockResolvedValue({
         kind: "ok",
         response: { sandboxes: [{ ...first, state: "awake" }] },

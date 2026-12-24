@@ -106,22 +106,14 @@ export function useReturnToOpenSandboxRow(input: {
   readonly read: boolean;
   readonly leading: number;
   readonly shownIds: readonly string[];
-  readonly listedIds: readonly string[];
-  /** The rows known to match Nothing running or not: their hosts answered. */
-  readonly answeredIds: ReadonlySet<string>;
+  /** The listed rows not known to match the filter or not. */
+  readonly undecidedIds: ReadonlySet<string>;
   /** What the rows are drawn in. */
   readonly listRef: RefObject<HTMLElement | null>;
 }): void {
-  const {
-    configurationKey,
-    read,
-    leading,
-    shownIds,
-    listedIds,
-    answeredIds,
-    listRef,
-  } = input;
-  const { filter, openRow, page } = useSandboxesPageView(configurationKey);
+  const { configurationKey, read, leading, shownIds, undecidedIds, listRef } =
+    input;
+  const { openRow, page } = useSandboxesPageView(configurationKey);
   const leftOpen = useRef(openRow);
   const fromItsPage = useRef(false);
   useLayoutEffect(() => {
@@ -150,22 +142,18 @@ export function useReturnToOpenSandboxRow(input: {
       }
       return;
     }
-    const undecided =
-      filter.nothingRunning && listedIds.includes(row) && !answeredIds.has(row);
-    if (undecided) return;
+    if (undecidedIds.has(row)) return;
     leftOpen.current = null;
     toggleSandboxesListRow(configurationKey, row);
   }, [
-    answeredIds,
     configurationKey,
-    filter,
     leading,
-    listedIds,
     listRef,
     openRow,
     page,
     read,
     shownIds,
+    undecidedIds,
   ]);
 }
 

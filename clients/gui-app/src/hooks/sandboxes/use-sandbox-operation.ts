@@ -1,5 +1,10 @@
-import { useCallback, useLayoutEffect, useState } from "react";
-import { hashKey, useQueryClient, type Mutation } from "@tanstack/react-query";
+import { useCallback, useLayoutEffect } from "react";
+import {
+  hashKey,
+  useQueryClient,
+  type Mutation,
+  type MutationStatus,
+} from "@tanstack/react-query";
 import {
   HOST_SANDBOX_STATES,
   type HostSandboxState,
@@ -17,12 +22,17 @@ import {
   useMutationStateOf,
 } from "@/hooks/use-mutation-state-of";
 import {
+  isSandboxDestroyBatchGuard,
   SandboxDestroySkippedError,
   type SandboxDestroyRequest,
 } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { sandboxStateMoving } from "@/lib/sandboxes/sandbox-row-lines";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  dropSandboxActions,
+  useDroppedSandboxActions,
+} from "@/stores/sandboxes/sandboxes-page-store";
 
 export type SandboxRowVerb = SandboxLifecycleVerb | "destroy";
 
@@ -47,11 +57,34 @@ export type SandboxRowOperation =
       readonly destroyRequest: SandboxDestroyRequest;
     };
 
-interface LatestSandboxOperation {
+/** One verb or Destroy of a sandbox, as the mutation cache keeps it. */
+interface SandboxOperationRecord {
   readonly order: number;
-  /** The state at rest it was pressed from; `null` if it was moving or unlisted. */
+  readonly verb: unknown;
+  readonly variables: unknown;
+  readonly status: MutationStatus;
+  readonly submittedAt: number;
+  readonly error: Error | null;
+  /** The state at rest it was pressed from; `null` if that is not known. */
   readonly pressedFrom: HostSandboxState | null;
-  readonly operation: SandboxRowOperation;
+}
+
+/** The state at rest a sandbox is in, or is headed for while it moves. */
+function restOf(state: HostSandboxState): HostSandboxState | null {
+  switch (state) {
+    case "creating":
+    case "resuming":
+    case "starting":
+      return "awake";
+    case "suspending":
+      return "suspended";
+    case "stopping":
+      return "stopped";
+    case "destroying":
+      return null;
+    default:
+      return state;
+  }
 }
 
 function pressedFromOf(context: unknown): HostSandboxState | null {
@@ -65,18 +98,22 @@ function pressedFromOf(context: unknown): HostSandboxState | null {
   const from = HOST_SANDBOX_STATES.find(
     (state) => state === context.pressedFrom,
   );
-  return from === undefined || sandboxStateMoving(from) ? null : from;
+  return from === undefined ? null : restOf(from);
 }
 
-function useSandboxMutationPredicate(
+/** What this account did to one sandbox, for as long as the cache keeps it. */
+function useSandboxOperationRecords(
   sandboxId: string,
-): (mutation: Mutation) => boolean {
+): readonly SandboxOperationRecord[] {
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const verbKey = hashKey(sandboxMutationKeys.verb(sandboxId));
   const destroyKey = hashKey(sandboxMutationKeys.destroy(sandboxId));
-  return useCallback(
+  const predicate = useCallback(
     (mutation: Mutation) => {
-      const key = hashKey(mutation.options.mutationKey ?? []);
+      const { mutationKey } = mutation.options;
+      // Every row asks this of every record, and a hash costs far more.
+      if (mutationKey?.includes(sandboxId) !== true) return false;
+      const key = hashKey(mutationKey);
       const context = mutation.state.context;
       return (
         (key === verbKey || key === destroyKey) &&
@@ -86,17 +123,10 @@ function useSandboxMutationPredicate(
         context.userId === userId
       );
     },
-    [verbKey, destroyKey, userId],
+    [sandboxId, verbKey, destroyKey, userId],
   );
-}
-
-function useLatestSandboxOperation(
-  sandboxId: string,
-): LatestSandboxOperation | null {
-  const destroyKey = hashKey(sandboxMutationKeys.destroy(sandboxId));
-  const predicate = useSandboxMutationPredicate(sandboxId);
   const select = useCallback(
-    (mutation: Mutation) => ({
+    (mutation: Mutation): SandboxOperationRecord => ({
       order: mutation.mutationId,
       verb:
         hashKey(mutation.options.mutationKey ?? []) === destroyKey
@@ -110,31 +140,33 @@ function useLatestSandboxOperation(
     }),
     [destroyKey],
   );
-  const operations = useMutationStateOf({ predicate }, select);
-  const latest = operations.reduce<(typeof operations)[number] | null>(
-    (newest, entry) =>
-      newest === null || entry.order > newest.order ? entry : newest,
+  return useMutationStateOf({ predicate }, select);
+}
+
+function latestOf(
+  records: readonly SandboxOperationRecord[],
+): SandboxOperationRecord | null {
+  return records.reduce<SandboxOperationRecord | null>(
+    (newest, record) =>
+      newest === null || record.order > newest.order ? record : newest,
     null,
   );
+}
+
+function operationOf(
+  latest: SandboxOperationRecord | null,
+): SandboxRowOperation | null {
   if (latest === null || !isRowVerb(latest.verb)) return null;
   if (latest.status === "pending") {
     return {
-      order: latest.order,
-      pressedFrom: latest.pressedFrom,
-      operation: {
-        kind: "pending",
-        verb: latest.verb,
-        submittedAt: latest.submittedAt,
-      },
+      kind: "pending",
+      verb: latest.verb,
+      submittedAt: latest.submittedAt,
     };
   }
   if (latest.status !== "error" || latest.error === null) return null;
   if (latest.error instanceof SandboxDestroySkippedError) {
-    return {
-      order: latest.order,
-      pressedFrom: latest.pressedFrom,
-      operation: { kind: "skipped", message: latest.error.message },
-    };
+    return { kind: "skipped", message: latest.error.message };
   }
   const failure =
     latest.error instanceof SandboxOperationError ? latest.error.failure : null;
@@ -145,20 +177,16 @@ function useLatestSandboxOperation(
     throw new Error(`Missing sandbox support reference for ${latest.verb}`);
   }
   return {
-    order: latest.order,
-    pressedFrom: latest.pressedFrom,
-    operation: {
-      kind: "failed",
-      record: latest.order,
-      verb: latest.verb,
-      error: latest.error,
-      code,
-      reference,
-      ...(confirmedSuspendOffered(latest.variables, latest.error)
-        ? { busySuspend: latest.order }
-        : {}),
-      destroyRequest: destroyRetryRequest(latest.variables),
-    },
+    kind: "failed",
+    record: latest.order,
+    verb: latest.verb,
+    error: latest.error,
+    code,
+    reference,
+    ...(confirmedSuspendOffered(latest.variables, latest.error)
+      ? { busySuspend: latest.order }
+      : {}),
+    destroyRequest: destroyRetryRequest(latest.variables),
   };
 }
 
@@ -171,59 +199,73 @@ function useLatestSandboxOperation(
 export function useSandboxOperation(
   sandboxId: string,
 ): SandboxRowOperation | null {
-  return useLatestSandboxOperation(sandboxId)?.operation ?? null;
+  return operationOf(latestOf(useSandboxOperationRecords(sandboxId)));
 }
 
-type FailureStanding = "waiting" | "shown" | "left";
+/** Where a sandbox stands against the state a failed action was pressed from. */
+function failureStanding(
+  { state, updating }: SandboxSummary,
+  pressedFrom: HostSandboxState | null,
+): "waiting" | "shown" | "left" {
+  if (updating || sandboxStateMoving(state)) return "waiting";
+  return pressedFrom === null || pressedFrom === state ? "shown" : "left";
+}
 
-/** Where the sandbox stands against the state a failed action was pressed from. */
-function useFailureStanding(
+/**
+ * Whether the row is done with a refused action for good. A failure goes once
+ * the sandbox rests in another state than it was pressed from, or a later
+ * action went through; a skip, once there is any later action.
+ */
+function leftBehind(
+  record: SandboxOperationRecord,
+  records: readonly SandboxOperationRecord[],
   summary: SandboxSummary,
-  failure: LatestSandboxOperation | null,
-): FailureStanding | null {
-  // Stands in for a state pressed from that was not one at rest.
-  const [firstRest, setFirstRest] = useState<{
-    readonly order: number;
-    readonly state: HostSandboxState;
-  } | null>(null);
-  if (failure === null) return null;
-  const { order, pressedFrom } = failure;
-  const { state } = summary;
-  if (summary.updating || sandboxStateMoving(state)) return "waiting";
-  const origin =
-    pressedFrom ?? (firstRest?.order === order ? firstRest.state : null);
-  if (origin === null) {
-    setFirstRest({ order, state });
-    return "shown";
-  }
-  return origin === state ? "shown" : "left";
+): boolean {
+  if (record.status !== "error") return false;
+  const later = records.filter(({ order }) => order > record.order);
+  if (record.error instanceof SandboxDestroySkippedError)
+    return later.length > 0;
+  return (
+    later.some(({ status }) => status === "success") ||
+    failureStanding(summary, record.pressedFrom) === "left"
+  );
 }
 
 /**
  * `useSandboxOperation` for a surface that follows the sandbox. A failure
  * belongs to the state the action was pressed from: while the sandbox moves it
- * waits, back at rest there it shows, and once the sandbox rests in any other
- * state its record is removed, so it cannot return with a later state.
+ * waits, back at rest there it shows, and once it is left behind this surface
+ * drops it, so it cannot return with a later state. Each is judged on its own,
+ * so an older one that still holds shows once a newer one is dropped. The
+ * records stay, since the surfaces of `useSandboxOperation` still show them.
  */
 export function useSandboxRowOperation(
   summary: SandboxSummary,
 ): SandboxRowOperation | null {
   const cache = useQueryClient().getMutationCache();
-  const predicate = useSandboxMutationPredicate(summary.id);
-  const latest = useLatestSandboxOperation(summary.id);
-  const failure = latest?.operation.kind === "failed" ? latest : null;
-  const standing = useFailureStanding(summary, failure);
-  const leftOrder =
-    failure !== null && standing === "left" ? failure.order : null;
+  const records = useSandboxOperationRecords(summary.id);
+  const dropped = useDroppedSandboxActions(records.map(({ order }) => order));
+  const left = records.filter(
+    (record) =>
+      !dropped.includes(record.order) && leftBehind(record, records, summary),
+  );
   useLayoutEffect(() => {
-    if (leftOrder === null) return;
-    // Older ones too, or the next one down would show in its place.
-    for (const mutation of cache.findAll({ predicate, status: "error" })) {
-      if (mutation.mutationId <= leftOrder) cache.remove(mutation);
-    }
-  }, [cache, leftOrder, predicate]);
-  if (standing === "waiting" || standing === "left") return null;
-  return latest?.operation ?? null;
+    if (left.length === 0) return;
+    dropSandboxActions(
+      left.map(({ order }) => order),
+      new Set(cache.getAll().map(({ mutationId }) => mutationId)),
+    );
+  }, [cache, left]);
+  const latest = latestOf(
+    records.filter(
+      (record) => !dropped.includes(record.order) && !left.includes(record),
+    ),
+  );
+  const operation = operationOf(latest);
+  return operation?.kind === "failed" &&
+    failureStanding(summary, latest?.pressedFrom ?? null) === "waiting"
+    ? null
+    : operation;
 }
 
 /**
@@ -348,22 +390,12 @@ function destroyRetryRequest(value: unknown): SandboxDestroyRequest {
   if (
     typeof value === "object" &&
     value !== null &&
-    "idleOnly" in value &&
-    value.idleOnly === true &&
+    "guard" in value &&
+    isSandboxDestroyBatchGuard(value.guard) &&
     "startedBy" in value &&
     (typeof value.startedBy === "string" || value.startedBy === null)
   ) {
-    if (
-      "guard" in value &&
-      (value.guard === "offline" || value.guard === "idle")
-    ) {
-      return {
-        idleOnly: true,
-        startedBy: value.startedBy,
-        guard: value.guard,
-      };
-    }
-    return { idleOnly: true, startedBy: value.startedBy };
+    return { startedBy: value.startedBy, guard: value.guard };
   }
   return undefined;
 }

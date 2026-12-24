@@ -64,10 +64,12 @@ const mocks = vi.hoisted(() => ({
 }));
 export { mocks };
 /**
- * Whether the rows are drawn, as one on another page is not, and what they
- * publish for the list around them.
+ * Whether the rows are mounted, as none is while Settings is closed, whether
+ * they are drawn, as one on another page is not, and what they publish for the
+ * list around them.
  */
 export const useRowDrawingStore = create(() => ({
+  mounted: true,
   drawn: true,
   facts: createSandboxRowFactsStore(),
 }));
@@ -76,6 +78,7 @@ export let billingBinding: HostRuntimeBinding<HostRpcRegistry> | null = null;
 vi.mock("@/lib/host/fleet-refresh", () => ({ requestFleetRefresh: vi.fn() }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
+  useHostDirectoryEntryForHostId: () => null,
 }));
 vi.mock("@/lib/auth-error-toast", () => ({ toastFromAuthError: vi.fn() }));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => mocks.openLink }));
@@ -132,9 +135,16 @@ vi.mock(
     };
   },
 );
-vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
-  useSandboxCosts: () => ({ data: undefined }),
-}));
+vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-sandbox-costs-query")
+    >();
+  return {
+    ...actual,
+    useSandboxCosts: () => ({ data: undefined }),
+  };
+});
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: null }),
 }));
@@ -192,10 +202,12 @@ beforeEach(() => {
   mocks.binding = createFakeSandboxBinding();
   mocks.entry = null;
   useRowDrawingStore.setState({
+    mounted: true,
     drawn: true,
     facts: createSandboxRowFactsStore(),
   });
   useStoppedSandboxSendReceiptStore.setState({ receipts: {}, strips: {} });
+  resetSandboxesPage();
   mocks.configuration = { kind: "personal" };
   mocks.environmentRole = "admin";
   mocks.environmentListLoading = false;
@@ -294,6 +306,8 @@ function Rows(): ReactNode {
   const now = useSampledNow();
   const facts = useRowDrawingStore((state) => state.facts);
   const drawn = useRowDrawingStore((state) => state.drawn);
+  const mounted = useRowDrawingStore((state) => state.mounted);
+  if (!mounted) return null;
   return list.data?.sandboxes.map((summary) => {
     const row = {
       pod: null,
@@ -525,6 +539,15 @@ export function statusLines(
 
 export async function press(testCase: VerbCase): Promise<HTMLElement> {
   const row = await screen.findByRole("region", { name: "build-box" });
+  await pressIn(row, testCase);
+  return row;
+}
+
+/** Presses the case's action from the "⋯" in `row`, through its confirmation. */
+export async function pressIn(
+  row: HTMLElement,
+  testCase: VerbCase,
+): Promise<void> {
   await chooseInRow(row, testCase.label);
   if (
     testCase.verb === "suspend" ||
@@ -545,5 +568,4 @@ export async function press(testCase: VerbCase): Promise<HTMLElement> {
     );
     expect(screen.queryByRole("dialog")).toBeNull();
   }
-  return row;
 }
