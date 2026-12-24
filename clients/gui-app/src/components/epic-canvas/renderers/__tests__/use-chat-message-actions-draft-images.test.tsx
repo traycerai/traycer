@@ -214,6 +214,7 @@ function baseInput(
     dispatchUi: () => undefined,
     activeInlineEdit: null,
     canModifyMessages: true,
+    agentInstalling: false,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,
