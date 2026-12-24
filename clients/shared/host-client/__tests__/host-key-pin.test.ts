@@ -74,6 +74,15 @@ function memoryStore(
         Promise.resolve(
           pqBoundTo[hostId] === publicKey ? (pqPins[hostId] ?? null) : null,
         ),
+      readAllPq: () => {
+        const keys = { ...pqPins };
+        const boundTo = { ...pqBoundTo };
+        return Promise.resolve({
+          isCurrent: () => true,
+          pqKeyFor: (hostId, publicKey) =>
+            boundTo[hostId] === publicKey ? (keys[hostId] ?? null) : null,
+        });
+      },
       pinPq: (hostId, publicKey, pqPublicKey) => {
         // A K under another S is ignored: the first sight under this S replaces it.
         const incumbent = pqPins[hostId];
@@ -191,6 +200,7 @@ describe("host Noise static key TOFU pin", () => {
     const store: HostKeyPinStore = {
       read: () => Promise.resolve(null),
       readPq: () => Promise.resolve(null),
+      readAllPq: () => Promise.reject(new Error("no shared reading")),
       pinPq: () => Promise.reject(rejection),
       pin: () => Promise.reject(rejection),
       describeLocation: () => PIN_LOCATION,
@@ -659,6 +669,10 @@ describe("host post-quantum identity key pin", () => {
           readable
             ? store.readPq(hostId, publicKey)
             : Promise.reject(new Error("unreadable")),
+        readAllPq: () =>
+          readable
+            ? store.readAllPq()
+            : Promise.reject(new Error("unreadable")),
       });
       try {
         expect(
@@ -1038,6 +1052,122 @@ describe("a host fenced by a conflict signal", () => {
       warn.mockRestore();
       vi.useRealTimers();
     }
+  });
+});
+
+describe("one reading of the stored K for the hosts of a repeated pass", () => {
+  const stored = pqKeyWire("shared-reading");
+  const rows = [
+    item("host-a", "pk-a", stored),
+    item("host-b", "pk-b", undefined),
+  ];
+
+  /** Two admitted hosts, so the next pass compares both for a second time. */
+  async function admittedOnce() {
+    const memory = memoryStore(
+      { "host-a": "pk-a", "host-b": "pk-b" },
+      { "host-a": stored },
+    );
+    const readPq = vi.fn(memory.store.readPq);
+    const mismatches: HostKeyPinMismatchError[] = [];
+    const pinning = {
+      store: { ...memory.store, readPq },
+      onMismatch: (error: HostKeyPinMismatchError) => {
+        mismatches.push(error);
+      },
+      onPinWriteFailed: () => undefined,
+    };
+    installHostKeyPinStore(pinning);
+    expect(await applyHostKeyPins(rows)).toHaveLength(2);
+    readPq.mockClear();
+    return { memory, pinning, readPq, mismatches };
+  }
+
+  it("answers every host of the pass", async () => {
+    const { pinning, readPq } = await admittedOnce();
+    const readAllPq = vi.spyOn(pinning.store, "readAllPq");
+
+    expect(await applyHostKeyPins(rows)).toHaveLength(2);
+
+    expect(readAllPq).toHaveBeenCalledTimes(1);
+    expect(readPq).not.toHaveBeenCalled();
+  });
+
+  it("refuses and reports a host whose stored K is no longer the one held", async () => {
+    const { memory, mismatches } = await admittedOnce();
+    memory.pqPins["host-a"] = pqKeyWire("replaced-in-the-store");
+
+    expect((await applyHostKeyPins(rows)).map((host) => host.hostId)).toEqual([
+      "host-b",
+    ]);
+
+    expect(mismatches.map((error) => error.hostId)).toEqual(["host-a"]);
+  });
+
+  it("asks again for a host whose turn comes after a write", async () => {
+    const { memory, pinning, readPq, mismatches } = await admittedOnce();
+    let written = false;
+    const readAllPq = pinning.store.readAllPq;
+    pinning.store.readAllPq = async () => ({
+      ...(await readAllPq()),
+      isCurrent: () => !written,
+    });
+    pinning.store.read = (hostId) => {
+      if (hostId === "host-b") {
+        // Between the shared reading and this host's use of it.
+        memory.pqPins["host-b"] = pqKeyWire("written-during-the-pass");
+        memory.pqBoundTo["host-b"] = "pk-b";
+        written = true;
+      }
+      return memory.store.read(hostId);
+    };
+
+    // The keyless row may not pass on the reading's older "nothing stored".
+    expect((await applyHostKeyPins(rows)).map((host) => host.hostId)).toEqual([
+      "host-a",
+    ]);
+
+    expect(readPq.mock.calls).toEqual([["host-b", "pk-b"]]);
+    expect(mismatches.map((error) => error.hostId)).toEqual(["host-b"]);
+    expect(acceptHostPqKeyForDial("host-b", "pk-b", null)).toBe(false);
+  });
+
+  it("leaves each host to its own read when the reading fails", async () => {
+    vi.useFakeTimers();
+    try {
+      const { pinning, readPq } = await admittedOnce();
+      const readAllPq = vi.fn(() =>
+        Promise.reject(new Error("replaced during the read")),
+      );
+      pinning.store.readAllPq = readAllPq;
+
+      expect(await applyHostKeyPins(rows)).toHaveLength(2);
+
+      expect(readAllPq).toHaveBeenCalledTimes(1);
+      expect(readPq.mock.calls).toEqual([
+        ["host-a", "pk-a"],
+        ["host-b", "pk-b"],
+      ]);
+      // No host was left unread, so none has a retry waiting.
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses a dial from the moment a first comparison is asked for", async () => {
+    const memory = memoryStore({ "host-a": "pk-a" }, { "host-a": stored });
+    installHostKeyPinStore({
+      store: memory.store,
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+
+    const pass = applyHostKeyPins([item("host-a", "pk-a", undefined)]);
+
+    expect(acceptHostPqKeyForDial("host-a", "pk-a", null)).toBe(false);
+    expect(await pass).toEqual([]);
+    expect(acceptHostPqKeyForDial("host-a", "pk-a", null)).toBe(false);
   });
 });
 

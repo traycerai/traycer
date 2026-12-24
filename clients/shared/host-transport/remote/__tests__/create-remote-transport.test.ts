@@ -917,6 +917,7 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
           },
           pin: async () => relay.hostPublicKeyHex,
           readPq,
+          readAllPq: () => Promise.reject(new Error("no shared reading")),
           pinPq: async (_hostId, _publicKey, key) => key,
           describeLocation: () => "test",
         },
