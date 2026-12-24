@@ -161,6 +161,5 @@ export const skillStoreMutationKeys = {
   repository: (userId: string | null, sourceId: string) =>
     ["skillStore.repository", userId, sourceId] as const,
   /** A bot's settings finding its row for Settings ▸ Skills. */
-  browseBot: (taskId: string, chatId: string) =>
-    ["skillStore.browseBot", taskId, chatId] as const,
+  openBotSkills: () => ["skillStore.openBotSkills"] as const,
 };

@@ -43,7 +43,9 @@ import { SkillListTab } from "./skill-list-tab";
 import {
   ALL_OPEN,
   NO_TICKS,
+  OPENING_BOT_VIEW,
   OPENING_VIEW,
+  type ChangeSkillListView,
   type SkillListView,
   type SkillTicks,
 } from "./skill-list-view";
@@ -63,7 +65,6 @@ import {
   type ReviewSteps,
   type ShownOverList,
 } from "./skill-open-selection";
-import { viewForBot } from "./skill-table-model";
 import { RemovedSkillDialog, SkillDialog } from "./skill-dialog";
 import { LOCK_TOOLTIP_VIEWER } from "./skill-dialog-words";
 import { SkillsOffNote } from "./skills-off-note";
@@ -74,7 +75,11 @@ import { ViewerLock } from "./viewer-lock";
 import { useAskedPage } from "./use-asked-page";
 import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
 import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
-import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
+import { botPlaceOf } from "@/lib/skill-store/skill-applies-to";
+import {
+  sayChangedWhileLooking,
+  type BotPlace,
+} from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import type {
   DeletedSkill,
@@ -132,7 +137,7 @@ export function SkillsPage(props: {
   const { read } = lists;
   const failed = lists.status === "failed";
   const [tab, setTab] = useState<SkillsPageTab>("skills");
-  const [view, setView] = useState<SkillListView>(OPENING_VIEW);
+  const tables = useSkillTables();
   const selection = usePageSelection({
     environmentId,
     listState: lists.listState,
@@ -155,7 +160,7 @@ export function SkillsPage(props: {
       showTab(opens === "activity" ? "activity" : "needs-approval");
       return;
     }
-    setView(viewForBot(opens.skillsOf));
+    tables.openBots(botPlaceOf(opens.skillsOf));
     showTab("skills");
   });
   const page = useNeedsApprovalFromTop(pageOpen);
@@ -170,14 +175,9 @@ export function SkillsPage(props: {
       .item(TABS.indexOf(shownTab))
       .focus();
   };
-  /** Opens the list from elsewhere on the page, with these ticks, nothing searched and no heading folded. */
+  /** Opens the whole list from elsewhere on the page, with these ticks. */
   const showList = (ticks: SkillTicks) => {
-    setView((current) => ({
-      ...current,
-      search: "",
-      ticks,
-      folding: ALL_OPEN,
-    }));
+    tables.showAll(null, ticks);
     moveToTab("skills");
   };
   return (
@@ -186,7 +186,15 @@ export function SkillsPage(props: {
         description={reachLine}
         actions={
           <AddSkillButton
-            onAdd={canAdd ? () => addSkill.openAddSkill(null) : null}
+            onAdd={
+              canAdd
+                ? () =>
+                    addSkill.openAddSkill({
+                      repository: null,
+                      bot: tab === "skills" ? tables.bot : null,
+                    })
+                : null
+            }
           />
         }
       >
@@ -224,8 +232,13 @@ export function SkillsPage(props: {
               rows={read?.rows}
               failed={failed}
               onRetry={lists.reread}
-              view={view}
-              onView={setView}
+              bot={tables.bot}
+              onWholeList={() => {
+                tables.closeBots();
+                moveToTab("skills");
+              }}
+              view={tables.view}
+              onView={tables.onView}
               onOpen={(opened) => {
                 // What it opens on is the newest there is, not what the last
                 // round left in the list.
@@ -283,7 +296,12 @@ export function SkillsPage(props: {
               onShowTraycerSkills={() =>
                 showList({ ...NO_TICKS, source: new Set([TRAYCER_SOURCE]) })
               }
-              onImportMore={canAdd ? addSkill.openAddSkill : null}
+              onImportMore={
+                canAdd
+                  ? (repository) =>
+                      addSkill.openAddSkill({ repository, bot: null })
+                  : null
+              }
             />
           </TabsContent>
         </Tabs>
@@ -297,10 +315,12 @@ export function SkillsPage(props: {
         {addSkill.open === null ? null : (
           <AddSkillDialog
             environment={environment}
-            repository={addSkill.open.repository}
-            onAdded={(shownOn) =>
-              shownOn === "skills" ? showList(NO_TICKS) : moveToTab(shownOn)
-            }
+            {...addSkill.open}
+            onAdded={(shownOn) => {
+              if (shownOn === "skills")
+                tables.showAll(addSkill.open?.bot ?? null, NO_TICKS);
+              moveToTab(shownOn);
+            }}
             onClose={addSkill.closeAddSkill}
           />
         )}
@@ -310,21 +330,71 @@ export function SkillsPage(props: {
 }
 
 /**
- * What Add skill is open on: null while it is closed, and `repository` null
- * where nothing is chosen yet. It closes when the person may no longer add.
+ * The Skills tab's two tables: the whole list, and one bot's while the person
+ * came for it, over the list as they left it.
  */
+function useSkillTables(): {
+  /** Whose table shows; null while the whole list does. */
+  readonly bot: BotPlace | null;
+  /** The shown table's, as `onView` changes it. */
+  readonly view: SkillListView;
+  readonly onView: ChangeSkillListView;
+  readonly openBots: (bot: BotPlace) => void;
+  readonly closeBots: () => void;
+  /** Shows the bot's table, or the whole list for null, with these ticks, nothing searched and no heading folded. */
+  readonly showAll: (bot: BotPlace | null, ticks: SkillTicks) => void;
+} {
+  const [list, setList] = useState<SkillListView>(OPENING_VIEW);
+  const [bots, setBots] = useState<{
+    readonly bot: BotPlace;
+    readonly view: SkillListView;
+  } | null>(null);
+  const changeBots: ChangeSkillListView = (change) =>
+    setBots((shown) =>
+      shown === null ? null : { ...shown, view: change(shown.view) },
+    );
+  return {
+    bot: bots?.bot ?? null,
+    view: bots?.view ?? list,
+    onView: bots === null ? setList : changeBots,
+    openBots: (bot) => setBots({ bot, view: OPENING_BOT_VIEW }),
+    closeBots: () => setBots(null),
+    showAll: (bot, ticks) => {
+      const all = (view: SkillListView): SkillListView => ({
+        ...view,
+        search: "",
+        ticks,
+        folding: ALL_OPEN,
+      });
+      if (bot !== null) {
+        changeBots(all);
+        return;
+      }
+      setBots(null);
+      setList(all);
+    },
+  };
+}
+
+/** What Add skill opens on. */
+interface AddSkillStart {
+  /** A repository to import more of; null with nothing given yet. */
+  readonly repository: string | null;
+  /** The bot whose table it was pressed on; null anywhere else. */
+  readonly bot: BotPlace | null;
+}
+
+/** Add skill, null while it is closed. It closes when the person may no longer add. */
 function useAddSkillOpen(canAdd: boolean): {
-  readonly open: { readonly repository: string | null } | null;
-  readonly openAddSkill: (repository: string | null) => void;
+  readonly open: AddSkillStart | null;
+  readonly openAddSkill: (start: AddSkillStart) => void;
   readonly closeAddSkill: () => void;
 } {
-  const [open, setOpen] = useState<{
-    readonly repository: string | null;
-  } | null>(null);
+  const [open, setOpen] = useState<AddSkillStart | null>(null);
   if (open !== null && !canAdd) setOpen(null);
   return {
     open,
-    openAddSkill: (repository) => setOpen({ repository }),
+    openAddSkill: setOpen,
     closeAddSkill: () => setOpen(null),
   };
 }

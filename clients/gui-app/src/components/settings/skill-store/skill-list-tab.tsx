@@ -1,7 +1,9 @@
 import { useRef, type ReactNode, type Ref } from "react";
-import { Search } from "lucide-react";
+import { ChevronRight, Search } from "lucide-react";
 import { useEnvironmentOverrideHosts } from "@/components/settings/environment/environment-host-controls-model";
 import { ClearFiltersButton } from "@/components/home/toolbar/clear-filters-button";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { Button } from "@/components/ui/button";
 import {
   InputGroup,
   InputGroupAddon,
@@ -9,6 +11,7 @@ import {
 } from "@/components/ui/input-group";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import type { BotPlace } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { SkillGroupByMenu } from "./skill-group-by-menu";
 import type { ListRow } from "./skill-list-model";
@@ -22,9 +25,10 @@ import {
 import type { OpenOverList } from "./skill-open-selection";
 import { SkillTable } from "./skill-table";
 import {
-  markedForBot,
+  botTableContents,
   matchingRows,
   placeValue,
+  secondColumn,
   tableContents,
   ticksInTable,
 } from "./skill-table-model";
@@ -36,38 +40,77 @@ interface SkillListTabProps {
   /** The list could not be read; said beside the last list, or alone with none. */
   readonly failed: boolean;
   readonly onRetry: () => void;
+  /** Whose skills the table holds; null for the whole list. */
+  readonly bot: BotPlace | null;
+  /** Goes back from a bot's table to the whole list. */
+  readonly onWholeList: () => void;
+  /** The shown table's. */
   readonly view: SkillListView;
   readonly onView: ChangeSkillListView;
   readonly onOpen: (selection: OpenOverList) => void;
 }
 
-/** The Skills tab: every skill of the environment in one table, with its search and its grouping over it. */
+/** The Skills tab: the skills of the environment, or of one bot, in one table, with its search and its grouping over it. */
 export function SkillListTab(props: SkillListTabProps): ReactNode {
-  const { rows } = props;
-  return (
+  const { environment, bot, rows } = props;
+  const list = (
     <SkillListRead
-      environmentName={props.environment.name}
+      environmentName={environment.name}
       failed={props.failed}
       onRetry={props.onRetry}
     >
       {rows === undefined ? null : <SkillList {...props} rows={rows} />}
     </SkillListRead>
   );
+  if (bot === null) return list;
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      <BotCrumb
+        environment={environment}
+        bot={bot}
+        onWholeList={props.onWholeList}
+      />
+      {list}
+    </div>
+  );
+}
+
+/** Over a bot's table: whose it is, after the way back to the whole list. */
+function BotCrumb(props: {
+  readonly environment: SkillsPickEnvironment;
+  readonly bot: BotPlace;
+  readonly onWholeList: () => void;
+}): ReactNode {
+  const { environment, bot } = props;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-ui-sm text-muted-foreground">
+      <Button
+        type="button"
+        variant="plain-link"
+        size="inline"
+        onClick={props.onWholeList}
+      >
+        Skills in {environment.name}
+      </Button>
+      <ChevronRight aria-hidden className="size-3.5 shrink-0" />
+      <span className="flex min-w-0 items-center gap-1.5">
+        <BotMascot chatId={bot.chatId} appearance={bot.appearance} size="xs" />
+        <span className="truncate font-medium text-foreground">
+          {placeValue(environment, bot).label}
+        </span>
+      </span>
+    </div>
+  );
 }
 
 function SkillList(
   props: SkillListTabProps & { readonly rows: readonly ListRow[] },
 ): ReactNode {
-  const { environment, onView } = props;
-  const { openedFor } = props.view;
-  // Any change to "Who gets it" makes a new set, and the list is no longer
-  // about that bot.
-  const bot = openedFor?.who === props.view.ticks.who ? openedFor.bot : null;
-  const table = tableContents(
-    environment,
-    bot === null ? props.rows : markedForBot(bot, props.rows),
-    openedFor?.bot ?? null,
-  );
+  const { environment, bot, onView } = props;
+  const table =
+    bot === null
+      ? tableContents(environment, props.rows)
+      : botTableContents(environment, bot, props.rows);
   const view = { ...props.view, ticks: ticksInTable(table, props.view.ticks) };
   const matching = matchingRows(table, view.search, view.ticks, null);
   const searchField = useRef<HTMLInputElement>(null);
@@ -83,7 +126,8 @@ function SkillList(
     enabled: true,
   });
   const narrowed =
-    view.groupBy !== null || view.ticks.who.size + view.ticks.source.size > 0;
+    view.groupBy !== null ||
+    Object.values(view.ticks).some((ticked) => ticked.size > 0);
   return (
     <>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -93,6 +137,7 @@ function SkillList(
           onChange={(search) => onView((set) => ({ ...set, search }))}
         />
         <SkillGroupByMenu
+          columns={[secondColumn(table), "source"]}
           groupBy={view.groupBy}
           onGroupBy={(groupBy) =>
             onView((set) => ({ ...set, groupBy, folding: AS_GROUPED }))
@@ -115,11 +160,6 @@ function SkillList(
           {countWords(matching.length, table.rows.length)}
         </span>
       </div>
-      {bot === null ? null : (
-        <p className="text-ui-sm wrap-anywhere text-muted-foreground">
-          Everything that reaches {placeValue(environment, bot).label}.
-        </p>
-      )}
       <SkillTable
         table={table}
         matching={matching}

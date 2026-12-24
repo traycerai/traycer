@@ -1,52 +1,16 @@
 import { useId, type ReactNode } from "react";
-import { useMutation } from "@tanstack/react-query";
-import { toast } from "sonner";
-import { openBotSkills } from "@/components/settings/skill-store/open-skills-page";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { useSkillStoreViewer } from "@/hooks/skill-store/use-skill-store-reads";
-import { skillStoreMutationKeys } from "@/lib/query-keys";
-import { readSkillPlaces } from "@/lib/skill-store/skill-store-call";
-import type { BotPick } from "@/lib/skill-store/skills-pick";
+import { useOpenBotSkills } from "@/hooks/skill-store/use-open-bot-skills";
 
-/**
- * A bot's line in its settings for the skills it uses: Browse opens
- * Settings ▸ Skills on the ones that reach it. The server's search among its
- * task's bots says which environment it is in, and names it and its task.
- */
+/** A bot's line in its settings for the skills it uses: Browse opens Settings ▸ Skills on them. */
 export function BotSkillsField(props: {
   readonly taskId: string;
   readonly chatId: string;
 }): ReactNode {
+  const { taskId, chatId } = props;
   const labelId = useId();
-  const { auth, userId } = useSkillStoreViewer();
-  const browse = useMutation<BotPick>({
-    mutationKey: skillStoreMutationKeys.browseBot(props.taskId, props.chatId),
-    mutationFn: async () => {
-      if (auth === null || userId === null) throw new Error();
-      let cursor: string | null = null;
-      do {
-        const page = await readSkillPlaces(
-          auth,
-          userId,
-          {
-            query: "",
-            kind: "bots",
-            environmentId: null,
-            taskId: props.taskId,
-          },
-          cursor,
-        );
-        const row = page.rows.find(
-          (pick): pick is BotPick =>
-            pick.kind === "bot" && pick.chatId === props.chatId,
-        );
-        if (row !== undefined) return row;
-        cursor = page.nextCursor;
-      } while (cursor !== null);
-      throw new Error();
-    },
-  });
+  const skills = useOpenBotSkills();
   return (
     <section
       aria-labelledby={labelId}
@@ -60,20 +24,11 @@ export function BotSkillsField(props: {
         variant="outline"
         size="sm"
         aria-describedby={labelId}
-        disabled={browse.isPending}
-        // Per press, so a read that answers after this dialog has closed
-        // opens nothing.
-        onClick={() =>
-          browse.mutate(undefined, {
-            onSuccess: openBotSkills,
-            onError: () => {
-              toast.error("Couldn't open this bot's skills.");
-            },
-          })
-        }
+        disabled={skills.opening}
+        onClick={() => skills.open({ taskId, chatId })}
       >
         Browse
-        {browse.isPending ? (
+        {skills.opening ? (
           <AgentSpinningDots
             className={undefined}
             testId={undefined}
