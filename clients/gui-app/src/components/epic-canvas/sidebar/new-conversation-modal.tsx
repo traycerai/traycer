@@ -1355,7 +1355,11 @@ function ComputerNewConversationModalBody(
     onSubmitted,
   } = props;
   const isMobile = useIsMobileViewport();
-  useAskedModelPicker(epicId, props.modelPickerHarnessId, null);
+  useAskedModelPicker(
+    newConversationSurfaceKey(epicId),
+    props.modelPickerHarnessId,
+    null,
+  );
   const permissionRole = useEpicPermissionRole();
   const connectionStatus = useEpicConnectionStatus();
   const isDisconnected = connectionStatus === "closed";
@@ -1999,6 +2003,7 @@ function ComputerNewConversationModalBody(
     // The draft is the epic's, so any tab's body holds the one that sent.
     claimsSend: true,
     chooseAnotherHostLabel,
+    onChooseModel: undefined,
   });
   const {
     noteEdit: noteSandboxEdit,

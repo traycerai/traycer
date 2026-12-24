@@ -625,7 +625,7 @@ describe("what in the opening's box hands its focus on", () => {
     act(() => target.focus());
     expect(document.activeElement, name).toBe(target);
 
-    handOverComposerFocus(CHAT_ID);
+    handOverComposerFocus(CHAT_ID, CHAT_ID);
 
     expect(takeComposerFocusHandover(CHAT_ID)).toBe(handsOver);
   });

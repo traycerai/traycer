@@ -1,5 +1,9 @@
 import type { EpicViewTab } from "@/stores/epics/canvas/types";
 import {
+  deliverStartPageOpening,
+  markStartPageSending,
+} from "@/lib/sandboxes/start-page-opening";
+import {
   applyAccountWrite,
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
@@ -1631,6 +1635,7 @@ export function useLandingComposerActions(
         // (turn-overlap) and any fallback `send`; the host dedupes on them.
         const now = Date.now();
         const userId = profile?.userId ?? null;
+        const sentTask = { epicId, chatId, hostId: activeHostId, userId };
         const initialMessage =
           userId !== null
             ? {
@@ -1770,6 +1775,8 @@ export function useLandingComposerActions(
         const placeLandedEpic = (
           settlement: DraftSubmissionSettlement,
         ): void => {
+          // The placement takes the Start page away, with what was typed there.
+          deliverStartPageOpening(attempt.draftId, sentTask);
           // The task's surface has shown this tab's record since the press;
           // the placement opens that record rather than a new one.
           const landed = runtime.pendingTask.landed(attempt);
@@ -2235,6 +2242,7 @@ export function useLandingComposerActions(
               stopUnissued(null);
               return;
             }
+            markStartPageSending(attempt.draftId, sentTask);
             dispatchClearRevision = clearRevisionAtDispatch();
             if (confirmedSourceLost()) {
               stopUnissued(null);
