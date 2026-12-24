@@ -472,7 +472,15 @@ function RequestAnswerContent(props: {
               <ArrowUp className="size-3 shrink-0" aria-hidden />
               {`${ANSWER_KIND_LABEL[recorded.kind]} from ${requestDayWord(recorded.askedAt, now)}`}
             </button>
-            <RequestAnswerWords recorded={recorded} />
+            <div
+              data-chat-find-unit={
+                recorded.kind === "question"
+                  ? chatFindMessageContentUnitId(props.messageId)
+                  : undefined
+              }
+            >
+              <RequestAnswerWords recorded={recorded} />
+            </div>
           </>
         )}
       </UserMessageStamp>

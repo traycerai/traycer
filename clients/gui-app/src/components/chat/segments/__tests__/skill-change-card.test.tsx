@@ -4,16 +4,9 @@ import { useQueries } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
-import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
 import { ToolSegment } from "@/components/chat/segments/tool-segment";
-import { CourierLine } from "@/components/courier/courier-line";
-import { markCourierSkillChanges } from "@/components/courier/courier-skills";
-import {
-  mountTeamPage,
-  poolSource,
-  type TeamPageHarness,
-} from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
   ENVIRONMENT_ID,
   byAgent,
@@ -25,7 +18,6 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPageBesideChat,
-  signInAsPerson,
   SIGNED_IN_USER,
   SkillStoreShell,
   unmountSkillsPage,
@@ -48,6 +40,15 @@ import {
   resetSettingsOpenIntentForTests,
   useSettingsOpenIntentStore,
 } from "@/stores/tabs/settings-open-intent-store";
+import {
+  change,
+  expectAsked,
+  mountInChat,
+  PERSONAL_ENVIRONMENT,
+  prepareHarness,
+  region,
+  TEAM_ENVIRONMENT,
+} from "./skill-change-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } =
@@ -58,37 +59,10 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
   };
 });
 
-const TEAM_ENVIRONMENT = "env-a";
-const PERSONAL_ENVIRONMENT = "env-personal";
 /** Another person's Personal, which a shared task can show a change made in. */
 const OTHER_PERSONS_ENVIRONMENT = "env-elsewhere";
 /** When the host wrote every card here (epoch ms). */
 const WRITTEN_AT = 2_000;
-
-const ENVIRONMENTS: readonly EnvironmentDescriptorV11[] = [
-  {
-    environmentId: TEAM_ENVIRONMENT,
-    ownerKind: "organization",
-    ownerId: "team-a",
-    roomId: "room-a",
-    label: "Acme",
-    effectiveRole: "admin",
-    kind: "team",
-    hostCount: 1,
-    providerHandle: "handle-a",
-  },
-  {
-    environmentId: PERSONAL_ENVIRONMENT,
-    ownerKind: "user",
-    ownerId: "user-me",
-    roomId: "room-personal",
-    label: "Personal",
-    effectiveRole: "owner",
-    kind: "personal",
-    hostCount: 1,
-    providerHandle: null,
-  },
-];
 
 const NO_ANSWER: SkillsRequestResult = { kind: "no_response" };
 /** The store's answer once the person has lost their seat in the team. */
@@ -106,19 +80,6 @@ afterEach(() => {
   resetSettingsOpenIntentForTests();
   useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
 });
-
-function change(
-  fields: Partial<ToolCallSkillChange> & { readonly skillId: string },
-): ToolCallSkillChange {
-  return {
-    operation: "update",
-    environmentId: TEAM_ENVIRONMENT,
-    version: `${fields.skillId}-v2`,
-    name: fields.skillId,
-    waiting: false,
-    ...fields,
-  };
-}
 
 /** The host's card for `skillChange`, in a region named `label`, as the Detailed view draws it. */
 function card(label: string, skillChange: ToolCallSkillChange): ReactNode {
@@ -152,32 +113,6 @@ function card(label: string, skillChange: ToolCallSkillChange): ReactNode {
       />
     </section>
   );
-}
-
-/** The bot view's line for `skillChange`, in a region named `label`. */
-function line(label: string, skillChange: ToolCallSkillChange): ReactNode {
-  return (
-    <section aria-label={label}>
-      <CourierLine
-        item={markCourierSkillChanges({ id: `line-${label}` }, [skillChange])}
-      />
-    </section>
-  );
-}
-
-/** The page's harness, signed in with `shell` as the store, with nothing rendered yet. */
-function prepareHarness(shell: SkillStoreShell): TeamPageHarness {
-  const harness = mountTeamPage(poolSource("admin"), {
-    "environment.list": () => ({ environments: [...ENVIRONMENTS] }),
-  });
-  signInAsPerson(harness, shell);
-  return harness;
-}
-
-function mountCards(shell: SkillStoreShell, cards: ReactNode): TeamPageHarness {
-  const harness = prepareHarness(shell);
-  render(<harness.Wrapper>{cards}</harness.Wrapper>);
-  return harness;
 }
 
 /**
@@ -260,24 +195,8 @@ function inUseNamed(
   };
 }
 
-function region(label: string): HTMLElement {
-  return screen.getByRole("region", { name: label });
-}
-
 async function settled(harness: TeamPageHarness): Promise<void> {
   await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
-}
-
-/** What the last press on a card asked the Skills page of `environmentId` to open. */
-function expectAsked(
-  environmentId: string,
-  skillId: string,
-  opens: { readonly kind: string; readonly version?: string },
-): void {
-  expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
-    section: "skills",
-    review: { environmentId, skillId, opens },
-  });
 }
 
 describe("the card of a skill an agent changed", () => {
@@ -285,7 +204,7 @@ describe("the card of a skill an agent changed", () => {
     const shell = new SkillStoreShell();
     const releaseList = shell.hold("list");
     releases.push(releaseList);
-    mountCards(
+    mountInChat(
       shell,
       <>
         {card(
@@ -370,7 +289,7 @@ describe("the card of a skill an agent changed", () => {
         waiting: [proposal("w1")],
       }),
     ];
-    mountCards(
+    mountInChat(
       shell,
       <>
         {card(
@@ -411,7 +330,7 @@ describe("the card of a skill an agent changed", () => {
         waiting: [waitingChange({ version: "w1" })],
       }),
     ];
-    mountCards(
+    mountInChat(
       shell,
       <>
         {card(
@@ -453,7 +372,7 @@ describe("the card of a skill an agent changed", () => {
         waiting: [waitingChange({ version: "w2" })],
       }),
     ];
-    mountCards(
+    mountInChat(
       shell,
       <>
         {card(
@@ -497,7 +416,7 @@ describe("the card of a skill an agent changed", () => {
     const releaseList = shell.hold("list");
     const releaseHistory = shell.hold("history");
     releases.push(releaseList, releaseHistory);
-    mountCards(
+    mountInChat(
       shell,
       <>
         {card(
@@ -566,7 +485,7 @@ describe("the card of a skill an agent changed", () => {
       // The list does not hold the change waiting, so it was decided.
       shell.skills = [listedSkill({ skillId: "waited-skill" })];
       shell.failing.set(route, failure);
-      const harness = mountCards(
+      const harness = mountInChat(
         shell,
         card(
           "waited",
@@ -600,7 +519,7 @@ describe("the card of a skill an agent changed", () => {
       historyVersion({ version: "r1" }),
       historyVersion({ version: "r2", decided: "declined" }),
     ]);
-    const harness = mountCards(
+    const harness = mountInChat(
       shell,
       <>
         {card(
@@ -642,7 +561,7 @@ describe("the card of a skill an agent changed", () => {
     shell.histories.set("declined-skill", [
       historyVersion({ version: "d1", decided: "declined" }),
     ]);
-    const harness = mountCards(
+    const harness = mountInChat(
       shell,
       <>
         {card(
@@ -671,7 +590,7 @@ describe("the card of a skill an agent changed", () => {
         inUse: inUseNamed("renamed-skill", "new-name"),
       }),
     ];
-    mountCards(
+    mountInChat(
       shell,
       card("renamed", change({ skillId: "renamed-skill", name: "old-name" })),
     );
@@ -686,7 +605,7 @@ describe("the card of a skill an agent changed", () => {
     const user = userEvent.setup();
     const shell = new SkillStoreShell();
     shell.skills = [listedSkill({ skillId: "kept-skill" })];
-    const harness = mountCards(
+    const harness = mountInChat(
       shell,
       <>
         {card("kept", change({ skillId: "kept-skill" }))}
@@ -716,7 +635,7 @@ describe("the card of a skill an agent changed", () => {
     shell.histories.set("removed-skill", [
       historyVersion({ version: "x1", decided: "accepted", shared: false }),
     ]);
-    const harness = mountCards(
+    const harness = mountInChat(
       shell,
       <>
         {card(
@@ -775,7 +694,7 @@ describe("the card of a skill an agent changed", () => {
         waiting: [waitingChange({ version: "w1", name: "new-skill" })],
       }),
     ];
-    mountCards(
+    mountInChat(
       shell,
       card(
         "new",
@@ -805,7 +724,7 @@ describe("the card of a skill an agent changed", () => {
         inUse: inUseNamed("restored-skill", "restored-name"),
       }),
     ];
-    mountCards(
+    mountInChat(
       shell,
       card(
         "restored",
@@ -864,7 +783,7 @@ describe("the card of a skill an agent changed", () => {
           waiting: true,
         }),
       );
-    const harness = mountCards(
+    const harness = mountInChat(
       shell,
       <>
         {waitingDelete("accepted", "a1")}
@@ -1332,7 +1251,7 @@ describe("the card of a skill an agent changed", () => {
       listedSkill({ skillId: "team-skill" }),
       listedSkill({ skillId: "personal-skill" }),
     ];
-    mountCards(
+    mountInChat(
       shell,
       <>
         {card("team", change({ skillId: "team-skill" }))}
@@ -1379,7 +1298,7 @@ describe("the card of a skill an agent changed", () => {
         waiting: [waitingChange({ version: "w7" })],
       }),
     ];
-    mountCards(
+    mountInChat(
       shell,
       card("notes", change({ skillId: "notes", version: "w7", waiting: true })),
     );
@@ -1773,58 +1692,5 @@ describe("a card opens the change it stands for on the Skills page", () => {
       ).toBeTruthy();
       await waitFor(() => expect(chosenEntry(dialog)).toContain("First draft"));
     });
-  });
-});
-
-describe("the bot view's line of a skill an agent changed", () => {
-  it("reads an applied change as Created and opens what the card's name opens", async () => {
-    const user = userEvent.setup();
-    const shell = new SkillStoreShell();
-    shell.skills = [listedSkill({ skillId: "team-skill" })];
-    mountCards(
-      shell,
-      line("team", change({ skillId: "team-skill", operation: "create" })),
-    );
-
-    const open = await screen.findByRole("button", {
-      name: "Open team-skill",
-    });
-    expect(within(region("team")).getByText("Created")).toBeTruthy();
-    expect(within(region("team")).getByText("team-skill")).toBeTruthy();
-    expect(within(region("team")).queryByText("Skill")).toBeNull();
-
-    await user.click(open);
-    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
-      kind: "team",
-      environmentId: TEAM_ENVIRONMENT,
-    });
-    expectAsked(TEAM_ENVIRONMENT, "team-skill", {
-      kind: "history",
-      version: "team-skill-v2",
-    });
-  });
-
-  it("says a change still waiting is proposed and opens its review from Review", async () => {
-    const user = userEvent.setup();
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      listedSkill({
-        skillId: "notes",
-        reviewer: true,
-        waiting: [waitingChange({ version: "w7" })],
-      }),
-    ];
-    mountCards(
-      shell,
-      line("notes", change({ skillId: "notes", version: "w7", waiting: true })),
-    );
-
-    const review = await screen.findByRole("button", { name: "Review" });
-    expect(
-      within(region("notes")).getByText("Proposed a change to"),
-    ).toBeTruthy();
-
-    await user.click(review);
-    expectAsked(TEAM_ENVIRONMENT, "notes", { kind: "review", version: "w7" });
   });
 });

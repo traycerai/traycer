@@ -1120,18 +1120,18 @@ row has no known price, and **—** over **Billed by the hour while awake** when
 none has one. Awake means one thing on the page (`sandboxRowAwake`): awake,
 resuming or starting, not out of credits and not waiting for a machine. The
 strip, the **Awake** segment and the order all use it, and **Asleep** is every
-other row. The counts cover the whole list whatever the filter hides, so a
-hidden row still reads its host and publishes what it found
+other row. The counts cover the whole list whatever the filter hides, so every
+row publishes what its host last said
 (`stores/sandboxes/sandbox-row-facts-store.ts`). Kind and Started by are behind
 the Filter button.
 
 The list is paged in tens (`panels/sandboxes-list-page.ts`), with the pager
 drawn once there is a second page. Every row of the configuration stays mounted
 whatever the page and the filter: one that is not shown draws nothing, and keeps
-its host read, its unfinished action, its failure and its open dialog. A row the
-person is acting on (folded out, its menu or a dialog open, or an action not
-settled) keeps its place, and stays even when that action ends its match with
-the filter; the others sort and filter around it
+what its host last said, its unfinished action, its failure and its open dialog.
+A row the person is acting on (folded out, its menu or a dialog open, or an
+action not settled) keeps its place, and stays even when that action ends its
+match with the filter; the others sort and filter around it
 (`lib/sandboxes/sandbox-row-placement.ts`). It takes its sorted place once it is
 folded in and the action settles, and the person's own change of filter lets go
 of it at once. A new segment, filter or search opens page 1 with no row open,
@@ -1141,6 +1141,22 @@ filter, so a row that joins later does not move the person on. Changing page
 with the pager brings the top of the list into view. A link to a row clears the
 segment, the filter and the search, then goes to the row's page and folds it
 out. An Automations row that has not started yet is first on page 1.
+
+A row reads its host live only while it is in use: drawn with the list's tab
+selected, folded out, its menu or a dialog open, or an action not settled
+(`hooks/sandboxes/use-sandbox-row-host-read.ts`). Every other awake row takes
+turns (`lib/sandboxes/host-read-turns.ts`). Four hosts at a time are asked once
+for `host.status`, never for `environment.status`, which only a drawn row shows.
+Hosts with no answer yet go first, each as soon as a place is free, so the count
+under **Awake with nothing running** is soon complete. A host is asked again
+five minutes after its last turn, or later in a long list: its place then stays
+taken until its connection has closed, so these rows hold about four connections
+open. One that has not answered in 20 seconds gives its place up and is not
+counted as having nothing running. Between turns a row counts by its last
+answer, until its sandbox changes state; then it is asked again. The turns stop
+while the list is not on screen: the window hidden, another app tab in front, or
+**Setup** or **Defaults** selected. A resting sandbox is never read. The Destroy
+confirmation reads each sandbox it names itself.
 
 Whoever's role can edit the configuration, whatever computer the window is on,
 has a tick box on every row whose menu offers **Destroy**, awake ones included;
