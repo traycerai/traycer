@@ -6,7 +6,7 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -14,12 +14,15 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { vi } from "vitest";
+import { vi, type Mock } from "vitest";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type { FactoryDashboardTab } from "@traycer/protocol/host/factory-dashboard";
+import type {
+  FactoryDashboardTab,
+  FactoryDashboardV2,
+} from "@traycer/protocol/host/factory-dashboard";
 import { FixtureProviders } from "@/__tests__/browser/chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -41,6 +44,7 @@ import {
   DASHBOARD_METHODS,
   negotiateDashboardHost,
   negotiateReleasedHost,
+  type DashboardHostFixture,
 } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
 import {
   TaskDashboardDialog,
@@ -133,7 +137,21 @@ export function savedDashboardTile(
   return Object.values(refs).find((ref) => ref?.type === "dashboard") ?? null;
 }
 
-export async function renderTaskDashboard(input: RenderTaskDashboardInput) {
+export interface RenderedTaskDashboard {
+  readonly host: DashboardHostFixture;
+  /** The task's tab, which holds its tiles and chats. */
+  readonly viewTabId: string;
+  readonly onOpenChange: Mock<(open: boolean) => void>;
+  readonly user: UserEvent;
+  /** An agent changes the tabs, and the dashboard is read again. */
+  readonly agentChanges: (
+    change: (dashboard: FactoryDashboardV2) => FactoryDashboardV2,
+  ) => Promise<void>;
+}
+
+export async function renderTaskDashboard(
+  input: RenderTaskDashboardInput,
+): Promise<RenderedTaskDashboard> {
   // Only the date is faked: waits and the queries' timers stay real events.
   vi.useFakeTimers({ toFake: ["Date"], now: DASHBOARD_NOW });
   useAuthStore.setState({
@@ -280,13 +298,9 @@ export async function renderTaskDashboard(input: RenderTaskDashboardInput) {
   return {
     host,
     viewTabId,
-    session,
     onOpenChange,
     user: userEvent.setup(),
-    /** An agent changes the tabs, and the dashboard is read again. */
-    agentChanges: async (
-      change: Parameters<typeof host.change>[0],
-    ): Promise<void> => {
+    agentChanges: async (change) => {
       host.change(change);
       await act(() => queryClient.invalidateQueries());
     },

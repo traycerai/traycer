@@ -6,6 +6,7 @@ import type { EChartsCoreOption } from "echarts/core";
 import type * as EChartsRenderers from "echarts/renderers";
 import type { UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   HostRpcError,
   type RequestOfMethod,
@@ -50,7 +51,7 @@ function defaultWidget(widgetId: string): FactoryWidgetV2 {
 
 function renderTab(
   widgets: readonly FactoryWidgetV2[],
-  overrides: Parameters<typeof renderTaskDashboard>[0]["overrides"],
+  overrides: MockHandlerMap<HostRpcRegistry>,
 ) {
   return renderTaskDashboard({
     ...DASHBOARD_DEFAULTS,
