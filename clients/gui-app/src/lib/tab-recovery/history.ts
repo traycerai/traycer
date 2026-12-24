@@ -768,20 +768,25 @@ export function recoveryTiles(): readonly RecoveryTile[] {
 
 /**
  * The unsent new chats that "Reopen closed tab" can still bring back to a
- * window of `identity`. Rejects when a journal cannot be read.
+ * window of `identity`. Rejects when a journal cannot be read. This window's
+ * closes count as they are at the call: its journal gets them only once it has
+ * loaded and the writes before them are through.
  */
 export async function closedTabChatDraftIds(
   identity: string,
 ): Promise<ReadonlySet<string>> {
   const everyWindow = tabRecoveryKey(identity, "");
+  const closedHere =
+    bucket?.startsWith(everyWindow) === true
+      ? useTabRecoveryHistory.getState().entries
+      : [];
   const journals = await database()("readonly", (store) =>
     promisifyRequest<unknown[]>(
       store.getAll(IDBKeyRange.bound(everyWindow, `${everyWindow}\uffff`)),
     ),
   );
   return new Set(
-    journals
-      .flatMap(parseRecoveryJournal)
+    [...closedHere, ...journals.flatMap(parseRecoveryJournal)]
       .flatMap(recoveryEntryTiles)
       .flatMap(({ tile }) => (tile.type === "chat-draft" ? [tile.id] : [])),
   );

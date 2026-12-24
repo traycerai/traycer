@@ -106,7 +106,6 @@ function storage() {
 export const useChatDrafts = create<ReadonlyMap<string, ChatDraft>>(
   () => new Map(),
 );
-const activeSweeps = new Set<Set<string>>();
 
 function publish(id: string, draft: ChatDraft | undefined): void {
   useChatDrafts.setState((state) => {
@@ -161,7 +160,6 @@ export async function createChatDraft(
     transfer: null,
     issue: null,
   };
-  for (const sweep of activeSweeps) sweep.add(draft.id);
   await set([draft.userId, draft.id], draft, storage());
   publish(draft.id, draft);
   return draft;
@@ -374,12 +372,8 @@ export async function closeChatDraft(
     deleted.draft = current;
     return null;
   });
-  if (remaining === undefined) {
-    for (const sweep of activeSweeps) sweep.delete(id);
-    if (deleted.draft !== null) {
-      clearDraftWorkspaceStaging(deleted.draft);
-    }
-  }
+  if (remaining === undefined && deleted.draft !== null)
+    clearDraftWorkspaceStaging(deleted.draft);
   return remaining;
 }
 
@@ -411,6 +405,24 @@ export function awaitsHandOver(draft: ChatDraft): boolean {
 }
 
 /**
+ * Visits the account's saved drafts in one transaction, until `visit` answers
+ * false.
+ */
+async function visitDrafts(
+  userId: string,
+  visit: (draft: ChatDraft, entry: IDBCursorWithValue) => boolean,
+): Promise<void> {
+  await storage()("readwrite", (store) => {
+    const cursor = store.openCursor(IDBKeyRange.bound([userId], [userId, []]));
+    cursor.onsuccess = () => {
+      const entry = cursor.result;
+      if (entry && visit(entry.value as ChatDraft, entry)) entry.continue();
+    };
+    return promisifyRequest(store.transaction);
+  });
+}
+
+/**
  * Removes the account's drafts whose tabs this window no longer has, and
  * returns the kept ones whose later text their chats are still owed. A task
  * transferred to a sibling window can still carry this window's id, and a
@@ -423,52 +435,55 @@ export async function sweepClosedChatDrafts(
   openIds: ReadonlySet<string> | (() => ReadonlySet<string> | null),
 ): Promise<ReadonlyArray<ChatDraft>> {
   const windowId = getDesktopEpicOwnershipBridge()?.windowId ?? browserTabId();
-  const openedDuringSweep = new Set<string>();
   const readOpenIds = (): ReadonlySet<string> | null =>
     typeof openIds === "function" ? openIds() : openIds;
-  activeSweeps.add(openedDuringSweep);
-  try {
-    const elsewhere = await epicsOpenInOtherWindows();
-    if (elsewhere === null) return [];
-    const closed: string[] = [];
-    await storage()("readwrite", (store) => {
-      const cursor = store.openCursor(
-        IDBKeyRange.bound([userId], [userId, []]),
-      );
-      cursor.onsuccess = () => {
-        const entry = cursor.result;
-        if (!entry) return;
-        const draft = entry.value as ChatDraft;
-        const liveOpenIds = readOpenIds();
-        if (liveOpenIds === null) return;
-        if (liveOpenIds.has(draft.id) || openedDuringSweep.has(draft.id)) {
-          if (draft.windowId !== windowId) entry.update({ ...draft, windowId });
-        } else if (
-          draft.windowId === windowId &&
-          !elsewhere.has(draft.epicId)
-        ) {
-          closed.push(draft.id);
-        }
-        entry.continue();
-      };
-      return promisifyRequest(store.transaction);
-    });
-    if (closed.length === 0) return [];
-    const reopenable = await closedTabChatDraftIds(userId);
-    const openNow = readOpenIds();
-    const gone = closed.filter(
-      (id) =>
-        !reopenable.has(id) &&
-        !openedDuringSweep.has(id) &&
-        openNow?.has(id) !== true,
-    );
-    const kept = await Promise.all(
-      gone.map((id) => closeChatDraft(userId, id)),
-    );
-    return kept.flatMap((draft) =>
-      draft !== undefined && awaitsHandOver(draft) ? [draft] : [],
-    );
-  } finally {
-    activeSweeps.delete(openedDuringSweep);
+  // An open draft is this window's whatever main answers below, so that no
+  // other window takes it for one of its own closed ones.
+  const closed = new Set<string>();
+  await visitDrafts(userId, (draft, entry) => {
+    const open = readOpenIds();
+    if (open === null) return false;
+    if (!open.has(draft.id)) {
+      if (draft.windowId === windowId) closed.add(draft.id);
+    } else if (draft.windowId !== windowId) {
+      entry.update({ ...draft, windowId });
+    }
+    return true;
+  });
+  if (closed.size === 0) return [];
+  const elsewhere = await epicsOpenInOtherWindows();
+  // Read in one step with this window's closed tabs: a tab that comes back or
+  // goes later is in one of the two.
+  const openThen = readOpenIds();
+  if (elsewhere === null || openThen === null) return [];
+  const reopenable = await closedTabChatDraftIds(userId);
+  const removed: ChatDraft[] = [];
+  const owed: ChatDraft[] = [];
+  // Another window or a tab can take a draft back until the moment it goes, so
+  // who has it is asked again in the transaction that deletes it.
+  await visitDrafts(userId, (draft, entry) => {
+    const open = readOpenIds();
+    if (open === null) return false;
+    if (
+      !closed.has(draft.id) ||
+      draft.windowId !== windowId ||
+      open.has(draft.id) ||
+      openThen.has(draft.id) ||
+      reopenable.has(draft.id) ||
+      elsewhere.has(draft.epicId)
+    )
+      return true;
+    if (!keepClosedDraft(draft)) {
+      entry.delete();
+      removed.push(draft);
+    } else if (awaitsHandOver(draft)) {
+      owed.push(draft);
+    }
+    return true;
+  });
+  for (const draft of removed) {
+    publish(draft.id, undefined);
+    clearDraftWorkspaceStaging(draft);
   }
+  return owed;
 }

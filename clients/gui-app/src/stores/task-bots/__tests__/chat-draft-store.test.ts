@@ -1,8 +1,11 @@
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
+import { createStore } from "idb-keyval";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { SETTINGS } from "@/lib/bots-in-tasks/__tests__/first-send-test-support";
+import { persistKey } from "@/lib/persist/keys";
+import type { ClosedHeaderTab } from "@/lib/tab-recovery/history";
 import type { DesktopWindowsBridge } from "@/lib/windows/types";
 import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
@@ -536,42 +539,78 @@ async function connectWindow(
   return ownership;
 }
 
+/** A closed task tab that holds `draft`. */
+function taskTabWith(draft: Draft): ClosedHeaderTab {
+  return {
+    kind: "epic",
+    tab: { tabId: `tab-of-${draft.id}`, epicId: draft.epicId, name: "A task" },
+    canvas: {
+      root: {
+        kind: "pane",
+        id: "pane-1",
+        tabInstanceIds: ["tile-1"],
+        activeTabId: "tile-1",
+        previewTabId: null,
+        activationHistory: ["tile-1"],
+      },
+      activePaneId: "pane-1",
+      tilesByInstanceId: {
+        "tile-1": {
+          type: "chat-draft",
+          id: draft.id,
+          instanceId: "tile-1",
+          name: "New chat",
+          hostId: draft.hostId,
+        },
+      },
+      sizesByGroupId: {},
+    },
+    index: 0,
+  };
+}
+
 /** Closes a task tab holding `draft` in window `windowId`, as its history saves it. */
 async function closeTaskTabIn(windowId: string, draft: Draft): Promise<void> {
   const history = await import("@/lib/tab-recovery/history");
   Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
   try {
     await history.configureTabRecoveryHistory(draft.userId);
-    history.recordClosedHeaderTab({
-      kind: "epic",
-      tab: { tabId: "tab-1", epicId: draft.epicId, name: "A task" },
-      canvas: {
-        root: {
-          kind: "pane",
-          id: "pane-1",
-          tabInstanceIds: ["tile-1"],
-          activeTabId: "tile-1",
-          previewTabId: null,
-          activationHistory: ["tile-1"],
-        },
-        activePaneId: "pane-1",
-        tilesByInstanceId: {
-          "tile-1": {
-            type: "chat-draft",
-            id: draft.id,
-            instanceId: "tile-1",
-            name: "New chat",
-            hostId: draft.hostId,
-          },
-        },
-        sizesByGroupId: {},
-      },
-      index: 0,
-    });
+    history.recordClosedHeaderTab(taskTabWith(draft));
     await history.flushTabRecoveryHistory();
   } finally {
     Reflect.deleteProperty(globalThis, "runnerHost");
   }
+}
+
+/** Lets nothing be read from or saved to the lists of closed tabs until the returned call. */
+async function holdClosedTabLists(): Promise<() => void> {
+  const lists = createStore(persistKey("tab-recovery"), "history");
+  const taken = Promise.withResolvers<void>();
+  let held = true;
+  void lists("readwrite", (list) => {
+    const hold = (): void => {
+      taken.resolve();
+      if (held) list.count().onsuccess = hold;
+    };
+    list.count().onsuccess = hold;
+    return Promise.resolve();
+  });
+  await taken.promise;
+  return () => {
+    held = false;
+  };
+}
+
+/** Runs `run` once a sweep has asked for the lists of closed tabs. */
+function asClosedTabsAreRead(run: () => void): void {
+  const spy = vi
+    .spyOn(IDBObjectStore.prototype, "getAll")
+    .mockImplementationOnce(function (this: IDBObjectStore, ...args) {
+      spy.mockRestore();
+      const read = this.getAll(...args);
+      run();
+      return read;
+    });
 }
 
 describe("sweeping the drafts of closed tabs", () => {
@@ -632,9 +671,14 @@ describe("sweeping the drafts of closed tabs", () => {
       await inState(store, USER, "unsent"),
       await inState(store, USER, "unsent"),
     ];
-    const reads: Array<Set<string>> = [new Set()];
-
-    await store.sweepClosedChatDrafts(USER, () => reads.shift() ?? null);
+    const remove = vi.spyOn(IDBCursor.prototype, "delete");
+    try {
+      await store.sweepClosedChatDrafts(USER, () =>
+        remove.mock.calls.length === 0 ? new Set() : null,
+      );
+    } finally {
+      remove.mockRestore();
+    }
 
     const kept = await Promise.all(
       drafts.map((draft) => store.readChatDraft(USER, draft.id)),
@@ -658,6 +702,111 @@ describe("sweeping the drafts of closed tabs", () => {
     await history.flushTabRecoveryHistory();
     await store.sweepClosedChatDrafts(USER, new Set());
     expect(await store.readChatDraft(USER, reopenable.id)).toBeUndefined();
+  });
+
+  it("keeps a draft whose tab was closed before the saved list of closed tabs has loaded", async () => {
+    const store = await loadStore();
+    const history = await import("@/lib/tab-recovery/history");
+    const draft = await inState(store, USER, "unsent");
+    const release = await holdClosedTabLists();
+    const loaded = history.configureTabRecoveryHistory(USER);
+    history.recordClosedHeaderTab(taskTabWith(draft));
+    asClosedTabsAreRead(release);
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+    await loaded;
+  });
+
+  it("keeps a draft whose closed tab waits to be saved behind another one", async () => {
+    const store = await loadStore();
+    const history = await import("@/lib/tab-recovery/history");
+    const before = await inState(store, USER, "unsent");
+    const draft = await inState(store, USER, "unsent");
+    await history.configureTabRecoveryHistory(USER);
+    await history.flushTabRecoveryHistory();
+    const release = await holdClosedTabLists();
+    history.recordClosedHeaderTab(taskTabWith(before));
+    history.recordClosedHeaderTab(taskTabWith(draft));
+    asClosedTabsAreRead(release);
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+    await history.flushTabRecoveryHistory();
+  });
+
+  it("deletes nothing when the account signs out while the closed tabs are read", async () => {
+    const store = await loadStore();
+    const draft = await inState(store, USER, "unsent");
+    let openIds: ReadonlySet<string> | null = new Set();
+    asClosedTabsAreRead(() => {
+      openIds = null;
+    });
+
+    await store.sweepClosedChatDrafts(USER, () => openIds);
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+  });
+
+  it("keeps a draft whose tab is reopened while the closed tabs are read", async () => {
+    const store = await loadStore();
+    const draft = await inState(store, USER, "unsent");
+    const openIds = new Set<string>();
+    asClosedTabsAreRead(() => openIds.add(draft.id));
+
+    await store.sweepClosedChatDrafts(USER, () => new Set(openIds));
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+  });
+
+  it("keeps a draft whose tab is reopened and then moved to another window", async () => {
+    const store = await loadStore();
+    const openIds = new Set<string>();
+    await connectWindow(() => {
+      openIds.add(draft.id);
+      return Promise.resolve([]);
+    });
+    const draft = await inState(store, USER, "unsent");
+    asClosedTabsAreRead(() => openIds.clear());
+
+    await store.sweepClosedChatDrafts(USER, () => new Set(openIds));
+
+    expect(await store.readChatDraft(USER, draft.id)).toEqual(draft);
+  });
+
+  it("neither deletes nor hands over a draft another window takes over meanwhile", async () => {
+    const store = await loadStore();
+    const unsent = await inState(store, USER, "unsent");
+    const sent = await inState(store, USER, "done");
+    await store.saveChatDraftLater(sent, () => ({ type: "doc", content: [] }));
+    const sibling = await loadStore();
+    await connectWindow(() => Promise.resolve([]));
+    const showing = new Set([unsent.id, sent.id]);
+    const taken = Promise.withResolvers<unknown>();
+    asClosedTabsAreRead(() => {
+      taken.resolve(sibling.sweepClosedChatDrafts(USER, showing));
+    });
+
+    const owed = await store.sweepClosedChatDrafts(USER, new Set());
+    await taken.promise;
+
+    expect(owed).toEqual([]);
+    for (const { id } of [unsent, sent])
+      expect(await store.readChatDraft(USER, id)).toBeDefined();
+  });
+
+  it("keeps a draft open in another window although main did not answer that window", async () => {
+    const store = await loadStore();
+    const draft = await inState(store, USER, "unsent");
+    const sibling = await loadStore();
+    await connectWindow(() => Promise.resolve(null));
+
+    await sibling.sweepClosedChatDrafts(USER, new Set([draft.id]));
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(await store.readChatDraft(USER, draft.id)).toBeDefined();
   });
 
   it("deletes nothing when the closed tabs cannot be read", async () => {
