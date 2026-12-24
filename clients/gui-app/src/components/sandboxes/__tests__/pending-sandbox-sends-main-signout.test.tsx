@@ -365,7 +365,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
             main.ACCOUNT_B.id,
             draftSource.address,
           ),
-        ).toBe("ordinary");
+        ).toEqual({ outcome: "ordinary" });
         const sandbox = sandboxSummaryFixture({
           id: fixture.SANDBOX_ID,
           hostId: fixture.SANDBOX_HOST,
