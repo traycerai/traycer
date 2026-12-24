@@ -210,6 +210,11 @@ export interface PerWindowSnapshot {
   >;
   /** Draft IDs consumed by a confirmed Send. */
   readonly landingDraftsRemoved?: readonly string[];
+  /**
+   * The id under which this window's unsent new chats are saved is its own
+   * together with this one, when main sends one.
+   */
+  readonly chatDraftEpoch?: string;
   readonly epicTabs: readonly PerWindowEpicViewTab[];
   readonly activeTabId: string | null;
   readonly canvasByTabId: Readonly<Record<string, JsonValue>>;

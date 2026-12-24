@@ -34,6 +34,7 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
+  setChatDraftEpoch,
   setDesktopEpicOwnershipBridge,
   setOwnershipAdmission,
 } from "@/lib/windows/desktop-epic-ownership";
@@ -534,6 +535,8 @@ function installDesktopWindowsBridge(
       source === "change",
     );
     if (olderThanLatest(received)) return;
+    if (received.chatDraftEpoch !== undefined)
+      setChatDraftEpoch(received.chatDraftEpoch);
     const previousBind = snapshotObservation.pendingBind;
     const keepPreviousBind =
       previousBind !== null &&

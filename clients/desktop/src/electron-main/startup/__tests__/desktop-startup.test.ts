@@ -1114,6 +1114,38 @@ describe("the sign-in main's host token source mints with", () => {
     },
   );
 
+  it.each([
+    { found: "no file, as on a first start", file: null, copy: null, told: 0 },
+    { found: "a damaged file", file: "half a file", copy: "whole", told: 0 },
+    { found: "two damaged files", file: "half", copy: "half", told: 1 },
+    { found: "only a damaged copy", file: null, copy: "half", told: 1 },
+  ])(
+    "tells the person about lost tabs $told times when it finds $found",
+    async ({ file, copy, told }) => {
+      const whole = JSON.stringify({ version: 2, windows: {}, ownership: [] });
+      const files = [
+        ["desktop-windows.json", file],
+        ["desktop-windows-copy.json", copy === "whole" ? whole : copy],
+      ] as const;
+      for (const [name, text] of files)
+        if (text !== null)
+          await writeFile(join(startupPaths.userData, name), text);
+      const showMessageBox = vi.spyOn(dialog, "showMessageBox");
+      try {
+        await startMain();
+        expect(showMessageBox).toHaveBeenCalledTimes(told);
+        for (const call of showMessageBox.mock.calls)
+          expect(call).toEqual([
+            expect.objectContaining({
+              message: expect.stringContaining("couldn't read your open tabs"),
+            }),
+          ]);
+      } finally {
+        showMessageBox.mockRestore();
+      }
+    },
+  );
+
   it("wires startup's real per-window state to verified account admissions", async () => {
     const followAccounts = vi.spyOn(PerWindowState.prototype, "followAccounts");
     try {

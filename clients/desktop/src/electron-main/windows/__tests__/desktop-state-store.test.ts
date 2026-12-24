@@ -2,7 +2,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { inspect } from "node:util";
 import { setImmediate as waitImmediate } from "node:timers/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
@@ -25,6 +25,10 @@ const faults = vi.hoisted(() => ({
   tempOpenFailures: 0,
   readFailures: 0,
   setAsideFailures: 0,
+  /** The files, by the end of their path, that cannot be made, read or deleted. */
+  refusedTarget: null as string | null,
+  refusedRead: null as string | null,
+  refusedRemoval: null as string | null,
   tempOpens: 0,
   reads: 0,
   holdRead: null as Promise<void> | null,
@@ -49,7 +53,18 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       return faults.syncDirectory().then(() => actual.open(path, ...rest));
     return actual.open(path, ...rest);
   };
+  const refuses = (refused: string | null, path: unknown): boolean =>
+    refused !== null && String(path).endsWith(refused);
+  const refusal = (path: unknown): Error =>
+    Object.assign(new Error(`injected EBUSY, '${String(path)}'`), {
+      code: "EBUSY",
+    });
+  const rmWithFaults: typeof actual.rm = (path, options) =>
+    refuses(faults.refusedRemoval, path)
+      ? Promise.reject(refusal(path))
+      : actual.rm(path, options);
   const readFileWithFaults = ((path: string, options: "utf8") => {
+    if (refuses(faults.refusedRead, path)) return Promise.reject(refusal(path));
     if (String(path).endsWith("desktop-windows.json")) faults.reads += 1;
     if (
       String(path).endsWith("desktop-windows.json") &&
@@ -83,9 +98,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       error.code = "EACCES";
       return Promise.reject(error);
     }
+    if (refuses(faults.refusedTarget, to)) return Promise.reject(refusal(to));
     return actual.rename(from, to);
   };
-  const mocked = { ...actual, open, readFile: readFileWithFaults, rename };
+  const mocked = {
+    ...actual,
+    open,
+    readFile: readFileWithFaults,
+    rename,
+    rm: rmWithFaults,
+  };
   return { ...mocked, default: mocked };
 });
 
@@ -138,17 +160,22 @@ async function reopenedNames(path: string): Promise<Record<string, string>> {
 
 let tempDir: string;
 let filePath: string;
+let copyPath: string;
 
 beforeEach(async () => {
   faults.tempOpenFailures = 0;
   faults.readFailures = 0;
   faults.setAsideFailures = 0;
+  faults.refusedTarget = null;
+  faults.refusedRead = null;
+  faults.refusedRemoval = null;
   faults.tempOpens = 0;
   faults.reads = 0;
   faults.holdRead = null;
   faults.syncDirectory = null;
   tempDir = await mkdtemp(join(tmpdir(), "traycer-desktop-state-store-"));
   filePath = join(tempDir, "desktop-windows.json");
+  copyPath = join(tempDir, "desktop-windows-copy.json");
   logger.warn.mockClear();
   logger.error.mockClear();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -1756,7 +1783,7 @@ describe("DesktopStateStore across an account switch", () => {
     await asAlice.store.flush();
   });
 
-  it("drops the groups another account saved in an older tab layout, from what a window is served, the next save and an archived copy", async () => {
+  it("drops the groups another account saved in an older tab layout, from what a window is served, the next save, an archived file and the copy", async () => {
     const items: readonly JsonValue[] = [
       {
         kind: "tab",
@@ -1825,11 +1852,14 @@ describe("DesktopStateStore across an account switch", () => {
     });
 
     await afterBatch(store.retireAccount(credentialAccountHash("alice")));
-    const archive = await readFile(archivePath, "utf8");
-    for (const text of retiredText) expect(archive).not.toContain(text);
-    expect(JSON.parse(archive)).toMatchObject({
-      windows: { "window-a": { tabStripLayout: keptLayout } },
-    });
+    // The file that was set aside, and the one the last save replaced.
+    for (const path of [archivePath, copyPath]) {
+      const kept = await readFile(path, "utf8");
+      for (const text of retiredText) expect(kept).not.toContain(text);
+      expect(JSON.parse(kept)).toMatchObject({
+        windows: { "window-a": { tabStripLayout: keptLayout } },
+      });
+    }
   });
 });
 
@@ -3385,6 +3415,111 @@ describe("DesktopStateStore with a file it could not read", () => {
       "{ not json",
     );
     expect(await reopenedNames(filePath)).toEqual({ "window-a": "Alpha" });
+  });
+});
+
+describe("a start that finds the state file damaged or gone", () => {
+  const windowAt = (name: string): PerWindowSnapshot => ({
+    ...snapshotWithTab("tab-a", name),
+    landingDrafts: [draft(`words of ${name}`)],
+  });
+
+  async function loaded(): Promise<DesktopStateStore> {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    return store;
+  }
+
+  function save(
+    store: DesktopStateStore,
+    windows: Readonly<Record<string, PerWindowSnapshot>>,
+  ): Promise<void> {
+    return afterBatch(store.setWindowSnapshots(windows, [], null));
+  }
+
+  it.each([
+    { state: "damaged", spoil: () => writeFile(filePath, "{ not json") },
+    { state: "gone", spoil: () => rm(filePath) },
+  ])(
+    "opens the windows as they were before the last change when it is $state, and saves them",
+    async ({ spoil }) => {
+      const before = {
+        "window-a": windowAt("Alpha"),
+        "window-b": windowAt("Bravo"),
+      };
+      const store = await loaded();
+      await save(store, before);
+      await save(store, { "window-a": windowAt("Beta") });
+      await spoil();
+
+      const next = await loaded();
+      expect(next.getWindowSnapshots()).toMatchObject(before);
+      expect(next.loadedAuthoritatively()).toBe(true);
+      await next.flush();
+      expect(JSON.parse(await readFile(filePath, "utf8"))).toMatchObject({
+        windows: before,
+      });
+    },
+  );
+
+  it("opens every window when the app stopped between the two renames of a save", async () => {
+    const store = await loaded();
+    await save(store, { "window-a": windowAt("Alpha") });
+    faults.refusedTarget = filePath;
+    await expect(
+      save(store, { "window-a": windowAt("Beta") }),
+    ).rejects.toMatchObject({ code: "EBUSY" });
+    expect(await readdir(tempDir)).toEqual([basename(copyPath)]);
+
+    expect(await reopenedNames(filePath)).toEqual({ "window-a": "Alpha" });
+  });
+
+  it("has every change when the replaced file could not be kept", async () => {
+    const store = await loaded();
+    await save(store, { "window-a": windowAt("Alpha") });
+    faults.refusedTarget = copyPath;
+    await save(store, { "window-a": windowAt("Beta") });
+
+    expect(await reopenedNames(filePath)).toEqual({ "window-a": "Beta" });
+  });
+
+  it("waits for a copy it cannot read instead of starting with no windows", async () => {
+    const store = await loaded();
+    await save(store, { "window-a": windowAt("Alpha") });
+    await save(store, { "window-a": windowAt("Beta") });
+    await rm(filePath);
+    faults.refusedRead = copyPath;
+
+    const next = await loaded();
+    await expect(
+      afterBatch(next.setWindowSnapshot("window-b", windowAt("Bravo"))),
+    ).rejects.toMatchObject({ name: "DesktopStateFileUnreadableError" });
+    faults.refusedRead = null;
+    await next.flush();
+    expect(await reopenedNames(filePath)).toEqual({
+      "window-a": "Alpha",
+      "window-b": "Bravo",
+    });
+  });
+
+  it("finds no cleared words in any file, once the copy could be deleted", async () => {
+    const store = await loaded();
+    const ledger = unreadLedger();
+    ledger.read({ generation: 0, cutoff: 0 });
+    store.bindClearFence(ledger);
+    await save(store, { "window-a": windowAt("Alpha") });
+    await save(store, { "window-a": windowAt("Beta") });
+
+    faults.refusedRemoval = copyPath;
+    ledger.clear({ generation: 1, cutoff: 1 });
+    await expect(store.flush()).rejects.toMatchObject({ code: "EBUSY" });
+    faults.refusedRemoval = null;
+    await store.flush();
+    for (const name of await readdir(tempDir))
+      expect(await readFile(join(tempDir, name), "utf8")).not.toContain(
+        "words of",
+      );
+    expect(await reopenedNames(filePath)).toEqual({ "window-a": "Beta" });
   });
 });
 

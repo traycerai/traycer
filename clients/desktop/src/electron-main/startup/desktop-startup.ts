@@ -641,6 +641,17 @@ function noticeIndexFault(reason: DesktopStateIndexFault): void {
   });
 }
 
+function noticeLostWindows(): void {
+  void dialog.showMessageBox({
+    type: "warning",
+    title: "Traycer",
+    message:
+      "Traycer couldn't read your open tabs and started with an empty window.",
+    detail: "Unsent drafts may be missing. Your tasks are still there.",
+    buttons: ["OK"],
+  });
+}
+
 // Wrap a step in timing + a best-effort boundary. A non-fatal step throwing
 // must not abort boot; the failure is logged and the next step proceeds.
 async function timed(
@@ -1138,6 +1149,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       beforeLoad: null,
     });
   }
+  if (desktopStateStore.lostWindows()) noticeLostWindows();
 
   // Every window's landing drafts and canvases, as main holds them and as the
   // file has them: never narrower than either.

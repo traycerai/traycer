@@ -3,15 +3,34 @@ import type {
   DesktopOwnershipReleaseResult,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
+import { browserTabId } from "@/lib/browser-tab-identity";
 
 let desktopWindowsBridge: DesktopWindowsBridge | null = null;
 let readAdmission: (() => number | undefined) | undefined;
+let chatDraftEpoch: string | undefined;
 
 export function setDesktopEpicOwnershipBridge(
   bridge: DesktopWindowsBridge | null,
 ): void {
   desktopWindowsBridge = bridge;
   readAdmission = undefined;
+  chatDraftEpoch = undefined;
+}
+
+export function setChatDraftEpoch(epoch: string): void {
+  chatDraftEpoch = epoch;
+}
+
+/**
+ * The id this window saves its unsent new chats under. Another one after its
+ * tabs came back from an older copy, so that no chat it had before is taken
+ * for a closed one.
+ */
+export function chatDraftWindowId(): string {
+  const windowId = desktopWindowsBridge?.windowId ?? browserTabId();
+  return chatDraftEpoch === undefined
+    ? windowId
+    : `${windowId}@${chatDraftEpoch}`;
 }
 
 export function setOwnershipAdmission(read: () => number | undefined): void {

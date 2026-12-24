@@ -46,8 +46,8 @@ afterEach(async () => {
   restored = null;
 });
 
-/** Stores words typed for a new chat of `epicId` and never sent. */
-async function unsentChat(epicId: string): Promise<string> {
+/** Stores words typed for a new chat of `epicId` in the window that runs. */
+async function typedChat(epicId: string): Promise<string> {
   const { id } = await drafts.createChatDraft(
     {
       userId: support.RESTORED_ACCOUNT,
@@ -61,6 +61,12 @@ async function unsentChat(epicId: string): Promise<string> {
     },
     { type: "paragraph", content: [{ type: "text", text: "unsent words" }] },
   );
+  return id;
+}
+
+/** The same of the window's last run, never sent. */
+async function unsentChat(epicId: string): Promise<string> {
+  const id = await typedChat(epicId);
   await drafts.changeChatDraft(
     { userId: support.RESTORED_ACCOUNT, id },
     (draft) => ({ ...draft, windowId: support.RESTORED_WINDOW }),
@@ -178,7 +184,11 @@ async function openWindow(
   windows: Readonly<Record<string, PerWindowSnapshot>>,
   indexReadable: boolean,
 ): Promise<RestoredWindow> {
-  restored = await support.createRestoredWindow({ windows, indexReadable });
+  restored = await support.createRestoredWindow({
+    windows,
+    damaged: null,
+    indexReadable,
+  });
   return restored;
 }
 
@@ -420,6 +430,48 @@ describe("an unsent new chat when its window starts again", () => {
 
     const kept = await drafts.readChatDraft(support.RESTORED_ACCOUNT, open);
     expect(kept?.later).toEqual(TYPED_LATER);
+  });
+});
+
+describe("an unsent new chat when the window file was damaged", () => {
+  it("keeps its words at every later start when its tab was opened last, while the clean-up still removes one closed since", async () => {
+    const known = await unsentChat(TASK);
+    const windows = {
+      [support.RESTORED_WINDOW]: await savedWithDraft(TASK, known),
+    };
+    const newest = await unsentChat(TASK);
+    const first = await support.createRestoredWindow({
+      windows,
+      damaged: {
+        [support.RESTORED_WINDOW]: await savedWithDraft(TASK, newest),
+      },
+      indexReadable: true,
+    });
+    restored = first;
+    first.start();
+    support.signIn();
+    await waitFor(() => {
+      expect(shownDrafts()).toEqual([known]);
+    });
+    // Takes the clean-up's steps behind it, so that one is done before.
+    await drafts.sweepClosedChatDrafts(
+      support.RESTORED_ACCOUNT,
+      new Set([known]),
+    );
+    expect(await isSaved(newest)).toBe(true);
+    const closed = await typedChat(TASK);
+
+    cleanup();
+    const directory = await first.quit();
+    await loadApp();
+    const cleaned = cleanedUp(closed);
+    restored = await support.openRestoredWindow(directory, true);
+    restored.start();
+    support.signIn();
+    await cleaned;
+    expect(shownDrafts()).toEqual([known]);
+    expect(await isSaved(known)).toBe(true);
+    expect(await isSaved(newest)).toBe(true);
   });
 });
 

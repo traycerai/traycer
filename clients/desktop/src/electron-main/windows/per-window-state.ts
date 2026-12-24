@@ -688,8 +688,10 @@ export class PerWindowState {
       }),
     );
     const { neutralActiveRoute: _neutralRoute, ...published } = served;
+    const chatDraftEpoch = this.store?.chatDraftEpoch();
     const snapshot = {
       ...published,
+      ...(chatDraftEpoch === undefined ? {} : { chatDraftEpoch }),
       ...(this.accounts === null
         ? {}
         : {

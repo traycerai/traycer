@@ -19,11 +19,10 @@ import type { AnnotationImageAtom } from "@/lib/composer/annotation-image-atoms"
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
-import { browserTabId } from "@/lib/browser-tab-identity";
 import { closedTabChatDraftIds } from "@/lib/tab-recovery/history";
 import {
+  chatDraftWindowId,
   epicsOpenInOtherWindows,
-  getDesktopEpicOwnershipBridge,
 } from "@/lib/windows/desktop-epic-ownership";
 import { useSeededWorkspaceSnapshotStore } from "@/stores/worktree/seeded-workspace-snapshot-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
@@ -123,7 +122,7 @@ export async function createChatDraft(
   const draft: ChatDraft = {
     ...target,
     botHostId: undefined,
-    windowId: getDesktopEpicOwnershipBridge()?.windowId ?? browserTabId(),
+    windowId: chatDraftWindowId(),
     id: `chat-draft:${uuid()}`,
     chatId: uuid(),
     messageId: uuid(),
@@ -434,7 +433,7 @@ export async function sweepClosedChatDrafts(
   userId: string,
   openIds: ReadonlySet<string> | (() => ReadonlySet<string> | null),
 ): Promise<ReadonlyArray<ChatDraft>> {
-  const windowId = getDesktopEpicOwnershipBridge()?.windowId ?? browserTabId();
+  const windowId = chatDraftWindowId();
   const readOpenIds = (): ReadonlySet<string> | null =>
     typeof openIds === "function" ? openIds() : openIds;
   // An open draft is this window's whatever main answers below, so that no

@@ -10,7 +10,8 @@ import {
   type LandingDraftLineageEdit,
   type LandingDraftLineage,
 } from "@traycer-clients/shared/landing-draft-lineage";
-import { mkdir, readFile, readdir, rename, unlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, readdir, rename, rm, unlink } from "node:fs/promises";
 import { recoverJsonProperties } from "../desktop-state/recover-json-properties";
 import {
   newPendingIndexWriteId,
@@ -143,6 +144,12 @@ interface DesktopStatePayload {
    * stage then puts nothing back.
    */
   readonly legacyStash?: number;
+  /**
+   * New at each start from the copy, which lacks the last change. The windows
+   * save their unsent new chats under it, and only those are removed once their
+   * tab is gone: an earlier one may have had its tab in that change.
+   */
+  readonly chatDraftEpoch?: string;
 }
 
 /** What the window file needs from the import ledger's clear state. */
@@ -229,7 +236,8 @@ type FileRead =
   | {
       readonly kind: "payload";
       readonly payload: DesktopStatePayload;
-      readonly text: string;
+      /** What the file holds; `null` when the windows are the copy's. */
+      readonly text: string | null;
       readonly settledUndo: boolean;
     }
   | { readonly kind: "missing" }
@@ -256,9 +264,13 @@ export function resolveDesktopStateFilePath(): string {
  * a failed write rejects the changes it carried and is retried until one
  * lands. A file that cannot be read is never written over with an empty
  * payload: its windows wait on disk until a later read merges them.
+ *
+ * Each write keeps the file it replaces as a copy. A start that finds the file
+ * damaged or gone opens the copy's windows, under the same ids.
  */
 export class DesktopStateStore {
   private readonly filePath: string;
+  private readonly copyPath: string;
   // Pre-account task state stays in its original disk windows until an
   // account mounts. Unlike drafts, these rows have no ownership evidence and
   // never enter the claim path.
@@ -351,6 +363,10 @@ export class DesktopStateStore {
 
   constructor(options: DesktopStateStoreOptions) {
     this.filePath = options.filePath;
+    this.copyPath = join(
+      dirname(options.filePath),
+      `${basename(options.filePath, ".json")}-copy.json`,
+    );
     this.logger = options.logger;
   }
 
@@ -370,25 +386,17 @@ export class DesktopStateStore {
         this.durableLandingDraftLineage = this.getLandingDraftLineage();
         this.durableLegacyStash = read.payload.legacyStash ?? null;
         this.authoritative = true;
-        if (read.settledUndo) void this.scheduleWrite().catch(() => undefined);
+        if (read.settledUndo || read.text === null)
+          void this.scheduleWrite().catch(() => undefined);
         break;
       case "missing":
         this.authoritative = true;
         break;
-      case "unparsable": {
-        const failed = await this.setAside();
-        if (failed !== null) {
-          this.logger.error(
-            "[desktop-state] could not set the unreadable state file aside",
-            { err: loggableError(failed.error) },
-          );
-          this.unread = emptyUnreadChanges();
-        }
+      case "unparsable":
         break;
-      }
       case "error":
         this.logger.error(
-          "[desktop-state] could not read the state file; keeping it until it can be read",
+          "[desktop-state] could not read the state file, or set a damaged one aside; keeping it and trying again",
           { err: loggableError(read.error) },
         );
         this.unread = emptyUnreadChanges();
@@ -513,11 +521,16 @@ export class DesktopStateStore {
   /**
    * Whether the window snapshots this store serves are the file's: `false`
    * before `load` finishes, while a file that could not be read waits for a
-   * reread, and for the rest of a launch that set an unparsable file aside
-   * and serves no windows in its place.
+   * reread, and for the rest of a launch that found neither file whole and
+   * serves no windows in their place.
    */
   loadedAuthoritatively(): boolean {
     return this.authoritative;
+  }
+
+  /** Whether windows were saved that neither the file nor its copy still holds. */
+  lostWindows(): boolean {
+    return !this.authoritative && this.unread === null;
   }
 
   landingSweepReady(): boolean {
@@ -577,8 +590,9 @@ export class DesktopStateStore {
 
   private isWindowArchive(name: string): boolean {
     return (
-      name.startsWith(`${basename(this.filePath, ".json")}.unreadable-`) &&
-      name.endsWith(".json")
+      name === basename(this.copyPath) ||
+      (name.startsWith(`${basename(this.filePath, ".json")}.unreadable-`) &&
+        name.endsWith(".json"))
     );
   }
 
@@ -586,12 +600,15 @@ export class DesktopStateStore {
     directory: string,
     names: readonly string[],
   ): Promise<void> {
-    const liveTempPrefix = `${basename(this.filePath)}.`;
-    const archivePrefix = `${basename(this.filePath, ".json")}.unreadable-`;
+    const tempPrefixes = [
+      `${basename(this.filePath)}.`,
+      `${basename(this.copyPath)}.`,
+      `${basename(this.filePath, ".json")}.unreadable-`,
+    ];
     for (const name of names) {
       if (
         !name.endsWith(".tmp") ||
-        (!name.startsWith(liveTempPrefix) && !name.startsWith(archivePrefix))
+        !tempPrefixes.some((prefix) => name.startsWith(prefix))
       )
         continue;
       try {
@@ -631,6 +648,10 @@ export class DesktopStateStore {
 
   resumeAccount(hash: string): void {
     this.retiredAccounts.delete(hash);
+  }
+
+  chatDraftEpoch(): string | undefined {
+    return this.payload.chatDraftEpoch;
   }
 
   getWindowSnapshots(): Readonly<Record<string, PerWindowSnapshot>> {
@@ -2150,6 +2171,11 @@ export class DesktopStateStore {
     }
     const previousSections = this.durableLandingSections;
     const previousGeneration = this.durableLandingGeneration;
+    // The replaced file still holds what a Clear removed from this one.
+    if (previousGeneration !== (written.landingClearGeneration ?? 0)) {
+      await rm(this.copyPath, { force: true });
+      await syncDirectory(dirname(this.copyPath));
+    }
     this.durableLandingSections = written.landingByAccount;
     this.durableLandingGeneration = written.landingClearGeneration ?? 0;
     const sectionsChanged = Object.entries(written.landingByAccount ?? {}).some(
@@ -2259,6 +2285,9 @@ export class DesktopStateStore {
       const tmp = `${path}.${process.pid}.${this.tmpCounter}.tmp`;
       try {
         await writeFileDurably(tmp, text, 0o600);
+        // A file that cannot be kept must not stop the save. The copy is then
+        // of an earlier one.
+        if (live) await rename(path, this.copyPath).catch(() => undefined);
         await rename(tmp, path);
       } catch (err) {
         await unlink(tmp).catch(() => undefined);
@@ -2293,16 +2322,10 @@ export class DesktopStateStore {
       case "missing":
         disk = { version: DESKTOP_STATE_VERSION, windows: {}, ownership: [] };
         break;
-      case "unparsable": {
-        // Bytes that cannot be moved aside are kept, like a file that cannot
-        // be read: the same retry chain owns the write.
-        const failed = await this.setAside();
-        if (failed !== null)
-          throw new DesktopStateFileUnreadableError(failed.error);
+      case "unparsable":
         disk = { version: DESKTOP_STATE_VERSION, windows: {}, ownership: [] };
         authoritative = false;
         break;
-      }
       case "error":
         throw new DesktopStateFileUnreadableError(read.error);
     }
@@ -3246,10 +3269,37 @@ export class DesktopStateStore {
     };
   }
 
+  /**
+   * The saved windows: the file's, or the copy's when the file is damaged or
+   * gone. A damaged file is set aside first. One that cannot be moved, like a
+   * copy that cannot be read, is an error: both are kept and read again.
+   */
   private async readFileState(): Promise<FileRead> {
+    const file = await this.readWindowFile(this.filePath);
+    if (file.kind !== "missing" && file.kind !== "unparsable") return file;
+    const copy = await this.readWindowFile(this.copyPath);
+    if (copy.kind === "error") return copy;
+    if (file.kind === "unparsable") {
+      const failed = await this.setAside();
+      if (failed !== null) return { kind: "error", error: failed.error };
+    }
+    if (copy.kind === "missing") return file;
+    if (copy.kind === "unparsable") return copy;
+    this.logger.warn(
+      "[desktop-state] opened the windows as they were before their last change",
+      { file: basename(this.copyPath) },
+    );
+    return {
+      ...copy,
+      payload: { ...copy.payload, chatDraftEpoch: randomUUID() },
+      text: null,
+    };
+  }
+
+  private async readWindowFile(path: string): Promise<FileRead> {
     let raw: string;
     try {
-      raw = await readFile(this.filePath, "utf8");
+      raw = await readFile(path, "utf8");
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") {
         return { kind: "missing" };
@@ -3310,7 +3360,7 @@ export class DesktopStateStore {
   }
 
   /**
-   * Rename an unparsable file aside, so the empty payload owns the name.
+   * Rename an unparsable file aside, so the next write owns the name.
    * Answers why it could not, or `null`.
    */
   private async setAside(): Promise<{ readonly error: unknown } | null> {
@@ -3719,6 +3769,9 @@ function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
     Number.isSafeInteger(obj.legacyStash) &&
     obj.legacyStash >= 0
       ? { legacyStash: obj.legacyStash }
+      : {}),
+    ...(typeof obj.chatDraftEpoch === "string"
+      ? { chatDraftEpoch: obj.chatDraftEpoch }
       : {}),
   };
 }
