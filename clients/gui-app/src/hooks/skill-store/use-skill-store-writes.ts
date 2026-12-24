@@ -985,6 +985,8 @@ export function useSkillRepositoryImport(
 
 export interface SkillRepositoryFollowInput {
   readonly source: SkillRepositorySource;
+  /** What tells it apart from those followed already. */
+  readonly name: string;
   readonly appliesTo: AppliesTo;
   readonly setting: SkillSetting;
   /** New skills are to be raised as pull requests in this repository from now on. */
@@ -1066,11 +1068,11 @@ export function useSkillRepositoryFollow(
         );
         return { sourceId, added, newSkillsFailed };
       }),
-    onSuccess: ({ added, newSkillsFailed }, { source }) => {
+    onSuccess: ({ added, newSkillsFailed }, { name }) => {
       toast.success(
         added === 0
-          ? `Following ${source.label}. Its skills arrive in a minute.`
-          : `Following ${source.label}.`,
+          ? `Following ${name}. Its skills arrive in a minute.`
+          : `Following ${name}.`,
       );
       if (newSkillsFailed)
         toast.error("Couldn't set where new skills go. Set it in Settings.");
@@ -1086,9 +1088,9 @@ export function useSkillRepositoryFollow(
             seconds * 1000,
           );
     },
-    onError: (error, { source }) => {
+    onError: (error, { name }) => {
       if (error instanceof SupersededAuthEraError) return;
-      showFailure(error, `Couldn't follow ${source.label}.`);
+      showFailure(error, `Couldn't follow ${name}.`);
     },
     onSettled: () =>
       rereadAfterRepositoryWrite(queryClient, userId, environmentId),

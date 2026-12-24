@@ -1,5 +1,11 @@
 import type { SkillRepository } from "@/lib/skill-store/skill-store-answers";
 
+/** Where in GitHub skills are: also for a repository just found, which the environment has nothing from yet. */
+type SkillRepositoryPlace = Pick<
+  SkillRepository,
+  "owner" | "repo" | "refKind" | "ref" | "subpath"
+>;
+
 /** The repository's own name on GitHub. */
 export function repositoryName({
   owner,
@@ -9,7 +15,9 @@ export function repositoryName({
 }
 
 /** Its name, and its folder too when only that is followed or imported, which tells two rows of one repository apart. */
-export function repositoryNameWithFolder(repository: SkillRepository): string {
+export function repositoryNameWithFolder(
+  repository: SkillRepositoryPlace,
+): string {
   return [repositoryName(repository), repository.subpath]
     .filter((part) => part !== "")
     .join("/");
@@ -18,7 +26,7 @@ export function repositoryNameWithFolder(repository: SkillRepository): string {
 /** Its name and folder, and its branch where another of `repositories` has them on a different one: for a button or a sentence with no row beside it to say which. */
 export function repositoryNameAmong(
   repositories: readonly SkillRepository[],
-  repository: SkillRepository,
+  repository: SkillRepositoryPlace,
 ): string {
   const name = repositoryNameWithFolder(repository);
   return repositories.some(
@@ -29,12 +37,29 @@ export function repositoryNameAmong(
     : name;
 }
 
+/**
+ * What tells a followed repository, or one about to be, apart from the others
+ * followed: its folder is named only where another of the same repository is
+ * among them, and its branch only where they have the same folder too.
+ */
+export function followedRepositoryName(
+  repositories: readonly SkillRepository[],
+  repository: SkillRepositoryPlace,
+): string {
+  const others = repositories.filter(
+    (other) =>
+      other.follow !== null &&
+      repositoryName(other) === repositoryName(repository) &&
+      (other.ref !== repository.ref || other.subpath !== repository.subpath),
+  );
+  return others.length === 0
+    ? repositoryName(repository)
+    : repositoryNameAmong(others, repository);
+}
+
 /** Whether the environment follows this branch, and this folder in it. */
 export function isFollowed(
-  source: Pick<
-    SkillRepository,
-    "owner" | "repo" | "refKind" | "ref" | "subpath"
-  >,
+  source: SkillRepositoryPlace,
   repositories: readonly SkillRepository[],
 ): boolean {
   return (
@@ -65,7 +90,7 @@ export function repositoryLink({
 }
 
 /** Its branch or its tag; the commit it was taken at in short. */
-export function repositoryRef({ refKind, ref }: SkillRepository): string {
+export function repositoryRef({ refKind, ref }: SkillRepositoryPlace): string {
   return refKind === "pinned" && /^[0-9a-f]{40}$/i.test(ref)
     ? ref.slice(0, 7)
     : ref;
