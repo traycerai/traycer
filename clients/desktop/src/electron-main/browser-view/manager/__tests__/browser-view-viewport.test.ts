@@ -936,6 +936,7 @@ describe("BrowserViewViewport", () => {
     };
     let throttling = true;
     const hostWindow: BackgroundRenderingTarget = {
+      isDestroyed: () => false,
       getBackgroundThrottling: () => throttling,
       setBackgroundThrottling: (allowed) => {
         throttling = allowed;
@@ -981,6 +982,7 @@ describe("BrowserViewViewport", () => {
     };
     let throttling = true;
     const hostWindow: BackgroundRenderingTarget = {
+      isDestroyed: () => false,
       getBackgroundThrottling: () => throttling,
       setBackgroundThrottling: (allowed) => {
         throttling = allowed;
