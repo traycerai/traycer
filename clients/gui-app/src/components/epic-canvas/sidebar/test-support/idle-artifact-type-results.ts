@@ -1,0 +1,18 @@
+import type { ArtifactTypeResults } from "../use-artifact-type-results";
+
+/**
+ * The Type results of a task with no kind chosen. For a suite that mounts the
+ * search box with its host reads stubbed and has no Type behavior to cover: one
+ * object, so the box sees the same answer every render.
+ */
+export const IDLE_ARTIFACT_TYPE_RESULTS: ArtifactTypeResults = {
+  state: "idle",
+  results: [],
+  isFetching: false,
+  hasPreviousPage: false,
+  previousPageLabel: "Previous",
+  hasNextPage: false,
+  previousPage: () => undefined,
+  nextPage: () => undefined,
+  retry: () => undefined,
+};

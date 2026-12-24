@@ -1,10 +1,14 @@
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { MediaArtifactContent } from "./media-artifact-content";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MAX_ASSET_BYTES } from "@traycer/protocol/host/asset-stream-schemas";
-import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { EpicIndexLocalObjectRef } from "@traycer/protocol/host/epic/index-subscribe";
 import type { IFileSaveHost } from "@traycer-clients/shared/platform/runner-host";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,13 +22,13 @@ import { useBlobObjectUrl } from "@/hooks/files/use-blob-object-url";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useFileSaveHost } from "@/hooks/files/use-file-save-host";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import {
   canDownloadToDevice,
-  downloadBlobToDevice,
+  downloadBlobToDeviceWithAdmission,
   hasSeparateDownloadRoute,
-  saveBlobToDisk,
+  saveBlobToDiskWithAdmission,
+  type SaveAdmission,
 } from "@/lib/files/save-blob-to-disk";
 import {
   artifactFileViewer,
@@ -36,6 +40,10 @@ import {
 } from "@/lib/files/read-artifact-blob";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
+import {
+  objectAccess,
+  type ArtifactObjectGuard,
+} from "@/lib/sandbox/artifact-serving/artifact-object-guard";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving/artifact-server";
 
 function isTooLargeForPreview(
@@ -58,7 +66,7 @@ function isTooLargeForPreview(
  * The host lists a file whose contents have not arrived as an empty one of no
  * known type that is still to be sent.
  */
-function contentsNotArrived(object: ArtifactObjectRef): boolean {
+function contentsNotArrived(object: EpicIndexLocalObjectRef): boolean {
   return (
     object.byteLength === 0 &&
     object.status === "queued" &&
@@ -109,13 +117,39 @@ function FileArtifactStatusFallback(props: {
   );
 }
 
+/**
+ * Whether a file's preview is read now: one it has a viewer for, small
+ * enough, and not refused by its guard for now. A refused preview is read
+ * again once the object may be read, rather than staying failed.
+ */
+function readsPreview(
+  kind: ArtifactFileViewer | null,
+  mediaKind: "audio" | "video" | null,
+  tooLargeForPreview: boolean,
+  access: "send" | "wait" | "refused",
+): boolean {
+  return (
+    kind !== null &&
+    mediaKind === null &&
+    !tooLargeForPreview &&
+    access !== "refused"
+  );
+}
+
 export function FileArtifactViewer(props: {
   readonly scrollInstanceId?: string;
   readonly epicId: string;
   readonly hostId: string;
   readonly name: string;
-  readonly object: ArtifactObjectRef;
+  /** An `unknown` status reads like any unpublished object: from the host. */
+  readonly object: EpicIndexLocalObjectRef;
   readonly readSpan: ArtifactReadSpan;
+  /**
+   * What the file's reads and its own address requests are held to, `null`
+   * for the tile's own host. Bytes read under another scope are not served
+   * from cache.
+   */
+  readonly guard: ArtifactObjectGuard | null;
   /** Shown first among the file's actions, in whichever toolbar it has. */
   readonly toolbarControls: ReactNode;
 }) {
@@ -155,7 +189,12 @@ export function FileArtifactViewer(props: {
   const fullBlobOptions = queryOptions({
     queryKey: [
       ...hostQueryKeys.methodScope(props.hostId, "epic.readArtifactObject"),
-      { epicId: props.epicId, content, want: "blob" },
+      {
+        epicId: props.epicId,
+        content,
+        want: "blob",
+        readScope: props.guard?.scope ?? null,
+      },
       viewerUserId,
     ],
     queryFn: fullBlobQueryFn,
@@ -164,6 +203,7 @@ export function FileArtifactViewer(props: {
     gcTime: 60_000,
     retry: false,
   });
+  const access = objectAccess(props.guard, object.sha256);
   const query = useQuery(
     queryOptions({
       queryKey:
@@ -172,20 +212,60 @@ export function FileArtifactViewer(props: {
           : fullBlobOptions.queryKey,
       queryFn: previewQueryFn,
       meta: stampHostRpcMethod(undefined, "epic.readArtifactObject"),
-      enabled: kind !== null && mediaKind === null && !tooLargeForPreview,
+      enabled: readsPreview(kind, mediaKind, tooLargeForPreview, access),
       staleTime: Infinity,
       gcTime: 60_000,
       retry: false,
     }),
   );
+  const lifetime = useViewerLifetime();
+  // Under a guard, a press reads the whole file through its own tile's
+  // reader, never joining a read another press started: that press's tile
+  // may have closed, ending its reader's reads with it. The read ends with
+  // this viewer, letting go of what it holds while it waits, such as the
+  // pin's answer. What is read is kept for the next press in the full file's
+  // own entry, which lets it go a minute after its last use.
+  const readWholeFile = async (): Promise<Blob> => {
+    if (props.guard === null) return queryClient.fetchQuery(fullBlobOptions);
+    const kept = queryClient.getQueryData(fullBlobOptions.queryKey);
+    if (kept !== undefined) return kept;
+    const blob = await readArtifactBlob(
+      content,
+      props.readSpan,
+      lifetime.current ?? AbortSignal.abort(),
+    );
+    queryClient
+      .getQueryCache()
+      .build(queryClient, queryClient.defaultQueryOptions(fullBlobOptions));
+    queryClient.setQueryData(fullBlobOptions.queryKey, blob);
+    return blob;
+  };
   const cloudDownload = useCloudDownload({
     hostId: props.hostId,
     epicId: props.epicId,
     object,
     name,
     fileSave,
-    viewerUserId,
+    guard: props.guard,
   });
+  // A guarded press ends with its viewer: what it gets is handed on, up to
+  // the shell's own save, only while the viewer is open and the press's
+  // answer still holds the object. An unguarded one saves as it always has.
+  const startPress = (): {
+    readonly signal: AbortSignal;
+    readonly admission: SaveAdmission | null;
+  } => {
+    const { guard } = props;
+    if (guard === null)
+      return { signal: new AbortController().signal, admission: null };
+    const signal = lifetime.current ?? AbortSignal.abort();
+    const check = (): void => {
+      signal.throwIfAborted();
+      if (!guard.holds(object.sha256))
+        throw new Error("The file's answer has ended");
+    };
+    return { signal, admission: { signal, check } };
+  };
   const save = async (route: "download" | "share"): Promise<void> => {
     if (
       ((route === "download" && cloudDownload !== null) ||
@@ -195,22 +275,23 @@ export function FileArtifactViewer(props: {
       return;
     setSaving(true);
     setSaveError(null);
+    const press = startPress();
     try {
-      if (
-        route === "download" &&
-        cloudDownload !== null &&
-        (await cloudDownload())
-      )
-        return;
+      if (route === "download" && cloudDownload !== null) {
+        const routed = await cloudDownload(press.signal);
+        if (routed !== "bytes") return;
+      }
       const blob =
         query.data?.size === object.byteLength
           ? query.data
-          : await queryClient.fetchQuery(fullBlobOptions);
-      await (route === "download" ? downloadBlobToDevice : saveBlobToDisk)(
-        blob,
-        name,
-        fileSave,
-      );
+          : await readWholeFile();
+      // Bytes, even ones already read, are not saved once what the press
+      // was for has ended.
+      await (
+        route === "download"
+          ? downloadBlobToDeviceWithAdmission
+          : saveBlobToDiskWithAdmission
+      )(blob, name, fileSave, press.admission);
     } catch {
       setSaveError("Couldn't save this file. Please retry.");
     } finally {
@@ -259,6 +340,7 @@ export function FileArtifactViewer(props: {
             object={object}
             kind={mediaKind}
             readSpan={props.readSpan}
+            guard={props.guard}
           />
         </>
       )}
@@ -277,7 +359,12 @@ export function FileArtifactViewer(props: {
           <FileArtifactStatusFallback
             name={name}
             actions={actions}
-            isError={query.isError || notArrived}
+            isError={fallbackShowsError(
+              query.isError,
+              notArrived,
+              access,
+              query.data !== undefined,
+            )}
             tooLargeForPreview={tooLargeForPreview}
             kind={kind}
             onRetry={() => {
@@ -289,6 +376,30 @@ export function FileArtifactViewer(props: {
         ))}
     </div>
   );
+}
+
+/**
+ * Whether the fallback shows the file as failed: its read failed, its
+ * contents never arrived, or its answer refuses it with nothing read.
+ */
+function fallbackShowsError(
+  readFailed: boolean,
+  notArrived: boolean,
+  access: "send" | "wait" | "refused",
+  hasBytes: boolean,
+): boolean {
+  return readFailed || notArrived || (access === "refused" && !hasBytes);
+}
+
+/** A signal that ends when the viewer unmounts; `null` before it mounts. */
+function useViewerLifetime(): { readonly current: AbortSignal | null } {
+  const lifetime = useRef<AbortSignal | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller.signal;
+    return () => controller.abort();
+  }, []);
+  return lifetime;
 }
 
 /**
@@ -321,11 +432,17 @@ export function FileArtifactActions(props: { readonly children: ReactNode }) {
 }
 
 /**
+ * How a press's Download from the cloud ended: `bytes` when the host minted
+ * no URL under the press's own answer, or that answer no longer names the
+ * object, and the caller reads the bytes through the host as before.
+ */
+type CloudDownloadOutcome = "downloaded" | "bytes" | "cancelled";
+
+/**
  * Download of a published file on another machine's host: the shell pulls it
  * straight from the cloud, network to disk, instead of this process reading
  * every span over the relay into memory first, which a large recording does
- * not survive. Resolves `false` when the host minted no URL, and the caller
- * reads the bytes through the host as before.
+ * not survive. `cancelled` once `signal` aborts.
  *
  * `null` where there is nothing to gain: a shell with no native URL
  * download, a file not in the cloud yet, or this machine's own host, which
@@ -334,45 +451,100 @@ export function FileArtifactActions(props: { readonly children: ReactNode }) {
 function useCloudDownload(input: {
   readonly hostId: string;
   readonly epicId: string;
-  readonly object: ArtifactObjectRef;
+  readonly object: EpicIndexLocalObjectRef;
   readonly name: string;
   readonly fileSave: IFileSaveHost | null;
-  readonly viewerUserId: string;
-}): (() => Promise<boolean>) | null {
-  const client = useHostClientForHostId(input.hostId);
+  readonly guard: ArtifactObjectGuard | null;
+}): ((signal: AbortSignal) => Promise<CloudDownloadOutcome>) | null {
+  const { guard, epicId } = input;
+  const { sha256 } = input.object;
+  const hostClient = useHostClientForHostId(input.hostId);
   const localHostId = useReactiveLocalHostId();
-  const url = useHostQuery({
-    client,
-    method: "epic.readArtifactObject",
-    params: {
-      epicId: input.epicId,
-      sha256: input.object.sha256,
-      want: { kind: "url" },
-    },
-    cacheKeyIdentity: [input.viewerUserId],
-    // Read only when Download is pressed: a signed URL is short-lived.
-    options: { enabled: false, staleTime: 0 },
-  });
+  const client = guard?.client ?? hostClient;
   const downloadUrl = input.fileSave?.downloadUrl ?? null;
   if (
+    client === null ||
     downloadUrl === null ||
     input.object.status !== "published" ||
     input.hostId === localHostId
   )
     return null;
-  return async () => {
-    const minted = await url.refetch();
-    // A host that cannot mint a URL may still read the bytes, so the press
-    // falls through to the byte read; a failed refetch keeps an earlier
-    // press's URL in `data`, which must not be reused.
-    if (minted.isError || minted.data?.kind !== "url") return false;
-    await downloadUrl({
-      url: minted.data.url,
-      name: input.name,
-      type: input.object.mediaType,
-    });
-    return true;
+  // Under a guard, an address is asked for only on the press's own answer
+  // naming the object.
+  const mayAsk = (): boolean => guard === null || guard.maySend(sha256);
+  const object = { epicId, sha256 };
+  // Each address is asked for afresh, for this press: a short-lived URL is
+  // never taken from a cache or from another press's request.
+  return async (signal) => {
+    // The host may hold a request together with another viewer's identical
+    // one, sent only if that viewer's answer allows it, and withdraw both. A
+    // press its own answer still allows asks once more; only once, so a host
+    // that keeps withdrawing it leaves the press to read the bytes.
+    let rejoins = 1;
+    // Read afresh after every await: the press ends with its viewer, which
+    // may close at any of them.
+    const ended = (): boolean => signal.aborted;
+    for (;;) {
+      // A press made, or withdrawn, while its answer is still to come takes
+      // its route on that answer: never the bytes in its place, which would
+      // read a whole recording into memory.
+      const answered = await guard?.awaitAnswer(sha256, signal);
+      if (ended()) return "cancelled";
+      const access = objectAccess(guard, sha256);
+      // Another wait may open before the press resumes on the answer that
+      // ended this one: that answer is awaited too. Each turn rests on an
+      // answer that came, so a wait that ended without one ends the loop.
+      if (access === "wait" && answered === true) continue;
+      if (access !== "send") return "bytes";
+      const minted = await requestAddress(client, object, mayAsk);
+      if (ended()) return "cancelled";
+      // Withdrawn, or answered, while the answer moved to one still to come:
+      // asked again, afresh, once it comes.
+      if (guard?.waits(sha256) === true) continue;
+      if (minted === UNSENT && rejoins > 0 && mayAsk()) {
+        rejoins -= 1;
+        continue;
+      }
+      // The host may answer this request together with another viewer's
+      // identical one, sent under that viewer's answer: the address is
+      // handed on only while this press's own answer still names the object.
+      if (minted === UNSENT || minted === null || !mayAsk()) return "bytes";
+      await downloadUrl({
+        url: minted,
+        name: input.name,
+        type: input.object.mediaType,
+      });
+      return "downloaded";
+    }
   };
+}
+
+/** An address request withdrawn before it was sent. */
+const UNSENT: unique symbol = Symbol("unsent");
+
+async function requestAddress(
+  client: HostClient<HostRpcRegistry>,
+  object: { readonly epicId: string; readonly sha256: string },
+  mayAsk: () => boolean,
+): Promise<string | null | typeof UNSENT> {
+  try {
+    const answer = await client.requestWithOptions(
+      "epic.readArtifactObject",
+      { epicId: object.epicId, sha256: object.sha256, want: { kind: "url" } },
+      {
+        signal: undefined,
+        dispatchSignal: guardHostDispatch(new AbortController().signal, mayAsk),
+        responseTimeoutMs: null,
+        requiredHostMethodVersion: null,
+        idempotencyKey: null,
+      },
+    );
+    return answer.kind === "url" ? answer.url : null;
+  } catch (error) {
+    return error instanceof HostRequestAbortedError && !error.mayHaveDispatched
+      ? UNSENT
+      : null;
+  }
 }
 
 function FileContent(props: {

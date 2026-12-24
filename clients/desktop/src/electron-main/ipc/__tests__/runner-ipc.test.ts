@@ -9714,6 +9714,7 @@ describe("RunnerIpcBridge: sandbox artifact IPC", () => {
         offset: 0,
         totalBytes: 10,
         mediaType: "text/html",
+        representationId: "a".repeat(64),
       }),
     );
 
@@ -9721,6 +9722,108 @@ describe("RunnerIpcBridge: sandbox artifact IPC", () => {
     expect(response.status).toBe(200);
     bridge.dispose();
   });
+
+  it.each([
+    ["a negative offset", { offset: -1 }],
+    ["bytes that are not binary", { bytes: "not bytes" }],
+    ["a total that is not an integer", { totalBytes: 1.5 }],
+  ])(
+    "respond: a continuation answered with no identity and %s settles the body at once, without waiting out the request timeout",
+    async (_label, malformed) => {
+      vi.useFakeTimers();
+      try {
+        const mod = await import("../register-runner-ipc");
+        const registry = new FakeWindowRegistry();
+        const windowA = buildWindow();
+        registry.add("window-a", 101, windowA);
+        const bridge = new mod.RunnerIpcBridge({
+          host: new FakeHost(),
+          hostController: new FakeHostController(),
+          authnBaseUrl: "http://localhost:5005",
+          authRedirectUri: null,
+          tray: null,
+          zoomController: undefined,
+          authTokenStore: undefined,
+          windowRegistry: registry,
+          ownership: new EpicWindowOwnership(null),
+          perWindowState: new PerWindowState(null),
+          authSession: new DesktopAuthSession(),
+          quitState: undefined,
+        });
+        bridge.install();
+        const { register, respond } = sandboxArtifactHandlers();
+        await Promise.resolve(register(sender(101), "mount1"));
+        const spanBytes = 512 * 1024;
+        const totalBytes = spanBytes + 100;
+        // The continuation's request is awaited where it is sent, not by
+        // draining timer ticks; the timeout clock stays held throughout.
+        let continuationId: (requestId: string) => void = () => undefined;
+        const continuationSent = new Promise<string>((resolve) => {
+          continuationId = resolve;
+        });
+        const sendToWindow = windowA.webContents.send.bind(windowA.webContents);
+        let requestsSent = 0;
+        vi.spyOn(windowA.webContents, "send").mockImplementation(
+          (channel, ...args) => {
+            sendToWindow(channel, ...args);
+            const [payload] = args;
+            if (
+              channel === RunnerHostEvent.sandboxArtifactRequest &&
+              typeof payload === "object" &&
+              payload !== null &&
+              "requestId" in payload &&
+              typeof payload.requestId === "string"
+            ) {
+              requestsSent += 1;
+              if (requestsSent === 2) continuationId(payload.requestId);
+            }
+          },
+        );
+
+        const pending = bridge.sandboxArtifacts.fetch(
+          new Request("traycer-sandbox://artifact-report--mount1/report.html"),
+        );
+        await Promise.resolve(
+          respond(sender(101), {
+            requestId: sandboxArtifactRequestIdSentTo(windowA),
+            kind: "bytes",
+            bytes: new Uint8Array(spanBytes),
+            offset: 0,
+            totalBytes,
+            mediaType: "text/html",
+            representationId: "a".repeat(64),
+          }),
+        );
+        const response = await pending;
+        expect(response.status).toBe(200);
+        const reader = response.body?.getReader();
+        if (reader === undefined) throw new Error("no body reader");
+        await reader.read();
+        const continuation = reader.read();
+        const continuationRequestId = await continuationSent;
+
+        await Promise.resolve(
+          respond(sender(101), {
+            requestId: continuationRequestId,
+            kind: "bytes",
+            bytes: new Uint8Array(100),
+            offset: spanBytes,
+            totalBytes,
+            mediaType: "text/html",
+            ...malformed,
+          }),
+        );
+
+        // No timer was advanced: the owner's reply alone settled the span.
+        await expect(continuation).rejects.toThrow(
+          "Artifact stream unavailable",
+        );
+        bridge.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("unregister no-ops for a sender that does not own the mount, removes it for the owner", async () => {
     const mod = await import("../register-runner-ipc");
@@ -9793,6 +9896,7 @@ describe("RunnerIpcBridge: sandbox artifact IPC", () => {
         offset: 0,
         totalBytes: 999,
         mediaType: "text/html",
+        representationId: "a".repeat(64),
       }),
     );
 
@@ -9804,6 +9908,7 @@ describe("RunnerIpcBridge: sandbox artifact IPC", () => {
         offset: 0,
         totalBytes: 10,
         mediaType: "text/html",
+        representationId: "a".repeat(64),
       }),
     );
 
@@ -10052,6 +10157,7 @@ describe("RunnerIpcBridge: sandbox artifact IPC", () => {
             offset: 0,
             totalBytes: 10,
             mediaType: "text/html",
+            representationId: "a".repeat(64),
           },
           "window-a",
         ),
@@ -10086,6 +10192,7 @@ describe("RunnerIpcBridge: sandbox artifact IPC", () => {
             offset: 0,
             totalBytes: 10,
             mediaType: "text/html",
+            representationId: "a".repeat(64),
           },
           "window-a",
         ),

@@ -130,7 +130,10 @@ it("logs the first task and chat frames once and ignores a superseded subscripti
     kind: "stream/open",
     open: {
       method: "epic.state.subscribe",
-      params: { epicId: IDS.epicId, resume: null },
+      params: {
+        state1: { epicId: IDS.epicId, resume: null },
+        state2: { epicId: IDS.epicId, resume: null },
+      },
       streamId: 1,
       withParamsProvider: true,
     },
@@ -433,7 +436,10 @@ it("drops an uninstalled worker's frame and fatal close before its successor is 
       open: {
         streamId,
         method: "epic.state.subscribe",
-        params: { epicId: IDS.epicId, resume: null },
+        params: {
+          state1: { epicId: IDS.epicId, resume: null },
+          state2: { epicId: IDS.epicId, resume: null },
+        },
         withParamsProvider: true,
       },
     });
@@ -795,7 +801,10 @@ describe("streams issued before the selection microtask", () => {
       open: {
         streamId: 1,
         method: "epic.state.subscribe",
-        params: { epicId: IDS.epicId, resume: null },
+        params: {
+          state1: { epicId: IDS.epicId, resume: null },
+          state2: { epicId: IDS.epicId, resume: null },
+        },
         withParamsProvider: true,
       },
     });

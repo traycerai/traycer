@@ -1,6 +1,8 @@
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { createElement } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createAppQueryClient } from "@/lib/query-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -325,6 +327,7 @@ function chat(
     id,
     title,
     parentId,
+    parentKind: parentId === null ? "none" : "chat",
     createdAt: 0,
     updatedAt: 0,
     userId: null,
@@ -1051,8 +1054,11 @@ describe("rendered Open palette on a cold pool", () => {
 function renderItems(
   hook: (ctx: CommandContext) => ReadonlyArray<CommandItem>,
 ): ReadonlyArray<CommandItem> {
-  return renderHook<ReadonlyArray<CommandItem>, unknown>(() => hook(CTX)).result
-    .current;
+  const queryClient = createAppQueryClient();
+  return renderHook<ReadonlyArray<CommandItem>, unknown>(() => hook(CTX), {
+    wrapper: ({ children }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children),
+  }).result.current;
 }
 
 const poolServingWitness: RetainingChatServingWitness = {
@@ -2065,9 +2071,40 @@ describe("Workers opener sub-page", () => {
     expect(itemOf(items, "open:chats:w-named").label).toBe("Named");
   });
 
+  it("lists a teammate's unlabelled chat whose parent kind nothing states as a plain chat in Workers, and in no Bots or Threads list", () => {
+    activeEpicProjectionMock.current = projectionOf(
+      [localChat("host-bot", { title: "Host bot" })],
+      EMPTY_PROJECTION.artifacts,
+    );
+    cloudChatsMock.current = [
+      cloudChat({
+        chatId: "legacy-under-unknown",
+        ownerUserId: "collaborator-1",
+        ownerHostId: "default-host",
+        title: "Their older chat",
+        publishedAt: 1,
+        parentChatId: "parent-not-held",
+      }),
+    ];
+    const rowId = "open:chats:cloud:collaborator-1:legacy-under-unknown";
+
+    const workers = renderItems(useAgentsOpenerItems);
+
+    expect(chatMeta(workers, rowId)).toMatchObject({ kind: "legacy-chat" });
+    expect(itemOf(workers, rowId).label).toBe("Their older chat");
+    expect(idsOf(renderItems(useBotsOpenerItems))).not.toContain(rowId);
+    expect(idsOf(renderItems(useThreadsOpenerItems))).not.toContain(rowId);
+  });
+
   it("keeps an artifact's chat in Workers as an untitled legacy chat, without renaming its tile", () => {
     activeEpicProjectionMock.current = projectionOf(
-      [localChat("artifact-chat", { title: "", parentId: "s1" })],
+      [
+        localChat("artifact-chat", {
+          title: "",
+          parentId: "s1",
+          parentKind: "artifact",
+        }),
+      ],
       FAKE_PROJECTION.artifacts,
     );
     const items = renderItems(useAgentsOpenerItems);

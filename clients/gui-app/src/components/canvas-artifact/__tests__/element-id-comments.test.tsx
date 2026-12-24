@@ -38,6 +38,7 @@ import {
   type SentCreate,
 } from "@/lib/comments/__tests__/pending-comment-test-support";
 import { clearCommentEditorRegistryForTests } from "@/lib/comments/comment-editor-registry";
+import { queryClient } from "@/lib/query-client";
 import {
   composerEditorAt,
   createDeferred,
@@ -1126,5 +1127,57 @@ describe("a refused first save", () => {
     expect(
       useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.selectAgain,
     ).toBe(true);
+  });
+});
+
+describe("a comment after the board's reader changed", () => {
+  /** Loads the board again through a new fenced reader, from the same file. */
+  async function readThroughNewReader(boards: LiveBoards): Promise<void> {
+    boards.files.readThroughNewFencedReader();
+    await boards.show(BOARD);
+    await boards.serveReplacement(BOARD);
+  }
+
+  /**
+   * A first comment, made under a fenced reader, inserts an id and keeps the
+   * file's text with it. The board is then shown again, through a new fenced
+   * reader or through the same one. Every read of its text from here is held
+   * until the returned `resolve`, and none of the documents read so far is
+   * left cached, so the next comment's text is either the kept one or read.
+   */
+  async function afterFirstComment(
+    boards: LiveBoards,
+    newReader: boolean,
+  ): Promise<Deferred<void>> {
+    await readThroughNewReader(boards);
+    await boards.comment(BOARD, 1, "first");
+    await boards.until(() => expect(session.sends).toHaveLength(1));
+    await boards.show(BOARD);
+    if (newReader) await readThroughNewReader(boards);
+    const read = createDeferred<void>();
+    boards.files.beforeRead = () => read.promise;
+    queryClient.removeQueries({ queryKey: ["canvas.source"] });
+    return read;
+  }
+
+  it("reads the board through the new reader before it saves, not the text the first comment kept under the old one", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    const read = await afterFirstComment(boards, true);
+
+    await boards.comment(BOARD, 0, "second");
+    await boards.settle();
+    expect(session.sends).toHaveLength(1);
+
+    read.resolve();
+    await boards.until(() => expect(session.sends).toHaveLength(2));
+  });
+
+  it("saves from the text the first comment kept while the board is read through the same reader", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    await afterFirstComment(boards, false);
+
+    await boards.comment(BOARD, 0, "second");
+
+    await boards.until(() => expect(session.sends).toHaveLength(2));
   });
 });

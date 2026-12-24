@@ -1,6 +1,8 @@
-import type {
-  ArtifactReadSpan,
-  ArtifactReadSpanResult,
+import {
+  artifactReadSpanFence,
+  fenceArtifactReadSpan,
+  type ArtifactReadSpan,
+  type ArtifactReadSpanResult,
 } from "./artifact-server";
 
 type Bytes = Extract<ArtifactReadSpanResult, { bytes: Uint8Array }>;
@@ -15,20 +17,26 @@ const MAX_FILE_BYTES = 8 * 1024 * 1024;
 // Tiny files must not turn a byte budget into an unbounded map.
 const MAX_ENTRIES = 1024;
 
-/** Raw content only: composed documents contain a mount's nonce and theme. */
+/**
+ * Raw content only: composed documents contain a mount's nonce and theme.
+ * Over a fenced reader (`fenceArtifactReadSpan`) the cache is fenced the
+ * same way, and a kept reply is handed out only while the fence holds for
+ * its object; otherwise the reader is asked.
+ */
 export function createArtifactByteCache(read: ArtifactReadSpan): {
   readonly readSpan: ArtifactReadSpan;
   readonly clear: () => void;
 } {
   const cached = new Map<string, Bytes>();
   const pending = new Map<string, PendingRead>();
+  const fence = artifactReadSpanFence(read);
   let bytes = 0;
 
   const readSpan: ArtifactReadSpan = async (hash, offset, length, signal) => {
     signal.throwIfAborted();
     const key = `${hash}:${offset}:${length}`;
     const hit = cached.get(key);
-    if (hit !== undefined) {
+    if (hit !== undefined && (fence === null || fence(hash))) {
       cached.delete(key);
       cached.set(key, hit);
       return hit;
@@ -88,7 +96,8 @@ export function createArtifactByteCache(read: ArtifactReadSpan): {
     }
   };
   return {
-    readSpan,
+    readSpan:
+      fence === null ? readSpan : fenceArtifactReadSpan(readSpan, fence),
     clear() {
       cached.clear();
       bytes = 0;

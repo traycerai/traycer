@@ -50,30 +50,16 @@ function tabScopePrefix(tabId: string): string {
   return `${tabId}${SCOPE_SEPARATOR}`;
 }
 
-/**
- * What a panel reopens collapsed nodes for: the active artifact, or the
- * filter. Each is done once per occasion (which artifact, which filter).
- */
-type CollapseResetReason = "active" | "filter";
-
-/** Nodes whose collapse a panel drops, for a reason, on an occasion. */
 interface CollapseReset {
-  readonly reason: CollapseResetReason;
   readonly occasion: string;
   readonly nodeIds: readonly string[];
 }
 
-type CollapseResetOccasions = Readonly<
-  Partial<Record<CollapseResetReason, string>>
->;
-
 interface EpicSidebarExpansionStore {
   readonly userExpandedByScope: Readonly<Record<string, ReadonlySet<string>>>;
   readonly userCollapsedByScope: Readonly<Record<string, ReadonlySet<string>>>;
-  /** The occasion each reason last reset collapses for, per scope. */
-  readonly collapseResetOccasionByScope: Readonly<
-    Record<string, CollapseResetOccasions>
-  >;
+  /** The last active artifact and its path, per scope. */
+  readonly collapseResetOccasionByScope: Readonly<Record<string, string>>;
 
   readonly expand: (
     tabId: string,
@@ -90,13 +76,7 @@ interface EpicSidebarExpansionStore {
     panelId: RootCreatePanelId,
     currentlyExpanded: ReadonlySet<string>,
   ) => void;
-  /**
-   * Drops the person's earlier collapse of these nodes, without expanding
-   * them, so the implicit set (the active artifact's ancestors, a filter's
-   * matches) decides them again. Once per occasion: the same reason and
-   * occasion again, as when the panel remounts, leaves a collapse the person
-   * has made since in place.
-   */
+  /** Drops earlier collapses once when a different artifact or path becomes active. */
   readonly forgetCollapsed: (
     tabId: string,
     panelId: RootCreatePanelId,
@@ -200,18 +180,17 @@ export const useEpicSidebarExpansionStore = create<EpicSidebarExpansionStore>(
       });
     },
 
-    forgetCollapsed: (tabId, panelId, { reason, occasion, nodeIds }) => {
+    forgetCollapsed: (tabId, panelId, { occasion, nodeIds }) => {
       set((state) => {
         const key = scopeKey(tabId, panelId);
-        const occasions = state.collapseResetOccasionByScope[key] ?? {};
-        if (occasions[reason] === occasion) return state;
+        if (state.collapseResetOccasionByScope[key] === occasion) return state;
         const collapsed = state.userCollapsedByScope[key] ?? EMPTY_SET;
         const next = new Set(collapsed);
         for (const nodeId of nodeIds) next.delete(nodeId);
         return {
           collapseResetOccasionByScope: {
             ...state.collapseResetOccasionByScope,
-            [key]: { ...occasions, [reason]: occasion },
+            [key]: occasion,
           },
           ...(next.size === collapsed.size
             ? {}
@@ -235,7 +214,7 @@ export const useEpicSidebarExpansionStore = create<EpicSidebarExpansionStore>(
           targetTabId,
           copySet,
         );
-        // Immutable records, shared as they are.
+        // The occasion strings can be copied directly.
         const collapseResetOccasionByScope = remapTabScopes(
           state.collapseResetOccasionByScope,
           sourceTabId,

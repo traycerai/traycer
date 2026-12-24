@@ -1513,6 +1513,7 @@ function CanvasEditorSurface({
         frameEvents?.onAddError?.(path, error);
       },
       frameEvents: boardEvents,
+      textHistory: store,
       fullscreen: openFullscreen,
       fullscreenPath: activeFullscreen,
       startPlay,
@@ -1784,6 +1785,7 @@ function CanvasEditorSurface({
             }}
           >
             {commentSurfaces.draft}
+            {frameEvents?.renderTextUndo?.(store)}
             <CanvasFullscreen
               path={activeFullscreen}
               snapshot={snapshot}

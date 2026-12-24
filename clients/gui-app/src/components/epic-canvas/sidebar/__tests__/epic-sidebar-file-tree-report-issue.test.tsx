@@ -59,8 +59,8 @@ vi.mock("@/components/epic-canvas/add-node-options", () => ({
   ARTIFACT_PANEL_EXCLUDED_TYPES: [],
 }));
 
-vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-filter-menu", () => ({
-  ArtifactFilterMenu: () => null,
+vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-sort-menu", () => ({
+  ArtifactSortMenu: () => null,
 }));
 
 vi.mock("@/components/epic-canvas/sidebar/epic-terminal-sidebar", () => ({
@@ -252,6 +252,7 @@ vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
 vi.mock("@/stores/epics/canvas/store", () => ({
   findOpenArtifactInTab: () => null,
   useActiveEpicArtifactId: () => null,
+  useActiveEpicArtifactRef: () => null,
   useEpicCanvasStore: (selector: (state: unknown) => unknown) =>
     selector({
       closeCanvasTab: vi.fn(),
@@ -285,12 +286,11 @@ vi.mock("@/lib/layout/rail-view", () => ({
 vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/stores/epics/left-panel-store")>()),
   DEFAULT_LEFT_PANEL_ID: "bots",
-  isArtifactFilterActive: () => false,
   isChatFilterActive: () => false,
   useAcknowledgedRootCreatePending: () => null,
   useActiveLeftPanelId: () => "file-tree",
-  useArtifactFilter: () => ({ statuses: [], kinds: [], read: "all" }),
   useArtifactSort: () => ({ field: "updated", direction: "desc" }),
+  useArtifactTypeFilter: () => [],
   useChatFilter: () => ({ origin: "all", ownership: "all" }),
   useChatSort: () => ({ field: "updated", direction: "desc" }),
   useCommentsPanelRevealed: () => false,
@@ -310,6 +310,7 @@ vi.mock("@/lib/epic-selectors", () => ({
   useChildIds: () => [],
   useEpicActiveAgentIds: () => new Set<string>(),
   useEpicArtifact: () => null,
+  useChatById: () => null,
   useEpicArtifactRecords: () => [],
   useEpicArtifactStatus: () => null,
   useEpicFileArtifactViewer: () => null,
@@ -338,27 +339,6 @@ vi.mock("@/hooks/use-epic-store", () => ({
     selector(fakeEpicStoreState()),
   useMaybeEpicStore: (selector: (state: unknown) => unknown) =>
     selector(fakeEpicStoreState()),
-}));
-
-vi.mock("@/stores/epics/artifact-read-state-store", () => ({
-  isArtifactUnread: () => false,
-  useArtifactReadStateStore: Object.assign(
-    (selector: (state: unknown) => unknown) =>
-      selector({
-        lastSeenByArtifact: {},
-        markRead: vi.fn(),
-        seedAtByEpic: {},
-        seedEpicArtifacts: vi.fn(),
-      }),
-    {
-      getState: () => ({
-        lastSeenByArtifact: {},
-        markRead: vi.fn(),
-        seedAtByEpic: {},
-        seedEpicArtifacts: vi.fn(),
-      }),
-    },
-  ),
 }));
 
 vi.mock("@/stores/settings/settings-store", async (importOriginal) => {

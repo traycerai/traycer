@@ -50,7 +50,8 @@ import {
   chatRecordSummaryStreamV112Schema,
   chatRecordSummaryV113Schema,
   type ChatRecordSummaryStreamV112,
-  type ChatRecordSummaryV18,
+  type ChatRecordSummaryV113,
+  type ChatRecordSummaryV116,
   type ChatRecordWatermark,
 } from "@traycer/protocol/host/epic/chat-records";
 import { epicListChatRecordsV113 } from "@traycer/protocol/host/epic/contracts";
@@ -208,18 +209,20 @@ vi.mock(
   }),
 );
 
-type ChatRow = ChatRecordSummaryV18 & {
+type ChatRow = ChatRecordSummaryV116 & {
   readonly ownerEpoch: ChatRecordWatermark;
 };
 
 function chatRow(overrides: Partial<ChatRow>): ChatRow {
+  const parentChatId = overrides.parentChatId ?? null;
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
     originHostId: HOST_ID,
     title: "",
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId,
+    parentKind: parentChatId === null ? "none" : "chat",
     createdAt: 1,
     updatedAt: 2,
     archived: false,
@@ -235,6 +238,11 @@ function chatRow(overrides: Partial<ChatRow>): ChatRow {
     ownerEpoch: 0,
     ...overrides,
   };
+}
+
+/** What a `@1.13` host's row becomes at `@1.16`: its parent kind is unconfirmed. */
+function upgradedFromV113(row: ChatRecordSummaryV113): ChatRecordSummaryV116 {
+  return { ...row, parentKind: "unconfirmed" };
 }
 
 /** An open-epic session whose lanes are open but have served nothing yet. */
@@ -1192,7 +1200,7 @@ describe("external metadata waits for a revision-confirmable B list", () => {
       kind: "snapshot",
       publicationRedirectRevision: null,
       listStamp: stampA,
-      chats: [h1A],
+      chats: [upgradedFromV113(h1A)],
     });
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.listChatRecords": epicListChatRecordsV113.schemaVersion,
@@ -1285,7 +1293,7 @@ describe("external metadata waits for a revision-confirmable B list", () => {
         kind: "snapshot",
         publicationRedirectRevision: null,
         listStamp: stampBFirst,
-        chats: [h1B5Legacy],
+        chats: [upgradedFromV113(h1B5Legacy)],
       });
       await waitForRecordEvent(() => {
         expect(store.getState().chatSnapshotIncompleteSeq).toBe(1);
@@ -1307,10 +1315,12 @@ describe("external metadata waits for a revision-confirmable B list", () => {
         publicationRedirectRevision: null,
         listStamp: { epoch: "E", revision: 6, touchRevision: 1 },
         chats: [
-          chatRecordSummaryV113Schema.parse({
-            ...h1B,
-            title: "B H1 r6 stream",
-          }),
+          upgradedFromV113(
+            chatRecordSummaryV113Schema.parse({
+              ...h1B,
+              title: "B H1 r6 stream",
+            }),
+          ),
         ],
       });
       repollChatRecords(fixture.queryClient);
@@ -5649,7 +5659,26 @@ describe("an ingest-only chat projection still reconciles mounted writers", () =
     });
     await fixture.handle.flush();
 
+    // The writer's artifact is live in the projection: only a live record
+    // lets a lost writer become writable again.
     fixture.handle.store.setState({
+      artifacts: {
+        byId: {
+          [writerId]: {
+            id: writerId,
+            kind: "spec",
+            title: "Mounted writer",
+            folderName: "mounted-writer",
+            parentId: null,
+            artifactRoomId: writerId,
+            createdAt: 1,
+            updatedAt: 1,
+            status: null,
+            createdManually: true,
+          },
+        },
+        allIds: [writerId],
+      },
       artifactRooms: {
         stateByArtifactId: { [writerId]: "ready" },
         bodySyncingByArtifactId: {},
@@ -5659,7 +5688,7 @@ describe("an ingest-only chat projection still reconciles mounted writers", () =
     const observeMountedBody = fixture.handle.observeMountedBody;
     if (observeMountedBody === undefined)
       throw new Error("expected a mounted-body observer");
-    const releaseBody = observeMountedBody(writerId);
+    const releaseBody = observeMountedBody(writerId, "spec");
 
     const { store } = fixture.handle;
     const notified = vi.fn();

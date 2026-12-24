@@ -29,7 +29,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import type { ChatRecordSummaryV113 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { DeleteChatResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -118,15 +118,17 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 
 function record(
-  overrides: Partial<ChatRecordSummaryV113>,
-): ChatRecordSummaryV113 {
+  overrides: Partial<ChatRecordSummaryV116>,
+): ChatRecordSummaryV116 {
+  const parentChatId = overrides.parentChatId ?? null;
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
     originHostId: HOST_ID,
     title: "",
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId,
+    parentKind: parentChatId === null ? "none" : "chat",
     createdAt: 1,
     updatedAt: 2,
     archived: false,
@@ -216,7 +218,7 @@ interface Fixture {
   readonly targetRedirects: {
     value: Array<{ chatId: string; publicationChatId: string }>;
   };
-  readonly records: ChatRecordSummaryV113[];
+  readonly records: ChatRecordSummaryV116[];
   readonly cloudRows: CloudChatSummary[];
   readonly deleteGate: DeleteGate;
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
@@ -257,7 +259,7 @@ function defaultCloudRows(): CloudChatSummary[] {
 function createFixture(
   overrides: { readonly cloudRows?: readonly CloudChatSummary[] } | undefined,
 ): Fixture {
-  const records: ChatRecordSummaryV113[] = [
+  const records: ChatRecordSummaryV116[] = [
     record({ chatId: "chat-1", title: "Mine" }),
   ];
   const cloudRows: CloudChatSummary[] = [

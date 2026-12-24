@@ -28,6 +28,7 @@
  * paragraph rules out.
  */
 import type * as Y from "yjs";
+import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ArtifactBodyRetention } from "@/stores/epics/open-epic/runtime/worker/artifact-body-lease-bridge";
 
@@ -77,6 +78,12 @@ export async function holdArtifactBody(
    * surface a human may return to passes `"linger"`.
    */
   retention: ArtifactBodyRetention,
+  /**
+   * Gives up the wait for residency when it aborts: the lease is released
+   * then, not once the body arrives, and the hold rejects with its reason.
+   * `null` waits for as long as the body takes.
+   */
+  signal: AbortSignal | null,
 ): Promise<ArtifactBodyHold> {
   const state = handle.store.getState();
   let release: (() => void) | null = null;
@@ -92,7 +99,9 @@ export async function holdArtifactBody(
     // rather than parking the caller.
     const lease = state.acquireResidentArtifactBodyLease(artifactId, retention);
     release = lease.release;
-    await lease.resident;
+    await (signal === null
+      ? lease.resident
+      : untilAborted(lease.resident, signal));
     const fragment = state.getArtifactFragment(artifactId);
     if (fragment === null) throw new ArtifactBodyUnavailableError(artifactId);
     return { fragment, release: onceOnly(release) };
