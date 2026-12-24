@@ -1586,7 +1586,9 @@ function useChatSessionBinding(
             status === "closed" &&
             reason?.kind === "fatalError" &&
             reason.details.retryable !== true;
-          // Before the store hears of it, which would tell the person.
+          // Before the store hears of it, which would tell the person. A
+          // replaced stream reports only its own plain close, so it never ends
+          // the session of the one that replaced it.
           if (
             closedForGood &&
             activeHandle !== null &&
