@@ -104,7 +104,7 @@ import {
 import type { UnsupportedHistoryFilterReason } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import { HistoryTaskRow } from "@/components/epics/history-task-row";
 import { historyItemDisplayTitle } from "@/components/epics/history-item-title";
-import { MobileHistoryList } from "@/components/epics/mobile/mobile-history-list";
+import { MobileHistory } from "@/components/epics/mobile/mobile-history";
 import { useHistoryOpenItem } from "@/components/epics/use-history-open-item";
 import { useOptimisticActivityHistoryItems } from "@/hooks/home/use-optimistic-activity-history-items";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -1469,7 +1469,7 @@ interface HistoryListBodyProps extends EpicsListBodyProps {
    * every `[data-history-row-target]` under this node, so it has to be the
    * element that contains both the preserved-orphan list and the ordinary
    * results - not either `<ul>`. The mobile branch deliberately does not take
-   * it: `MobileHistoryList` owns its own scrolling element for pull-to-refresh
+   * it: the phone list owns its own scrolling element for pull-to-refresh
    * and has no keyboard-row contract to anchor.
    */
   readonly rowsScopeRef: React.RefObject<HTMLDivElement | null>;
@@ -1478,8 +1478,6 @@ interface HistoryListBodyProps extends EpicsListBodyProps {
    * show one. It renders INSIDE `rowsScopeRef`'s node so its hit controls join
    * the arrow traversal in DOM order, after the last task row - which is the
    * whole reason it is threaded down here rather than mounted beside the list.
-   * The mobile branch does not take it, for the same reason it does not take
-   * the scope ref.
    */
   readonly messageHits: HistoryMessageHitsInputs | null;
   readonly onRefresh: () => Promise<unknown>;
@@ -1507,41 +1505,37 @@ function HistoryListBody(props: HistoryListBodyProps): ReactNode {
   });
   if (isMobileViewport && props.variant !== "picker") {
     return (
-      <section
-        className={cn(
-          "mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col px-4 pt-4 md:px-6 md:pt-6",
-          props.className,
-        )}
-      >
-        <HistorySearchInput {...props.searchBox} placement="phone" />
-        <PanelChromeBar leading={null} controls={props.controls} />
-        <MobileHistoryList
-          sort={props.sort}
-          error={props.error}
-          isPending={props.isPending}
-          isFetching={props.isFetching}
-          hasActiveFilters={props.hasActiveFilters}
-          chatHostFilterUnsupported={props.chatHostFilterUnsupported}
-          filterUnsupported={props.filterUnsupported}
-          hostRequiresCloudToList={props.hostRequiresCloudToList}
-          items={props.items}
-          completeness={props.completeness}
-          cloudPagePending={props.cloudPagePending}
-          onRetry={props.onRetry}
-          selectionMode={props.selectionMode}
-          selectedIds={props.selectedIds}
-          onToggleSelection={props.onToggleSelection}
-          onRequestDelete={props.onRequestDelete}
-          onSetPinned={props.onSetPinned}
-          pendingSetPinnedEpicIds={props.pendingSetPinnedEpicIds}
-          hasNextPage={props.hasNextPage}
-          isFetchingNextPage={props.isFetchingNextPage}
-          isBulkSelectionPending={props.isBulkSelectionPending}
-          onLoadMore={props.onLoadMore}
-          onOpenItem={openHistoryItem}
-          onRefresh={props.onRefresh}
-        />
-      </section>
+      <MobileHistory
+        searchBox={props.searchBox}
+        messageHits={props.messageHits}
+        controls={props.controls}
+        // Only the modal has something to close when a task opens.
+        headerPlace={props.onSelectEpic === null ? "page" : "modal"}
+        sort={props.sort}
+        error={props.error}
+        isPending={props.isPending}
+        isFetching={props.isFetching}
+        hasActiveFilters={props.hasActiveFilters}
+        chatHostFilterUnsupported={props.chatHostFilterUnsupported}
+        filterUnsupported={props.filterUnsupported}
+        hostRequiresCloudToList={props.hostRequiresCloudToList}
+        items={props.items}
+        completeness={props.completeness}
+        cloudPagePending={props.cloudPagePending}
+        onRetry={props.onRetry}
+        selectionMode={props.selectionMode}
+        selectedIds={props.selectedIds}
+        onToggleSelection={props.onToggleSelection}
+        onRequestDelete={props.onRequestDelete}
+        onSetPinned={props.onSetPinned}
+        pendingSetPinnedEpicIds={props.pendingSetPinnedEpicIds}
+        hasNextPage={props.hasNextPage}
+        isFetchingNextPage={props.isFetchingNextPage}
+        isBulkSelectionPending={props.isBulkSelectionPending}
+        onLoadMore={props.onLoadMore}
+        onOpenItem={openHistoryItem}
+        onRefresh={props.onRefresh}
+      />
     );
   }
   // Destructured rather than read as `props.rowsScopeRef` in the JSX: the

@@ -701,15 +701,19 @@ describe("History empty and partial lists", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
-  it("keeps the plain line with no button on the phone", async () => {
+  it("undoes the filters on the phone without raising its keyboard", async () => {
     testState.items = [];
     setSearch({ query: "zzz", ownershipScopes: ["mine"] });
     setWindowWidth(PHONE_WIDTH);
     await renderPage();
-
     const empty = await screen.findByTestId("epics-list-filtered-empty");
-    expect(empty.textContent).toBe("No tasks match these filters.");
-    expect(within(empty).queryByRole("button")).toBeNull();
+
+    fireEvent.click(
+      within(empty).getByRole("button", { name: "Clear filters" }),
+    );
+
+    expect(search()).toMatchObject({ query: "zzz", ownershipScopes: [] });
+    expect(document.activeElement).not.toBe(searchBox());
   });
 
   it("keeps the plain line with no button in the picker", async () => {

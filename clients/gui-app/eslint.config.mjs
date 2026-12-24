@@ -3311,6 +3311,17 @@ export default tseslint.config(
     },
   },
   {
+    // The phone's History is all touch targets, and each is a REAL 44px at
+    // every root font size: at the default 15px, `min-h-11` measures 41.25px.
+    files: ["src/components/epics/mobile/*.tsx"],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        { allow: [...sanctionedArbitraryValues, "*-[44px]", "*-[44px]!"] },
+      ],
+    },
+  },
+  {
     // The bots view's jump-back arrow is a REAL 44px circle under a finger:
     // at the default 15px root a rem-based `size-11` measures 41.25px.
     files: ["src/components/chat/scroll-to-end-pill.tsx"],

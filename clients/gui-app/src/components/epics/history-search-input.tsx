@@ -16,13 +16,12 @@ import { cn } from "@/lib/utils";
 
 /**
  * Where the box stands. `results` is History's own, which searches tasks and
- * messages; `phone` and `picker` search tasks.
+ * messages; `picker` searches tasks.
  */
-type HistorySearchPlacement = "results" | "phone" | "picker";
+type HistorySearchPlacement = "results" | "picker";
 
 const PLACEMENT_CLASS: Readonly<Record<HistorySearchPlacement, string>> = {
   results: "flex-1",
-  phone: "px-2 pb-3",
   picker: "flex-1 sm:max-w-sm",
 };
 

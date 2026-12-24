@@ -1,8 +1,8 @@
-import { HistoryOrganizationDropdown } from "@/components/organization/task-organization-menu";
-import { OrganizationMetadata } from "@/components/organization/organization-metadata";
 import {
   memo,
   useCallback,
+  useState,
+  type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -14,67 +14,60 @@ import {
 } from "@/components/epics/history-row-deleting-attributes";
 import { HistoryRowDeletingIndicator } from "@/components/epics/history-row-deleting-indicator";
 import { useIsEpicDeleteInFlight } from "@/hooks/epic/use-epic-batch-delete-mutation";
-import { Check, Pencil, Pin, PinOff, Trash2 } from "lucide-react";
+import { Check } from "lucide-react";
 import {
   canDeleteHistoryItem,
   canEditHistoryItemTitle,
+  historyRowTimeMs,
   type HistoryItem,
+  type HistorySortOption,
 } from "@/components/home/data/home-page.data";
 import { HistoryRowLeadingIcon } from "@/components/epics/epics-list-shared";
 import {
   historyRowProvenance,
   historyRowProvenanceLabel,
-  type HistoryRowProvenance,
 } from "@/components/epics/history-row-provenance";
 import {
-  historyPinControlLabel,
   historyPinUnavailableReason,
-  historyPinUnavailableTooltip,
   type HistoryPinUnavailableReason,
 } from "@/components/epics/history-pin-availability";
 import { historyItemDisplayTitle } from "@/components/epics/history-item-title";
 import {
+  historyRepoName,
+  historyRowLabel,
+  historySearchMatch,
+  splitAtMatch,
+  type HistorySearchMatch,
+} from "@/components/epics/history-row-facts";
+import { MobileHistoryRowMenu } from "@/components/epics/mobile/mobile-history-row-menu";
+import { MobileHistoryRowTray } from "@/components/epics/mobile/mobile-history-row-tray";
+import { OrganizationDot } from "@/components/organization/organization-metadata";
+import {
+  useOrganization,
+  useTaskOrganization,
+} from "@/hooks/organization/organization-context";
+import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
-  TRAY_ACTION_PX,
   useRowSwipeTray,
+  type RowSwipeTray,
 } from "@/components/epics/mobile/use-row-swipe-tray";
 import { useLongPress } from "@/hooks/ui/use-long-press";
 import { useHistoryTitleRename } from "@/components/epics/history-title-rename";
 import { useHistoryRowLocalHomePinSupported } from "@/hooks/epic/use-epic-pin-local-home-support";
 import type { InlineRenameInputProps } from "@/hooks/ui/use-inline-rename";
+import { useCompactRelativeTime } from "@/lib/relative-time";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { cn } from "@/lib/utils";
 
-/**
- * How long the row takes to settle back to - or out to - its resting offset
- * once the finger is gone. Matches the shell drawer's settle so the two
- * horizontal motions in the app read as the same material.
- *
- * A class rather than an inline style, and that is load-bearing: `press-scrim`
- * lands its tint by zeroing `transition-duration` under `:active`, and an
- * inline duration would outrank it and stretch the press tint over the settle.
- */
-const SETTLE_CLASS = "transition-transform duration-220";
-
-type TrayActionKind = "pin" | "rename" | "delete";
-
-interface TrayAction {
-  readonly kind: TrayActionKind;
-  readonly label: string;
-  readonly icon: ReactNode;
-  readonly destructive: boolean;
-  readonly unavailableReason: HistoryPinUnavailableReason | null;
-  readonly disabled?: boolean;
-  readonly run: () => void;
-}
-
 export interface MobileHistoryRowProps {
   readonly item: HistoryItem;
-  readonly timeLabel: string;
+  readonly sort: HistorySortOption;
+  /** What History is filtered and searched by, which the row points out. */
+  readonly filteredLabels: ReadonlyArray<string>;
+  readonly query: string;
   readonly selectionMode: boolean;
   readonly isSelected: boolean;
   readonly isTrayOpen: boolean;
@@ -87,14 +80,13 @@ export interface MobileHistoryRowProps {
 }
 
 /**
- * One task in the phone list: title, when it was last touched, and nothing
- * else at rest.
+ * One task in the phone list: its title over its label, repository and whether
+ * it is shared, with its time at the end.
  *
  * The row carries three touch gestures and they are deliberately layered so
- * only one can ever win. A tap opens the task. A swipe left reveals the action
- * tray - never committing on its own, because delete lives in there. A
- * press-and-hold enters selection mode, the same mode the toolbar's Select
- * button opens, with this row already checked.
+ * only one can ever win. A tap opens the task. A swipe left uncovers More and
+ * Delete - never acting on its own. A press-and-hold enters selection mode
+ * with this row already checked.
  *
  * The recognizers cancel each other rather than vote: the swipe cancels a
  * pending hold the moment it declares an axis, and either one having fired
@@ -118,31 +110,8 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
   } = props;
 
   const displayTitle = historyItemDisplayTitle(item);
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
-  // The same verdict the pin gate below already reads, now also asked of
-  // delete: the tray's delete dispatches the same cloud-backed
-  // `epic.batchDelete` the desktop row does, so the two surfaces admit on one
-  // rule or the class survives at whichever of them was left out.
-  // And refused while its own deletion is still in flight: the confirm closes
-  // at kickoff, so this row is back on screen before the host has answered.
-  // The row then shows the delete in progress and neither opens nor offers
-  // its tray, exactly as the desktop row does.
-  const isDeleteInFlight = useIsEpicDeleteInFlight(item.epicId);
-  const canDelete =
-    canDeleteHistoryItem(item, cloudAuthorized) && !isDeleteInFlight;
-  // Also what the organization control edits under, so a task being deleted
-  // offers neither.
-  const canRename =
-    canEditHistoryItemTitle(item, cloudAuthorized) && !isDeleteInFlight;
-  const localHomePinSupported = useHistoryRowLocalHomePinSupported(item);
-  const pinUnavailableReason = historyPinUnavailableReason(
-    item,
-    cloudAuthorized,
-    localHomePinSupported,
-  );
-  const isPhase = item.taskType === "phase";
+  const actions = useRowActions(item, selectionMode);
+  const { canDelete, isDeleteInFlight } = actions;
   const linkTabId = useEpicCanvasStore(
     (s) => s.resolveTabIdForEpic(item.epicId) ?? item.epicId,
   );
@@ -152,7 +121,7 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
     startEditing: startRenaming,
     inputProps: renameInputProps,
     titleBusy,
-  } = useHistoryTitleRename(item, canRename);
+  } = useHistoryTitleRename(item, actions.canRename);
 
   const setTrayOpen = useCallback(
     (open: boolean) => {
@@ -160,32 +129,7 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
     },
     [item.epicId, onTrayOpenChange],
   );
-
   const isRowSelected = selectionMode && isSelected && canDelete;
-
-  const actions = buildTrayActions({
-    item,
-    displayTitle,
-    pinUnavailableReason,
-    canRename,
-    titleBusy,
-    canDelete,
-    isPinPending,
-    onSetPinned,
-    onRequestDelete,
-    onStartRename: startRenaming,
-  });
-
-  // Selection mode and the tray are mutually exclusive. The toolbar owns every
-  // action there, so a row-level pin/rename/delete would be a second, quieter
-  // way to act on one row in the middle of a bulk operation.
-  //
-  // Not merely hidden - UNMOUNTED. Nothing conceals the tray at rest except the
-  // card's background, so a mounted tray leaves every future card state one
-  // lost opacity away from putting a row's own actions on screen in a mode
-  // that cannot use them.
-  const showTray = !selectionMode && !isDeleteInFlight && actions.length > 0;
-  const isTrayRevealed = isTrayOpen && showTray;
 
   const longPress = useLongPress({
     // A row nobody may act on has nothing to select, so the hold would open a
@@ -199,10 +143,10 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
     },
   });
   const swipe = useRowSwipeTray({
-    actionCount: actions.length,
+    actionCount: actions.count,
     isOpen: isTrayOpen,
     onOpenChange: setTrayOpen,
-    disabled: selectionMode || isRenaming || isDeleteInFlight,
+    disabled: actions.count === 0 || isRenaming,
     onDragStart: longPress.cancel,
   });
 
@@ -262,11 +206,8 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
     <li
       data-testid="epics-list-row"
       data-pinned={item.isPinned}
-      // Where the tray exists at all it stays mounted while closed, so
-      // "revealed" is a state rather than a presence. In selection mode it
-      // does not exist, and this attribute is absent for that reason instead.
-      data-tray-open={isTrayRevealed ? "true" : undefined}
-      className="flex items-stretch gap-2"
+      data-tray-open={isTrayOpen && actions.count > 0 ? "true" : undefined}
+      className="group/history-row flex items-stretch"
     >
       {selectionMode ? (
         <RowSelectionCheckbox
@@ -276,30 +217,19 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
           onToggle={handleToggleSelection}
         />
       ) : null}
-      {/* The clip is what makes the tray a reveal rather than a second row:
-          it sits underneath at full height and is only ever seen through the
-          gap the card leaves as it slides. */}
-      <div className="relative min-w-0 flex-1 overflow-hidden rounded-md">
-        {showTray ? (
-          <RowActionTray
-            actions={actions}
-            widthPx={swipe.trayWidthPx}
-            onReveal={setTrayOpen}
-            onRun={swipe.close}
-          />
-        ) : null}
+      <div className="relative min-w-0 flex-1">
         <div
           data-testid="epics-list-row-card"
-          // `pan-y` hands the vertical axis back to the list and keeps the
-          // horizontal one here, which is what lets the swipe recognizer read
-          // the drag without ever cancelling a scroll.
           {...historyRowDeletingAttributes(isDeleteInFlight)}
-          className={mobileRowCardClassName({
-            isRowSelected,
-            isDragging: swipe.isDragging,
-            isDeleting: isDeleteInFlight,
-          })}
-          style={{ transform: `translate3d(-${swipe.offsetPx}px, 0, 0)` }}
+          className={cn(
+            // `pan-y` hands the vertical axis back to the list and keeps the
+            // horizontal one here, which is what lets the swipe recognizer
+            // read a drag without ever cancelling a scroll.
+            "relative flex min-h-14 touch-pan-y items-center gap-2.5 rounded-md px-2 py-1.5 text-ui-sm",
+            "active:press-scrim pointer-coarse:touch-chrome",
+            isRowSelected && "bg-primary/10",
+            isDeleteInFlight && "opacity-60",
+          )}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -308,175 +238,337 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
           <RowActivationOverlay
             item={item}
             displayTitle={displayTitle}
-            isPhase={isPhase}
+            isPhase={item.taskType === "phase"}
             linkTabId={linkTabId}
             selectionMode={selectionMode}
             isRenaming={isRenaming}
             isDeleting={isDeleteInFlight}
             onActivate={handleActivate}
           />
-          {/* Text stays inert so row activation has one path. Organization
-              controls sit above that overlay and receive their own taps. */}
-          <span className="pointer-events-none flex shrink-0 items-center">
-            <HistoryRowLeadingIcon item={item} />
-          </span>
-          <RowTitleBlock
-            item={item}
-            canEdit={canRename}
-            organizationVisible={!selectionMode}
+          {selectionMode ? null : (
+            <span className="pointer-events-none flex w-4 shrink-0 items-center justify-center">
+              <HistoryRowLeadingIcon item={item} />
+            </span>
+          )}
+          {isRenaming ? (
+            <RowTitleInput
+              displayTitle={displayTitle}
+              inputProps={renameInputProps}
+            />
+          ) : (
+            <RowText
+              item={item}
+              displayTitle={displayTitle}
+              filteredLabels={props.filteredLabels}
+              query={props.query}
+              trayPx={swipe.offsetPx}
+              isDragging={swipe.isDragging}
+            />
+          )}
+          <RowTrailing
             displayTitle={displayTitle}
-            updatedLabel={props.timeLabel}
-            isPinned={item.isPinned}
-            provenance={historyRowProvenance(item)}
-            isRenaming={isRenaming}
-            renameInputProps={renameInputProps}
-          />
-          <MobileRowTrailing
-            item={item}
-            canEdit={canRename}
-            displayTitle={displayTitle}
-            selectionMode={selectionMode}
+            timestampMs={historyRowTimeMs(item, props.sort)}
             isDeleting={isDeleteInFlight}
+            isCovered={isRenaming || swipe.offsetPx > 0}
           />
         </div>
+        {actions.count === 0 ? null : (
+          <RowActions
+            item={item}
+            displayTitle={displayTitle}
+            actions={actions}
+            swipe={swipe}
+            isRenaming={isRenaming}
+            titleBusy={titleBusy}
+            onTogglePinned={() => {
+              // The pin flips optimistically, so a second one landing inside
+              // the mutation's window would toggle it straight back.
+              if (isPinPending) return;
+              onSetPinned(item.epicId, !item.isPinned);
+            }}
+            onRename={startRenaming}
+            onSelect={() => onToggleSelection(item.epicId)}
+            // Asks first: the confirm is what deletes.
+            onDelete={() => onRequestDelete([item.epicId])}
+          />
+        )}
       </div>
     </li>
   );
 });
 
+interface RowActionRights {
+  readonly isDeleteInFlight: boolean;
+  readonly canDelete: boolean;
+  readonly canRename: boolean;
+  readonly pinUnavailableReason: HistoryPinUnavailableReason | null;
+  /** The menu would hold at least one item. */
+  readonly hasMenu: boolean;
+  /** Actions the swipe uncovers; zero while tasks are being picked. */
+  readonly count: number;
+}
+
 /**
- * The card's trailing edge: the organization control at rest, the delete's
- * progress while the task is being deleted, and nothing in selection mode.
+ * What may be done to the task now. While its own deletion is in flight,
+ * nothing: the confirm closes at kickoff, so the row is back on screen before
+ * the host has answered, and shows the delete in progress instead.
  */
-function MobileRowTrailing(props: {
+function useRowActions(
+  item: HistoryItem,
+  selectionMode: boolean,
+): RowActionRights {
+  const cloudAuthorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  const isDeleteInFlight = useIsEpicDeleteInFlight(item.epicId);
+  const canDelete =
+    canDeleteHistoryItem(item, cloudAuthorized) && !isDeleteInFlight;
+  const canRename =
+    canEditHistoryItemTitle(item, cloudAuthorized) && !isDeleteInFlight;
+  const pinUnavailableReason = historyPinUnavailableReason(
+    item,
+    cloudAuthorized,
+    useHistoryRowLocalHomePinSupported(item),
+  );
+  const hasMenu = pinUnavailableReason !== "phase" || canRename || canDelete;
+  return {
+    isDeleteInFlight,
+    canDelete,
+    canRename,
+    pinUnavailableReason,
+    hasMenu,
+    count:
+      selectionMode || isDeleteInFlight
+        ? 0
+        : Number(hasMenu) + Number(canDelete),
+  };
+}
+
+/** The swipe's tray and the menu its More opens, which the "⋯" opens too. */
+function RowActions(props: {
   readonly item: HistoryItem;
-  readonly canEdit: boolean;
   readonly displayTitle: string;
-  readonly selectionMode: boolean;
+  readonly actions: RowActionRights;
+  readonly swipe: RowSwipeTray;
+  readonly isRenaming: boolean;
+  readonly titleBusy: boolean;
+  readonly onTogglePinned: () => void;
+  readonly onRename: () => void;
+  readonly onSelect: () => void;
+  readonly onDelete: () => void;
+}): ReactNode {
+  const { actions, swipe } = props;
+  // Where the menu was opened from is kept while it closes, so a Delete it
+  // left to the tray does not appear on the way out.
+  const [menu, setMenu] = useState({ open: false, fromTray: false });
+  return (
+    <>
+      <MobileHistoryRowTray
+        displayTitle={props.displayTitle}
+        revealedPx={swipe.offsetPx}
+        widthPx={swipe.trayWidthPx}
+        isDragging={swipe.isDragging}
+        onMore={
+          actions.hasMenu ? () => setMenu({ open: true, fromTray: true }) : null
+        }
+        onDelete={
+          actions.canDelete
+            ? () => {
+                swipe.close();
+                props.onDelete();
+              }
+            : null
+        }
+      />
+      {actions.hasMenu ? (
+        <MobileHistoryRowMenu
+          item={props.item}
+          displayTitle={props.displayTitle}
+          open={menu.open}
+          onOpenChange={(open) => {
+            setMenu({ open, fromTray: open ? false : menu.fromTray });
+            if (!open) swipe.close();
+          }}
+          pinUnavailableReason={actions.pinUnavailableReason}
+          canRename={actions.canRename}
+          isRenaming={props.isRenaming}
+          titleBusy={props.titleBusy}
+          canSelect={actions.canDelete}
+          onTogglePinned={props.onTogglePinned}
+          onRename={props.onRename}
+          onSelect={props.onSelect}
+          onDelete={actions.canDelete && !menu.fromTray ? props.onDelete : null}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** The delete's progress while the task is being deleted, else its time. */
+function RowTrailing(props: {
+  readonly displayTitle: string;
+  readonly timestampMs: number;
   readonly isDeleting: boolean;
+  readonly isCovered: boolean;
 }): ReactNode {
   if (props.isDeleting) {
     return (
       <HistoryRowDeletingIndicator
         displayTitle={props.displayTitle}
-        className="relative z-10 inline-flex shrink-0 items-center text-muted-foreground"
+        className="relative inline-flex shrink-0 items-center text-muted-foreground"
       />
     );
   }
-  if (props.selectionMode) return null;
-  return (
-    <span className="relative z-10 shrink-0">
-      <HistoryOrganizationDropdown item={props.item} canEdit={props.canEdit} />
-    </span>
-  );
+  if (props.isCovered) return null;
+  return <RowTime timestampMs={props.timestampMs} />;
 }
 
-/**
- * The card's own classes, kept out of the row body the way the desktop list
- * keeps its equivalent.
- *
- * The background is load-bearing: it is the only thing concealing the tray
- * parked behind the card, so whatever wins here has to be OPAQUE. A selected
- * row therefore gets the accent pre-mixed against this same backdrop rather
- * than `bg-accent/40`, which is the same 40% blend taken against transparency.
- * Over this card the two read alike, but only this one stays solid, so `cn()`
- * displacing the base is harmless instead of see-through. `oklch` matches the
- * colour space `index.css` already mixes in.
- *
- * `pan-y` hands the vertical axis back to the list and keeps the horizontal
- * one for the swipe recognizer, which is what lets it read a drag without ever
- * cancelling a scroll.
- */
-function mobileRowCardClassName(args: {
-  readonly isRowSelected: boolean;
-  readonly isDragging: boolean;
-  readonly isDeleting: boolean;
-}): string {
-  return cn(
-    "relative flex touch-pan-y items-center gap-2 rounded-md bg-background p-3 text-ui-sm",
-    "active:press-scrim pointer-coarse:touch-chrome",
-    args.isRowSelected &&
-      "bg-[color-mix(in_oklch,var(--accent)_40%,var(--background))] ring-1 ring-inset ring-primary/40",
-    !args.isDragging && SETTLE_CLASS,
-    // Dims the CONTENT, never the card: the card's opaque background is what
-    // hides the tray parked behind it (see above).
-    args.isDeleting && "*:opacity-60",
-  );
-}
-
-/**
- * The row's label: its title over when it was last touched, or the field that
- * renames it. Inert to pointers - the activation overlay above is the only
- * thing a touch lands on - except while renaming, when the field is the point.
- *
- * A row with provenance prints its short label after the timestamp: there
- * is no hover on this surface, so the leading dot's sentence would otherwise
- * be reachable only by a screen reader.
- */
-function RowTitleBlock(props: {
-  readonly item: HistoryItem;
-  readonly canEdit: boolean;
-  readonly organizationVisible: boolean;
+/** The field that renames the task, where its title was. */
+function RowTitleInput(props: {
   readonly displayTitle: string;
-  readonly updatedLabel: string;
-  readonly isPinned: boolean;
-  readonly provenance: HistoryRowProvenance | null;
-  readonly isRenaming: boolean;
-  readonly renameInputProps: InlineRenameInputProps;
+  readonly inputProps: InlineRenameInputProps;
 }): ReactNode {
-  if (props.isRenaming) {
-    return (
-      <input
-        {...props.renameInputProps}
-        type="text"
-        aria-label={`Rename ${props.displayTitle}`}
-        data-testid="epics-list-row-title-input"
-        className="w-full min-w-0 flex-1 rounded border border-input bg-background/90 px-1.5 py-0.5 font-medium text-foreground outline-none focus:border-ring/70 focus-visible:ring-0"
-      />
-    );
-  }
   return (
-    <span className="pointer-events-none relative z-10 flex min-w-0 flex-1 flex-col gap-0.5 overflow-hidden">
+    <input
+      {...props.inputProps}
+      type="text"
+      aria-label={`Rename ${props.displayTitle}`}
+      data-testid="epics-list-row-title-input"
+      className="min-h-[44px] w-full min-w-0 flex-1 rounded border border-input bg-background/90 px-1.5 font-medium text-foreground outline-none focus:border-ring/70 focus-visible:ring-0"
+    />
+  );
+}
+
+/**
+ * The row's two lines. Inert to pointers: the activation overlay is the only
+ * thing a touch lands on. An open tray takes its width from the end of both
+ * lines, so the start of the title stays readable beside it.
+ */
+function RowText(props: {
+  readonly item: HistoryItem;
+  readonly displayTitle: string;
+  readonly filteredLabels: ReadonlyArray<string>;
+  readonly query: string;
+  readonly trayPx: number;
+  readonly isDragging: boolean;
+}): ReactNode {
+  return (
+    <span
+      className={cn(
+        "pointer-events-none relative mr-(--row-tray) flex min-w-0 flex-1 flex-col gap-0.5",
+        !props.isDragging && "transition-[margin] duration-220",
+      )}
+      style={{ "--row-tray": `${props.trayPx}px` } as CSSProperties}
+    >
       <span className="flex min-w-0 items-center gap-1.5">
-        {props.isPinned ? (
-          // State, not an action: pinning is a tray action, and without this
-          // marker the sort order would be the only evidence it took effect.
-          <Pin
-            className="size-3 shrink-0 fill-current text-primary"
-            data-testid="epics-list-row-pinned"
-            role="img"
-            aria-label="Pinned"
-          />
-        ) : null}
         <span className="truncate font-medium text-foreground">
           {props.displayTitle}
         </span>
       </span>
-      {/* The timestamp is the part that may truncate; the provenance label
-          is the part that must not, so it is a non-shrinking sibling rather
-          than a tail on the same truncating text. */}
-      <span className="flex min-w-0 items-center gap-1 text-ui-xs text-muted-foreground">
-        {props.organizationVisible ? (
-          <OrganizationMetadata
-            taskId={props.item.epicId}
-            canEdit={props.canEdit}
-            fallback={props.item.organization}
-          />
-        ) : null}
-        <span className="truncate">{props.updatedLabel}</span>
-        {props.provenance === null ? null : (
-          <span
-            data-testid={`epics-list-row-provenance-label-${props.provenance}`}
-            className={cn(
-              "shrink-0",
-              props.provenance === "preserved-orphan" && "text-destructive",
-            )}
-          >
-            · {historyRowProvenanceLabel(props.provenance)}
-          </span>
-        )}
+      <RowDetails
+        item={props.item}
+        filteredLabels={props.filteredLabels}
+        query={props.query}
+      />
+    </span>
+  );
+}
+
+/**
+ * The second line: what the search found where the title doesn't show it, then
+ * label, repository, whether it is shared, and what is wrong with the row's
+ * copy if anything is. Only the names may be cut short.
+ */
+function RowDetails(props: {
+  readonly item: HistoryItem;
+  readonly filteredLabels: ReadonlyArray<string>;
+  readonly query: string;
+}): ReactNode {
+  const { item, query } = props;
+  const userId = useOrganization()?.userId ?? null;
+  const organization = useTaskOrganization(item.epicId, item.organization);
+  const label = historyRowLabel(
+    organization?.labels ?? [],
+    props.filteredLabels,
+    userId,
+  );
+  const match = historySearchMatch(item, query);
+  // The match names the repository already.
+  const repo =
+    match?.field === "Repository" ? undefined : item.linkedRepos.at(0);
+  const provenance = historyRowProvenance(item);
+  return (
+    <span
+      data-testid="epics-list-row-details"
+      className="flex min-w-0 items-center gap-1.5 overflow-hidden text-ui-xs text-muted-foreground empty:hidden"
+    >
+      {match === null ? null : <RowMatch match={match} query={query} />}
+      {label === null ? null : (
+        <span className={DETAIL_CLASS}>
+          <OrganizationDot color={label.label.color} />
+          <span className="truncate">{label.label.name}</span>
+          {label.others === 0 ? null : (
+            <span className="shrink-0">+{label.others}</span>
+          )}
+        </span>
+      )}
+      {repo === undefined ? null : (
+        <span className={DETAIL_CLASS}>
+          <span className="truncate">{historyRepoName(repo)}</span>
+          {item.linkedRepos.length === 1 ? null : (
+            <span className="shrink-0">+{item.linkedRepos.length - 1}</span>
+          )}
+        </span>
+      )}
+      {item.ownership === "shared" ? (
+        <span className={cn(DETAIL_CLASS, "shrink-0")}>Shared</span>
+      ) : null}
+      {provenance === null ? null : (
+        <span
+          data-testid={`epics-list-row-provenance-label-${provenance}`}
+          className={cn(
+            DETAIL_CLASS,
+            "shrink-0",
+            provenance === "preserved-orphan" && "text-destructive",
+          )}
+        >
+          {historyRowProvenanceLabel(provenance)}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function RowMatch(props: {
+  readonly match: HistorySearchMatch;
+  readonly query: string;
+}): ReactNode {
+  const { before, match, after } = splitAtMatch(props.match.text, props.query);
+  return (
+    <span className={DETAIL_CLASS}>
+      <span className="truncate">
+        {props.match.field} {before}
+        <mark className="bg-transparent font-medium text-foreground">
+          {match}
+        </mark>
+        {after}
       </span>
     </span>
+  );
+}
+
+/** One fact of the second line, a dot between it and the one before. */
+const DETAIL_CLASS =
+  "flex min-w-0 items-center gap-1.5 not-first:before:content-['·']";
+
+function RowTime(props: { readonly timestampMs: number }): ReactNode {
+  return (
+    <time
+      dateTime={new Date(props.timestampMs).toISOString()}
+      className="pointer-events-none relative shrink-0 text-ui-xs text-muted-foreground tabular-nums"
+    >
+      {useCompactRelativeTime(props.timestampMs)}
+    </time>
   );
 }
 
@@ -485,9 +577,9 @@ function RowTitleBlock(props: {
  *
  * A link rather than a bare click target so the row has a real destination -
  * focus ring, assistive-technology role, and a URL. The inert text lets taps
- * reach this one activation path; organization controls sit above it. In
- * selection mode it is a button instead, because a link that never goes
- * anywhere would announce a destination the tap does not take.
+ * reach this one activation path. In selection mode it is a button instead,
+ * because a link that never goes anywhere would announce a destination the tap
+ * does not take.
  */
 function RowActivationOverlay(props: {
   readonly item: HistoryItem;
@@ -558,7 +650,7 @@ function RowSelectionCheckbox(props: {
       aria-label={`Select ${props.displayTitle}`}
       data-testid="epics-list-row-select"
       className={cn(
-        "flex size-11 shrink-0 self-center items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+        "flex size-[44px] shrink-0 self-center items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
         // An `aria-disabled` control still matches `:active`, so the press has
         // to be suppressed explicitly or the row tints for a tap that does
         // nothing.
@@ -580,160 +672,4 @@ function RowSelectionCheckbox(props: {
       </span>
     </button>
   );
-}
-
-/**
- * The actions parked behind the row, seen only through the gap the card leaves
- * as it slides. Sized from its actions rather than measured, because the reveal
- * distance has to be known on the first move of a drag.
- */
-function RowActionTray(props: {
-  readonly actions: ReadonlyArray<TrayAction>;
-  readonly widthPx: number;
-  readonly onReveal: (open: boolean) => void;
-  readonly onRun: () => void;
-}): ReactNode {
-  return (
-    <div
-      className="absolute inset-y-0 right-0 flex items-stretch"
-      style={{ width: `${props.widthPx}px` }}
-      data-testid="epics-list-row-tray"
-      // Mounted while closed so it keeps its place in the tab order; a keyboard
-      // reaching it opens it, because a caret on a clipped control is a dead
-      // end.
-      onFocus={() => {
-        props.onReveal(true);
-      }}
-    >
-      {props.actions.map((action) => (
-        // `TooltipWrapper` degrades to a transparent Slot when `label` is
-        // null, so an available action costs nothing. The unavailable pin is
-        // the one that needs it: `aria-label` already carries the reason for a
-        // screen reader, and this is how a sighted touch user reaches the same
-        // sentence - the native `title` it replaces never fired on touch.
-        <TooltipWrapper
-          key={action.kind}
-          label={
-            action.unavailableReason === null
-              ? null
-              : historyPinUnavailableTooltip(action.unavailableReason)
-          }
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <button
-            type="button"
-            aria-label={action.label}
-            disabled={action.disabled}
-            aria-disabled={action.unavailableReason !== null || undefined}
-            data-local-home-pin-unavailable={
-              action.unavailableReason !== null || undefined
-            }
-            data-testid={`epics-list-row-tray-${action.kind}`}
-            style={{ width: `${TRAY_ACTION_PX}px` }}
-            className={cn(
-              "flex shrink-0 items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
-              action.unavailableReason === null &&
-                action.disabled !== true &&
-                "active:press-scrim",
-              trayActionToneClass(action),
-            )}
-            onClick={() => {
-              if (action.unavailableReason !== null) return;
-              props.onRun();
-              action.run();
-            }}
-          >
-            {action.icon}
-          </button>
-        </TooltipWrapper>
-      ))}
-    </div>
-  );
-}
-
-/**
- * Tone for one tray button. Unavailability outranks destructiveness: a delete
- * that cannot run should not still read as dangerous.
- */
-function trayActionToneClass(action: TrayAction): string {
-  if (action.unavailableReason !== null || action.disabled === true) {
-    return "cursor-default bg-foreground/8 text-muted-foreground opacity-60";
-  }
-  if (action.destructive) {
-    return "bg-destructive/15 text-destructive";
-  }
-  return "bg-foreground/8 text-muted-foreground";
-}
-
-function buildTrayActions(args: {
-  readonly item: HistoryItem;
-  readonly displayTitle: string;
-  readonly pinUnavailableReason: HistoryPinUnavailableReason | null;
-  readonly canRename: boolean;
-  readonly titleBusy: boolean;
-  readonly canDelete: boolean;
-  readonly isPinPending: boolean;
-  readonly onSetPinned: (epicId: string, pinned: boolean) => void;
-  readonly onRequestDelete: (ids: ReadonlyArray<string>) => void;
-  readonly onStartRename: () => void;
-}): ReadonlyArray<TrayAction> {
-  const { item, displayTitle } = args;
-  const actions: TrayAction[] = [];
-  // Phase rows have no pin state. Local-home and preserved-orphan epics do,
-  // but leave an unavailable action in the tray so a touch surface can name
-  // the same cloud boundary that desktop exposes by tooltip.
-  if (args.pinUnavailableReason !== "phase") {
-    actions.push({
-      kind: "pin",
-      label: historyPinControlLabel({
-        displayTitle,
-        unavailableReason: args.pinUnavailableReason,
-        isPinned: item.isPinned,
-      }),
-      icon: item.isPinned ? (
-        <PinOff className="size-4" />
-      ) : (
-        <Pin className="size-4" />
-      ),
-      destructive: false,
-      unavailableReason: args.pinUnavailableReason,
-      run: () => {
-        // The pin flips optimistically, so a second tap landing inside the
-        // mutation's window would toggle it straight back.
-        if (args.isPinPending) return;
-        args.onSetPinned(item.epicId, !item.isPinned);
-      },
-    });
-  }
-  if (args.canRename) {
-    actions.push({
-      kind: "rename",
-      disabled: args.titleBusy,
-      label: `Rename ${displayTitle}`,
-      icon: <Pencil className="size-4" />,
-      destructive: false,
-      unavailableReason: null,
-      // Inline, exactly as the desktop row renames: the input lands where the
-      // row already is, so the keyboard pushes the list rather than covering a
-      // centred dialog.
-      run: args.onStartRename,
-    });
-  }
-  if (args.canDelete) {
-    actions.push({
-      kind: "delete",
-      label: `Delete ${displayTitle}`,
-      icon: <Trash2 className="size-4" />,
-      destructive: true,
-      unavailableReason: null,
-      // Opens the shared confirm dialog rather than deleting here. A swipe is
-      // a cheap gesture and this is the one irreversible thing a row can do.
-      run: () => {
-        args.onRequestDelete([item.epicId]);
-      },
-    });
-  }
-  return actions;
 }

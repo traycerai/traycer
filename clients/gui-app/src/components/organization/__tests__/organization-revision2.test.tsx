@@ -20,9 +20,7 @@ import type {
   TaskLabel,
 } from "@traycer/protocol/host/organization/schemas";
 import {
-  HistoryOrganizationDropdown,
   HistoryTaskOrganizationMenu,
-  TaskOrganizationDropdown,
   TaskOrganizationMenu,
 } from "@/components/organization/task-organization-menu";
 import {
@@ -766,25 +764,6 @@ describe("a task's Labels submenu", () => {
       useTaskMoveDialogStore.getState().setFrozenTask("task-1", null);
     }
   });
-
-  it("draws the same panel in the dropdown", async () => {
-    ownAndOthers();
-    render(
-      <TaskOrganizationDropdown
-        taskId="task-1"
-        canEdit
-        title="Task"
-        moveSource={{ teamId: null, permissionRole: "owner" }}
-      />,
-    );
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: "Organize Task" }));
-
-    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
-
-    expect(submenuItems()).toEqual(["Mine"]);
-  });
 });
 
 describe("a History row's organize menus and their last row", () => {
@@ -815,14 +794,6 @@ describe("a History row's organize menus and their last row", () => {
     return screen.getByRole("menu");
   }
 
-  async function openDropdown(): Promise<HTMLElement> {
-    render(<HistoryOrganizationDropdown item={item} canEdit />);
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: "Organize Task" }));
-    return openMenu();
-  }
-
   function renderRightClick(): HTMLElement {
     render(
       <ContextMenu>
@@ -839,43 +810,15 @@ describe("a History row's organize menus and their last row", () => {
     return openMenu();
   }
 
-  it.each([
-    ["the ⋯ dropdown", openDropdown],
-    ["the right-click menu", () => Promise.resolve(renderRightClick())],
-  ] as const)(
-    "opens the Labels panel, with no Manage labels…, from %s",
-    async (_title, open) => {
-      await open();
+  it("opens the Labels panel, with no Manage labels…, from the right-click menu", () => {
+    renderRightClick();
 
-      fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
-      expect(
-        screen.getByRole("textbox", { name: "Search labels" }),
-      ).toBeTruthy();
-      expect(
-        screen.queryByRole("menuitem", { name: "Manage labels…" }),
-      ).toBeNull();
-    },
-  );
-
-  it("ends the phone's ⋯ dropdown on an item, not a divider", async () => {
-    const menu = await openDropdown();
-
-    expect(menu.lastElementChild?.getAttribute("role")).toBe("menuitem");
-  });
-
-  it("ends the phone's ⋯ dropdown on an item when the host must be updated first", async () => {
-    state.override.current = {
-      ...state.organization,
-      hostSupport: false,
-      readView: () => undefined,
-    };
-
-    const menu = await openDropdown();
-
-    expect(menu.lastElementChild?.textContent).toBe(
-      "Update this device to organize tasks",
-    );
+    expect(screen.getByRole("textbox", { name: "Search labels" })).toBeTruthy();
+    expect(
+      screen.queryByRole("menuitem", { name: "Manage labels…" }),
+    ).toBeNull();
   });
 
   it("keeps a divider between the right-click menu's organize items and the items History puts below them", () => {
@@ -886,25 +829,5 @@ describe("a History row's organize menus and their last row", () => {
     expect(last?.previousElementSibling?.getAttribute("role")).toBe(
       "separator",
     );
-  });
-});
-
-describe("task dropdown without organization data", () => {
-  it("still offers Move to… when organization data is unavailable", async () => {
-    state.override.current = null;
-    state.forceNoOrganization = true;
-    state.moveMenuVisible = true;
-    render(
-      <TaskOrganizationDropdown
-        taskId="task-1"
-        canEdit={false}
-        title="Task"
-        moveSource={{ teamId: null, permissionRole: "owner" }}
-      />,
-    );
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: "Organize Task" }));
-    expect(screen.getByRole("menuitem", { name: "Move to…" })).toBeTruthy();
   });
 });

@@ -23,8 +23,8 @@ export interface HistoryListRemedies {
 }
 
 /**
- * What History's own page puts beside an empty or partial list. The picker and
- * the phone provide none, and show the plain lines.
+ * What History's own page puts beside an empty or partial list. The picker
+ * provides none, and shows the plain lines.
  */
 export const HistoryListRemediesContext =
   createContext<HistoryListRemedies | null>(null);

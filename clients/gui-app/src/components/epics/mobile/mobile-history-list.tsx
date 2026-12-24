@@ -2,7 +2,6 @@ import { historyCoverageIsReduced } from "@/lib/history-composition/compose-hist
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, RefreshCwIcon } from "lucide-react";
 import {
-  historyRowTimeLabel,
   type HistoryItem,
   type HistorySortOption,
 } from "@/components/home/data/home-page.data";
@@ -23,6 +22,9 @@ import {
   PULL_INDICATOR_REST_PX,
   usePullToRefresh,
 } from "@/components/epics/mobile/use-pull-to-refresh";
+import { groupHistoryRows } from "@/components/epics/history-date-groups";
+import { Button } from "@/components/ui/button";
+import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 
 /** Matches the row settle, so the surface and its rows share one motion. */
@@ -30,6 +32,8 @@ export const SETTLE_CLASS = "transition-transform duration-220";
 
 export interface MobileHistoryListProps {
   readonly sort: HistorySortOption;
+  readonly filteredLabels: ReadonlyArray<string>;
+  readonly query: string;
   readonly error: Error | null;
   readonly isPending: boolean;
   /**
@@ -59,6 +63,10 @@ export interface MobileHistoryListProps {
   readonly onLoadMore: () => void;
   readonly onOpenItem: (item: HistoryItem) => void;
   readonly onRefresh: () => Promise<unknown>;
+  /** What the search found in messages, under the tasks. */
+  readonly messages: ReactNode;
+  /** False while a bar below the list clears the home indicator for it. */
+  readonly endsAtScreenEdge: boolean;
 }
 
 /**
@@ -66,8 +74,8 @@ export interface MobileHistoryListProps {
  *
  * A separate body rather than a responsive variant of the desktop one: every
  * per-row affordance desktop reveals on hover has no touch equivalent, so the
- * mobile row strips back to a title and a timestamp and puts the actions behind
- * a swipe instead. Sharing one component would mean every row rendering both
+ * mobile row strips back to two lines and puts the actions behind a swipe
+ * instead. Sharing one component would mean every row rendering both
  * sets of chrome and hiding one of them, which is how a list ends up slow and
  * ambiguous at once.
  *
@@ -83,6 +91,8 @@ export interface MobileHistoryListProps {
 export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
   const {
     sort,
+    filteredLabels,
+    query,
     error,
     isPending,
     hostRequiresCloudToList,
@@ -106,6 +116,8 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
     onLoadMore,
     onOpenItem,
     onRefresh,
+    messages,
+    endsAtScreenEdge,
   } = props;
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -138,7 +150,9 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
   }, []);
 
   return (
-    <div className="relative min-h-0 flex-1 overflow-hidden">
+    // Wider than the page's own margins by what a row pads itself with, so its
+    // text lines up with the search above and its tray reaches further out.
+    <div className="relative -mx-2 min-h-0 flex-1 overflow-hidden">
       <PullIndicator
         pullPx={pull.pullPx}
         isArmed={pull.isArmed}
@@ -158,7 +172,9 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
         // stacking them would open a visible gap for no reason.
         className={cn(
           "h-full overflow-y-auto overscroll-contain",
-          "pb-[max(2.5rem,var(--safe-area-inset-bottom))]",
+          endsAtScreenEdge
+            ? "pb-[max(2.5rem,var(--safe-area-inset-bottom))]"
+            : "pb-4",
           !pull.isPulling && SETTLE_CLASS,
         )}
         style={{ transform: `translate3d(0, ${pull.pullPx}px, 0)` }}
@@ -166,6 +182,8 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
       >
         <MobileHistoryListBody
           sort={sort}
+          filteredLabels={filteredLabels}
+          query={query}
           error={error}
           isPending={isPending}
           hostRequiresCloudToList={hostRequiresCloudToList}
@@ -191,6 +209,7 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
           onLoadMore={onLoadMore}
           onOpenItem={onOpenItem}
         />
+        {messages}
       </div>
     </div>
   );
@@ -244,6 +263,8 @@ export function PullIndicator(props: {
 
 interface MobileHistoryListBodyProps {
   readonly sort: HistorySortOption;
+  readonly filteredLabels: ReadonlyArray<string>;
+  readonly query: string;
   readonly error: Error | null;
   readonly isPending: boolean;
   readonly hostRequiresCloudToList: boolean;
@@ -310,24 +331,7 @@ function MobileHistoryListBody(props: MobileHistoryListBodyProps): ReactNode {
       {historyCoverageIsReduced(props.completeness) ? (
         <EpicsListReducedCoverage />
       ) : null}
-      <ul className="flex flex-col gap-2" data-testid="epics-list-rows">
-        {props.items.map((item) => (
-          <MobileHistoryRow
-            key={item.id}
-            item={item}
-            timeLabel={historyRowTimeLabel(item, props.sort)}
-            selectionMode={props.selectionMode}
-            isSelected={props.selectedIds.has(item.epicId)}
-            isTrayOpen={props.openTrayEpicId === item.epicId}
-            isPinPending={props.pendingSetPinnedEpicIds.has(item.epicId)}
-            onTrayOpenChange={props.onTrayOpenChange}
-            onToggleSelection={props.onToggleSelection}
-            onRequestDelete={props.onRequestDelete}
-            onSetPinned={props.onSetPinned}
-            onOpen={props.onOpenItem}
-          />
-        ))}
-      </ul>
+      <MobileHistoryGroups {...props} />
       <EpicsListShowMore
         hasNextPage={props.hasNextPage}
         isFetchingNextPage={props.isFetchingNextPage}
@@ -335,5 +339,90 @@ function MobileHistoryListBody(props: MobileHistoryListBodyProps): ReactNode {
         onLoadMore={props.onLoadMore}
       />
     </>
+  );
+}
+
+/** How many pinned tasks show before "Show all". */
+const PINNED_SHOWN = 2;
+
+/**
+ * The rows under their headings. Tasks the server deleted come first and
+ * apart, as on desktop: only edits it never received remain of them.
+ */
+function MobileHistoryGroups(props: MobileHistoryListBodyProps): ReactNode {
+  const { items, sort, selectionMode } = props;
+  const now = useSampledNow();
+  const [allPinned, setAllPinned] = useState(false);
+  const preserved = items.filter((item) => item.isPreservedOrphan === true);
+  const groups = groupHistoryRows(
+    items.filter((item) => item.isPreservedOrphan !== true),
+    sort,
+    now,
+  );
+  const rows = (listed: ReadonlyArray<HistoryItem>) => (
+    <ul>
+      {listed.map((item) => (
+        <MobileHistoryRow
+          key={item.id}
+          item={item}
+          sort={sort}
+          filteredLabels={props.filteredLabels}
+          query={props.query}
+          selectionMode={selectionMode}
+          isSelected={props.selectedIds.has(item.epicId)}
+          isTrayOpen={props.openTrayEpicId === item.epicId}
+          isPinPending={props.pendingSetPinnedEpicIds.has(item.epicId)}
+          onTrayOpenChange={props.onTrayOpenChange}
+          onToggleSelection={props.onToggleSelection}
+          onRequestDelete={props.onRequestDelete}
+          onSetPinned={props.onSetPinned}
+          onOpen={props.onOpenItem}
+        />
+      ))}
+    </ul>
+  );
+  return (
+    <div data-testid="epics-list-rows">
+      {preserved.length === 0 ? null : (
+        <section data-testid="epics-list-preserved-section">
+          <h2 className="px-2 py-2 text-ui-xs font-medium text-destructive">
+            Deleted &mdash; unsynced edits kept
+          </h2>
+          {rows(preserved)}
+        </section>
+      )}
+      {groups.map((group) => {
+        // Every pinned task can be picked, so none is folded away meanwhile.
+        const folded =
+          group.key === "pinned" &&
+          group.items.length > PINNED_SHOWN &&
+          !allPinned &&
+          !selectionMode;
+        return (
+          <section key={group.key} aria-label={group.label}>
+            <div
+              className={cn(
+                "flex items-center justify-between gap-2 px-2",
+                folded ? "min-h-[44px]" : "min-h-9",
+              )}
+            >
+              <h2 className="text-ui-xs font-medium text-muted-foreground">
+                {group.label}
+              </h2>
+              {folded ? (
+                <Button
+                  variant="muted"
+                  size="xs"
+                  onClick={() => setAllPinned(true)}
+                >
+                  Show all {group.items.length}
+                </Button>
+              ) : null}
+            </div>
+            {rows(folded ? group.items.slice(0, PINNED_SHOWN) : group.items)}
+          </section>
+        );
+      })}
+    </div>
   );
 }
