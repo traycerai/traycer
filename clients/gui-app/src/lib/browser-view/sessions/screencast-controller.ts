@@ -94,7 +94,35 @@ function takesLocalTextInput(element: HTMLElement): boolean {
   return element.isContentEditable;
 }
 
+/**
+ * Whether a sample's focus is in a field the page itself can see. A frame of
+ * another site, a canvas and a custom element name their tag instead.
+ */
+function namesPageField(field: BrowserFieldHints): boolean {
+  return (
+    field.inputType === "textarea" ||
+    field.inputType === "contenteditable" ||
+    BROWSER_TEXT_INPUT_TYPES.includes(field.inputType)
+  );
+}
+
 const WHEEL_LINE_HEIGHT_PX = 16;
+
+/**
+ * How long after a tap that the host could not answer the page's own report
+ * of a focused field still opens the keyboard for it.
+ */
+const UNANSWERED_TAP_LIMIT_MS = 10_000;
+
+/** A page that answers a tap later than this was busy when it was tapped. */
+const BUSY_ANSWER_MS = 800;
+
+/**
+ * The same after a busy page answered that no field has focus. It can answer
+ * before it has handled the tap's click: its report of the field then follows
+ * at once.
+ */
+const EARLY_ANSWER_LIMIT_MS = 100;
 
 const MOUSE_BUTTON_BITS = {
   left: 1,
@@ -1013,11 +1041,16 @@ type LocalTouchFocus = {
 
 type PendingTextFocusTap = {
   readonly id: number;
+  readonly at: number;
   readonly focus: LocalTouchFocus;
   readonly rollback: {
     readonly restore: Element | null;
     readonly version: number;
   } | null;
+  /** The page's own report since the tap says that a field has focus. */
+  readonly pageFocused: boolean;
+  /** The target the field sample named when the finger lifted. */
+  readonly fieldBefore: string | null;
 };
 
 /**
@@ -1618,6 +1651,13 @@ export function createScreencastController(options: {
   let localFocusVersion = 0;
   let nextFocusTap = 0;
   let pendingFocusTap: PendingTextFocusTap | null = null;
+  /**
+   * The last tap, when its answer may not be the last word: the page was
+   * loading or busy. Up to `until` the page's own next report of a field
+   * opens the keyboard for it.
+   */
+  let lateFocusTap: (PendingTextFocusTap & { readonly until: number }) | null =
+    null;
   let textFocusEditable: boolean | null = null;
   let nextCompositionId = 0;
   let frameSize: ScreencastFrameSize | null = null;
@@ -4177,6 +4217,7 @@ export function createScreencastController(options: {
     if (!isMirroring()) focusWindow = null;
     settleFocusWindow(frame, outstanding);
     settleTyping({ kind: "release" });
+    openForLateTap();
   };
 
   /**
@@ -4451,7 +4492,7 @@ export function createScreencastController(options: {
     if (!preserveKeyboard && endsMirroredWord)
       resetMirroredComposition(composition);
     if (preserveKeyboard) {
-      pendingFocusTap = null;
+      forgetFocusTaps();
       textFocusEditable = null;
     } else {
       resetTextFocus();
@@ -5269,6 +5310,11 @@ export function createScreencastController(options: {
     closeTextKeyboard(rollback.restore);
   };
 
+  const forgetFocusTaps = (): void => {
+    pendingFocusTap = null;
+    lateFocusTap = null;
+  };
+
   const hasPendingTextFocusTap = (): boolean =>
     pendingFocusTap !== null || focusPress !== null || touchMayTap(activeTouch);
 
@@ -5292,24 +5338,42 @@ export function createScreencastController(options: {
   };
 
   const resetTextFocus = (): void => {
-    pendingFocusTap = null;
+    forgetFocusTaps();
     textFocusEditable = null;
     if (followsPageTextFocus()) closeTextKeyboard(null);
   };
+
+  /** On still pictures the host refuses what is typed while a page loads. */
+  const pageTakesTyping = (): boolean => !navLoading || captureMode === "video";
 
   const settleTextFocusTap = (
     tap: PendingTextFocusTap,
     frame: TextFocus,
   ): void => {
-    pendingFocusTap = null;
+    forgetFocusTaps();
     if (frame.editable === null) {
-      undoGestureFocus(tap);
+      lateFocusTap = { ...tap, until: tap.at + UNANSWERED_TAP_LIMIT_MS };
+      if (!openForLateTap()) undoGestureFocus(tap);
       return;
     }
-    if (!frame.editable) {
+    if (frame.editable === false) {
       releaseLocalTextFocus(tap.focus);
+      const now = performance.now();
+      if (now - tap.at > BUSY_ANSWER_MS)
+        lateFocusTap = {
+          ...tap,
+          pageFocused: false,
+          until: now + EARLY_ANSWER_LIMIT_MS,
+        };
       return;
     }
+    openTextKeyboard(tap, frame.field);
+  };
+
+  const openTextKeyboard = (
+    tap: PendingTextFocusTap,
+    field: BrowserFieldHints | null,
+  ): void => {
     const input = keyInput();
     if (input === null || !visible || activeDialog !== null) return;
     const focused = focusedLocalElement(input.ownerDocument);
@@ -5322,8 +5386,47 @@ export function createScreencastController(options: {
       return;
     // A keyboard takes its hints as it rises, and iOS keeps them while it
     // stays up: the answer names the field's own, which may beat its sample.
-    if (frame.field !== null) applyFieldAttributes(input, frame.field);
+    if (field !== null) applyFieldAttributes(input, field);
     focusTextKeyboard(input);
+  };
+
+  /**
+   * Opens the keyboard for `lateFocusTap` once the page's own report and its
+   * field sample, in either order, say that a field took focus since the tap.
+   * The report alone also counts a frame of another site, whatever has focus
+   * inside it.
+   */
+  const openForLateTap = (): boolean => {
+    const tap = lateFocusTap;
+    if (
+      tap === null ||
+      !tap.pageFocused ||
+      !pageTakesTyping() ||
+      textField === null ||
+      textField.targetToken === tap.fieldBefore ||
+      !namesPageField(textField) ||
+      performance.now() > tap.until ||
+      !tapStillOwnsLocalFocus(tap.focus)
+    )
+      return false;
+    lateFocusTap = null;
+    openTextKeyboard(tap, textField);
+    return true;
+  };
+
+  /**
+   * The page's own report, which no tap asked for. One that names no arm is a
+   * new subscription's first, and tells of a focus from before the tap.
+   */
+  const notePageFocusReport = (frame: TextFocus): void => {
+    if (frame.armEpoch === null) return;
+    const pageFocused = frame.editable === true;
+    if (pendingFocusTap !== null)
+      pendingFocusTap = { ...pendingFocusTap, pageFocused };
+    else if (lateFocusTap !== null) {
+      lateFocusTap = { ...lateFocusTap, pageFocused };
+      openForLateTap();
+    }
   };
 
   const noteTextFocus = (frame: TextFocus): void => {
@@ -5342,7 +5445,8 @@ export function createScreencastController(options: {
     }
     if (frame.editable !== null) textFocusEditable = frame.editable;
     const tap = pendingFocusTap;
-    if (tap !== null && frame.settledTapId === tap.id)
+    if (frame.settledTapId === null) notePageFocusReport(frame);
+    else if (tap !== null && frame.settledTapId === tap.id)
       settleTextFocusTap(tap, frame);
     enforceTextFocus();
   };
@@ -5848,7 +5952,7 @@ export function createScreencastController(options: {
   };
 
   const releaseForwardedPageKeys = (): void => {
-    pendingFocusTap = null;
+    forgetFocusTaps();
     releaseForwardedKeys(false);
   };
 
@@ -6108,7 +6212,7 @@ export function createScreencastController(options: {
     let focusIme: PressImeFocus = null;
     let surface: PressSurface | null = null;
     if (!chorded) {
-      pendingFocusTap = null;
+      forgetFocusTaps();
       event.preventDefault();
       focusIme = commitCompositionForPress();
       // A new primary pointer proves that the previous one of this type lifted.
@@ -6338,7 +6442,7 @@ export function createScreencastController(options: {
   ): void => {
     event.preventDefault();
     if (activeTouch !== null && !event.isPrimary) return;
-    pendingFocusTap = null;
+    forgetFocusTaps();
     captureAcceptedPointer(event);
     const downFrame = pressFrame(touchPointerLike(event, 1), "down", true);
     activeTouch = {
@@ -6660,11 +6764,14 @@ export function createScreencastController(options: {
       focusTextKeyboard(input);
     pendingFocusTap = {
       id: focusTapId,
+      at: performance.now(),
       focus: localFocus,
       rollback:
         !isKeyInput(before) && isKeyInput(document.activeElement)
           ? { restore: before, version: localFocusVersion }
           : null,
+      pageFocused: false,
+      fieldBefore: textField?.targetToken ?? null,
     };
     return { focusTapId };
   };
@@ -7017,6 +7124,7 @@ export function createScreencastController(options: {
     event: ReactPointerEvent<HTMLButtonElement>,
   ): void => {
     event.preventDefault();
+    lateFocusTap = null;
     sendKeptTouchMoves();
     const first = nativeTouches.values().next().value;
     if (
