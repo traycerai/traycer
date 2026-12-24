@@ -24,6 +24,7 @@ import {
 } from "vitest";
 import type { AnchoredDraftTidInsertion } from "@/components/comments/anchored-draft-popover";
 import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import type { CanvasFrameEvents } from "../canvas-frame";
@@ -42,6 +43,10 @@ import {
   useAnchoredDraftStore,
 } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import {
+  activateTile,
+  leaveEveryTile,
+} from "@/stores/tile-find/test-support/activate-tile";
 
 // The panels and annotation action are other tests' subjects, and the real ones
 // need the host's edit transport. The editing overlay is stood in for by the
@@ -205,6 +210,22 @@ function mountProviderInPane(
   artifactId: string,
   paneFocused: boolean,
 ): MountedProvider {
+  return mountProviderView(artifactId, paneFocused, null);
+}
+
+/**
+ * The same canvas in one of the tiles a split task keeps side by side. Each
+ * tile counts its pane as focused; only one of them is the active tile.
+ */
+function mountProviderInTile(tileInstanceId: string): MountedProvider {
+  return mountProviderView("artifact-a", true, tileInstanceId);
+}
+
+function mountProviderView(
+  artifactId: string,
+  paneFocused: boolean,
+  tileInstanceId: string | null,
+): MountedProvider {
   let captured: CanvasFrameEvents | null = null;
   let showOverlay: (shown: boolean) => void = () => undefined;
   const host = bridge();
@@ -252,12 +273,23 @@ function mountProviderInPane(
     <PaneSurfaceActivityContext value={{ visible: true, focused }}>
       <QueryClientProvider client={queryClient}>
         <CanvasFrameEventsContext value={parentEvents}>
-          <CanvasSelectionProvider
-            {...scope(artifactId)}
-            draftOwner={artifactId}
+          <TileFindContext
+            value={
+              tileInstanceId === null
+                ? null
+                : {
+                    tileInstanceId,
+                    registerAdapter: () => () => undefined,
+                  }
+            }
           >
-            <Probe />
-          </CanvasSelectionProvider>
+            <CanvasSelectionProvider
+              {...scope(artifactId)}
+              draftOwner={tileInstanceId ?? artifactId}
+            >
+              <Probe />
+            </CanvasSelectionProvider>
+          </TileFindContext>
         </CanvasFrameEventsContext>
       </QueryClientProvider>
     </PaneSurfaceActivityContext>
@@ -334,6 +366,7 @@ afterEach(() => {
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useCanvasSelectionStore.getState().clear();
   resetCommentThreads();
+  leaveEveryTile();
 });
 
 describe("CanvasSelectionProvider picks", () => {
@@ -1405,5 +1438,210 @@ describe("CanvasSelectionProvider beside another view of the same artifact", () 
     pressEscape();
 
     expect(selectedSelector()).toBeNull();
+  });
+});
+
+describe("CanvasSelectionProvider with one canvas in two panes", () => {
+  const EPIC_ID = "epic-1";
+  const ITEM = { noteId: "note-7", quote: "rectangle" };
+  const WORDS = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "half a thought" }],
+      },
+    ],
+  };
+
+  function twoPanes(): {
+    readonly first: MountedProvider;
+    readonly second: MountedProvider;
+  } {
+    return {
+      first: mountProviderInTile("tile-first"),
+      second: mountProviderInTile("tile-second"),
+    };
+  }
+
+  function pressCanvas(
+    provider: MountedProvider,
+    on: { readonly noteId: string; readonly quote: string } | null,
+  ): void {
+    act(() =>
+      provider.events().onPaneComment?.({
+        screen: { x: 300, y: 200 },
+        canvas: { x: 40, y: -12 },
+        page: "flow",
+        on,
+      }),
+    );
+  }
+
+  function openDraft() {
+    const draft = useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
+    if (draft === undefined) throw new Error("no comment box is open");
+    return draft;
+  }
+
+  function typeInOpenBox(): void {
+    act(() =>
+      useAnchoredDraftStore
+        .getState()
+        .updateDraft(EPIC_ID, openDraft().draftId, { content: WORDS }),
+    );
+  }
+
+  it.each([
+    { active: "tile-first", left: [true, false] },
+    { active: "tile-second", left: [false, true] },
+  ])(
+    "ends comment mode on Escape only in the active pane, $active",
+    ({ active, left }) => {
+      const { first, second } = twoPanes();
+      const firstSets = vi.fn<(enabled: boolean) => void>();
+      const secondSets = vi.fn<(enabled: boolean) => void>();
+      reportCommentingView(first, true, firstSets);
+      reportCommentingView(second, true, secondSets);
+      activateTile(active, "artifact-a");
+
+      pressEscape();
+
+      expect([
+        firstSets.mock.calls.length > 0,
+        secondSets.mock.calls.length > 0,
+      ]).toEqual(left);
+    },
+  );
+
+  describe("with a comment half written on a drawn item", () => {
+    function writingInFirstPane(): {
+      readonly second: MountedProvider;
+      readonly draftId: string;
+    } {
+      commentsFlag.enabled = true;
+      const { first, second } = twoPanes();
+      pressCanvas(first, ITEM);
+      typeInOpenBox();
+      return { second, draftId: openDraft().draftId };
+    }
+
+    it("moves it, with its words, to the other pane on a press on the same item, without asking", () => {
+      const { second, draftId } = writingInFirstPane();
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+      pressCanvas(second, ITEM);
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(openDraft()).toMatchObject({
+        draftId,
+        tileId: "tile-second",
+        content: WORDS,
+      });
+    });
+
+    it.each([
+      {
+        press: "another item",
+        on: { noteId: "note-8", quote: "ellipse" },
+      },
+      { press: "blank canvas", on: null },
+    ])("asks before a press on $press in the other pane drops it", ({ on }) => {
+      const { second, draftId } = writingInFirstPane();
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+      pressCanvas(second, on);
+
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(openDraft()).toMatchObject({
+        draftId,
+        tileId: "tile-first",
+        content: WORDS,
+      });
+    });
+  });
+
+  describe("with a comment half written on a board element", () => {
+    /** A comment on an element, open in the first pane with words typed. */
+    async function writingOnElement(): Promise<{
+      readonly second: MountedProvider;
+      readonly draftId: string;
+    }> {
+      vi.useFakeTimers();
+      commentsFlag.enabled = true;
+      const { first, second } = twoPanes();
+      for (const provider of [first, second]) {
+        vi.spyOn(provider.host, "describeElement").mockResolvedValue(null);
+        act(() => {
+          provider.events().onFrame?.(BOARD, document.createElement("iframe"));
+        });
+        reportCommentingView(
+          provider,
+          true,
+          vi.fn<(enabled: boolean) => void>(),
+        );
+      }
+      await answer(first.pick(), element("div.a"));
+      await settle();
+      typeInOpenBox();
+      return { second, draftId: openDraft().draftId };
+    }
+
+    async function pickInOtherPane(
+      second: MountedProvider,
+      picked: CanvasElement,
+    ): Promise<void> {
+      await answer(second.pick(), picked);
+      await settle();
+    }
+
+    it("moves it, with its words, to the other pane on a pick of the same element, without asking", async () => {
+      const { second, draftId } = await writingOnElement();
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+      await pickInOtherPane(second, element("div.a"));
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(openDraft()).toMatchObject({
+        draftId,
+        tileId: "tile-second",
+        content: WORDS,
+      });
+    });
+
+    it("asks before a pick of another element in the other pane drops it", async () => {
+      const { second, draftId } = await writingOnElement();
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+      await pickInOtherPane(second, { ...element("div.b"), marker: 2 });
+
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(openDraft()).toMatchObject({
+        draftId,
+        tileId: "tile-first",
+        content: WORDS,
+      });
+    });
+
+    it("answers a request to select the element again with a pick in the other pane", async () => {
+      const { second, draftId } = await writingOnElement();
+      // What a failed save leaves on the box.
+      act(() =>
+        useAnchoredDraftStore
+          .getState()
+          .updateDraft(EPIC_ID, draftId, { selectAgain: true }),
+      );
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+      await pickInOtherPane(second, { ...element("div.b"), marker: 2 });
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(openDraft()).toMatchObject({
+        tileId: "tile-second",
+        content: WORDS,
+        selection: { element: { selector: "div.b" } },
+      });
+      expect(openDraft().selectAgain).toBeUndefined();
+    });
   });
 });

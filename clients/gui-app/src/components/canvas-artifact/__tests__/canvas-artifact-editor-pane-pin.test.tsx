@@ -59,6 +59,11 @@ import { createKeyedLostAnswerHost } from "@/lib/host/test-support/keyed-lost-an
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import {
+  activateTile,
+  leaveEveryTile,
+} from "@/stores/tile-find/test-support/activate-tile";
 
 const artifact = {
   id: ARTIFACT_ID,
@@ -209,10 +214,27 @@ afterEach(() => {
   projections.available = true;
   projections.layout = null;
   listed.threads = [];
+  leaveEveryTile();
 });
 
-function pane(): HTMLElement {
-  const found = document.querySelector<HTMLElement>(".react-flow__pane");
+/** The canvas in two tiles of a split task, which draw the same document. */
+function renderInTwoTiles(
+  layout: FixtureCanvasStore,
+): readonly [HTMLElement, HTMLElement] {
+  projections.layout = layout;
+  const inTile = (tileInstanceId: string): HTMLElement =>
+    render(
+      <TileFindContext
+        value={{ tileInstanceId, registerAdapter: () => () => undefined }}
+      >
+        {tree(tileInstanceId)}
+      </TileFindContext>,
+    ).container;
+  return [inTile("tile-first"), inTile("tile-second")];
+}
+
+function pane(root: ParentNode): HTMLElement {
+  const found = root.querySelector<HTMLElement>(".react-flow__pane");
   if (found === null) throw new Error("no canvas pane");
   return found;
 }
@@ -228,7 +250,7 @@ function drawnItem(noteId: string): HTMLElement {
 function openDirtyPin(): string {
   render(tree("canvas-tile"));
   fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
-  fireEvent.click(pane());
+  fireEvent.click(pane(document));
   typeIntoEditor(composerEditorAt(0), "pinned words");
   const draftId = useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId;
   if (draftId === undefined) throw new Error("the pane click opened no pin");
@@ -240,10 +262,10 @@ describe("a press on the canvas pane while comments are on and a draft holds tex
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     const first = openDirtyPin();
 
-    fireEvent.pointerDown(pane(), { button: 0 });
+    fireEvent.pointerDown(pane(document), { button: 0 });
     expect(confirm).not.toHaveBeenCalled();
 
-    fireEvent.click(pane());
+    fireEvent.click(pane(document));
 
     expect(confirm).toHaveBeenCalledExactlyOnceWith(DISCARD_QUESTION);
     expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId).toBe(
@@ -256,14 +278,48 @@ describe("a press on the canvas pane while comments are on and a draft holds tex
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     const first = openDirtyPin();
 
-    fireEvent.pointerDown(pane(), { button: 0, clientX: 10, clientY: 10 });
-    fireEvent.pointerMove(pane(), { clientX: 300, clientY: 200 });
-    fireEvent.pointerUp(pane(), { clientX: 300, clientY: 200 });
+    fireEvent.pointerDown(pane(document), {
+      button: 0,
+      clientX: 10,
+      clientY: 10,
+    });
+    fireEvent.pointerMove(pane(document), { clientX: 300, clientY: 200 });
+    fireEvent.pointerUp(pane(document), { clientX: 300, clientY: 200 });
 
     expect(confirm).not.toHaveBeenCalled();
     expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId).toBe(
       first,
     );
+    expect(composerEditorAt(0).getText()).toBe("pinned words");
+  });
+
+  it("gives the keyboard back to the box when the other pane's canvas was clicked and the question declined", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const [first, second] = renderInTwoTiles(emptyCanvas());
+    for (const view of [first, second])
+      fireEvent.click(within(view).getByRole("button", { name: /Comment/ }));
+    fireEvent.click(pane(first));
+    typeIntoEditor(composerEditorAt(0), "pinned words");
+    // Past the focus a new box gives itself.
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    const field = composerEditorAt(0).view.dom;
+    expect(document.activeElement).toBe(field);
+    // The press on the other pane takes the keyboard out of the box.
+    act(() => field.blur());
+
+    fireEvent.click(pane(second));
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(DISCARD_QUESTION);
+    expect(document.activeElement).toBe(field);
     expect(composerEditorAt(0).getText()).toBe("pinned words");
   });
 });
@@ -495,10 +551,8 @@ describe("a comment on an item drawn on the canvas", () => {
   });
 
   describe("opening a thread from the list", () => {
-    /** A drawn canvas of 800x600, on the first page. */
-    function openSizedCanvas(
-      notes: readonly (readonly [string, CanvasNote])[],
-    ): FixtureCanvasStore {
+    /** Gives every canvas drawn from here on an 800x600 pane, on a fake clock. */
+    function sizeCanvases(): void {
       vi.useFakeTimers();
       onTestFinished(() => {
         vi.useRealTimers();
@@ -514,6 +568,13 @@ describe("a comment on an item drawn on the canvas", () => {
         ["offsetHeight", 600],
       ] as const)
         vi.spyOn(HTMLElement.prototype, size, "get").mockReturnValue(pixels);
+    }
+
+    /** A drawn canvas of 800x600, on the first page. */
+    function openSizedCanvas(
+      notes: readonly (readonly [string, CanvasNote])[],
+    ): FixtureCanvasStore {
+      sizeCanvases();
       const layout = renderDrawn(notes);
       act(() => {
         vi.advanceTimersByTime(100);
@@ -638,6 +699,41 @@ describe("a comment on an item drawn on the canvas", () => {
 
       expectSpotAt("first", 400, 300);
     });
+
+    it("moves the pane a pin was pressed in, and leaves the same canvas in the other pane where it was", () => {
+      listed.threads = [threadOn("box")];
+      sizeCanvases();
+      const layout = emptyCanvas();
+      layout.addNote("box", { type: "rect", x: 1000, y: 500, w: 200 });
+      const panes = renderInTwoTiles(layout);
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      const pinIn = (view: HTMLElement): HTMLElement => {
+        const pin = view.querySelector<HTMLElement>("[data-comment-pin]");
+        if (pin === null) throw new Error("this pane draws no pin");
+        return pin;
+      };
+      const spots = () =>
+        panes.map((view) => {
+          const { left, top } = pinIn(view).style;
+          return [parseFloat(left), parseFloat(top)];
+        });
+      const [firstSpot, secondSpot] = spots();
+      expect(secondSpot).toEqual(firstSpot);
+      // The press makes its pane the active one, as it does in the app.
+      act(() => activateTile("tile-second", ARTIFACT_ID));
+
+      fireEvent.click(pinIn(panes[1]));
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+
+      const [firstAfter, secondAfter] = spots();
+      expect(firstAfter).toEqual(firstSpot);
+      expect(secondAfter[0]).toBeCloseTo(400, 6);
+      expect(secondAfter[1]).toBeCloseTo(300, 6);
+    });
   });
 });
 
@@ -654,7 +750,7 @@ describe("a click in comment mode while a zoom is under way", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
     const pinnedAt = (x: number, y: number) => {
-      fireEvent.click(pane(), { clientX: x, clientY: y });
+      fireEvent.click(pane(document), { clientX: x, clientY: y });
       const anchor =
         useAnchoredDraftStore.getState().byEpicId["epic-1"]?.anchor;
       if (anchor?.kind !== "canvas-point") throw new Error("nothing pinned");
@@ -662,7 +758,7 @@ describe("a click in comment mode while a zoom is under way", () => {
     };
     const before = pinnedAt(500, 300);
 
-    fireEvent.wheel(pane(), {
+    fireEvent.wheel(pane(document), {
       deltaY: -100,
       ctrlKey: true,
       clientX: 200,
@@ -674,7 +770,7 @@ describe("a click in comment mode while a zoom is under way", () => {
     // The gesture only scales what is drawn so far: this is where the spot
     // first clicked is seen now.
     const [shiftX, shiftY, scale] = (
-      pane().style.transform.match(/-?[\d.]+/g) ?? []
+      pane(document).style.transform.match(/-?[\d.]+/g) ?? []
     ).map(Number);
     expect(scale).toBeGreaterThan(1);
     const after = pinnedAt(shiftX + 500 * scale, shiftY + 300 * scale);
@@ -776,7 +872,7 @@ describe("an unanswered Canvas pin after the tile remounts", () => {
       const { layout, tile, host, saved } = tileLosingTheFirstAnswer(3);
       const view = render(tile("original"));
       fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
-      fireEvent.click(pane());
+      fireEvent.click(pane(document));
       typeIntoEditor(composerEditorAt(0), "pinned words");
       fireEvent.click(submitButton());
       await waitFor(() => {
@@ -897,7 +993,7 @@ it("retires the typed Canvas draft when its task tab closes and recovery restore
   seedActiveEpicTabInTabsStore(tabId);
   const view = render(tree(node.instanceId));
   fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
-  fireEvent.click(pane());
+  fireEvent.click(pane(document));
   typeIntoEditor(composerEditorAt(0), "draft from the closed tab");
   expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]?.tileId).toBe(
     node.instanceId,
