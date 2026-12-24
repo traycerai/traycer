@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import {
   Select,
@@ -15,8 +15,15 @@ import {
   type SkillSettingOption,
 } from "./skill-dialog-words";
 
-/** Dropdown for a skill's setting. */
-export function SkillModeSelect<Setting extends SkillSetting>(props: {
+/**
+ * Dropdown for a skill's setting. `disabled`, while a write is on its way, is
+ * `aria-disabled` and stays shut: the trigger gets the focus back from the list
+ * it closes, and a native `disabled` would drop it to the dialog behind.
+ */
+export function SkillModeSelect<Setting extends SkillSetting>({
+  ref,
+  ...props
+}: {
   readonly value: Setting;
   readonly options: readonly SkillSettingOption<Setting>[];
   readonly disabled: boolean;
@@ -24,14 +31,18 @@ export function SkillModeSelect<Setting extends SkillSetting>(props: {
   readonly pending: boolean;
   readonly ariaLabel: string;
   readonly onChange: (setting: Setting) => void;
+  /** The trigger, for a question its choice opens to hand the focus back to. */
+  readonly ref?: RefObject<HTMLButtonElement | null>;
 }): ReactNode {
-  const triggerDisabled = props.memberReadOnly || props.disabled;
   return (
     <span className="inline-flex max-w-full items-center gap-1.5">
       <Select
         value={props.value}
-        disabled={triggerDisabled}
+        disabled={props.memberReadOnly}
+        open={props.disabled ? false : undefined}
         onValueChange={(value) => {
+          // Letters typed on the shut trigger choose too.
+          if (props.disabled) return;
           const picked = props.options.find(
             (option) => option.setting === value,
           );
@@ -48,8 +59,10 @@ export function SkillModeSelect<Setting extends SkillSetting>(props: {
           {/* A span keeps hover active for the tooltip while the trigger is disabled. */}
           <span className="inline-flex">
             <SelectTrigger
+              ref={ref}
               size="sm"
               aria-label={props.ariaLabel}
+              aria-disabled={props.disabled || undefined}
               data-testid="skill-mode-select"
             >
               <SelectValue>{skillModeLabel(props.value)}</SelectValue>

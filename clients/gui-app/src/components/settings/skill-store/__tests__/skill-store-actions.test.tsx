@@ -714,10 +714,40 @@ describe("while a write is on its way", () => {
     await user.click(await findListRow("notes"));
     const dialog = await screen.findByRole("dialog");
 
-    expect(modeSelectOf(dialog).hasAttribute("disabled")).toBe(true);
+    expect(modeSelectOf(dialog).getAttribute("aria-disabled")).toBe("true");
+    await user.click(modeSelectOf(dialog));
+    expect(screen.queryByRole("listbox")).toBeNull();
 
     release();
     await findNotice("Declined");
+  });
+
+  it("keeps the focus on the setting while the chosen one is on its way", async () => {
+    const shell = shellWith(notes({ mode: "supervised" }));
+    shell.onWrite = () => {
+      shell.skills = [notes({ mode: "frozen" })];
+      return answered({
+        outcome: "mode_set",
+        skillId: "notes",
+        mode: "frozen",
+        held: [],
+        released: [],
+      });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const dialog = await openSkill(userEvent.setup());
+    const release = shell.hold("write");
+
+    chooseSkillMode(dialog, "frozen");
+
+    await waitFor(() => {
+      expect(modeSelectOf(dialog).getAttribute("aria-disabled")).toBe("true");
+      expect(document.activeElement).toBe(modeSelectOf(dialog));
+    });
+
+    release();
+    await findNotice("Set to Frozen.");
+    expect(document.activeElement).toBe(modeSelectOf(dialog));
   });
 });
 
