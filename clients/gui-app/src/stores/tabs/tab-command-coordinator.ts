@@ -2464,10 +2464,12 @@ export class TabCommandCoordinator {
       this.applyExpectedSourceMutation(() => {
         useEpicCanvasStore.getState().closeTab(ref.id);
       });
-      const tab = useEpicCanvasStore.getState().tabsById[ref.id];
-      // `"discard"` preserves this path's existing behaviour.
-      if (tab !== undefined)
-        releaseOpenEpicSessionIfUnused(tab.epicId, "discard", null);
+      // The session controller drains pending edits when the last tab leaves.
+      if (reason === "detach") {
+        const tab = useEpicCanvasStore.getState().tabsById[ref.id];
+        if (tab !== undefined)
+          releaseOpenEpicSessionIfUnused(tab.epicId, "discard", null);
+      }
       return;
     }
     if (ref.kind === "draft") {
@@ -2772,9 +2774,8 @@ export function subscribeToTabCommandLedger(
  * The installed mobile app's own draft (`resumableLandingDraftId`) that an
  * id-less create lands on, `null` to mint. A draft about to carry a marker
  * (`forMarker`) is minted rather than written over a draft the mirror holds
- * with nothing of the person's in it (`landingDraftLeftToMirror`): the host's
- * next copy of that row would replace it, marker and all. A draft with text
- * or work on its way is still resumed: nothing marks it.
+ * with nothing of the person's in it (`landingDraftLeftToMirror`). A draft with
+ * text or work on its way is still resumed: nothing marks it.
  */
 function reusableMobileDraftId(forMarker: boolean): string | null {
   const id = resumableLandingDraftId();

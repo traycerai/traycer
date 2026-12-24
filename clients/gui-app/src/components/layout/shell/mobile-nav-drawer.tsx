@@ -1,19 +1,19 @@
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import { formatUnreadCount } from "@/lib/notifications/unread-count";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
-  Bell,
-  History,
   House,
   LayersPlus,
   LogOut,
+  PanelLeft,
   Pin,
   Settings,
   SquareArrowOutUpRight,
 } from "lucide-react";
+import { APP_HEADER_HEIGHT_CLASS } from "@/components/layout/header/app-header-height";
+import { HistoryButton } from "@/components/layout/header/history-button";
+import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
 import { UserMenuAvatar } from "@/components/auth/user-menu";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -42,7 +42,6 @@ import {
 } from "@/components/epics/history-row-provenance";
 import { NotificationIndicatorsProvider } from "@/components/notifications/notification-indicators-provider";
 import { useNotificationIndicators } from "@/hooks/notifications/use-notification-indicators-query";
-import { useOpenMobileNotificationCenter } from "@/hooks/notifications/use-open-mobile-notification-center";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import { MobileNavDrawerSurface } from "@/components/layout/shell/mobile-nav-drawer-surface";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -67,9 +66,7 @@ import {
   type HistoryItem,
 } from "@/components/home/data/home-page.data";
 import { useHistoryQuery } from "@/hooks/home/use-history-query";
-import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
-import { notificationBellAccessibleLabel } from "@/stores/notifications/merged-notifications";
-import { useBellState } from "@/stores/notifications/needs-you-task-count-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { useEpicDeleteInFlightReader } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
@@ -90,22 +87,22 @@ const LIST_FADE_CLASS =
   "[-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-2rem),transparent)] [mask-image:linear-gradient(to_bottom,black_calc(100%-2rem),transparent)]";
 
 /**
- * Left hamburger drawer for the mobile shell. It re-homes the global controls
- * that the desktop header carries (Settings, identity / account) into a single
- * menu. Its rows follow the vertical tab strip's order, so the drawer and the
- * strip are one list in two frames: Notifications, All tasks, Home, New
- * task, then an inline recent task list (the same `useHistoryQuery` source the
- * landing page renders). Sign out rides the identity row as an icon, joined by
- * Manage subscription on every shell EXCEPT the installed mobile app (see the
- * identity row below). Every action reuses the same helper the desktop surfaces
- * call. Mounted in the installed mobile app at every width and in the narrow browser shell, so desktop is untouched.
+ * The upright phone's menu. Its top row is the header's three buttons in the
+ * same places: the one that closes it, the bell and History. Under it, in the
+ * phone sidebar's order: Home, New task, then an inline recent task list (the
+ * same `useHistoryQuery` source the landing page renders). The foot holds
+ * Drafts, Settings and the identity row, which carries Sign out as an icon,
+ * joined by Manage subscription on every shell EXCEPT the installed mobile app
+ * (see the identity row below). Every action reuses the same helper the desktop
+ * surfaces call. Mounted in the installed mobile app upright and in the narrow
+ * browser shell, so desktop is untouched.
  */
 export function MobileNavDrawer(): ReactNode {
   const open = useMobileNavStore((state) => state.open);
   const setOpen = useMobileNavStore((state) => state.setOpen);
   const navigate = useNavigate();
   const profile = useAuthStore((state) => state.profile);
-  const { openSettings, openHistory } = useSystemTabModalActions();
+  const { openSettings } = useSystemTabModalActions();
   const billingUrl = usePlatformBillingUrl();
   const openLink = useOpenLink();
   // Latched on the first open: closing before the first task paint must not
@@ -169,80 +166,34 @@ export function MobileNavDrawer(): ReactNode {
   // differs, so it is built once rather than duplicated per branch.
   const panel = (
     <>
-      {/* Identity plus the account actions as icons beside the name - the same
-            pair the desktop `UserMenu` offers behind the avatar, both one tap
-            here. Manage subscription took the slot the notification bell
-            vacated when it moved to the header, and it is WITHHELD from the
-            installed app: App Store review guideline 3.1.1 forbids linking out
-            to a subscription that cannot be bought through Apple, and this
-            link opens exactly that page. It stays for the other shell that
-            renders this drawer - a narrow DESKTOP window, which is why this is
-            a branch rather than a deletion, and why it reads the product flag
-            rather than the viewport. Sign out is unaffected. */}
-      {/* `px-5` is the nav rows' effective inset below (`p-2` + `px-3`), so
-            the avatar shares a left edge with their glyphs; no bottom padding
-            beyond `pb-2` because the `nav` supplies the rest of the gap. */}
-      {profile === null ? null : (
-        <div className="flex shrink-0 items-center gap-3 px-5 pt-4 pb-2">
-          <UserMenuAvatar
-            userName={profile.userName}
-            email={profile.email}
-            avatarUrl={profile.avatarUrl ?? null}
-          />
-          <div className="flex min-w-0 flex-1 flex-col pointer-coarse:touch-chrome">
-            <span className="truncate text-ui-sm font-medium text-foreground">
-              {profile.userName}
-            </span>
-            <span className="truncate text-ui-xs text-muted-foreground">
-              {profile.email}
-            </span>
-          </div>
-          {installedApp ? null : (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Manage subscription"
-              data-testid="mobile-nav-manage-subscription"
-              onClick={handleManageSubscription}
-            >
-              <SquareArrowOutUpRight className="size-4" />
-            </Button>
-          )}
-          {/* Opens the confirm rather than signing out: unlike its
-                neighbours this control doesn't `close()` first, so cancelling
-                puts the user back in the drawer where they were. */}
-          <Button
-            type="button"
-            variant="destructive-ghost"
-            size="icon-sm"
-            aria-label="Sign out"
-            data-testid="mobile-nav-sign-out"
-            onClick={() => {
-              useSignOutConfirmStore.getState().setOpen(true);
-            }}
-          >
-            <LogOut className="size-4" />
-          </Button>
+      {/* The header's height, inset and first three buttons, so they stay put
+            as the drawer covers them. */}
+      <div
+        data-testid="mobile-nav-top-row"
+        className={cn(
+          APP_HEADER_HEIGHT_CLASS,
+          "flex shrink-0 items-center px-2",
+        )}
+      >
+        <Button
+          type="button"
+          variant="muted"
+          size="icon-touch"
+          aria-label="Close menu"
+          data-testid="mobile-nav-close"
+          onClick={close}
+        >
+          <PanelLeft className="size-4" />
+        </Button>
+        {/* Either one opens over the content, which the drawer would cover. */}
+        <div role="presentation" className="contents" onClick={close}>
+          <MobileNotificationsButton />
+          <HistoryButton />
         </div>
-      )}
+      </div>
       {/* "New task" sits outside the scroll container so it stays pinned
             while the recent-task list below it scrolls. */}
       <nav className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain p-2">
-        <MobileNavNotificationsRow onOpen={close} />
-        <Button
-          type="button"
-          variant="ghost"
-          className={cn(ROW_CLASS, "mb-1 shrink-0")}
-          data-testid="mobile-nav-all-tasks"
-          onClick={() => {
-            close();
-            openHistory();
-          }}
-        >
-          <History className="size-4" />
-          <span className="flex-1 text-left">All tasks</span>
-        </Button>
         {/* Above "New task": on the phone this row is the whole tab strip's
             job - the one way back to what is happening across every task. It
             stays a flat ghost row so the create action keeps the drawer's only
@@ -302,6 +253,61 @@ export function MobileNavDrawer(): ReactNode {
           <Settings className="size-4" />
           <span className="flex-1 text-left">Settings</span>
         </Button>
+        {/* Identity plus the account actions as icons beside the name - the same
+            pair the desktop `UserMenu` offers behind the avatar, both one tap
+            here. Manage subscription is WITHHELD from the
+            installed app: App Store review guideline 3.1.1 forbids linking out
+            to a subscription that cannot be bought through Apple, and this
+            link opens exactly that page. It stays for the other shell that
+            renders this drawer - a narrow DESKTOP window, which is why this is
+            a branch rather than a deletion, and why it reads the product flag
+            rather than the viewport. Sign out is unaffected. */}
+        {/* `px-3` is the rows' own inset, so the avatar shares a left edge with
+            their glyphs. */}
+        {profile === null ? null : (
+          <div className="flex shrink-0 items-center gap-3 px-3 py-2">
+            <UserMenuAvatar
+              userName={profile.userName}
+              email={profile.email}
+              avatarUrl={profile.avatarUrl ?? null}
+            />
+            <div className="flex min-w-0 flex-1 flex-col pointer-coarse:touch-chrome">
+              <span className="truncate text-ui-sm font-medium text-foreground">
+                {profile.userName}
+              </span>
+              <span className="truncate text-ui-xs text-muted-foreground">
+                {profile.email}
+              </span>
+            </div>
+            {installedApp ? null : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Manage subscription"
+                data-testid="mobile-nav-manage-subscription"
+                onClick={handleManageSubscription}
+              >
+                <SquareArrowOutUpRight className="size-4" />
+              </Button>
+            )}
+            {/* Opens the confirm rather than signing out: unlike its
+                neighbours this control doesn't `close()` first, so cancelling
+                puts the user back in the drawer where they were. */}
+            <Button
+              type="button"
+              variant="destructive-ghost"
+              size="icon-sm"
+              aria-label="Sign out"
+              data-testid="mobile-nav-sign-out"
+              onClick={() => {
+                useSignOutConfirmStore.getState().setOpen(true);
+              }}
+            >
+              <LogOut className="size-4" />
+            </Button>
+          </div>
+        )}
       </div>
     </>
   );
@@ -323,6 +329,8 @@ export function MobileNavDrawer(): ReactNode {
       open={open}
       onOpenChange={setOpen}
       widthClassName="w-3/4"
+      label="Menu"
+      followsOpenDrag={false}
     >
       {panel}
     </MobileNavDrawerSurface>
@@ -339,57 +347,6 @@ export function MobileNavDrawer(): ReactNode {
         {panel}
       </SheetContent>
     </Sheet>
-  );
-}
-
-/**
- * The strip's Notifications row in the drawer: it opens the notifications sheet
- * and picks its mark as the phone header's bell does (the count of what needs
- * attention, else a dot for anything unread, and none while the status is
- * unavailable, which its name alone says), drawn neutral as the strip's row
- * draws it, and it is gated as the strip's row is.
- */
-function MobileNavNotificationsRow(props: {
-  readonly onOpen: () => void;
-}): ReactNode {
-  const admitted = useAuthStore((state) => admitsLocalPlane(state.status));
-  const bellState = useBellState();
-  const openNotifications = useOpenMobileNotificationCenter();
-  if (!admitted) return null;
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      className={cn(ROW_CLASS, "mb-1 shrink-0")}
-      data-testid="mobile-nav-notifications"
-      aria-label={notificationBellAccessibleLabel(bellState)}
-      onClick={() => {
-        props.onOpen();
-        openNotifications();
-      }}
-    >
-      <Bell className="size-4" />
-      <span className="flex-1 text-left">Notifications</span>
-      {bellState.kind === "attention" ? (
-        <Badge
-          variant="muted"
-          size="sm"
-          aria-hidden
-          data-testid="mobile-nav-notifications-attention-count"
-        >
-          <span className="tabular-nums">
-            {formatUnreadCount(bellState.count)}
-          </span>
-        </Badge>
-      ) : null}
-      {bellState.kind === "quietDot" ? (
-        <span
-          aria-hidden
-          data-testid="mobile-nav-notifications-quiet-dot"
-          className="size-2 shrink-0 rounded-full bg-primary"
-        />
-      ) : null}
-    </Button>
   );
 }
 
@@ -511,8 +468,8 @@ function DrawerTaskIndicatorsScope(props: {
  * Inline recent-task list under "New task". Same data source as the landing
  * page's embedded list (`useHistoryQuery` → `useCloudEpicTasksQuery`), always
  * queried with `DEFAULT_HISTORY_SEARCH` (all tasks sorted by activity) so
- * searches, filters, or sort choices in All tasks do not affect the drawer;
- * the full surface stays one tap away through All tasks.
+ * searches, filters, or sort choices in History do not affect the drawer;
+ * the full surface stays one tap away through History.
  */
 function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
   const navigate = useNavigate();

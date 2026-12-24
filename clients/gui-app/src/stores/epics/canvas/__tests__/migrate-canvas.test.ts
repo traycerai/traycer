@@ -11,6 +11,11 @@
  * input), the result always satisfies the tiles/tree/sizes invariants, and the
  * current-shape round-trip (`parse(serialize(state))`) deep-equals the input.
  */
+import {
+  savedMarkOf,
+  tileSavedWithMark,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { describe, expect, it } from "vitest";
 import {
   parseCanvasByTabId,
@@ -47,6 +52,61 @@ function requireParse(value: unknown): EpicCanvasState {
   if (parsed === null) throw new Error("expected a parsed canvas");
   return parsed;
 }
+
+const PUBLISHED_COPY = makePublishedChatTileRef({
+  taskId: "task-1",
+  chatId: "chat-a",
+  ownerUserId: "owner-1",
+  ownerHostId: TEST_HOST_ID,
+  name: "Copy",
+  hostId: TEST_HOST_ID,
+});
+
+const FULL_BOT_MARK: DesktopJsonValue = {
+  kind: "bot",
+  appearance: {
+    mark: { kind: "mascot", shape: "cat" },
+    color: "#e5484d",
+    eyewear: "round",
+    accessory: "bow",
+    createdColor: "#30a46c",
+  },
+};
+
+describe("a chat tile's remembered mark", () => {
+  it.each<{
+    readonly tile: EpicCanvasTileRef;
+    readonly mark: DesktopJsonValue;
+  }>([
+    { tile: CHAT_A, mark: FULL_BOT_MARK },
+    { tile: CHAT_A, mark: { kind: "bot", appearance: null } },
+    { tile: PUBLISHED_COPY, mark: FULL_BOT_MARK },
+    { tile: PUBLISHED_COPY, mark: { kind: "thread" } },
+    { tile: PUBLISHED_COPY, mark: { kind: "agent" } },
+  ])(
+    "survives a save and a load on a $tile.type tile: $mark",
+    ({ tile, mark }) => {
+      const loaded = tileSavedWithMark(tile, mark);
+
+      expect(savedMarkOf(tileSavedWithMark(tile, savedMarkOf(loaded)))).toEqual(
+        mark,
+      );
+    },
+  );
+
+  // Guards: an older build drops any mark, so these pass there too.
+  it.each<{ readonly saved: string; readonly mark: DesktopJsonValue }>([
+    { saved: "an unknown kind", mark: { kind: "squad" } },
+    {
+      saved: "a damaged look",
+      mark: { kind: "bot", appearance: { color: 7 } },
+    },
+    { saved: "something that is no mark", mark: "bot" },
+  ])("loses only the mark, keeping the tile, for $saved", ({ mark }) => {
+    expect(tileSavedWithMark(CHAT_A, mark)).toEqual(CHAT_A);
+    expect(tileSavedWithMark(PUBLISHED_COPY, mark)).toEqual(PUBLISHED_COPY);
+  });
+});
 
 describe("parseEpicCanvasState", () => {
   it("returns null only for non-object input", () => {

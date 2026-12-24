@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  queryOptions,
+} from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -40,6 +44,7 @@ import {
   type LocalPickerRow,
 } from "@/components/settings/environment/environment-picker-model";
 import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
+import type { LiveConfigurationMembership } from "@/components/settings/environment/use-hosts-running-configuration";
 import type { EnvironmentPickerStatusModel } from "@/components/settings/environment/use-environment-picker-model";
 import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
 import { buildLocalDetailViewModel } from "@/components/settings/environments/environments-page-model";
@@ -52,6 +57,7 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
 import { makeRegisteredHostItem } from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { EnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
+import { environmentStatusQueryOptions } from "@/hooks/environment/use-registered-host-environment-statuses";
 import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import {
@@ -94,7 +100,8 @@ const OFFLINE_HEALTH: HostHealth = {
 interface EnvironmentsTestHarnessState {
   hostScope: HostScope;
   pickerModel: EnvironmentPickerStatusModel;
-  personalRunning: HostsRunningConfiguration;
+  personalRunning: HostsRunningConfiguration &
+    Pick<LiveConfigurationMembership, "unreadListedHostId">;
   environments: readonly SettingsEnvironment[];
   environmentsError: boolean;
   environmentsRetry: "cached" | "uncached" | null;
@@ -140,6 +147,7 @@ function makeInitialState(): EnvironmentsTestHarnessState {
       state: "ready",
       readFailed: false,
       thisComputerUnread: false,
+      unreadListedHostId: null,
       retry: () => {},
     },
     environments: [
@@ -209,7 +217,10 @@ vi.mock(
 
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
-  () => ({
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/settings/environment/use-hosts-running-configuration")
+    >()),
     useHostsRunningPersonal: () => mockState.getState().personalRunning,
   }),
 );
@@ -511,6 +522,32 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(
       useSettingsHostScopeStore.getState().hostByEnvironment.personal,
     ).toEqual({ hostId: ids[0], name: "Studio" });
+  });
+
+  it("keeps a listed computer whose status read failed under Personal", async () => {
+    harnessState.personalRunning = {
+      ...harnessState.personalRunning,
+      hosts: [],
+      thisComputerUnread: true,
+      unreadListedHostId: "host-mac",
+    };
+    const queryClient = new QueryClient();
+    await expect(
+      queryClient.fetchQuery(
+        queryOptions({
+          ...environmentStatusQueryOptions(null, "host-mac", false),
+          queryFn: () => Promise.reject(new Error("status read failed")),
+          retry: false,
+        }),
+      ),
+    ).rejects.toThrow("status read failed");
+    renderWithQueryClient(<EnvironmentsPage />, queryClient);
+    const row = within(
+      screen.getByTestId("environments-hosts-preview"),
+    ).getByTestId("environments-preview-host-host-mac");
+    expect(row.textContent).toContain("MacBook Pro");
+    expect(row.textContent).toContain("Can't reach");
+    queryClient.clear();
   });
 
   it("uses the answered empty inventory in the team row and detail after a destroy", () => {
@@ -1084,6 +1121,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
         state: "ready",
         readFailed: false,
         thisComputerUnread: false,
+        unreadListedHostId: null,
         retry: () => {},
       },
     };
@@ -1924,6 +1962,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
         state: "failed",
         readFailed: true,
         thisComputerUnread: false,
+        unreadListedHostId: null,
         retry: retryComputersSpy,
       },
       hostScope: hostScopeFixture({

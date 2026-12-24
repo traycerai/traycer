@@ -367,7 +367,11 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
     rig.lanes.ensureAttached("art-1");
     const client = requireAt(rig.artifacts.clients, 0);
 
-    const outcome = rig.lanes.sendUpdate("art-1", new Uint8Array([1, 2, 3]));
+    const outcome = rig.lanes.sendUpdate(
+      "art-1",
+      new Uint8Array([1, 2, 3]),
+      null,
+    );
 
     expect(outcome.kind).toBe("queued");
     // Stated as its own assertion, per the pin: `dropped` would tell the
@@ -391,7 +395,11 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
       new Uint8Array([9, 9]),
     );
 
-    const outcome = rig.lanes.sendUpdate("art-1", new Uint8Array([1, 2, 3]));
+    const outcome = rig.lanes.sendUpdate(
+      "art-1",
+      new Uint8Array([1, 2, 3]),
+      null,
+    );
 
     expect(outcome.kind).toBe("sent");
     expect(client.applyUpdateCalls).toHaveLength(1);
@@ -570,7 +578,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
       const first = requireAt(rig.artifacts.clients, 0);
       const roomEventStart = rig.roomEvents.length;
       const retainedBodyBytes = new Uint8Array([4, 5, 6]);
-      expect(rig.lanes.sendUpdate("art-1", retainedBodyBytes)).toEqual({
+      expect(rig.lanes.sendUpdate("art-1", retainedBodyBytes, null)).toEqual({
         kind: "queued",
         reason: "body-not-seeded",
       });
@@ -603,7 +611,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
         }),
         new Uint8Array([9]),
       );
-      expect(rig.lanes.sendUpdate("art-1", retainedBodyBytes)).toEqual({
+      expect(rig.lanes.sendUpdate("art-1", retainedBodyBytes, null)).toEqual({
         kind: "sent",
       });
       expect(second.applyUpdateCalls).toEqual([

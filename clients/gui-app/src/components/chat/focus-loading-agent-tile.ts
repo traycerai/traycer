@@ -29,7 +29,8 @@ import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
-import { listedAgentMatch } from "./located-agent-open";
+import { listedAgentMatch, listedAgentMatchIn } from "./located-agent-open";
+import { agentOpenTaskServed } from "./agent-artifact-record-hold";
 import { listedOwnersOf } from "./use-listed-chat-rows";
 
 interface LoadingFocusTarget {
@@ -149,7 +150,8 @@ function findTarget(input: FocusLoadingAgentInput): LoadingFocusTarget | null {
     !state.openTabOrder.includes(tabId) ||
     state.tabsById[tabId]?.epicId !== epicId ||
     task.epicId !== epicId ||
-    listedAgentMatch(task.store.getState(), agent, taskHostId) !== "same"
+    !agentOpenTaskServed(task) ||
+    listedAgentMatchIn(task, agent, taskHostId) !== "same"
   )
     return null;
   const canvas = state.canvasByTabId[tabId];
@@ -206,8 +208,11 @@ function observeSelection(
   const taskRegistry = getOpenEpicRegistry();
   const { occurrence } = target.binding;
   const { ownerTag, instanceId } = occurrence;
+  // The lane's answer for the chat id is kept current while the check runs.
+  const releaseRecord = task.holdArtifactRecord(agent.identity.chatId);
   const stop = (): void => {
     for (const unsubscribe of subscriptions) unsubscribe();
+    releaseRecord();
     if (activeCheck?.stop !== stop) return;
     activeCheck = null;
     setMismatch(null);
@@ -227,7 +232,12 @@ function observeSelection(
     });
     if (owner === null) return;
     const listed = task.store.getState();
-    const match = listedAgentMatch(listed, agent, taskHostId);
+    const match = listedAgentMatch(
+      listed,
+      agent,
+      taskHostId,
+      task.pinnedArtifactRecordIn(listed, agent.identity.chatId),
+    );
     if (owner !== agent.identity.ownerUserId || match === "public-id-changed") {
       setMismatch(instanceId);
       return;
@@ -254,6 +264,7 @@ function observeSelection(
     target.binding.handle.store.subscribe(evaluate),
     taskRegistry.subscribe(evaluate),
     task.store.subscribe(evaluate),
+    task.subscribeArtifactRecords(evaluate),
   ];
   activeCheck = { target, agent, stop };
   evaluate();

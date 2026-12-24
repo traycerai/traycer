@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import {
-  connectorServiceConnected,
-  type ConnectorServicesResult,
-} from "@/hooks/environment/use-connector-services";
+import { connectorServiceConnection } from "@traycer/protocol/environment/connector-installs";
+import type { ConnectorServicesResult } from "@/hooks/environment/use-connector-services";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
 /**
  * While `active`, rereads the services each time the person returns to the app.
- * One reread isn't enough: the server can hear of a new team after the person
+ * One reread isn't enough: the server can hear of the change after the person
  * is back.
  */
 export function useRereadOnReturn(
@@ -36,7 +34,11 @@ export function useRereadAfterAddToTeam(
   const { data, refetch } = services;
   const [waiting, setWaiting] = useState(false);
   const teams = data?.connectors.find((row) => row.catalogueId === "teams");
-  if (waiting && teams !== undefined && connectorServiceConnected(teams))
+  if (
+    waiting &&
+    teams !== undefined &&
+    connectorServiceConnection(teams) === "connected"
+  )
     setWaiting(false);
   useRereadOnReturn(waiting, refetch);
   return useCallback(() => setWaiting(true), []);

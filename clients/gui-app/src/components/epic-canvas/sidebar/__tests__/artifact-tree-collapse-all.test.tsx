@@ -1,7 +1,3 @@
-/**
- * The artifacts header's Collapse all closes the folders an active filter
- * holds open, through the production header menu over a real store.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -20,10 +16,11 @@ import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/tas
 import {
   openSeededArtifactStore,
   seededFile,
+  seededSpec,
 } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
-import { useArtifactReadStateStore } from "@/stores/epics/artifact-read-state-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
+import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
@@ -68,11 +65,6 @@ beforeEach(() => {
     userCollapsedByScope: {},
     collapseResetOccasionByScope: {},
   });
-  useArtifactReadStateStore.setState({
-    seedAtByEpic: {},
-    lastSeenByArtifact: {},
-  });
-  useLeftPanelStore.setState({ artifactFilterByEpicId: {} });
   useEpicCanvasStore.setState({ canvasByTabId: {} });
   tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
   useLeftPanelStore.getState().setActivePanelId(tabId, "artifacts");
@@ -80,16 +72,11 @@ beforeEach(() => {
     EPIC_ID,
     [
       seededFile("fresh", "scratch/checkout/fresh.txt", 3, null),
-      seededFile("old-a", "scratch/old-a.txt", 2, null),
-      seededFile("old-b", "docs/old-b.txt", 1, null),
+      seededSpec("old-a", 2, null),
+      seededSpec("old-b", 1, null),
     ],
     null,
   );
-  // Everything but `fresh` is read.
-  useArtifactReadStateStore.getState().seedEpicArtifacts(EPIC_ID, [
-    { id: "old-a", updatedAt: 2 },
-    { id: "old-b", updatedAt: 1 },
-  ]);
   render(
     <QueryClientProvider client={new QueryClient()}>
       <EpicSessionContext.Provider value={handle}>
@@ -114,12 +101,11 @@ afterEach(() => {
 });
 
 describe("the artifacts header's Collapse all", () => {
-  it("closes the folders a filter holds open", async () => {
+  it("closes the folders a reveal opened", async () => {
     act(() => {
-      useLeftPanelStore.getState().setArtifactRead(EPIC_ID, "unread");
+      requestSidebarNodeReveal(tabId, "fresh");
     });
-    // The filter opens every folder above its match.
-    expect(screen.queryByTestId("epic-sidebar-item-fresh")).not.toBeNull();
+    expect(await screen.findByTestId("epic-sidebar-item-fresh")).toBeDefined();
     expect(
       folderItems().map((item) => item.getAttribute("aria-expanded")),
     ).toEqual(["true", "true"]);

@@ -39,6 +39,7 @@ import {
 import {
   GITHUB_CONNECT_COPY,
   type EnvironmentConnectorSummary,
+  type GithubConnectorAccount,
   type GithubConnectorSummary,
   type ConnectorServiceActionSnapshot,
 } from "@traycer/protocol/environment/connector-installs";
@@ -53,6 +54,7 @@ import {
   connectRefusalLine,
   githubRefusalLine,
   isAccessDenial,
+  teamsRefusalLine,
 } from "./connector-refusal";
 import { isGithubMcpUrl } from "./mcp-server-form";
 import {
@@ -95,6 +97,11 @@ interface GithubTarget {
   readonly kind: "github";
   readonly row: GithubConnectorSummary;
   readonly purpose: "install" | "person-link";
+  /** The account on whose own line it was pressed, null for any. */
+  readonly account: Pick<
+    GithubConnectorAccount,
+    "linkId" | "accountLogin"
+  > | null;
   readonly connected: ((choice: GithubChoice) => void) | null;
 }
 
@@ -697,6 +704,8 @@ class Connection {
   private launched = false;
   /** Whether the browser trip under way asks for the events approval. */
   private askedForEvents = false;
+  /** The GitHub account this attempt connects or nothing, for its refusal. */
+  private boundLogin: string | null = null;
   /** What claimed this tools attempt. The second approval of its trip takes the same. */
   private proof: Proof | null = null;
   /** The first approval's proof, until the server decides its claim on this one. */
@@ -874,16 +883,20 @@ class Connection {
   ): void {
     const code = typeof failure === "string" ? failure : failure.code;
     if (!this.live()) return;
+    const teams = this.attempt?.provider === "teams";
     this.forget();
     this.queuedReceipt = null;
     let line: string;
     if (this.github)
       line = githubRefusalLine(
         code,
-        typeof failure === "string" ? null : failure,
+        typeof failure === "string" ? {} : failure,
+        this.boundLogin,
       );
     else if (code === "connector_app_update_required")
       line = `Update Traycer to connect ${this.press.name}.`;
+    else if (teams && typeof failure !== "string")
+      line = teamsRefusalLine(failure);
     else line = connectRefusalLine(code);
     const read = this.press.read;
     const retire = async () => {
@@ -919,7 +932,15 @@ class Connection {
     const { environmentId, cloud } = this;
     const fresh = await readService(cloud, environmentId, "github");
     if (!current()) throw new SetupRefusal("revision_conflict", null);
-    const selection = githubSelection(target.row, fresh, target.purpose);
+    const selection = githubSelection(
+      target.row,
+      fresh,
+      target.purpose,
+      target.account,
+    );
+    // An older server connects any account, so its refusal may mean another.
+    if (selection.githubLinkId && target.account)
+      this.boundLogin = target.account.accountLogin;
     const admission = await requireConnectorReturnCapability(
       cloud,
       environmentId,
@@ -986,7 +1007,7 @@ class Connection {
     const challenge = await deriveCodeChallenge(verifier);
     if (!current()) throw new SetupRefusal("revision_conflict", null);
     // Older apps refuse their whole saved list over a field they don't know.
-    const { continueTo, ...saved } = selection;
+    const { continueTo, githubLinkId: _bound, ...saved } = selection;
     this.askedForEvents =
       continueTo !== undefined || selection.part === "events";
     const attempt: Attempt = {
@@ -1742,7 +1763,7 @@ class Connection {
       report({
         kind: "error",
         line: this.github
-          ? githubRefusalLine(refusalCode(error), null)
+          ? githubRefusalLine(refusalCode(error), {}, null)
           : connectRefusalLine(refusalCode(error)),
       });
   }

@@ -217,6 +217,7 @@ import {
   indexedInterviewRows,
   planPassiveFollowBodyRefresh,
   planTranscriptHydration,
+  provenRangePart,
   activeTurnOrdinalsOf,
   rangeRecordScopes,
   rangeRecordsInstalled,
@@ -251,6 +252,11 @@ import {
   type RangeDeclaration,
 } from "@/stores/chats/range-record-cache";
 import { validateRangeAnswer } from "@/stores/chats/range-answer-validation";
+import {
+  createRetiredRangeReads,
+  type HeldRangeAnswer,
+  type RetiredRangeRead,
+} from "@/stores/chats/retired-range-reads";
 import { createSkeletonResumeOfferHolder } from "@/stores/chats/skeleton-resume-offer";
 import {
   forgetAllSkeletonsForResume,
@@ -4958,6 +4964,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         rangeRecordCache.settle(store.getState().transcriptWindow.records),
       );
   });
+  const retiredReads = createRetiredRangeReads(RANGE_RECORD_CACHE_MAX_BYTES);
   /**
    * Records `chat.subscribe@1.60` answers served whole, so a later ask can
    * declare them and the host can leave their bodies out. Nothing in it is
@@ -4965,7 +4972,7 @@ export function createChatSessionStoreWithNotificationDependencies(
    */
   const rangeRecordCache = createRangeRecordCache(
     RANGE_RECORD_CACHE_MAX_BYTES,
-    recovery.declarations,
+    () => [...recovery.declarations(), ...retiredReads.pins()],
   );
   /** Charge the cache at `size`; whether the charge moved. */
   const chargeRangeRecordCache = (size: RetainedValueSize): boolean =>
@@ -5008,6 +5015,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     triggerMayAct = false;
     waitingTriggers.reset();
     connectionEpoch += 1;
+    // No answer crosses a connection.
+    retiredReads.clear();
     captureOwnerRefusalAtRead();
     if (!storeReady) return;
     // The last confirmed role and verdict stay in force: a reconnect waits
@@ -8371,6 +8380,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     interface HydrationRequestMark {
       readonly seq: number;
       readonly sentAt: number;
+      readonly connectionEpoch: number;
       readonly viewportRead: boolean;
       readonly write: number;
       readonly body: number;
@@ -8384,20 +8394,20 @@ export function createChatSessionStoreWithNotificationDependencies(
     }
     const hydrationRequestMarks = new Map<string, HydrationRequestMark>();
 
-    // Keep timing for one more ledger's worth of late replies, never the
-    // authority to seat them or the records the request was tracking.
-    const retiredRangeTimes = new Map<
-      string,
-      { readonly sentAt: number; readonly reason: "evicted" | "reset" }
-    >();
-    const retireRangeTime = (id: string, reason: "evicted" | "reset"): void => {
-      const mark = hydrationRequestMarks.get(id);
-      if (mark === undefined) return;
-      if (retiredRangeTimes.size >= MAX_OUTSTANDING_HYDRATION_REQUESTS) {
-        const oldest = retiredRangeTimes.keys().next();
-        if (!oldest.done) retiredRangeTimes.delete(oldest.value);
-      }
-      retiredRangeTimes.set(id, { sentAt: mark.sentAt, reason });
+    // The answer can still come, and the index can judge it. What tracked its
+    // rows is gone.
+    const retireRangeRead = (
+      requestId: string,
+      reason: RetiredRangeRead["reason"],
+      declaration: RangeDeclaration | null,
+    ): void => {
+      const mark = hydrationRequestMarks.get(requestId);
+      if (mark?.connectionEpoch !== connectionEpoch) return;
+      retiredReads.retire(requestId, {
+        sentAt: mark.sentAt,
+        reason,
+        declaration,
+      });
     };
 
     // Writes belong to the snapshot being assembled. Its active turn can
@@ -9065,6 +9075,51 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly toOrdinal: number;
     } | null = null;
 
+    // A bot row can disappear when its body arrives. Fill a short run
+    // starting at the visible gap so each newly exposed row doesn't need
+    // another round trip. Leave the live tail alone.
+    const botRunBelow = (
+      transcript: TranscriptWindow,
+      gap: OrdinalRange,
+      visible: OrdinalRange,
+    ): OrdinalRange | null => {
+      const tailStart = transcript.rowCount - EAGER_TAIL_ROW_COUNT;
+      if (gap.toOrdinal !== visible.toOrdinal || gap.toOrdinal >= tailStart)
+        return null;
+      const run = transcriptHydrationGaps(transcript, {
+        fromOrdinal: gap.fromOrdinal,
+        toOrdinal: Math.min(gap.fromOrdinal + EAGER_TAIL_ROW_COUNT, tailStart),
+      }).at(0);
+      return run?.fromOrdinal === gap.fromOrdinal &&
+        run.toOrdinal > gap.toOrdinal
+        ? run
+        : null;
+    };
+
+    // A bot chat's end can hold few rows it draws, so the rows above them
+    // fill the view, and most of those draw nothing once loaded. Until the
+    // index is complete no older-history read runs ahead of the view, so
+    // read a run upwards here, or each few rows cost their own round trip.
+    const botRunAbove = (
+      transcript: TranscriptWindow,
+      gap: OrdinalRange,
+      visible: OrdinalRange,
+    ): OrdinalRange | null => {
+      if (
+        transcript.skeletonComplete ||
+        gap.fromOrdinal !== visible.fromOrdinal ||
+        gap.toOrdinal >= visible.toOrdinal
+      )
+        return null;
+      const run = transcriptHydrationGaps(transcript, {
+        fromOrdinal: Math.max(0, gap.toOrdinal - EAGER_TAIL_ROW_COUNT),
+        toOrdinal: gap.toOrdinal,
+      }).at(-1);
+      return run !== undefined && run.fromOrdinal < gap.fromOrdinal
+        ? run
+        : null;
+    };
+
     const planViewportRead = (
       state: ChatSessionState,
       required: readonly number[],
@@ -9075,42 +9130,32 @@ export function createChatSessionStoreWithNotificationDependencies(
       const visible =
         viewportSettleTimer === null ? visibleTranscriptRange : null;
       const planned = planTranscriptHydration(transcript, visible, required);
-      // A bot row can disappear when its body arrives. Fill a short run
-      // starting at the visible gap so each newly exposed row doesn't need
-      // another round trip. Leave the live tail and required reads alone.
       if (
-        !suppressViewportReadAhead &&
-        visible !== null &&
-        planned !== null &&
-        planned.toOrdinal === visible.toOrdinal &&
-        planned.toOrdinal < transcript.rowCount - EAGER_TAIL_ROW_COUNT &&
-        !required.includes(planned.fromOrdinal) &&
-        effectiveChatRole(state).kind === "bot"
-      ) {
-        const run = transcriptHydrationGaps(transcript, {
-          fromOrdinal: planned.fromOrdinal,
-          toOrdinal: Math.min(
-            planned.fromOrdinal + EAGER_TAIL_ROW_COUNT,
-            transcript.rowCount - EAGER_TAIL_ROW_COUNT,
-          ),
-        }).at(0);
-        if (
-          run?.fromOrdinal === planned.fromOrdinal &&
-          run.toOrdinal > planned.toOrdinal
-        )
-          return run;
-      }
-      return planned;
+        suppressViewportReadAhead ||
+        visible === null ||
+        planned === null ||
+        required.includes(planned.fromOrdinal) ||
+        effectiveChatRole(state).kind !== "bot"
+      )
+        return planned;
+      return (
+        botRunBelow(transcript, planned, visible) ??
+        botRunAbove(transcript, planned, visible) ??
+        planned
+      );
     };
 
     const noteStaleRange = (range: OpenChatRangeResponse): void => {
       // A write beyond the viewport can stale the whole reply. Retry
-      // just the visible gap so edits further down can't starve it.
+      // just the visible gap so edits outside it can't starve it.
+      const visible = visibleTranscriptRange;
+      if (visible === null) return;
+      const servedEnd = range.fromOrdinal + range.rowIds.length;
       if (
-        visibleTranscriptRange !== null &&
-        range.fromOrdinal < visibleTranscriptRange.toOrdinal &&
-        range.fromOrdinal + range.rowIds.length >
-          visibleTranscriptRange.toOrdinal
+        (range.fromOrdinal < visible.toOrdinal &&
+          servedEnd > visible.toOrdinal) ||
+        (range.fromOrdinal < visible.fromOrdinal &&
+          servedEnd > visible.fromOrdinal)
       )
         suppressViewportReadAhead = true;
     };
@@ -9190,10 +9235,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         window.clearTimeout(timer);
       passiveRetryTimers.clear();
       servedPrefix = null;
-      if (interviewEpoch === null) retiredRangeTimes.clear();
+      if (interviewEpoch === null) retiredReads.clear();
       else
         for (const id of hydrationRequestMarks.keys())
-          retireRangeTime(id, "reset");
+          retireRangeRead(id, "reset", recovery.range(id)?.declaration ?? null);
       hydrationRequestMarks.clear();
       observedTurnWriteMarks.clear();
       // The old requests lose authority at a restream. An unconfirmed
@@ -9969,6 +10014,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       const requestMark = {
         seq: ++mintedRangeSeq,
         sentAt: performance.now(),
+        connectionEpoch,
         viewportRead,
         write: activeTurnWriteMark,
         body: bodyWriteMark,
@@ -10009,12 +10055,15 @@ export function createChatSessionStoreWithNotificationDependencies(
         for (const entry of capEvicted) {
           if (hydrationRequestMarks.get(entry.requestId)?.viewportRead === true)
             evictedViewportRead = true;
-          retireRangeTime(entry.requestId, "evicted");
+          retireRangeRead(entry.requestId, "evicted", entry.declaration);
           hydrationRequestMarks.delete(entry.requestId);
           clearPassiveRetry(entry.requestId);
           reconsiderPassiveRead(entry);
         }
         retireObservedTurnWrites();
+        settleRangeRecordCache(
+          rangeRecordCache.settle(get().transcriptWindow.records),
+        );
         const evictedFrom = Math.min(
           ...capEvicted.map((entry) => entry.range.fromOrdinal),
         );
@@ -10404,7 +10453,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     const supersededReason = (requestId: string) => {
       const request = recovery.range(requestId);
       if (request === undefined)
-        return retiredRangeTimes.get(requestId)?.reason ?? "untracked";
+        return retiredReads.get(requestId)?.reason ?? "untracked";
       if (request.epoch !== get().transcriptWindow.epoch)
         return "epoch-changed";
       if (request.superseded === "all") return "reindexed";
@@ -10418,13 +10467,12 @@ export function createChatSessionStoreWithNotificationDependencies(
      * that stopped before the invalidated ordinal is still current, and
      * discarding it would cost a round trip for nothing.
      *
-     * An untracked response is discarded rather than trusted. A record is
-     * absent only because a snapshot or a downgrade dropped it (see
-     * the ledger's `authorityBoundary`/`dropAll`) or the cap evicted it, and that is
-     * precisely the state in which nothing recorded what happened to these
-     * ordinals while the answer was in the air. Costing a re-request there is
-     * the cheap side of the trade; the expensive side is a body that renders
-     * as current forever.
+     * An untracked response is never trusted on its request's word. A record
+     * is absent only because a snapshot or a downgrade dropped it (see the
+     * ledger's `authorityBoundary`/`dropAll`) or the cap evicted it, and that
+     * is precisely the state in which nothing recorded what happened to these
+     * ordinals while the answer was in the air. Only the index can say which
+     * of its rows are current (`provenRangePart`).
      *
      * Matched against the response's OWN request rather than whichever one
      * currently holds the dedup slot. A slow answer is late, not wrong: the
@@ -10440,6 +10488,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         })
       )
         return supersededReason(response.requestId);
+      if (response.epoch < get().transcriptWindow.epoch) return "older-index";
       if (
         recovery.rangeRecordBodiesAreStale(
           response.requestId,
@@ -10469,6 +10518,12 @@ export function createChatSessionStoreWithNotificationDependencies(
         : null;
     };
 
+    /** Did the request's own evidence rule on the answer's rows one by one? */
+    const isRowVerdict = (reason: string | null): boolean =>
+      reason === "updated" ||
+      reason === "indexed-record" ||
+      reason === "finished-turn";
+
     /**
      * The rows of a rejected answer that nothing rules out, or `null`.
      *
@@ -10479,12 +10534,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       response: OpenChatRangeResponse,
       reason: string,
     ): OpenChatRangeResponse | null => {
-      if (
-        reason !== "updated" &&
-        reason !== "indexed-record" &&
-        reason !== "finished-turn"
-      )
-        return null;
+      if (!isRowVerdict(reason)) return null;
       const { requestId } = response;
       const rewritten = recovery.range(requestId)?.superseded;
       const mark = hydrationRequestMarks.get(requestId);
@@ -10515,9 +10565,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         reason === null ? response : currentPartOfRejected(response, reason);
       const sentUnderMark = takeHydrationRequestMark(response.requestId);
       const sentAt =
-        sentUnderMark?.sentAt ??
-        retiredRangeTimes.get(response.requestId)?.sentAt;
-      retiredRangeTimes.delete(response.requestId);
+        sentUnderMark?.sentAt ?? retiredReads.get(response.requestId)?.sentAt;
+      retiredReads.answered(response.requestId);
       const sendToAnswerMs =
         sentAt === undefined ? null : Math.round(receivedAt - sentAt);
       return { reason, current, sentUnderMark, sendToAnswerMs };
@@ -10528,6 +10577,13 @@ export function createChatSessionStoreWithNotificationDependencies(
       window: TranscriptWindow,
     ): void => {
       if (response.truncatedAtOrdinal === undefined) return;
+      // Rows above the visible gap used up the answer. Ask for the gap alone.
+      if (
+        visibleTranscriptRange !== null &&
+        response.fromOrdinal < visibleTranscriptRange.fromOrdinal &&
+        response.truncatedAtOrdinal < visibleTranscriptRange.toOrdinal
+      )
+        suppressViewportReadAhead = true;
       servedPrefix = {
         epoch: window.epoch,
         rowCount: window.rowCount,
@@ -10573,16 +10629,19 @@ export function createChatSessionStoreWithNotificationDependencies(
     const admitRangeAnswer = (
       range: OpenChatRangeResponse,
     ): OpenChatRangeResponse | null => {
-      const entry = recovery.range(range.requestId);
+      const read =
+        recovery.range(range.requestId) ?? retiredReads.get(range.requestId);
       const complete = validateRangeAnswer(
         range,
-        entry?.declaration ?? null,
+        read?.declaration ?? null,
         streamClient?.heldRecordsLine() ?? null,
       );
       if (complete !== null) return complete;
-      if (entry !== undefined) heldRecordsStoppedAt = connectionEpoch;
+      if (read !== undefined) heldRecordsStoppedAt = connectionEpoch;
       appLogger.warn(
-        "[transcript] dropped a range answer no conforming host sends",
+        read === undefined
+          ? "[transcript] dropped a range answer whose read is forgotten"
+          : "[transcript] dropped a range answer no conforming host sends",
         rangeAnswerLogFields(range),
       );
       return null;
@@ -11084,8 +11143,8 @@ export function createChatSessionStoreWithNotificationDependencies(
                 (writesBeforeSeat.get(turnId) ?? 0) > sentUnderMark.body,
             );
       if (seated === before) {
-        // The fold returns its input by identity on a straggler from a
-        // superseded epoch or an empty answer - neither seats a row.
+        // The fold returns its input by identity on an empty answer, which
+        // seats no row.
         appLogger.warn("[transcript] discarded a range answer unseated", {
           ...rangeAnswerLogFields(response),
           windowEpoch: before.epoch,
@@ -12341,6 +12400,133 @@ export function createChatSessionStoreWithNotificationDependencies(
       // (or for a live unmaterialized turn whose `activeTurn` just published)
       // now fold against the published window and active turn.
       flushBlockDeltas();
+    };
+
+    const evictAroundReader = (seated: TranscriptWindow): TranscriptWindow =>
+      evictTranscriptWindowToBudget(
+        seated,
+        TRANSCRIPT_WINDOW_MAX_BYTES,
+        // What the reader is looking at is never evicted - see the
+        // function's own doc for the oversized-row re-fetch loop this
+        // forecloses.
+        visibleTranscriptRange,
+        // And the row a pending question lives on, which is re-planned with
+        // no viewport to scroll away from and would loop hardest of all.
+        requiredHydrationOrdinalsOf(get()).protectedOrdinals,
+      );
+
+    const publishSeatedRange = (window: TranscriptWindow): void => {
+      // Rides the same `set` as the rows it describes, so no consumer can
+      // observe the rows without the fact that a range delivered them.
+      const hydrated = {
+        transcriptHydrationSequence: get().transcriptHydrationSequence + 1,
+      };
+      const deferred = deferredWindowedSnapshot;
+      if (deferred === null) {
+        publishWindowedTranscript(window, hydrated);
+        return;
+      }
+      // The tail this response was asked for may have arrived. The fold
+      // publishes `messages`/`events` itself - with the window riding the
+      // same `set` - so it replaces the steady-state publish above.
+      applyOrDeferWindowedSnapshot(
+        deferred,
+        window,
+        deferredWindowedSnapshotProof,
+        { transcriptWindow: window, ...hydrated },
+      );
+      commitChatWindowBudget(window);
+    };
+
+    const heldAnswerLogFields = (answer: HeldRangeAnswer) => ({
+      ...rangeAnswerLogFields(answer.range),
+      awaited: answer.awaited,
+      reason: answer.reason,
+      sendToAnswerMs: answer.sendToAnswerMs,
+    });
+
+    const holdRangeAnswer = (answer: HeldRangeAnswer): void => {
+      appLogger.info(
+        "[transcript] held a range answer until the index is complete",
+        heldAnswerLogFields(answer),
+      );
+      retiredReads.hold(answer);
+    };
+
+    const indexIsComplete = (): boolean => {
+      const { skeletonComplete, invalidated } = get().transcriptWindow;
+      return skeletonComplete && !invalidated;
+    };
+
+    /**
+     * Seat the rows of an answer that the complete index proves current.
+     *
+     * Nothing the request recorded is used: its ordinals and its age belong to
+     * an index that was replaced.
+     */
+    const seatProvenRows = (answer: HeldRangeAnswer): void => {
+      const { part, seated, writing } = provenRangePart(
+        get().transcriptWindow,
+        answer.range,
+        writingTurnId(),
+      );
+      if (part === null) {
+        appLogger.warn("[transcript] discarded a range answer as stale", {
+          ...heldAnswerLogFields(answer),
+          seated,
+          writing,
+        });
+        return;
+      }
+      appLogger.info("[transcript] kept the current part of a range answer", {
+        ...rangeAnswerLogFields(part),
+        served: answer.range.rowIds.length,
+        reason: answer.reason,
+        sendToAnswerMs: answer.sendToAnswerMs,
+        seated,
+        writing,
+      });
+      const window = evictAroundReader(
+        seatRangeAnswer(part, undefined, undefined, new Set()),
+      );
+      waitingTriggers.observe(part.messages, false);
+      publishSeatedRange(window);
+    };
+
+    /**
+     * What becomes of an answer its request cannot vouch for. The rows that are
+     * not seated stay unhydrated, so the caller's re-plan asks for them again:
+     * a discarded row costs a round trip, a seated stale one never corrects
+     * itself.
+     */
+    const settleUnseatedAnswer = (answer: HeldRangeAnswer): void => {
+      if (isRowVerdict(answer.reason)) {
+        appLogger.warn(
+          "[transcript] discarded a range answer as stale",
+          heldAnswerLogFields(answer),
+        );
+        keepServedRecords(answer.range);
+      } else if (indexIsComplete()) {
+        keepServedRecords(answer.range);
+        seatProvenRows(answer);
+      } else {
+        holdRangeAnswer(answer);
+        keepServedRecords(answer.range);
+      }
+    };
+
+    /**
+     * Runs wherever the index can become complete, so an answer seats the same
+     * rows whether it lands before, during or after a rebuild.
+     */
+    const seatHeldAnswers = (): void => {
+      if (!indexIsComplete()) return;
+      const answers = retiredReads.takeHeld();
+      if (answers.length === 0) return;
+      for (const answer of answers) seatProvenRows(answer);
+      settleRangeRecordCache(
+        rangeRecordCache.settle(get().transcriptWindow.records),
+      );
     };
 
     function setTriggerAccess(allowed: boolean): void {
@@ -14147,16 +14333,16 @@ export function createChatSessionStoreWithNotificationDependencies(
         // turn - the starvation the old same-epoch protection existed for.
         //
         // At a boundary the ledger SUBSUMES rather than merely clears. Every
-        // open range entry is replaced at once - a pre-boundary-framed answer
-        // must never seat, because the host slices at answer time and a
-        // pre-boundary answer is indistinguishable from a post-boundary slice
-        // of current state - and a rebuild announcement opens the
-        // skeleton-completion entry that carries the subsumed obligations to
-        // a guaranteed-within-budget close, after which the planner (which is
+        // open range entry is replaced at once - its ordinals and its age say
+        // nothing in the rebuilt index, so its answer seats only the rows
+        // whose bodies that index describes (`provenRangePart`) - and a
+        // rebuild announcement opens the skeleton-completion entry that
+        // carries the subsumed obligations to a
+        // guaranteed-within-budget close, after which the planner (which is
         // never gated on the open entry) re-derives every remaining gap from
         // the fresh skeleton. The lineage evidence the image tiebreak reads
-        // is invalidated on the same edge and is safe for the same reason:
-        // nothing framed before the boundary can seat after it.
+        // is invalidated on the same edge. A row seated from an answer framed
+        // before the boundary needs none: its digest covers its images.
         const rebased = window.epoch !== epochBeforeSnapshot;
         // Gated on the fold ACCEPTING the frame, not only on what the frame
         // claims: a refused straggler leaves the window unchanged, and if
@@ -14292,6 +14478,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // the new coordinate space with no watchdog at all.
           restartDeadline: frame.snapshot.indexRevision === null || rebased,
         });
+        seatHeldAnswers();
         requestPlannedHydration();
       },
       onSkeletonChunk: (frame) => {
@@ -14349,6 +14536,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           readCompleteness: true,
           restartDeadline: true,
         });
+        seatHeldAnswers();
         requestPlannedHydration();
       },
       onIndexChanged: (frame) => {
@@ -14457,6 +14645,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         }
         setObservedInterviewEpoch(window.epoch);
         publishWindowedTranscript(window, null);
+        seatHeldAnswers();
         // Covers the `reindexed` case too: `requestPlannedHydration` sends a
         // `resnapshot` rather than a range when the window is invalidated.
         requestPlannedHydration();
@@ -14511,8 +14700,8 @@ export function createChatSessionStoreWithNotificationDependencies(
           if (current === null) {
             reconsiderPassiveRead(answered);
             retireObservedTurnWrites();
-            appLogger.warn("[transcript] discarded a range answer as stale", {
-              ...rangeAnswerLogFields(frame.range),
+            settleUnseatedAnswer({
+              range: frame.range,
               // Whether the dedup slot still named this request. `false` is the
               // late-answer shape (the timeout re-asked, or a re-plan replaced
               // it); `true` is an answer superseded by an index change while it
@@ -14521,11 +14710,6 @@ export function createChatSessionStoreWithNotificationDependencies(
               reason,
               sendToAnswerMs,
             });
-            keepServedRecords(frame.range);
-            // Seat nothing. The ordinals stay unhydrated, so the re-plan below
-            // asks for them again - which is the whole point: a discarded
-            // response costs a round trip, a seated stale one costs a row that
-            // never corrects itself.
             requestPlannedHydration();
             return;
           }
@@ -14553,6 +14737,15 @@ export function createChatSessionStoreWithNotificationDependencies(
                 unconfirmedInterviewRows,
               ),
           );
+          // The missed reindex this answer betrays is asked for by the void it
+          // caused. The index that comes back can still prove its rows.
+          if (frame.range.epoch > seated.epoch)
+            holdRangeAnswer({
+              range: frame.range,
+              awaited: tracked !== null,
+              reason: "newer-index",
+              sendToAnswerMs,
+            });
           setObservedInterviewEpoch(seated.epoch);
           // A passive read vouches for the row it started from.
           if (current.fromOrdinal === frame.range.fromOrdinal) {
@@ -14573,39 +14766,10 @@ export function createChatSessionStoreWithNotificationDependencies(
             undefined,
           );
           retireObservedTurnWrites();
-          const window = evictTranscriptWindowToBudget(
-            seated,
-            TRANSCRIPT_WINDOW_MAX_BYTES,
-            // What the reader is looking at is never evicted - see the
-            // function's own doc for the oversized-row re-fetch loop this
-            // forecloses.
-            visibleTranscriptRange,
-            // And the row a pending question lives on, which is re-planned with
-            // no viewport to scroll away from and would loop hardest of all.
-            requiredHydrationOrdinalsOf(get()).protectedOrdinals,
-          );
+          const window = evictAroundReader(seated);
           waitingTriggers.observe(current.messages, false);
           rememberRangePrefix(frame.range, window);
-          // Rides the same `set` as the rows it describes, so no consumer can
-          // observe the rows without the fact that a range delivered them.
-          const hydrated = {
-            transcriptHydrationSequence: get().transcriptHydrationSequence + 1,
-          };
-          const deferred = deferredWindowedSnapshot;
-          if (deferred === null) {
-            publishWindowedTranscript(window, hydrated);
-          } else {
-            // The tail this response was asked for may have arrived. The fold
-            // publishes `messages`/`events` itself - with the window riding the
-            // same `set` - so it replaces the steady-state publish above.
-            applyOrDeferWindowedSnapshot(
-              deferred,
-              window,
-              deferredWindowedSnapshotProof,
-              { transcriptWindow: window, ...hydrated },
-            );
-            commitChatWindowBudget(window);
-          }
+          publishSeatedRange(window);
           keepServedRecords(frame.range);
           requestPlannedHydration();
         } finally {

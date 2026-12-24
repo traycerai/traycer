@@ -72,10 +72,10 @@ async function openCenter(
       .toBe("true");
   }
   await page.evaluate(notificationSeedRows);
-  const trigger = page.getByTestId("side-strip-inbox");
+  const trigger = page.getByTestId("notifications-bell");
   await expect(trigger).toBeVisible();
   await trigger.click();
-  const center = page.getByTestId("side-strip-inbox-drawer");
+  const center = page.getByTestId("notifications-popover");
   await expect(center).toBeVisible();
   await expect(page.getByTestId("notification-entry")).toHaveCount(2);
   return center;

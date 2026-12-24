@@ -150,10 +150,35 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
     search: { contributesTo: "page" },
     label: "Sandbox",
     description:
-      "Size, region, storage rate, idle policy, and when this sandbox was last active.",
+      "Who and what this sandbox is for, its size and region, when it suspends and is destroyed, and its support reference.",
     breadcrumb: null,
     availableWhen: alwaysAvailable,
-    keywords: ["sandbox", "size", "region", "idle", "last active"],
+    keywords: [
+      "sandbox",
+      "size",
+      "region",
+      "idle",
+      "last active",
+      "support reference",
+    ],
+  },
+  runningSessions: {
+    kind: "group",
+    search: { contributesTo: "page" },
+    label: "Running",
+    description: null,
+    breadcrumb: null,
+    availableWhen: alwaysAvailable,
+    keywords: ["sessions", "running"],
+  },
+  sandboxActivity: {
+    kind: "group",
+    search: { contributesTo: "page" },
+    label: "Activity",
+    description: null,
+    breadcrumb: null,
+    availableWhen: alwaysAvailable,
+    keywords: ["sandbox", "history"],
   },
   updatesTab: {
     kind: "group",
@@ -558,6 +583,14 @@ export function hostOverviewTabForIntent(
   if (value === null) return null;
   if (isHostOverviewTab(value)) return value;
   return RETIRED_HOST_OVERVIEW_TABS.get(value) ?? null;
+}
+
+/**
+ * Whether a tab takes the pane's full height on desktop. Worktrees does: its
+ * list scrolls on its own, so it cannot give the pane a height to size to.
+ */
+export function hostOverviewTabFillsPane(tab: HostOverviewTab): boolean {
+  return tab === "worktrees";
 }
 
 /** The tab-trigger group each tab draws and anchors on. */

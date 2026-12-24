@@ -341,7 +341,7 @@ function capture(input: HeaderCase, authoritative: boolean): string {
     <QueryClientProvider client={new QueryClient()}>
       <EpicSessionContext value={session}>
         <ThreadStartAnswerContext
-          value={{ chatId: "thread-1", start: input.start }}
+          value={{ chatId: "thread-1", start: input.start, message: null }}
         >
           <CourierThreadHeader
             taskId="task-1"

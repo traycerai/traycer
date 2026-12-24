@@ -18,10 +18,6 @@ import {
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { ChatFindAdapter } from "@/components/chat/chat-find";
 import {
-  TileFindContext,
-  type TileFindContextValue,
-} from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
-import {
   __getOpenEpicRegistryForTests,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
@@ -206,37 +202,6 @@ export interface Mounted {
 }
 
 export function mount(initial: SceneProps): Mounted {
-  return mountScene(initial, null);
-}
-
-/** {@link mount} inside a tile that offers find, and the adapter the list registers. */
-export function mountWithFind(
-  initial: SceneProps,
-): Mounted & { readonly adapter: () => ChatFindAdapter } {
-  let registered: ChatFindAdapter | null = null;
-  const mounted = mountScene(initial, {
-    tileInstanceId: "instance-fold",
-    registerAdapter: (adapter) => {
-      // A chat's list registers only its own ChatFindAdapter.
-      registered = adapter as ChatFindAdapter;
-      return () => {
-        if (registered === adapter) registered = null;
-      };
-    },
-  });
-  return {
-    ...mounted,
-    adapter: () => {
-      if (registered === null) throw new Error("the list registered no find");
-      return registered;
-    },
-  };
-}
-
-function mountScene(
-  initial: SceneProps,
-  tileFind: TileFindContextValue | null,
-): Mounted {
   warmEpic(EPIC_ID, [
     chatProjection(BOT, {
       title: "Old bot",
@@ -250,17 +215,40 @@ function mountScene(
   handleHostIds.set(handle, HOST);
   const client = new QueryClient();
   const jsx = (props: SceneProps): ReactElement =>
-    createElement(
-      TileFindContext,
-      { value: tileFind },
-      createElement(SceneProviders, { client, handle, scene: props }),
-    );
+    createElement(SceneProviders, { client, handle, scene: props });
   let current = initial;
   const result = render(jsx(current));
   return {
     update: (patch) => {
       current = { ...current, ...patch };
       result.rerender(jsx(current));
+    },
+  };
+}
+
+/** {@link mount} in a tile that offers find, and the adapter the list registers. */
+export function mountWithFind(
+  initial: SceneProps,
+): Mounted & { readonly adapter: () => ChatFindAdapter } {
+  let registered: ChatFindAdapter | null = null;
+  const mounted = mount({
+    ...initial,
+    tileFind: {
+      tileInstanceId: "instance-fold",
+      registerAdapter: (adapter) => {
+        // A chat's list registers only its own ChatFindAdapter.
+        registered = adapter as ChatFindAdapter;
+        return () => {
+          if (registered === adapter) registered = null;
+        };
+      },
+    },
+  });
+  return {
+    ...mounted,
+    adapter: () => {
+      if (registered === null) throw new Error("the list registered no find");
+      return registered;
     },
   };
 }
@@ -283,6 +271,7 @@ export function scene(
     courierSkin: true,
     visible: true,
     getMessageActions: null,
+    tileFind: null,
     onVisibleOrdinalRangeChange: noViewportReport,
   };
 }

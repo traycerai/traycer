@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { ALL_METHODS, handlers } from "./environment-mcp-servers-test-support";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, vi } from "vitest";
 import type {
   EnvironmentTransportAnswer,
@@ -14,6 +14,7 @@ import type {
   GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { deliverConnectorReturn } from "@/components/settings/environment/connector-return-broker";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { negotiateMethods, reachableHost } from "./mcp-skills-test-support";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
@@ -229,6 +230,37 @@ export function githubServicesAnswer(
   });
 }
 
+/** Answers the services read from a server that says whether a start may name an account. */
+export function answerWithAccounts(
+  harness: TeamPageHarness,
+  accounts: readonly GithubConnectorAccount[],
+  connectsAccount: boolean,
+): void {
+  const row = githubRow(accounts, false);
+  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+    json(200, {
+      connectors: [
+        {
+          ...row,
+          github: {
+            ...row.github,
+            ...(connectsAccount && { connectsAccount: true }),
+          },
+        },
+      ],
+    }),
+  );
+}
+
+/** The browser coming back to the app from the trip of `attemptId`. */
+export function comeBack(attemptId: string | null | undefined): void {
+  if (attemptId === undefined || attemptId === null)
+    throw new Error("No attempt was prepared.");
+  act(() => {
+    deliverConnectorReturn({ attemptId, receipt: RECEIPT });
+  });
+}
+
 /** The page over a world of GitHub accounts, signed in as `role` of the team. */
 export function mountGithub(
   world: World,
@@ -314,19 +346,26 @@ export function renderPage(harness: TeamPageHarness): void {
   });
 }
 
-/** The same page as a focused Connect visit of GitHub in env-a. */
-export function renderVisit(harness: TeamPageHarness): void {
+/** The same page as a focused Connect visit of `catalogueId` in env-a. */
+export function renderServiceVisit(
+  harness: TeamPageHarness,
+  catalogueId: string,
+): void {
   render(
     createElement(EnvironmentMcpServersPage, {
       visit: {
         environmentId: "env-a",
-        catalogueId: "github",
+        catalogueId,
         onReturn: vi.fn<(connected: boolean) => void>(),
         onConnected: vi.fn<(key: string | null) => void>(),
       },
     }),
     { wrapper: harness.Wrapper },
   );
+}
+
+export function renderVisit(harness: TeamPageHarness): void {
+  renderServiceVisit(harness, "github");
 }
 
 /** Answers env-b's connector-services read from `world` and counts its reads. */

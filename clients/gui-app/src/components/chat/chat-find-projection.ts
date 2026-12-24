@@ -61,7 +61,6 @@ import { normalizeSearchableText } from "@/lib/find-engine/searchable-text";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { isThinkingShown } from "@/stores/layout/layout-store";
-import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { answeredQuestionFindTexts } from "@/components/courier/courier-answered-question";
 import { isCourierLine } from "@/components/courier/courier-lines";
 import {
@@ -169,11 +168,10 @@ interface ChatFindRendering {
    */
   readonly drawnReplyQuote: DrawnReplyQuoteReader | null;
   /**
-   * Whether a row is drawn as a bot's conversation (the focused view), whose
-   * cards differ from the full transcript's. An old chat's old part is drawn
-   * as the full transcript inside the same view, so it is asked per row.
+   * Whether a message is drawn as a bot conversation draws it, where some
+   * cards differ from the full transcript's.
    */
-  readonly isConversationRow: (message: ChatMessageModel) => boolean;
+  readonly isBotConversationRow: (message: ChatMessageModel) => boolean;
 }
 
 /** The rendering, and what one row reads of the others. */
@@ -358,6 +356,8 @@ function chatFindUnitsForMessage(
   promotedToolBlockIds: ReadonlySet<string>,
   rendering: ChatFindReading,
 ): ReadonlyArray<ChatFindUnit> {
+  // A message a bot or a thread sent this chat, drawn as a line naming it.
+  if (isCourierLine(message)) return [];
   if (message.role === "assistant") {
     const turnState = message.runState === null ? "complete" : "active";
     const settled = settledCardSegmentIds(message);
@@ -372,13 +372,11 @@ function chatFindUnitsForMessage(
       promotedToolBlockIds,
       hideReasoning: rendering.hideReasoning,
     });
-    const conversation = rendering.isConversationRow(message);
+    const botConversation = rendering.isBotConversationRow(message);
     const unitsOf = (
       item: ChatActivityTimelineItem,
     ): ReadonlyArray<ChatFindUnit> => {
-      if (conversation && item.kind === "segment") {
-        // The quiet lines naming chats, documents and skills have no anchor.
-        if (isCourierLine(item.segment)) return NO_UNITS;
+      if (botConversation && item.kind === "segment") {
         if (item.segment.kind === "interview") {
           return foldingCardUnits(
             tileInstanceId,
@@ -426,9 +424,6 @@ function chatFindUnitsForMessage(
       }),
     ]);
   }
-
-  // Another chat's message is one line naming the chat in a conversation.
-  if (courierExchangeOf(message) !== null) return NO_UNITS;
 
   if (message.role === "user" && message.agentSenderInfo !== null) {
     return compactUnits([
@@ -747,6 +742,8 @@ function segmentSearchUnits(
   tileInstanceId: string,
   parentChain: ReadonlyArray<ChatCollapsibleKey>,
 ): ReadonlyArray<ChatFindUnit> {
+  // The line names chats, documents or a skill, not what was sent or written.
+  if (isCourierLine(segment)) return [];
   if (segment.kind === "interview") {
     return interviewSearchUnits(segment, tileInstanceId);
   }

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { focusCanvasAround } from "@/lib/canvas-page";
 import type { CanvasSelection } from "./canvas-selection-store";
@@ -6,13 +6,18 @@ import { useCanvasEditDraft } from "./use-canvas-edit-draft";
 import {
   canvasSelectionIsCurrent,
   useCanvasEditAction,
+  type CanvasEditResult,
 } from "./use-canvas-edit-action";
 import {
+  CANVAS_SCRIPT_TEXT_NOTE,
   canvasRetypeEdit,
+  canvasRetypeReversal,
+  type CanvasRetypeChange,
   type CanvasRetypeTarget,
 } from "./canvas-inline-text-edit";
 import { CanvasInlineTextField } from "./canvas-inline-text-field";
-import { CANVAS_SCRIPT_TEXT_NOTE } from "./canvas-text-validation";
+import { CanvasNodeContext } from "./canvas-node-context";
+import type { LiveBoardRevisions } from "./live-board-revisions";
 
 /** Whether `field` has the keyboard, in the app's page or in a canvas page. */
 function hasKeyboard(field: HTMLTextAreaElement): boolean {
@@ -28,6 +33,7 @@ function hasKeyboard(field: HTMLTextAreaElement): boolean {
  * refusal shows in it, wherever the person has clicked meanwhile.
  */
 export function CanvasInlineTextEditor(props: {
+  readonly revisions: LiveBoardRevisions;
   readonly selection: CanvasSelection;
   readonly target: CanvasRetypeTarget;
   readonly readText: () => Promise<string | null>;
@@ -44,13 +50,20 @@ export function CanvasInlineTextEditor(props: {
   readonly onUnanswered: (text: string) => void;
 }) {
   const draft = useCanvasEditDraft(props.target.text);
-  const action = useCanvasEditAction(props.selection.artifactId);
+  const action = useCanvasEditAction(
+    props.selection.artifactId,
+    props.revisions,
+  );
+  const history = useContext(CanvasNodeContext)?.textHistory;
   const input = useRef<HTMLTextAreaElement>(null);
   const [saved, setSaved] = useState(false);
   const committing = useRef(false);
   // From the send on. The field is only drawn read-only a moment later, and a
   // key pressed in between must not show a text that is not the one sent.
   const sent = useRef(false);
+  // Set once a text got no answer. The original text is a change from then on:
+  // the file may hold the text that was sent.
+  const reversal = useRef<CanvasRetypeChange | null>(null);
   const cancelled = useRef(false);
   const active = useRef(true);
   const isActive = (): boolean => active.current && !cancelled.current;
@@ -70,6 +83,23 @@ export function CanvasInlineTextEditor(props: {
       if (field !== null && hasKeyboard(field)) focusCanvasAround(field);
     };
   }, []);
+  const changeFor = (id: number | null): CanvasRetypeChange | null =>
+    id === null
+      ? reversal.current
+      : canvasRetypeEdit(props.target, draft.value, props.selection);
+  /** Sends the text, which is a step to undo unless it is not saved. */
+  const send = async (
+    change: CanvasRetypeChange,
+  ): Promise<CanvasEditResult> => {
+    history?.recordText(change);
+    const result = await action.attempt(change.selection, change.edit);
+    // Without an answer the text can be in the file, and stays a step.
+    if (result !== "unknown") {
+      const isSaved = result !== null && result !== "refused";
+      history?.settleText(change, isSaved ? result.tid : null);
+    }
+    return result;
+  };
   const commit = async (): Promise<void> => {
     if (!isActive() || committing.current) return;
     // A kept text still belongs to the element it was typed for.
@@ -78,10 +108,13 @@ export function CanvasInlineTextEditor(props: {
       return;
     }
     const id = draft.submit(draft.value);
-    if (id === null) {
+    if (id === null && reversal.current === null) {
       props.onClose();
       return;
     }
+    const reject = (): void => {
+      if (id !== null) draft.reject(id);
+    };
     props.onSend();
     committing.current = true;
     action.setMessage(null);
@@ -94,17 +127,17 @@ export function CanvasInlineTextEditor(props: {
     committing.current = false;
     if (cancelled.current) return;
     if (hasNewerDraft()) {
-      draft.reject(id);
+      reject();
       return;
     }
-    if (liveText === null || liveText !== props.target.text) {
-      draft.reject(id);
+    if (liveText !== props.target.text) {
+      reject();
       action.setMessage(CANVAS_SCRIPT_TEXT_NOTE);
       return;
     }
-    const change = canvasRetypeEdit(props.target, draft.value, props.selection);
+    const change = changeFor(id);
     if (change === null) {
-      draft.reject(id);
+      reject();
       action.setMessage(
         "This change crosses formatted text. Ask the agent to change it.",
       );
@@ -112,12 +145,15 @@ export function CanvasInlineTextEditor(props: {
     }
     committing.current = true;
     sent.current = true;
-    const result = await action.attempt(change.selection, change.edit);
-    if (result === null || result === "unknown") {
+    const result = await send(change);
+    if (result === null || typeof result === "string") {
       committing.current = false;
       sent.current = false;
-      draft.reject(id);
-      if (result === "unknown") props.onUnanswered(draft.value);
+      reject();
+      if (result === "unknown") {
+        if (id !== null) reversal.current = canvasRetypeReversal(change);
+        props.onUnanswered(draft.value);
+      }
       return;
     }
     setSaved(true);
@@ -143,7 +179,7 @@ export function CanvasInlineTextEditor(props: {
         if (event.code === "Escape") {
           event.preventDefault();
           // Too late to take back, and a refusal must still be seen.
-          if (action.pending) return;
+          if (sent.current && !saved) return;
           cancelled.current = true;
           props.onClose();
         }

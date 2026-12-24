@@ -1,0 +1,3138 @@
+import { runInNewContext } from "node:vm";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { BrowserCdpTarget } from "@traycer/protocol/host/browser/contracts";
+import type { NativeCaptureTouchGestureReport } from "@traycer/protocol/host/browser/native-capture";
+import type { BrowserViewportGeometry } from "@traycer/protocol/host/browser/viewport";
+import type {
+  BrowserViewElectronViewport,
+  BrowserViewNativeTabCapability,
+} from "@traycer-clients/shared/platform/browser-view";
+import { RunnerHostEvent } from "../../../../ipc-contracts/ipc-channels";
+import { isRecord } from "../../guards";
+import { BrowserViewAnnotationHost } from "../../manager/browser-view-annotation-host";
+import { BrowserViewDrawHolds } from "../../manager/browser-view-draw-holds";
+import type { BrowserViewEntry } from "../../manager/browser-view-entry";
+import { BrowserViewEntryRegistry } from "../../manager/browser-view-entry-registry";
+import { BrowserViewViewport } from "../../manager/browser-view-viewport";
+import { BrowserViewDebugSessions } from "../../manager/debug-session-for";
+import { NativeBrowserViewLifecycle } from "../../manager/native-browser-view-lifecycle";
+import { BrowserDebugSession } from "../browser-debug-session";
+import type { DesktopTouchGesturesObserverSink } from "../desktop-touch-gestures";
+import {
+  FakeWebContents,
+  type RecordedCommand,
+} from "./browser-debug-session-test-support";
+
+const ROOT_TARGET: BrowserCdpTarget = { kind: "root" };
+
+interface FakeRect {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** A row is as high as the computed `lineHeight`. */
+const ROW_HEIGHT = 20;
+
+/**
+ * The offset a page finds at a point of text it drew in `rows`, 8 px a
+ * character, the point counted from the text's corner. At a row's left edge it
+ * is that row's first offset, which at a break is where the row above ends. At
+ * a row's right edge it is the offset before that row's line break.
+ */
+function offsetInRows(rows: readonly string[], x: number, y: number): number {
+  const row = Math.max(
+    0,
+    Math.min(rows.length - 1, Math.floor(y / ROW_HEIGHT)),
+  );
+  const rowStart = rows.slice(0, row).join("").length;
+  const end = rows[row].replace(/\n$/, "").length;
+  const column = Math.max(0, Math.min(end, Math.round(x / 8)));
+  return rowStart + column;
+}
+
+/** The box around `[start, end]` of text drawn in `rows` from `corner`. */
+function boxAroundRows(
+  rows: readonly string[],
+  corner: FakeRect,
+  start: number,
+  end: number,
+) {
+  const parts = rows.flatMap((row, index) => {
+    const rowStart = rows.slice(0, index).join("").length;
+    const from = Math.max(start - rowStart, 0);
+    const to = Math.min(end - rowStart, row.length);
+    return from < to ? [{ from, to, index }] : [];
+  });
+  const left = corner.left + 8 * Math.min(...parts.map(({ from }) => from));
+  const right = corner.left + 8 * Math.max(...parts.map(({ to }) => to));
+  const top = corner.top + ROW_HEIGHT * parts[0].index;
+  const bottom = corner.top + ROW_HEIGHT * (parts[parts.length - 1].index + 1);
+  return {
+    left,
+    top,
+    right,
+    bottom,
+    width: right - left,
+    height: bottom - top,
+  };
+}
+
+class FakeNode {
+  nodeType: 1 | 3 = 1;
+  localName = "div";
+  isConnected = true;
+  parentElement: FakeNode | null = null;
+  get parentNode(): FakeNode | null {
+    return this.parentElement;
+  }
+  shadowRoot: null = null;
+  isContentEditable = false;
+  nodeValue: string | null = null;
+  attributes: Record<string, string> = {};
+  style = {
+    userSelect: "text",
+    whiteSpace: "pre-wrap",
+    paddingLeft: "0px",
+    paddingRight: "0px",
+  };
+  rect: FakeRect = { left: 0, top: 0, width: 390, height: 844 };
+  href = "";
+  src = "";
+  currentSrc = "";
+  textContent = "";
+  innerText = "";
+  innerHTML = "";
+  type = "text";
+  value = "";
+  disabled = false;
+  readOnly = false;
+  selectionStart: number | null = 0;
+  selectionEnd: number | null = 0;
+  selectionDirection: "forward" | "backward" | "none" = "forward";
+  clientLeft = 0;
+  clientTop = 0;
+  clientWidth = 200;
+  clientHeight = 32;
+  offsetHeight = 32;
+  scrollHeight = 32;
+  /** A right-to-left row is drawn mirrored in the box. */
+  rightToLeft = false;
+  scrollLeft = 0;
+  scrollTop = 0;
+  firstChild: FakeNode | null = null;
+  private readonly listeners = new Map<
+    string,
+    Array<(event: Record<string, unknown>) => void>
+  >();
+
+  getAttribute(name: string): string | null {
+    return this.attributes[name] ?? null;
+  }
+
+  hasAttribute(name: string): boolean {
+    return name in this.attributes;
+  }
+
+  getBoundingClientRect(): FakeRect {
+    return this.rect;
+  }
+
+  getClientRects(): readonly FakeRect[] {
+    return [this.rect];
+  }
+
+  scrollIntoView(): void {}
+
+  contains(other: FakeNode | null): boolean {
+    for (let cur: FakeNode | null = other; cur !== null; cur = cur.parentNode) {
+      if (cur === this) return true;
+    }
+    return false;
+  }
+
+  getRootNode(): unknown {
+    return { nodeType: 9, host: null };
+  }
+
+  focus(): void {
+    this.onFocus?.(this);
+  }
+
+  onFocus: ((node: FakeNode) => void) | null = null;
+
+  setSelectionRange(
+    start: number,
+    end: number,
+    direction: "forward" | "backward" | "none" | undefined,
+  ): void {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+    this.selectionDirection = direction ?? "forward";
+  }
+
+  addEventListener(
+    type: string,
+    fn: (event: Record<string, unknown>) => void,
+  ): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+
+  dispatchEvent(event: Record<string, unknown>): boolean {
+    const type = String(event["type"] ?? "");
+    let cancelled = false;
+    event["preventDefault"] = () => {
+      cancelled = true;
+    };
+    Object.defineProperty(event, "defaultPrevented", {
+      configurable: true,
+      get: () => cancelled,
+    });
+    for (let cur: FakeNode | null = this; cur !== null; cur = cur.parentNode) {
+      for (const fn of cur.listeners.get(type) ?? []) {
+        fn(event);
+      }
+    }
+    return !cancelled;
+  }
+}
+
+class TouchGesturesVmHarness {
+  readonly webContents = new FakeWebContents();
+  readonly session: BrowserDebugSession;
+  readonly gestureEvents: NativeCaptureTouchGestureReport[] = [];
+  readonly glideEvents: boolean[] = [];
+  readonly contextMenuClicks: Array<{
+    readonly clientX: number;
+    readonly clientY: number;
+    readonly issuedAt: number;
+  }> = [];
+
+  readonly html = new FakeNode();
+  readonly body = new FakeNode();
+  readonly paragraph = new FakeNode();
+  readonly paragraphText = new FakeNode();
+  readonly input = new FakeNode();
+  readonly link = new FakeNode();
+  readonly linkTextNode = new FakeNode();
+  readonly image = new FakeNode();
+
+  activeElement: FakeNode | null = null;
+  /** Select a link's text before its `contextmenu`, as a macOS context click does. */
+  contextClickSelectsLink = false;
+  /** The caret the page finds under any point; undefined derives it from the point. */
+  caretUnderPoint:
+    | { readonly offsetNode: FakeNode; readonly offset: number }
+    | null
+    | undefined = undefined;
+  /** Text the page drew in rows of its own, which then place the carets. */
+  drawnText: {
+    readonly offsetNode: FakeNode;
+    readonly element: FakeNode;
+    readonly rows: readonly string[];
+  } | null = null;
+  /** How often the page was asked for the caret under a point. */
+  caretAsks = 0;
+  /** Something lies over the page from this x rightwards. */
+  coveredFromX = Number.POSITIVE_INFINITY;
+  /** The width `measureText` gives each character. */
+  charWidth = 8;
+  private heldAnswer: {
+    readonly matches: (command: RecordedCommand) => boolean;
+    readonly reached: () => void;
+    readonly released: Promise<void>;
+  } | null = null;
+  private hitResolver: (x: number, y: number) => FakeNode;
+  private bindingName: string | null = null;
+  private nextContextId = 20;
+  /** Whether the tab is on its way to another document. */
+  pageChanging = false;
+  private gestureContextId: number | null = null;
+  private vmScope: Record<string, unknown> | null = null;
+  private unsubGestures: (() => void) | null = null;
+
+  private selAnchorNode: FakeNode | null = null;
+  private selAnchorOffset = 0;
+  private selFocusNode: FakeNode | null = null;
+  private selFocusOffset = 0;
+
+  constructor() {
+    this.html.localName = "html";
+    this.body.localName = "body";
+    this.body.parentElement = this.html;
+
+    this.paragraph.localName = "p";
+    this.paragraph.parentElement = this.body;
+    this.paragraph.rect = { left: 20, top: 40, width: 260, height: 30 };
+    this.paragraphText.nodeType = 3;
+    this.paragraphText.parentElement = this.paragraph;
+    this.paragraphText.nodeValue = "hello world example";
+    this.paragraph.firstChild = this.paragraphText;
+
+    this.input.localName = "input";
+    this.input.type = "text";
+    this.input.value = "alpha beta";
+    this.input.selectionStart = 0;
+    this.input.selectionEnd = 0;
+    this.input.parentElement = this.body;
+    this.input.rect = { left: 20, top: 100, width: 240, height: 32 };
+    this.input.onFocus = (el) => {
+      this.activeElement = el;
+    };
+
+    this.link.localName = "a";
+    this.link.href = "https://example.com/article";
+    this.link.attributes = { href: "https://example.com/article" };
+    this.link.innerText = "Read Article";
+    this.link.textContent = "Read Article";
+    this.link.parentElement = this.body;
+    this.link.rect = { left: 20, top: 160, width: 160, height: 24 };
+    this.linkTextNode.nodeType = 3;
+    this.linkTextNode.parentElement = this.link;
+    this.linkTextNode.nodeValue = "Read Article";
+
+    this.image.localName = "img";
+    this.image.src = "https://example.com/pic.png";
+    this.image.currentSrc = "https://example.com/pic.png";
+    this.image.parentElement = this.body;
+    this.image.rect = { left: 20, top: 220, width: 120, height: 80 };
+
+    this.activeElement = this.body;
+    this.hitResolver = (_x, y) => {
+      if (y >= 220 && y <= 300) return this.image;
+      if (y >= 160 && y <= 184) return this.link;
+      if (y >= 100 && y <= 132) return this.input;
+      return this.paragraph;
+    };
+
+    this.session = new BrowserDebugSession({
+      webContents: this.webContents,
+      onDetached: () => undefined,
+      interceptFileChooser: () => false,
+      isPageChanging: () => this.pageChanging,
+    });
+    Object.defineProperty(this.webContents, "mainFrame", {
+      value: { processId: 1, framesInSubtree: [{ processId: 1 }] },
+    });
+    const sink: DesktopTouchGesturesObserverSink = {
+      touchGesture: (report) => {
+        this.gestureEvents.push(report);
+      },
+      touchGlide: (active) => {
+        this.glideEvents.push(active);
+      },
+    };
+    this.unsubGestures = this.session.subscribeTouchGestures(sink);
+    this.session.setLongPressContextMenuDispatcher(
+      async (clientX, clientY, issuedAt) => {
+        this.contextMenuClicks.push({ clientX, clientY, issuedAt });
+        const target = this.hitResolver(clientX, clientY);
+        if (this.contextClickSelectsLink && target === this.link) {
+          this.selectLinkText();
+        }
+        this.emitGuestEvent("contextmenu", {
+          target,
+          path: [target, this.body, this.html],
+        });
+      },
+    );
+    this.webContents.debugger.sendCommand = async (
+      method,
+      params,
+      sessionId,
+    ) => {
+      const answer = await this.handleSendCommand(method, params, sessionId);
+      const held = this.heldAnswer;
+      if (held !== null && held.matches({ method, params, sessionId })) {
+        this.heldAnswer = null;
+        held.reached();
+        await held.released;
+      }
+      return answer;
+    };
+  }
+
+  /** The page runs the first matching evaluation at once; its answer waits for `release`. */
+  holdEvaluationAnswer(expressionPart: string) {
+    return this.holdAnswer(
+      ({ method, params }) =>
+        method === "Runtime.evaluate" &&
+        String(params["expression"]).includes(expressionPart),
+    );
+  }
+
+  /** The first matching command runs at once; its answer waits for `release`. */
+  holdAnswer(matches: (command: RecordedCommand) => boolean): {
+    readonly reached: Promise<void>;
+    readonly release: () => void;
+  } {
+    const reached = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    this.heldAnswer = {
+      matches,
+      reached: reached.resolve,
+      released: released.promise,
+    };
+    return { reached: reached.promise, release: released.resolve };
+  }
+
+  /** A new document's own script reports its world; returns that world's context id. */
+  reportNewDocumentReady(): number {
+    const contextId = this.nextContextId++;
+    this.gestureContextId = contextId;
+    this.webContents.debugger.emitMessage(
+      "Runtime.bindingCalled",
+      {
+        name: this.bindingName,
+        payload: JSON.stringify({ type: "ready" }),
+        executionContextId: contextId,
+      },
+      undefined,
+    );
+    return contextId;
+  }
+
+  /** The viewer this harness subscribed leaves; its session stays. */
+  unsubscribeGestures(): void {
+    this.unsubGestures?.();
+  }
+
+  /** Contexts before this one died with an attachment the debugger lost. */
+  private firstLiveContextId = 0;
+
+  /** Chromium takes the debugger away, and the isolated worlds with it. */
+  loseDebugger(): void {
+    this.firstLiveContextId = this.nextContextId;
+    this.webContents.debugger.emitDetach("target closed");
+  }
+
+  async ready(): Promise<() => void> {
+    const lease = this.session.acquire();
+    await lease.ready();
+    await this.session.setTouchEmulation(true);
+    return () => {
+      this.unsubGestures?.();
+      lease.release();
+    };
+  }
+
+  touchEventsSent(): readonly RecordedCommand[] {
+    return this.webContents.debugger.commands.filter(
+      (cmd) => cmd.method === "Input.dispatchTouchEvent",
+    );
+  }
+
+  emitGuestEvent(
+    type: string,
+    options:
+      | {
+          readonly touchCount?: number;
+          readonly target?: FakeNode;
+          readonly path?: readonly FakeNode[];
+        }
+      | undefined,
+  ): {
+    readonly preventDefault: () => void;
+    readonly defaultPrevented: boolean;
+  } {
+    const scope = this.ensureVm();
+    const dispatch = scope["__emitGuestEvent"] as (
+      evType: string,
+      opts: {
+        readonly touchCount: number;
+        readonly target: FakeNode;
+        readonly path: readonly FakeNode[];
+      },
+    ) => {
+      readonly preventDefault: () => void;
+      readonly defaultPrevented: boolean;
+    };
+    return dispatch(type, {
+      touchCount: options?.touchCount ?? 0,
+      target: options?.target ?? this.body,
+      path: options?.path ?? [
+        options?.target ?? this.body,
+        this.body,
+        this.html,
+      ],
+    });
+  }
+
+  setRangeSelection(start: number, end: number): void {
+    this.activeElement = this.body;
+    this.selAnchorNode = this.paragraphText;
+    this.selAnchorOffset = start;
+    this.selFocusNode = this.paragraphText;
+    this.selFocusOffset = end;
+    this.emitGuestEvent("selectionchange", undefined);
+  }
+
+  clearRangeSelection(): void {
+    this.selAnchorNode = null;
+    this.selAnchorOffset = 0;
+    this.selFocusNode = null;
+    this.selFocusOffset = 0;
+    this.emitGuestEvent("selectionchange", undefined);
+  }
+
+  selectionEnds() {
+    return {
+      anchorNode: this.selAnchorNode,
+      anchorOffset: this.selAnchorOffset,
+      focusNode: this.selFocusNode,
+      focusOffset: this.selFocusOffset,
+    };
+  }
+
+  private selectLinkText(): void {
+    this.selAnchorNode = this.linkTextNode;
+    this.selAnchorOffset = 0;
+    this.selFocusNode = this.linkTextNode;
+    this.selFocusOffset = (this.linkTextNode.nodeValue ?? "").length;
+    this.emitGuestEvent("selectionchange", undefined);
+  }
+
+  private buildSelectionObject(): {
+    readonly rangeCount: number;
+    readonly isCollapsed: boolean;
+    readonly anchorNode: FakeNode | null;
+    readonly anchorOffset: number;
+    readonly focusNode: FakeNode | null;
+    readonly focusOffset: number;
+    readonly getRangeAt: () => unknown;
+    readonly setBaseAndExtent: (
+      aNode: FakeNode,
+      aOff: number,
+      fNode: FakeNode,
+      fOff: number,
+    ) => void;
+    readonly modify: (
+      alter: string,
+      direction: string,
+      granularity: string,
+    ) => void;
+    readonly collapse: (node: FakeNode, offset: number) => void;
+    readonly removeAllRanges: () => void;
+    readonly toString: () => string;
+  } {
+    const self = this;
+    const isCollapsed = (): boolean =>
+      self.selAnchorNode === null ||
+      self.selFocusNode === null ||
+      (self.selAnchorNode === self.selFocusNode &&
+        self.selAnchorOffset === self.selFocusOffset);
+    const orderedRange = () => {
+      const startNode = self.selAnchorNode ?? self.paragraphText;
+      const endNode = self.selFocusNode ?? startNode;
+      const startOffset = Math.min(self.selAnchorOffset, self.selFocusOffset);
+      const endOffset = Math.max(self.selAnchorOffset, self.selFocusOffset);
+      const makeRect = (offset: number): FakeRect => ({
+        left: 20 + offset * 8,
+        top: 44,
+        width: 8,
+        height: 18,
+      });
+      return {
+        startContainer: startNode,
+        startOffset,
+        endContainer: endNode,
+        endOffset,
+        commonAncestorContainer: startNode.parentElement ?? self.paragraph,
+        cloneRange: () => {
+          let collapsedOffset: number | null = null;
+          return {
+            startContainer: startNode,
+            startOffset,
+            collapse: (toStart: boolean) => {
+              collapsedOffset = toStart ? startOffset : endOffset;
+            },
+            getClientRects: () => {
+              if (collapsedOffset !== null) {
+                return [makeRect(collapsedOffset)];
+              }
+              return [
+                {
+                  left: 20 + startOffset * 8,
+                  top: 44,
+                  right: 20 + endOffset * 8,
+                  width: (endOffset - startOffset) * 8,
+                  height: 18,
+                },
+              ];
+            },
+          };
+        },
+        getClientRects: () => [
+          {
+            left: 20 + startOffset * 8,
+            top: 44,
+            right: 20 + endOffset * 8,
+            width: (endOffset - startOffset) * 8,
+            height: 18,
+          },
+        ],
+        getBoundingClientRect: (): FakeRect =>
+          self.drawnText?.offsetNode === startNode
+            ? boxAroundRows(
+                self.drawnText.rows,
+                self.drawnText.element.rect,
+                startOffset,
+                endOffset,
+              )
+            : {
+                left: 20 + startOffset * 8,
+                top: 44,
+                width: Math.max(1, (endOffset - startOffset) * 8),
+                height: 18,
+              },
+        isPointInRange: (node: FakeNode, offset: number) =>
+          node === startNode && offset >= startOffset && offset <= endOffset,
+      };
+    };
+    return {
+      get rangeCount() {
+        return self.selAnchorNode !== null && self.selFocusNode !== null
+          ? 1
+          : 0;
+      },
+      get isCollapsed() {
+        return isCollapsed();
+      },
+      get anchorNode() {
+        return self.selAnchorNode;
+      },
+      get anchorOffset() {
+        return self.selAnchorOffset;
+      },
+      get focusNode() {
+        return self.selFocusNode;
+      },
+      get focusOffset() {
+        return self.selFocusOffset;
+      },
+      getRangeAt: () => orderedRange(),
+      setBaseAndExtent: (
+        aNode: FakeNode,
+        aOff: number,
+        fNode: FakeNode,
+        fOff: number,
+      ) => {
+        self.selAnchorNode = aNode;
+        self.selAnchorOffset = aOff;
+        self.selFocusNode = fNode;
+        self.selFocusOffset = fOff;
+        self.emitGuestEvent("selectionchange", undefined);
+      },
+      modify: (alter: string, direction: string, granularity: string) => {
+        const text = self.selAnchorNode?.nodeValue ?? "";
+        if (alter === "move" && granularity === "character") {
+          const i = Math.min(text.length, self.selAnchorOffset + 1);
+          self.selAnchorOffset = i;
+          self.selFocusOffset = i;
+        } else if (alter === "move" && direction === "backward") {
+          let i = self.selAnchorOffset;
+          // From a word's start, Chrome goes to the start of the word before.
+          while (i > 0 && /\s/.test(text[i - 1] ?? "")) i -= 1;
+          while (i > 0 && !/\s/.test(text[i - 1] ?? "")) i -= 1;
+          self.selAnchorOffset = i;
+          self.selFocusOffset = i;
+        } else if (alter === "extend" && direction === "forward") {
+          let i = self.selFocusOffset;
+          while (i < text.length && !/\s/.test(text[i] ?? "")) i += 1;
+          self.selFocusOffset = i;
+        }
+        self.emitGuestEvent("selectionchange", undefined);
+      },
+      collapse: (node: FakeNode, offset: number) => {
+        self.selAnchorNode = node;
+        self.selAnchorOffset = offset;
+        self.selFocusNode = node;
+        self.selFocusOffset = offset;
+        self.emitGuestEvent("selectionchange", undefined);
+      },
+      removeAllRanges: () => self.clearRangeSelection(),
+      toString: () => {
+        if (isCollapsed()) return "";
+        const text = self.selAnchorNode?.nodeValue ?? "";
+        const s = Math.min(self.selAnchorOffset, self.selFocusOffset);
+        const e = Math.max(self.selAnchorOffset, self.selFocusOffset);
+        return text.slice(s, e);
+      },
+    };
+  }
+
+  private ensureVm(): Record<string, unknown> {
+    if (this.vmScope !== null) return this.vmScope;
+    const winListeners = new Map<
+      string,
+      Array<(event: Record<string, unknown>) => void>
+    >();
+    const docListeners = new Map<
+      string,
+      Array<(event: Record<string, unknown>) => void>
+    >();
+    const fontListeners = new Map<
+      string,
+      Array<(event: Record<string, unknown>) => void>
+    >();
+    const self = this;
+    const selectionObj = this.buildSelectionObject();
+
+    class FakeDataTransfer {
+      private readonly data = new Map<string, string>();
+      setData(format: string, value: string): void {
+        this.data.set(format, value);
+      }
+      getData(format: string): string {
+        return this.data.get(format) ?? "";
+      }
+    }
+
+    class FakeClipboardEvent {
+      readonly type: string;
+      readonly clipboardData: FakeDataTransfer | null;
+      defaultPrevented = false;
+      isTrusted = true;
+      constructor(
+        type: string,
+        init: { readonly clipboardData?: FakeDataTransfer | null } | undefined,
+      ) {
+        this.type = type;
+        this.clipboardData = init?.clipboardData ?? null;
+      }
+      preventDefault(): void {
+        this.defaultPrevented = true;
+      }
+    }
+
+    const scope: Record<string, unknown> = {
+      setTimeout: (fn: (...args: unknown[]) => void, ms: number | undefined) =>
+        setTimeout(fn, ms ?? 0),
+      clearTimeout: (id: NodeJS.Timeout) => clearTimeout(id),
+      requestAnimationFrame: () => 1,
+      innerWidth: 390,
+      innerHeight: 844,
+      DataTransfer: FakeDataTransfer,
+      ClipboardEvent: FakeClipboardEvent,
+      OffscreenCanvas: class {
+        getContext() {
+          return {
+            font: "",
+            measureText: (text: string) => ({
+              width: text.length * self.charWidth,
+            }),
+          };
+        }
+      },
+      visualViewport: {
+        scale: 1,
+        offsetLeft: 0,
+        offsetTop: 0,
+        width: 390,
+        height: 844,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      },
+      getSelection: () => selectionObj,
+      getComputedStyle: (el: FakeNode) => ({
+        userSelect: el.style.userSelect,
+        fontStyle: "normal",
+        fontWeight: "400",
+        fontSize: "16px",
+        fontFamily: "sans-serif",
+        paddingLeft: el.style.paddingLeft,
+        paddingTop: "0px",
+        paddingRight: el.style.paddingRight,
+        paddingBottom: "0px",
+        lineHeight: "20px",
+        whiteSpace: el.style.whiteSpace,
+        direction: el.rightToLeft ? "rtl" : "ltr",
+      }),
+      addEventListener: (
+        type: string,
+        fn: (event: Record<string, unknown>) => void,
+      ) => {
+        const list = winListeners.get(type) ?? [];
+        list.push(fn);
+        winListeners.set(type, list);
+      },
+      document: {
+        documentElement: this.html,
+        body: this.body,
+        designMode: "off",
+        fonts: {
+          addEventListener: (
+            type: string,
+            fn: (event: Record<string, unknown>) => void,
+          ) => {
+            const list = fontListeners.get(type) ?? [];
+            list.push(fn);
+            fontListeners.set(type, list);
+          },
+        },
+        get activeElement() {
+          return self.activeElement;
+        },
+        addEventListener: (
+          type: string,
+          fn: (event: Record<string, unknown>) => void,
+        ) => {
+          const list = docListeners.get(type) ?? [];
+          list.push(fn);
+          docListeners.set(type, list);
+        },
+        elementFromPoint: (x: number, y: number) => self.hitResolver(x, y),
+        caretPositionFromPoint: (x: number, y: number) => {
+          self.caretAsks += 1;
+          if (self.caretUnderPoint !== undefined) return self.caretUnderPoint;
+          if (x >= self.coveredFromX) {
+            return { offsetNode: self.paragraphText, offset: 0 };
+          }
+          if (self.drawnText !== null) {
+            const { offsetNode, element, rows } = self.drawnText;
+            const { rect, scrollLeft, scrollTop } = element;
+            // The text starts inside the border and the padding.
+            const textLeft =
+              rect.left +
+              element.clientLeft +
+              parseFloat(element.style.paddingLeft);
+            const across = x - textLeft + scrollLeft;
+            const offset = offsetInRows(
+              rows,
+              element.rightToLeft ? element.clientWidth - across : across,
+              y - rect.top + scrollTop,
+            );
+            return { offsetNode, offset };
+          }
+          const hit = self.hitResolver(x, y);
+          if (hit === self.input) {
+            const offset = Math.max(
+              0,
+              Math.min(self.input.value.length, Math.round((x - 20) / 8)),
+            );
+            return { offsetNode: self.input, offset };
+          }
+          const text = self.paragraphText.nodeValue ?? "";
+          const offset = Math.max(
+            0,
+            Math.min(text.length, Math.round((x - 20) / 8)),
+          );
+          return { offsetNode: self.paragraphText, offset };
+        },
+        execCommand: (
+          cmd: string,
+          _ui: boolean | undefined,
+          arg: string | undefined,
+        ) => {
+          if (cmd === "selectAll") {
+            if (self.activeElement === self.input) {
+              self.input.setSelectionRange(
+                0,
+                self.input.value.length,
+                "forward",
+              );
+            } else {
+              const len = (self.paragraphText.nodeValue ?? "").length;
+              selectionObj.setBaseAndExtent(
+                self.paragraphText,
+                0,
+                self.paragraphText,
+                len,
+              );
+            }
+            return true;
+          }
+          if (cmd === "delete") {
+            if (self.activeElement === self.input) {
+              const s = self.input.selectionStart ?? 0;
+              const e = self.input.selectionEnd ?? 0;
+              if (s === e) return false;
+              self.input.value =
+                self.input.value.slice(0, s) + self.input.value.slice(e);
+              self.input.setSelectionRange(s, s, "forward");
+              return true;
+            }
+            return false;
+          }
+          if (cmd === "insertText" && typeof arg === "string") {
+            if (self.activeElement === self.input) {
+              const s = self.input.selectionStart ?? 0;
+              const e = self.input.selectionEnd ?? 0;
+              self.input.value =
+                self.input.value.slice(0, s) + arg + self.input.value.slice(e);
+              self.input.setSelectionRange(
+                s + arg.length,
+                s + arg.length,
+                "forward",
+              );
+              return true;
+            }
+            return false;
+          }
+          return false;
+        },
+      },
+      __emitGuestEvent: (
+        evType: string,
+        opts: {
+          readonly touchCount: number;
+          readonly target: FakeNode;
+          readonly path: readonly FakeNode[];
+        },
+      ) => {
+        let prevented = false;
+        const ev = {
+          type: evType,
+          isTrusted: true,
+          // A click of this page is the one a finger's tap makes.
+          pointerType: "touch",
+          stopImmediatePropagation: () => undefined,
+          touches: { length: opts.touchCount },
+          target: opts.target,
+          composedPath: () => opts.path,
+          get defaultPrevented() {
+            return prevented;
+          },
+          preventDefault: () => {
+            prevented = true;
+          },
+        };
+        for (const fn of docListeners.get(evType) ?? []) fn(ev);
+        for (const fn of winListeners.get(evType) ?? []) fn(ev);
+        for (const fn of fontListeners.get(evType) ?? []) fn(ev);
+        return ev;
+      },
+    };
+    scope["window"] = scope;
+    scope["top"] = scope;
+    scope["globalThis"] = scope;
+    if (this.bindingName !== null) {
+      const name = this.bindingName;
+      scope[name] = (payload: string) => {
+        this.webContents.debugger.emitMessage(
+          "Runtime.bindingCalled",
+          {
+            name,
+            payload,
+            executionContextId: this.gestureContextId ?? this.nextContextId,
+          },
+          undefined,
+        );
+      };
+    }
+    this.vmScope = scope;
+    return scope;
+  }
+
+  private async handleSendCommand(
+    method: string,
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): Promise<unknown> {
+    const command: RecordedCommand = { method, params, sessionId };
+    this.webContents.debugger.commands.push(command);
+    this.webContents.debugger.onSendCommand?.(command);
+
+    if (method === "Page.getFrameTree") {
+      return {
+        frameTree: { frame: { id: "root", url: "https://example.test/" } },
+      };
+    }
+    if (method === "Page.getLayoutMetrics") {
+      return {
+        cssVisualViewport: {
+          pageX: 0,
+          pageY: 0,
+          offsetX: 0,
+          offsetY: 0,
+          scale: 1,
+          clientWidth: 390,
+          clientHeight: 844,
+        },
+        cssContentSize: { width: 390, height: 844 },
+      };
+    }
+    if (method === "Runtime.addBinding") {
+      const name = params["name"];
+      if (typeof name === "string" && name.includes("TouchGesture")) {
+        this.bindingName = name;
+      }
+      return {};
+    }
+    if (method === "Page.addScriptToEvaluateOnNewDocument") {
+      return { identifier: "gesture-script-1" };
+    }
+    if (method === "Page.createIsolatedWorld") {
+      const id = this.nextContextId++;
+      if (params["worldName"] === "traycerTouchGesture") {
+        this.gestureContextId = id;
+      }
+      return { executionContextId: id };
+    }
+    if (method === "Runtime.evaluate") {
+      const contextId = params["contextId"];
+      if (
+        typeof contextId === "number" &&
+        contextId < this.firstLiveContextId
+      ) {
+        throw new Error("Cannot find context with specified id");
+      }
+      const expression = params["expression"];
+      if (
+        typeof expression === "string" &&
+        (expression.includes("traycerTouchGesture") ||
+          expression.includes("traycerTouchGestureReport"))
+      ) {
+        const scope = this.ensureVm();
+        if (
+          this.bindingName !== null &&
+          scope[this.bindingName] === undefined
+        ) {
+          const name = this.bindingName;
+          scope[name] = (payload: string) => {
+            this.webContents.debugger.emitMessage(
+              "Runtime.bindingCalled",
+              {
+                name,
+                payload,
+                executionContextId: this.gestureContextId ?? this.nextContextId,
+              },
+              undefined,
+            );
+          };
+        }
+        const raw = runInNewContext(expression, scope);
+        const value = params["awaitPromise"] === true ? await raw : raw;
+        return { result: { value } };
+      }
+      return { result: { value: null } };
+    }
+    if (method === "Input.dispatchTouchEvent") {
+      const type = String(params["type"] ?? "");
+      const pts = Array.isArray(params["touchPoints"])
+        ? params["touchPoints"]
+        : [];
+      if (type === "touchStart") {
+        this.emitGuestEvent("touchstart", { touchCount: pts.length });
+      } else if (type === "touchMove") {
+        this.emitGuestEvent("touchmove", { touchCount: pts.length });
+      } else if (type === "touchEnd") {
+        this.emitGuestEvent("touchend", { touchCount: pts.length });
+      } else if (type === "touchCancel") {
+        this.emitGuestEvent("touchcancel", { touchCount: 0 });
+      }
+      return {};
+    }
+    return {};
+  }
+}
+
+class TouchViewportWebContents extends FakeWebContents {
+  readonly visualZoomLimits: Array<readonly [number, number]> = [];
+  readonly embedderZoomLimits: Array<readonly [number, number]> = [];
+  readonly zoomFactorCalls: number[] = [];
+  rejectZoomLimits = false;
+  /** Settles when the window's visual zoom is locked, the last call of a sync. */
+  readonly embedderLocked = Promise.withResolvers<void>();
+  readonly windowWebContents = {
+    setVisualZoomLevelLimits: (min: number, max: number): Promise<void> => {
+      this.embedderZoomLimits.push([min, max]);
+      this.embedderLocked.resolve();
+      return Promise.resolve();
+    },
+  };
+  private zoomFactor = 1;
+  private geometry: BrowserViewportGeometry;
+
+  constructor(geometry: BrowserViewportGeometry) {
+    super();
+    this.geometry = geometry;
+  }
+
+  present(width: number, height: number, dpr: number): void {
+    this.geometry = { width, height, dpr };
+  }
+
+  executeJavaScript(_script: string, _userGesture: boolean): Promise<unknown> {
+    return Promise.resolve(this.geometry);
+  }
+
+  getZoomFactor(): number {
+    return this.zoomFactor;
+  }
+
+  setZoomFactor(factor: number): void {
+    this.zoomFactorCalls.push(factor);
+    this.zoomFactor = factor;
+  }
+
+  setVisualZoomLevelLimits(
+    minimumLevel: number,
+    maximumLevel: number,
+  ): Promise<void> {
+    this.visualZoomLimits.push([minimumLevel, maximumLevel]);
+    if (this.rejectZoomLimits) {
+      return Promise.reject(
+        new Error("RenderFrame replaced during setVisualZoomLevelLimits"),
+      );
+    }
+    return Promise.resolve();
+  }
+}
+
+function createViewportEntry(
+  webContents: TouchViewportWebContents,
+): BrowserViewEntry {
+  const capability: BrowserViewNativeTabCapability = {
+    hostId: "host-1",
+    sessionId: "session-1",
+    tabId: "tab-1",
+    registrationId: "registration-1",
+  };
+  const lifecycle = new NativeBrowserViewLifecycle();
+  lifecycle.completeProvisioning(capability, null);
+  lifecycle.accept();
+  return {
+    surface: {
+      windowId: "window-1",
+      viewTabId: "view-tab-1",
+      paneId: "pane-1",
+      tileInstanceId: "tile-1",
+      pageSessionId: "page-1",
+    },
+    surfaceBindingId: "binding-1",
+    guestKey: "guest-1",
+    identity: {
+      key: capability,
+      ...capability,
+      lifecycleWindowId: "window-1",
+      ensuredOnConnectionId: null,
+      lifecycle,
+    },
+    profile: "primary",
+    partition: "persist:traycer-browser",
+    webContents,
+    listeners: {},
+    desiredVisible: true,
+    requestedUrl: "https://example.test/",
+    currentUrl: "https://example.test/",
+    currentTitle: "Example",
+    status: "ready",
+    statusReason: null,
+    navigationAttempt: 0,
+    findState: {
+      appRequestId: 0,
+      query: "",
+      matchCase: false,
+      sessionsByElectronRequestId: new Map(),
+    },
+    certificateError: null,
+    debugSession: null,
+    seedLease: null,
+    agentCdpLease: null,
+    annotationSession: null,
+    devToolsWindow: null,
+    rendererResetPending: false,
+    internalNavigation: false,
+    succeededByReplacement: false,
+    closePromise: null,
+  };
+}
+
+function createViewportHarness(initialGeometry: BrowserViewportGeometry) {
+  const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+  const debugSessions = new BrowserViewDebugSessions({
+    onDetached: () => undefined,
+    isOnScreen: () => false,
+    isPageChanging: () => false,
+  });
+  const annotations = new BrowserViewAnnotationHost({
+    entries,
+    debugSessions,
+    send: () => false,
+    drawHolds: new BrowserViewDrawHolds(() => false),
+  });
+  const webContents = new TouchViewportWebContents(initialGeometry);
+  let viewport!: BrowserViewViewport;
+  viewport = new BrowserViewViewport(
+    entries,
+    annotations,
+    new BrowserViewDrawHolds(() => false),
+    (windowId, channel, payload) => {
+      if (
+        channel === RunnerHostEvent.browserViewGuestViewportRequested &&
+        isRecord(payload) &&
+        typeof payload["requestId"] === "string" &&
+        typeof payload["registrationId"] === "string" &&
+        typeof payload["revision"] === "number" &&
+        typeof payload["width"] === "number" &&
+        typeof payload["height"] === "number"
+      ) {
+        const k =
+          typeof payload["densityScale"] === "number"
+            ? payload["densityScale"]
+            : 1;
+        webContents.present(
+          Math.round(payload["width"] / k),
+          Math.round(payload["height"] / k),
+          k > 1 ? 2.5 : initialGeometry.dpr,
+        );
+        const requestId = payload["requestId"];
+        const registrationId = payload["registrationId"];
+        const revision = payload["revision"];
+        queueMicrotask(() => {
+          viewport.reportPresentation(windowId, {
+            requestId,
+            registrationId,
+            revision,
+            applied: true,
+            squeeze: 1,
+            corner: { x: 0, y: 0 },
+          });
+        });
+      }
+      return true;
+    },
+    () => false,
+    () => false,
+    () => ({ release: () => undefined }),
+  );
+  viewport.attachDebugSessions(debugSessions);
+  viewport.configureEmbedderZoomLock(() => webContents.windowWebContents);
+  const entry = createViewportEntry(webContents);
+  entries.register(entry);
+  return { entry, webContents, viewport, debugSessions };
+}
+
+function dispatchTouch(
+  session: BrowserDebugSession,
+  type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+  touchPoints: ReadonlyArray<{
+    readonly id: number;
+    readonly x: number;
+    readonly y: number;
+  }>,
+) {
+  const command: Parameters<BrowserDebugSession["touchArrived"]>[0] = {
+    kind: "cdpDispatchTouchEvent",
+    type,
+    touchPoints: [...touchPoints],
+    modifiers: null,
+    timestamp: null,
+    frameDocument: null,
+  };
+  session.touchArrived(command);
+  return session.dispatch(ROOT_TARGET, command);
+}
+
+/** The page finished loading, and its gesture script runs. */
+async function settlePage(harness: TouchGesturesVmHarness): Promise<void> {
+  harness.session.notifyTouchNavigationSettled();
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+/** A finger flicks up and lifts; the page's scrolls that follow are its glide. */
+async function flick(harness: TouchGesturesVmHarness): Promise<void> {
+  await dispatchTouch(harness.session, "touchStart", [
+    { id: 4, x: 200, y: 400 },
+  ]);
+  await dispatchTouch(harness.session, "touchMove", [
+    { id: 4, x: 200, y: 300 },
+  ]);
+  await dispatchTouch(harness.session, "touchEnd", []);
+}
+
+/** The page's second scroll after a lift is what tells a glide from a settle. */
+function coast(harness: TouchGesturesVmHarness): void {
+  harness.emitGuestEvent("scroll", undefined);
+  harness.emitGuestEvent("scroll", undefined);
+}
+
+/** As the tab's commit is told: the old page took touches until now. */
+function commitNavigation(harness: TouchGesturesVmHarness): void {
+  harness.session.notifyTouchNavigationStarted();
+  harness.session.notifyDocumentCommitted();
+}
+
+describe("DesktopTouchGestures", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("triggers long-press context menu after 500 ms, cancels on >10 px move or 2nd finger, and sends synthetic touchCancel on lift after menu opens", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    harness.webContents.debugger.commands.length = 0;
+
+    // 1. Move past 10 px slop (15 px) cancels long press before 500 ms.
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    await dispatchTouch(harness.session, "touchMove", [
+      { id: 1, x: 55, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(harness.contextMenuClicks).toEqual([]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+
+    // 2. Adding a 2nd finger cancels long press before 500 ms.
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 2, x: 40, y: 170 },
+    ]);
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 2, x: 40, y: 170 },
+      { id: 3, x: 140, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(harness.contextMenuClicks).toEqual([]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+
+    // 3. Hold with tiny jitter (4 px <= slop) fires at 500 ms, opens touchContextMenu, and converts lift to touchCancel.
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 4, x: 40, y: 170 },
+    ]);
+    await dispatchTouch(harness.session, "touchMove", [
+      { id: 4, x: 44, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(harness.contextMenuClicks).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(harness.contextMenuClicks).toEqual([
+      {
+        clientX: 44,
+        clientY: 170,
+        issuedAt: harness.session.inputResetCount(),
+      },
+    ]);
+    expect(harness.gestureEvents).toContainEqual({
+      kind: "touchContextMenu",
+      menu: {
+        target: "link",
+        href: "https://example.com/article",
+        linkText: "Read Article",
+        src: null,
+        rect: { x: 20, y: 160, width: 160, height: 24 },
+      },
+    });
+
+    const eventsBeforeLift = harness.touchEventsSent().length;
+    await expect(
+      dispatchTouch(harness.session, "touchEnd", []),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    expect(
+      harness
+        .touchEventsSent()
+        .slice(eventsBeforeLift)
+        .map((c) => c.params["type"]),
+    ).toEqual(["touchCancel"]);
+
+    // 4. Subsequent touchStart dismisses menu with null menu report.
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 5, x: 10, y: 10 },
+    ]);
+    expect(harness.gestureEvents.at(-1)).toEqual({
+      kind: "touchContextMenu",
+      menu: null,
+    });
+    await dispatchTouch(harness.session, "touchEnd", []);
+
+    release();
+  });
+
+  it("ends a pinch joined to a long press, so that a later pan is not pulled back", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const scales: Array<{ readonly ended: boolean }> = [];
+    harness.session.subscribeTouchZoom({
+      pageScale: (_factor, ended) => scales.push({ ended }),
+      tapSettled: () => undefined,
+    });
+    /** Where the page says its view has settled; null while it does not say. */
+    let settled: {
+      readonly ox: number;
+      readonly oy: number;
+      readonly scale: number;
+    } | null = null;
+    const answer = harness.webContents.debugger.sendCommand.bind(
+      harness.webContents.debugger,
+    );
+    harness.webContents.debugger.sendCommand = async (
+      method,
+      params,
+      sessionId,
+    ) => {
+      const sent = await answer(method, params, sessionId);
+      const expression = String(params["expression"]);
+      if (expression.includes("?.pinchPolicy(")) {
+        return {
+          result: { value: { allowed: true, minScale: 1, maxScale: 5 } },
+        };
+      }
+      return expression.includes("?.settledVisualOffset()")
+        ? { result: { value: settled } }
+        : sent;
+    };
+    const release = await harness.ready();
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(501);
+    expect(harness.contextMenuClicks).toHaveLength(1);
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+      { id: 2, x: 240, y: 170 },
+    ]);
+    await dispatchTouch(harness.session, "touchMove", [
+      { id: 1, x: 20, y: 170 },
+      { id: 2, x: 300, y: 170 },
+    ]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+
+    expect(scales.at(-1)).toEqual({ ended: true });
+
+    // The page's view is elsewhere than the pinch left it, as after a pan.
+    settled = { ox: 40, oy: 60, scale: 1.4 };
+    harness.webContents.debugger.commands.length = 0;
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 3, x: 100, y: 400 },
+    ]);
+    await dispatchTouch(harness.session, "touchMove", [
+      { id: 3, x: 100, y: 340 },
+    ]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+
+    expect(
+      harness.webContents.debugger.commands.filter(
+        (command) => command.method === "Input.dispatchMouseEvent",
+      ),
+    ).toEqual([]);
+    release();
+  });
+
+  it("starts no long press from a finger that met a page load, one that ended without a new page too, and starts one from the next", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    // A download, or a 204: the load stops and the page stays.
+    harness.pageChanging = false;
+    await dispatchTouch(harness.session, "touchMove", [
+      { id: 1, x: 42, y: 170 },
+    ]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(harness.contextMenuClicks).toEqual([]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 2, x: 40, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(501);
+    expect(harness.contextMenuClicks).toHaveLength(1);
+    release();
+  });
+
+  it.each([
+    { name: "no selection", selected: null },
+    { name: "a paragraph selection", selected: { start: 0, end: 5 } },
+  ])(
+    "keeps $name through a long press on a link whose context click selects the link",
+    async ({ selected }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      harness.contextClickSelectsLink = true;
+      const release = await harness.ready();
+      if (selected !== null) {
+        harness.setRangeSelection(selected.start, selected.end);
+      }
+
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 170 },
+      ]);
+      await vi.advanceTimersByTimeAsync(501);
+
+      expect(harness.gestureEvents).toContainEqual({
+        kind: "touchContextMenu",
+        menu: expect.objectContaining({
+          target: "link",
+          href: "https://example.com/article",
+        }),
+      });
+      const node = selected === null ? null : harness.paragraphText;
+      const ends = harness.selectionEnds();
+      expect(ends.anchorNode).toBe(node);
+      expect(ends.focusNode).toBe(node);
+      expect([ends.anchorOffset, ends.focusOffset]).toEqual([
+        selected?.start ?? 0,
+        selected?.end ?? 0,
+      ]);
+
+      await dispatchTouch(harness.session, "touchEnd", []);
+      release();
+    },
+  );
+
+  it("sends no context click when the finger lifts while the page is asked about the press", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    const asked = harness.holdEvaluationAnswer("?.prepareLongPress(");
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    await asked.reached;
+    await dispatchTouch(harness.session, "touchEnd", []);
+    asked.release();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(harness.contextMenuClicks).toEqual([]);
+    expect(harness.touchEventsSent().map((c) => c.params["type"])).toEqual([
+      "touchStart",
+      "touchEnd",
+    ]);
+    release();
+  });
+
+  it("sends no context click when the only viewer leaves under the finger", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(499);
+    harness.unsubscribeGestures();
+    await vi.advanceTimersByTimeAsync(2);
+
+    expect(harness.contextMenuClicks).toEqual([]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    release();
+  });
+
+  it("still opens the menu for a viewer who stays when another leaves", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    const reports: NativeCaptureTouchGestureReport[] = [];
+    const leave = harness.session.subscribeTouchGestures({
+      touchGesture: (report) => {
+        reports.push(report);
+      },
+      touchGlide: () => undefined,
+    });
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(499);
+    harness.unsubscribeGestures();
+    await vi.advanceTimersByTimeAsync(2);
+
+    expect(harness.contextMenuClicks).toHaveLength(1);
+    expect(reports).toContainEqual({
+      kind: "touchContextMenu",
+      menu: expect.objectContaining({ target: "link" }),
+    });
+    await dispatchTouch(harness.session, "touchEnd", []);
+    leave();
+    release();
+  });
+
+  it("sends the context click under the reset count its finger went down with", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    // Attached before the session, so a renewal raises the count and leaves
+    // the hold alone.
+    harness.webContents.debugger.attach("1.3");
+    const release = await harness.ready();
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    const before = harness.session.inputResetCount();
+    harness.session.renewAttachment();
+    expect(harness.session.inputResetCount()).not.toBe(before);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(harness.contextMenuClicks).toEqual([
+      { clientX: 40, clientY: 170, issuedAt: before },
+    ]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    release();
+  });
+
+  it("keeps the reset count a press was issued under when the reset lands while its finger-down is being sent", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    harness.webContents.debugger.attach("1.3");
+    const release = await harness.ready();
+    const sent = harness.holdAnswer(
+      ({ method }) => method === "Input.dispatchTouchEvent",
+    );
+
+    const before = harness.session.inputResetCount();
+    const fingerDown = dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    await sent.reached;
+    harness.session.renewAttachment();
+    expect(harness.session.inputResetCount()).not.toBe(before);
+    sent.release();
+    await fingerDown;
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(harness.contextMenuClicks).toEqual([
+      { clientX: 40, clientY: 170, issuedAt: before },
+    ]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    release();
+  });
+
+  it.each([
+    {
+      change: "the tab was handed back and taken again",
+      interrupt: async (harness: TouchGesturesVmHarness): Promise<void> => {
+        await harness.session.resetTouchViewport();
+        await harness.session.setTouchEmulation(true);
+      },
+    },
+    {
+      change: "a navigation started",
+      interrupt: (harness: TouchGesturesVmHarness): Promise<void> => {
+        harness.session.notifyTouchNavigationStarted();
+        return Promise.resolve();
+      },
+    },
+  ])(
+    "does not ask the page about a finger whose start was still being sent when $change",
+    async ({ interrupt }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      const sent = harness.holdAnswer(
+        ({ method }) => method === "Input.dispatchTouchEvent",
+      );
+      const fingerDown = dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 170 },
+      ]);
+      await sent.reached;
+
+      await interrupt(harness);
+      sent.release();
+      await fingerDown;
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(
+        harness.webContents.debugger.commands.filter((command) =>
+          String(command.params["expression"]).includes("?.prepareLongPress("),
+        ),
+      ).toEqual([]);
+      expect(harness.contextMenuClicks).toEqual([]);
+      release();
+    },
+  );
+
+  /** A finger held on the link long enough to open its menu, then lifted. */
+  async function longPressLink(harness: TouchGesturesVmHarness): Promise<void> {
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    // The page's report of the menu lands a timer later.
+    await vi.advanceTimersByTimeAsync(501);
+    await dispatchTouch(harness.session, "touchEnd", []);
+  }
+
+  function menuReports(harness: TouchGesturesVmHarness) {
+    return harness.gestureEvents.flatMap((report) =>
+      report.kind === "touchContextMenu" ? [report.menu] : [],
+    );
+  }
+
+  it("tells the viewer once that the menu is gone when a navigation starts", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await longPressLink(harness);
+    const open = expect.objectContaining({ target: "link" });
+    expect(menuReports(harness)).toEqual([open]);
+
+    harness.session.notifyTouchNavigationStarted();
+    harness.session.notifyTouchNavigationStarted();
+
+    expect(menuReports(harness)).toEqual([open, null]);
+    release();
+  });
+
+  it("says nothing of a menu when a navigation starts with none open", async () => {
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+
+    harness.session.notifyTouchNavigationStarted();
+
+    expect(menuReports(harness)).toEqual([]);
+    release();
+  });
+
+  it("reports a glide that begins while the next page loads", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await settlePage(harness);
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+
+    await flick(harness);
+    coast(harness);
+    expect(harness.glideEvents).toEqual([true]);
+    harness.emitGuestEvent("scrollend", undefined);
+    expect(harness.glideEvents).toEqual([true, false]);
+    release();
+  });
+
+  it("does not report a running glide as ended when a navigation starts", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await settlePage(harness);
+    await flick(harness);
+    coast(harness);
+
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+    expect(harness.glideEvents).toEqual([true]);
+
+    // The old page is still the one on screen, and says when it came to rest.
+    harness.emitGuestEvent("scrollend", undefined);
+    expect(harness.glideEvents).toEqual([true, false]);
+    release();
+  });
+
+  it("ends a running glide once when the next page commits", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await settlePage(harness);
+    await flick(harness);
+    coast(harness);
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+    expect(harness.glideEvents).toEqual([true]);
+
+    harness.pageChanging = false;
+    commitNavigation(harness);
+    expect(harness.glideEvents).toEqual([true, false]);
+    harness.emitGuestEvent("scrollend", undefined);
+    expect(harness.glideEvents).toEqual([true, false]);
+    release();
+  });
+
+  it("takes no glide report from the old page once the next one committed", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await settlePage(harness);
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+    await flick(harness);
+
+    harness.pageChanging = false;
+    commitNavigation(harness);
+    coast(harness);
+
+    expect(harness.glideEvents).toEqual([]);
+    release();
+  });
+
+  it("reports the page's glides after a load that stopped without a new page, before and after its script is installed again", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await settlePage(harness);
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+    await flick(harness);
+
+    // A download, or a 204: the load stops and the page stays.
+    harness.pageChanging = false;
+    const install = harness.holdAnswer(
+      ({ method, params }) =>
+        method === "Runtime.addBinding" &&
+        String(params["name"]).includes("TouchGesture"),
+    );
+    harness.session.notifyTouchNavigationSettled();
+    await install.reached;
+    coast(harness);
+    harness.emitGuestEvent("scrollend", undefined);
+    expect(harness.glideEvents).toEqual([true, false]);
+
+    install.release();
+    await vi.advanceTimersByTimeAsync(0);
+    await flick(harness);
+    coast(harness);
+    expect(harness.glideEvents).toEqual([true, false, true]);
+    release();
+  });
+
+  it("shows no menu the page reports after the tab was handed back, and the next one still", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    // The right click is sent now; the page reports its menu a timer later.
+    await vi.advanceTimersByTimeAsync(500);
+    expect(harness.contextMenuClicks).toHaveLength(1);
+    expect(menuReports(harness)).toEqual([]);
+
+    await harness.session.resetTouchViewport();
+    await harness.session.setTouchEmulation(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(menuReports(harness)).toEqual([]);
+
+    // The next finger, whose "contact" the page reports before its menu.
+    await longPressLink(harness);
+    expect(menuReports(harness)).toEqual([
+      expect.objectContaining({ target: "link" }),
+    ]);
+    release();
+  });
+
+  it("opens the menu again on the same page after the debugger was detached", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await longPressLink(harness);
+    expect(harness.contextMenuClicks).toHaveLength(1);
+
+    harness.loseDebugger();
+    const releaseAgain = await harness.ready();
+    await longPressLink(harness);
+
+    expect(harness.contextMenuClicks).toHaveLength(2);
+    expect(menuReports(harness).at(-1)).toMatchObject({ target: "link" });
+    releaseAgain();
+    release();
+  });
+
+  it("asks the new document about a press when a navigation interrupted the install", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    const install = harness.holdEvaluationAnswer("prepareLongPress: (");
+    harness.session.notifyTouchNavigationSettled();
+    await install.reached;
+
+    harness.session.notifyTouchNavigationStarted();
+    const newContextId = harness.reportNewDocumentReady();
+    install.release();
+    await vi.advanceTimersByTimeAsync(0);
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(
+      harness.webContents.debugger.commands
+        .filter((c) =>
+          String(c.params["expression"]).includes("?.prepareLongPress("),
+        )
+        .map((c) => c.params["contextId"]),
+    ).toEqual([newContextId]);
+
+    await dispatchTouch(harness.session, "touchEnd", []);
+    release();
+  });
+
+  it.each([
+    {
+      name: "the tab is handed back",
+      interrupt: (harness: TouchGesturesVmHarness) =>
+        harness.session.resetTouchViewport(),
+    },
+    {
+      name: "another navigation starts",
+      interrupt: async (harness: TouchGesturesVmHarness) => {
+        harness.session.notifyTouchNavigationStarted();
+        harness.reportNewDocumentReady();
+      },
+    },
+  ])(
+    "drops a menu action waiting for the install when $name",
+    async ({ interrupt }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      // The first touch installs the script; a navigation makes it install again.
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 55 },
+      ]);
+      await dispatchTouch(harness.session, "touchEnd", []);
+      harness.session.notifyTouchNavigationStarted();
+      const install = harness.holdEvaluationAnswer("prepareLongPress: (");
+      harness.session.notifyTouchNavigationSettled();
+      await install.reached;
+
+      const action = harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "clearSelection",
+        text: null,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await interrupt(harness);
+      install.release();
+      await action;
+
+      expect(
+        harness.webContents.debugger.commands.filter((c) =>
+          String(c.params["expression"]).includes('?.edit("clearSelection")'),
+        ),
+      ).toEqual([]);
+      release();
+    },
+  );
+
+  it.each([
+    {
+      name: "on the pressed line of a textarea",
+      localName: "textarea",
+      value: "alpha\nbeta",
+      caretOffset: 7,
+      x: 36,
+    },
+    {
+      name: "at the measured column when the page finds no caret in an input",
+      localName: "input",
+      value: "alpha beta",
+      caretOffset: null,
+      x: 84,
+    },
+  ])(
+    "a long press selects the word $name",
+    async ({ localName, value, caretOffset, x }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      harness.input.localName = localName;
+      harness.input.value = value;
+      harness.caretUnderPoint =
+        caretOffset === null
+          ? null
+          : { offsetNode: harness.input, offset: caretOffset };
+      const release = await harness.ready();
+
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x, y: 125 },
+      ]);
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect([
+        harness.input.selectionStart,
+        harness.input.selectionEnd,
+      ]).toEqual([6, 10]);
+      await dispatchTouch(harness.session, "touchEnd", []);
+      release();
+    },
+  );
+
+  it.each([
+    {
+      name: "selects the pressed word over a selection elsewhere in the input",
+      selected: { start: 0, end: 5 },
+      x: 84,
+      expected: [6, 10],
+    },
+    {
+      name: "keeps a selection that covers the pressed word",
+      selected: { start: 0, end: 10 },
+      x: 36,
+      expected: [0, 10],
+    },
+  ])("a long press $name", async ({ selected, x, expected }) => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    harness.input.focus();
+    harness.input.setSelectionRange(selected.start, selected.end, "forward");
+
+    await dispatchTouch(harness.session, "touchStart", [{ id: 1, x, y: 115 }]);
+    await vi.advanceTimersByTimeAsync(501);
+
+    expect([harness.input.selectionStart, harness.input.selectionEnd]).toEqual(
+      expected,
+    );
+    await dispatchTouch(harness.session, "touchEnd", []);
+    release();
+  });
+
+  it.each([
+    {
+      name: "were showing",
+      selected: null,
+      firstPress: { x: 40, y: 55 },
+    },
+    {
+      name: "were not showing for a link's menu",
+      selected: { start: 0, end: 5 },
+      firstPress: { x: 40, y: 170 },
+    },
+  ])(
+    "shows the handles for a still selected word after a hand-back when they $name",
+    async ({ selected, firstPress }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      const longPress = async (point: {
+        readonly x: number;
+        readonly y: number;
+      }) => {
+        await dispatchTouch(harness.session, "touchStart", [
+          { id: 1, ...point },
+        ]);
+        await vi.advanceTimersByTimeAsync(501);
+        await dispatchTouch(harness.session, "touchEnd", []);
+      };
+      if (selected !== null) {
+        harness.setRangeSelection(selected.start, selected.end);
+      }
+      await longPress(firstPress);
+
+      await harness.session.resetTouchViewport();
+      await harness.session.setTouchEmulation(true);
+      const afterHandBack = harness.gestureEvents.length;
+      await longPress({ x: 40, y: 55 });
+
+      expect(harness.gestureEvents.slice(afterHandBack)).toContainEqual({
+        kind: "touchSelection",
+        selection: expect.anything(),
+      });
+      release();
+    },
+  );
+
+  it.each([
+    { name: "lifts", type: "touchEnd", points: [], clicks: 0 },
+    { name: "is cancelled", type: "touchCancel", points: [], clicks: 0 },
+    {
+      name: "moves past the slop",
+      type: "touchMove",
+      points: [{ id: 1, x: 40, y: 190 }],
+      clicks: 0,
+    },
+    {
+      name: "is joined by a second one",
+      type: "touchStart",
+      points: [
+        { id: 1, x: 40, y: 170 },
+        { id: 2, x: 140, y: 170 },
+      ],
+      clicks: 0,
+    },
+    {
+      name: "moves within the slop",
+      type: "touchMove",
+      points: [{ id: 1, x: 43, y: 170 }],
+      clicks: 1,
+    },
+  ] as const)(
+    "sends $clicks long-press clicks when the finger $name while a busy page has not answered",
+    async ({ type, points, clicks }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 170 },
+      ]);
+
+      const busy = harness.holdAnswer(
+        ({ method }) => method === "Page.getLayoutMetrics",
+      );
+      const step = dispatchTouch(harness.session, type, points);
+      await busy.reached;
+      await vi.advanceTimersByTimeAsync(501);
+      busy.release();
+      await step;
+
+      expect(harness.contextMenuClicks).toHaveLength(clicks);
+      release();
+    },
+  );
+
+  it.each([
+    {
+      name: "is refused after a hand-back",
+      interrupt: async (session: BrowserDebugSession) => {
+        await session.resetTouchViewport();
+        await session.setTouchEmulation(true);
+      },
+      refused: expect.any(String),
+    },
+    {
+      name: "is refused after a navigation starts",
+      interrupt: async (session: BrowserDebugSession) =>
+        session.notifyTouchNavigationStarted(),
+      refused: expect.any(String),
+    },
+    {
+      name: "is refused after touch is turned off",
+      interrupt: (session: BrowserDebugSession) =>
+        session.setTouchEmulation(false),
+      refused: expect.any(String),
+    },
+    {
+      name: "is still allowed after the finger lifts",
+      interrupt: (session: BrowserDebugSession) =>
+        dispatchTouch(session, "touchEnd", []),
+      refused: null,
+    },
+  ])("a long press's waiting click $name", async ({ interrupt, refused }) => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    const refusals: Array<() => string | null> = [];
+    harness.session.setLongPressContextMenuDispatcher(
+      async (_clientX, _clientY, _issuedAt, refusal) => {
+        refusals.push(refusal);
+      },
+    );
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 55 },
+    ]);
+    await vi.advanceTimersByTimeAsync(501);
+    expect(refusals.map((refusal) => refusal())).toEqual([null]);
+
+    await interrupt(harness.session);
+
+    expect(refusals.map((refusal) => refusal())).toEqual([refused]);
+    release();
+  });
+
+  it.each(["touchend", "touchcancel"])(
+    "long presses again after a removed element was the only one to get %s",
+    async (end) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      // A first tap puts the script on the page.
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 55 },
+      ]);
+      await dispatchTouch(harness.session, "touchEnd", []);
+      harness
+        .emitGuestEvent("touchstart", {
+          touchCount: 1,
+          target: harness.paragraph,
+          path: [harness.paragraph, harness.body, harness.html],
+        })
+        .preventDefault();
+      await vi.advanceTimersByTimeAsync(0);
+      harness.paragraph.dispatchEvent({
+        type: end,
+        isTrusted: true,
+        touches: { length: 0 },
+      });
+
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 2, x: 40, y: 170 },
+      ]);
+      await vi.advanceTimersByTimeAsync(501);
+
+      expect(harness.contextMenuClicks).toHaveLength(1);
+      release();
+    },
+  );
+
+  it.each([
+    {
+      name: "a navigation starts",
+      interrupt: async (session: BrowserDebugSession) =>
+        session.notifyTouchNavigationStarted(),
+    },
+    {
+      name: "touch is handed back",
+      interrupt: (session: BrowserDebugSession) =>
+        session.setTouchEmulation(false),
+    },
+  ])(
+    "open link taps nothing when $name while the page scale is read",
+    async ({ interrupt }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 170 },
+      ]);
+      await vi.advanceTimersByTimeAsync(501);
+      await dispatchTouch(harness.session, "touchEnd", []);
+
+      const scaleRead = harness.holdAnswer(
+        ({ method }) => method === "Page.getLayoutMetrics",
+      );
+      const touchesBefore = harness.touchEventsSent().length;
+      const opening = harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "openLink",
+        text: null,
+      });
+      await scaleRead.reached;
+      await interrupt(harness.session);
+      scaleRead.release();
+      await opening;
+
+      expect(harness.touchEventsSent().slice(touchesBefore)).toEqual([]);
+      release();
+    },
+  );
+
+  it.each([
+    {
+      read: "the page scale",
+      hold: (harness: TouchGesturesVmHarness) =>
+        harness.holdAnswer(({ method }) => method === "Page.getLayoutMetrics"),
+    },
+    {
+      read: "the link's point",
+      hold: (harness: TouchGesturesVmHarness) =>
+        harness.holdEvaluationAnswer("openLinkPoint("),
+    },
+  ])(
+    "leaves the next tap alone after open link gave up on a tab handed back while $read was read",
+    async ({ hold }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 170 },
+      ]);
+      await vi.advanceTimersByTimeAsync(501);
+      await dispatchTouch(harness.session, "touchEnd", []);
+
+      const read = hold(harness);
+      const opening = harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "openLink",
+        text: null,
+      });
+      await read.reached;
+      await harness.session.setTouchEmulation(false);
+      read.release();
+      await opening;
+      await harness.session.setTouchEmulation(true);
+
+      const told = vi.spyOn(harness.webContents.debugger, "emitMessage");
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 2, x: 40, y: 55 },
+      ]);
+      await dispatchTouch(harness.session, "touchEnd", []);
+      const click = harness.emitGuestEvent("click", {
+        target: harness.paragraph,
+      });
+
+      expect(click.defaultPrevented).toBe(false);
+      expect(told).not.toHaveBeenCalledWith(
+        "Runtime.bindingCalled",
+        expect.objectContaining({
+          payload: expect.stringContaining("openMissed"),
+        }),
+        undefined,
+      );
+      release();
+    },
+  );
+
+  it.each([
+    { where: "right before its first letter", offset: 6 },
+    { where: "right after its last letter", offset: 11 },
+  ])(
+    "selects the word a long press lands on, with the caret $where",
+    async ({ offset }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      harness.paragraphText.nodeValue = "alpha bravo delta";
+      harness.caretUnderPoint = { offsetNode: harness.paragraphText, offset };
+      const release = await harness.ready();
+
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 100, y: 50 },
+      ]);
+      await vi.advanceTimersByTimeAsync(501);
+      await dispatchTouch(harness.session, "touchEnd", []);
+
+      const { anchorOffset, focusOffset } = harness.selectionEnds();
+      expect([anchorOffset, focusOffset]).toEqual([6, 11]);
+      release();
+    },
+  );
+
+  it("supports isolated-world selection handles, drop handle, refresh selection, and copy/cut/paste/openInNewTab/openLink actions plus touchGlide", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    harness.webContents.debugger.commands.length = 0;
+
+    // Long-press on paragraph text ("hello world example") opens text menu and shows selection handles.
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 55 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(1);
+    await dispatchTouch(harness.session, "touchEnd", []);
+
+    expect(harness.gestureEvents).toContainEqual({
+      kind: "touchContextMenu",
+      menu: {
+        target: "text",
+        href: null,
+        linkText: null,
+        src: null,
+        rect: expect.objectContaining({ y: 44, height: 18 }),
+      },
+    });
+    expect(
+      harness.gestureEvents.some((ev) => ev.kind === "touchSelection"),
+    ).toBe(true);
+
+    // Drag end handle -> selection widens from "hello" (0..5) to "hello world" (0..11) and emits touchSelection.
+    const countBeforeDrag = harness.gestureEvents.length;
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchSelectionHandle",
+        frameDocument: null,
+        which: "end",
+        phase: "start",
+        x: 60,
+        y: 53,
+        armEpoch: 1,
+        viewportEpoch: 1,
+      }),
+    ).resolves.toEqual({ kind: "cdpTouchSelectionHandle", ok: true });
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchSelectionHandle",
+        frameDocument: null,
+        which: "end",
+        phase: "move",
+        x: 108,
+        y: 53,
+        armEpoch: 1,
+        viewportEpoch: 1,
+      }),
+    ).resolves.toEqual({ kind: "cdpTouchSelectionHandle", ok: true });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(
+      harness.gestureEvents
+        .slice(countBeforeDrag)
+        .some((ev) => ev.kind === "touchSelection" && ev.selection !== null),
+    ).toBe(true);
+
+    // cdpDropTouchSelectionHandle cancels active drag so subsequent move does nothing.
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpDropTouchSelectionHandle",
+      }),
+    ).resolves.toEqual({ kind: "cdpDropTouchSelectionHandle", ok: true });
+    const countBeforeDroppedMove = harness.gestureEvents.length;
+    await harness.session.dispatch(ROOT_TARGET, {
+      kind: "cdpTouchSelectionHandle",
+      frameDocument: null,
+      which: "end",
+      phase: "move",
+      x: 150,
+      y: 53,
+      armEpoch: 1,
+      viewportEpoch: 1,
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(harness.gestureEvents.slice(countBeforeDroppedMove)).toEqual([]);
+
+    // copy reads current selection ("hello world").
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "copy",
+        text: null,
+      }),
+    ).resolves.toEqual({
+      kind: "cdpTouchMenuAction",
+      ok: true,
+      outcome: { kind: "clipboard", text: "hello world" },
+    });
+
+    // External selection change -> cdpRefreshTouchSelection re-reads and pushes updated rect.
+    harness.setRangeSelection(6, 11);
+    const beforeRefresh = harness.gestureEvents.length;
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpRefreshTouchSelection",
+      }),
+    ).resolves.toEqual({ kind: "cdpRefreshTouchSelection", ok: true });
+    expect(harness.gestureEvents.slice(beforeRefresh)).toEqual([
+      {
+        kind: "touchSelection",
+        selection: {
+          start: { x: 68, y: 44, width: 0, height: 18 },
+          end: { x: 108, y: 44, width: 0, height: 18 },
+          editable: false,
+        },
+      },
+    ]);
+
+    // Editable input ("alpha beta"): long-press -> cut + paste.
+    harness.input.focus();
+    harness.input.setSelectionRange(0, 5, "forward");
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 2, x: 40, y: 115 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(1);
+    await dispatchTouch(harness.session, "touchEnd", []);
+
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "cut",
+        text: null,
+      }),
+    ).resolves.toEqual({
+      kind: "cdpTouchMenuAction",
+      ok: true,
+      outcome: { kind: "clipboard", text: "alpha" },
+    });
+    expect(harness.input.value).toBe(" beta");
+
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "paste",
+        text: "omega",
+      }),
+    ).resolves.toEqual({
+      kind: "cdpTouchMenuAction",
+      ok: true,
+      outcome: null,
+    });
+    expect(harness.input.value).toBe("omega beta");
+
+    // Link long-press -> openInNewTab returns openTab outcome; openLink dispatches touch tap on link point.
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 3, x: 60, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(1);
+    await dispatchTouch(harness.session, "touchEnd", []);
+
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "openInNewTab",
+        text: null,
+      }),
+    ).resolves.toEqual({
+      kind: "cdpTouchMenuAction",
+      ok: true,
+      outcome: { kind: "openTab", url: "https://example.com/article" },
+    });
+
+    const touchCountBeforeOpenLink = harness.touchEventsSent().length;
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "openLink",
+        text: null,
+      }),
+    ).resolves.toEqual({
+      kind: "cdpTouchMenuAction",
+      ok: true,
+      outcome: null,
+    });
+    expect(
+      harness
+        .touchEventsSent()
+        .slice(touchCountBeforeOpenLink)
+        .map((c) => ({
+          type: c.params["type"],
+          touchPoints: c.params["touchPoints"],
+        })),
+    ).toEqual([
+      { type: "touchStart", touchPoints: [{ id: 0, x: 100, y: 172 }] },
+      { type: "touchEnd", touchPoints: [] },
+    ]);
+
+    // Momentum scroll after moving swipe emits touchGlide(true) then touchGlide(false) on scrollend.
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 4, x: 200, y: 400 },
+    ]);
+    await dispatchTouch(harness.session, "touchMove", [
+      { id: 4, x: 200, y: 300 },
+    ]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    harness.emitGuestEvent("scroll", undefined);
+    harness.emitGuestEvent("scroll", undefined);
+    expect(harness.glideEvents).toEqual([true]);
+    harness.emitGuestEvent("scrollend", undefined);
+    expect(harness.glideEvents).toEqual([true, false]);
+
+    release();
+  });
+
+  it("BrowserViewViewport touch lease confirms touch: true with bare lease when geometry does not resize, and restores mouse + scale 1 + zoom limits (1, 1) + desktop zoom without reloading on hand-back", async () => {
+    const geometry: BrowserViewportGeometry = {
+      width: 390,
+      height: 844,
+      dpr: 1,
+    };
+    const scenarios = [
+      { name: "remote release (touch: false)", remoteHolder: true },
+      { name: "desktop takeover", remoteHolder: false },
+    ] as const;
+
+    for (const scenario of scenarios) {
+      const h = createViewportHarness(geometry);
+      const baseInput: BrowserViewElectronViewport = {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: "tab-1",
+        registrationId: "registration-1",
+        connectionId: "conn-1",
+        revision: 1,
+        intent: { mode: "fit" },
+        geometry,
+        touch: false,
+        remoteHolder: true,
+      };
+
+      // Initial non-touch viewport leaves debugger detached.
+      await expect(h.viewport.apply(h.entry, baseInput)).resolves.toEqual(
+        geometry,
+      );
+      expect(h.viewport.isTouchConfirmed(h.entry)).toBe(false);
+      expect(h.webContents.debugger.attached).toBe(false);
+
+      // Flipping touch: true at the EXACT SAME geometry acquires a bare lease,
+      // enables touch emulation + visual zoom limits (1, 5), and confirms touch: true.
+      await expect(
+        h.viewport.apply(h.entry, {
+          ...baseInput,
+          revision: 2,
+          touch: true,
+        }),
+      ).resolves.toEqual(geometry);
+      expect(h.webContents.debugger.attached).toBe(true);
+      expect(
+        h.webContents.debugger.commands.some(
+          (cmd) => cmd.method === "Page.enable",
+        ),
+      ).toBe(false);
+      expect(h.webContents.debugger.commands).toContainEqual({
+        method: "Emulation.setTouchEmulationEnabled",
+        params: { enabled: true, maxTouchPoints: 5 },
+        sessionId: undefined,
+      });
+      expect(h.webContents.visualZoomLimits).toEqual([[1, 5]]);
+      expect(h.viewport.isTouchConfirmed(h.entry)).toBe(true);
+
+      // Hand-back (touch: false or desktop takeover) resets scale 1, restores mouse emulation,
+      // restores zoom limits (1, 1), releases bare touch lease, and allows desktop zoom with zero reloads.
+      h.webContents.debugger.commands.length = 0;
+      await expect(
+        h.viewport.apply(h.entry, {
+          ...baseInput,
+          revision: 3,
+          touch: false,
+          remoteHolder: scenario.remoteHolder,
+        }),
+      ).resolves.toEqual(geometry);
+
+      expect(h.viewport.isTouchConfirmed(h.entry), scenario.name).toBe(false);
+      expect(h.webContents.debugger.commands, scenario.name).toContainEqual({
+        method: "Emulation.setPageScaleFactor",
+        params: { pageScaleFactor: 1 },
+        sessionId: undefined,
+      });
+      expect(h.webContents.debugger.commands, scenario.name).toContainEqual({
+        method: "Emulation.setTouchEmulationEnabled",
+        params: { enabled: false },
+        sessionId: undefined,
+      });
+      expect(h.webContents.visualZoomLimits, scenario.name).toEqual([
+        [1, 5],
+        [1, 1],
+      ]);
+      expect(h.webContents.debugger.attached, scenario.name).toBe(false);
+
+      await expect(
+        h.viewport.setZoom(h.entry, 1.5),
+        scenario.name,
+      ).resolves.toBeUndefined();
+      expect(h.webContents.getZoomFactor(), scenario.name).toBe(1.5);
+      expect(h.webContents.reloads, scenario.name).toEqual([]);
+    }
+  });
+
+  it("skips guest setVisualZoomLevelLimits when k > 1, re-locks the window to (1, 1) when k = 1, syncs across refreshDisplayScale, and tolerates frame-swap rejections", async () => {
+    const geometry: BrowserViewportGeometry = {
+      width: 390,
+      height: 844,
+      dpr: 2.5,
+    };
+    let embedderDpr = 1;
+    const h = createViewportHarness(geometry);
+    h.viewport.configurePhoneDensity({
+      ensureDebugSession: (e) => h.debugSessions.ensure(e),
+      displayScaleFactor: () => embedderDpr,
+      windowZoom: () => 1,
+      isWindowFocused: () => true,
+      pointerScreenPoint: () => ({ x: 0, y: 0 }),
+      windowPage: () => null,
+      windowScreenPoint: (_windowId, point) => point,
+      onRescaled: () => undefined,
+      onPressDropped: () => undefined,
+      onLayoutLost: () => undefined,
+    });
+
+    await h.viewport.apply(h.entry, {
+      hostId: "host-1",
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      connectionId: "conn-1",
+      revision: 1,
+      intent: { mode: "fit" },
+      geometry,
+      touch: true,
+      remoteHolder: true,
+      phoneDensity: true,
+    });
+    expect(h.viewport.isTouchConfirmed(h.entry)).toBe(true);
+    expect(h.webContents.visualZoomLimits).toEqual([]);
+    expect(h.webContents.embedderZoomLimits).toEqual([]);
+
+    embedderDpr = 2.5;
+    h.viewport.refreshDisplayScale();
+    await h.webContents.embedderLocked.promise;
+    expect(h.webContents.visualZoomLimits).toEqual([[1, 5]]);
+    expect(h.webContents.embedderZoomLimits).toEqual([[1, 1]]);
+
+    h.webContents.rejectZoomLimits = true;
+    await expect(
+      h.viewport.apply(h.entry, {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: "tab-1",
+        registrationId: "registration-1",
+        connectionId: "conn-1",
+        revision: 2,
+        intent: { mode: "fit" },
+        geometry: { width: 390, height: 844, dpr: 1 },
+        touch: false,
+        remoteHolder: false,
+        phoneDensity: false,
+      }),
+    ).resolves.toEqual({ width: 390, height: 844, dpr: 2.5 });
+    expect(h.webContents.visualZoomLimits).toEqual([
+      [1, 5],
+      [1, 1],
+    ]);
+    expect(h.webContents.embedderZoomLimits).toEqual([
+      [1, 1],
+      [1, 1],
+    ]);
+  });
+
+  describe("selection handles in a textarea, by the rows it drew", () => {
+    interface Textarea {
+      readonly rows: readonly string[];
+      readonly width: number;
+      readonly height: number;
+    }
+
+    const WRAPPED: Textarea = {
+      rows: ["hello there ", "wonderful world"],
+      width: 120,
+      height: 40,
+    };
+
+    /** The harness's text box as a textarea with `rows` drawn in it. */
+    function drawTextarea(
+      harness: TouchGesturesVmHarness,
+      { rows, width, height }: Textarea,
+    ): void {
+      const box = harness.input;
+      box.localName = "textarea";
+      box.value = rows.join("");
+      box.rect = { left: 20, top: 100, width, height };
+      box.clientWidth = width;
+      box.clientHeight = height;
+      box.offsetHeight = height;
+      box.scrollHeight = Math.max(height, rows.length * ROW_HEIGHT);
+      harness.drawnText = { offsetNode: box, element: box, rows };
+    }
+
+    /** Selects in the textarea and long presses inside the selection. */
+    async function pressSelection(
+      harness: TouchGesturesVmHarness,
+      [start, end]: readonly [number, number],
+      press: { readonly x: number; readonly y: number },
+    ): Promise<() => void> {
+      const release = await harness.ready();
+      harness.input.focus();
+      harness.input.setSelectionRange(start, end, "forward");
+      await dispatchTouch(harness.session, "touchStart", [{ id: 1, ...press }]);
+      await vi.advanceTimersByTimeAsync(501);
+      await dispatchTouch(harness.session, "touchEnd", []);
+      expect([
+        harness.input.selectionStart,
+        harness.input.selectionEnd,
+      ]).toEqual([start, end]);
+      return release;
+    }
+
+    async function readAgain(harness: TouchGesturesVmHarness): Promise<void> {
+      await harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpRefreshTouchSelection",
+      });
+      // One sent right after another waits for its frame.
+      await vi.advanceTimersByTimeAsync(100);
+    }
+
+    function selections(harness: TouchGesturesVmHarness) {
+      return harness.gestureEvents.flatMap((report) =>
+        report.kind === "touchSelection" ? [report.selection] : [],
+      );
+    }
+
+    /** The two handles the phone gets, by their corners. */
+    function handles(
+      startX: number,
+      startY: number,
+      endX: number,
+      endY: number,
+    ) {
+      const size = { width: 0, height: ROW_HEIGHT };
+      return {
+        start: { x: startX, y: startY, ...size },
+        end: { x: endX, y: endY, ...size },
+        editable: true,
+      };
+    }
+
+    it.each([
+      {
+        name: "on the row of the word, for the first word of a wrapped row",
+        textarea: WRAPPED,
+        selected: [12, 21],
+        press: { x: 36, y: 130 },
+        expected: handles(20, 120, 92, 120),
+      },
+      {
+        name: "on the first and last rows of a long word broken over three",
+        textarea: {
+          rows: ["see ", "abcdefghij", "klmnopqrst", "uvwxyz"],
+          width: 80,
+          height: 80,
+        },
+        selected: [4, 30],
+        press: { x: 28, y: 130 },
+        expected: handles(20, 120, 68, 160),
+      },
+      {
+        name: "at the end of the upper row, for a selection ending at a break",
+        textarea: {
+          rows: ["abcdefghij", "klmnopqrst", "uvwxyz"],
+          width: 80,
+          height: 60,
+        },
+        selected: [0, 20],
+        press: { x: 36, y: 110 },
+        expected: handles(20, 100, 100, 120),
+      },
+      {
+        name: "on the row of Japanese text broken between two characters",
+        textarea: {
+          rows: ["今日は良い", "天気ですね", "。"],
+          width: 40,
+          height: 60,
+        },
+        selected: [5, 7],
+        press: { x: 28, y: 130 },
+        expected: handles(20, 120, 36, 120),
+      },
+      {
+        name: "where they were computed, for text on one row",
+        textarea: { rows: ["alpha beta"], width: 200, height: 32 },
+        selected: [6, 10],
+        press: { x: 84, y: 110 },
+        expected: handles(68, 100, 100, 100),
+      },
+    ] as const)(
+      "puts them $name",
+      async ({ textarea, selected, press, expected }) => {
+        vi.useFakeTimers();
+        const harness = new TouchGesturesVmHarness();
+        drawTextarea(harness, textarea);
+
+        const release = await pressSelection(harness, selected, press);
+
+        expect(selections(harness).at(-1)).toEqual(expected);
+        release();
+      },
+    );
+
+    it("keeps a line longer than an unwrapping textarea on one row", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: ["the quick brown fox jumps"],
+        width: 80,
+        height: 32,
+      });
+      harness.input.style.whiteSpace = "pre";
+      harness.input.scrollLeft = 96;
+
+      const release = await pressSelection(harness, [16, 19], {
+        x: 60,
+        y: 110,
+      });
+
+      expect(selections(harness).at(-1)).toEqual(handles(52, 100, 76, 100));
+      release();
+    });
+
+    it("puts them where they are computed while the textarea is covered, and on its rows once it is not", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, WRAPPED);
+      harness.caretUnderPoint = {
+        offsetNode: harness.paragraphText,
+        offset: 0,
+      };
+
+      const release = await pressSelection(harness, [12, 21], {
+        x: 128,
+        y: 130,
+      });
+      expect(selections(harness).at(-1)).toEqual(handles(116, 100, 92, 120));
+
+      harness.caretUnderPoint = undefined;
+      await readAgain(harness);
+
+      expect(selections(harness).at(-1)).toEqual(handles(20, 120, 92, 120));
+      release();
+    });
+
+    it("asks for no caret again until the textarea scrolls", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: ["hello there ", "wonderful world ", "and more"],
+        width: 120,
+        height: 40,
+      });
+      const release = await pressSelection(harness, [12, 21], {
+        x: 36,
+        y: 130,
+      });
+      const asked = harness.caretAsks;
+      const sent = selections(harness).length;
+
+      await readAgain(harness);
+      expect(selections(harness).slice(sent)).toEqual([
+        handles(20, 120, 92, 120),
+      ]);
+      expect(harness.caretAsks).toBe(asked);
+
+      harness.input.scrollTop = ROW_HEIGHT;
+      await readAgain(harness);
+      expect(harness.caretAsks).toBeGreaterThan(asked);
+      expect(selections(harness).at(-1)).toEqual(handles(20, 100, 92, 100));
+      release();
+    });
+
+    it.each([
+      {
+        what: "padding",
+        drawn: (box: FakeNode): void => {
+          box.style.paddingRight = "8px";
+        },
+        moved: (box: FakeNode): void => {
+          box.style.paddingLeft = "8px";
+          box.style.paddingRight = "0px";
+        },
+      },
+      {
+        what: "border",
+        drawn: (): void => undefined,
+        moved: (box: FakeNode): void => {
+          box.clientLeft = 8;
+        },
+      },
+    ])(
+      "moves them with the text when $what goes from the right side to the left",
+      async ({ drawn, moved }) => {
+        vi.useFakeTimers();
+        const harness = new TouchGesturesVmHarness();
+        drawTextarea(harness, WRAPPED);
+        drawn(harness.input);
+        const release = await pressSelection(harness, [12, 21], {
+          x: 36,
+          y: 130,
+        });
+        expect(selections(harness).at(-1)).toEqual(handles(20, 120, 92, 120));
+
+        moved(harness.input);
+        await readAgain(harness);
+
+        expect(selections(harness).at(-1)).toEqual(handles(28, 120, 100, 120));
+        release();
+      },
+    );
+
+    // Only the first row shows: the end is on it, or hidden below the box.
+    it.each([
+      {
+        name: "puts the end handle below the textarea when a blank line follows the visible row",
+        rows: ["a\n", "\n", "b"],
+        width: 120,
+        selected: [0, 3],
+        press: { x: 28, y: 110 },
+        expected: handles(20, 100, 20, 140),
+      },
+      {
+        name: "puts the end handle below the textarea when a line break and a space follow the visible row",
+        rows: ["abc\n", " def"],
+        width: 120,
+        selected: [0, 5],
+        press: { x: 36, y: 110 },
+        expected: handles(20, 100, 28, 120),
+      },
+      {
+        name: "keeps the end handle on the visible row when only its line break follows",
+        rows: ["abc\n", "def"],
+        width: 120,
+        selected: [0, 4],
+        press: { x: 36, y: 110 },
+        expected: handles(20, 100, 52, 100),
+      },
+      {
+        // The space hangs past the box's right edge.
+        name: "keeps the end handle on the visible row when a space and its line break follow",
+        rows: ["abc \n", "def"],
+        width: 24,
+        selected: [0, 5],
+        press: { x: 36, y: 110 },
+        expected: handles(20, 100, 60, 100),
+      },
+    ] as const)("$name", async ({ rows, width, selected, press, expected }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, { rows, width, height: ROW_HEIGHT });
+
+      const release = await pressSelection(harness, selected, press);
+
+      expect(selections(harness).at(-1)).toEqual(expected);
+      release();
+    });
+
+    it("measures again once a font has loaded", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: ["alpha beta"],
+        width: 200,
+        height: 32,
+      });
+      const release = await pressSelection(harness, [6, 10], {
+        x: 84,
+        y: 110,
+      });
+      expect(selections(harness).at(-1)).toEqual(handles(68, 100, 100, 100));
+
+      harness.charWidth = 10;
+      harness.emitGuestEvent("loadingdone", undefined);
+      await readAgain(harness);
+
+      expect(selections(harness).at(-1)).toEqual(handles(80, 100, 120, 100));
+      release();
+    });
+
+    it("counts the rows once the textarea's direction turns right to left", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: ["abcdefghij", "klm"],
+        width: 80,
+        height: 40,
+      });
+      const release = await pressSelection(harness, [10, 13], {
+        x: 28,
+        y: 130,
+      });
+      expect(selections(harness).at(-1)).toEqual(handles(20, 120, 44, 120));
+
+      harness.input.rightToLeft = true;
+      await readAgain(harness);
+
+      expect(selections(harness).at(-1)).toEqual(handles(100, 100, 124, 100));
+      release();
+    });
+
+    it.each([
+      {
+        name: "keeps the handles of a right-to-left row on that row",
+        textarea: { rows: ["alpha beta"], width: 200, height: 32 },
+        selected: [6, 10],
+        press: { x: 156, y: 110 },
+        top: 100,
+      },
+      {
+        name: "puts the handles on the second of three right-to-left rows",
+        textarea: { rows: ["abc\n", "def\n", "ghi"], width: 120, height: 60 },
+        selected: [5, 7],
+        press: { x: 124, y: 130 },
+        top: 120,
+      },
+      {
+        name: "puts the handles on the last visible of three right-to-left rows",
+        textarea: { rows: ["abc\n", "def\n", "ghi"], width: 120, height: 40 },
+        selected: [5, 7],
+        press: { x: 124, y: 130 },
+        top: 120,
+      },
+    ] as const)("$name", async ({ textarea, selected, press, top }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, textarea);
+      harness.input.rightToLeft = true;
+
+      const release = await pressSelection(harness, selected, press);
+
+      expect(selections(harness).at(-1)).toMatchObject({
+        start: { y: top },
+        end: { y: top },
+      });
+      release();
+    });
+
+    it("keeps them on the drawn rows when only a left-to-right textarea's right edge is covered", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, WRAPPED);
+      harness.coveredFromX = 136;
+
+      const release = await pressSelection(harness, [12, 21], {
+        x: 36,
+        y: 130,
+      });
+
+      expect(selections(harness).at(-1)).toEqual(handles(20, 120, 92, 120));
+      release();
+    });
+
+    it("counts the rows of a textarea that holds right-to-left letters", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: [
+          "\u05d0\u05d1\u05d2\u05d3\u05d4\u05d5\u05d6\u05d7\u05d8\u05d9",
+          "\u05da\u05db\u05dc",
+        ],
+        width: 80,
+        height: 40,
+      });
+
+      const release = await pressSelection(harness, [10, 13], {
+        x: 28,
+        y: 130,
+      });
+
+      expect(selections(harness).at(-1)).toEqual(handles(100, 100, 124, 100));
+      release();
+    });
+
+    it("reads the drawn rows of left-to-right text that holds a byte order mark", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: ["abcdefghij", "klm\n", "\uFEFF"],
+        width: 80,
+        height: 60,
+      });
+
+      const release = await pressSelection(harness, [10, 13], {
+        x: 28,
+        y: 130,
+      });
+
+      expect(selections(harness).at(-1)).toEqual(handles(20, 120, 44, 120));
+      release();
+    });
+  });
+
+  // Selected from "charlie", ending the upper row, to "delta", starting the lower.
+  it.each([
+    {
+      name: "selects an unselected word of the upper row",
+      press: { x: 36, y: 50 },
+      expected: [0, 5],
+    },
+    {
+      name: "selects an unselected word of the lower row",
+      press: { x: 124, y: 70 },
+      expected: [31, 35],
+    },
+    {
+      name: "keeps the selection at a selected word of the upper row",
+      press: { x: 140, y: 50 },
+      expected: [12, 25],
+    },
+    {
+      name: "keeps the selection at a selected word of the lower row",
+      press: { x: 36, y: 70 },
+      expected: [12, 25],
+    },
+  ])(
+    "a long press on text selected over two rows $name",
+    async ({ press, expected }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const rows = ["alpha bravo charlie ", "delta echo golf"];
+      harness.paragraphText.nodeValue = rows.join("");
+      harness.drawnText = {
+        offsetNode: harness.paragraphText,
+        element: harness.paragraph,
+        rows,
+      };
+      const release = await harness.ready();
+      harness.setRangeSelection(12, 25);
+
+      await dispatchTouch(harness.session, "touchStart", [{ id: 1, ...press }]);
+      await vi.advanceTimersByTimeAsync(501);
+      await dispatchTouch(harness.session, "touchEnd", []);
+
+      const { anchorOffset, focusOffset } = harness.selectionEnds();
+      expect([anchorOffset, focusOffset]).toEqual(expected);
+      release();
+    },
+  );
+});

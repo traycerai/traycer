@@ -95,9 +95,7 @@ interface TestState {
   canvasByTabId: Record<string, EpicCanvasState | undefined>;
   createdArtifactId: string;
   activeArtifactId: string | null;
-  artifactFilterKinds: ReadonlyArray<string>;
   expandedIds: ReadonlySet<string>;
-  unreadArtifactIds: ReadonlySet<string>;
   tree: {
     readonly rootIds: readonly string[];
     readonly childrenByParent: Readonly<Record<string, readonly string[]>>;
@@ -141,9 +139,7 @@ const testState = vi.hoisted<TestState>(() => ({
   canvasByTabId: {},
   createdArtifactId: "new-spec-1",
   activeArtifactId: null,
-  artifactFilterKinds: [],
   expandedIds: new Set<string>(),
-  unreadArtifactIds: new Set<string>(),
   tree: {
     rootIds: [],
     childrenByParent: {},
@@ -230,10 +226,10 @@ vi.mock("@/components/epic-canvas/add-node-options", () => ({
   ARTIFACT_PANEL_EXCLUDED_TYPES: [],
 }));
 
-vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-filter-menu", () => ({
-  ArtifactFilterMenu: (props: { readonly disabled: boolean }) => (
+vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-sort-menu", () => ({
+  ArtifactSortMenu: (props: { readonly disabled: boolean }) => (
     <button type="button" disabled={props.disabled}>
-      Artifact filter
+      Sort artifacts
     </button>
   ),
 }));
@@ -451,9 +447,6 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
           ...task,
           ...idleWriteAdmission,
           deleteArtifact: testState.localDeleteArtifact,
-          // The unread marker computes its variant from BOTH stores, reading
-          // the tree non-reactively through this handle so a body-write stamp
-          // cannot re-render the row.
           renameArtifact: vi.fn(),
           artifacts: {
             ...task.artifacts,
@@ -501,6 +494,10 @@ vi.mock("@/stores/epics/canvas/store", () => ({
     return null;
   },
   useActiveEpicArtifactId: () => testState.activeArtifactId,
+  useActiveEpicArtifactRef: () =>
+    testState.activeArtifactId === null
+      ? null
+      : { id: testState.activeArtifactId, type: "spec" },
   useEpicCanvasStore: Object.assign(
     (selector: (state: unknown) => unknown) =>
       selector({
@@ -562,18 +559,14 @@ vi.mock("@/lib/layout/rail-view", () => ({
   useLayoutRail: () => [{ kind: "panel", id: "railArtifacts" }],
   usePanelVisibilityOverrides: () => ({}),
 }));
-vi.mock("@/stores/epics/left-panel-store", () => ({
+vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/stores/epics/left-panel-store")>()),
   DEFAULT_LEFT_PANEL_ID: "artifacts",
-  isArtifactFilterActive: () => testState.artifactFilterKinds.length > 0,
   isChatFilterActive: () => false,
   useAcknowledgedRootCreatePending: () => null,
   useActiveLeftPanelId: () => "artifacts",
-  useArtifactFilter: () => ({
-    statuses: [],
-    kinds: testState.artifactFilterKinds,
-    read: "all",
-  }),
   useArtifactSort: () => ({ field: "updated", direction: "desc" }),
+  useArtifactTypeFilter: () => [],
   useChatFilter: () => ({ origin: "all", ownership: "all" }),
   useChatSort: () => ({ field: "updated", direction: "desc" }),
   useCommentsPanelRevealed: () => false,
@@ -593,6 +586,7 @@ vi.mock("@/lib/epic-selectors", () => ({
   useChildIds: (parentId: string) =>
     testState.tree.childrenByParent[parentId] ?? [],
   useEpicActiveAgentIds: () => new Set<string>(),
+  useChatById: () => null,
   useEpicArtifact: (artifactId: string | null) => {
     if (artifactId === null) return null;
     const node = testState.tree.nodeById[artifactId];
@@ -709,36 +703,6 @@ vi.mock("@/hooks/use-epic-store", () => ({
     selector(fakeEpicStoreState()),
 }));
 
-const seedEpicArtifacts = vi.hoisted(() => vi.fn());
-const markRead = vi.hoisted(() => vi.fn());
-const useArtifactReadStateStoreMock = vi.hoisted(() => {
-  const store = Object.assign(
-    vi.fn((selector: (state: unknown) => unknown) =>
-      selector({
-        lastSeenByArtifact: {},
-        markRead,
-        seedAtByEpic: {},
-        seedEpicArtifacts,
-      }),
-    ),
-    {
-      getState: () => ({
-        lastSeenByArtifact: {},
-        markRead,
-        seedAtByEpic: {},
-        seedEpicArtifacts,
-      }),
-    },
-  );
-  return store;
-});
-
-vi.mock("@/stores/epics/artifact-read-state-store", () => ({
-  isArtifactUnread: (args: { readonly artifactId: string }) =>
-    testState.unreadArtifactIds.has(args.artifactId),
-  useArtifactReadStateStore: useArtifactReadStateStoreMock,
-}));
-
 // `importOriginal` rather than a fixed replacement: `resolveTileOpen` (the
 // tile-open seam's placement resolver) imports the real, pure
 // `tilePlacementForCategory` / `DEFAULT_TILE_PLACEMENT_SETTINGS` straight from
@@ -799,9 +763,7 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     cleanup();
     vi.clearAllMocks();
     testState.activeArtifactId = null;
-    testState.artifactFilterKinds = [];
     testState.expandedIds = new Set<string>();
-    testState.unreadArtifactIds = new Set<string>();
     testState.tree = { rootIds: [], childrenByParent: {}, nodeById: {} };
     testState.records = [];
     testState.permissionRole = "owner";

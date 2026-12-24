@@ -18,8 +18,6 @@ export const HELD_BODY_JOURNAL_DB_NAME = persistKey("held-body-journal");
 const CUTS_STORE = "cuts";
 const RECORD_VERSION = 2;
 const WRITER_LOCK_PREFIX = "held-body-writer:";
-/** Where a writer says that its records lack a place. See `distrustPlaces`. */
-const UNNOTED_PREFIX = persistKey("held-body-unnoted:");
 const BATCH_LIMIT = 32;
 const RUN_LINK_FRAME_LIMIT = 512;
 /** An edit placed more often than this keeps its latest places. */
@@ -96,7 +94,8 @@ export interface HeldBodyJournal {
   ): Promise<void> | null;
   /**
    * The task's kept edits are placed although the device has not taken the
-   * notes: after a restart, a record without a note then says nothing.
+   * notes. Until it has, they go without their deletions (`areLost`), and no
+   * attempt waits for it again.
    */
   distrustPlaces(accountSubject: string, epicId: string): void;
   isStored(cut: RendererBodyCutRef): boolean;
@@ -215,38 +214,19 @@ function notePlace(
   edit: Frame,
   place: EditPlacement,
 ): boolean {
-  if (edit.placed.some((known) => samePlacement(known, place))) return false;
   const others = edit.placed.filter(
     ({ docGuid, as }) => docGuid !== place.docGuid || as !== "announced",
   );
-  if (others.length >= PLACEMENT_LIMIT) data.notesEveryPlace = false;
-  edit.placed = [...others, place].slice(-PLACEMENT_LIMIT);
+  const isKnown = others.some((known) => samePlacement(known, place));
+  if (isKnown && others.length === edit.placed.length) return false;
+  const placed = isKnown ? others : [...others, place];
+  if (placed.length > PLACEMENT_LIMIT) data.notesEveryPlace = false;
+  edit.placed = placed.slice(-PLACEMENT_LIMIT);
   return true;
 }
 
 function samePlacement(left: EditPlacement, right: EditPlacement): boolean {
   return left.docGuid === right.docGuid && left.as === right.as;
-}
-
-/**
- * Whether the records of `writer` lack a place. The mark is not in their
- * database, because that is what did not answer.
- */
-function lacksPlaces(writer: string): boolean {
-  try {
-    return localStorage.getItem(UNNOTED_PREFIX + writer) !== null;
-  } catch {
-    return true;
-  }
-}
-
-function markLacksPlaces(writer: string, lacking: boolean): void {
-  try {
-    if (lacking) localStorage.setItem(UNNOTED_PREFIX + writer, "1");
-    else localStorage.removeItem(UNNOTED_PREFIX + writer);
-  } catch {
-    // Nothing else on the device can say it.
-  }
 }
 
 function groupRange(key: JournalKey): IDBKeyRange {
@@ -347,8 +327,8 @@ function createHeldBodyJournal(): HeldBodyJournal {
   const placing = new Map<string, string>();
   /** The batches with a place the device has not taken yet. */
   const lacking = new Set<Batch>();
-  /** The writers marked on the device for such a batch. */
-  const unnoted = new Set<string>();
+  /** Those of them no attempt waits for any more. */
+  const overdue = new Set<Batch>();
   let draining = false;
   let wake = 0;
   const listeners = new Set<JournalObserver>();
@@ -453,6 +433,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
 
   async function openTransaction(
     mode: IDBTransactionMode,
+    durability: IDBTransactionDurability,
   ): Promise<IDBTransaction> {
     if (!database) {
       const request = indexedDB.open(HELD_BODY_JOURNAL_DB_NAME, 1);
@@ -475,6 +456,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
           entries = new WeakMap();
           placing.clear();
           lacking.clear();
+          overdue.clear();
           writers.clear();
           for (const scope of claims.values()) scope.end();
           claims.clear();
@@ -486,7 +468,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
     }
     const opening = database;
     try {
-      return (await opening).transaction(CUTS_STORE, mode);
+      return (await opening).transaction(CUTS_STORE, mode, { durability });
     } catch (error: unknown) {
       if (database === opening) database = null;
       throw error;
@@ -512,6 +494,14 @@ function createHeldBodyJournal(): HeldBodyJournal {
     }
   }
 
+  /**
+   * An edit is about to be placed on the strength of its note, so a power loss
+   * must not take the note back. Typing does not wait for the disk.
+   */
+  function durabilityOf(changed: readonly Batch[]): IDBTransactionDurability {
+    return changed.some((batch) => lacking.has(batch)) ? "strict" : "default";
+  }
+
   async function writeChanged(changed: readonly Batch[]): Promise<void> {
     const writable = new Set(
       await Promise.all(
@@ -522,7 +512,10 @@ function createHeldBodyJournal(): HeldBodyJournal {
     );
     changed = changed.filter((b) => writable.has(b.key[3]));
     if (!changed.length && !purges.size) return;
-    const transaction = await openTransaction("readwrite");
+    const transaction = await openTransaction(
+      "readwrite",
+      durabilityOf(changed),
+    );
     const store = transaction.objectStore(CUTS_STORE);
     const removing = new Map(purges);
     const revision = currentClearRevision();
@@ -568,48 +561,33 @@ function createHeldBodyJournal(): HeldBodyJournal {
 
   /** The device has taken `saved`, with the places noted in them. */
   function settlePlaces(saved: readonly Batch[]): void {
-    for (const batch of saved) if (!dirty.has(batch)) lacking.delete(batch);
-    for (const writer of unnoted) {
-      if ([...lacking].some((batch) => batch.key[3] === writer)) continue;
-      unnoted.delete(writer);
-      markLacksPlaces(writer, false);
+    for (const batch of saved) {
+      if (dirty.has(batch)) continue;
+      lacking.delete(batch);
+      overdue.delete(batch);
     }
   }
 
-  /** A record read back from a writer that was marked promises nothing. */
-  function readMark(batch: Batch): void {
-    if (!batch.data.notesEveryPlace || !lacksPlaces(batch.key[3])) return;
-    batch.data.notesEveryPlace = false;
-    unnoted.add(batch.key[3]);
-    lacking.add(batch);
-    mark(batch);
-  }
-
-  function distrustWriter(writer: string): void {
-    unnoted.add(writer);
-    markLacksPlaces(writer, true);
-  }
-
-  /** Marks the writers of the task's records the device has yet to take. */
   function distrustPlaces(account: string, epic: string): void {
-    for (const { key } of lacking) {
-      if (key[0] === account && key[1] === epic) distrustWriter(key[3]);
-    }
+    for (const batch of taskBatches(account, epic))
+      if (lacking.has(batch)) overdue.add(batch);
   }
 
-  /** Whether an edit of `batch` was not yet announced for `docGuid`. */
-  function announce(batch: Batch, docGuid: string): boolean {
-    if (batch.data.docGuid === docGuid) return false;
-    const added = batch.data.edits.filter(
-      (edit) =>
-        edit.pending &&
-        !edit.placed.some((place) => place.docGuid === docGuid) &&
-        notePlace(batch.data, edit, { docGuid, as: "announced" }),
+  /**
+   * Notes that the edits of `batch` are about to be placed in `docGuid`, also
+   * where one was before: it may go there another way this time.
+   */
+  function announce(batch: Batch, docGuid: string): void {
+    if (batch.data.docGuid === docGuid) return;
+    const announced: EditPlacement = { docGuid, as: "announced" };
+    const unannounced = batch.data.edits.filter(
+      ({ pending, placed }) =>
+        pending && !placed.some((place) => samePlacement(place, announced)),
     );
-    if (added.length === 0) return false;
+    if (unannounced.length === 0) return;
+    for (const edit of unannounced) notePlace(batch.data, edit, announced);
     lacking.add(batch);
     mark(batch);
-    return true;
   }
 
   function markWriteFailed(failedBatches: readonly Batch[]): void {
@@ -732,8 +710,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
             entries.set(cut, { batch, index, placedEarlier });
             // A placing may be under way that this edit joins.
             const next = placing.get(JSON.stringify(batch.key.slice(0, 3)));
-            if (next === undefined || !announce(batch, next)) return;
-            distrustWriter(batch.key[3]);
+            if (next !== undefined) announce(batch, next);
           },
           placedIn: placedEarlier.map(({ docGuid }) => docGuid),
           source: {
@@ -806,21 +783,16 @@ function createHeldBodyJournal(): HeldBodyJournal {
     placements(cut) {
       return {
         earlier: entries.get(cut)?.placedEarlier ?? [],
+        areLost() {
+          const batch = entries.get(cut)?.batch;
+          return batch !== undefined && lacking.has(batch);
+        },
         add(placement) {
           const kept = entries.get(cut);
           if (kept === undefined) return;
           const edit = kept.batch.data.edits[kept.index];
           if (!edit.pending) return;
-          // A second way into one document has no announcement of its own.
-          const again = edit.placed.some(
-            ({ docGuid, as }) =>
-              docGuid === placement.docGuid && as !== "announced",
-          );
-          if (!notePlace(kept.batch.data, edit, placement)) return;
-          mark(kept.batch);
-          if (!again) return;
-          lacking.add(kept.batch);
-          distrustWriter(kept.batch.key[3]);
+          if (notePlace(kept.batch.data, edit, placement)) mark(kept.batch);
         },
       };
     },
@@ -832,10 +804,10 @@ function createHeldBodyJournal(): HeldBodyJournal {
         ({ key, custody }) => key[2] === artifactId && custody !== "unplaced",
       );
       for (const batch of kept) announce(batch, docGuid);
-      // Every attempt waits for the notes, unless the writer is marked.
-      if (!kept.some((b) => lacking.has(b) && !unnoted.has(b.key[3])))
-        return null;
-      return chain.then(() => distrustPlaces(account, epicId));
+      if (!kept.some((b) => lacking.has(b) && !overdue.has(b))) return null;
+      // After a failed write nothing is under way: this attempt asks again.
+      if (!draining) scheduleDrain();
+      return chain;
     },
 
     distrustPlaces,
@@ -919,7 +891,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
           ),
         );
         for (const id of live) watch(id, accountSubject, epicId);
-        const lookup = await openTransaction("readonly");
+        const lookup = await openTransaction("readonly", "default");
         const headers = await new Promise<JournalKey[]>((resolve, reject) => {
           const keys: JournalKey[] = [];
           const request = lookup
@@ -955,7 +927,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
           ),
         );
         const owners = new Map(claims);
-        const tx = await openTransaction("readonly");
+        const tx = await openTransaction("readonly", "default");
         const store = tx.objectStore(CUTS_STORE);
         const found: Batch[] = [];
         for (const key of headers) {
@@ -994,7 +966,6 @@ function createHeldBodyJournal(): HeldBodyJournal {
           )
             continue;
           batches.set(JSON.stringify(batch.key), batch);
-          readMark(batch);
           appendRestoredBody(bodies, batch);
         }
         return [...bodies].map(([artifactId, edits]) => ({
@@ -1025,6 +996,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
       entries = new WeakMap();
       placing.clear();
       lacking.clear();
+      overdue.clear();
       activeTasks.clear();
       for (const scope of claims.values())
         closeTask(scope.account, scope.epic, false);

@@ -1,11 +1,13 @@
 import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import { STATE_STREAM_VERSION_UNAVAILABLE } from "@traycer/protocol/host-transport/remote/stream-codec";
 import type {
   ArtifactBodyCarryManifest,
   ArtifactBodyReplaySource,
   ArtifactPublishedSeqDemand,
   BodyCutCoverage,
   BodyOffered,
+  BodyPlacedRefused,
   ArtifactBodyTakeoverSeed,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { RuntimeWorkerCallRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -69,6 +71,7 @@ import type {
   EpicOutboundRequest,
 } from "./epic-runtime-events";
 import type {
+  ArtifactRecordMode,
   EpicControlProjection,
   EpicRecordsProjection,
   EpicRoomsProjection,
@@ -84,6 +87,7 @@ import type { EpicRuntimeDelivery } from "./projection-delivery";
 import type {
   Admission,
   AttachmentId,
+  LanePinEvidence,
   OwedSource,
   RuntimeWriteAdoptionRequest,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -110,21 +114,26 @@ import type {
   EpicStatusStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes";
 import { createEpicLaneArm } from "./epic-lane-arm";
-import {
-  EPIC_LANE_METHODS,
-  hostServesEpicLanes,
-} from "@traycer-clients/shared/epic-lanes";
+import { EPIC_LANE_METHODS } from "@traycer-clients/shared/epic-lanes";
 import type {
   EpicAdapterArm,
   EpicMethodSupportReader,
 } from "./epic-adapter-selection";
 import {
+  carriedLaneAdmission,
   classifyEpicWriteCommandFailure,
+  isLaneWriteIntent,
+  laneWriteTarget,
+  laneWriteTouches,
+  setsSameLaneField,
+  withConfirmed,
   UNCONFIRMED_WRITE_EXPIRY,
   EpicWriteCommandTransportUnavailableError,
   type EpicWriteCommandIntent,
   type EpicWriteCommandSender,
+  type LaneWriteAdmission,
 } from "./epic-write-command";
+import { createLaneWriteOutcomes } from "./lane-write-outcomes";
 
 export interface EpicReplicaRuntimeOptions {
   readonly epicId: string;
@@ -143,6 +152,7 @@ export interface EpicReplicaRuntimeOptions {
   readonly delivery: EpicRuntimeDelivery;
   readonly onBodyCutCoverage?: (coverage: BodyCutCoverage) => void;
   readonly onBodyOffered?: (offered: BodyOffered) => void;
+  readonly onPlacedRefused?: (refused: BodyPlacedRefused) => void;
   /**
    * Where this runtime's bytes are reported.
    *
@@ -179,6 +189,7 @@ export interface EpicLaneSelectionSources {
   readonly support: EpicMethodSupportReader;
   /** Notified whenever any method's support changes. Returns an unsubscribe. */
   readonly subscribeSupport: (listener: () => void) => () => void;
+  readonly taskSelectedState?: (() => boolean) | undefined;
   readonly stateStreamClientFactory: EpicStateStreamClientFactory;
   readonly statusStreamClientFactory: EpicStatusStreamClientFactory;
   /**
@@ -233,6 +244,8 @@ export interface EpicLaneUnaries {
 }
 
 export interface EpicReplicaRuntime {
+  artifactRecordMode(): ArtifactRecordMode | null;
+
   /** Attach the projector and open the stream. Called once, after the consumer is live. */
   start(): void;
 
@@ -252,6 +265,8 @@ export interface EpicReplicaRuntime {
   adoptReplacementWrites(request: RuntimeWriteAdoptionRequest): boolean;
   retryWriteCommand(commandId: string): void;
   discardWriteCommand(commandId: string): void;
+  /** The index lane's pin answers for this device's lane writes, from main. */
+  observeLanePins(evidence: LanePinEvidence): void;
 
   // ── Record channels ─────────────────────────────────────────────────────
   applyChatRecords(
@@ -345,6 +360,8 @@ export interface EpicReplicaRuntime {
    * bytes: a zero-length update applies cleanly and yields an empty document.
    */
   encodeArtifactBodyColdState(docKey: string): ArtifactBodyColdState | null;
+  /** The position the server named for the copy held now. */
+  artifactBodyPublishedSeq(docKey: string): number | undefined;
   /**
    * Observe a materialized body doc; returns the detach.
    *
@@ -445,6 +462,43 @@ export interface EpicReplicaRuntime {
   materializedArtifactRoomIds(): readonly string[];
 }
 
+/**
+ * A `command/adopt-replacement` request as it arrived. The bridge checks only
+ * a call's envelope, so the payload may be anything, or nothing.
+ */
+interface ReceivedAdoption {
+  readonly phase: unknown;
+  readonly commands: unknown;
+  readonly proven: unknown;
+}
+
+function readAdoptionRequest(value: unknown): ReceivedAdoption {
+  return typeof value === "object" && value !== null
+    ? {
+        phase: Reflect.get(value, "phase"),
+        commands: Reflect.get(value, "commands"),
+        proven: Reflect.get(value, "proven"),
+      }
+    : { phase: null, commands: null, proven: null };
+}
+
+/** A write ended uncommitted, or abandoned, ahead of unsent lane writes. */
+interface FailedWrite {
+  readonly intent: EpicWriteCommandIntent;
+  /** See `laneWriteTouches`. */
+  readonly mayStillRun: boolean;
+}
+
+/** The code of a non-retryable fatal close, else `null`. */
+function terminalFatalCode(
+  event: Extract<EpicControlEvent, { kind: "transport-status" }>,
+): string | null {
+  return event.reason?.kind === "fatalError" &&
+    event.reason.details.retryable !== true
+    ? event.reason.details.code
+    : null;
+}
+
 export function createEpicReplicaRuntime(
   options: EpicReplicaRuntimeOptions,
 ): EpicReplicaRuntime {
@@ -487,6 +541,14 @@ export function createEpicReplicaRuntime(
    */
   let unservedCause: PoolTaskUnserved | null = null;
   let permissionTransition = false;
+  /**
+   * Bumped each time the replica is replaced, and stamped on the artifact
+   * record mode published under it.
+   */
+  let replicaGenerationCounter = 0;
+  let currentArtifactRecordMode: ArtifactRecordMode | null = null;
+  let hasUsedState2Records = false;
+  let legacyRecordsAuthority: string | null = null;
   /**
    * The authority TRANSITION this replica was last rebuilt for.
    *
@@ -606,6 +668,7 @@ export function createEpicReplicaRuntime(
         return laneArm.bodies.sendUpdate(
           request.artifactRoomId,
           request.update,
+          request.placed,
         );
       case "room-awareness":
         return laneArm.bodies.sendAwareness(
@@ -624,6 +687,7 @@ export function createEpicReplicaRuntime(
     onDivergenceChanged: () => records.refreshDivergence(),
     onBodyCutCoverage: (coverage) => options.onBodyCutCoverage?.(coverage),
     onBodyOffered: (offered) => options.onBodyOffered?.(offered),
+    onPlacedRefused: (refused) => options.onPlacedRefused?.(refused),
     onSentBatchRevoked: (artifactId) => {
       if (installedArm === "lanes")
         laneArm.bodies.retireAfterPermissionLoss(artifactId);
@@ -667,6 +731,11 @@ export function createEpicReplicaRuntime(
   metadataOverlaySize = records.overlay.retainedSize();
 
   function applyControlEvent(event: EpicControlEvent): void {
+    if (
+      (event.kind === "permission-changed" && event.role === null) ||
+      event.kind === "epic-deleted"
+    )
+      publishArtifactRecordMode(null);
     if (event.kind === "permission-changed" && event.role === null) {
       statusRole = null;
       if (onPool) abandonUnsentAdoptions();
@@ -679,6 +748,11 @@ export function createEpicReplicaRuntime(
       control.facts.isWritableRole()
     ) {
       laneArm.bodies.reopenAfterPermissionGrant();
+      if (
+        event.kind === "permission-changed" &&
+        currentArtifactRecordMode !== null
+      )
+        drainWritePathsAfterReconnect();
     }
     if (!control.facts.hasFreshRootSnapshotForOpenCycle()) {
       records.overlay.interruptWriteSend();
@@ -701,6 +775,19 @@ export function createEpicReplicaRuntime(
   }
   const predecessorSends = new Map<string, StructuralPredecessorSend | null>();
   let adoptedOrder: readonly string[] = [];
+  /** Each carried lane write's send attempts as this session bound it. */
+  const adoptedAttempts = new Map<string, number>();
+  /**
+   * Each pending write's place in issue order on a pool session: a carried
+   * prefix first, in its order, then each write admitted here.
+   */
+  const issueOrder = new Map<string, number>();
+  let nextIssue = 0;
+  /**
+   * The unsent lane writes behind a write that ended uncommitted and touched
+   * them (`laneWriteTouches`). None of them moves on to a replacement.
+   */
+  const dependencyFailed = new Set<string>();
   let adoptionPrepared = false;
   let adoptionViewerId: string | null = null;
   let poolReplacementWriteEvidence:
@@ -712,12 +799,36 @@ export function createEpicReplicaRuntime(
       idFactory: commandIdFactory,
       accept: () => !disposed && poolReplacementWriteEvidence === null,
       onEnqueued: (command) => {
+        const lane = laneAdmissionOf(command.intent);
+        if (lane !== null) {
+          // Admitted on its own record mode, with no projection stamp. Its
+          // adoption proof is its own enqueue evidence, where complete.
+          if (
+            !laneModeAdmits(lane.authorityEpoch) ||
+            !control.facts.isWritableRole() ||
+            !laneOutcomes.admit(command)
+          ) {
+            return false;
+          }
+          if (onPool) {
+            unsentPoolCommands.add(command.commandId);
+            issueOrder.set(command.commandId, nextIssue++);
+            if (carriedLaneAdmission(command.intent) !== null) {
+              writeAdoptionBaselines.set(command.commandId, {
+                kind: "lane",
+                confirmedTargets: [],
+              });
+            }
+          }
+          return true;
+        }
         const baseline = onPool
           ? captureQueuedWriteProof(command.intent)
           : null;
         if (!records.stampWriteCommand(command)) return false;
         if (onPool) {
           unsentPoolCommands.add(command.commandId);
+          issueOrder.set(command.commandId, nextIssue++);
           if (baseline !== null)
             writeAdoptionBaselines.set(command.commandId, baseline);
         }
@@ -728,6 +839,7 @@ export function createEpicReplicaRuntime(
         records.overlay.markUnknownOutcome(command.commandId);
       },
       onResolved: (command) => {
+        const wentOut = !unsentPoolCommands.has(command.commandId);
         records.overlay.finishWriteSend(command.commandId);
         records.overlay.retire(
           command.commandId,
@@ -735,10 +847,12 @@ export function createEpicReplicaRuntime(
         );
         attemptedHostByCommandId.delete(command.commandId);
         unsentPoolCommands.delete(command.commandId);
-        writeAdoptionBaselines.delete(command.commandId);
         adoptedBeforeSend.delete(command.commandId);
+        adoptedAttempts.delete(command.commandId);
         if (attemptedAdoptedId === command.commandId) attemptedAdoptedId = null;
         releaseSettledAdoptionProofs();
+        noteEnded(command, wentOut);
+        writeAdoptionBaselines.delete(command.commandId);
       },
       classifyFailure: classifyEpicWriteCommandFailure,
       send: async (command) => {
@@ -747,7 +861,8 @@ export function createEpicReplicaRuntime(
           taskFenced ||
           control.facts.transportStatus() !== "open" ||
           !control.facts.hasFreshRootSnapshotForOpenCycle() ||
-          (installedArm === "lanes" && !control.facts.isWritableRole())
+          (installedArm === "lanes" && !control.facts.isWritableRole()) ||
+          !canSendWithArtifactRecords()
         ) {
           throw new EpicWriteCommandTransportUnavailableError();
         }
@@ -755,6 +870,8 @@ export function createEpicReplicaRuntime(
         if (hostId === null) {
           throw new EpicWriteCommandTransportUnavailableError();
         }
+        const laneVerdict = laneSendVerdict(command);
+        if (laneVerdict !== null) return laneVerdict;
         if (!prepareWriteSend(command)) return { kind: "abandoned" };
         attemptedHostByCommandId.set(command.commandId, hostId);
         unsentPoolCommands.delete(command.commandId);
@@ -775,6 +892,62 @@ export function createEpicReplicaRuntime(
     records.overlay.finishDelete(command.commandId, confirmed);
   }
 
+  const laneOutcomes = createLaneWriteOutcomes({
+    environment,
+    queue: commandQueue,
+    scope: () =>
+      currentArtifactRecordMode?.pair === "state2Index1"
+        ? {
+            authorityEpoch: currentArtifactRecordMode.authorityEpoch,
+            cycle: currentArtifactRecordMode.cycle,
+          }
+        : null,
+    attemptedHost: (commandId) =>
+      attemptedHostByCommandId.get(commandId) ?? null,
+  });
+
+  function laneAdmissionOf(
+    intent: EpicWriteCommandIntent,
+  ): LaneWriteAdmission | null {
+    return (intent.kind === "rename-artifact" ||
+      intent.kind === "update-artifact-status" ||
+      intent.kind === "reparent-artifact") &&
+      intent.lane !== undefined
+      ? intent.lane
+      : null;
+  }
+
+  /**
+   * Whether the current record mode is the state@2 one under `authorityEpoch`:
+   * the one a lane write was made on, or the one this session bound a carried
+   * write to.
+   */
+  function laneModeAdmits(authorityEpoch: string): boolean {
+    return (
+      currentArtifactRecordMode?.pair === "state2Index1" &&
+      currentArtifactRecordMode.authorityEpoch === authorityEpoch
+    );
+  }
+
+  /**
+   * A lane write's send guard, behind the records gate, which holds every
+   * write while the task's records are not current. Once they are, a lane
+   * write whose record mode is no longer the current one is refused: the task
+   * now reads its records another way, as after a fall back to state 1, or
+   * under another authority. What the evidence already received supersedes
+   * settles instead of being sent, and a move whose destination path it
+   * contradicts is abandoned. `null` sends it, and main checks it once more
+   * as the request goes out.
+   */
+  function laneSendVerdict(
+    command: CommandRecord<EpicWriteCommandIntent>,
+  ): CommandResolution | null {
+    const authorityEpoch = laneOutcomes.authorityOf(command);
+    if (authorityEpoch === null) return null;
+    if (!laneModeAdmits(authorityEpoch)) return { kind: "abandoned" };
+    return laneOutcomes.beforeSend(command);
+  }
+
   async function deliverWriteCommand(
     command: CommandRecord<EpicWriteCommandIntent>,
   ): Promise<CommandResolution> {
@@ -793,11 +966,15 @@ export function createEpicReplicaRuntime(
         records.overlay.beginDelete(command.commandId, witness);
       }
     }
+    laneOutcomes.sent(command);
     try {
       const result = await writeCommandSender.send(
         command.commandId,
         command.intent,
+        command.attempts,
       );
+      // Before the queue publishes the commit this returns.
+      laneOutcomes.applied(command, result.lane);
       finishDeleteSend(command, result.deleted === true);
       const predecessor = predecessorSends.get(command.commandId);
       if (predecessor !== undefined && predecessor !== null) {
@@ -830,7 +1007,11 @@ export function createEpicReplicaRuntime(
   ): boolean {
     const { commandId } = command;
     if (!adoptedBeforeSend.has(commandId) && attemptedAdoptedId !== commandId) {
-      writeAdoptionBaselines.delete(commandId);
+      // A lane write's proof stays until it settles: its commit passes the
+      // values it was confirmed on to the writes behind it.
+      if (writeAdoptionBaselines.get(commandId)?.kind !== "lane") {
+        writeAdoptionBaselines.delete(commandId);
+      }
       return true;
     }
     if (!stampAdoptedWriteForSend(command)) return false;
@@ -852,14 +1033,15 @@ export function createEpicReplicaRuntime(
     ) {
       return independent;
     }
-    const earlierIds = commandQueue
-      .pending()
-      .flatMap(({ commandId }) =>
-        unsentPoolCommands.has(commandId) &&
-        writeAdoptionBaselines.has(commandId)
-          ? [commandId]
-          : [],
-      );
+    // A lane write is no projection write: no dependent proof names it.
+    const earlierIds = commandQueue.pending().flatMap(({ commandId }) => {
+      const proof = writeAdoptionBaselines.get(commandId);
+      return unsentPoolCommands.has(commandId) &&
+        proof !== undefined &&
+        proof.kind !== "lane"
+        ? [commandId]
+        : [];
+    });
     return records.captureDependentWriteAdoption(intent, earlierIds);
   }
 
@@ -945,6 +1127,170 @@ export function createEpicReplicaRuntime(
     adoptedOrder = [];
   }
 
+  /** The unsent pending writes issued after `issued`, in queue order. */
+  function unsentIssuedAfter(
+    issued: number,
+  ): CommandRecord<EpicWriteCommandIntent>[] {
+    return commandQueue
+      .pending()
+      .filter(
+        ({ commandId }) =>
+          unsentPoolCommands.has(commandId) &&
+          (issueOrder.get(commandId) ?? issued) > issued,
+      );
+  }
+
+  /**
+   * What a write that just ended on a pool session means for the unsent lane
+   * writes issued after it. A committed one confirms what it set
+   * (`confirmTarget`). An uncommitted one fails each of them it touches, and
+   * what fails among the writes carried here is abandoned. One that `wentOut`
+   * and that the host did not refuse may have run, or may still: a
+   * superseded write, an expired unknown outcome among them. Read before the
+   * write's own proof is dropped.
+   */
+  function noteEnded(
+    command: CommandRecord<EpicWriteCommandIntent>,
+    wentOut: boolean,
+  ): void {
+    const issued = issueOrder.get(command.commandId);
+    issueOrder.delete(command.commandId);
+    dependencyFailed.delete(command.commandId);
+    if (issued === undefined) return;
+    const later = unsentIssuedAfter(issued);
+    if (command.state === "committed") {
+      const proof = writeAdoptionBaselines.get(command.commandId);
+      confirmTarget(
+        command.intent,
+        proof?.kind === "lane" ? proof.confirmedTargets : [],
+        later,
+      );
+      return;
+    }
+    abandonCarried(
+      failDependents(
+        [
+          {
+            intent: command.intent,
+            mayStillRun: wentOut && command.state !== "rejected",
+          },
+        ],
+        later,
+        null,
+      ),
+    );
+  }
+
+  /**
+   * Gives the value a committed lane write set, and the values it was itself
+   * confirmed on (`confirmed`), to each write of `later` of its field: to the
+   * write's proof for a replacement, and to its judgement here for one
+   * carried here, so they hold after the committed write leaves the queue.
+   */
+  function confirmTarget(
+    intent: EpicWriteCommandIntent,
+    confirmed: readonly (string | number | null)[],
+    later: readonly CommandRecord<EpicWriteCommandIntent>[],
+  ): void {
+    if (!isLaneWriteIntent(intent)) return;
+    const values = withConfirmed(confirmed, [laneWriteTarget(intent)]);
+    for (const { commandId, intent: next } of later) {
+      const proof = writeAdoptionBaselines.get(commandId);
+      if (proof?.kind !== "lane" || !setsSameLaneField(intent, next)) continue;
+      writeAdoptionBaselines.set(commandId, {
+        kind: "lane",
+        confirmedTargets: withConfirmed(proof.confirmedTargets, values),
+      });
+      laneOutcomes.confirm(commandId, values);
+    }
+  }
+
+  /**
+   * Walks `later` in queue order, failing each lane write that touches one of
+   * `ended`. Returns the lane writes carried here and not yet sent that may
+   * no longer go out: each that failed, and at activation (`proven`), each
+   * that main did not prove. Each of those fails what is behind it in turn.
+   */
+  function failDependents(
+    ended: readonly FailedWrite[],
+    later: readonly CommandRecord<EpicWriteCommandIntent>[],
+    proven: ReadonlySet<string> | null,
+  ): string[] {
+    const failed = [...ended];
+    const abandon: string[] = [];
+    for (const { commandId, intent } of later) {
+      const lane = laneAdmissionOf(intent);
+      if (lane === null || !isLaneWriteIntent(intent)) continue;
+      if (
+        failed.some((earlier) =>
+          laneWriteTouches(earlier.intent, intent, lane, earlier.mayStillRun),
+        )
+      ) {
+        dependencyFailed.add(commandId);
+      }
+      if (
+        adoptedBeforeSend.has(commandId) &&
+        writeAdoptionBaselines.get(commandId)?.kind === "lane" &&
+        (dependencyFailed.has(commandId) ||
+          (proven !== null && !proven.has(commandId)))
+      ) {
+        abandon.push(commandId);
+        // Never sent: it cannot run.
+        failed.push({ intent, mayStillRun: false });
+      }
+    }
+    return abandon;
+  }
+
+  /**
+   * Abandons the carried writes in one batch, so the queue can send none of
+   * them while the others are being settled.
+   */
+  function abandonCarried(commandIds: readonly string[]): void {
+    if (commandIds.length === 0) return;
+    commandQueue.resolveAll(
+      commandIds.map((commandId) => ({
+        commandId,
+        resolution: { kind: "abandoned" },
+      })),
+    );
+  }
+
+  /**
+   * The ids an activation lists as proven. Only an explicit activation whose
+   * list names writes of the prepared prefix proves any. Anything else proves
+   * none: another phase, no list, or a list that names anything else.
+   */
+  function provenIdsOf(received: ReceivedAdoption): ReadonlySet<string> {
+    const value = received.proven;
+    if (received.phase !== "activate" || !Array.isArray(value)) {
+      return new Set();
+    }
+    const listed: readonly unknown[] = value;
+    const ids = new Set<string>();
+    for (const id of listed) {
+      if (typeof id !== "string" || !adoptedOrder.includes(id)) {
+        return new Set();
+      }
+      ids.add(id);
+    }
+    return ids;
+  }
+
+  /**
+   * Whether an unsent lane write may move on to a replacement session. One
+   * made here may. One carried here may move on only once this session has
+   * taken the activation that kept it, and only if no attempt has been made
+   * to send it here.
+   */
+  function mayCarryOn(command: CommandRecord<EpicWriteCommandIntent>): boolean {
+    const attempts = adoptedAttempts.get(command.commandId);
+    return (
+      attempts === undefined ||
+      (!adoptionPrepared && command.attempts === attempts)
+    );
+  }
+
   function stampAdoptedWriteForSend(
     command: CommandRecord<EpicWriteCommandIntent>,
   ): boolean {
@@ -956,6 +1302,15 @@ export function createEpicReplicaRuntime(
       throw new EpicWriteCommandTransportUnavailableError();
     }
     const baseline = writeAdoptionBaselines.get(command.commandId);
+    // A carried lane write's proof is its enqueue evidence, which main checks
+    // against this session's own pins as each request goes out. The authority
+    // it was bound to must still be the one status and records answer for.
+    if (baseline?.kind === "lane") {
+      return (
+        laneOutcomes.authorityOf(command) === recordsAuthority &&
+        control.facts.isWritableRole()
+      );
+    }
     if (baseline?.kind === "dependent") {
       return (
         control.facts.isWritableRole() &&
@@ -1012,10 +1367,13 @@ export function createEpicReplicaRuntime(
     request: RuntimeWriteAdoptionRequest,
   ): boolean {
     if (!onPool || disposed || transportDetached || taskFenced) return false;
-    if (request.phase === "prepare") {
+    const received = readAdoptionRequest(request);
+    // A prepared prefix takes only its activation or its cancellation, as
+    // whatever arrives.
+    if (received.phase === "prepare" && !adoptionPrepared) {
       const viewerId = getCurrentUserId();
       if (!taskReady || viewerId === null) return false;
-      const prefix = readEpicWriteAdoptionPrefix(request.commands);
+      const prefix = readEpicWriteAdoptionPrefix(received.commands);
       if (prefix === null) return false;
       let accepted = false;
       delivery.batch(() => {
@@ -1023,24 +1381,57 @@ export function createEpicReplicaRuntime(
           !commandQueue.adoptQueuedPrefix(prefix.map(({ command }) => command))
         )
           return;
-        for (const { command, baseline } of prefix) {
+        const adopted = new Map(
+          commandQueue.list().map((record) => [record.commandId, record]),
+        );
+        const unbound: string[] = [];
+        for (const { command, baseline, laneAuthority } of prefix) {
           unsentPoolCommands.add(command.commandId);
+          issueOrder.set(command.commandId, nextIssue++);
           writeAdoptionBaselines.set(command.commandId, baseline);
           adoptedBeforeSend.add(command.commandId);
           if (baseline.kind === "dependent") {
             for (const id of baseline.predecessorIds)
               predecessorSends.set(id, null);
           }
+          const record = adopted.get(command.commandId);
+          if (baseline.kind !== "lane" || record === undefined) continue;
+          // Bound only to the authority this session's status, records and
+          // index lane all answer for now; never to the one it was made on.
+          if (
+            laneAuthority !== null &&
+            laneModeAdmits(laneAuthority) &&
+            recordsAuthority === laneAuthority &&
+            statusAuthority === laneAuthority
+          ) {
+            laneOutcomes.adopt(
+              record,
+              laneAuthority,
+              baseline.confirmedTargets,
+            );
+            adoptedAttempts.set(command.commandId, record.attempts);
+          } else {
+            unbound.push(command.commandId);
+          }
         }
         adoptionViewerId = viewerId;
         adoptedOrder = prefix.map(({ command }) => command.commandId);
         adoptionPrepared = true;
+        // Once the order is known, so that what depends on them goes too.
+        abandonCarried(unbound);
         accepted = true;
       });
       return accepted;
     }
     if (!adoptionPrepared) return false;
-    if (request.phase === "cancel") delivery.batch(abandonUnsentAdoptions);
+    delivery.batch(() => {
+      if (received.phase === "cancel") abandonUnsentAdoptions();
+      else {
+        abandonCarried(
+          failDependents([], commandQueue.pending(), provenIdsOf(received)),
+        );
+      }
+    });
     adoptionPrepared = false;
     commandQueue.activateAdoptedPrefix();
     return true;
@@ -1083,10 +1474,40 @@ export function createEpicReplicaRuntime(
 
   function publishWriteCommands(): void {
     const writeCommands = commandQueue.list();
-    recordsSink.publish({ ...recordsSink.read(), writeCommands });
+    const evidence = fencedEnds(writeCommands);
+    // One patch, so main never reads an end the evidence does not hold yet.
+    delivery.batch(() => {
+      recordsSink.publish({ ...recordsSink.read(), writeCommands });
+      if (evidence === null) return;
+      poolReplacementWriteEvidence = evidence;
+      delivery.publish({ poolReplacementWriteEvidence });
+    });
     accounting.settleCommandOverlayBytes(
       jsonByteLength(commandQueue.pending()),
     );
+  }
+
+  /**
+   * The fence's evidence with how each write it listed has ended, as the
+   * queue lists them now. `null` where none ended since it was last noted.
+   */
+  function fencedEnds(
+    writeCommands: readonly CommandRecord<EpicWriteCommandIntent>[],
+  ): readonly PoolReplacementWriteEvidence[] | null {
+    const evidence = poolReplacementWriteEvidence;
+    if (evidence === null) return null;
+    const states = new Map(
+      writeCommands.map(({ commandId, state }) => [commandId, state]),
+    );
+    const noted = evidence.map((entry) => {
+      const state = states.get(entry.command.commandId);
+      return entry.ended !== null || state === undefined || state === "pending"
+        ? entry
+        : { ...entry, ended: state };
+    });
+    return noted.every((entry, index) => entry === evidence[index])
+      ? null
+      : noted;
   }
 
   const unsubscribeCommandQueue = commandQueue.subscribe(publishWriteCommands);
@@ -1122,7 +1543,81 @@ export function createEpicReplicaRuntime(
     if (!control.facts.hasFreshRootSnapshotForOpenCycle()) return;
     if (installedArm === "lanes" && !control.facts.isWritableRole()) return;
     tier.flushAllPending();
-    commandQueue.retryPending();
+    if (canSendWithArtifactRecords()) commandQueue.retryPending();
+  }
+
+  function hasCurrentArtifactRecords(): boolean {
+    if (installedArm !== "lanes" || currentArtifactRecordMode !== null)
+      return true;
+    if (laneArm.requiresMatchedArtifactMode()) return false;
+    return !hasUsedState2Records || hasCurrentLegacyRecordsAfterDowngrade();
+  }
+
+  function hasCurrentLegacyRecordsAfterDowngrade(): boolean {
+    return (
+      hasUsedState2Records &&
+      !laneArm.requiresMatchedArtifactMode() &&
+      legacyRecordsAuthority !== null &&
+      legacyRecordsAuthority === statusAuthority
+    );
+  }
+
+  function canSendWithArtifactRecords(): boolean {
+    return (
+      hasCurrentArtifactRecords() &&
+      ((!hasUsedState2Records && !laneArm.requiresMatchedArtifactMode()) ||
+        control.facts.isWritableRole())
+    );
+  }
+
+  function rereadPoolRecordsAfterResume(): void {
+    // A pool resume can be followed by replay deltas. If the subscribe was
+    // already in flight when an adoption was prepared, ask for a full records
+    // answer before sending.
+    if (!onPool || !hasCarriedWritesToSend()) return;
+    environment.scheduler.scheduleMicrotask(() => {
+      if (
+        !isDisposed() &&
+        !taskFenced &&
+        !transportDetached &&
+        recordsAuthority === null &&
+        hasCarriedWritesToSend()
+      )
+        laneArm.reopenRecordsTransport();
+    });
+  }
+
+  function publishArtifactRecordMode(
+    mode: Omit<ArtifactRecordMode, "replicaGeneration"> | null,
+  ): void {
+    const controlState = control.sink.read();
+    const next =
+      mode !== null &&
+      !taskFenced &&
+      !transportDetached &&
+      !controlState.accessLost &&
+      controlState.epicDeleted === null
+        ? { ...mode, replicaGeneration: replicaGenerationCounter }
+        : null;
+    if (next?.cycle === currentArtifactRecordMode?.cycle) return;
+    currentArtifactRecordMode = next;
+    laneOutcomes.followRecordMode();
+    const recoveredVersion =
+      next !== null &&
+      controlState.snapshotFetchError?.code ===
+        STATE_STREAM_VERSION_UNAVAILABLE;
+    delivery.publish({
+      artifactRecordMode: next,
+      ...(recoveredVersion ? { snapshotFetchError: null } : {}),
+    });
+    if (next === null) return;
+    if (next.pair === "state2Index1") hasUsedState2Records = true;
+    noteTaskReady();
+    // A synchronous control handler may run before the status and records
+    // callbacks finish. Recheck this exact result at the drain.
+    environment.scheduler.scheduleMicrotask(() => {
+      if (currentArtifactRecordMode === next) drainWritePathsAfterReconnect();
+    });
   }
 
   const laneArm = createEpicLaneArm({
@@ -1132,7 +1627,7 @@ export function createEpicReplicaRuntime(
     },
     epicId,
     environment,
-    stateStreamClientFactory: (id, callbacks, resume) =>
+    stateStreamClientFactory: (id, callbacks, resume, taskSelection) =>
       laneSelection.stateStreamClientFactory(
         id,
         {
@@ -1140,33 +1635,30 @@ export function createEpicReplicaRuntime(
           // A records-only reseed carries both the reset and the replacement rows.
           onSnapshot: (frame) =>
             delivery.batch(() => callbacks.onSnapshot(frame)),
+          onV2Frame: (frame) =>
+            delivery.batch(() => {
+              callbacks.onV2Frame?.(frame);
+              if (frame.kind === "resumed") rereadPoolRecordsAfterResume();
+            }),
           onResumed: (frame) => {
             callbacks.onResumed(frame);
-            // A pool resume can be followed by replay deltas. If the
-            // subscribe was already in flight when an adoption was
-            // prepared, ask for a full records answer before sending.
-            if (!onPool || !hasCarriedWritesToSend()) return;
-            environment.scheduler.scheduleMicrotask(() => {
-              if (
-                !isDisposed() &&
-                !taskFenced &&
-                !transportDetached &&
-                recordsAuthority === null &&
-                hasCarriedWritesToSend()
-              )
-                laneArm.reopenRecordsTransport();
-            });
+            rereadPoolRecordsAfterResume();
           },
         },
         onPool ? () => (hasCarriedWritesToSend() ? null : resume()) : resume,
+        taskSelection,
       ),
     statusStreamClientFactory: (id, callbacks) =>
       laneSelection.statusStreamClientFactory(id, {
         ...callbacks,
         onSnapshot: (frame, durability) => {
           // A positive loss on the epoch-changing frame must reach the old view.
+          // A frame naming an artifact pair may not have answered the role yet.
+          const roleMayBeUnanswered =
+            "artifactPair" in frame && frame.artifactPair !== "none";
           permissionTransition =
-            (grantedRole(frame.permissionRole) === null &&
+            (!roleMayBeUnanswered &&
+              grantedRole(frame.permissionRole) === null &&
               frame.deletion.state !== "unknown") ||
             frame.deletion.state === "deleted";
           try {
@@ -1189,6 +1681,30 @@ export function createEpicReplicaRuntime(
       }),
     getCurrentUserId,
     isDisposed: () => isDisposed() || taskFenced || laneRefused,
+    onArtifactRecordMode: publishArtifactRecordMode,
+    hasFreshStatusSnapshot: () =>
+      control.facts.hasFreshRootSnapshotForOpenCycle(),
+    taskSelectedState:
+      laneSelection.taskSelectedState !== undefined
+        ? {
+            // The status lane's own grant in its current cycle, never the
+            // retained confirmed role. It only opens the selected records
+            // line; the role writes and the app use is the status+records
+            // join in `reconcileLaneRole`.
+            hasReadGrant: () =>
+              statusRole !== null &&
+              statusAuthority !== null &&
+              control.facts.hasFreshRootSnapshotForOpenCycle(),
+            servesIndex: () =>
+              laneSelection.support("epic.index.subscribe") === "supported",
+            hasDeclarationProof: laneSelection.taskSelectedState,
+          }
+        : undefined,
+    needsLegacyRecordsProof: () => hasUsedState2Records,
+    onLegacyRecordsResumed: (authorityEpoch) => {
+      legacyRecordsAuthority = authorityEpoch;
+      drainWritePathsAfterReconnect();
+    },
     onStateSlices: (slices) => {
       delivery.batch(() => {
         records.applyLaneState(slices);
@@ -1201,6 +1717,8 @@ export function createEpicReplicaRuntime(
       delivery.batch(() => {
         if (!resumed) records.publishLaneSnapshotLoaded();
         recordsAuthority = authorityEpoch;
+        if (hasUsedState2Records && !laneArm.requiresMatchedArtifactMode())
+          legacyRecordsAuthority = authorityEpoch;
         needsRecordsAfterSecurityReset = false;
         if (onPool && poolOpenStatus === "failed") {
           fenceTask("failed");
@@ -1218,6 +1736,10 @@ export function createEpicReplicaRuntime(
           // A current control snapshot settles stale overlays even
           // when the role cannot yet authorize a new action.
           control.noteControlSnapshot();
+          if (event.role === null) {
+            statusRole = null;
+            reconcileLaneRole();
+          }
           return;
         }
         if (event.kind === "permission-changed") {
@@ -1351,7 +1873,10 @@ export function createEpicReplicaRuntime(
   ): void {
     if (event.status === "closed") rejoiningRefusedLanes = false;
     if (event.continuity === null) {
-      if (event.carriesRecords) recordsAuthority = null;
+      if (event.carriesRecords) {
+        recordsAuthority = null;
+        legacyRecordsAuthority = null;
+      }
       if (event.ownsControlCycle) {
         statusAuthority = null;
         statusRole = null;
@@ -1412,11 +1937,15 @@ export function createEpicReplicaRuntime(
     event: Extract<EpicControlEvent, { kind: "transport-status" }>,
   ): void {
     if (event.status !== "closed") return;
-    const fatal =
-      event.reason?.kind === "fatalError" &&
-      event.reason.details.retryable !== true
-        ? event.reason.details.code
-        : null;
+    const fatal = terminalFatalCode(event);
+    if (
+      laneSelection.taskSelectedState !== undefined &&
+      fatal === STATE_STREAM_VERSION_UNAVAILABLE
+    ) {
+      // The status subscription still owns the task. A later offer can
+      // carry its selected records line without replacing the replica.
+      return;
+    }
     if (fatal === "EPIC_ACCESS_DENIED") {
       if (event.ownsControlCycle || event.carriesRecords)
         applyPoolAccessDenied(event.ownsControlCycle);
@@ -1453,6 +1982,24 @@ export function createEpicReplicaRuntime(
     fenceTask("refused");
   }
 
+  /**
+   * Ready once status and records answer for one authority under the status
+   * lane's grant, and the task's artifact records are current.
+   */
+  function noteTaskReady(): void {
+    if (
+      taskFenced ||
+      taskReady ||
+      !hasCurrentArtifactRecords() ||
+      statusRole === null ||
+      statusAuthority === null ||
+      statusAuthority !== recordsAuthority
+    )
+      return;
+    taskReady = true;
+    delivery.publish({ poolTaskStatus: "status-ready" });
+  }
+
   function reconcileLaneRole(): void {
     const role =
       statusAuthority !== null && statusAuthority === recordsAuthority
@@ -1464,10 +2011,7 @@ export function createEpicReplicaRuntime(
     }
     applyControlEvent({ kind: "control-snapshot", role });
     if (role !== null) {
-      if (!taskReady && !taskFenced) {
-        taskReady = true;
-        delivery.publish({ poolTaskStatus: "status-ready" });
-      }
+      noteTaskReady();
       drainWritePathsAfterReconnect();
     } else if (needsRecordsAfterSecurityReset && statusRole !== null) {
       // A security change discarded the rows without changing the
@@ -1482,17 +2026,34 @@ export function createEpicReplicaRuntime(
     taskFenced = true;
     const unserved = outcome === "replace" ? null : unservedCause;
     if (onPool && outcome === "replace") {
-      poolReplacementWriteEvidence = commandQueue.pending().map((command) => ({
-        commandId: command.commandId,
-        dispatch: unsentPoolCommands.has(command.commandId)
-          ? "not-sent"
-          : "sent-or-possibly-sent",
-        baseline: unsentPoolCommands.has(command.commandId)
-          ? (writeAdoptionBaselines.get(command.commandId) ?? null)
-          : null,
-      }));
+      poolReplacementWriteEvidence = commandQueue
+        .pending()
+        .map((command): PoolReplacementWriteEvidence => {
+          const { commandId } = command;
+          const unsent = unsentPoolCommands.has(commandId);
+          const proof = writeAdoptionBaselines.get(commandId) ?? null;
+          return {
+            command: {
+              commandId,
+              intent: command.intent,
+              issuedAtMs: command.issuedAtMs,
+              attempts: command.attempts,
+              expectedEntityVersion: command.expectedEntityVersion,
+            },
+            ended: null,
+            confirmed: proof?.kind === "lane" ? proof.confirmedTargets : [],
+            dispatch: unsent ? "not-sent" : "sent-or-possibly-sent",
+            baseline:
+              unsent &&
+              (proof?.kind !== "lane" ||
+                (mayCarryOn(command) && !dependencyFailed.has(commandId)))
+                ? proof
+                : null,
+          };
+        });
     }
     delivery.batch(() => {
+      publishArtifactRecordMode(null);
       records.overlay.interruptWriteSend();
       if (outcome !== "replace") abandonUnsentAdoptions();
       // A lane may be reporting this from inside its own callback.
@@ -1576,6 +2137,7 @@ export function createEpicReplicaRuntime(
     resetLaneRole(
       cause.origin === "authority" && cause.reason === "security-epoch-changed",
     );
+    legacyRecordsAuthority = null;
     if (taskReady) {
       taskReady = false;
       delivery.publish({ poolTaskStatus: null });
@@ -1636,6 +2198,7 @@ export function createEpicReplicaRuntime(
    */
   function resetStateRecordsOnly(cause: ReplicaResetCause): void {
     recordsAuthority = null;
+    legacyRecordsAuthority = null;
     delivery.batch(() => {
       records.replaceReplica();
       laneArm.reset(cause);
@@ -1722,6 +2285,7 @@ export function createEpicReplicaRuntime(
     }
     delivery.batch(() => {
       resetAllPlanes({ origin: "authority", reason });
+      replicaGenerationCounter += 1;
     });
   }
 
@@ -1729,8 +2293,26 @@ export function createEpicReplicaRuntime(
     return installedArm === "lanes" ? artifactId : null;
   }
 
+  /**
+   * The lane methods whose support this connection settles. With task-selected
+   * state the records line is declared per task, so only the status lane's
+   * support is a fact about the connection.
+   */
+  function connectionLaneMethods(): readonly (typeof EPIC_LANE_METHODS)[number][] {
+    return laneSelection.taskSelectedState === undefined
+      ? EPIC_LANE_METHODS
+      : ["epic.status.subscribe"];
+  }
+
+  /** Whether this connection serves every lane in {@link connectionLaneMethods}. */
+  function servesConnectionLanes(): boolean {
+    return connectionLaneMethods().every(
+      (method) => laneSelection.support(method) === "supported",
+    );
+  }
+
   function refusedLaneMethod(): (typeof EPIC_LANE_METHODS)[number] | undefined {
-    return EPIC_LANE_METHODS.find(
+    return connectionLaneMethods().find(
       (method) => laneSelection.support(method) === "unsupported",
     );
   }
@@ -1750,7 +2332,7 @@ export function createEpicReplicaRuntime(
     // only its current handshake and a live status reply can lift the refusal.
     const probe = laneSelection.statusStreamClientFactory(epicId, {
       onHandshake: (supports) => {
-        const verdicts = EPIC_LANE_METHODS.map(supports);
+        const verdicts = connectionLaneMethods().map(supports);
         handshakeSupportsLanes = verdicts.includes(null)
           ? null
           : verdicts.every((verdict) => verdict === true);
@@ -1763,7 +2345,7 @@ export function createEpicReplicaRuntime(
           else if (
             handshakeSupportsLanes === null &&
             !refusalRequiresProbeHandshake &&
-            hostServesEpicLanes(laneSelection.support)
+            servesConnectionLanes()
           )
             recoverRefusedLanes(true);
           else stop();
@@ -1824,7 +2406,7 @@ export function createEpicReplicaRuntime(
 
   function applySelection(): void {
     if (disposed || taskFenced || transportDetached) return;
-    const allSupported = hostServesEpicLanes(laneSelection.support);
+    const allSupported = servesConnectionLanes();
     if (laneRefused) {
       if (refusalRequiresProbeHandshake || stopRefusalProbe !== null) return;
       // A repeated advertisement from the connection that just refused a
@@ -1883,8 +2465,10 @@ export function createEpicReplicaRuntime(
       }
       return;
     }
+    if (laneSelection.taskSelectedState !== undefined && lane === "other")
+      return;
     laneRefused = true;
-    awaitingFreshLaneSupport = !hostServesEpicLanes(laneSelection.support);
+    awaitingFreshLaneSupport = !servesConnectionLanes();
     delivery.batch(() => {
       applyLaneTransportStatus({
         kind: "transport-status",
@@ -1925,7 +2509,7 @@ export function createEpicReplicaRuntime(
     if (laneRefused) {
       if (stopRefusalProbe !== null) return;
       if (!refusalRequiresProbeHandshake && refusedLaneMethod() === undefined) {
-        recoverRefusedLanes(hostServesEpicLanes(laneSelection.support));
+        recoverRefusedLanes(servesConnectionLanes());
       } else {
         probeRefusedLanes();
       }
@@ -1952,6 +2536,7 @@ export function createEpicReplicaRuntime(
       // nothing downstream could tell it from a real one.
       rooms.reset({ origin: "client", intent: "fresh-snapshot-requested" });
       records.publishFreshCycle();
+      replicaGenerationCounter += 1;
     });
     laneArm.openTransport();
   }
@@ -1974,9 +2559,14 @@ export function createEpicReplicaRuntime(
   }
 
   return {
+    artifactRecordMode: () => currentArtifactRecordMode,
+
     start(): void {
       applySelection();
-      unsubscribeLaneSupport = laneSelection.subscribeSupport(applySelection);
+      unsubscribeLaneSupport = laneSelection.subscribeSupport(() => {
+        applySelection();
+        laneArm.syncTaskStateSelection();
+      });
     },
 
     discardUnsyncedEdits(): void {
@@ -2039,6 +2629,7 @@ export function createEpicReplicaRuntime(
       commandQueue.retry(commandId);
     },
     discardWriteCommand: (commandId) => commandQueue.discard(commandId),
+    observeLanePins: (evidence) => laneOutcomes.observe(evidence),
 
     applyChatRecords: (recordRows, issuedAtSeq) => {
       records.applyChatRecords(recordRows, issuedAtSeq);
@@ -2179,6 +2770,7 @@ export function createEpicReplicaRuntime(
     },
 
     encodeArtifactBodyColdState: (docKey) => tier.encodeColdState(docKey),
+    artifactBodyPublishedSeq: (docKey) => rooms.publishedSeq(docKey),
     observeArtifactBodyDoc: (docKey, onUpdate) => {
       const entry = tier.peek(docKey);
       if (entry === null) return () => {};
@@ -2418,11 +3010,15 @@ export function createEpicReplicaRuntime(
       unsubscribeLaneSupport?.();
       unsubscribeLaneSupport = null;
       unsubscribeCommandQueue();
+      laneOutcomes.dispose();
       commandQueue.dispose();
       attemptedHostByCommandId.clear();
       unsentPoolCommands.clear();
       writeAdoptionBaselines.clear();
       adoptedBeforeSend.clear();
+      adoptedAttempts.clear();
+      issueOrder.clear();
+      dependencyFailed.clear();
       attemptedAdoptedId = null;
       releaseSettledAdoptionProofs();
       accounting.settleCommandOverlayBytes(0);

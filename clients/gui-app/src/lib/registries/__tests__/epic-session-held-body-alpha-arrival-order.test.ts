@@ -26,7 +26,7 @@ it.each(["after ACK", "during parked prepare"] as const)(
     const rig = await openReleaseRig({
       name: `alpha-arrival-${timing === "after ACK" ? "acked" : "prepare"}`,
       paragraphs: ["Alpha", "Bravo", "Closing"],
-      minors: { pool: 5, computer: 5 },
+      minors: { pool: 7, computer: 7 },
       staysOnComputer: false,
     });
     await rig.type(edits.append(2, "confirmed"));

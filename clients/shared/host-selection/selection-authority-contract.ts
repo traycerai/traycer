@@ -407,6 +407,19 @@ export interface SelectionHostAbsenceEndedEvidence {
 }
 
 /**
+ * The host answered this window's open, and nobody is signed in on it. It is
+ * alive, so this is no death evidence; it can serve nobody until a person
+ * signs in on it, so the authority stops picking it. Any later proof of life
+ * (a session or a successful dial) withdraws it.
+ */
+export interface SelectionNobodySignedInEvidence {
+  kind: "nobody-signed-in";
+  hostId: string;
+  /** Same caveat as dial `at`. */
+  at: number;
+}
+
+/**
  * Everything a window may report. Raw inbound values cross the binding
  * through {@link parseSelectionEvidenceReport}; a report that does not parse
  * is dropped with a debug log, never an error.
@@ -417,7 +430,8 @@ export type SelectionEvidenceReport =
   | SelectionCompatEvidence
   | SelectionRestartIntentEvidence
   | SelectionFinalStopEvidence
-  | SelectionHostAbsenceEndedEvidence;
+  | SelectionHostAbsenceEndedEvidence
+  | SelectionNobodySignedInEvidence;
 
 function parseAbsentParkId(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
@@ -567,6 +581,8 @@ export function parseSelectionEvidenceReport(
       if (parkId === null) return null;
       return { kind: "host-absence-ended", hostId, parkId, transportKind, at };
     }
+    case "nobody-signed-in":
+      return { kind: "nobody-signed-in", hostId, at };
     default:
       return null;
   }

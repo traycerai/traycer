@@ -29,14 +29,19 @@ import { ARTIFACT_SUBSCRIBE_METHOD } from "@traycer-clients/shared/host-transpor
 import {
   createOpenEpicStore,
   isProjectionPatch,
+  type HeldDisplayedWriter,
   type OpenEpicState,
   type OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
+import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
+import type { ArtifactRecordPort } from "@/stores/epics/open-epic/artifact-record";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   getEpicRuntimeWorkerFactory,
+  handleArtifactIndexAccounts,
   handleHostIds,
   handleStreamClients,
   trackEpicSessionHandleLiveness,
@@ -138,10 +143,15 @@ export interface EpicSessionHandleSpec {
    */
   readonly readRequesterTarget: () => EpicSessionRequesterTarget;
   readonly isDisplayedMovePending?: (artifactId: string) => boolean;
-  readonly readHeldDisplayedWriters?: () => readonly {
-    readonly artifactId: string;
-    readonly source: OpenEpicStoreHandle;
-  }[];
+  readonly readHeldDisplayedWriters?: () => readonly HeldDisplayedWriter[];
+  /**
+   * The handle's artifact records from its index lane (see the store's
+   * option), built on the session's stream client, which decides whether
+   * the session reads through the lane.
+   */
+  readonly artifactRecordsFor?: (
+    client: IHostStreamClient<HostStreamRpcRegistry>,
+  ) => ArtifactRecordPort;
   /**
    * The host terminated the epic stream with `UNAUTHORIZED`, so the current
    * context bearer is no longer accepted. The caller re-validates the live
@@ -367,6 +377,7 @@ export function createEpicSessionHandle(
     const sendWriteCommand = async (
       commandId: string,
       intent: unknown,
+      attempt: number,
     ): Promise<WriteCommandOutcome> => {
       const narrowed = readWriteCommandIntent(intent);
       if (narrowed === null) {
@@ -389,13 +400,25 @@ export function createEpicSessionHandle(
         if (hostId === POOL_HOST_ID && transportClosed) {
           throw new EpicWriteCommandTransportUnavailableError();
         }
+        const refusal = created.store
+          .getState()
+          .dispatchLaneWrite(commandId, attempt, narrowed);
+        if (refusal !== null) {
+          return {
+            ok: false,
+            failure: { kind: "rejected", resolution: refusal },
+          };
+        }
         // The dispatch sends only as `userId`, the account that queued it.
         const sent = await dispatchEpicWriteCommand(
           { epicId, requester: requesterForHandleHost, owner: userId },
           commandId,
           narrowed,
         );
-        return { ok: true, ...sent };
+        const lane = created.store
+          .getState()
+          .laneWriteApplied(commandId, attempt);
+        return { ok: true, ...sent, lane };
       } catch (cause: unknown) {
         return {
           ok: false,
@@ -451,8 +474,8 @@ export function createEpicSessionHandle(
       // Classified HERE, on main: an `Error` does not survive structured
       // clone. Keep the send with its waiter until the worker projects the
       // result or a pool replacement claims it.
-      writeCommand: (commandId, intent) => {
-        const send = sendWriteCommand(commandId, intent);
+      writeCommand: (commandId, intent, attempt) => {
+        const send = sendWriteCommand(commandId, intent, attempt);
         created.store.getState().retainWriteCommandSend(commandId, send);
         return send;
       },
@@ -475,6 +498,7 @@ export function createEpicSessionHandle(
         onBodyCutCoverage: (coverage) =>
           bodyTarget?.onBodyCutCoverage?.(coverage),
         onBodyOffered: (offered) => bodyTarget?.onBodyOffered?.(offered),
+        onPlacedRefused: (refused) => bodyTarget?.onPlacedRefused?.(refused),
         applyDocUpdate: (docKey, update, docGuid, attachment) => {
           bodyTarget?.applyDocUpdate(docKey, update, docGuid, attachment);
         },
@@ -501,6 +525,9 @@ export function createEpicSessionHandle(
       ...(spec.readHeldDisplayedWriters === undefined
         ? {}
         : { readHeldDisplayedWriters: spec.readHeldDisplayedWriters }),
+      ...(spec.artifactRecordsFor === undefined
+        ? {}
+        : { artifactRecords: spec.artifactRecordsFor(wsStreamClient) }),
       // The same value the runtime binding above was built with - see its own
       // comment. Carried onto the handle so the registry's cap-guard can tell
       // whether the activity plane speaks for this session.
@@ -639,6 +666,9 @@ export function createEpicSessionHandle(
     // neither re-runs this factory. Removed by `closeSessionTransport`.
     handleStreamClients.set(handle, wsStreamClient);
     streamStampedHandle = handle;
+    // The book this runtime charges, for the artifact index store the
+    // controller opens beside the handle.
+    handleArtifactIndexAccounts.set(handle, accounting.artifactIndex);
     // The same cell the fatal relay above writes, so a death that happened
     // before this line is already recorded on the handle the moment it exists.
     trackEpicSessionHandleLiveness(handle, liveness);

@@ -26,6 +26,7 @@ import {
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   SANDBOX_VERB_FETCH_TIMEOUT_MS,
+  type SandboxAutomationOpenFetchResult,
   type SandboxLifecycleVerbFetchResult,
   type SandboxWakeOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -793,6 +794,82 @@ describe("useSandboxVerb", () => {
     expect(outcome).toEqual({ kind: "settled", state: null });
   });
 
+  /** Answers the next press early with `row`, and lists `listed.row`. */
+  function answerEarly(row: SandboxSummary): {
+    readonly binding: FakeSandboxBinding;
+    readonly listed: { row: SandboxSummary };
+  } {
+    const binding = state.binding;
+    if (binding === null) throw new Error("Expected a signed-in binding");
+    const listed = { row };
+    binding.auth.listSandboxes.mockImplementation(() =>
+      Promise.resolve({ kind: "ok", response: { sandboxes: [listed.row] } }),
+    );
+    binding.auth.runSandboxVerb.mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: row.state,
+      sandbox: row,
+    });
+    return { binding, listed };
+  }
+
+  it("follows an early-answered Resume until the list says awake, the press being over at its answer", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const summary = sandboxSummaryFixture({ state: "suspended" });
+    const { binding, listed } = answerEarly({
+      ...summary,
+      state: "resuming",
+      wakeOperationId: "b5957226-e21d-49c7-b9da-cb2162f0505b",
+      lastTransitionAt: summary.lastTransitionAt + 1,
+    });
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useSandboxVerb(summary), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync("resume");
+    });
+    expect(binding.auth.listSandboxes).not.toHaveBeenCalled();
+
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
+    listed.row = { ...listed.row, state: "awake" };
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(binding.directory.refresh).toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["suspend", "awake", "suspending"],
+    ["stop", "awake", "stopping"],
+  ] as const)("follows nothing after a %s", async (verb, from, to) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const summary = sandboxSummaryFixture({ state: from });
+    const { binding } = answerEarly({
+      ...summary,
+      state: to,
+      lastTransitionAt: summary.lastTransitionAt + 1,
+    });
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useSandboxVerb(summary), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync(verb);
+    });
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+
+    expect(binding.auth.listSandboxes).not.toHaveBeenCalled();
+  });
+
   it("resolves moving on 202", async () => {
     state.binding?.auth.runSandboxVerb.mockResolvedValue({
       kind: "ok",
@@ -935,6 +1012,137 @@ describe("useSandboxAutomationOpen", () => {
       outcome = await result.current.mutateAsync(null);
     });
     expect(outcome).toEqual({ sandbox: OPENED.sandbox, settled: false });
+  });
+
+  describe("the lists after an open", () => {
+    const OPERATION = "7d1a4a55-6a0e-4a36-8f3c-2f0a0d1c9b42";
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    // A follow or a catch-up left under way would run on into the next test.
+    afterEach(async () => {
+      await vi.advanceTimersByTimeAsync(300_000);
+      vi.useRealTimers();
+    });
+
+    /** An open answered with `row`; the sandbox list then answers `listed.row`. */
+    async function openedWith(row: SandboxSummary, settled: boolean) {
+      const binding = createFakeSandboxBinding();
+      state.binding = binding;
+      const listed = { row };
+      binding.auth.listSandboxes.mockImplementation(() =>
+        Promise.resolve({ kind: "ok", response: { sandboxes: [listed.row] } }),
+      );
+      binding.auth.openSandboxAutomation.mockResolvedValue({
+        kind: "ok",
+        sandbox: row,
+        settled,
+      });
+      const { wrapper, invalidate } = setup();
+      const { result } = renderHook(() => useSandboxAutomationOpen("inline"), {
+        wrapper,
+      });
+      await act(async () => {
+        await result.current.mutateAsync(null);
+      });
+      return { binding, listed, invalidate };
+    }
+
+    function pod(facts: Partial<SandboxSummary>): SandboxSummary {
+      return sandboxSummaryFixture({
+        kind: "automation",
+        wakeOperationId: OPERATION,
+        ...facts,
+      });
+    }
+
+    it("reads the computer lists again after an awake answer while they don't have the new computer", async () => {
+      const { binding, invalidate } = await openedWith(
+        pod({ state: "awake" }),
+        true,
+      );
+      expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
+
+      await act(() => vi.advanceTimersByTimeAsync(1_500));
+      expect(binding.directory.refresh).toHaveBeenCalledTimes(3);
+      expect(invalidatedKeys(invalidate)).toEqual([
+        REGISTERED_HOSTS_KEY,
+        REGISTERED_HOSTS_KEY,
+        REGISTERED_HOSTS_KEY,
+      ]);
+      expect(binding.auth.listSandboxes).not.toHaveBeenCalled();
+    });
+
+    it.each(["starting", "creating"] as const)(
+      "refreshes at once after a 202 with a %s row, then follows it until awake",
+      async (rowState) => {
+        const { binding, listed, invalidate } = await openedWith(
+          pod({ state: rowState }),
+          false,
+        );
+        expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
+        expect(invalidatedKeys(invalidate)).toEqual([REGISTERED_HOSTS_KEY]);
+
+        await act(() => vi.advanceTimersByTimeAsync(2_000));
+        expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
+        expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
+        listed.row = {
+          ...listed.row,
+          state: "awake",
+          lastTransitionAt: listed.row.lastTransitionAt + 1,
+        };
+        await act(() => vi.advanceTimersByTimeAsync(2_000));
+        expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+        expect(binding.directory.refresh).toHaveBeenCalledTimes(2);
+        expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each([
+      ["frozen", pod({ state: "starting", frozen: true })],
+      ["stopping", pod({ state: "stopping" })],
+    ])(
+      "refreshes once and follows nothing after a 202 with a %s row",
+      async (_row, row) => {
+        const { binding, invalidate } = await openedWith(row, false);
+        await act(() => vi.advanceTimersByTimeAsync(20_000));
+
+        expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
+        expect(invalidatedKeys(invalidate)).toEqual([REGISTERED_HOSTS_KEY]);
+        expect(binding.auth.listSandboxes).not.toHaveBeenCalled();
+      },
+    );
+
+    it("reads nothing for an open that ends under another account", async () => {
+      const binding = createFakeSandboxBinding();
+      state.binding = binding;
+      const answer = Promise.withResolvers<SandboxAutomationOpenFetchResult>();
+      binding.auth.openSandboxAutomation.mockReturnValue(answer.promise);
+      signInAs("user-a");
+      onTestFinished(() => signInAs(null));
+      const { wrapper, invalidate } = setup();
+      const { result } = renderHook(() => useSandboxAutomationOpen("inline"), {
+        wrapper,
+      });
+
+      act(() => {
+        result.current.mutate(null);
+      });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      signInAs("user-b");
+      answer.resolve({
+        kind: "ok",
+        sandbox: pod({ state: "awake" }),
+        settled: true,
+      });
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+
+      expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1);
+      expect(binding.directory.refresh).not.toHaveBeenCalled();
+      expect(invalidate).not.toHaveBeenCalled();
+      expect(binding.auth.listSandboxes).not.toHaveBeenCalled();
+    });
   });
 
   it("toasts on a refusal and still refreshes", async () => {

@@ -599,6 +599,35 @@ describe("arms 1 and 2: the host's verdict", () => {
     expect(other.detail).toBe("off");
   });
 
+  it.each([
+    [LABEL, `"${LABEL}"`],
+    [null, "the host"],
+  ])(
+    "says where a chat the host doesn't show may be missing, without ids (host label %s)",
+    (hostLabel, named) => {
+      const view = describeChatPreContent(
+        input({
+          session: {
+            ...stream("closed", 0),
+            fatalClose: {
+              code: "CHAT_NOT_VISIBLE",
+              reason:
+                "CHAT_NOT_VISIBLE: Chat 'c1' is not visible in epic 'e1'.",
+              upgradeGuidance: null,
+            },
+          },
+          hostLabel,
+        }),
+      );
+      expect(view.headline).toBe("This agent could not be opened.");
+      expect(view.detail).toBe(
+        `It isn't on ${named}, or you don't have access to it.`,
+      );
+      expect(view.offersTryAgain).toBe(true);
+      expect(view.offersReport).toBe(true);
+    },
+  );
+
   it("keeps the host update for a disk-format refusal even when the host is newer than the app", () => {
     // HOST_OLDER_THAN_DATA is a fact about the host's own reader, so no app
     // version can make updating the app the fix.
@@ -943,6 +972,51 @@ describe("arm 4: taking too long", () => {
     expect(view.kind).toBe("taking-too-long");
     expect(view.detail).toBe(detail);
   });
+
+  it.each<[string, StreamConnectionStatus, number]>([
+    ["between two attempts", "reconnecting", 1],
+    ["during the next attempt", "open", 1],
+    ["after three refusals", "reconnecting", 3],
+    ["after Try again", "connecting", 0],
+  ])(
+    "blames the cloud, not the host, when the host can't reach the chat's text: %s",
+    (_label, connectionStatus, attemptsThisWait) => {
+      const unreachable = {
+        ...stream(connectionStatus, attemptsThisWait),
+        retries: {
+          count: 3,
+          firstAt: 1_000,
+          firstElapsedAt: 1_000,
+          code: "CHAT_EVICTED_UNREACHABLE",
+          reason: null,
+        },
+      };
+      for (const elapsed of ["slow", "overdue"] as const) {
+        const waiting = input({ session: unreachable, elapsed });
+        expect(describeChatPreContent(waiting).detail).toBe(
+          `This device can't reach the cloud right now. ${KEEPS_RETRYING}`,
+        );
+        expect(
+          describeChatPreContent({ ...waiting, hostKind: "remote" }).detail,
+        ).toBe(`"${LABEL}" can't reach the cloud right now. ${KEEPS_RETRYING}`);
+        expect(
+          describeChatPreContent({
+            ...waiting,
+            reachabilityStatus: "host-starting",
+          }).detail,
+        ).not.toContain("the cloud");
+      }
+      expect(
+        describeChatPreContent(
+          input({
+            session: unreachable,
+            lease: lease("restarting-expected"),
+            elapsed: "overdue",
+          }),
+        ).detail,
+      ).toBe(`"${LABEL}" is still restarting. ${KEEPS_RETRYING}`);
+    },
+  );
 
   it("counts the whole streak in its words, not only this wait's share of it", () => {
     const view = describeChatPreContent(

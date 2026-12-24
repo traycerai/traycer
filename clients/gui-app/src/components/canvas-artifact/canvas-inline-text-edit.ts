@@ -3,6 +3,15 @@ import type { ArtboardEdit } from "@traycer/protocol/host/epic/artboard-edit";
 import type { CanvasTextDraftTarget } from "./canvas-board-document";
 import type { CanvasSelection } from "./canvas-selection-store";
 
+export const CANVAS_SCRIPT_TEXT_NOTE =
+  "This text was changed by a script. Ask the agent to change it.";
+
+/** An edit of one element's text, with the selection it is sent for. */
+export interface CanvasRetypeChange {
+  readonly selection: CanvasSelection;
+  readonly edit: ArtboardEdit;
+}
+
 export interface CanvasRetypeTarget extends CanvasTextDraftTarget {
   readonly textNodes?: readonly {
     readonly start: number;
@@ -72,7 +81,7 @@ export function canvasRetypeEdit(
   target: CanvasRetypeTarget,
   value: string,
   selection: CanvasSelection,
-): { selection: CanvasSelection; edit: ArtboardEdit } | null {
+): CanvasRetypeChange | null {
   if (value === target.text) return null;
   if (target.textNodes === undefined)
     return {
@@ -132,5 +141,17 @@ export function canvasRetypeEdit(
         value.slice(start, replacementEnd) +
         node.text.slice(end - node.start),
     },
+  };
+}
+
+/** The change that puts back the text `change` replaced. */
+export function canvasRetypeReversal(
+  change: CanvasRetypeChange,
+): CanvasRetypeChange | null {
+  const { selection, edit } = change;
+  if (edit.kind !== "set-text-node") return null;
+  return {
+    selection,
+    edit: { ...edit, expectedText: edit.text, text: edit.expectedText },
   };
 }

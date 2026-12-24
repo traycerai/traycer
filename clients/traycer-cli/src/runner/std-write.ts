@@ -91,8 +91,8 @@ export function writeStdoutSync(chunk: Buffer): void {
 // Tail of the write-completion chain per descriptor. Replaced on every write,
 // so resolved links are collectable and a long-running `host logs --follow`
 // does not accumulate them.
-let stdoutTail: Promise<void> = Promise.resolve();
-let stderrTail: Promise<void> = Promise.resolve();
+let stdoutTail: Promise<Error | null> = Promise.resolve(null);
+let stderrTail: Promise<Error | null> = Promise.resolve(null);
 
 // Streams that already carry the `error` listener below. A WeakSet so a
 // stream a test swaps out is not kept alive by this module.
@@ -182,15 +182,15 @@ export function installStdioErrorGuards(): void {
 function tracked(
   stream: NodeJS.WriteStream,
   chunk: string | Buffer,
-  tail: Promise<void>,
-): Promise<void> {
-  const written = new Promise<void>((resolve) => {
+  tail: Promise<Error | null>,
+): Promise<Error | null> {
+  const written = new Promise<Error | null>((resolve) => {
     // The callback fires once the chunk has been handed off, INCLUDING on
     // error (e.g. EPIPE when the reader closed), so this always settles and
     // a failed write cannot wedge the flush.
     stream.write(chunk, (error) => {
       noteWriteError(stream, error);
-      resolve();
+      resolve(error ?? null);
     });
   });
   return tail.then(() => written);
@@ -198,6 +198,15 @@ function tracked(
 
 export function writeStdout(text: string): void {
   stdoutTail = tracked(process.stdout, text, stdoutTail);
+}
+
+/**
+ * {@link writeStdout}, settling once the text has left this process however
+ * long its reader takes, or with the error that kept it from leaving.
+ */
+export function writeStdoutDelivered(text: string): Promise<Error | null> {
+  writeStdout(text);
+  return stdoutTail;
 }
 
 // Raw byte passthrough for callers already holding a Buffer (`host logs
@@ -225,7 +234,7 @@ export async function flushStdio(): Promise<void> {
   await Promise.all([bounded(stdoutTail), bounded(stderrTail)]);
 }
 
-function bounded(tail: Promise<void>): Promise<void> {
+function bounded(tail: Promise<Error | null>): Promise<void> {
   return new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, FLUSH_TIMEOUT_MS);
     void tail.then(

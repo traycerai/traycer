@@ -33,6 +33,7 @@ export {
 export type { EpicSessionTransportCloseTrigger } from "@/stores/epics/open-epic/session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ArtifactIndexAccount } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
@@ -212,6 +213,17 @@ export function getEpicSessionHandleHostClient(
 export const handleStreamClients = new WeakMap<
   OpenEpicStoreHandle,
   IHostStreamClient<HostStreamRpcRegistry>
+>();
+
+/**
+ * Where the artifact index store opened beside a handle is charged: the book
+ * of the runtime the handle was built with. Beside {@link handleStreamClients}
+ * for its reason. A handle with no entry (one a test built) opens an index
+ * store that nothing charges.
+ */
+export const handleArtifactIndexAccounts = new WeakMap<
+  OpenEpicStoreHandle,
+  ArtifactIndexAccount
 >();
 
 /**
@@ -875,9 +887,7 @@ export function useEpicLocalHomeReading(epicId: string): EpicLocalHomeReading {
 
 /**
  * True when the Epic session for `epicId` currently has unsynced edits
- * that the host has not yet proven coverage for. Called synchronously
- * from the tab-close handler to decide whether to pop the discard-
- * confirmation dialog.
+ * that the host has not yet proven coverage for.
  */
 export function epicHasUnsyncedEdits(epicId: string): boolean {
   return registry.hasUnsyncedEdits(epicId);
@@ -910,8 +920,7 @@ export function drainEpicUnsyncedEdits(epicId: string): void {
 }
 
 /**
- * The person discarded this task's unsaved words: Discard on the close of its
- * last tab in this window, or Discard and move. The words kept on the device
+ * The person discarded this task's unsaved words: Discard and move. The words kept on the device
  * go with them. Any other way a tab leaves keeps them for the next open.
  */
 export function discardEpicDeviceCopy(epicId: string): void {
@@ -919,33 +928,8 @@ export function discardEpicDeviceCopy(epicId: string): void {
   registry.discardHeldBodies(epicId);
 }
 
-/**
- * {@link discardEpicDeviceCopy} for a confirmed close of `tabId`, when it is
- * the task's last open tab in this window. With another tab still open the
- * session and its words stay, so the device copy does too.
- */
-export function discardEpicDeviceCopyOnClose(
-  epicId: string,
-  tabId: string,
-): void {
-  const state = useEpicCanvasStore.getState();
-  const stillOpen = state.openTabOrder.some(
-    (openTabId) =>
-      openTabId !== tabId && state.tabsById[openTabId]?.epicId === epicId,
-  );
-  if (!stillOpen) discardEpicDeviceCopy(epicId);
-}
-
-/**
- * Release (forcibly dispose) the Epic session for `epicId`. Called when the
- * user closes a tab in the strip.
- */
+/** Release after the last tab has moved to another window. */
 export function releaseOpenEpicSession(epicId: string): void {
-  // Tab close is the one release path where a decision was offered: the close
-  // confirmation reads `epicHasUnsyncedEdits`, which covers retained buffers,
-  // so reaching here means the user has already answered for them too.
-  // The user was ASKED about these edits, so the live handle goes with them:
-  // "discard" is the answer to a question, not an involuntary teardown.
   registry.release(epicId, "discard", null);
 }
 
@@ -959,12 +943,7 @@ export function releaseOpenEpicSession(epicId: string): void {
  * wrapper exists, and it is the only thing standing between an epic-keyed
  * registry and a tab-keyed UI.
  *
- * `retainedBuffers` is explicit at every call because the two answers are not
- * interchangeable. `"discard"` belongs to paths where the user was ASKED - the
- * close confirmation reads `epicHasUnsyncedEdits`, which covers retentions, so
- * arriving there means they answered for them. `"keep"` belongs to involuntary
- * paths, where nothing was shown and dropping the buffer would be a silent
- * loss.
+ * Callers choose how to handle preexisting retained buffers at this boundary.
  */
 export function releaseOpenEpicSessionIfUnused(
   epicId: string,

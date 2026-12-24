@@ -425,7 +425,6 @@ describe("the canvas bootstrap in a running page", () => {
       marker: 0,
       tagName: "p",
       textPreview: "hello",
-      inlineStyle: "color: red",
       generated: false,
     });
   });
@@ -502,6 +501,189 @@ describe("the canvas bootstrap in a running page", () => {
     expect(scrolled).toHaveLength(1);
   });
 
+  describe("a comment's id on a live element", () => {
+    const TWO = `<p>one</p><p data-tid="kept">two</p>`;
+    const stamp = (id: number) =>
+      request(id, "stamp-tid", { marker: 0, tagName: "p", tid: "comment" });
+    const tids = (page: Page) =>
+      Array.from(page.window.document.querySelectorAll("p"), (element) =>
+        element.getAttribute("data-tid"),
+      );
+    const copyFirst = (page: Page) => {
+      const first = page.window.document.querySelector("p");
+      if (first === null) throw new Error("no paragraph");
+      first.after(first.cloneNode(true));
+    };
+
+    it("is refused on an element the page's script has copied", () => {
+      const page = runCanvasPage(TWO);
+      loaded(page);
+      copyFirst(page);
+
+      page.deliver(stamp(1));
+
+      expect(page.canvasPosts()).toEqual([
+        { jsonrpc: "2.0", id: 1, result: { stamped: false, nonce: NONCE } },
+      ]);
+      expect(tids(page)).toEqual([null, null, "kept"]);
+    });
+
+    it("is taken off every element that has it, and no other id", () => {
+      const page = runCanvasPage(TWO);
+      loaded(page);
+      page.deliver(stamp(1));
+      copyFirst(page);
+      expect(tids(page)).toEqual(["comment", "comment", "kept"]);
+
+      page.deliver(request(2, "unstamp-tid", { tid: "comment" }));
+
+      expect(page.canvasPosts().at(-1)).toEqual({
+        jsonrpc: "2.0",
+        id: 2,
+        result: { unstamped: true, nonce: NONCE },
+      });
+      expect(tids(page)).toEqual([null, null, "kept"]);
+    });
+  });
+
+  describe("a saved text on a live element", () => {
+    const BOARD = `<h1>Title</h1><p>Old<b>bold</b></p><p>Last</p>`;
+    const PARAGRAPH = BOARD.indexOf("<p>Old");
+    const ATTRIBUTE = ` data-tid="t1"`;
+    const EDIT = {
+      marker: PARAGRAPH,
+      tid: "t1",
+      index: 0,
+      before: "Old",
+      after: "Longer",
+      // Last place first, each a place in the file before the edit.
+      shifts: [
+        { at: BOARD.indexOf("Old"), delta: "Longer".length - "Old".length },
+        { at: PARAGRAPH + "<p".length, delta: ATTRIBUTE.length },
+      ],
+    };
+
+    function send(markup: string, edit: Record<string, unknown>) {
+      const page = runCanvasPage(markup);
+      loaded(page);
+      const before = page.window.document.body.innerHTML;
+      page.deliver(request(1, "set-text", edit));
+      const elements = Array.from(
+        page.window.document.body.querySelectorAll("*"),
+      );
+      return {
+        result: page.canvasPosts().at(-1)?.result,
+        before,
+        after: page.window.document.body.innerHTML,
+        elements,
+        markers: elements.map((element) => element.getAttribute(STAMP)),
+      };
+    }
+
+    it.each([
+      ["its marker", BOARD, EDIT],
+      [
+        "its id",
+        BOARD.replace("<p>Old", `<p${ATTRIBUTE}>Old`),
+        { ...EDIT, marker: null, shifts: [] },
+      ],
+    ])("changes the text of the element found by %s", (_by, markup, edit) => {
+      const { result, elements } = send(markup, edit);
+
+      expect(result).toMatchObject({ changed: true });
+      expect(elements[1].getAttribute("data-tid")).toBe("t1");
+      expect(elements[1].textContent).toBe("Longerbold");
+    });
+
+    it("moves the markers after each of the two places, as in the saved file", () => {
+      const { markers } = send(BOARD, EDIT);
+      const saved = `<h1>Title</h1><p${ATTRIBUTE}>Longer<b>bold</b></p><p>Last</p>`;
+
+      expect(markers).toEqual(
+        ["<h1", "<p data-tid", "<b>", "<p>Last"].map((tag) =>
+          String(saved.indexOf(tag)),
+        ),
+      );
+    });
+
+    it("changes nothing when the element's text is not the one that was retyped", () => {
+      const { result, before, after } = send(BOARD, {
+        ...EDIT,
+        before: "Other",
+      });
+
+      expect(result).toMatchObject({ changed: false });
+      expect(after).toBe(before);
+    });
+
+    it("leaves no text node behind for an emptied text", () => {
+      const { elements } = send(BOARD, { ...EDIT, after: "" });
+
+      expect(
+        Array.from(elements[1].childNodes, (node) => node.nodeName),
+      ).toEqual(["B"]);
+    });
+
+    describe("put back into an element that was emptied", () => {
+      const SAVED = `<h1>Title</h1><p${ATTRIBUTE}>Old</p><p>Last</p>`;
+      const CONTENT = SAVED.indexOf("Old");
+      const EMPTYING = {
+        marker: null,
+        tid: "t1",
+        index: 0,
+        before: "Old",
+        after: "",
+        shifts: [{ at: CONTENT, delta: -"Old".length }],
+      };
+      const UNDOING = {
+        ...EMPTYING,
+        before: "",
+        after: "Old",
+        shifts: [{ at: CONTENT, delta: "Old".length }],
+      };
+
+      function emptied() {
+        const page = runCanvasPage(SAVED);
+        loaded(page);
+        page.deliver(request(1, "set-text", EMPTYING));
+        const { body } = page.window.document;
+        const [, paragraph, last] = body.querySelectorAll("*");
+        return { page, body, paragraph, last };
+      }
+
+      it("shows the text again and moves the markers after it", () => {
+        const { page, paragraph, last } = emptied();
+        expect(last.getAttribute(STAMP)).toBe(
+          String(SAVED.indexOf("<p>Last") - "Old".length),
+        );
+
+        page.deliver(request(2, "set-text", UNDOING));
+
+        expect(page.canvasPosts().at(-1)?.result).toMatchObject({
+          changed: true,
+        });
+        expect(paragraph.textContent).toBe("Old");
+        expect(last.getAttribute(STAMP)).toBe(String(SAVED.indexOf("<p>Last")));
+      });
+
+      it.each(["theirs", "<b></b>"])(
+        "leaves the element alone once it holds %s",
+        (content) => {
+          const { page, body, paragraph } = emptied();
+          paragraph.innerHTML = content;
+          const before = body.innerHTML;
+
+          page.deliver(request(2, "set-text", UNDOING));
+
+          expect(page.canvasPosts().at(-1)?.result).toMatchObject({
+            changed: false,
+          });
+          expect(body.innerHTML).toBe(before);
+        },
+      );
+    });
+  });
+
   describe("describing an element by locator", () => {
     const TAGGED = `<p data-tid="hero" style="color: red">hello</p><p>other</p>`;
     const describeElement = (
@@ -519,7 +701,7 @@ describe("the canvas bootstrap in a running page", () => {
       const before = parseCanvasElement(
         describeElement(page, 1, { tid: "hero" })?.result?.element,
       );
-      expect(before).toMatchObject({ inlineStyle: "color: red", tid: "hero" });
+      expect(before).toMatchObject({ tid: "hero" });
       expect(before?.computedStyles).not.toContainEqual({
         property: "display",
         value: "none",
@@ -534,7 +716,6 @@ describe("the canvas bootstrap in a running page", () => {
         describeElement(page, 2, { tid: "hero" })?.result?.element,
       );
       expect(after).toMatchObject({
-        inlineStyle: "display: none",
         tid: "hero",
         tagName: "p",
       });
@@ -1254,74 +1435,6 @@ describe("the canvas bootstrap in a running page", () => {
         page.flushFrames();
         expect(selectionPosts(page)).toHaveLength(count);
       });
-    });
-  });
-
-  describe("describing an element's markup", () => {
-    const HERO = `<p data-tid="hero"></p>`;
-    const byteLength = (value: string): number =>
-      new TextEncoder().encode(value).length;
-    function heroOf(page: Page): Element {
-      const hero = page.window.document.querySelector("[data-tid=hero]");
-      if (hero === null) throw new Error("no hero");
-      return hero;
-    }
-    function describeHero(page: Page) {
-      page.deliver(request(1, "describe-element", { tid: "hero" }));
-      return parseCanvasElement(page.canvasPosts().at(-1)?.result?.element);
-    }
-
-    it("carries the element's complete outer HTML", () => {
-      const page = runCanvasPage(
-        `<p data-tid="hero" class="lead">Hello <em>there</em></p>`,
-      );
-      loaded(page);
-      const described = describeHero(page);
-      expect(described?.outerHtml).toBe(heroOf(page).outerHTML);
-      // The stamp sits inside the tag, so match the element, not its exact tag.
-      expect(described?.outerHtml).toMatch(/<em [^>]*>there<\/em>/);
-    });
-
-    it("sends markup of exactly 65536 UTF-8 bytes in full", () => {
-      const page = runCanvasPage(HERO);
-      loaded(page);
-      const hero = heroOf(page);
-      // Pad the text until the live element, stamp included, lands on the cap.
-      hero.textContent = "a".repeat(65_536 - byteLength(hero.outerHTML));
-      expect(byteLength(hero.outerHTML)).toBe(65_536);
-
-      expect(describeHero(page)?.outerHtml).toBe(hero.outerHTML);
-    });
-
-    it("sends null, not a truncation, one byte over the cap", () => {
-      const page = runCanvasPage(HERO);
-      loaded(page);
-      const hero = heroOf(page);
-      hero.textContent = "a".repeat(65_537 - byteLength(hero.outerHTML));
-      expect(byteLength(hero.outerHTML)).toBe(65_537);
-
-      const described = describeHero(page);
-      expect(described).toMatchObject({ tid: "hero", tagName: "p" });
-      expect(described?.outerHtml).toBeNull();
-    });
-
-    it("counts bytes, not characters, when deciding what is too large", () => {
-      const page = runCanvasPage(HERO);
-      loaded(page);
-      // 30000 three-byte characters: well under 65536 characters, 90000 bytes.
-      heroOf(page).textContent = "€".repeat(30_000);
-      expect(describeHero(page)?.outerHtml).toBeNull();
-    });
-
-    it("leaves markup off a hit-test", () => {
-      const page = runCanvasPage(`<p data-tid="hero">hi</p>`);
-      loaded(page);
-      page.window.document.elementFromPoint = () =>
-        page.window.document.querySelector("[data-tid=hero]");
-      page.deliver(request(1, "hit-test", { x: 1, y: 1 }));
-      const element = page.canvasPosts().at(-1)?.result?.element;
-      expect(parseCanvasElement(element)?.outerHtml ?? null).toBeNull();
-      expect(element).not.toHaveProperty("outerHtml");
     });
   });
 

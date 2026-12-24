@@ -1,0 +1,24 @@
+/* The clock and radios occupy the first 96pt in the open Duo screenshot.
+   Only these controls enter the column. The shell keeps its full inset. */
+[data-mobile-status-rail] {
+  top: 112px;
+}
+
+[data-mobile-status-rail] button {
+  width: 44px;
+  height: 44px;
+  padding-inline: 4px;
+}
+
+/* Keep the gauge and bars together, with the optional reset below them. */
+[data-mobile-status-rail] button[data-usage-glyph] {
+  display: grid;
+  grid-template-columns: auto auto;
+  place-content: center;
+  gap: 2px 4px;
+  padding: 0;
+}
+
+[data-mobile-status-rail] [data-usage-reset] {
+  grid-column: 1 / -1;
+}

@@ -251,6 +251,8 @@ interface Room {
   transferRevision: number | null;
   /** The documents shown since the last install that owed nothing. */
   readonly shown: Set<string>;
+  /** How many changes others made to the document since it was opened. */
+  changes: number;
   cursor: number;
   attempted: number;
   rank: number;
@@ -1067,10 +1069,12 @@ export function createNamedBodyObligations(options: Options) {
     for (const resolve of acquires) resolve(grant);
   }
 
-  function applyFrame(room: Room, frame: Frame): void {
+  /** Whether the frame changed the document shown. */
+  function applyFrame(room: Room, frame: Frame): boolean {
     if (frame.kind === "update")
-      options.docs.applyRemote(room.key, frame.bytes);
-    else options.docs.applyRemoteAwareness(room.key, frame.bytes);
+      return options.docs.applyRemote(room.key, frame.bytes);
+    options.docs.applyRemoteAwareness(room.key, frame.bytes);
+    return false;
   }
 
   function releaseOrphan(
@@ -1454,6 +1458,7 @@ export function createNamedBodyObligations(options: Options) {
       installing: null,
       transferRevision: null,
       shown: new Set(),
+      changes: 0,
       cursor: 0,
       attempted: -1,
       rank: ++rank,
@@ -1802,6 +1807,7 @@ export function createNamedBodyObligations(options: Options) {
       };
     },
     displayed: (key: string) => rooms.get(key)?.displayed ?? null,
+    changes: (key: string) => rooms.get(key)?.changes ?? 0,
     /** What refused this room's last seed install, if this app cannot read it. */
     unreadable: (key: string) => rooms.get(key)?.unreadable ?? null,
     target(key: string): BodyTarget | null {
@@ -1876,9 +1882,11 @@ export function createNamedBodyObligations(options: Options) {
     receive(key: string, frame: Frame): void {
       const room = rooms.get(key);
       if (room === undefined) return;
-      if (sameProof(room.displayed, frame.source)) {
-        applyFrame(room, frame);
-      }
+      let changed = frame.kind === "update";
+      // What the person types here comes back too, and changes nothing.
+      if (sameProof(room.displayed, frame.source))
+        changed = applyFrame(room, frame);
+      if (changed) room.changes += 1;
       if (room.attempt !== null) {
         room.attempt.frames.push(frame);
       } else if (

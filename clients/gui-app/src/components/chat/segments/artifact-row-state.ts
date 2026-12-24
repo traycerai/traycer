@@ -1,7 +1,28 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
-import type { ArtifactManifest } from "@/lib/sandbox/artifact-serving";
+import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
+import type { ChatAttachmentScopeValue } from "@/components/chat/chat-attachment-scope-context";
+import type {
+  ArtifactManifest,
+  ArtifactReadSpan,
+} from "@/lib/sandbox/artifact-serving";
+import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
+
+/**
+ * What the reader picked from the card's version history. Until a pick the
+ * card shows its turn's capture: the card is a record of that turn, so it
+ * never moves to a newer version by itself.
+ */
+export type CardPick =
+  | { readonly kind: "capture" }
+  | {
+      readonly kind: "chosen";
+      /** `null` is Latest, which follows the artifact's next save. */
+      readonly version: HtmlArtifactVersionSelection | null;
+    };
+
+export const CAPTURE: CardPick = { kind: "capture" };
 
 export type ArtifactRowState =
   | { readonly kind: "deleted" | "pending" }
@@ -56,4 +77,42 @@ export function artifactManifestsEqual(
       a.mediaType === b.mediaType
     );
   });
+}
+
+/**
+ * Reads through the card's host, as a turn's capture and a chosen version
+ * are read. A read that finds one of the capture's own files gone tells
+ * `onCaptureMissing`.
+ */
+export function useCaptureReadSpan(
+  scope: ChatAttachmentScopeValue,
+  stampedManifest: ArtifactManifest | null,
+  onCaptureMissing: (manifest: ArtifactManifest | null) => void,
+): ArtifactReadSpan {
+  return useMemo<ArtifactReadSpan>(() => {
+    const read = createHostObjectReader({
+      epicId: scope.epicId,
+      request: (method, params, signal) => {
+        if (scope.client === null) {
+          return Promise.reject(new Error("Artifact host is unavailable"));
+        }
+        return scope.client.requestWithSignal(method, params, signal);
+      },
+    });
+    const stampedHashes = new Set(
+      Object.values(stampedManifest?.files ?? {}).map((entry) => entry.sha256),
+    );
+    return async (sha256, offset, length, signal) => {
+      const result = await read(sha256, offset, length, signal);
+      // A missing sibling is not evidence that the captured document was evicted.
+      if (
+        "unavailable" in result &&
+        result.unavailable === "missing" &&
+        stampedHashes.has(sha256)
+      ) {
+        onCaptureMissing(stampedManifest);
+      }
+      return result;
+    };
+  }, [scope.client, scope.epicId, stampedManifest, onCaptureMissing]);
 }

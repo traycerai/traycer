@@ -1,11 +1,5 @@
 import type { ReactNode } from "react";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -15,9 +9,8 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 
 /**
- * The real `HostRuntimeBootFallback`, checking that a desktop menu
- * command and the card's own "Open settings" button reach two DISTINCT
- * callbacks. Fixture shape reused from `boot-desktop-menus.test.tsx`.
+ * The real `HostRuntimeBootFallback`: with no links on the launch screen, the
+ * desktop menu is the way into Settings while it is up. Fixture shape reused from `boot-desktop-menus.test.tsx`.
  */
 vi.mock("@/components/layout/dialogs/desktop/logs-chooser-dialog", () => ({
   LogsChooserDialog: (props: { readonly open: boolean }): ReactNode =>
@@ -87,11 +80,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("<HostRuntimeBootFallback /> menu vs. card 'Open settings'", () => {
+describe("<HostRuntimeBootFallback /> desktop menu", () => {
   for (const platform of ["win32", "linux"] as const) {
-    it(`routes the ${platform} desktop menu's app.openSettings and the card's button to distinct callbacks`, () => {
+    it(`opens Settings from the ${platform} desktop menu while the app launches`, () => {
       const fixture = createMenuFixture(platform);
-      const onOpenSettings = vi.fn();
       const onMenuOpenSettings = vi.fn();
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -99,21 +91,12 @@ describe("<HostRuntimeBootFallback /> menu vs. card 'Open settings'", () => {
       render(
         <QueryClientProvider client={queryClient}>
           <RunnerHostProvider runnerHost={fixture.host}>
-            <HostRuntimeBootFallback
-              onConfigureShell={() => undefined}
-              onOpenSettings={onOpenSettings}
-              onMenuOpenSettings={onMenuOpenSettings}
-            />
+            <HostRuntimeBootFallback onMenuOpenSettings={onMenuOpenSettings} />
           </RunnerHostProvider>
         </QueryClientProvider>,
       );
 
       act(() => fixture.emit("app.openSettings"));
-      expect(onMenuOpenSettings).toHaveBeenCalledTimes(1);
-      expect(onOpenSettings).toHaveBeenCalledTimes(0);
-
-      fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
-      expect(onOpenSettings).toHaveBeenCalledTimes(1);
       expect(onMenuOpenSettings).toHaveBeenCalledTimes(1);
     });
   }

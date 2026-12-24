@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  mobileSidebarFits,
+  mobileSidebarStartsOpen,
   resolveMobileLayoutForm,
   type MobileLayoutForm,
-  type MobileStripPreference,
   type MobileTileCount,
 } from "@/lib/layout/mobile-layout-form";
 
@@ -12,57 +13,63 @@ const PHONE_PORTRAIT: MobileLayoutForm = {
   tiles: 1,
 };
 
+/** A landscape screen, as the person left its sidebar. */
 function resolve(
   contentWidth: number,
-  stripPreference: MobileStripPreference,
+  sidebarOpen: boolean,
   openTiles: MobileTileCount,
 ): MobileLayoutForm {
   return resolveMobileLayoutForm({
     contentWidth,
     phonePortrait: false,
     portrait: false,
-    stripPreference,
+    sidebarOpen,
     openTiles,
   });
 }
 
 describe("resolveMobileLayoutForm", () => {
   // The device matrix, one row per device and orientation in its order, by
-  // content width. The strip is at its default, expanded.
+  // content width, before the person touches the sidebar.
   it.each<[string, number, boolean, MobileLayoutForm]>([
     ["402 portrait", 402, true, PHONE_PORTRAIT],
     [
       "750 landscape",
       750,
       false,
-      { level1: "rail", level2: { column: 256 }, tiles: 1 },
+      { level1: "hidden", level2: { column: 256 }, tiles: 1 },
     ],
     ["440 portrait", 440, true, PHONE_PORTRAIT],
     [
       "832 landscape",
       832,
       false,
-      { level1: "rail", level2: { column: 256 }, tiles: 1 },
+      { level1: "hidden", level2: { column: 256 }, tiles: 1 },
     ],
     ["382 portrait", 382, true, PHONE_PORTRAIT],
-    ["594 landscape", 594, false, { level1: "rail", level2: "menu", tiles: 1 }],
+    [
+      "594 landscape",
+      594,
+      false,
+      { level1: "hidden", level2: "menu", tiles: 1 },
+    ],
     [
       "669 portrait",
       669,
       false,
-      { level1: "rail", level2: { column: 220 }, tiles: 1 },
+      { level1: "hidden", level2: { column: 256 }, tiles: 1 },
     ],
     [
       "867 landscape",
       867,
       false,
-      { level1: "rail", level2: { column: 256 }, tiles: 1 },
+      { level1: "hidden", level2: { column: 256 }, tiles: 1 },
     ],
     [
       "744 portrait",
       744,
       false,
-      { level1: "rail", level2: { column: 256 }, tiles: 1 },
+      { level1: "hidden", level2: { column: 256 }, tiles: 1 },
     ],
     [
       "1133 landscape",
@@ -74,7 +81,7 @@ describe("resolveMobileLayoutForm", () => {
       "834 portrait",
       834,
       false,
-      { level1: "rail", level2: { column: 256 }, tiles: 1 },
+      { level1: "hidden", level2: { column: 256 }, tiles: 1 },
     ],
     [
       "1210 landscape",
@@ -85,63 +92,59 @@ describe("resolveMobileLayoutForm", () => {
   ])(
     "answers the matrix cell at %s",
     (cell, contentWidth, phonePortrait, form) => {
+      const portrait = cell.endsWith("portrait");
       expect(
         resolveMobileLayoutForm({
           contentWidth,
           phonePortrait,
-          portrait: cell.endsWith("portrait"),
-          stripPreference: "expanded",
+          portrait,
+          sidebarOpen: mobileSidebarStartsOpen({ contentWidth, portrait }),
           openTiles: 1,
         }),
       ).toEqual(form);
     },
   );
 
-  it.each<[number, MobileLayoutForm]>([
-    [832, { level1: "rail", level2: "menu", tiles: 2 }],
-    [867, { level1: "rail", level2: "menu", tiles: 2 }],
-    [1210, { level1: "expanded", level2: "menu", tiles: 2 }],
+  // The open iPhone Duo on its side: 952 less its 84 status column.
+  it.each<[boolean, MobileTileCount, MobileLayoutForm]>([
+    [false, 1, { level1: "hidden", level2: { column: 256 }, tiles: 1 }],
+    [true, 1, { level1: "expanded", level2: { column: 220 }, tiles: 1 }],
+    [false, 2, { level1: "hidden", level2: "menu", tiles: 2 }],
+    [true, 2, { level1: "hidden", level2: "menu", tiles: 2 }],
   ])(
-    "folds the column for the two tiles of the matrix at %i",
-    (width, form) => {
-      expect(resolve(width, "expanded", 2)).toEqual(form);
+    "answers the Duo with its sidebar open: %s and %i tiles open",
+    (sidebarOpen, openTiles, form) => {
+      expect(resolve(868, sidebarOpen, openTiles)).toEqual(form);
     },
   );
 
-  it("folds the column at the two-tile threshold only while two show", () => {
-    expect(resolve(828, "expanded", 2)).toEqual({
-      level1: "rail",
-      level2: "menu",
-      tiles: 2,
-    });
-    expect(resolve(828, "expanded", 1)).toEqual({
-      level1: "rail",
-      level2: { column: 256 },
-      tiles: 1,
-    });
-  });
-
   // No matrix cell sits on a threshold, so each is held on both of its sides.
-  it.each<[number, MobileLayoutForm]>([
-    [443, PHONE_PORTRAIT],
-    [444, { level1: "rail", level2: "menu", tiles: 1 }],
-    [663, { level1: "rail", level2: "menu", tiles: 1 }],
-    [664, { level1: "rail", level2: { column: 220 }, tiles: 1 }],
-    [699, { level1: "rail", level2: { column: 220 }, tiles: 1 }],
-    [700, { level1: "rail", level2: { column: 256 }, tiles: 1 }],
-    [879, { level1: "rail", level2: { column: 256 }, tiles: 1 }],
-    [880, { level1: "expanded", level2: { column: 256 }, tiles: 1 }],
-  ])("answers a landscape viewport at the threshold %i", (width, form) => {
-    expect(resolve(width, "expanded", 1)).toEqual(form);
-  });
+  it.each<[number, boolean, MobileLayoutForm]>([
+    [443, false, PHONE_PORTRAIT],
+    [444, false, { level1: "hidden", level2: "menu", tiles: 1 }],
+    [603, false, { level1: "hidden", level2: "menu", tiles: 1 }],
+    [604, false, { level1: "hidden", level2: { column: 220 }, tiles: 1 }],
+    [639, false, { level1: "hidden", level2: { column: 220 }, tiles: 1 }],
+    [640, false, { level1: "hidden", level2: { column: 256 }, tiles: 1 }],
+    [623, true, { level1: "hidden", level2: { column: 220 }, tiles: 1 }],
+    [624, true, { level1: "expanded", level2: "menu", tiles: 1 }],
+    [843, true, { level1: "expanded", level2: "menu", tiles: 1 }],
+    [844, true, { level1: "expanded", level2: { column: 220 }, tiles: 1 }],
+    [880, true, { level1: "expanded", level2: { column: 256 }, tiles: 1 }],
+  ])(
+    "answers a landscape viewport of %i with its sidebar open: %s",
+    (width, sidebarOpen, form) => {
+      expect(resolve(width, sidebarOpen, 1)).toEqual(form);
+    },
+  );
 
-  it("gives phone portrait the bar at a width that would otherwise earn the rail", () => {
+  it("gives phone portrait the bar at a width that would otherwise earn the sidebar", () => {
     expect(
       resolveMobileLayoutForm({
         contentWidth: 466,
         phonePortrait: true,
         portrait: true,
-        stripPreference: "expanded",
+        sidebarOpen: false,
         openTiles: 2,
       }),
     ).toEqual(PHONE_PORTRAIT);
@@ -153,43 +156,56 @@ describe("resolveMobileLayoutForm", () => {
         contentWidth: 1032,
         phonePortrait: false,
         portrait: true,
-        stripPreference: "expanded",
+        sidebarOpen: true,
         openTiles: 2,
       }),
     ).toEqual({ level1: "expanded", level2: { column: 256 }, tiles: 1 });
   });
 
-  it("keeps one tile while two would not fit, whatever is open", () => {
-    expect(resolve(827, "expanded", 2)).toEqual({
-      level1: "rail",
+  it("folds the column at the two-tile threshold only while two show", () => {
+    expect(resolve(767, false, 2)).toEqual({
+      level1: "hidden",
       level2: { column: 256 },
       tiles: 1,
     });
-  });
-
-  it("fits the second tile beside the strip that draws, not beside the rail", () => {
-    expect(resolve(1007, "expanded", 2)).toEqual({
-      level1: "expanded",
-      level2: { column: 256 },
-      tiles: 1,
-    });
-    expect(resolve(1008, "expanded", 2)).toEqual({
-      level1: "expanded",
-      level2: "menu",
-      tiles: 2,
-    });
-    expect(resolve(1007, "rail", 2)).toEqual({
-      level1: "rail",
+    expect(resolve(768, false, 2)).toEqual({
+      level1: "hidden",
       level2: "menu",
       tiles: 2,
     });
   });
 
-  it("keeps the rail past the expanded strip's threshold when the person chose it", () => {
-    expect(resolve(1210, "rail", 1)).toEqual({
-      level1: "rail",
-      level2: { column: 256 },
-      tiles: 1,
+  it("puts an open sidebar away for the second tile until both fit beside it", () => {
+    expect(resolve(1007, true, 2)).toEqual({
+      level1: "hidden",
+      level2: "menu",
+      tiles: 2,
     });
+    expect(resolve(1008, true, 2)).toEqual({
+      level1: "expanded",
+      level2: "menu",
+      tiles: 2,
+    });
+  });
+});
+
+describe("mobileSidebarStartsOpen", () => {
+  it("starts open only on its side, with room for a column and a pane too", () => {
+    const starts = (contentWidth: number, portrait: boolean) =>
+      mobileSidebarStartsOpen({ contentWidth, portrait });
+    expect(starts(879, false)).toBe(false);
+    expect(starts(880, false)).toBe(true);
+    expect(starts(1032, true)).toBe(false);
+  });
+});
+
+describe("mobileSidebarFits", () => {
+  it("counts the second tile only on its side", () => {
+    const fits = (contentWidth: number, portrait: boolean) =>
+      mobileSidebarFits({ contentWidth, portrait, openTiles: 2 });
+    expect(fits(1007, false)).toBe(false);
+    expect(fits(1008, false)).toBe(true);
+    expect(fits(624, true)).toBe(true);
+    expect(fits(623, true)).toBe(false);
   });
 });

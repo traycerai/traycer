@@ -3,12 +3,9 @@ import {
   defineUpgradePath,
 } from "@traycer/protocol/framework/index";
 import {
-  CHAT_FIND_KINDS,
-  CHAT_FIND_KINDS_V10,
   chatFindRequestSchema,
   chatFindRequestSchemaV10,
   chatFindResponseSchema,
-  chatFindResponseSchemaV10,
 } from "@traycer/protocol/host/chat-find/schemas";
 
 /**
@@ -20,13 +17,10 @@ export const chatFindV10 = defineRpcContract({
   method: "chat.find",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: chatFindRequestSchemaV10,
-  responseSchema: chatFindResponseSchemaV10,
+  responseSchema: chatFindResponseSchema,
 });
 
-/**
- * `1.1`: the request names the kinds of text to look in, and the answer the
- * ones the host did look in. A `1.0` client asks for them all.
- */
+/** `1.1`: a request names the text to match. A 1.0 host matches it all. */
 export const chatFindV11 = defineRpcContract({
   method: "chat.find",
   schemaVersion: { major: 1, minor: 1 } as const,
@@ -40,9 +34,6 @@ export const chatFindUpgradeV10ToV11 = defineUpgradePath<
 >({
   from: chatFindV10.schemaVersion,
   to: chatFindV11.schemaVersion,
-  upgradeRequest: (request) => ({ ...request, kinds: [...CHAT_FIND_KINDS] }),
-  upgradeResponse: (response) => ({
-    ...response,
-    searchedKinds: [...CHAT_FIND_KINDS_V10],
-  }),
+  upgradeRequest: (request) => ({ ...request, corpus: "transcript" }),
+  upgradeResponse: (response) => response,
 });

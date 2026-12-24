@@ -165,6 +165,12 @@ interface CacheEntry {
    */
   readonly identity: RemoteSessionIdentity;
   /**
+   * The suite `identity`'s keys admit, or null when nothing is checked against
+   * them. Kept because every readiness read compares it with the live session,
+   * and deriving it decodes both keys.
+   */
+  readonly admittedSuite: 1 | 2 | null;
+  /**
    * Whether the process-wide proactive sweep may touch this entry at all -
    * poke its socket on a wake, or force-drop it after a long background.
    *
@@ -389,15 +395,7 @@ export interface RemoteSessionAcquirePolicy {
 function suiteMatchesIdentity(entry: CacheEntry): boolean {
   if (entry.identity.openAuth !== "session-grant-or-sign-in") return true;
   const suite = entry.session.noiseSuite();
-  return (
-    suite !== null &&
-    suite ===
-      admittedHostKeySuite(
-        entry.identity.hostId,
-        entry.identity.hostPublicKey,
-        entry.identity.hostPqPublicKey,
-      )
-  );
+  return suite !== null && suite === entry.admittedSuite;
 }
 
 export class UnusableRemoteIdentityError extends Error {}
@@ -502,6 +500,14 @@ export function acquireRemoteSession<
       dialDemand,
       session,
       identity,
+      admittedSuite:
+        identity.openAuth === "session-grant-or-sign-in"
+          ? admittedHostKeySuite(
+              identity.hostId,
+              identity.hostPublicKey,
+              identity.hostPqPublicKey,
+            )
+          : null,
       proactiveWakeEligible: policy.proactiveWakeEligible,
       refCount: 0,
       borrowCount: 0,

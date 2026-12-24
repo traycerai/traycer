@@ -39,6 +39,7 @@ import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { findTextMatches } from "@traycer/protocol/common/find-text";
 import {
   chatFindRequestSchema,
+  type ChatFindCorpus,
   type ChatFindRequest,
   type ChatFindResponse,
 } from "@traycer/protocol/host/chat-find/schemas";
@@ -47,11 +48,7 @@ import {
   chatFindCoverageMessage,
   type ChatFindAdapter,
 } from "@/components/chat/chat-find";
-import {
-  CONVERSATION_FIND_KINDS,
-  TRANSCRIPT_FIND_KINDS,
-  chatFindTranscriptPlacement,
-} from "@/components/chat/chat-find-index";
+import { chatFindTranscriptPlacement } from "@/components/chat/chat-find-index";
 import type { ChatFindIndexRead } from "@/components/chat/chat-find-index";
 import { buildRowKeyToIndex } from "@/components/chat/chat-messages-scroll-helpers";
 import { useChatFindIndexFeed } from "@/hooks/chats/use-chat-find-index-feed";
@@ -99,10 +96,8 @@ const TILE_INSTANCE_ID = "find-index-tile";
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
 const EMPTY_PROMOTED: ReadonlySet<string> = new Set<string>();
-/** The kinds this host, like the product's, does not look in. */
-const UNSEARCHED_KINDS = ["reasoning", "subagent", "tool-output"];
-/** The kinds of text the mounted view draws. */
-let viewKinds = TRANSCRIPT_FIND_KINDS;
+/** What the mounted view draws. */
+let viewCorpus: ChatFindCorpus = "transcript";
 const EXCLUSION_TAIL =
   "older reasoning, subagent and tool output are not searched.";
 
@@ -344,9 +339,6 @@ function fakeFind(
         .slice(offset, end)
         .map(({ messageId, createdAt }) => ({ messageId, createdAt })),
       nextCursor: end < matching.length ? String(end) : null,
-      searchedKinds: params.kinds.filter(
-        (kind) => !UNSEARCHED_KINDS.includes(kind),
-      ),
     };
   };
 }
@@ -504,11 +496,11 @@ function renderFind(input: {
     const find = useChatFindController({
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
       instanceId: TILE_INSTANCE_ID,
       messages: transcript.messages,
       messagesRef,
-      loadedMessagesRef: messagesRef,
+      transcriptRef: messagesRef,
       backgroundToolBlockIds: EMPTY_PROMOTED,
       backgroundToolBlockIdsRef,
       getFindCoverageMessage,
@@ -531,9 +523,9 @@ function renderFind(input: {
       hostId: mockLocalHostEntry.hostId,
       epicId: EPIC_ID,
       chatId: CHAT_ID,
+      corpus: viewCorpus,
       demandSource: find.indexDemand,
       hasUnhydratedRows: unhydratedRowCount(transcript.window) > 0,
-      kinds: viewKinds,
       onAnswer: find.setIndexAnswer,
     });
     useLayoutEffect(() => {
@@ -585,7 +577,7 @@ function mountRow(scroller: HTMLElement, message: ChatMessageModel): string {
     queuePauseReasonProtocolSupported: null,
     splitLongTurns: true,
     drawnReplyQuote: null,
-    isConversationRow: () => false,
+    isBotConversationRow: () => false,
   });
   const element = document.createElement("div");
   element.dataset.messageId = message.id;
@@ -699,7 +691,7 @@ describe("chat find over a windowed transcript: older rows from the index", () =
   let requestIndexRead: Mock<(read: ChatFindIndexRead | null) => void>;
 
   beforeEach(() => {
-    viewKinds = TRANSCRIPT_FIND_KINDS;
+    viewCorpus = "transcript";
     scroller = document.createElement("div");
     document.body.append(scroller);
     restoreFrames = installFrameQueue();
@@ -903,8 +895,8 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     expect(adapter.getSnapshot()).toMatchObject({ total: 1 });
   });
 
-  it("says nothing is left out once the host has looked in every kind the view draws", async () => {
-    viewKinds = CONVERSATION_FIND_KINDS;
+  it("says nothing is left out of a bot conversation once the host has looked through it", async () => {
+    viewCorpus = "conversation";
     const host = hostFixture(
       fakeFind([{ messageId: "u-new", createdAt: 100, text: NEW_TEXT }]),
     );
@@ -925,35 +917,6 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       expect(adapter.getSnapshot().coverageMessage).toBeNull();
     });
     expect(adapter.getSnapshot().total).toBe(1);
-  });
-
-  it("names a kind the view draws that the host cannot look in", async () => {
-    viewKinds = CONVERSATION_FIND_KINDS;
-    const answer = fakeFind([
-      { messageId: "u-old", createdAt: 10, text: OLD_TEXT },
-    ]);
-    const host = hostFixture(async (params) => ({
-      ...(await answer(params)),
-      searchedKinds: ["person", "reply", "approval", "notice"],
-    }));
-    const adapter = renderFind({
-      initial: oldAndNew(false),
-      client: host.client,
-      queryClient: host.queryClient,
-      scroller,
-      requestIndexJump,
-      requestIndexRead,
-    }).getAdapter();
-
-    act(() => {
-      void adapter.search({ requestId: 1, query: "needle", matchCase: false });
-    });
-
-    await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(
-        "1 older message may match; older question cards are not searched.",
-      );
-    });
   });
 
   it("says it is searching, not that nothing matches, until the host answers", async () => {
@@ -982,44 +945,15 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     expect(adapter.getSnapshot().status).toBe("searching");
 
     act(() => {
-      answers[0]({ hits: [], nextCursor: null, searchedKinds: ["person"] });
+      answers[0]({ hits: [], nextCursor: null });
     });
     await waitFor(() => {
       expect(adapter.getSnapshot().status).toBe("partial");
     });
   });
 
-  it("names a kind the host cannot look in even when it finds nothing", async () => {
-    viewKinds = CONVERSATION_FIND_KINDS;
-    const host = hostFixture(() => ({
-      hits: [],
-      nextCursor: null,
-      searchedKinds: ["person", "reply", "approval", "notice"],
-    }));
-    const adapter = renderFind({
-      initial: oldAndNew(false),
-      client: host.client,
-      queryClient: host.queryClient,
-      scroller,
-      requestIndexJump,
-      requestIndexRead,
-    }).getAdapter();
-
-    act(() => {
-      void adapter.search({ requestId: 1, query: "absent", matchCase: false });
-    });
-
-    await waitFor(() => {
-      expect(adapter.getSnapshot()).toMatchObject({
-        total: 0,
-        coverageMessage:
-          "Partial results: older question cards are not searched.",
-      });
-    });
-  });
-
   it("calls the count partial while a message with several matches is counted once", async () => {
-    viewKinds = CONVERSATION_FIND_KINDS;
+    viewCorpus = "conversation";
     const twice = "needle and needle";
     const state = (oldHydrated: boolean) =>
       transcriptOf(
@@ -1421,10 +1355,10 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       expect(abortedFindQueries(host.messenger)).toEqual(["needle"]);
     });
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_MAY_MATCH_ONE);
+      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
     });
     // "needle haystack" matches nothing loaded ("u-new" only has "a recent
-    // needle"), and the one hit is an uncounted candidate: no counted stop
+    // needle"), and the one hit is still being read: no counted stop
     // at all yet.
     expect(adapter.getSnapshot()).toMatchObject({ total: 0, current: 0 });
 
@@ -1626,12 +1560,9 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       void adapter.search({ requestId: 1, query: "needle", matchCase: false });
     });
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_MAY_MATCH_ONE);
+      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
     });
     expect(adapter.getSnapshot().total).toBe(0);
-    act(() => {
-      void adapter.next();
-    });
     // Reads the nearest unhydrated slice first, by its row id - same target a
     // jump used to use, now as a `requestIndexRead`.
     expect(requestIndexRead).toHaveBeenLastCalledWith({
@@ -1676,14 +1607,11 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       void adapter.search({ requestId: 1, query: "needle", matchCase: false });
     });
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_MAY_MATCH_ONE);
+      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
     });
     expect(adapter.getSnapshot().total).toBe(0);
 
     // The nearest unhydrated slice first, by its row id - read, not jumped to.
-    act(() => {
-      void adapter.next();
-    });
     expect(requestIndexRead).toHaveBeenLastCalledWith({
       messageId: "a-T",
       target: "assistant:T:part:1",
@@ -1747,12 +1675,9 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       void adapter.search({ requestId: 1, query: "needle", matchCase: false });
     });
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_MAY_MATCH_ONE);
+      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
     });
     expect(adapter.getSnapshot().total).toBe(0);
-    act(() => {
-      void adapter.next();
-    });
     expect(requestIndexRead).toHaveBeenLastCalledWith({
       messageId: "a-T",
       target: "assistant:T:part:1",
@@ -1848,12 +1773,9 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       void adapter.search({ requestId: 1, query: "needle", matchCase: false });
     });
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_MAY_MATCH_ONE);
+      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
     });
     expect(adapter.getSnapshot().total).toBe(0);
-    act(() => {
-      void adapter.next();
-    });
     expect(requestIndexRead).toHaveBeenLastCalledWith({
       messageId: "a-first",
       target: "a-first",
@@ -2018,15 +1940,10 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       void adapter.search({ requestId: 1, query: "needle", matchCase: false });
     });
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(
-        CAVEAT_MAY_MATCH_AT_LEAST(100),
-      );
+      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
     });
     expect(adapter.getSnapshot().total).toBe(0);
 
-    act(() => {
-      void adapter.previous();
-    });
     for (let index = 99; index >= 0; index -= 1) {
       const messageId = `u-${index}`;
       expect(requestIndexRead).toHaveBeenLastCalledWith({
@@ -2515,13 +2432,10 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       void adapter.search({ requestId: 1, query: "needle", matchCase: false });
     });
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_MAY_MATCH_ONE);
+      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
     });
 
     // The nearest named slice first, then the next.
-    act(() => {
-      void adapter.next();
-    });
     expect(requestIndexRead).toHaveBeenLastCalledWith({
       messageId: "a-T",
       target: "assistant:T:part:1",
@@ -2640,10 +2554,7 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       void adapter.search({ requestId: 1, query: "needle", matchCase: false });
     });
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_MAY_MATCH_ONE);
-    });
-    act(() => {
-      void adapter.next();
+      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
     });
     act(() => {
       find.setTranscript(

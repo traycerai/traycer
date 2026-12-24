@@ -116,7 +116,7 @@ describe("the answer message Traycer sends the agent", () => {
     expect(bubble?.textContent).toContain("Currency");
     expect(bubble?.textContent).toContain("US dollars");
     expect(document.body.textContent).not.toContain("zebra-17");
-    expect(screen.queryByText("Told the agent")).toBeNull();
+    expect(screen.queryByText("From Traycer")).toBeNull();
   });
 
   it.each([
@@ -191,6 +191,8 @@ describe("the answer message Traycer sends the agent", () => {
               authorStart: new Set(),
               otherPersonRows: new Map(),
               unreadFrom: null,
+              unreadCount: 0,
+              unreadMore: false,
             }}
           >
             <UserMessageBody actions={null} message={answerRow("p1", null)} />

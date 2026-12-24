@@ -6,7 +6,7 @@ import type { SkillPlacesSearch } from "@/lib/skill-store/skills-pick";
  * and environment, and for its writes.
  */
 export const skillStoreQueryKeys = {
-  /** Every read a write can change: the list, Deleted and each skill's history. */
+  /** Every read a write can change: the list, Deleted, the repositories and each skill's history. */
   changing: (userId: string | null, environmentId: string | null) =>
     ["skillStore", userId, environmentId, "changing"] as const,
   list: (userId: string | null, environmentId: string | null) =>
@@ -15,6 +15,11 @@ export const skillStoreQueryKeys = {
     [
       ...skillStoreQueryKeys.changing(userId, environmentId),
       "deleted",
+    ] as const,
+  repositories: (userId: string | null, environmentId: string | null) =>
+    [
+      ...skillStoreQueryKeys.changing(userId, environmentId),
+      "repositories",
     ] as const,
   history: (userId: string | null, environmentId: string, skillId: string) =>
     [
@@ -149,9 +154,12 @@ export const skillStoreMutationKeys = {
   /** A move of this person's seen moment by one control, which shows its own as on their way, across a close and reopen. */
   seen: (userId: string | null, from: string) =>
     [...skillStoreMutationKeys.seenBy(userId), from] as const,
-  /** A change of how new skills start, by this person in this environment: the menu holds its choices while one is on its way, across a close and reopen. */
-  newSkills: (userId: string | null, environmentId: string) =>
-    ["skillStore.newSkills", userId, environmentId] as const,
+  /** A change of one of the environment's settings for its skills, by this person. */
+  settings: (userId: string | null, environmentId: string) =>
+    ["skillStore.settings", userId, environmentId] as const,
+  /** A check or a stop of one repository, whichever control sent it. */
+  repository: (userId: string | null, sourceId: string) =>
+    ["skillStore.repository", userId, sourceId] as const,
   /** A bot's settings finding its row for Settings ▸ Skills. */
   browseBot: (taskId: string, chatId: string) =>
     ["skillStore.browseBot", taskId, chatId] as const,

@@ -77,3 +77,11 @@
   [data-description] {
   color: var(--muted-foreground);
 }
+
+/*
+ * A label opened from inside a toast paints over the toaster: its portal sits
+ * beside it, and sonner's own z-index is 999999999.
+ */
+[data-slot="tooltip-content"][data-over-toast] {
+  z-index: 1000000000;
+}

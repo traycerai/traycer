@@ -1,7 +1,14 @@
 import { describe, expect, it, onTestFinished } from "vitest";
 import * as Y from "yjs";
 import { readBodyBatchProof } from "../body-update-coverage";
-import { ArrivedEdits, readSessionRecords } from "../session-records";
+import { MAX_ARTIFACT_SESSION_RECORDS } from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  ArrivedEdits,
+  askedDocuments,
+  heldLast,
+  outdatedRecords,
+  readSessionRecords,
+} from "../session-records";
 
 const TYPED = "typed";
 
@@ -139,4 +146,64 @@ describe("an edit has arrived", () => {
       arrived.has(TYPED, readBodyBatchProof(update), () => update);
     expect([first, second].map(has)).toEqual([true, false]);
   });
+});
+
+it("says nothing of an edit it does not name once the document has changed", () => {
+  const { text, edit } = writer();
+  const [first, second] = ["a", "b"].map((key) =>
+    edit(() => text.insert(text.length, key)),
+  );
+  const records = readSessionRecords([recordOf([first], null)]);
+  const read = (known: typeof records) => {
+    const arrived = new ArrivedEdits(known, null);
+    return {
+      arrived: [first, second].map((update) =>
+        arrived.has(TYPED, readBodyBatchProof(update), () => update),
+      ),
+      showsAll: arrived.showsAll(TYPED),
+    };
+  };
+
+  expect(read(records)).toEqual({ arrived: [true, false], showsAll: true });
+  expect(read(outdatedRecords(records))).toEqual({
+    arrived: [true, false],
+    showsAll: false,
+  });
+});
+
+it("a question names the latest documents it can hold, and of the others it stays unknown what arrived", () => {
+  const { text, edit } = writer();
+  const typed = edit(() => text.insert(0, "a"));
+  const deleted = edit(() => text.delete(0, 1));
+  const later = Array.from(
+    { length: MAX_ARTIFACT_SESSION_RECORDS },
+    (_, index) => `later-${String(index)}`,
+  );
+  const asked = askedDocuments("served", [TYPED, "served", ...later]);
+  expect(asked).toEqual(later);
+
+  // The server knows every document, and answers for those it was asked about.
+  const { snapshotBase64 } = recordOf([typed, deleted], null);
+  const arrived = new ArrivedEdits(
+    readSessionRecords(asked.map((docGuid) => ({ docGuid, snapshotBase64 }))),
+    null,
+  );
+  for (const update of [typed, deleted])
+    arrived.hold({ sourceDocGuid: TYPED }, () => readBodyBatchProof(update));
+  expect(arrived.knows(TYPED)).toBe(false);
+  // Undefined would let the deletion be repeated.
+  expect(arrived.unansweredDeletes(TYPED)).toBeDefined();
+  expect(arrived.unansweredDeletes(later[0])).toBeUndefined();
+});
+
+it("asks about the document of a held edit that was placed in many since", () => {
+  const placedIn = Array.from(
+    { length: MAX_ARTIFACT_SESSION_RECORDS },
+    (_, index) => `later-${String(index)}`,
+  );
+  const documents = heldLast([TYPED, ...placedIn], [TYPED]);
+  expect(askedDocuments("served", documents)).toEqual([
+    ...placedIn.slice(1),
+    TYPED,
+  ]);
 });

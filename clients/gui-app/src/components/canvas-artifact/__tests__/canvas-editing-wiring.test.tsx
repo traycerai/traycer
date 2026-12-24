@@ -8,13 +8,26 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Fragment, type ComponentType, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { NodeProps } from "@xyflow/react";
 import { parseHtmlSource } from "@traycer/html-source";
 import type { EpicEditArtboardResponse } from "@traycer/protocol/host/epic/artboard-edit";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type { SandboxFrameProps } from "@/components/sandbox/sandbox-frame";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  clearCommentIds,
+  noteSavedTid,
+  noteStampedTid,
+} from "@/lib/comments/board-file-order";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type {
   CanvasElement,
@@ -44,12 +57,12 @@ import {
   pendingSaves,
   realBridge,
   settleSave,
+  useReportedSource,
 } from "./canvas-edit-test-support";
 
 // The whole editing stack runs for real over a real Y.Doc: the surface, the
 // selection provider and its registry, the board nodes, the editing overlay,
-// the Layers and Tweaks panels, and the document reader behind them. Only the
-// boundaries are stand-ins: the sandboxed iframe (the test plays the page by
+// and the document reader behind them. Only the boundaries are stand-ins: the sandboxed iframe (the test plays the page by
 // calling the props the frame was given), xyflow's measuring, and the host's
 // edit transport.
 
@@ -145,6 +158,7 @@ const frames = vi.hoisted(() => new Map<string, SandboxFrameProps>());
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: (props: SandboxFrameProps) => {
     frames.set(props.title, props);
+    useReportedSource(props);
     return <div data-testid={`frame-${props.title}`} />;
   },
 }));
@@ -320,7 +334,6 @@ function mountEditing() {
       act(() => homeFrame().onBridge?.(null));
       await loadPage(pageBridge().bridge);
     },
-    /** The board's file is deleted. */
     deleteBoard: (): void => {
       rerender(surface({}));
     },
@@ -456,6 +469,24 @@ describe("the editing stack over a real canvas document", () => {
         boardPath: HOME,
         servedSha256: SHA,
         element: { tid: "headline" },
+      });
+    });
+
+    it("asks the page for the text by place while the element's id is only live", async () => {
+      noteStampedTid("headline");
+      onTestFinished(clearCommentIds);
+      const { describeElement } = await selectedAndLoaded();
+      await doubleClick(headline());
+      const field = await screen.findByRole("textbox", {
+        name: "Edit element text",
+      });
+      describeElement.mockClear();
+      fireEvent.change(field, { target: { value: "Hello there" } });
+      fireEvent.keyDown(field, { code: "Enter" });
+      await waitFor(() => expect(pendingSaves).toHaveLength(1));
+
+      expect(describeElement).toHaveBeenCalledWith({
+        marker: headline().marker,
       });
     });
 
@@ -771,6 +802,30 @@ describe("the editing stack over a real canvas document", () => {
       },
     );
 
+    it("stays on Escape from the moment it is sent, so a refusal is seen", async () => {
+      const { field } = await opened();
+      fireEvent.change(field, { target: { value: "Hello there" } });
+      await act(async () => {
+        fireEvent.keyDown(field, { code: "Enter" });
+        while (pendingSaves.length === 0) await Promise.resolve();
+        // The field is drawn as read-only only after this.
+        expect(field.readOnly).toBe(false);
+        fireEvent.keyDown(field, { code: "Escape" });
+      });
+      await settleSave(0, { ok: false, reason: "stale", detail: REFUSAL });
+      expect(texts()).toEqual(["Hello there"]);
+      expect(screen.getByText(REFUSAL)).toBeDefined();
+    });
+
+    it("goes on Escape once it is saved, before its board is there", async () => {
+      const { field } = await opened();
+      await sends(field, "Hello there", "Enter");
+      await settleSave(0, savedAs(NEXT));
+      expect(texts()).toEqual(["Hello there"]);
+      fireEvent.keyDown(field, { code: "Escape" });
+      expect(texts()).toEqual([]);
+    });
+
     describe("sent, and never answered", () => {
       const MAY_BE_SAVED =
         "The change may have been saved. Check the page before making another edit.";
@@ -784,7 +839,7 @@ describe("the editing stack over a real canvas document", () => {
           expect(screen.getByTestId("board-read").textContent).toBe(sha256),
         );
       const unanswered = async (
-        how: "no answer" | "the pool's word",
+        how: "no answer" | "the pool's word" | "the word that it was saved",
         element: CanvasElement,
         text: string,
       ) => {
@@ -796,7 +851,10 @@ describe("the editing stack over a real canvas document", () => {
         else
           await settleSave(0, {
             ok: false,
-            reason: "outcome-unknown",
+            reason:
+              how === "the pool's word"
+                ? "outcome-unknown"
+                : "accepted-pending",
             detail: MAY_BE_SAVED,
           });
         expect(screen.getByText(MAY_BE_SAVED)).toBeDefined();
@@ -804,15 +862,16 @@ describe("the editing stack over a real canvas document", () => {
         return { view, field };
       };
 
-      it.each(["no answer", "the pool's word"] as const)(
-        "goes once the board has the text, after %s",
-        async (how) => {
-          const { view } = await unanswered(how, headline(), TEXT);
-          boardAt.set(NEXT, HTML.replace("Welcome home", TEXT));
-          await view.replaceBoard(NEXT);
-          await waitFor(() => expect(texts()).toEqual([]));
-        },
-      );
+      it.each([
+        "no answer",
+        "the pool's word",
+        "the word that it was saved",
+      ] as const)("goes once the board has the text, after %s", async (how) => {
+        const { view } = await unanswered(how, headline(), TEXT);
+        boardAt.set(NEXT, HTML.replace("Welcome home", TEXT));
+        await view.replaceBoard(NEXT);
+        await waitFor(() => expect(texts()).toEqual([]));
+      });
 
       it("goes once the board has no text left, when it was emptied", async () => {
         const { view } = await unanswered("no answer", headline(), "");
@@ -849,6 +908,32 @@ describe("the editing stack over a real canvas document", () => {
         expect(texts()).toEqual(["Plain mixed word"]);
       });
 
+      it("stays for an id only the live page has until the file is known to have it", async () => {
+        noteStampedTid("p1");
+        onTestFinished(clearCommentIds);
+        const { view } = await unanswered(
+          "no answer",
+          { ...paragraph(), tid: "p1" },
+          "Plain mixed word",
+        );
+        // Another paragraph with that text, where the element was.
+        boardAt.set(NEXT, HTML.replace("</b> text", "</b> word"));
+        await view.replaceBoard(NEXT);
+        await boardIsRead(NEXT);
+        expect(texts()).toEqual(["Plain mixed word"]);
+
+        noteSavedTid("p1");
+        // The id takes room from the style, so the file keeps its length.
+        boardAt.set(
+          OTHER,
+          HTML.replace("--accent:#ff0000;--gap:12px", " ".repeat(13))
+            .replace("<p>", '<p data-tid="p1">')
+            .replace("</b> text", "</b> word"),
+        );
+        await view.replaceBoard(OTHER);
+        await waitFor(() => expect(texts()).toEqual([]));
+      });
+
       it("stays with its message on a board without the text, and can be sent again", async () => {
         const { view, field } = await unanswered("no answer", headline(), TEXT);
         boardAt.set(OTHER, HTML.replace("Welcome home", "Someone else"));
@@ -859,6 +944,62 @@ describe("the editing stack over a real canvas document", () => {
 
         await sends(field, TEXT, "Enter");
         expect(pendingSaves).toHaveLength(2);
+      });
+
+      describe("and then typed back as it was", () => {
+        const ORIGINAL = "Welcome home";
+        /** Only this replaces the text that may be in the file by now. */
+        const TAKES_BACK = {
+          kind: "set-text-node",
+          index: 0,
+          expectedText: TEXT,
+          text: ORIGINAL,
+        };
+        const typedBack = async (how: "Enter" | "click elsewhere") => {
+          const opened = await unanswered("no answer", headline(), TEXT);
+          act(() => opened.field.focus());
+          await sends(opened.field, ORIGINAL, how);
+          expect(pendingSaves[1].variables.edit).toEqual(TAKES_BACK);
+          expect(texts()).toEqual([ORIGINAL]);
+          return opened;
+        };
+
+        it.each(["Enter", "click elsewhere"] as const)(
+          "sends that after %s, and goes with the board that has it",
+          async (how) => {
+            const { view } = await typedBack(how);
+            await settleSave(1, savedAs(NEXT));
+            expect(texts()).toEqual([ORIGINAL]);
+            await view.replaceBoard(NEXT);
+            expect(texts()).toEqual([]);
+          },
+        );
+
+        it("goes on the answer when the first text was never saved", async () => {
+          await typedBack("Enter");
+          await settleSave(1, savedAs(SHA));
+          expect(texts()).toEqual([]);
+        });
+
+        it("stays with its message when that is not answered either, and can be sent again", async () => {
+          const { field } = await typedBack("Enter");
+          await loseAnswer(1);
+          expect(texts()).toEqual([ORIGINAL]);
+          expect(screen.getByText(MAY_BE_SAVED)).toBeDefined();
+
+          await sends(field, ORIGINAL, "Enter");
+          expect(pendingSaves[2].variables.edit).toEqual(TAKES_BACK);
+        });
+
+        it("stays with the refusal when it is refused", async () => {
+          const { field } = await typedBack("Enter");
+          await settleSave(1, { ok: false, reason: "stale", detail: REFUSAL });
+          expect(texts()).toEqual([ORIGINAL]);
+          expect(screen.getByText(REFUSAL)).toBeDefined();
+
+          await sends(field, ORIGINAL, "Enter");
+          expect(pendingSaves[2].variables.edit).toEqual(TAKES_BACK);
+        });
       });
 
       it("stays when the person has typed on by then", async () => {

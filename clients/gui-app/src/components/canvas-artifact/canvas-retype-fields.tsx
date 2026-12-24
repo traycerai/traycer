@@ -1,4 +1,5 @@
 import { useState, useSyncExternalStore } from "react";
+import { savedTid } from "@/lib/comments/board-file-order";
 import type { CanvasElementLocator } from "@/lib/sandbox/canvas-bridge";
 import { cn } from "@/lib/utils";
 import {
@@ -14,6 +15,7 @@ import {
   type CanvasRetypeTarget,
 } from "./canvas-inline-text-edit";
 import { CanvasInlineTextEditor } from "./canvas-inline-text-editor";
+import type { LiveBoardRevisions } from "./live-board-revisions";
 import {
   sameCanvasElement,
   useCanvasSelectionStore,
@@ -39,18 +41,21 @@ interface KeptField extends RetypeField {
 }
 
 /**
- * Whether the board has a text that was sent and never answered. Only an id
- * finds the same element in another version: at the place of one without, there
- * can be a different element by now, and the typed text would go with the field.
+ * Whether the board has a text that was sent and never answered. Only an id the
+ * file has finds the same element in another version: at the place of one
+ * without, there can be a different element by now, and the typed text would go
+ * with the field. The version it was sent on says nothing: a text typed back is
+ * in it already.
  */
 function hasUnansweredText(
-  { selection, unanswered }: KeptField,
+  { selection, unanswered, sentOn }: KeptField,
   document: CanvasBoardDocument | undefined,
 ): boolean {
   if (
     unanswered === null ||
     document === undefined ||
-    selection.element.tid === null
+    document.sha256 === sentOn ||
+    savedTid(selection.element.tid) === null
   )
     return false;
   const element = canvasSourceElement(document, selection.element);
@@ -66,7 +71,9 @@ async function readRetypeText(
     const entry = registry.get(selection.boardPath);
     return entry.bridge === request.bridge && entry.sha256 === request.sha256;
   };
-  const { tid, marker } = request.element;
+  const { marker } = request.element;
+  // A comment that failed takes the id it had put on the element with it.
+  const tid = savedTid(request.element.tid);
   let locator: CanvasElementLocator;
   if (tid !== null) locator = { tid };
   else if (marker !== null) locator = { marker };
@@ -92,13 +99,14 @@ export function CanvasRetypeFields({
   opened,
   artifactId,
   boardPath,
-  registry,
+  revisions,
 }: {
   readonly opened: RetypeField | null;
   readonly artifactId: string;
   readonly boardPath: string;
-  readonly registry: CanvasFrameRegistry;
+  readonly revisions: LiveBoardRevisions;
 }) {
+  const { registry } = revisions;
   const sha256 = useSyncExternalStore(
     registry.subscribe,
     () => registry.get(boardPath).sha256,
@@ -163,6 +171,7 @@ export function CanvasRetypeFields({
       {fields.map((field) => (
         <CanvasInlineTextEditor
           key={field.request.id}
+          revisions={revisions}
           selection={field.selection}
           target={field.target}
           readText={() => readRetypeText(registry, field)}
@@ -174,7 +183,11 @@ export function CanvasRetypeFields({
           onSaved={(sha256After) => {
             // An edit that changed nothing brings no version to wait for.
             if (sha256After === registry.get(boardPath).sha256) close(field);
-            else keep(field, { saved: true });
+            else
+              keep(field, {
+                saved: true,
+                sentOn: registry.get(boardPath).sha256,
+              });
           }}
         />
       ))}

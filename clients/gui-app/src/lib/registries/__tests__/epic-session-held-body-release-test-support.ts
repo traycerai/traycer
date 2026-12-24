@@ -22,7 +22,7 @@ import {
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 
 /** Every server agrees on the current minor of `artifact.subscribe`. */
-export const CURRENT_MINORS = { pool: 5, computer: 5 };
+export const CURRENT_MINORS = { pool: 7, computer: 7 };
 
 export const A = "vn2a";
 export const B = "vn2b";

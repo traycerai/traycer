@@ -62,15 +62,18 @@ interface FindOpenedTargetState {
 
 interface ChatFindControllerArgs {
   readonly instanceId: string;
-  /** The rows the list draws; drives the notify-rows-changed lifecycle. */
+  /**
+   * The messages the list DRAWS (a bot conversation draws a projection of the
+   * transcript); drives the notify-rows-changed lifecycle.
+   */
   readonly messages: ReadonlyArray<ChatMessageModel>;
-  /** The latest of those rows, read lazily by the adapter's getRows supplier. */
+  /** The latest drawn messages, read lazily by the adapter's getRows supplier. */
   readonly messagesRef: RefObject<ReadonlyArray<ChatMessageModel>>;
   /**
-   * Every loaded row, drawn or not: an open-as-chat card can come from a row
-   * this view leaves out.
+   * The whole transcript, which an open card's conversation is drawn from in
+   * every view: a bot conversation draws no card in its list.
    */
-  readonly loadedMessagesRef: RefObject<ReadonlyArray<ChatMessageModel>>;
+  readonly transcriptRef: RefObject<ReadonlyArray<ChatMessageModel>>;
   /**
    * Live background-tool promotion set. Drives the notify-rows-changed
    * lifecycle alongside `messages`: promotion changes which runs group
@@ -90,8 +93,8 @@ interface ChatFindControllerArgs {
   readonly splitLongTurns: boolean;
   /** How this transcript draws a reply's quote (`useDrawnReplyQuoteReader`). */
   readonly drawnReplyQuote: DrawnReplyQuoteReader | null;
-  /** Whether a row is drawn as a bot's conversation; see `ChatFindRendering`. */
-  readonly isConversationRow: (message: ChatMessageModel) => boolean;
+  /** See `ChatFindRendering.isBotConversationRow`. */
+  readonly isBotConversationRow: (message: ChatMessageModel) => boolean;
   /**
    * Caveat describing the rows `messagesRef` does NOT contain, read lazily
    * beside it.
@@ -189,12 +192,12 @@ export function useChatFindController(
     instanceId,
     messages,
     messagesRef,
-    loadedMessagesRef,
+    transcriptRef,
     backgroundToolBlockIds,
     backgroundToolBlockIdsRef,
     splitLongTurns,
     drawnReplyQuote,
-    isConversationRow,
+    isBotConversationRow,
     getFindCoverageMessage,
     getFindPlacement,
     requestIndexJump,
@@ -263,10 +266,11 @@ export function useChatFindController(
   useLayoutEffect(() => {
     drawnReplyQuoteRef.current = drawnReplyQuote;
   }, [drawnReplyQuote]);
-  const isConversationRowRef = useRef(isConversationRow);
+
+  const isBotConversationRowRef = useRef(isBotConversationRow);
   useLayoutEffect(() => {
-    isConversationRowRef.current = isConversationRow;
-  }, [isConversationRow]);
+    isBotConversationRowRef.current = isBotConversationRow;
+  }, [isBotConversationRow]);
 
   const chatFindAdapterRef = useRef<ChatFindAdapter | null>(null);
   const activeFindRevealRef = useRef<ChatFindRevealTarget | null>(null);
@@ -693,7 +697,7 @@ export function useChatFindController(
   }, [
     backgroundToolBlockIds,
     drawnReplyQuote,
-    isConversationRow,
+    isBotConversationRow,
     messages,
     queuePauseReasonSupport,
     thinkingShown,
@@ -721,7 +725,7 @@ export function useChatFindController(
         const openId = openSubagentIdRef.current;
         if (openId !== null) {
           return buildSubagentChatFindRows(
-            subagentCardPath(loadedMessagesRef.current, openId)?.at(-1) ?? null,
+            subagentCardPath(transcriptRef.current, openId)?.at(-1) ?? null,
             instanceId,
           );
         }
@@ -735,8 +739,7 @@ export function useChatFindController(
               queuePauseReasonSupportRef.current,
             splitLongTurns,
             drawnReplyQuote: drawnReplyQuoteRef.current,
-            isConversationRow: (message) =>
-              isConversationRowRef.current(message),
+            isBotConversationRow: isBotConversationRowRef.current,
           },
         );
       },
@@ -781,12 +784,12 @@ export function useChatFindController(
     getMountedMessageRoot,
     indexDemand,
     instanceId,
-    loadedMessagesRef,
     messagesRef,
     requestFindReconcile,
     requestFindReveal,
     splitLongTurns,
     tileFindContext,
+    transcriptRef,
   ]);
 
   const setIndexAnswer = useCallback((answer: ChatFindIndexAnswer): void => {

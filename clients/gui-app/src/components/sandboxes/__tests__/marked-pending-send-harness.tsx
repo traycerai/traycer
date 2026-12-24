@@ -1021,6 +1021,7 @@ export const {
   waitForCreateChats,
 } = fixture;
 export const { NEW_TARGET, TEAM_TARGET } = fixture;
+export const { deliveryLines, expectDeliveredLine } = fixture;
 const { installImmediateExclusiveLocks, queueBehindForeignHolder } = fixture;
 export const { pendingDispatchInFlight } = dispatchModule;
 export const { AGENT_CHAT_NOTICE } = chatSurfaces;

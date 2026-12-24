@@ -26,6 +26,7 @@
   "dependencies": {
     "@codemirror/lang-markdown": "catalog:",
     "@codemirror/language": "catalog:",
+    "@codemirror/legacy-modes": "catalog:",
     "@codemirror/state": "catalog:",
     "@dagrejs/dagre": "catalog:",
     "@dnd-kit/core": "catalog:",

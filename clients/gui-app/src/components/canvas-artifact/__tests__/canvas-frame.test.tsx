@@ -7,7 +7,6 @@ import type {
 import {
   SandboxBridgeHost,
   type SandboxHostContext,
-  type SandboxSize,
 } from "@/lib/sandbox/bridge-host";
 import { CanvasBoardFrame, type CanvasFrameEvents } from "../canvas-frame";
 import {
@@ -39,7 +38,6 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
 }));
 
 const fitBoardHeight = vi.fn<(path: string, height: number) => void>();
-const onSize = vi.fn<(path: string, size: SandboxSize) => void>();
 
 function actionsFor(viewOnly: boolean): CanvasNodeActions {
   return {
@@ -58,12 +56,17 @@ function actionsFor(viewOnly: boolean): CanvasNodeActions {
     navigation: {},
     resize: () => undefined,
     setNoteText: () => undefined,
+    removeNote: () => undefined,
     updateNote: () => undefined,
     editingNote: null,
     setEditingNote: () => undefined,
     growNoteHeight: () => undefined,
     fitBoardHeight,
     fullscreen: () => undefined,
+    textHistory: {
+      recordText: () => undefined,
+      settleText: () => undefined,
+    },
   };
 }
 
@@ -71,7 +74,6 @@ const EVENTS: CanvasFrameEvents = {
   onBridge: () => undefined,
   onStatus: () => undefined,
   onEditPointer: () => undefined,
-  onSize,
 };
 
 function mountBoard(options: {
@@ -185,7 +187,6 @@ function stubFrameGeometry(
 beforeEach(() => {
   frameProps.current = null;
   fitBoardHeight.mockReset();
-  onSize.mockReset();
 });
 
 afterEach(() => {
@@ -294,33 +295,13 @@ describe("CanvasBoardFrame height fit", () => {
     expect(fitBoardHeight).not.toHaveBeenCalled();
   });
 
-  it("renders and reports sizes outside a canvas surface", () => {
+  it("renders outside a canvas surface, where there is no height to fit", () => {
     mountBoard({ actions: null, viewportHeight: 800 });
 
     reportSize(420);
 
     expect(fitBoardHeight).not.toHaveBeenCalled();
-    expect(onSize).toHaveBeenCalledWith(BOARD, { width: 1280, height: 420 });
   });
-
-  it.each([
-    ["view-only", actionsFor(true), false],
-    ["fullscreen", actionsFor(false), true],
-    ["detached", null, false],
-  ])(
-    "still forwards every size to the registry when %s",
-    (_name, actions, fullscreen) => {
-      mountBoard({ actions, fullscreen, viewportHeight: 800 });
-
-      reportSize(420);
-      reportSize(null);
-
-      expect(onSize.mock.calls).toEqual([
-        [BOARD, { width: 1280, height: 420 }],
-        [BOARD, { width: 1280, height: null }],
-      ]);
-    },
-  );
 });
 
 describe("CanvasBoardFrame navigation", () => {

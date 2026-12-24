@@ -17,6 +17,7 @@ import {
   checkStreamMethodCompatibility,
 } from "@traycer/protocol/framework/stream-compat";
 import { selectConnectionManifestForPeer } from "@traycer/protocol/framework/capability-manifest";
+import { remoteCodeForLog } from "@traycer/protocol/framework/remote-code-for-log";
 import {
   NO_HOST_TOKEN_PROBE,
   readDoorReason,
@@ -95,7 +96,6 @@ import type {
 import { isRetryableSessionLifecycleFatal } from "./i-stream-session";
 import type { TransportEvidenceReporter } from "@traycer-clients/shared/host-selection/transport-evidence";
 import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
-import { describeRetryableClose } from "./retryable-close-log";
 import { dialPriorityForMethod } from "./dial-priority";
 import type {
   IStreamWebSocketFactory,
@@ -789,6 +789,8 @@ export class WsStreamClient<
     const session = new StreamSession<Registry>({
       method,
       paramsProvider,
+      claimDeclaration: paramsProvider.claimDeclaration,
+      declarationStillAuthorized: paramsProvider.declarationStillAuthorized,
       requiredSchemaVersion,
       discoveryObserver,
       registry: this.options.registry,
@@ -1907,6 +1909,8 @@ interface StreamSessionOptions<Registry extends VersionedStreamRpcRegistry> {
    * `IStreamClient` seam this is invoked from.
    */
   readonly paramsProvider: (onWireVersion: SchemaVersion) => unknown;
+  readonly claimDeclaration: (() => boolean) | undefined;
+  readonly declarationStillAuthorized: (() => boolean) | undefined;
   /** Exact client version to declare; rejects older peers before subscribe. */
   readonly requiredSchemaVersion: SchemaVersion | null;
   readonly registry: Registry;
@@ -2114,15 +2118,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   private slowClientReconnectStreak = 0;
   private lastCloseWasSlowClient = false;
   /**
-   * Fingerprint of the last retryable close this session logged, so a host
-   * that refuses the same subscribe on every reconnect (once per backoff,
-   * indefinitely) costs one warn line rather than a log flood. A different
-   * refusal is logged again; a change in the reason is worth a line of its
-   * own.
-   *
-   * A FINGERPRINT rather than the rendered line because both remote fields it
-   * is built from are unbounded on the wire - see `describeRetryableClose`,
-   * which bounds them - and this is retained for the life of the session.
+   * The last retryable-close line this session logged, so a host that refuses
+   * the same subscribe on every reconnect (once per backoff, indefinitely)
+   * costs one warn line rather than a log flood. A refusal with another code or
+   * a reason of another length is logged again.
    *
    * Cleared on the same proof of health the backoff uses, and at both of its
    * sites: a delivered server frame ({@link emitServerFrame}, "every server
@@ -2140,7 +2139,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    * `handleOpenAckFrame` declines to reset the loop counters there for the
    * same reason, and cites the incident it cost (int #4781, traycer#892).
    */
-  private lastRetryableCloseFingerprint: string | null = null;
+  private lastRetryableCloseLine: string | null = null;
   /**
    * Bounds the rare "valid-but-rejected" loop: AuthnV3 keeps accepting the
    * bearer (revalidation returns "rotated") yet the host keeps rejecting the
@@ -3352,34 +3351,53 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     }
 
     const theirManifest = ackParse.data.manifest;
+    const myOffer = buildStreamManifest(
+      this.config.registry,
+      CLIENT_SERVED_STREAM_MAJORS,
+    );
     const selectedManifest = selectConnectionManifestForPeer(
       this.config.registry,
-      buildStreamManifest(this.config.registry, CLIENT_SERVED_STREAM_MAJORS),
+      myOffer,
       theirManifest,
     );
     const requiredVersion = this.config.requiredSchemaVersion;
     const theirVersion = theirManifest[this.config.method];
-    const pinnedVersionSupported =
-      requiredVersion === null ||
-      (theirVersion !== undefined &&
-        theirVersion.major === requiredVersion.major &&
-        theirVersion.minor >= requiredVersion.minor);
-    const compat = pinnedVersionSupported
-      ? checkStreamMethodCompatibility(
+    const explicitState =
+      this.config.method === "epic.state.subscribe" && requiredVersion !== null;
+    const stateLine = explicitState
+      ? selectStateSubscribeLine(
           this.config.registry,
-          selectedManifest,
-          theirManifest,
-          "client",
-          this.config.method,
+          myOffer[this.config.method],
+          theirVersion,
+          requiredVersion,
         )
-      : {
-          ok: false as const,
-          details: incompatiblePinnedStreamDetails(
-            this.config.method,
-            requiredVersion,
-            theirVersion,
-          ),
-        };
+      : null;
+    const pinnedVersionSupported = explicitState
+      ? stateLine !== null
+      : requiredVersion === null ||
+        (theirVersion !== undefined &&
+          theirVersion.major === requiredVersion.major &&
+          theirVersion.minor >= requiredVersion.minor);
+    const ordinaryCompatibility = checkStreamMethodCompatibility(
+      this.config.registry,
+      selectedManifest,
+      theirManifest,
+      "client",
+      this.config.method,
+    );
+    const compat =
+      stateLine !== null
+        ? { ok: true as const }
+        : pinnedVersionSupported || requiredVersion === null
+          ? ordinaryCompatibility
+          : {
+              ok: false as const,
+              details: incompatiblePinnedStreamDetails(
+                this.config.method,
+                requiredVersion,
+                theirVersion,
+              ),
+            };
 
     const socket = this.activeSocket;
     if (socket === null) {
@@ -3402,14 +3420,17 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.config.onManifest(
         theirManifest,
         this.config.method,
-        "unsupported",
+        explicitState && ordinaryCompatibility.ok ? "supported" : "unsupported",
         this.openFrameHostId,
         this.socketOwner,
         this.socketEndpointUrl,
       );
+      const details = explicitState
+        ? { ...compat.details, code: STATE_STREAM_VERSION_UNAVAILABLE }
+        : compat.details;
       const terminalFrame: ClientStreamFatalErrorFrame = {
         kind: "fatalError",
-        details: compat.details,
+        details,
       };
       this.sendControlText(socket, terminalFrame);
       if (!this.disposeSession()) {
@@ -3419,19 +3440,24 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.teardownSocket(1000, "mirror-incompatible");
       this.transitionTo(
         "closed",
-        { kind: "fatalError", details: compat.details, signInVerdict: null },
+        { kind: "fatalError", details, signInVerdict: null },
         null,
       );
       return;
     }
 
+    if (this.config.claimDeclaration?.() === false) {
+      this.goTerminal(stateStreamNeedsSelection(), null);
+      return;
+    }
     // The version is decided BEFORE the params are read, so a method served on
     // more than one major can shape its open request for the one that was
     // negotiated. `prepareStreamSubscribeRequest` re-derives the same answer
     // from the same pair, so the payload can never be declared at a version
     // its provider was not told about.
-    const myCanonical = selectedManifest[this.config.method];
-    const theirCanonical = theirManifest[this.config.method];
+    const myCanonical =
+      stateLine?.client ?? selectedManifest[this.config.method];
+    const theirCanonical = stateLine?.host ?? theirManifest[this.config.method];
     const prepared = prepareStreamSubscribeRequest(
       this.config.registry,
       this.config.method,
@@ -3475,6 +3501,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         }
         this.openFrameCloudAuthorized = current;
       }
+    }
+    if (this.config.declarationStillAuthorized?.() === false) {
+      this.goTerminal(stateStreamNeedsSelection(), null);
+      return;
     }
     if (!this.sendControlText(socket, subscribeFrame)) {
       this.onSendFailure(socket);
@@ -3995,17 +4025,16 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       // closed - so a consumer that counts failed attempts can name the host's
       // code. Before they did, a host that retries forever (a shipped 1.2.0
       // host refusing a chat store written by 1.3, once per reconnect) was
-      // silent everywhere: the tile spun, and no log named the host's reason.
+      // silent everywhere: the tile spun, and no log named the host's code.
       // This line is still what support has to go on where no tile is
-      // watching.
-      const retryableClose = describeRetryableClose({
-        method: this.config.method,
-        code: details.code,
-        reason: details.reason,
-      });
-      if (retryableClose.fingerprint !== this.lastRetryableCloseFingerprint) {
-        this.lastRetryableCloseFingerprint = retryableClose.fingerprint;
-        console.warn(retryableClose.line);
+      // watching. The reason is the host's text, so only its length is logged.
+      const line =
+        `[stream] host closed the stream as retryable; reconnecting ` +
+        `(method=${this.config.method}, code=${remoteCodeForLog(details.code)}, ` +
+        `reasonChars=${details.reason.length})`;
+      if (line !== this.lastRetryableCloseLine) {
+        this.lastRetryableCloseLine = line;
+        console.warn(line);
       }
       this.teardownSocket(1000, "host-retryable");
       this.dropAndReconnect(finalStop ? null : details);
@@ -4874,7 +4903,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // The retryable-close suppression rides the same proof, for the same
     // reason. This is the half that covers a QUIET stream, which has no frame
     // to prove itself with; `emitServerFrame` clears it for every other.
-    this.lastRetryableCloseFingerprint = null;
+    this.lastRetryableCloseLine = null;
   }
 
   /**
@@ -5133,7 +5162,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // auth-loop bound above - that one needs a `snapshot` because it is a
     // give-up BOUND that an `earlyMeta` loop could otherwise evade, where this
     // is only a log gate whose failure mode is one extra line.
-    this.lastRetryableCloseFingerprint = null;
+    this.lastRetryableCloseLine = null;
     const handler = this.serverFrameHandler;
     if (handler === null) {
       return;
@@ -5243,7 +5272,12 @@ export function prepareStreamSubscribeRequest(
   };
 }
 
-import { selectStreamSubscribeVersion } from "@traycer/protocol/host-transport/remote/stream-codec";
+import {
+  selectStateSubscribeLine,
+  selectStreamSubscribeVersion,
+  STATE_STREAM_VERSION_UNAVAILABLE,
+  stateStreamNeedsSelection,
+} from "@traycer/protocol/host-transport/remote/stream-codec";
 export { selectStreamSubscribeVersion };
 
 type SessionPhase = "idle" | "dialing" | "awaitingOpenAck" | "subscribed";

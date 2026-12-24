@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => ({
   openTile: vi.fn<(intent: TileOpenIntent) => NestedFocusTarget | null>(),
   routeNotification: vi.fn<(navigate: unknown, target: unknown) => boolean>(),
   destroyMutate: vi.fn<(variables: undefined, options: object) => void>(),
+  patchMutate: vi.fn<(variables: object, options: object) => void>(),
   batch: {
     isPending: false,
     mutate: vi.fn<
@@ -103,7 +104,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-keep-mutation", () => ({
   useSandboxKeep: () => ({ isPending: false, mutate: vi.fn() }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-patch-mutation", () => ({
-  useSandboxPatch: () => ({ isPending: false, mutate: vi.fn() }),
+  useSandboxPatch: () => ({ isPending: false, mutate: mocks.patchMutate }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-destroy-batch-mutation", () => ({
   useSandboxDestroyBatch: () => mocks.batch,
@@ -167,6 +168,13 @@ function render(element: ReactElement) {
   });
 }
 
+function pickRestingNever(): void {
+  fireEvent.click(
+    screen.getByRole("combobox", { name: "Destroy when asleep for unit" }),
+  );
+  fireEvent.click(screen.getByRole("option", { name: "never" }));
+}
+
 function sessionsLine(): string {
   return screen.getByTestId("sandbox-confirm-sessions-line").textContent;
 }
@@ -181,6 +189,7 @@ describe("sandbox confirm dialogs", () => {
     mocks.openTile.mockReset();
     mocks.routeNotification.mockReset();
     mocks.destroyMutate.mockReset();
+    mocks.patchMutate.mockReset();
     mocks.batch.mutate.mockReset();
     mocks.batch.mutateAsync.mockReset();
   });
@@ -290,8 +299,15 @@ describe("sandbox confirm dialogs", () => {
         },
         canvasByTabId: {
           "tab-1": {
-            root: null,
-            activePaneId: null,
+            root: {
+              kind: "pane",
+              id: "pane-1",
+              tabInstanceIds: ["inst-1"],
+              activeTabId: "inst-1",
+              previewTabId: null,
+              activationHistory: ["inst-1"],
+            },
+            activePaneId: "pane-1",
             sizesByGroupId: {},
             tilesByInstanceId: {
               "inst-1": {
@@ -450,7 +466,7 @@ describe("sandbox confirm dialogs", () => {
         expect(onOpenChange).toHaveBeenCalledWith(false);
       });
 
-      it("opens the tile of a terminal that has one, and lists one without a tile as plain text", () => {
+      it("routes to the tile of a terminal that has one, and lists one without a tile as plain text", () => {
         openTerminal("make watch", SANDBOX.hostId);
         mocks.report = liveSessionReport(
           {
@@ -482,11 +498,37 @@ describe("sandbox confirm dialogs", () => {
           within(list).getByRole("button", { name: "make watch" }),
         );
 
-        expect(mocks.openTile).toHaveBeenCalledTimes(1);
-        expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
-          node: { type: "terminal", id: "term-1" },
-          target: { epicId: "epic-1" },
+        expect(mocks.routeNotification).toHaveBeenCalledTimes(1);
+        expect(mocks.routeNotification.mock.calls[0]?.[1]).toEqual({
+          kind: "terminal",
+          epicId: "epic-1",
+          terminalId: "term-1",
+          tabId: "tab-1",
+          paneId: "pane-1",
+          tileInstanceId: "inst-1",
         });
+      });
+
+      it("links no terminal to a tile on another host", () => {
+        openTerminal("make watch", "other-host");
+        mocks.report = liveSessionReport(
+          {
+            agents: [],
+            terminals: [
+              terminalSessionFixture({
+                sessionId: "term-1",
+                taskId: "epic-1",
+                name: "make watch",
+              }),
+            ],
+          },
+          false,
+        );
+        renderSuspend();
+
+        const list = screen.getByTestId("known-host-sessions");
+        expect(within(list).getByText("make watch")).toBeDefined();
+        expect(within(list).queryByRole("button")).toBeNull();
       });
 
       it("falls back to what this window knows when the report is not live", () => {
@@ -998,12 +1040,10 @@ describe("sandbox confirm dialogs", () => {
         />,
       );
       expect(
-        screen.getByText(
-          "Destroy after suspended or stopped for (empty: never)",
-        ),
+        screen.getByRole("textbox", { name: "Suspend when idle for" }),
       ).toBeDefined();
       fireEvent.change(
-        screen.getByTestId("sandbox-idle-settings-resting-value"),
+        screen.getByRole("textbox", { name: "Destroy when asleep for" }),
         { target: { value: "2" } },
       );
 
@@ -1042,7 +1082,31 @@ describe("sandbox confirm dialogs", () => {
     });
   });
 
-  it("previews an idle period of Never as three whole sentences", () => {
+  it("previews an idle period of Never as three whole sentences and saves it as 0", () => {
+    render(
+      <SandboxIdleSettingsDialog
+        sandbox={sandboxSummaryFixture({
+          displayName: NAME,
+          idleMinutes: 30,
+          destroyAfterRestingMinutes: 10_080,
+        })}
+        open
+        onOpenChange={vi.fn()}
+      />,
+    );
+    pickRestingNever();
+    expect(
+      screen.getByTestId("sandbox-idle-settings-preview").textContent,
+    ).toBe(
+      "Kept until you destroy it. Never applies to idle cleanup. Out-of-credit sandboxes are deleted after 30 days.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(mocks.patchMutate.mock.calls.map(([request]) => request)).toEqual([
+      { displayName: null, idleMinutes: 30, destroyAfterRestingMinutes: 0 },
+    ]);
+  });
+
+  it("refuses an emptied resting number with a time unit at its field, sending nothing", () => {
     render(
       <SandboxIdleSettingsDialog
         sandbox={sandboxSummaryFixture({
@@ -1053,17 +1117,24 @@ describe("sandbox confirm dialogs", () => {
         onOpenChange={vi.fn()}
       />,
     );
-    fireEvent.change(
-      screen.getByTestId("sandbox-idle-settings-resting-value"),
-      {
-        target: { value: "" },
-      },
-    );
+    const resting = screen.getByRole("textbox", {
+      name: "Destroy when asleep for",
+    });
+    fireEvent.change(resting, { target: { value: "" } });
+
+    expect(screen.getByRole("alert").textContent).toBe("Enter a whole number.");
     expect(
-      screen.getByTestId("sandbox-idle-settings-preview").textContent,
-    ).toBe(
-      "Kept until you destroy it. Never applies to idle cleanup. Out-of-credit sandboxes are deleted after 30 days.",
+      screen.getByRole("textbox", {
+        name: "Destroy when asleep for",
+        description: "Enter a whole number.",
+      }),
+    ).toBe(resting);
+    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
+      "disabled",
+      true,
     );
+    fireEvent.submit(resting);
+    expect(mocks.patchMutate).not.toHaveBeenCalled();
   });
 
   it("gives a withdrawn row's idle settings form no resting preview at all, even once the resting value is changed", () => {
@@ -1078,12 +1149,7 @@ describe("sandbox confirm dialogs", () => {
         onOpenChange={vi.fn()}
       />,
     );
-    fireEvent.change(
-      screen.getByTestId("sandbox-idle-settings-resting-value"),
-      {
-        target: { value: "" },
-      },
-    );
+    pickRestingNever();
     expect(screen.queryByTestId("sandbox-idle-settings-preview")).toBeNull();
   });
 

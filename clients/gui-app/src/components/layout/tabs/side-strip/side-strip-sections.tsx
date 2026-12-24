@@ -315,6 +315,7 @@ function StripPromptRow(props: {
   return (
     <button
       type="button"
+      data-sidebar-pick=""
       data-testid="strip-needs-you-prompt"
       data-notification-id={entry.item.row.feedId}
       data-needs-you-reason={entry.item.reason}

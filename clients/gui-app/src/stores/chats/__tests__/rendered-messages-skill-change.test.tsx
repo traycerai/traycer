@@ -106,7 +106,7 @@ describe("a skill change, projected from the host's block", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     }).flatMap((row) => row.units.map((unit) => unit.text));
 
     expect(findText.join("\n")).toContain("release-notes");

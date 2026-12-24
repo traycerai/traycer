@@ -1003,7 +1003,12 @@ function CourierTextItem({
         more={[copyText]}
         react={<CourierSendReactPicker blockId={segment.id} />}
         edit={null}
-        anchor={{ messageId: segment.id, at, text: segment.markdown }}
+        anchor={{
+          messageId: segment.id,
+          at,
+          text: segment.markdown,
+          from: "bot",
+        }}
         rowId={liftedFrom === null ? messageId : null}
         quoted={{ kind: "block", blockId: segment.id }}
         details={

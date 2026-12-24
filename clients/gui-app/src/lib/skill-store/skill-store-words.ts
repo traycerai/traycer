@@ -1,13 +1,15 @@
 import { toast } from "sonner";
 import {
   isNewSkill,
+  isRestore,
   skillName,
   type Author,
   type ListedSkill,
   type SkillInUse,
-  type SkillMode,
+  type SkillNotRaised,
   type SkillOwner,
   type SkillPlace,
+  type SkillSetting,
   type SkillSource,
   type WaitingChange,
 } from "./skill-store-answers";
@@ -23,18 +25,25 @@ export function sayChangedWhileLooking(): void {
   });
 }
 
-/** The frozen lock's tooltip, on a row. */
-export const FROZEN_LOCK_TOOLTIP = "Frozen. Agents can't change it.";
+/** What Frozen does. `source` is the repository whose updates the skill can take, which stop as well. */
+export function frozenDescription(source: SkillSource | null): string {
+  return source === null
+    ? "Agents can't change it."
+    : `Agents can't change it, and no update from ${source.label} arrives.`;
+}
 
-/** What the page calls each mode: the one place that names them. */
-export function skillModeLabel(
-  mode: SkillMode,
-  source: SkillSource | null,
-): string {
-  switch (mode) {
+/** The lock on a frozen skill's row, on hover. */
+export function frozenLockTooltip(source: SkillSource | null): string {
+  return `Frozen. ${frozenDescription(source)}`;
+}
+
+/** What the page calls each setting: the one place that names them. */
+export function skillModeLabel(setting: SkillSetting): string {
+  switch (setting) {
     case "auto_update":
-      // A skill with no repository to follow keeps what it has, as Supervised does.
-      return source === null ? "Supervised" : `Follows ${source.label}`;
+      return "Auto-update";
+    case "auto_update_proposing":
+      return "Auto-update, agents propose";
     case "self_evolving":
       return "Self-evolving";
     case "supervised":
@@ -44,50 +53,108 @@ export function skillModeLabel(
   }
 }
 
+/** Why a skill cannot be set to Self-evolving while a removal, or several changes, wait on it. */
+export const DECIDE_FIRST = "Decide on what waits first.";
+
+/** The dot beside a skill in the list. */
+export const A_CHANGE_IS_WAITING = "A change is waiting.";
+
+/** A skill's name that another skill in the environment has, in Add skill. */
+export const NAME_ALREADY_HERE = "Already here. Rename it in the file.";
+
+/** Why the pull request for the skill `name`, added by hand, was not opened. */
+export function whyNotRaised(
+  { repository, problem }: SkillNotRaised,
+  name: string,
+): string {
+  switch (problem.kind) {
+    case "github":
+      return `GitHub didn't take the pull request: ${problem.cause}.`;
+    case "no_write_access":
+      return `Traycer can't write to ${repository}.`;
+    case "changed_there":
+      return `Someone else changed ${problem.file} in pull request #${String(problem.number)}. Change it there.`;
+    case "file_refused":
+      return `A pull request can't change ${problem.file}. Remove it from the skill.`;
+    case "name_taken":
+      return problem.in === "environment"
+        ? NAME_ALREADY_HERE
+        : `${repository} already has a skill named ${name}. Rename it in the file.`;
+    case "already_proposed":
+      return `Your pull request #${String(problem.number)} in ${repository} already adds ${name}. Change it there.`;
+    case "already_merged":
+      return `Your pull request #${String(problem.number)} was merged. ${name} will be here soon.`;
+    case "busy":
+      return `A pull request for ${name} is being opened. Try again in a moment.`;
+  }
+}
+
 /** Shown in a review dialog footer when the person is not the reviewer. */
 export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
 
 /**
- * Who asked for or made something: the repository whose text it is, else the
- * agent whose call made it (its bot's, for something saved before agents were
- * recorded), or the person. An agent's name does not arrive when the person
- * cannot open its chat, nor a person's when they have no display name or an
- * erased account.
+ * Whom an agent's change is shown as. People know their bots and tasks, not
+ * the threads and workers a bot starts, so it is the bot that made it or the
+ * one above the agent that did, and the agent's task where no bot is known.
+ * The name is null for one this person cannot open.
  */
-export function authorName(author: Author): string {
-  if (author.source !== null) return author.source;
-  if (author.agent !== null) return author.agent.name ?? "A bot";
-  if (author.bot !== null) return author.bot.name ?? "A bot";
-  return author.person ?? "Someone";
+export type AgentShown =
+  | ({ readonly kind: "bot" } & NonNullable<Author["bot"]>)
+  | {
+      readonly kind: "task";
+      readonly taskId: string;
+      readonly name: string | null;
+    };
+
+/** Null for a person's own change and a repository's. */
+export function agentShown({ bot, agent }: Author): AgentShown | null {
+  if (bot !== null) return { kind: "bot", ...bot };
+  return agent === null
+    ? null
+    : { kind: "task", taskId: agent.taskId, name: agent.taskName };
 }
 
-/** An agent made it, so its name carries the bot mark. */
-export function authorIsAgent(author: Author): boolean {
-  return author.agent !== null || author.bot !== null;
+/**
+ * Who asked for or made something: the repository whose text it is, else the
+ * bot or task an agent's change is shown as, or the person. A person's name
+ * does not arrive when they have no display name or an erased account.
+ */
+export function authorName(author: Author): string {
+  return givenName(author) ?? nameless(author);
+}
+
+/** The same after other words, as in "Proposed by a bot". */
+export function authorNameInLine(author: Author): string {
+  return givenName(author) ?? nameless(author).toLowerCase();
+}
+
+function givenName(author: Author): string | null {
+  if (author.source !== null) return author.source;
+  const agent = agentShown(author);
+  return agent === null ? author.person : agent.name;
+}
+
+const NAMELESS = { bot: "A bot", task: "A task", person: "Someone" } as const;
+
+function nameless(author: Author): string {
+  return NAMELESS[agentShown(author)?.kind ?? "person"];
 }
 
 /**
  * Where the author works, as the line after their name says it: a bot's task,
- * a worker's bot and task, a chat the person cannot open, or a deleted
- * account. Null where the name says it all: a person, a repository, or a bot
- * saved before agents were recorded.
+ * a chat the person cannot open, or a deleted account. Null where the name
+ * says it all: a person, a repository, a task, or a bot whose task the person
+ * cannot open or that saved before agents were recorded.
  */
 export function authorWhere(author: Author): string | null {
-  const { agent } = author;
-  if (agent !== null) {
-    if (agent.name === null) return "In a chat you can't open.";
-    if (agent.kind === "worker") {
-      const worker = `${agent.botName ?? "A bot"}'s worker`;
-      return agent.taskName === null
-        ? `${worker}.`
-        : `${worker}, in ${agent.taskName}.`;
-    }
-    return agent.taskName === null ? null : `In ${agent.taskName}.`;
-  }
-  if (author.bot !== null)
-    return author.bot.name === null ? "In a chat you can't open." : null;
-  if (author.source !== null || author.person !== null) return null;
-  return "A deleted account.";
+  const shown = agentShown(author);
+  if (shown === null)
+    return author.source === null && author.person === null
+      ? "A deleted account."
+      : null;
+  const task = author.agent?.taskName ?? null;
+  if (shown.kind === "bot" && task !== null) return `In ${task}.`;
+  return shown.name === null ? "In a chat you can't open." : null;
 }
 
 /**
@@ -95,7 +162,7 @@ export function authorWhere(author: Author): string | null {
  * with the one task or bot it applies to when it applies to only one.
  */
 interface RequestWords {
-  /** New skill, Change, Where it applies, Removal, or a repository's Update. */
+  /** New skill, Change, Where it applies, Removal, Restore, or a repository's Update. */
   readonly action: string;
   /**
    * Who asked, then "in <task>" or "for <bot>": "Release bot · for Docs bot".
@@ -126,6 +193,7 @@ function requestAction(skill: ListedSkill, change: WaitingChange): string {
   if (sourceUpdateName(change) !== null) return "Update";
   if (isNewSkill(skill)) return "New skill";
   if (change.gone) return "Removal";
+  if (isRestore(skill, change)) return "Restore";
   // Where it applies only when that is all it changes: a change of both, or
   // of neither, reads as a Change.
   return change.changes.places && !change.changes.text
@@ -186,6 +254,7 @@ function waitingRowPromptKind(
   if (source !== null) return `update from ${source}`;
   if (isNewSkill(skill)) return "new skill";
   if (change.gone) return "removal";
+  if (isRestore(skill, change)) return "restore";
   return change.changes.places && !change.changes.text
     ? "where it applies"
     : "change";
@@ -206,15 +275,16 @@ export function competingChangePhrase(
 ): string {
   const source = sourceUpdateName(change);
   if (source !== null) return `${possessive(source)} update`;
-  const who = possessive(authorName(change.by));
+  const who = possessive(authorNameInLine(change.by));
   if (isNewSkill(skill)) return `${who} new skill`;
   if (change.gone) return `${who} removal`;
+  if (isRestore(skill, change)) return `${who} restore`;
   return `${who} change`;
 }
 
-/** Tooltip when `Review with an agent` / `Merge with an agent` is disabled because no personal computer is online. */
-export const NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW =
-  "Connect one of your own computers to review with an agent.";
+/** Tooltip when `Review with an agent` / `Merge with an agent` is disabled because none of the person's own hosts is online. */
+export const NO_OWN_HOST_FOR_AGENT_REVIEW =
+  "Connect one of your own hosts to review with an agent.";
 
 /** Approved prefill for `Review with an agent` across the whole waiting list. */
 export function reviewAllWaitingPrompt(environmentName: string): string {
@@ -260,7 +330,12 @@ export function reachWords(
       text: "Everywhere",
       tooltip: `Every agent in ${environment}, and in each member's Personal.`,
     };
-  if (reachesWholeEnvironment(places))
+  if (
+    places.some(
+      (place) =>
+        place.kind === "environment" || place.kind === "all_environments",
+    )
+  )
     return {
       text: `All of ${environment}`,
       tooltip: `Every agent in ${environment}.`,
@@ -274,17 +349,6 @@ export function reachWords(
     text: only.length > 1 ? `${first} +${String(only.length - 1)}` : first,
     tooltip: only.map(usedOnlyIn).join(" "),
   };
-}
-
-/** The skill reaches every agent of its own environment and no further: its chip reads "All of …". */
-export function reachesWholeEnvironment(places: SkillInUse["places"]): boolean {
-  return (
-    !places.some((place) => place.kind === "all_users") &&
-    places.some(
-      (place) =>
-        place.kind === "environment" || place.kind === "all_environments",
-    )
-  );
 }
 
 /** A place that gives a skill to one task or one bot, not to a whole environment. */

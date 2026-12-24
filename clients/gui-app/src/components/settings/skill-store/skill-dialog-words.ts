@@ -1,12 +1,22 @@
-import type {
-  ListedSkillSource,
-  SkillDerivation,
-  SkillMode,
-  SkillSource,
-  SkillWithCopy,
-  WaitingChange,
+import {
+  isNewSkill,
+  isRestore,
+  type ListedSkill,
+  type ListedSkillSource,
+  type SkillDerivation,
+  type SkillMode,
+  type SkillOwner,
+  type SkillSetting,
+  type SkillSource,
+  type SkillWithCopy,
+  type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
-import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
+import {
+  authorNameInLine,
+  DECIDE_FIRST,
+  frozenDescription,
+  sourceUpdateName,
+} from "@/lib/skill-store/skill-store-words";
 
 /**
  * The sentences the skill and review dialogs build from values. Several were
@@ -24,6 +34,15 @@ export const HISTORY_DIFF_HEADINGS: DiffHeadings = {
 export const REVIEW_DIFF_HEADINGS: DiffHeadings = {
   before: "Now",
   after: "Proposed",
+};
+
+/**
+ * A change an admin declined, beside the version it was decided against, which
+ * another change accepted at once may have replaced.
+ */
+export const DECLINED_DIFF_HEADINGS: DiffHeadings = {
+  before: "Before",
+  after: "Declined",
 };
 
 /**
@@ -52,41 +71,46 @@ export function notASkillLine(label: string): string {
   return `${label} is not a skill. It needs a SKILL.md with a name and a description.`;
 }
 
-/** Beside the name Add skill read, when the environment already has a skill of that name. */
-export const NAME_ALREADY_HERE = "Already here. Rename it in the file.";
-
-/** In the same place, for a name only Traycer's skills may have. */
+/** Beside the name Add skill read, for a name only Traycer's skills may have. */
 export const NAME_IS_TRAYCERS =
   "Names that start with traycer- are Traycer's. Rename it in the file.";
 
-/** The setting's tooltip for a member, who cannot change it. */
+/** The tooltip on what a member sees and only an admin changes. */
 export const LOCK_TOOLTIP_MEMBER = "Only admins change this.";
 
-export interface SkillModeOption {
-  readonly mode: SkillMode;
-  readonly label: string;
+/** The tooltip on what a viewer sees and every other member changes. */
+export const LOCK_TOOLTIP_VIEWER = "Only admins and editors change this.";
+
+/** One choice of a skill's dropdown, and the line under its name: what it means, or why it is off. */
+export interface SkillSettingOption<Setting extends SkillSetting> {
+  readonly setting: Setting;
   readonly description: string;
+  readonly off: boolean;
 }
 
+function option<Setting extends SkillSetting>(
+  setting: Setting,
+  description: string,
+): SkillSettingOption<Setting> {
+  return { setting, description, off: false };
+}
+
+const AGENTS_AT_ONCE = "Agents change it at once.";
+
 /**
- * The dropdown options for a skill's setting: following its source is one only
- * when the skill was imported from a branch, whose updates it can take.
+ * What a skill made here or imported can be set to: Auto-update only when it
+ * was imported from a branch, whose updates it can take.
  */
 export function skillModeOptions(
   source: SkillSource | null,
   personal: boolean,
-): readonly SkillModeOption[] {
+): readonly SkillSettingOption<SkillMode>[] {
   const acceptor = personal ? "you accept" : "an admin accepts";
-  const option = (mode: SkillMode, description: string): SkillModeOption => ({
-    mode,
-    label: skillModeLabel(mode, source),
-    description,
-  });
   if (source === null)
     return [
-      option("self_evolving", "Agents change it at once."),
+      option("self_evolving", AGENTS_AT_ONCE),
       option("supervised", `Nothing changes until ${acceptor} it.`),
-      option("frozen", "Agents can't change it."),
+      option("frozen", frozenDescription(source)),
     ];
   const waiter = personal ? "you" : "an admin";
   return [
@@ -95,35 +119,116 @@ export function skillModeOptions(
       `Always the repository's version. An agent's change waits for ${waiter}.`,
     ),
     option(
-      "self_evolving",
-      `Agents change it at once. An update from ${source.label} waits for ${waiter}.`,
-    ),
-    option(
       "supervised",
       `Nothing changes until ${acceptor} it, an update from ${source.label} included.`,
     ),
     option(
-      "frozen",
-      `Agents can't change it, and no update from ${source.label} arrives.`,
+      "self_evolving",
+      `${AGENTS_AT_ONCE} An update from ${source.label} waits for ${waiter}.`,
     ),
+    option("frozen", frozenDescription(source)),
   ];
 }
 
-/** Confirmation dialog when switching a Customized skill back to its source. */
-export function followAgainTitle(source: SkillSource): string {
-  return `Follow ${source.label} again?`;
+const FOLLOWED_AUTO_UPDATE = option(
+  "auto_update",
+  "Agents can't change it here.",
+);
+
+const FOLLOWED_PROPOSING = option(
+  "auto_update_proposing",
+  "An agent's change becomes a pull request.",
+);
+
+/** What a skill that a followed repository adds can start on. */
+export const NEW_FOLLOWED_SKILL_OPTIONS = [
+  FOLLOWED_AUTO_UPDATE,
+  FOLLOWED_PROPOSING,
+];
+
+/**
+ * The same with what waits on the skill. Self-evolving puts a change that
+ * waits alone in use, and leaves a repository's update waiting. It is off
+ * while there is something to decide first: a removal, or several at once.
+ * The change is named before the repository's update, or it would read as it.
+ */
+export function whileWaiting(
+  options: readonly SkillSettingOption<SkillMode>[],
+  waiting: readonly WaitingChange[],
+): readonly SkillSettingOption<SkillMode>[] {
+  const change = waiting.at(0);
+  if (change === undefined) return options;
+  const off = waiting.length > 1 || change.gone;
+  if (!off && sourceUpdateName(change) !== null) return options;
+  return options.map((each) =>
+    each.setting === "self_evolving"
+      ? {
+          ...each,
+          off,
+          description: off
+            ? DECIDE_FIRST
+            : each.description.replace(
+                AGENTS_AT_ONCE,
+                `${AGENTS_AT_ONCE} The change that waits is then in use.`,
+              ),
+        }
+      : each,
+  );
 }
 
-export function followAgainDescription(
+/**
+ * The same for a skill on Self-evolving, where a change is in use while it
+ * waits: every other setting takes it out of use until it is accepted. A
+ * team's skill says where that is when the team itself keeps its text.
+ */
+export function whileInUse(
+  options: readonly SkillSettingOption<SkillMode>[],
+  waiting: readonly WaitingChange[],
+  owner: SkillOwner,
+): readonly SkillSettingOption<SkillMode>[] {
+  const inUse = waiting.filter((change) => sourceUpdateName(change) === null);
+  if (inUse.length === 0) return options;
+  const onlyMembers =
+    owner.kind === "team" &&
+    inUse.every(({ environment }) => environment.kind === "user");
+  const then =
+    inUse.length === 1
+      ? `The change in use${onlyMembers ? " in a member's Personal" : ""} then stops and waits.`
+      : `The changes in use${onlyMembers ? " in members' Personal" : ""} then stop and wait.`;
+  return options.map((each) =>
+    each.setting === "self_evolving"
+      ? each
+      : { ...each, description: `${each.description} ${then}` },
+  );
+}
+
+/**
+ * What a followed skill, whose text is changed in its repository, can be set
+ * to. `offersProposing`: Traycer may raise pull requests there, or the skill
+ * already has that setting, which stays in the list it is chosen from.
+ */
+export function followedSkillOptions(
+  source: SkillSource,
+  offersProposing: boolean,
+): readonly SkillSettingOption<SkillSetting>[] {
+  return [
+    FOLLOWED_AUTO_UPDATE,
+    ...(offersProposing ? [FOLLOWED_PROPOSING] : []),
+    option("frozen", frozenDescription(source)),
+  ];
+}
+
+/** The question before Auto-update replaces the edits made here to an imported skill. */
+export function takeAgainTitle(source: SkillSource): string {
+  return `Take ${source.label}'s version again?`;
+}
+
+export function takeAgainDescription(
   source: SkillSource,
   personal: boolean,
 ): string {
   const edits = personal ? "your edits" : "your team's edits";
   return `Agents will use the latest version from ${source.label}, replacing ${edits}. Your earlier version stays in History if you want to restore it.`;
-}
-
-export function followAgainAction(source: SkillSource): string {
-  return `Follow ${source.label}`;
 }
 
 /** Confirmation dialog when restoring a changed version from History onto a skill that takes its source's updates. */
@@ -215,21 +320,48 @@ export function removeTitle(name: string): string {
 export const REMOVE_DESCRIPTION =
   "Agents stop using it. It stays under Deleted.";
 
-/** Remove's sentence for a member on a skill that holds changes, whose removal waits. */
-export const REMOVAL_WAITS = "Sends the removal to an admin for approval.";
+/** What Remove asks, and the line under it; null where nothing said of the removal would come true. */
+export interface RemovalQuestion {
+  readonly title: string;
+  readonly description: string | null;
+}
 
 /**
- * What Remove will do, from the skill as the row shows it: a member's removal
- * of a skill that holds changes waits whole, and one of an Everywhere skill
- * stops here and waits for the rest. The notice afterwards says what the store did.
+ * What Remove asks, from the skill as the row shows it: a member's removal of
+ * a skill that holds changes waits whole, and one of an Everywhere skill stops
+ * here and waits for the rest. The notice afterwards says what the store did.
+ *
+ * `team`: whose the skill is, when it is asked in Personal; null where the
+ * skill is the page's own. A team's skill reaches Personal only as one that
+ * applies Everywhere, so an admin takes it from everyone in the team. The
+ * store refuses a `viewer` of the team.
  */
-export function removeDescription(skill: SkillWithCopy): string {
-  if (!skill.reviewer) {
-    if (skill.mode !== "self_evolving") return REMOVAL_WAITS;
-    if (skill.inUse.places.some((place) => place.kind === "all_users"))
-      return "Stops on these computers. An admin decides for the rest.";
-  }
-  return REMOVE_DESCRIPTION;
+export function removalQuestion(
+  skill: SkillWithCopy,
+  team: string | null,
+  viewer: boolean,
+): RemovalQuestion {
+  const title = removeTitle(skill.inUse.name);
+  if (viewer) return { title, description: null };
+  if (skill.reviewer)
+    return team === null
+      ? { title, description: REMOVE_DESCRIPTION }
+      : {
+          title: `Remove ${skill.inUse.name} from ${team}?`,
+          description: `Agents stop using it for everyone in ${team}. It stays under Deleted in ${team}.`,
+        };
+  const ofTeam = team === null ? "" : ` of ${team}`;
+  if (skill.mode !== "self_evolving")
+    return {
+      title,
+      description: `Sends the removal to an admin${ofTeam} for approval.`,
+    };
+  return {
+    title,
+    description: skill.inUse.places.some((place) => place.kind === "all_users")
+      ? `Stops on these computers. An admin${ofTeam} decides for the rest.`
+      : REMOVE_DESCRIPTION,
+  };
 }
 
 /** The line under a removed skill's name, opened from a chat's card. */
@@ -238,16 +370,29 @@ export function removedLine(who: string, age: string): string {
 }
 
 /**
- * A removal and a restore, each an entry of History's own: the entry's line,
- * and what History says of it in place of a comparison.
+ * A removal and a restore, each an entry of History's own: the word its line
+ * begins with, and what History says of it on top of the comparison.
  */
 export const HISTORY_EVENTS = {
   removed: {
-    reason: "Removed",
+    word: "Removed",
     said: "Removed. Agents stopped using it, and it went under Deleted.",
   },
-  restored: { reason: "Restored", said: "Brought back from Deleted." },
+  restored: { word: "Restored", said: "Brought back from Deleted." },
 } as const;
+
+/**
+ * A removal's or a restore's line in History: which it was, then the reason
+ * given for it. The app's own reason, and a repository's, already begin with
+ * the word.
+ */
+export function historyEventLine(
+  event: keyof typeof HISTORY_EVENTS,
+  reason: string,
+): string {
+  const { word } = HISTORY_EVENTS[event];
+  return reason.startsWith(word) ? reason : `${word}. ${reason}`;
+}
 
 export function waitingLine(who: string, removes: boolean): string {
   return removes
@@ -255,8 +400,18 @@ export function waitingLine(who: string, removes: boolean): string {
     : `${who} wants to change this.`;
 }
 
-export function changeFrom(who: string, newSkill: boolean): string {
-  return newSkill ? `New skill from ${who}` : `Change from ${who}`;
+/** A pull request still open on a followed skill. */
+export function pullRequestLine(who: string, number: number): string {
+  return `${who} proposed a change in pull request #${String(number)}.`;
+}
+
+/** A review's title line: what is asked, and by whom. */
+export function changeFrom(skill: ListedSkill, change: WaitingChange): string {
+  const who = authorNameInLine(change.by);
+  if (isNewSkill(skill)) return `New skill from ${who}`;
+  if (change.gone) return `Removal from ${who}`;
+  if (isRestore(skill, change)) return `Restore from ${who}`;
+  return `Change from ${who}`;
 }
 
 /** The review of a new skill: where it would apply, and the mode it has once accepted. */

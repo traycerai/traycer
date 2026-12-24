@@ -1,5 +1,4 @@
 import { answerRow } from "@/components/chat/__tests__/request-answer-fixtures";
-import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import {
   questionInput,
   settlement,
@@ -51,6 +50,8 @@ import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/
 import { makeMessage } from "./chat-message-fixtures";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
+import { markCourierExchange } from "@/components/courier/courier-bot-exchanges";
+import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import {
   persistedCompaction,
@@ -104,7 +105,7 @@ describe("chat find projection of a drawn reply quote", () => {
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
         drawnReplyQuote,
-        isConversationRow: () => false,
+        isBotConversationRow: () => false,
       })[0].units;
 
     expect(project(draw)).toEqual([
@@ -158,7 +159,7 @@ describe("a person's answer to a question", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => true,
+      isBotConversationRow: () => true,
     })
       .at(-1)
       ?.units.map((unit) => unit.text);
@@ -189,7 +190,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
     const completedQuestion = row.units.find(
       (unit) =>
@@ -263,7 +264,7 @@ describe("chat find projection", () => {
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
         drawnReplyQuote: null,
-        isConversationRow: () => false,
+        isBotConversationRow: () => false,
       },
     )[0];
 
@@ -279,6 +280,47 @@ describe("chat find projection", () => {
     ).toContain("interview:interview-multiple:question:1:question-text");
     expect(rowSearchText(row)).toContain("Where should this deploy?");
     expect(rowSearchText(row)).toContain("Which region?");
+  });
+
+  it("projects nothing for a line in a bot's conversation", () => {
+    const sent = markCourierExchange(sendTool("sent", "Check the build"), {
+      direction: "sent",
+      peers: ["thread-1"],
+      messages: 1,
+      failed: 0,
+      failedPeers: [],
+      messageId: null,
+    });
+    const assistant: ChatMessageModel = {
+      ...makeMessage(1, "assistant"),
+      segments: [sent],
+    };
+    const received = markCourierExchange(
+      { ...makeMessage(2, "user"), content: "The build is green" },
+      {
+        direction: "received",
+        peers: ["thread-1"],
+        messages: 1,
+        failed: 0,
+        failedPeers: [],
+        messageId: null,
+      },
+    );
+
+    const rows = buildChatFindRows(
+      [assistant, received],
+      TILE_INSTANCE_ID,
+      new Set(),
+      {
+        hideReasoning: false,
+        queuePauseReasonProtocolSupported: null,
+        splitLongTurns: true,
+        drawnReplyQuote: null,
+        isBotConversationRow: () => true,
+      },
+    );
+
+    expect(rows.flatMap((row) => row.units)).toEqual([]);
   });
 
   it("projects every rendered interview field under the card's owning chain", () => {
@@ -372,7 +414,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
     const model = deriveInterviewReviewModel({
       blockId: segment.id,
@@ -536,7 +578,7 @@ describe("chat find projection", () => {
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
         drawnReplyQuote: null,
-        isConversationRow: () => false,
+        isBotConversationRow: () => false,
       },
     );
     const joined = rows.map((row) => rowSearchText(row)).join("\n");
@@ -580,7 +622,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })
       .map((row) => rowSearchText(row))
       .join("\n");
@@ -646,7 +688,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
 
     expect(rowSearchText(row)).toContain("Read 1 file, edited 1 file");
@@ -701,7 +743,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     });
 
     const joined = rows.map((row) => rowSearchText(row)).join("\n");
@@ -749,7 +791,7 @@ describe("chat find projection", () => {
           queuePauseReasonProtocolSupported: null,
           splitLongTurns: true,
           drawnReplyQuote: null,
-          isConversationRow: () => false,
+          isBotConversationRow: () => false,
         },
       )
         .map((row) => rowSearchText(row))
@@ -786,7 +828,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
 
     expect(rowSearchText(row)).toContain("Thought for 2s");
@@ -812,7 +854,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
 
     expect(rowSearchText(row)).toContain("Thinking");
@@ -847,7 +889,7 @@ describe("chat find projection", () => {
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
         drawnReplyQuote: null,
-        isConversationRow: () => false,
+        isBotConversationRow: () => false,
       })[0],
     );
 
@@ -910,7 +952,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0].units.map((unit) => unit.unitId);
 
     // The run starts at the reasoning block, because the tool stands alone.
@@ -953,7 +995,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
 
     // Exactly once - in the group summary ("Thought for 2s"). The label is
@@ -1012,7 +1054,7 @@ describe("chat find projection", () => {
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
         drawnReplyQuote: null,
-        isConversationRow: () => false,
+        isBotConversationRow: () => false,
       },
     )[0];
 
@@ -1064,7 +1106,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
 
     expect(row.units.map((unit) => unit.unitId)).toContain(
@@ -1107,7 +1149,7 @@ describe("chat find projection", () => {
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
         drawnReplyQuote: null,
-        isConversationRow: () => false,
+        isBotConversationRow: () => false,
       },
     )
       .flatMap((row) => row.units)
@@ -1154,7 +1196,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
     const renderId = derivePromotedSubagentRenderId(subagentId);
     const headerUnit = row.units.find(
@@ -1224,7 +1266,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
     const renderId = derivePromotedSubagentRenderId(subagentId);
     const bodyUnit = row.units.find(
@@ -1277,7 +1319,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
     const headerUnit = row.units.find(
       (unit) =>
@@ -1328,7 +1370,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
 
     expect(rowSearchText(row)).toContain("1 of 3 Done");
@@ -1386,7 +1428,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
 
     expect(rowSearchText(row)).toContain("Refactor the search index");
@@ -1435,7 +1477,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })
       .map((row) => rowSearchText(row))
       .join("\n");
@@ -1477,7 +1519,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
     const noticeUnit = row.units.find(
       (unit) => unit.unitId === chatFindSegmentUnitId("notice-top"),
@@ -1525,7 +1567,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
     const textOf = (id: string): string | undefined =>
       row.units.find((unit) => unit.unitId === chatFindSegmentUnitId(id))?.text;
@@ -1568,7 +1610,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
     const retryUnit = row.units.find(
       (unit) => unit.unitId === chatFindSegmentUnitId("retry-notice"),
@@ -1626,7 +1668,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
     const renderId = derivePromotedSubagentRenderId(subagentId);
     const bodyUnit = row.units.find(
@@ -1683,7 +1725,7 @@ describe("chat find projection", () => {
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
         drawnReplyQuote: null,
-        isConversationRow: () => false,
+        isBotConversationRow: () => false,
       })[0];
     }
 
@@ -1795,7 +1837,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
 
     expect(row.units.map((unit) => unit.unitId)).toEqual([
@@ -1833,7 +1875,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
 
     expect(row.units.map((unit) => unit.unitId)).toEqual([
@@ -1862,7 +1904,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
 
     expect(row.units.map((unit) => unit.unitId)).toEqual([
@@ -1894,7 +1936,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
     const unsplit = buildChatFindRows(
       [assistant],
@@ -1905,7 +1947,7 @@ describe("chat find projection", () => {
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: false,
         drawnReplyQuote: null,
-        isConversationRow: () => false,
+        isBotConversationRow: () => false,
       },
     )[0];
     const splitUnit = split.units.find(
@@ -1943,7 +1985,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
 
     expect(row.units.map((unit) => unit.unitId)).toEqual([
@@ -1976,7 +2018,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
 
     expect(row.units.map((unit) => unit.unitId)).toEqual([
@@ -2014,7 +2056,7 @@ describe("chat find projection", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
 
     expect(row.units).toEqual([]);
@@ -2093,7 +2135,7 @@ describe("chat find projection", () => {
           queuePauseReasonProtocolSupported: null,
           splitLongTurns: true,
           drawnReplyQuote: null,
-          isConversationRow: () => false,
+          isBotConversationRow: () => false,
         },
       )[0];
 
@@ -2129,7 +2171,7 @@ describe("chat find projection", () => {
           queuePauseReasonProtocolSupported: null,
           splitLongTurns: true,
           drawnReplyQuote: null,
-          isConversationRow: () => false,
+          isBotConversationRow: () => false,
         },
       )[0];
 
@@ -2157,7 +2199,7 @@ describe("chat find projection", () => {
             queuePauseReasonProtocolSupported: null,
             splitLongTurns: true,
             drawnReplyQuote: null,
-            isConversationRow: () => false,
+            isBotConversationRow: () => false,
           },
         )[0];
         const text = rowSearchText(row);
@@ -2200,7 +2242,7 @@ describe("chat find projection", () => {
         queuePauseReasonProtocolSupported: true,
         splitLongTurns: true,
         drawnReplyQuote: null,
-        isConversationRow: () => false,
+        isBotConversationRow: () => false,
       })[0];
 
       expect(
@@ -2221,7 +2263,7 @@ describe("chat find projection", () => {
         queuePauseReasonProtocolSupported: true,
         splitLongTurns: true,
         drawnReplyQuote: null,
-        isConversationRow: () => false,
+        isBotConversationRow: () => false,
       })[0];
 
       expect(rowSearchText(row)).toContain("queued message was held");
@@ -2241,7 +2283,7 @@ describe("chat find projection", () => {
         queuePauseReasonProtocolSupported: false,
         splitLongTurns: true,
         drawnReplyQuote: null,
-        isConversationRow: () => false,
+        isBotConversationRow: () => false,
       })[0];
 
       expect(
@@ -2265,7 +2307,7 @@ describe("chat find projection", () => {
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
         drawnReplyQuote: null,
-        isConversationRow: () => false,
+        isBotConversationRow: () => false,
       })[0];
 
       expect(
@@ -2329,7 +2371,7 @@ describe("chat find projection", () => {
             queuePauseReasonProtocolSupported: protocolSupported,
             splitLongTurns: true,
             drawnReplyQuote: null,
-            isConversationRow: () => false,
+            isBotConversationRow: () => false,
           },
         )[0];
 
@@ -2359,7 +2401,7 @@ describe("chat find projection", () => {
         queuePauseReasonProtocolSupported: true,
         splitLongTurns: true,
         drawnReplyQuote: null,
-        isConversationRow: () => false,
+        isBotConversationRow: () => false,
       })[0];
 
       expect(
@@ -2388,7 +2430,7 @@ describe("chat find projection", () => {
         queuePauseReasonProtocolSupported: true,
         splitLongTurns: true,
         drawnReplyQuote: null,
-        isConversationRow: () => false,
+        isBotConversationRow: () => false,
       })[0];
 
       expect(
@@ -2426,7 +2468,7 @@ describe("buildChatFindRows - hideReasoning", () => {
       queuePauseReasonProtocolSupported: true,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     })[0];
 
     expect(row.units).toEqual([]);
@@ -2617,7 +2659,7 @@ describe("chat find projection of an unsuccessful compaction", () => {
     queuePauseReasonProtocolSupported: null,
     splitLongTurns: true,
     drawnReplyQuote: null,
-    isConversationRow: () => false,
+    isBotConversationRow: () => false,
   } as const;
 
   function findTextOf(persisted: Record<string, unknown>): string {
@@ -2723,7 +2765,7 @@ describe("the find unit of a message sent with traycer_send_message", () => {
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
       drawnReplyQuote: null,
-      isConversationRow: () => false,
+      isBotConversationRow: () => false,
     });
     return rows
       .flatMap((row) => row.units)
@@ -2768,7 +2810,7 @@ describe("chat find projection of a request answer", () => {
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
         drawnReplyQuote: null,
-        isConversationRow: () => false,
+        isBotConversationRow: () => false,
       })
         .map(rowSearchText)
         .join("\n");
@@ -2791,7 +2833,7 @@ describe("chat find projection: a person's reaction row", () => {
     queuePauseReasonProtocolSupported: null,
     splitLongTurns: true,
     drawnReplyQuote: null,
-    isConversationRow: () => false,
+    isBotConversationRow: () => false,
   } as const;
 
   function typed(index: number, text: string): ChatMessageModel {

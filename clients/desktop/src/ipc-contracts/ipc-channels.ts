@@ -105,6 +105,7 @@ export const RunnerHostInvoke = {
   listSandboxSetupBuilds: "runnerHost:sandboxes:setup:builds",
   readSandboxSetupBuildLog: "runnerHost:sandboxes:setup:log",
   rebuildSandboxSetup: "runnerHost:sandboxes:setup:rebuild",
+  cancelSandboxSetupBuild: "runnerHost:sandboxes:setup:cancel",
   useSandboxSetupBuild: "runnerHost:sandboxes:setup:use",
   listSandboxes: "runnerHost:sandboxes:list",
   // The environment directory (`/api/environments`), same reason.
@@ -490,6 +491,7 @@ export const RunnerHostInvoke = {
   browserViewPasskeyPickerAnswer: "runnerHost:browserView:passkeyPicker:answer",
   browserViewGuestHeldInputReport:
     "runnerHost:browserView:guest:heldInputReport",
+  browserViewGuestPressReport: "runnerHost:browserView:guest:pressReport",
   browserViewAgentFocusReport: "runnerHost:browserView:agentFocus:report",
   browserViewSetReservedChords: "runnerHost:browserView:setReservedChords",
   browserViewFindInPage: "runnerHost:browserView:findInPage",

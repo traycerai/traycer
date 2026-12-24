@@ -117,10 +117,12 @@ interface Placing {
   readonly previous: BodyBlockTargets | undefined;
   readonly served: ServedBlock | undefined;
   /**
-   * False where the server does not say which of the writer's edits arrived.
-   * The seed's lines can be someone else's there, whatever they read like.
+   * All that was gone from the writer's document once their last edit was made,
+   * whoever deleted it. Undefined where the server says which of their edits
+   * arrived. Where it does not, the seed's lines can be someone else's,
+   * whatever they read like.
    */
-  readonly answered: boolean;
+  readonly unanswered: { readonly all: Y.Snapshot["ds"] } | undefined;
 }
 
 type Match = readonly [number, number];
@@ -634,10 +636,62 @@ function typesOn(base: Block, authored: Block): boolean {
   );
 }
 
+/** The texts and every letter in them, by the edit that brought each in. */
+function textIds(texts: readonly Y.XmlText[]): string[] {
+  const letters = texts
+    .flatMap((text) => Y.getTypeChildren(text))
+    .filter(
+      ({ deleted, content }) => !deleted && content instanceof Y.ContentString,
+    )
+    .flatMap(({ id, length }) =>
+      Array.from(
+        { length },
+        (_, index) => `${String(id.client)}:${String(id.clock + index)}`,
+      ),
+    );
+  return [...texts.map(bodyChildIdentity), ...letters];
+}
+
+/**
+ * Whether the writer only typed in the text, wherever in it. A letter they
+ * deleted and typed again counts as deleted, although the text reads the same.
+ */
+function onlyAddsTo(base: Block, authored: Block): boolean {
+  const before = textblock(base);
+  const after = textblock(authored);
+  if (before === null || after === null || deletesIn(base, authored))
+    return false;
+  const left = new Set(textIds(after.runs.flat()));
+  return textIds(before.runs.flat()).every((id) => left.has(id));
+}
+
+/**
+ * Whether the text in the block, its letters and whatever stands between them
+ * is all still there after the last edit. Where something is not, that deletion
+ * is left out here, and the server the writer typed it on has made it. With the
+ * typed word in the same line on both, the two lines would be joined into one
+ * with the word in it twice.
+ */
+function keepsAllOf({ child }: Block, deleted: Y.Snapshot["ds"]): boolean {
+  if (!(child instanceof Y.XmlElement)) return false;
+  return [child, ...inlineRuns(children(child)).runs.flat()]
+    .flatMap((type) => Y.getTypeChildren(type))
+    .filter(
+      (item) => !item.deleted && !(item.content instanceof Y.ContentFormat),
+    )
+    .every(({ id, length }) =>
+      (deleted.clients.get(id.client) ?? []).every(
+        ({ clock, len }) =>
+          clock + len <= id.clock || id.clock + length <= clock,
+      ),
+    );
+}
+
 /**
  * The seed's block as it is, where the server does not say what arrived. What
- * the writer typed goes to its end if the block is as they knew it, and else
- * into a block of their own below it. What they deleted stays.
+ * the writer typed goes into it if the block is as they knew it and nothing was
+ * taken out of it up to their last edit, and else into a block of their own
+ * below it, and so does what they formatted. What they deleted stays.
  * Null where that is no question: the block is theirs, or keeps its text.
  */
 function keepUnanswered(
@@ -647,7 +701,7 @@ function keepUnanswered(
   placing: Placing,
 ): Block[] | null {
   if (
-    placing.answered ||
+    placing.unanswered === undefined ||
     base === undefined ||
     seed === undefined ||
     authored?.key === base.key ||
@@ -656,10 +710,30 @@ function keepUnanswered(
     return null;
   if (authored === undefined) return [seed];
   const merged = mergeContainer(base, authored, seed, placing);
-  if (merged) return [merged];
-  if (authored.id === base.id && !typesIn(base, authored))
-    return deletesIn(base, authored) ? [seed] : null;
-  return seed.key === base.key && typesOn(base, authored)
+  return merged
+    ? [merged]
+    : keepUnmerged(base, authored, seed, placing.unanswered.all);
+}
+
+/** As `keepUnanswered`, for a block that is one text or no text at all. */
+function keepUnmerged(
+  base: Block,
+  authored: Block,
+  seed: Block,
+  deleted: Y.Snapshot["ds"],
+): Block[] | null {
+  if (authored.id === base.id && !typesIn(base, authored)) {
+    if (!deletesIn(base, authored)) return null;
+    // The seed's block may already be exactly the writer's: the same text,
+    // formatting, kind, level and tick. It stays alone only because they typed
+    // nothing here. A single letter, and their block comes in, twice if need be:
+    // two people may have written the same words.
+    if (seed.key === authored.key || onlyDeletesIn(base, authored))
+      return [seed];
+  }
+  return seed.key === base.key &&
+    (typesOn(base, authored) ||
+      (onlyAddsTo(base, authored) && keepsAllOf(base, deleted)))
     ? null
     : [seed, authored];
 }
@@ -707,6 +781,38 @@ function typesIn(base: Block | undefined, authored: Block): boolean {
     Array.from(base ? contentText(base) : ""),
     Array.from(contentText(authored)),
   ).some(({ from, to }) => from < to);
+}
+
+/**
+ * The block's content: each letter with its marks, and whatever is not text with
+ * its attributes.
+ */
+function contentParts(block: Block): string[] {
+  const value = block.body.values.get(block.child);
+  if (!value) return [];
+  const parts: string[] = [];
+  const add = (node: ProseMirrorNode): void => {
+    if (node.isText) {
+      const marks = JSON.stringify(node.marks);
+      for (const letter of node.text ?? "") parts.push(letter + marks);
+      return;
+    }
+    parts.push(JSON.stringify([node.type.name, node.attrs, node.marks]));
+    node.forEach(add);
+  };
+  if ("type" in value) add(value);
+  else value.forEach(add);
+  return parts;
+}
+
+/** Whether all that the writer left of the block was in it, and looked so. */
+function onlyDeletesIn(base: Block, authored: Block): boolean {
+  const left = contentParts(authored);
+  let found = 0;
+  for (const part of contentParts(base)) {
+    if (part === left[found]) found += 1;
+  }
+  return found === left.length;
 }
 
 /**
@@ -851,6 +957,20 @@ function validContainerChildren(
   return match.validEnd;
 }
 
+/**
+ * Whether the writer ticked the task, or set another attribute of the block,
+ * and the server does not say what arrived. It is then set in the block as the
+ * server has it. A task ticked there already stays ticked. A second block would
+ * stand beside it with the same text.
+ */
+function setsUnanswered(
+  base: Block,
+  authored: Block,
+  { unanswered }: Placing,
+): boolean {
+  return unanswered !== undefined && authored.id === base.id;
+}
+
 function mergeContainer(
   base: Block,
   authored: Block,
@@ -860,14 +980,12 @@ function mergeContainer(
   const original = container(base);
   const edited = container(authored);
   const peer = container(seed);
-  if (
-    !original ||
-    !edited ||
-    !peer ||
-    !original.value.sameMarkup(edited.value) ||
-    !original.value.sameMarkup(peer.value)
-  )
-    return null;
+  if (!original || !edited || !peer) return null;
+  const isUnchanged = original.value.sameMarkup(peer.value);
+  const isMergeable = setsUnanswered(base, authored, placing)
+    ? isUnchanged || edited.value.sameMarkup(peer.value)
+    : isUnchanged && original.value.sameMarkup(edited.value);
+  if (!isMergeable) return null;
   const before = original.element;
   const local = edited.element;
   const fresh = peer.element;

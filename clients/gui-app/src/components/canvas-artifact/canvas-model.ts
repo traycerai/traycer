@@ -55,9 +55,6 @@ export function canvasDevice(
     ? "phone"
     : "tablet";
 }
-/** The selection/board inspector is parked, not removed: the panels stay in
- * the tree behind this flag until the inspector earns its place in the UI. */
-export const CANVAS_INSPECTOR_ENABLED: boolean = false;
 export const BOARD_HEADER_HEIGHT = 36;
 export type CanvasTool =
   | "select"
@@ -280,6 +277,29 @@ export function noteDimensions(note: CanvasNote): {
     ),
     height: Math.max(12, note.h ?? (note.type === "title" ? 64 : 160)),
   };
+}
+/**
+ * A mark that is ink alone: an outline, a line or a pen stroke. Only its ink
+ * takes the pointer, so what it is drawn around stays in reach.
+ */
+export function isInkNote(note: CanvasNote): boolean {
+  return (
+    note.type === "rect" ||
+    note.type === "oval" ||
+    note.type === "line" ||
+    note.type === "arrow" ||
+    note.type === "pen"
+  );
+}
+/**
+ * The colour a note shows: its own, or else the ink of a mark or a Text and
+ * the fill of a Note, which is also what a note of no type is.
+ */
+export function shownNoteColor(note: CanvasNote): string {
+  if (note.color !== undefined) return note.color;
+  return isInkNote(note) || note.type === "title"
+    ? "var(--foreground)"
+    : "var(--card)";
 }
 /** "boards/sign-in.html" reads as "sign-in" when the agent gave no title. */
 export function boardName(path: string): string {

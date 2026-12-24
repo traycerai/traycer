@@ -1,5 +1,5 @@
 import { useRef, type ReactNode } from "react";
-import { ListFilter, Plus } from "lucide-react";
+import { Plus, StretchHorizontal } from "lucide-react";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,16 +18,12 @@ import {
   SIDE_STRIP_INSET_CLASS,
   SIDE_STRIP_TOP_LABEL_DELAY_MS,
 } from "./side-strip-tokens";
-import {
-  DEFAULT_TASK_LIST_GROUP_BY,
-  TASK_LIST_GROUPINGS,
-} from "./task-list-grouping";
+import { TASK_LIST_GROUPINGS } from "./task-list-grouping";
 
 /**
- * The line over the task list: "Tasks" and how many rows it lists, then at
- * its end the view options and the plus. The label stays "Tasks" whatever
- * the grouping. The plus starts a new task as every other New Task control
- * does.
+ * The line over the task list: "Tabs" and how many rows it lists, then at its
+ * end the view options and the plus. The plus starts a new task as every other
+ * New Task control does.
  */
 export function TaskListHeader(props: {
   /** The rows the list holds, the draft not counted. */
@@ -49,7 +45,7 @@ export function TaskListHeader(props: {
         {/* Inset as a row's title is, so the label lines up with the names. */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5 ps-2">
           <span className="truncate text-ui-xs font-normal tracking-wide text-muted-foreground uppercase">
-            Tasks
+            Tabs
           </span>
           <span
             data-testid="task-list-count"
@@ -88,13 +84,13 @@ const NEW_TASK_LABEL = "New task";
 const VIEW_OPTIONS_LABEL = "View options";
 
 /**
- * The view icon and its menu: Group by Task / Factory (default), Ownership or
- * Environment. The icon carries a dot when a non-default grouping is active.
+ * The view icon and its menu: Group by None (default), Task / Factory,
+ * Ownership or Environment. The icon carries a dot while the list is grouped.
  */
 function TaskListViewOptions(): ReactNode {
   const placement = useColumnOverlayPlacement("top");
   const groupBy = useSideTabStripStore((state) => state.groupBy);
-  const nonDefaultGrouping = groupBy !== DEFAULT_TASK_LIST_GROUP_BY;
+  const grouped = groupBy !== "none";
   // Whether the menu was last used with the pointer. A pick made that way
   // leaves focus where it falls as the menu goes: handed back to the icon,
   // that focus shows, and opens the icon's label over the list until focus
@@ -116,12 +112,12 @@ function TaskListViewOptions(): ReactNode {
             size="icon-xs"
             aria-label={VIEW_OPTIONS_LABEL}
             data-testid="task-list-view-options"
-            data-grouped={nonDefaultGrouping ? true : undefined}
+            data-grouped={grouped ? true : undefined}
             data-layout-passive
           >
             <span className="relative flex">
-              <ListFilter aria-hidden className="size-4" />
-              {nonDefaultGrouping ? (
+              <StretchHorizontal aria-hidden className="size-4" />
+              {grouped ? (
                 <span
                   aria-hidden
                   className="absolute -top-px -right-px size-1.5 rounded-full bg-info"
@@ -157,6 +153,7 @@ function TaskListViewOptions(): ReactNode {
             }
           }}
         >
+          <DropdownMenuRadioItem value="none">None</DropdownMenuRadioItem>
           <DropdownMenuRadioItem value="kind">
             Task / Factory
           </DropdownMenuRadioItem>

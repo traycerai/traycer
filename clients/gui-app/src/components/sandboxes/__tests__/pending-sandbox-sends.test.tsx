@@ -57,6 +57,8 @@ import {
   sendOf,
   reloadPendingSandboxStores,
   userSignedIn,
+  deliveryLines,
+  expectDeliveredLine,
 } from "./pending-sandbox-send-fixture";
 // After the fixture, whose `sonner` mock this reads.
 import { toast, type ExternalToast } from "sonner";
@@ -102,8 +104,12 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { untilClockless } from "@/__tests__/until-clockless";
+import { appLogger } from "@/lib/logger";
 import * as landingImageStore from "@/lib/composer/landing-image-store";
-import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
+import {
+  isDraftBlobConfirmed,
+  resetDraftBlobTransportForTests,
+} from "@/lib/drafts/draft-blob-transport";
 import { HANDOFF_IMAGE_RESOLUTION_TIMEOUT_MS } from "@/lib/drafts/unrecorded-prompt-handoff";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -126,6 +132,7 @@ import {
   vi,
 } from "vitest";
 
+import { z } from "zod";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import { useBoundSandboxSend } from "@/hooks/sandboxes/use-bound-sandbox-send";
@@ -2131,6 +2138,312 @@ describe("a send opened in two windows", () => {
         Object.defineProperty(navigator, "locks", originalLocks);
       }
     }
+  });
+});
+
+describe("the delivery timing line of a held message", () => {
+  // The line's state is kept by send id for the whole file, so each case has
+  // its own.
+  const readingMs = 3_600_000;
+  const imageBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 11]);
+
+  beforeEach(() => {
+    installFreshIndexedDb();
+  });
+
+  afterEach(() => {
+    resetDraftBlobTransportForTests();
+  });
+
+  function seedTimed(sendId: string): void {
+    seed({ ...SEEDED, send: { id: sendId } });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+  }
+
+  /** The line's Retry, pressed an hour after it came up. */
+  async function retryLater(
+    spend: (ms: number) => void,
+    lines: () => unknown[],
+  ): Promise<void> {
+    spend(readingMs);
+    fireEvent.click(
+      within(screen.getByTestId("sandbox-refusal-line")).getByRole("button", {
+        name: "Retry",
+      }),
+    );
+    await untilLanded(() => lines().length === 2);
+    expect(lines()[1]).toMatchObject({ outcome: "delivered" });
+    expect(
+      z.object({ totalMs: z.number() }).parse(lines()[1]).totalMs,
+    ).toBeLessThan(readingMs);
+  }
+
+  it("logs one delivered line with each step in order and no account, host or message text", async () => {
+    const { lines } = deliveryLines();
+    seedTimed("send-timing-delivered");
+    mount();
+
+    await waitFor(() => {
+      expect(lines()).toHaveLength(1);
+    });
+    expectDeliveredLine(lines()[0], "send-timing-delivered");
+  });
+
+  it("logs a refused create once, and the Retry that delivers on its own line", async () => {
+    const { lines, spend } = deliveryLines();
+    mocks.createChatRefusal = {
+      kind: "local-store-unavailable",
+      message: "The local store is busy.",
+      remedy: "Try again after the other window closes.",
+    };
+    seedTimed("send-timing-refused");
+    mount();
+
+    await screen.findByTestId("sandbox-refusal-line");
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        pendingId: "send-timing-refused",
+        outcome: "refused",
+      }),
+    ]);
+
+    // The person leaves the refusal up for an hour before pressing.
+    spend(readingMs);
+    mocks.createChatRefusal = null;
+    fireEvent.click(screen.getByTestId("sandbox-refusal-send-again"));
+
+    await waitFor(() => {
+      expect(lines()).toHaveLength(2);
+    });
+    const retried = z.object({ totalMs: z.number() }).parse(lines()[1]);
+    expect(lines()[1]).toMatchObject({ outcome: "delivered" });
+    expect(retried.totalMs).toBeLessThan(readingMs);
+  });
+
+  it("ends the line when an image cannot be prepared, so a later Retry is timed on its own", async () => {
+    const { lines, spend } = deliveryLines();
+    const hash = await landingImageStore.sha256Hex(imageBytes);
+    seed({
+      ...SEEDED,
+      send: {
+        id: "send-timing-upload",
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "imageAttachment",
+              attrs: { hash, byHashEligible: true, mimeType: "image/png" },
+            },
+          ],
+        },
+      },
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await untilLanded(() => lines().length === 1);
+    expect(lines()[0]).toMatchObject({
+      pendingId: "send-timing-upload",
+      outcome: "not-sent",
+    });
+    expect(lines()[0]).toHaveProperty("prepareMs");
+    expect(lines()[0]).not.toHaveProperty("contentMs");
+
+    await putAndEnd(landingImageStore.startImageWrite(), imageBytes);
+    await retryLater(spend, lines);
+  });
+
+  it("ends the line when the claim cannot be saved, so a later Retry is timed on its own", async () => {
+    const { lines, spend } = deliveryLines();
+    const real = usePendingSandboxSendStore.getState().beginDispatch;
+    usePendingSandboxSendStore.setState({
+      beginDispatch: vi.fn(real).mockReturnValueOnce(false),
+    });
+    onTestFinished(() => {
+      usePendingSandboxSendStore.setState({ beginDispatch: real });
+    });
+    seedTimed("send-timing-claim");
+    mount();
+
+    await untilLanded(() => lines().length === 1);
+    expect(lines()[0]).toMatchObject({
+      pendingId: "send-timing-claim",
+      outcome: "not-sent",
+    });
+    expect(lines()[0]).toHaveProperty("contentMs");
+    expect(lines()[0]).not.toHaveProperty("claimedMs");
+
+    await retryLater(spend, lines);
+  });
+
+  it.each([
+    {
+      outcome: "refused",
+      error: new HostRpcError({
+        code: "FORBIDDEN",
+        message: "the host's sentence",
+        requestId: "request-1",
+        method: "epic.createChat",
+        fatalDetails: null,
+      }),
+    },
+    { outcome: "failed", error: new Error("The reply was lost.") },
+  ])(
+    "calls a create that threw $outcome, by whether the host definitely refused it",
+    async ({ outcome, error }) => {
+      const { lines } = deliveryLines();
+      mocks.createChatError = error;
+      seedTimed(`send-timing-thrown-${outcome}`);
+      mount();
+
+      await untilLanded(() => lines().length > 0);
+      await settleAsyncWork();
+      expect(lines()).toEqual([
+        expect.objectContaining({
+          pendingId: `send-timing-thrown-${outcome}`,
+          outcome,
+        }),
+      ]);
+    },
+  );
+
+  it("logs a settings failure that lands before the claim as settings", async () => {
+    const { lines } = deliveryLines();
+    mocks.settingsReady = false;
+    mocks.settingsStatus = {
+      principal: { kind: "personal" },
+      items: [{ kind: "variable", status: "failed" }],
+    };
+    seedTimed("send-timing-settings");
+    mount();
+
+    await waitFor(() => {
+      expect(lines()).toHaveLength(1);
+    });
+    await settleAsyncWork();
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        pendingId: "send-timing-settings",
+        outcome: "settings",
+      }),
+    ]);
+    expect(lines()[0]).not.toHaveProperty("claimedMs");
+  });
+
+  it("logs an agent that cannot run there as no-provider", async () => {
+    const { lines } = deliveryLines();
+    seed({ ...SEEDED, send: { id: "send-timing-no-provider" } });
+    answerHost(SANDBOX_HOST, CODEX_MISSING_FROM_HOST);
+    mount();
+
+    await waitFor(() => {
+      expect(lines()).toHaveLength(1);
+    });
+    await settleAsyncWork();
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        pendingId: "send-timing-no-provider",
+        outcome: "no-provider",
+      }),
+    ]);
+    expect(lines()[0]).not.toHaveProperty("claimedMs");
+  });
+
+  it("ends the line at a sign-out, and times the delivery after the next sign-in on its own", async () => {
+    const restoreLocks = await installLocksAndHydrateComposer();
+    onTestFinished(restoreLocks);
+    const { spend, lines } = deliveryLines();
+    seed({ ...SEEDED, send: { id: "send-timing-signout" } });
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mount();
+    await screen.findByTestId("sandbox-setup-line");
+    await settleAsyncWork();
+    expect(lines()).toEqual([]);
+
+    act(() => {
+      useAuthStore.getState().setSignedOut();
+    });
+    await settleAsyncWork();
+    spend(readingMs);
+    act(() => userSignedIn());
+    // Signing out drops the record that this list was read.
+    answerSandboxRows(mocks.sandboxes, Date.now() + 120_000);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+
+    await untilLanded(() =>
+      lines().some(
+        (line) =>
+          z.object({ outcome: z.string() }).parse(line).outcome === "delivered",
+      ),
+    );
+    await settleAsyncWork();
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        pendingId: "send-timing-signout",
+        outcome: "interrupted",
+      }),
+      expect.objectContaining({
+        pendingId: "send-timing-signout",
+        outcome: "delivered",
+      }),
+    ]);
+    expect(
+      z.object({ totalMs: z.number() }).parse(lines()[1]).totalMs,
+    ).toBeLessThan(readingMs);
+  });
+
+  it("logs one withdrawn line for a message given back while it waits for its agent", async () => {
+    const restoreLocks = await installLocksAndHydrateComposer();
+    onTestFinished(restoreLocks);
+    const { lines } = deliveryLines();
+    seed({ ...SEEDED, send: { id: "send-timing-withdrawn" } });
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mount();
+    await screen.findByTestId("sandbox-setup-line");
+    await settleAsyncWork();
+    expect(lines()).toEqual([]);
+
+    const gone = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "destroying",
+    });
+    mocks.listSandboxes.mockResolvedValue(listAnswers([gone]));
+    answerSandboxRows([gone], Date.now() + 120_000);
+
+    await waitFor(() => {
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        pendingId: "send-timing-withdrawn",
+        outcome: "withdrawn",
+      }),
+    ]);
+  });
+
+  it("logs one withdrawn line for a message the person stops while it waits for its agent", async () => {
+    const restoreLocks = await installLocksAndHydrateComposer();
+    onTestFinished(restoreLocks);
+    const { lines } = deliveryLines();
+    seed({ ...SEEDED, send: { id: "send-timing-stopped" } });
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mount();
+    await screen.findByTestId("sandbox-setup-line");
+    await settleAsyncWork();
+    expect(lines()).toEqual([]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+
+    await waitFor(() => {
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    expect(lines()).toEqual([
+      expect.objectContaining({
+        pendingId: "send-timing-stopped",
+        outcome: "withdrawn",
+      }),
+    ]);
   });
 });
 
@@ -4939,11 +5252,11 @@ describe("a message for an existing chat whose sandbox rests", () => {
       sessionBridge.handle = null;
     });
 
-    function seedAwakeMessage(): void {
+    function seedAwakeMessage(sendId: string): void {
       seed({
         ...SEEDED,
         target: RESUME_TARGET,
-        send: { request: MESSAGE_REQUEST },
+        send: { id: sendId, request: MESSAGE_REQUEST },
         phase: "handoff",
         created: true,
       });
@@ -4965,7 +5278,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     }
 
     it("does not send a claimed chat message when a live negative settings receipt arrives before the session opens", async () => {
-      seedAwakeMessage();
+      seedAwakeMessage(SEND_ID);
       mount();
 
       await waitFor(() => {
@@ -5030,8 +5343,94 @@ describe("a message for an existing chat whose sandbox rests", () => {
       expect(createChatCalls()).toEqual([]);
     });
 
+    it.each([
+      {
+        outcome: "delivered",
+        answer: (actionId: string) => session.acknowledgeSend(actionId),
+      },
+      {
+        outcome: "refused",
+        answer: (actionId: string) =>
+          session.rejectSend(actionId, "the host refused it", null),
+      },
+    ])(
+      "logs one $outcome line for a held message, timed from when the chat issued it",
+      async ({ outcome, answer }) => {
+        const { lines } = deliveryLines();
+        const sendId = `send-timing-message-${outcome}`;
+        seedAwakeMessage(sendId);
+        session.openAsOwner();
+        mount();
+        await waitFor(() => {
+          expect(sendFrames()).toHaveLength(1);
+        });
+
+        act(() => answer(onlyPendingActionId()));
+
+        await waitFor(() => {
+          expect(lines()).toHaveLength(1);
+        });
+        await settleAsyncWork();
+        expect(lines()).toEqual([
+          expect.objectContaining({ pendingId: sendId, outcome }),
+        ]);
+        const line = lines()[0];
+        if (outcome === "refused") {
+          expect(line).toHaveProperty("answerMs");
+          expect(line).not.toHaveProperty("receiptMs");
+          return;
+        }
+        const { issueMs, answerMs, receiptMs, totalMs } = z
+          .object({
+            issueMs: z.number(),
+            answerMs: z.number(),
+            receiptMs: z.number(),
+            totalMs: z.number(),
+          })
+          .parse(line);
+        expect([issueMs, answerMs, receiptMs, totalMs]).toEqual(
+          [issueMs, answerMs, receiptMs, totalMs].toSorted((a, b) => a - b),
+        );
+      },
+    );
+
+    it("keeps the one failed line of a message whose acceptance shows only after a reconnect", async () => {
+      const { lines } = deliveryLines();
+      seedAwakeMessage("send-timing-reconnect");
+      session.openAsOwner();
+      mount();
+      await waitFor(() => {
+        expect(sendFrames()).toHaveLength(1);
+      });
+      const actionId = onlyPendingActionId();
+
+      act(() => session.dropConnection());
+      await waitFor(() => {
+        expect(lines()).toEqual([
+          expect.objectContaining({
+            pendingId: "send-timing-reconnect",
+            outcome: "failed",
+          }),
+        ]);
+      });
+
+      act(() => {
+        session.emitConnectionOpen();
+        session.acknowledgeSend(actionId);
+      });
+      await waitFor(() => {
+        const { sends } = usePendingSandboxSendStore.getState();
+        expect(
+          Object.hasOwn(sends, "send-timing-reconnect") &&
+            sends["send-timing-reconnect"].delivery === null,
+        ).toBe(false);
+      });
+      await settleAsyncWork();
+      expect(lines()).toHaveLength(1);
+    });
+
     it("sends the one message through the chat's own session and keeps the record until the host accepts it", async () => {
-      seedAwakeMessage();
+      seedAwakeMessage(SEND_ID);
       session.openAsOwner();
       mount();
 
@@ -5056,7 +5455,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
 
     it("sends nothing while the dispatch host's context is another account's, and sends once it is the owner's", async () => {
-      seedAwakeMessage();
+      seedAwakeMessage(SEND_ID);
       mocks.requestContextUserId = "user-other";
       session.openAsOwner();
       mount();
@@ -5082,7 +5481,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
 
     it("owns a rejection of its message: one staged Not sent, no automatic second send, and the composer is not restored behind it", async () => {
-      seedAwakeMessage();
+      seedAwakeMessage(SEND_ID);
       session.openAsOwner();
       mountInChat();
 
@@ -5132,7 +5531,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
           warning.mockRestore();
           useDesktopDialogStore.setState({ reportIssueAvailable: reportable });
         });
-        seedAwakeMessage();
+        seedAwakeMessage(SEND_ID);
         session.openAsOwner();
         mountInChat();
 
@@ -5198,7 +5597,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
               reportIssueAvailable: reportable,
             });
           });
-          seedAwakeMessage();
+          seedAwakeMessage(SEND_ID);
           session.openAsOwner();
           mountInChat();
 
@@ -5221,7 +5620,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       );
 
       it("names it in the older-computer toast", async () => {
-        seedAwakeMessage();
+        seedAwakeMessage(SEND_ID);
         recordNegotiatedHostManifest(
           SANDBOX_HOST,
           manifestOf(BASE_COMPUTER_METHODS, {
@@ -5245,7 +5644,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
 
     it("holds a message to a chat on a computer running an older Traycer: Not sent, nothing sent, the message kept, and says why", async () => {
-      seedAwakeMessage();
+      seedAwakeMessage(SEND_ID);
       recordNegotiatedHostManifest(
         SANDBOX_HOST,
         manifestOf(BASE_COMPUTER_METHODS, {
@@ -5273,7 +5672,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
 
     it("keeps its own rejection when an ordinary send already holds the restoration slot: one Not sent, no retry, the first send's restoration untouched, no duplicate recovery copy", async () => {
-      seedAwakeMessage();
+      seedAwakeMessage(SEND_ID);
       session.openAsOwner();
       const ordinary = session.handle.store.getState().sendMessage({
         content: MESSAGE_CONTENT,
@@ -5385,7 +5784,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
 
     it("keeps the same message and action ids when the driver mounts again before any acknowledgement", async () => {
-      seedAwakeMessage();
+      seedAwakeMessage(SEND_ID);
       session.openAsOwner();
       const first = mount();
 
@@ -5857,10 +6256,10 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     );
     expect(before).toContain("different");
     mount();
-    await waitFor(() =>
-      expect(
-        usePendingSandboxSendStore.getState().sends[SEND_ID],
-      ).toBeUndefined(),
+    // The recovery draft hashes the crop's bytes first.
+    await untilLanded(
+      () =>
+        !Object.hasOwn(usePendingSandboxSendStore.getState().sends, SEND_ID),
     );
     expect(localStorage.getItem(returnedOwnerKey)).toBe(before);
     const separate = useLandingDraftStore
@@ -6414,6 +6813,270 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     expect(attachmentsByHash).toBe(true);
     expect(imageNodes(content)[0].attrs?.b64content).toBeUndefined();
     expect(imageNodes(content)[0].attrs?.hash).toBe(hash);
+  });
+
+  async function seedUnsentImage(step: "booting" | "applying") {
+    const hash = await putAndEnd(
+      landingImageStore.startImageWrite(),
+      IMAGE_BYTES,
+    );
+    seed({ ...SEEDED, send: { content: withImage(hash) }, phase: "creating" });
+    useStagedSandboxStore.getState().report(SURFACE, { step });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    return hash;
+  }
+
+  function handOff(): void {
+    act(() => {
+      useStagedSandboxStore
+        .getState()
+        .report(SURFACE, { phase: "handoff", step: "delivering" });
+    });
+  }
+
+  function watchFailedPuts(): () => boolean {
+    const warn = vi.spyOn(appLogger, "warn");
+    onTestFinished(() => warn.mockRestore());
+    return () =>
+      warn.mock.calls.some(
+        ([message]) => message === "[draft-blobs] putBlob failed",
+      );
+  }
+
+  it("uploads the image while the sandbox's settings apply, and does not send it again at delivery", async () => {
+    const hash = await seedUnsentImage("applying");
+    mount();
+
+    await untilLanded(() => mocks.wire.length > 0);
+    expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`]);
+    handOff();
+
+    await untilLanded(() => createChatCalls().length > 0);
+    expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`, "epic.createChat"]);
+    expect(sentMessage().attachmentsByHash).toBe(true);
+  });
+
+  it("sends an image again at delivery when its early upload failed", async () => {
+    const hash = await seedUnsentImage("applying");
+    const sandboxClient = hostClients.useHostClientForHostId(SANDBOX_HOST);
+    if (sandboxClient === null) throw new Error("expected the sandbox client");
+    const put = vi
+      .spyOn(sandboxClient, "requestWithOptions")
+      .mockRejectedValueOnce(new Error("relay dropped"));
+    onTestFinished(() => put.mockRestore());
+    const putFailed = watchFailedPuts();
+    mount();
+
+    await untilLanded(putFailed);
+    handOff();
+
+    await untilLanded(() => createChatCalls().length > 0);
+    // The failed request never reached the wire; this is delivery's own.
+    expect(put).toHaveBeenCalledTimes(2);
+    expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`, "epic.createChat"]);
+    const { content, attachmentsByHash } = sentMessage();
+    expect(attachmentsByHash).toBe(true);
+    expect(imageNodes(content)[0].attrs?.hash).toBe(hash);
+    expect(imageNodes(content)[0].attrs?.b64content).toBeUndefined();
+  });
+
+  it("starts no image upload while the sandbox is still booting", async () => {
+    const hash = await seedUnsentImage("booting");
+    // An upload's first step is this read, begun as soon as its effect runs.
+    const read = vi.spyOn(landingImageStore, "getImageBytes");
+    onTestFinished(() => read.mockRestore());
+    mount();
+
+    // Delivery mounts only once this window owns the send; its model read is
+    // the first sign of it.
+    expect(mocks.modelReads).toEqual([]);
+    await untilLanded(() => mocks.modelReads.length > 0);
+    await settleAsyncWork();
+    expect(read).not.toHaveBeenCalled();
+    act(() => {
+      useStagedSandboxStore.getState().report(SURFACE, { step: "applying" });
+    });
+    await untilLanded(() => mocks.wire.length > 0);
+    expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`]);
+  });
+
+  /** Delivery has mounted and every effect it started has had its turn. */
+  async function untilDeliverySettled(): Promise<void> {
+    await untilLanded(() => mocks.modelReads.length > 0);
+    await settleAsyncWork();
+  }
+
+  it.each([
+    ["an existing sandbox", RESUME_TARGET],
+    ["a team's new sandbox", TEAM_TARGET],
+  ] as const)(
+    "uploads no image to %s until delivery",
+    async (_label, target) => {
+      const hash = await putAndEnd(
+        landingImageStore.startImageWrite(),
+        IMAGE_BYTES,
+      );
+      seed({
+        ...SEEDED,
+        target,
+        send: { content: withImage(hash) },
+        phase: "creating",
+      });
+      useStagedSandboxStore.getState().report(SURFACE, { step: "applying" });
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const read = vi.spyOn(landingImageStore, "getImageBytes");
+      onTestFinished(() => read.mockRestore());
+      mount();
+
+      await untilDeliverySettled();
+      expect(read).not.toHaveBeenCalled();
+      handOff();
+
+      await untilLanded(() => createChatCalls().length > 0);
+      expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`, "epic.createChat"]);
+      expect(sentMessage().attachmentsByHash).toBe(true);
+    },
+  );
+
+  /** An unsent message with an image, and an annotation with or without its own. */
+  async function seedAnnotatedImage(crop: "crop.png" | null): Promise<string> {
+    const hash = await putAndEnd(
+      landingImageStore.startImageWrite(),
+      IMAGE_BYTES,
+    );
+    const annotation: BrowserAnnotationRecord = {
+      kind: "browser-annotation",
+      annotationId: "annotation-1",
+      source: {
+        kind: "canvas",
+        artifactId: "board-1",
+        artifactTitle: "Board",
+        boardPath: "board.html",
+        canvasPage: null,
+      },
+      capturedAt: 1,
+      comment: "Check this element",
+      counts: { elements: 0, regions: 1, strokes: 0 },
+      elements: [],
+      imageFileName: crop,
+      imageHash: crop === null ? null : hash,
+      droppedElementCount: 0,
+    };
+    seed({
+      ...SEEDED,
+      send: {
+        content: withImage(hash),
+        request: {
+          kind: "chat",
+          parentId: null,
+          placement: null,
+          browserAnnotations: [annotation],
+        },
+      },
+      phase: "creating",
+    });
+    useStagedSandboxStore.getState().report(SURFACE, { step: "applying" });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    return hash;
+  }
+
+  it("uploads no image early for a message with a captured image", async () => {
+    await seedAnnotatedImage("crop.png");
+    const read = vi.spyOn(landingImageStore, "getImageBytes");
+    onTestFinished(() => read.mockRestore());
+    mount();
+
+    await untilDeliverySettled();
+    expect(read).not.toHaveBeenCalled();
+    expect(mocks.wire).toEqual([]);
+  });
+
+  it("uploads the image early for a message whose browser annotation has no image of its own", async () => {
+    const hash = await seedAnnotatedImage(null);
+    mount();
+
+    await untilLanded(() => mocks.wire.length > 0);
+    expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`]);
+  });
+
+  it("gives the message back with its image on Stop after the early upload finished, creating nothing", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    const hash = await seedUnsentImage("applying");
+    const sandboxClient = hostClients.useHostClientForHostId(SANDBOX_HOST);
+    if (sandboxClient === null) throw new Error("expected the sandbox client");
+    const answerPut = sandboxClient.requestWithOptions.bind(sandboxClient);
+    const release = Promise.withResolvers<void>();
+    const put = vi
+      .spyOn(sandboxClient, "requestWithOptions")
+      .mockImplementationOnce(async (...args) => {
+        await release.promise;
+        return answerPut(...args);
+      });
+    onTestFinished(() => put.mockRestore());
+    const putFailed = watchFailedPuts();
+    mount();
+    await untilLanded(() => put.mock.calls.length > 0);
+    await untilDeliverySettled();
+    expect(isDraftBlobConfirmed(SANDBOX_HOST, hash, "user-1")).toBe(false);
+    release.resolve();
+    await untilLanded(() => isDraftBlobConfirmed(SANDBOX_HOST, hash, "user-1"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+
+    await waitFor(() => {
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.content,
+    ).toEqual(withImage(hash));
+    expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`]);
+    expect(createChatCalls()).toEqual([]);
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    expect(putFailed()).toBe(false);
+  });
+
+  it("joins an early upload still on the wire at delivery, and sends the image inline when it then fails", async () => {
+    await seedUnsentImage("applying");
+    const sandboxClient = hostClients.useHostClientForHostId(SANDBOX_HOST);
+    if (sandboxClient === null) throw new Error("expected the sandbox client");
+    const entered = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<never>();
+    const put = vi
+      .spyOn(sandboxClient, "requestWithOptions")
+      .mockImplementationOnce(() => {
+        entered.resolve();
+        return held.promise;
+      });
+    onTestFinished(() => put.mockRestore());
+    mount();
+    await entered.promise;
+
+    handOff();
+    await untilDeliverySettled();
+    expect(createChatCalls()).toEqual([]);
+    await act(async () => {
+      held.reject(new Error("relay dropped"));
+      await held.promise.catch(() => undefined);
+    });
+
+    await untilLanded(() => createChatCalls().length > 0);
+    expect(put).toHaveBeenCalledOnce();
+    const { content, attachmentsByHash } = sentMessage();
+    expect(attachmentsByHash).toBe(false);
+    expect(imageNodes(content)[0].attrs?.b64content).toEqual(
+      expect.any(String),
+    );
+  });
+
+  it("uploads no image while another account than the one that queued the message is signed in", async () => {
+    await seedUnsentImage("applying");
+    mocks.requestContextUserId = "user-b";
+    const putFailed = watchFailedPuts();
+    mount();
+
+    await untilLanded(() => putFailed() || mocks.wire.length > 0);
+    expect(mocks.wire).toEqual([]);
   });
 
   it("does not claim a message when settings become stale during attachment preparation, and Cancel returns its text", () =>

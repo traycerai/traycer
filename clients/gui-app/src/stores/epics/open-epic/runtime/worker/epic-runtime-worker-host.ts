@@ -38,6 +38,7 @@ import {
   type AttachmentId,
   type BodyCutCoverage,
   type BodyOffered,
+  type BodyPlacedRefused,
   type HoldId,
   type OwedSource,
   type SettledBodyCompletion,
@@ -213,6 +214,7 @@ export interface ArtifactBodyMaterialization {
   readonly docGuid: string | null;
   readonly seedMode: ArtifactBodySeedMode;
   readonly hostStateVector: string | null;
+  readonly publishedSeq?: number;
   /** The room's known remote peers. See the protocol field for the ordering. */
   readonly awarenessFrames: readonly Uint8Array[];
   readonly replay?: ArtifactBodyReplaySource;
@@ -278,6 +280,7 @@ export interface EpicRuntimeWorkerHost {
   ): void;
   publishBodyCutCoverage?(coverage: BodyCutCoverage): void;
   publishBodyOffered?(offered: BodyOffered): void;
+  publishPlacedRefused?(refused: BodyPlacedRefused): void;
   /** Push a remote presence frame for one body (`body/awareness-in`). */
   publishBodyAwareness(
     docKey: string,
@@ -430,6 +433,9 @@ export function startEpicRuntimeWorkerHost(
           seedMode: held.seedMode,
           hostStateVector: held.hostStateVector,
           awarenessFrames: held.awarenessFrames,
+          ...(held.publishedSeq === undefined
+            ? {}
+            : { publishedSeq: held.publishedSeq }),
           ...(held.replay === undefined ? {} : { replay: held.replay }),
           ...grant,
           ...(held.attachment === undefined
@@ -666,6 +672,10 @@ export function startEpicRuntimeWorkerHost(
         );
         return;
       }
+      case "stream/state-declaration": {
+        streams.deliverStateDeclaration(event.streamId);
+        return;
+      }
       case "stream/status": {
         streams.deliverStatus(event.status);
         return;
@@ -779,6 +789,10 @@ export function startEpicRuntimeWorkerHost(
     publishBodyOffered(offered): void {
       if (stopped) return;
       bridge.emit({ kind: "body/offered", ...offered }, NO_TRANSFER);
+    },
+    publishPlacedRefused(refused): void {
+      if (stopped) return;
+      bridge.emit({ kind: "body/placed-refused", ...refused }, NO_TRANSFER);
     },
     publishBodyAwareness(docKey, frame, docGuid, attachment): void {
       if (stopped) return;

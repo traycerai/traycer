@@ -12,9 +12,12 @@ import { useHostsRunningConfiguration } from "./use-hosts-running-configuration"
  * - Cloud/Team: `in <Env>` while membership is unknown, then
  *   `in <Env> · no hosts yet` | `in <Env> · Mac, Linux and 2 sandboxes`
  *   (when 1–3 computers) | `in <Env> · 283 hosts`, plus ` · View only` when read-only.
+ * - A computer outside the environment that uses what the page shows:
+ *   `in <Env> · used on <host>`, or `in <Env> · Mac · also used on <host>`.
  */
 export function formatEnvironmentReachLine(args: {
   readonly localHostName: string | null;
+  readonly usedOnHostName: string | null;
   readonly environmentName: string;
   readonly hosts: readonly Pick<RunningHost, "name" | "kind">[] | null;
   readonly canEdit: boolean;
@@ -22,33 +25,39 @@ export function formatEnvironmentReachLine(args: {
   if (args.localHostName !== null) {
     return `on ${args.localHostName}`;
   }
-  const viewOnly = args.canEdit ? "" : " · View only";
-  if (args.hosts === null) return `in ${args.environmentName}${viewOnly}`;
-  const computers = args.hosts.filter((host) => host.kind !== "sandbox");
-  const sandboxes = args.hosts.length - computers.length;
-  let reach: string;
-  if (args.hosts.length === 0) {
-    reach = "no hosts yet";
-  } else if (computers.length > 0 && computers.length <= 3) {
-    const computerList = computers.map((host) => host.name).join(", ");
-    const sandboxSuffix =
-      sandboxes > 0
-        ? ` and ${sandboxes} ${sandboxes === 1 ? "sandbox" : "sandboxes"}`
-        : "";
-    reach = `${computerList}${sandboxSuffix}`;
-  } else {
-    reach = `${args.hosts.length} ${args.hosts.length === 1 ? "host" : "hosts"}`;
-  }
-  return `in ${args.environmentName} · ${reach}${viewOnly}`;
+  const { hosts, usedOnHostName } = args;
+  const parts = [`in ${args.environmentName}`];
+  const holdsHosts = hosts !== null && hosts.length > 0;
+  if (holdsHosts) parts.push(hostsInWords(hosts));
+  if (usedOnHostName !== null)
+    parts.push(`${holdsHosts ? "also used" : "used"} on ${usedOnHostName}`);
+  else if (hosts?.length === 0) parts.push("no hosts yet");
+  if (!args.canEdit) parts.push("View only");
+  return parts.join(" · ");
+}
+
+function hostsInWords(
+  hosts: readonly Pick<RunningHost, "name" | "kind">[],
+): string {
+  const computers = hosts.filter((host) => host.kind !== "sandbox");
+  if (computers.length === 0 || computers.length > 3)
+    return `${hosts.length} ${hosts.length === 1 ? "host" : "hosts"}`;
+  const computerList = computers.map((host) => host.name).join(", ");
+  const sandboxes = hosts.length - computers.length;
+  return sandboxes === 0
+    ? computerList
+    : `${computerList} and ${sandboxes} ${sandboxes === 1 ? "sandbox" : "sandboxes"}`;
 }
 
 /**
  * The reach subtitle under an environment page's title (`in Personal · 283 hosts`).
  * Returns `null` when the current source is a local host without an explicit name.
  */
-export function useEnvironmentReachLine(
-  localHostName: string | null,
-): string | null {
+export function useEnvironmentReachLine(args: {
+  readonly localHostName: string | null;
+  readonly usedOnHostName: string | null;
+}): string | null {
+  const { localHostName, usedOnHostName } = args;
   const source = useConfigurationSource();
   const environmentName = useConfigurationName();
   const canEdit = useCanEditConfiguration();
@@ -65,6 +74,7 @@ export function useEnvironmentReachLine(
       ? null
       : formatEnvironmentReachLine({
           localHostName,
+          usedOnHostName,
           environmentName: "",
           hosts: [],
           canEdit,
@@ -72,6 +82,7 @@ export function useEnvironmentReachLine(
   }
   return formatEnvironmentReachLine({
     localHostName: null,
+    usedOnHostName,
     environmentName,
     hosts:
       membership.state === "ready" && !membership.thisComputerUnread

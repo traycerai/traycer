@@ -1,6 +1,8 @@
 import {
   GITHUB_ACCOUNT_COPY,
   GITHUB_CONNECT_COPY,
+  githubAccountRefusalLine,
+  type GithubRefusalLogins,
 } from "@traycer/protocol/environment/connector-installs";
 import type { ConnectorReturnResult } from "@traycer/protocol/environment/connector-returns";
 
@@ -90,6 +92,35 @@ export function connectRefusalLine(code: string): string {
   return connectRefusals.get(code) ?? CONNECT_FAILED;
 }
 
+const teamsConsentRefusals = new Map([
+  [
+    "delegated_grant",
+    "Microsoft no longer allows this connection. Ask a Microsoft 365 admin to approve it again.",
+  ],
+  [
+    "client_not_in_directory",
+    "Traycer’s app is missing from your Microsoft organization. Ask a Microsoft 365 admin to approve it again.",
+  ],
+  [
+    "graph_access",
+    "Microsoft Teams denied access to the team. Ask a Microsoft 365 admin to review Traycer’s access, then reconnect.",
+  ],
+  [
+    "team_tenant",
+    "The team belongs to a different Microsoft organization. Sign in with an admin account for that organization and try again.",
+  ],
+]);
+
+export function teamsRefusalLine(
+  refusal: Extract<ConnectorReturnResult, { kind: "refused" }>,
+): string {
+  const line =
+    refusal.code === "connector_consent_changed" && refusal.reason !== null
+      ? teamsConsentRefusals.get(refusal.reason)
+      : undefined;
+  return line ?? connectRefusalLine(refusal.code);
+}
+
 const accessDenials = new Set([
   "connector_authority_changed",
   "environment_action_forbidden",
@@ -103,10 +134,15 @@ export function isAccessDenial(code: string): boolean {
   return accessDenials.has(code);
 }
 
+/** `pressedLogin` is the account on whose own line it was pressed. */
 export function githubRefusalLine(
   code: string,
-  refusal: Extract<ConnectorReturnResult, { kind: "refused" }> | null,
+  refusal: GithubRefusalLogins,
+  pressedLogin: string | null,
 ): string {
+  const accountLogin = refusal.accountLogin ?? pressedLogin ?? undefined;
+  const line = githubAccountRefusalLine(code, { ...refusal, accountLogin });
+  if (line !== null) return line;
   switch (code) {
     case "connector_app_update_required":
       return GITHUB_CONNECT_COPY.update;
@@ -115,11 +151,11 @@ export function githubRefusalLine(
     case "connector_state_expired":
       return GITHUB_CONNECT_COPY.expired;
     case "github_identity_mismatch":
-      return refusal?.linkedLogin
+      return refusal.linkedLogin
         ? GITHUB_CONNECT_COPY.mismatch(refusal.linkedLogin)
         : GITHUB_CONNECT_COPY.failed;
     case "github_owner_required":
-      return GITHUB_CONNECT_COPY.ownerRequired(refusal?.accountLogin);
+      return GITHUB_CONNECT_COPY.ownerRequired(accountLogin);
     case "revision_conflict":
       return GITHUB_CONNECT_COPY.changed;
     case "github_connect_required":

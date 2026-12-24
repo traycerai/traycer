@@ -36,6 +36,7 @@ export function makeTraycerReference(config: {
       epicId: props["data-epic-id"],
       nodeId: typeof rawNodeId === "string" ? rawNodeId : undefined,
       requiresNode: config.requiresNode,
+      nodeIsArtifact: config.refKind !== "epic",
     });
     return (
       <TraycerReferenceChip

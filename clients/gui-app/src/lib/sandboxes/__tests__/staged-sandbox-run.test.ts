@@ -1105,18 +1105,18 @@ describe("runStagedSandbox through the query cache", () => {
   });
 });
 
+function appQueryDeps(deps: StagedSandboxRunDeps): StagedSandboxRunDeps {
+  const queryClient = createAppQueryClient();
+  onTestFinished(() => queryClient.clear());
+  return { ...deps, queryClient };
+}
+
 describe("runStagedSandbox on a created sandbox the list has not shown yet", () => {
   const awake = listOf(row({ state: "awake", guestConfigured: true }));
   const missing = (): SandboxListFetchResult => ({
     kind: "ok",
     response: { sandboxes: [] },
   });
-
-  function appQueryDeps(deps: StagedSandboxRunDeps): StagedSandboxRunDeps {
-    const queryClient = createAppQueryClient();
-    onTestFinished(() => queryClient.clear());
-    return { ...deps, queryClient };
-  }
 
   function watchListFetches(
     deps: StagedSandboxRunDeps,
@@ -1626,6 +1626,7 @@ describe("runStagedSandbox settling", () => {
       .report(surfaceKey, { draftStart: true, ownerId: "draft-1" });
     onTestFinished(holdHandoffOwner(surfaceKey, "draft-1", ownerGoneOnUnmount));
     const { deps } = harness({}, true);
+    const reread = vi.spyOn(deps.queryClient, "cancelQueries");
 
     await runStagedSandbox(
       surfaceKey,
@@ -1645,6 +1646,8 @@ describe("runStagedSandbox settling", () => {
     expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
       NEW_HOST_ID,
     );
+    // No held message waits on the settings, so nothing asks for them again.
+    expect(reread).not.toHaveBeenCalled();
   });
 
   it("keeps a draft's restarted settings budget for a reload during its recovery", async () => {
@@ -5448,5 +5451,324 @@ describe("waking an existing sandbox for a pending send", () => {
     expect(
       usePendingSandboxSendStore.getState().sends[id]?.delivery,
     ).toBeNull();
+  });
+});
+
+describe("runStagedSandbox just after a wake", () => {
+  const offline = offlineSandboxHost(NEW_HOST_ID);
+  const unreported = () => listOf(row({ state: "awake" }));
+  const ready = () =>
+    listOf(row({ state: "awake", guestConfigured: true, phase: "ready" }));
+
+  interface Pause {
+    readonly ms: number;
+    /** How long `applying` had run when the pause began. */
+    readonly applyingFor: number | null;
+  }
+
+  /** A run to its end, with every pause it took; `stop` cancels the stage. */
+  async function pausesOfRun(
+    built: RunHarness,
+    deps: StagedSandboxRunDeps,
+    stop: (pauses: readonly Pause[]) => boolean,
+  ): Promise<Pause[]> {
+    const pauses: Pause[] = [];
+    await run(false, {
+      ...deps,
+      sleep: (ms) => {
+        const { step, stepAt } = stageOf();
+        pauses.push({
+          ms,
+          applyingFor:
+            step === "applying" && stepAt !== null
+              ? built.clock.now - stepAt
+              : null,
+        });
+        if (stop(pauses)) useStagedSandboxStore.getState().cancel(surfaceKey);
+        return deps.sleep(ms);
+      },
+    });
+    return pauses;
+  }
+
+  /** A sleep the test ends by hand, one call at a time. */
+  function heldSleeps(clock: RunHarness["clock"]) {
+    const calls: Array<{ readonly ms: number; readonly end: () => void }> = [];
+    let called = Promise.withResolvers<void>();
+    return {
+      calls,
+      sleep: (ms: number): Promise<void> => {
+        const pause = Promise.withResolvers<void>();
+        calls.push({
+          ms,
+          end: () => {
+            clock.now += ms;
+            pause.resolve();
+          },
+        });
+        called.resolve();
+        called = Promise.withResolvers<void>();
+        return pause.promise;
+      },
+      reached: async (count: number): Promise<void> => {
+        while (calls.length < count) await called.promise;
+      },
+    };
+  }
+
+  // Everything these runs wait on besides a held sleep settles in microtasks,
+  // so by the next macrotask each run has gone as far as it can.
+  const idle = (): Promise<void> =>
+    new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("looks again after 250 ms when the sandbox is awake but not ready yet", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const built = harness({ lists: [unreported(), ready()] }, true);
+
+    const pauses = await pausesOfRun(built, built.deps, () => false);
+
+    expect(pauses.map((pause) => pause.ms)).toEqual([250]);
+    expect(stageOf().phase).toBe("handoff");
+  });
+
+  it("goes back to 2 s pauses once `applying` is 10 s old", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const built = harness({ lists: [unreported()] }, true);
+    const { auth, clock, deps } = built;
+    const read = auth.listSandboxes.bind(auth);
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
+      clock.now += 1_000;
+      return read();
+    });
+
+    const pauses = await pausesOfRun(
+      built,
+      deps,
+      (taken) => (taken.at(-1)?.applyingFor ?? 0) >= 16_000,
+    );
+
+    const early = pauses.filter((pause) => (pause.applyingFor ?? 0) < 10_000);
+    const late = pauses.filter((pause) => (pause.applyingFor ?? 0) >= 10_000);
+    expect(new Set(early.map((pause) => pause.ms))).toEqual(new Set([250]));
+    expect(late.length).toBeGreaterThan(1);
+    expect(new Set(late.map((pause) => pause.ms))).toEqual(new Set([2_000]));
+  });
+
+  it("stops the quick pauses after 16 rounds, keeping list and settings reads under 20 in 10 s and the directory at one refresh per 2 s", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const built = harness({ lists: [ready()] }, true);
+    const { auth, clock, deps, directory } = built;
+    const listReadsAt: number[] = [];
+    const settingsReadsAt: number[] = [];
+    const refreshesAt: number[] = [];
+    const read = auth.listSandboxes.bind(auth);
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
+      listReadsAt.push(clock.now);
+      return read();
+    });
+    vi.spyOn(directory, "refresh").mockImplementation(() => {
+      // The create refreshes on its own, before the wait.
+      if (stageOf().step === "applying") refreshesAt.push(clock.now);
+      return Promise.resolve([]);
+    });
+    const start = clock.now;
+    const pauses = await pausesOfRun(
+      built,
+      {
+        ...deps,
+        readSettings: () => {
+          settingsReadsAt.push(clock.now);
+          return Promise.resolve(null);
+        },
+      },
+      () => clock.now - start >= 14_000,
+    );
+    const inWindow = (at: readonly number[]): number =>
+      at.filter((time) => time - start < 10_000).length;
+
+    expect(pauses.slice(0, 16).map((pause) => pause.ms)).toEqual(
+      Array.from({ length: 16 }, () => 250),
+    );
+    expect(pauses.length).toBeGreaterThan(17);
+    expect(new Set(pauses.slice(16).map((pause) => pause.ms))).toEqual(
+      new Set([2_000]),
+    );
+    expect(inWindow(listReadsAt)).toBeLessThan(20);
+    expect(inWindow(settingsReadsAt)).toBeLessThan(20);
+    expect(inWindow(refreshesAt)).toBeGreaterThan(0);
+    expect(inWindow(refreshesAt)).toBeLessThanOrEqual(10_000 / 2_000);
+  });
+
+  it("shares one list read and one 250 ms pause between two held messages for a sandbox", async () => {
+    const built = harness({ lists: [unreported()] }, true);
+    const { auth, clock, deps } = built;
+    const held = heldSleeps(clock);
+    // The app's client: its key hash lets two reads of one list join.
+    const shared = appQueryDeps({ ...deps, sleep: held.sleep });
+    const keys = [surfaceKey, composerSurfaceKey(`second-${surfaceCount}`)];
+    const start = (key: string): Promise<void> => {
+      surfaceKey = key;
+      useStagedSandboxStore.getState().stage(key, PERSONAL_NEW);
+      return run(false, shared);
+    };
+    const first = start(keys[0]);
+    await held.reached(1);
+    // The second comes to its wait while the first one's pause is running.
+    const second = start(keys[1]);
+    await idle();
+    expect(keys.map((key) => readStagedSandbox(key)?.step)).toEqual([
+      "applying",
+      "applying",
+    ]);
+
+    for (let round = 0; round < 3; round += 1) {
+      const reads = auth.listReads;
+      expect(held.calls.map((call) => call.ms)).toEqual(
+        Array.from({ length: round + 1 }, () => 250),
+      );
+      held.calls[round].end();
+      await held.reached(round + 2);
+      await idle();
+      expect(auth.listReads - reads).toBe(1);
+    }
+
+    keys.forEach((key) => useStagedSandboxStore.getState().cancel(key));
+    held.calls.forEach((call) => call.end());
+    await Promise.all([first, second]);
+  });
+
+  it("keeps a run still resuming at 2 s beside an awake run's 250 ms pauses", async () => {
+    const otherHostId = "host-other";
+    let creates = 0;
+    let configured = false;
+    const built = harness(
+      {
+        createSandbox: () => {
+          creates += 1;
+          if (creates === 1) return created;
+          return {
+            kind: "ok",
+            accepted: {
+              sandboxId: "sbx_other",
+              hostId: otherHostId,
+              sandbox: row({
+                id: "sbx_other",
+                hostId: otherHostId,
+                state: "creating",
+              }),
+            },
+          };
+        },
+      },
+      true,
+    );
+    const { auth, clock, deps } = built;
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() =>
+      Promise.resolve({
+        kind: "ok",
+        response: {
+          sandboxes: [
+            row(
+              configured
+                ? { state: "awake", guestConfigured: true, phase: "ready" }
+                : { state: "awake" },
+            ),
+            row({ id: "sbx_other", hostId: otherHostId, state: "resuming" }),
+          ],
+        },
+      }),
+    );
+    const held = heldSleeps(clock);
+    const shared = appQueryDeps({ ...deps, sleep: held.sleep });
+
+    const awakeKey = surfaceKey;
+    useStagedSandboxStore.getState().stage(awakeKey, PERSONAL_NEW);
+    const awake = run(false, shared);
+    await held.reached(1);
+
+    const resumingKey = composerSurfaceKey(`resuming-${surfaceCount}`);
+    surfaceKey = resumingKey;
+    useStagedSandboxStore.getState().stage(resumingKey, PERSONAL_NEW);
+    const resuming = run(false, shared);
+    await held.reached(2);
+    expect(held.calls.map((call) => call.ms)).toEqual([250, 2_000]);
+
+    // A new quick pause starts while the slow one is still held.
+    held.calls[0].end();
+    await held.reached(3);
+    expect(held.calls[2].ms).toBe(250);
+    configured = true;
+    held.calls[2].end();
+    await awake;
+    expect(readStagedSandbox(awakeKey)?.phase).toBe("handoff");
+    expect(held.calls).toHaveLength(3);
+
+    held.calls[1].end();
+    await held.reached(4);
+    expect(held.calls[3].ms).toBe(2_000);
+
+    useStagedSandboxStore.getState().cancel(resumingKey);
+    held.calls[3].end();
+    await resuming;
+  });
+
+  it("pauses 2 s every time while the sandbox is still resuming", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const built = harness(
+      { lists: [listOf(row({ state: "resuming" }))] },
+      true,
+    );
+
+    const pauses = await pausesOfRun(
+      built,
+      built.deps,
+      (taken) => taken.length === 5,
+    );
+
+    expect(pauses.map((pause) => pause.ms)).toEqual(
+      Array.from({ length: 5 }, () => 2_000),
+    );
+  });
+
+  it("hands nothing off in the quick rounds on a ready row whose list read was not admitted", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const built = harness({}, true);
+    observeSandboxSetup([offline], new Set());
+    observeSandboxSetup([sandboxHostEntry(NEW_HOST_ID, null)], new Set());
+    const record = vi
+      .spyOn(setupEvidence, "recordSetupRead")
+      .mockImplementation(() => undefined);
+    onTestFinished(() => record.mockRestore());
+    const readSettings = vi.fn(() => Promise.resolve("unsupported" as const));
+
+    const pauses = await pausesOfRun(
+      built,
+      { ...built.deps, readSettings },
+      (taken) => taken.length === 18,
+    );
+
+    expect(pauses.filter((pause) => pause.ms === 250)).toHaveLength(16);
+    expect(readSettings).not.toHaveBeenCalled();
+    expect(stageOf().phase).not.toBe("handoff");
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[surfaceKey],
+    ).toBeUndefined();
+  });
+
+  it("reads the list no more after Cancel during a quick pause", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const { auth, clock, deps } = harness({ lists: [unreported()] }, true);
+    const held = heldSleeps(clock);
+    const running = run(false, { ...deps, sleep: held.sleep });
+    await held.reached(1);
+    expect(held.calls[0].ms).toBe(250);
+    const reads = auth.listReads;
+
+    useStagedSandboxStore.getState().cancel(surfaceKey);
+    held.calls[0].end();
+    await running;
+
+    expect(auth.listReads).toBe(reads);
+    expect(held.calls).toHaveLength(1);
   });
 });

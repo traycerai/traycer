@@ -14,7 +14,10 @@ import {
   type DiffRowTarget,
 } from "@/components/chat/chat-diff-target";
 import { FileChangeSegment } from "@/components/chat/segments/file-change-segment";
-import { OpenFullDiffControl } from "@/components/chat/segments/open-full-diff-control";
+import {
+  OpenFullDiffControl,
+  OpenFullTextDiffControl,
+} from "@/components/chat/segments/open-full-diff-control";
 import { SegmentRow } from "@/components/chat/segments/segment-row";
 import {
   DIFF_TILE_DND_TYPE,
@@ -145,6 +148,7 @@ function renderRow(row: ReactNode, draggable: boolean) {
     segment: () => target(SEGMENT_DRAG),
     cumulative: () => target(null),
     cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
+    text: () => target(HASH_DRAG),
     hash: () => target(HASH_DRAG),
   };
   render(
@@ -220,4 +224,26 @@ describe.each(OPENERS)("$opener", ({ name, row, carried }) => {
       expect(onClick).toHaveBeenCalledOnce();
     },
   );
+});
+
+it("starts no drag from a full diff of held texts, and still opens on a click", () => {
+  const { onClick, onDrag } = renderRow(
+    <OpenFullTextDiffControl
+      textId="setup-script"
+      filePath="setup.sh"
+      beforeContent="echo base"
+      afterContent="echo proposed"
+      title="Setup script"
+    />,
+    true,
+  );
+  const control = screen.getByRole("button", {
+    name: "Full diff: Setup script",
+  });
+
+  dragWithMouse(control, document.body);
+
+  expect(onDrag).not.toHaveBeenCalled();
+  fireEvent.click(control);
+  expect(onClick).toHaveBeenCalledOnce();
 });

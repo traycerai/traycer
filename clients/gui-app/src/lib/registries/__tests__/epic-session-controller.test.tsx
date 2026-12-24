@@ -73,8 +73,6 @@ import type {
   ListTasksResponse,
   TaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import { tabRequiresCloseConfirm } from "@/stores/tabs/registry";
-import type { HeaderTab } from "@/stores/tabs/types";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
@@ -1933,7 +1931,10 @@ async function openCleanMountedComputerBodyRig(
   const releaseSourceBody = sourceHandle.store
     .getState()
     .acquireArtifactBodyLease(artifactId);
-  const unmountSourceBody = sourceHandle.observeMountedBody?.(artifactId);
+  const unmountSourceBody = sourceHandle.observeMountedBody?.(
+    artifactId,
+    "spec",
+  );
   assertTestFixture(unmountSourceBody, "expected the mounted source body");
   onTestFinished(() => {
     unmountSourceBody();
@@ -2062,7 +2063,7 @@ function observeDirtyComputerSourceBody(
   const unmountBody =
     options.mountedSourceHold === false
       ? undefined
-      : sourceHandle.observeMountedBody?.(artifactId);
+      : sourceHandle.observeMountedBody?.(artifactId, "spec");
   if (
     options.mountedSourceHold !== false &&
     options.recordMountedSourceEditor !== false
@@ -3165,6 +3166,42 @@ async function holdFencedPoolCandidate(
     writeRequestEvidence,
     originalOutcome,
   };
+}
+
+/** A closed tab's unanswered write stays, once, on its original session. */
+function expectClosedTabToKeepWrite(input: {
+  readonly registry: OpenEpicSessionRegistry;
+  readonly epicId: string;
+  readonly originalHandle: OpenEpicStoreHandle;
+  readonly commandId: string;
+}): void {
+  expect(input.registry.peek(input.epicId)).toBe(input.originalHandle);
+  expect(input.originalHandle.store.getState().writeCommands).toEqual([
+    expect.objectContaining({ commandId: input.commandId, state: "pending" }),
+  ]);
+}
+
+async function cancelPendingCandidate(
+  fixture: FencedPoolCandidateFixture,
+  cancellation: "close" | "viewer-change",
+): Promise<void> {
+  if (cancellation === "close") closeTestEpicTab(fixture.tabId);
+  else resetAuth("signed-in", "different-synthetic-viewer");
+
+  await waitFor(() => {
+    expect(fixture.candidate.statusClosed).toBe(true);
+    expect(fixture.candidate.stateClosed).toBe(true);
+  });
+  if (cancellation === "close") {
+    expectClosedTabToKeepWrite(fixture);
+    // The auth bridge ends the original writer on account change.
+    disposeAllOpenEpicSessions();
+  }
+  const outcome = await fixture.originalOutcome;
+  expect(outcome.kind).toBe("rejected");
+  if (outcome.kind === "rejected") {
+    expect(outcome.cause).toBeInstanceOf(EpicSessionEndedError);
+  }
 }
 
 interface RealStackPoolWrite {
@@ -6091,6 +6128,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       );
       const outgoingEditor = observeArtifactBodyEditorMount(
         artifactId,
+        "spec",
         outgoing,
         undefined,
       );
@@ -6161,6 +6199,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           onAwareness: () => undefined,
           onUnavailable: () => undefined,
           onSessionRecords: () => {},
+          onPlacedRefused: () => {},
           onBodySync: () => undefined,
           onConnectionStatus: () => undefined,
         },
@@ -6206,6 +6245,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const held = registry.heldArtifactBody(epicId, artifactId);
       const mountedEditor = observeArtifactBodyEditorMount(
         artifactId,
+        "spec",
         current,
         held?.source,
       );
@@ -6960,10 +7000,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const replacementEvidence =
         originalHandle.store.getState().poolReplacementWriteEvidence;
       const writeEvidence = replacementEvidence?.find(
-        (entry) => entry.commandId === commandId,
+        (entry) => entry.command.commandId === commandId,
       );
       expect(writeEvidence).toMatchObject({
-        commandId,
+        command: { commandId },
         dispatch: expectedDispatch,
       });
       if (expectedDispatch === "not-sent") {
@@ -7139,10 +7179,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const firstSuccessorEvidence =
       firstSuccessor.store.getState().poolReplacementWriteEvidence;
     const firstSuccessorWriteEvidence = firstSuccessorEvidence?.find(
-      (entry) => entry.commandId === fixture.commandId,
+      (entry) => entry.command.commandId === fixture.commandId,
     );
     expect(firstSuccessorWriteEvidence).toMatchObject({
-      commandId: fixture.commandId,
+      command: { commandId: fixture.commandId },
       dispatch: "not-sent",
       baseline: {
         kind: "update-epic-title",
@@ -7703,21 +7743,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         beforeFence: null,
       });
 
-      if (cancellation === "close") {
-        closeTestEpicTab(fixture.tabId);
-      } else {
-        resetAuth("signed-in", "different-synthetic-viewer");
-      }
-
-      const outcome = await fixture.originalOutcome;
-      expect(outcome.kind).toBe("rejected");
-      if (outcome.kind === "rejected") {
-        expect(outcome.cause).toBeInstanceOf(EpicSessionEndedError);
-      }
-      await waitFor(() => {
-        expect(fixture.candidate.statusClosed).toBe(true);
-        expect(fixture.candidate.stateClosed).toBe(true);
-      });
+      await cancelPendingCandidate(fixture, cancellation);
       expect(dispositionCalls).toBe(0);
       expect(fixture.unaryCalls).toEqual([]);
     },
@@ -7770,21 +7796,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         },
       });
 
-      if (cancellation === "close") {
-        closeTestEpicTab(fixture.tabId);
-      } else {
-        resetAuth("signed-in", "different-synthetic-viewer");
-      }
-
-      const outcome = await fixture.originalOutcome;
-      expect(outcome.kind).toBe("rejected");
-      if (outcome.kind === "rejected") {
-        expect(outcome.cause).toBeInstanceOf(EpicSessionEndedError);
-      }
-      await waitFor(() => {
-        expect(fixture.candidate.statusClosed).toBe(true);
-        expect(fixture.candidate.stateClosed).toBe(true);
-      });
+      await cancelPendingCandidate(fixture, cancellation);
       expect(dispositionCalls).toBe(0);
       expect(fixture.unaryCalls).toEqual(["epic.updateTitle"]);
       expectOriginalCommandRequest(
@@ -8142,6 +8154,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
       if (teardown === "close") {
         closeTestEpicTab(TAB_ID);
+        expectClosedTabToKeepWrite({
+          registry,
+          epicId: EPIC_ID,
+          originalHandle,
+          commandId,
+        });
+        // What the auth bridge does when the viewer changes.
+        disposeAllOpenEpicSessions();
       } else {
         resetAuth("signed-in", "different-synthetic-viewer");
       }
@@ -8208,6 +8228,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       newParentId: "synthetic-parent",
       panelId: "artifacts",
       viewTabId: TAB_ID,
+      binding: { kind: "projection" },
     });
     await waitFor(() =>
       expect(originalHandle.store.getState().writeCommands).toHaveLength(1),
@@ -9901,18 +9922,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const controller = getEpicSessionController();
     const registry = __getOpenEpicRegistryForTests();
     const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
-    const closeTab: HeaderTab = {
-      kind: "epic",
-      id: TAB_ID,
-      epicId: EPIC_ID,
-      hostId: "host-a",
-      route: `/epics/${EPIC_ID}/${TAB_ID}`,
-      name: "Mounted body task",
-      icon: null,
-      canClose: true,
-      canDuplicate: true,
-      canOpenInNewWindow: true,
-    };
     setTestEffectiveHost("host-a", true);
     openTestEpicTab(TAB_ID, EPIC_ID, "Mounted body task");
     controller.attachSurface(EPIC_ID, TAB_ID);
@@ -9939,7 +9948,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const releaseBody = outgoingHandle.store
       .getState()
       .acquireArtifactBodyLease(ARTIFACT_ID);
-    const unmountBody = outgoingHandle.observeMountedBody?.(ARTIFACT_ID);
+    const unmountBody = outgoingHandle.observeMountedBody?.(
+      ARTIFACT_ID,
+      "spec",
+    );
     assertTestFixture(unmountBody, "expected the mounted editor body");
     onTestFinished(() => {
       releaseBody();
@@ -9998,7 +10010,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       ),
     ).toEqual(["published words", "confirmed peer revision", "outage word"]);
     expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
-    expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
 
     setTestEffectiveHost(POOL_HOST_ID, true);
     await waitFor(() => expect(spy.sessions).toHaveLength(2));
@@ -10056,7 +10067,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     );
     expect(outgoingFragment.toJSON()).toContain("outage word");
     expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
-    expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
 
     reportBodyMoved(staleLane, DESTINATION_EPOCH);
     await waitFor(() => expect(destinationSession.bodyLanes).toHaveLength(2));
@@ -10077,7 +10087,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull();
     expect(outgoingFragment.toJSON()).toContain("outage word");
     expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
-    expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
 
     setTestEffectiveHost("host-b", true);
     await waitFor(() => expect(spy.sessions.length).toBeGreaterThan(2));
@@ -10137,7 +10146,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     );
     expect(destinationFragment.toJSON().match(/outage word/g)).toHaveLength(1);
     expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
-    expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
     sourceSeed.destroy();
     coveredSource.destroy();
     coveredSeed.destroy();
@@ -10163,18 +10171,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceClientId: 811,
       threadId: `${name}-thread`,
     });
-    const closeTab: HeaderTab = {
-      kind: "epic",
-      id: tabId,
-      epicId,
-      hostId: "host-a",
-      route: `/epics/${epicId}/${tabId}`,
-      name: "Body carry race successor",
-      icon: null,
-      canClose: true,
-      canDuplicate: true,
-      canOpenInNewWindow: true,
-    };
     const sourceWorker = rig.spy.workers.at(0);
     assertTestFixture(sourceWorker, "expected the source worker");
     const sourceDoc = rig.sourceFragment.doc;
@@ -10204,8 +10200,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(rig.sourceFragment.toJSON()).toContain("host revision"),
     );
     expect(rig.registry.hasUnsyncedEdits(epicId)).toBe(false);
-    expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
-    return { rig, closeTab, staleReceipt, staleCopy };
+    return { rig, staleReceipt, staleCopy };
   }
 
   it.each([
@@ -10216,7 +10211,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     async ({ caseName, withReceipt }) => {
       const name = `mounted-clean-stale-seed-${caseName.replaceAll(" ", "-")}`;
       const epoch = `${name}-destination-epoch`;
-      const { rig, closeTab, staleReceipt, staleCopy } =
+      const { rig, staleReceipt, staleCopy } =
         await openStaleSeedTakeover(name);
       const successor = await openPoolCarrySuccessor(rig, epoch);
       expectHeldThroughSwap(rig);
@@ -10267,7 +10262,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(syncPill.current).toBe("synced");
       expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
       expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
       expect(successor.firstLane.updates).toHaveLength(0);
       expect(rig.sourceLane.updates).toHaveLength(0);
     },
@@ -10292,18 +10286,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const controller = getEpicSessionController();
       const registry = __getOpenEpicRegistryForTests();
       const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
-      const closeTab: HeaderTab = {
-        kind: "epic",
-        id: TAB_ID,
-        epicId: EPIC_ID,
-        hostId: "host-a",
-        route: `/epics/${EPIC_ID}/${TAB_ID}`,
-        name: "Mounted clean body task",
-        icon: null,
-        canClose: true,
-        canDuplicate: true,
-        canOpenInNewWindow: true,
-      };
       const docs: Y.Doc[] = [];
       onTestFinished(() => {
         for (const doc of docs) doc.destroy();
@@ -10337,7 +10319,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const releaseBody = outgoingHandle.store
         .getState()
         .acquireArtifactBodyLease(ARTIFACT_ID);
-      const unmountBody = outgoingHandle.observeMountedBody?.(ARTIFACT_ID);
+      const unmountBody = outgoingHandle.observeMountedBody?.(
+        ARTIFACT_ID,
+        "spec",
+      );
       assertTestFixture(unmountBody, "expected the mounted clean editor body");
       onTestFinished(() => {
         releaseBody();
@@ -10389,7 +10374,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(outgoingHandle.store.getState().isDirty).toBe(false);
       expect(sourceLane.updates).toHaveLength(0);
       expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
       const freshReceipt = snapshotCoverage(SOURCE_GUID, sourceSeed);
       const coveredSource = new Y.Doc();
       docs.push(coveredSource);
@@ -10451,7 +10435,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(outgoingHandle.store.getState().isDirty).toBe(false);
       expect(sourceLane.updates).toHaveLength(0);
       expect(outgoingFragment.toJSON()).toContain("host revision");
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
 
       appendArtifactParagraph(outgoingFragment, "post-hold edit");
       await act(async () => {
@@ -10462,7 +10446,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       );
       expect(outgoingHandle.store.getState().isDirty).toBe(true);
       expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull();
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
 
       const staleSeed = paragraphBodyDoc(ARTIFACT_ID, "published words", 812);
       docs.push(staleSeed);
@@ -10475,7 +10459,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull();
 
       await waitFor(() => expect(staleLane.updates).toHaveLength(1));
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
       reportBodyMoved(staleLane, DESTINATION_EPOCH);
       await waitFor(() => expect(destinationSession.bodyLanes).toHaveLength(2));
       const reloadedStaleLane = destinationSession.bodyLanes.at(1);
@@ -10497,7 +10481,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       await destinationWorker.flush();
       expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull();
 
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
 
       setTestEffectiveHost("host-b", true);
       await waitFor(() => expect(spy.sessions.length).toBeGreaterThan(2));
@@ -10562,7 +10546,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(
         registry.getUnsyncedEdits().filter((row) => row.epicId === EPIC_ID),
       ).toHaveLength(1);
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
       let activeViewHandle = reloadedHandle;
       const { result: bodyView, rerender: rerenderBodyView } = renderHook(
         () => {
@@ -10616,7 +10600,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       ).toHaveLength(1);
       expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
       expect(syncPill.current).toBe("syncing");
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
 
       Y.applyUpdate(coveredSeed, carriedUpdate.update);
       const carriedBody = coveredSeed.getXmlFragment(
@@ -10683,7 +10666,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           registry.getUnsyncedEdits().filter((row) => row.epicId === EPIC_ID),
         ).toHaveLength(1);
         expect(syncPill.current).toBe("syncing");
-        expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+        expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
         await waitFor(() =>
           expect(bodyView.current.fragment).toBe(
             finalHandle.store.getState().getArtifactFragment(ARTIFACT_ID),
@@ -10723,7 +10706,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
         });
         expect(syncPill.current).toBe("synced");
-        expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
+        expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
       } else {
         const firstCoverageStateVector =
           encodeDocStateVectorBase64(coveredSeed);
@@ -10774,7 +10757,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
         });
         expect(syncPill.current).toBe("synced");
-        expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
+        expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
       }
       const installedHandle = registry.peek(EPIC_ID);
       assertTestFixture(
@@ -10806,18 +10789,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const SUCCESSOR_EPOCH = "held-terminal-successor-epoch";
       const SOURCE_GUID = "held-terminal-source-guid";
       const SUCCESSOR_GUID = "held-terminal-successor-guid";
-      const closeTab: HeaderTab = {
-        kind: "epic",
-        id: TAB_ID,
-        epicId: EPIC_ID,
-        hostId: "host-a",
-        route: `/epics/${EPIC_ID}/${TAB_ID}`,
-        name: "Held terminal body task",
-        icon: null,
-        canClose: true,
-        canDuplicate: true,
-        canOpenInNewWindow: true,
-      };
       const docs: Y.Doc[] = [];
       let observerStop: (() => void) | undefined;
       onTestFinished(() => {
@@ -10870,6 +10841,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       );
       observerStop = observeArtifactBodyEditorMount(
         ARTIFACT_ID,
+        "spec",
         sourceHandle,
         undefined,
       );
@@ -10941,7 +10913,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       // No seed has arrived: the clean display is held from the swap.
       expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull();
       expect(outgoingFragment.toJSON()).toContain("host revision");
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
       expect(sourceLane.closed).toBe(true);
       if (typeWord) appendArtifactParagraph(outgoingFragment, "post-hold edit");
       await act(async () => {
@@ -10962,6 +10934,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceStop();
       observerStop = observeArtifactBodyEditorMount(
         ARTIFACT_ID,
+        "spec",
         successorHandle,
         sourceHandle,
       );
@@ -10996,7 +10969,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(outgoingFragment.toJSON().includes("post-hold edit")).toBe(
         typeWord,
       );
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
       expect(successorSession.bodyLanes).toHaveLength(2);
       expect(observerStop).toBeDefined();
       const firstMountedStop = observerStop;
@@ -11013,6 +10986,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
       observerStop = observeArtifactBodyEditorMount(
         ARTIFACT_ID,
+        "spec",
         successorHandle,
         sourceHandle,
       );
@@ -11081,7 +11055,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull();
         expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
       });
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
     },
   );
 
@@ -11305,7 +11279,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const releasePoolTile = pool.handle.store
       .getState()
       .acquireArtifactBodyLease(rig.artifactId);
-    const unmountPoolTile = pool.handle.observeMountedBody?.(rig.artifactId);
+    const unmountPoolTile = pool.handle.observeMountedBody?.(
+      rig.artifactId,
+      "spec",
+    );
     assertTestFixture(unmountPoolTile, "expected the tile on the pool's body");
     onTestFinished(() => {
       unmountPoolTile();
@@ -11562,7 +11539,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const releaseLease = handle.store
         .getState()
         .acquireArtifactBodyLease(rig.artifactId);
-      const unmount = handle.observeMountedBody?.(rig.artifactId);
+      const unmount = handle.observeMountedBody?.(rig.artifactId, "spec");
       assertTestFixture(unmount, "expected the tile on the next host");
       let mounted = true;
       releaseTile = () => {
@@ -11751,7 +11728,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const releaseFirstTile = first.handle.store
       .getState()
       .acquireArtifactBodyLease(rig.artifactId);
-    const unmountFirstTile = first.handle.observeMountedBody?.(rig.artifactId);
+    const unmountFirstTile = first.handle.observeMountedBody?.(
+      rig.artifactId,
+      "spec",
+    );
     assertTestFixture(unmountFirstTile, "expected the tile on the first pool");
     let firstTileMounted = true;
     const moveFirstTile = () => {
@@ -11849,7 +11829,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const releaseSecondTile = secondHandle.store
       .getState()
       .acquireArtifactBodyLease(rig.artifactId);
-    const unmountSecondTile = secondHandle.observeMountedBody?.(rig.artifactId);
+    const unmountSecondTile = secondHandle.observeMountedBody?.(
+      rig.artifactId,
+      "spec",
+    );
     assertTestFixture(unmountSecondTile, "expected the tile on the new pool");
     onTestFinished(() => {
       unmountSecondTile();
@@ -13840,7 +13823,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     assertHeldBodyAtTakeover(rig);
     const lifecycleGate = await lifecycleGatePromise;
 
-    const unmountRestoredTicket = handle.observeMountedBody?.(restoredTicketId);
+    const unmountRestoredTicket = handle.observeMountedBody?.(
+      restoredTicketId,
+      "ticket",
+    );
     assertTestFixture(
       unmountRestoredTicket,
       "expected the restored R2 view mount",
@@ -15226,7 +15212,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const releaseSourceBody = sourceHandle.store
       .getState()
       .acquireArtifactBodyLease(ARTIFACT_ID);
-    const unmountSourceBody = sourceHandle.observeMountedBody?.(ARTIFACT_ID);
+    const unmountSourceBody = sourceHandle.observeMountedBody?.(
+      ARTIFACT_ID,
+      "spec",
+    );
     assertTestFixture(unmountSourceBody, "expected the mounted pool source");
     onTestFinished(() => {
       unmountSourceBody();
@@ -17780,6 +17769,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
     const stopMountedBody = observeArtifactBodyEditorMount(
       ARTIFACT_ID,
+      "spec",
       handle,
       undefined,
     );
@@ -18791,6 +18781,124 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(status?.constructionFailed).toBe(false);
     expect(status?.hasSession).toBe(true);
     expect(status?.presentation.targetHostId).toBe("host-a");
+  });
+
+  // As the app does, the transport refuses a host the directory does not list.
+  function installUnlistedHostEnvironment(): { listed: boolean } {
+    const directory = { listed: false };
+    const environment = defaultTestEpicSessionEnvironment();
+    installTestEpicSessionEnvironment({
+      ...environment,
+      hostListed: () => directory.listed,
+      openTransport: (hostId) => {
+        if (hostId !== POOL_HOST_ID && !directory.listed) {
+          throw new Error("The host directory does not list this host");
+        }
+        return environment.openTransport(hostId);
+      },
+    });
+    return directory;
+  }
+
+  function setHostLease(status: "connecting" | "ready"): void {
+    useSelectionAuthorityStore.setState({
+      leases: [{ hostId: "host-a", status, dead: null }],
+    });
+  }
+
+  it("stays loading while a connecting host is unlisted, then opens once it is listed and ready", () => {
+    const EPIC_ID = "epic-awaits-host-listing";
+    const controller = getEpicSessionController();
+    const directory = installUnlistedHostEnvironment();
+    setHostLease("connecting");
+
+    openTestEpicTab("tab-awaits-host-listing", EPIC_ID, "");
+
+    let status = controller.readEntryStatusForTests(EPIC_ID);
+    expect(status?.presentation).toMatchObject({
+      kind: "establishing",
+      targetHostId: "host-a",
+    });
+    expect(status?.hasSession).toBe(false);
+    expect(status?.constructionFailed).toBe(false);
+    expect(constructionCount).toBe(0);
+
+    directory.listed = true;
+    setHostLease("ready");
+
+    status = controller.readEntryStatusForTests(EPIC_ID);
+    expect(status?.hasSession).toBe(true);
+    expect(status?.presentation.targetHostId).toBe("host-a");
+    expect(constructionCount).toBe(1);
+  });
+
+  it("returns a failed open to loading when its unlisted host starts connecting again", () => {
+    const EPIC_ID = "epic-failed-then-connecting";
+    const controller = getEpicSessionController();
+    installUnlistedHostEnvironment();
+
+    openTestEpicTab("tab-failed-then-connecting", EPIC_ID, "");
+    expect(controller.readEntryStatusForTests(EPIC_ID)?.presentation.kind).toBe(
+      "failed",
+    );
+
+    setHostLease("connecting");
+
+    expect(
+      controller.readEntryStatusForTests(EPIC_ID)?.presentation,
+    ).toMatchObject({ kind: "establishing", targetHostId: "host-a" });
+  });
+
+  it("opens on the pool when the window moves there before the connecting host is listed", async () => {
+    const EPIC_ID = "epic-awaits-listing-then-pool";
+    const controller = getEpicSessionController();
+    const streams: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(streams);
+    installUnlistedHostEnvironment();
+    setHostLease("connecting");
+    openTestEpicTab("tab-awaits-listing-then-pool", EPIC_ID, "");
+    expect(controller.readEntryStatusForTests(EPIC_ID)?.presentation.kind).toBe(
+      "establishing",
+    );
+    expect(streams).toHaveLength(0);
+
+    setTestEffectiveHost(POOL_HOST_ID, true);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    act(() => serveTestLaneEpicTask(streams[0]));
+
+    await waitFor(() =>
+      expect(
+        controller.readEntryStatusForTests(EPIC_ID)?.presentation,
+      ).toMatchObject({ kind: "ready", targetHostId: POOL_HOST_ID }),
+    );
+    expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).not.toBeNull();
+  });
+
+  it("opens at once on a listed host that is still connecting", () => {
+    const EPIC_ID = "epic-listed-connecting-host";
+    setHostLease("connecting");
+
+    openTestEpicTab("tab-listed-connecting-host", EPIC_ID, "");
+
+    expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).not.toBeNull();
+    expect(constructionCount).toBe(1);
+  });
+
+  it("presents a failure for an unlisted host whose lease is dead", () => {
+    const EPIC_ID = "epic-unlisted-dead-host";
+    const controller = getEpicSessionController();
+    installUnlistedHostEnvironment();
+    useSelectionAuthorityStore.setState({
+      leases: [
+        { hostId: "host-a", status: "dead", dead: { reason: "offline" } },
+      ],
+    });
+
+    openTestEpicTab("tab-unlisted-dead-host", EPIC_ID, "");
+
+    expect(
+      controller.readEntryStatusForTests(EPIC_ID)?.presentation,
+    ).toMatchObject({ kind: "failed", targetHostId: "host-a" });
   });
 
   it("a provider mounted later sees the failed presentation, and its retry rebuilds once the factory is fixed", async () => {
@@ -20166,7 +20274,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
               .getState()
               .getArtifactFragment(ARTIFACT_ID);
             assertTestFixture(installedFragment, "expected B's resident body");
-            const unmountB = successor.handle.observeMountedBody?.(ARTIFACT_ID);
+            const unmountB = successor.handle.observeMountedBody?.(
+              ARTIFACT_ID,
+              "spec",
+            );
             assertTestFixture(unmountB, "expected B's mounted editor");
             onTestFinished(unmountB);
             bInstalledFragment = installedFragment;
@@ -21582,7 +21693,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
           poolHandle.store.getState().getArtifactBodyAvailability(artifactId),
         ).toBe("ready"),
       );
-      const stopMount = poolHandle.observeMountedBody?.(artifactId);
+      const stopMount = poolHandle.observeMountedBody?.(artifactId, "spec");
       assertTestFixture(stopMount, "expected the mounted pool body");
       onTestFinished(stopMount);
 
@@ -21937,7 +22048,10 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
         expect(opened.open.method).toBe("epic.status.subscribe");
         const { streamId } = opened.open;
 
-        const retiredLead = statusLaneSnapshot("retired-probe-epoch");
+        const retiredLead = {
+          ...statusLaneSnapshot("retired-probe-epoch"),
+          artifactPair: "state1",
+        };
         const deliverToWorker = worker.postMessage.bind(worker);
         const heldLeads: Array<() => void> = [];
         const workerPost = vi
@@ -22012,7 +22126,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       }
 
       const epoch = "return-after-local-upgrade";
-      const lead = statusLaneSnapshot(epoch);
+      const lead = { ...statusLaneSnapshot(epoch), artifactPair: "state1" };
       act(() => completeHandshake(probe));
       await advance(0);
       expect(sockets).toHaveLength(socketCount);
@@ -23033,7 +23147,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     // A tile editor mounts its body through `observeMountedBody`; the stop
     // function is kept until the move has settled.
     const stopPoolMount = mounted
-      ? pool.handle.observeMountedBody?.(rig.artifactId)
+      ? pool.handle.observeMountedBody?.(rig.artifactId, "spec")
       : undefined;
     if (mounted) {
       assertTestFixture(stopPoolMount, "expected the mounted pool body");
@@ -23157,6 +23271,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       if (mounted) {
         const stopComputerMount = computerHandle.observeMountedBody?.(
           rig.artifactId,
+          "spec",
         );
         assertTestFixture(stopComputerMount, "expected the computer mount");
         onTestFinished(stopComputerMount);
@@ -24050,7 +24165,10 @@ describe("EpicSessionController: a clean display held through the swap is releas
         .getState()
         .getArtifactFragment(rig.artifactId);
       assertTestFixture(poolFragment, "expected the pool body");
-      const stopPoolMount = pool.handle.observeMountedBody?.(rig.artifactId);
+      const stopPoolMount = pool.handle.observeMountedBody?.(
+        rig.artifactId,
+        "spec",
+      );
       assertTestFixture(stopPoolMount, "expected the mounted pool body");
       onTestFinished(stopPoolMount);
       return { rig, pool, poolFragment, stopPoolMount };
@@ -24361,6 +24479,7 @@ describe("EpicSessionController: a clean display held through the swap is releas
       await expectReleasedAtFirstSeed(rig);
       const stopComputerMount = returned.computerHandle.observeMountedBody?.(
         rig.artifactId,
+        "spec",
       );
       assertTestFixture(stopComputerMount, "expected the computer mount");
       onTestFinished(stopComputerMount);

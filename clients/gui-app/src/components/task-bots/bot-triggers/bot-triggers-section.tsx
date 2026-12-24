@@ -1,7 +1,10 @@
 import { useRef } from "react";
 import { MessageSquare, Plus } from "lucide-react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
-import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  ConnectorBindingDetails,
+  ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
 import { TriggerServiceList } from "@/components/task-bots/bot-triggers/trigger-service-list";
 import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line";
@@ -22,6 +25,8 @@ export function BotTriggersSection(props: {
   readonly bot: ConnectorBotKey | null;
   readonly sandboxRemoved?: boolean;
   readonly saveMode: "button" | "none";
+  /** Whether a trigger's GitLab project is off the Connectors list. */
+  readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
   readonly onConnectors: (provider: ConnectorProviderId) => void;
 }) {
   const { controller } = props;
@@ -89,6 +94,7 @@ export function BotTriggersSection(props: {
               bot={bot}
               controller={controller}
               sandboxRemoved={sandboxRemoved}
+              projectOff={props.projectOff}
               listKey={listKey}
               // The pressed service leaves with the list, so focus moves on.
               newTriggerRef={(node) => {

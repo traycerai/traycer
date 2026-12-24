@@ -24,6 +24,7 @@ interface PlayProbe {
   readonly releaseBoardReloadRead: () => void;
   readonly isBoardReloadReadComplete: () => boolean;
   readonly publishStampedBoardA: () => boolean;
+  readonly changeStylesheet: () => void;
   readonly serve: (url: string) => Promise<{
     readonly status: number;
     readonly mediaType: string;
@@ -32,6 +33,15 @@ interface PlayProbe {
 }
 interface ProbeWindow extends Window {
   __playProbe?: PlayProbe;
+}
+/** What board A's page on screen showed, sampled on every painted frame. */
+interface ShownNames {
+  readonly names: readonly string[];
+  readonly blankFrames: number;
+}
+interface NameWatcherWindow extends Window {
+  __boardNames?: WeakMap<MessageEventSource, string>;
+  __shownNames?: () => ShownNames;
 }
 interface PinWatchResult {
   readonly frames: number;
@@ -134,6 +144,51 @@ async function clickWhenBoardOwnsPoint(
     )
     .toBe("owned");
 }
+
+/** The centre of an element of a board's page, where the canvas draws it. */
+async function pointOnBoard(
+  page: Page,
+  title: string,
+  selector: string,
+): Promise<{ readonly x: number; readonly y: number }> {
+  const frameBox = await boxOf(page.locator(`iframe[title="${title}"]`));
+  const inBoard = await board(page, title)
+    .locator(selector)
+    .evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        x: rect.x + rect.width / 2,
+        y: rect.y + rect.height / 2,
+        viewportWidth: innerWidth,
+      };
+    });
+  const scale = frameBox.width / inBoard.viewportWidth;
+  return {
+    x: frameBox.x + inBoard.x * scale,
+    y: frameBox.y + inBoard.y * scale,
+  };
+}
+
+test("a canvas opens with the title over its first row below the tools bar", async ({
+  page,
+}) => {
+  await serveBoardsFromPage(page);
+  await page.goto(`${fixture("canvas-play")}?rowTitle`);
+  const title = page.locator('.react-flow__node[data-id="note:row-title"]');
+  await expect(title).toBeVisible();
+
+  const toolsBar = await boxOf(
+    page.getByRole("toolbar", { name: "Canvas tools" }),
+  );
+  expect((await boxOf(title)).y).toBeGreaterThanOrEqual(
+    toolsBar.y + toolsBar.height,
+  );
+  await expect(
+    page.locator(
+      '.react-flow__node[data-id="board:boards/a.html"] [data-canvas-board-handle]',
+    ),
+  ).toBeInViewport({ ratio: 1 });
+});
 
 test.describe("fullscreen keeps the same running board", () => {
   test("entering and leaving fullscreen never reloads the board", async ({
@@ -423,6 +478,43 @@ test.describe("per-board Play vs. editing", () => {
   });
 });
 
+/** How far the one selection outline is centred from `point`, on the screen. */
+async function selectionDistanceFrom(
+  page: Page,
+  point: { readonly x: number; readonly y: number },
+): Promise<number> {
+  const outline = page.locator("[data-canvas-selection-outline].ring-1");
+  if ((await outline.count()) !== 1) return Number.POSITIVE_INFINITY;
+  const box = await boxOf(outline);
+  return Math.hypot(
+    box.x + box.width / 2 - point.x,
+    box.y + box.height / 2 - point.y,
+  );
+}
+
+test.describe("picking elements on different boards", () => {
+  // The browser sends the pointer's release, which picks, and then the click,
+  // which selects the element's board.
+  test("one click on another board's element selects it", async ({ page }) => {
+    await open(page);
+    const onA = await pointOnBoard(page, "A", '[data-tid="token"]');
+    const onB = await pointOnBoard(page, "B", '[data-tid="token"]');
+    // Each board's first pick is retried, as its page may still be starting.
+    for (const point of [onB, onA]) {
+      await expect(async () => {
+        await page.mouse.click(point.x, point.y);
+        await expect
+          .poll(() => selectionDistanceFrom(page, point), { timeout: 1000 })
+          .toBeLessThan(2);
+      }).toPass();
+    }
+
+    await page.mouse.click(onB.x, onB.y);
+
+    await expect.poll(() => selectionDistanceFrom(page, onB)).toBeLessThan(2);
+  });
+});
+
 test.describe("fullscreen sizing", () => {
   test("Fit and Fill width change the board's measured width differently", async ({
     page,
@@ -680,7 +772,7 @@ function viewportTransform(page: Page) {
  * as one taken after it ends.
  */
 async function waitForBoardCentred(page: Page, title: string): Promise<void> {
-  const stage = page.getByRole("application", { name: "Canvas workspace" });
+  const stage = canvasStage(page);
   const iframe = page.locator(`iframe[title="${title}"]`);
   await expect(async () => {
     const stageBox = await stage.boundingBox();
@@ -1062,7 +1154,7 @@ test.describe("what a zoom gesture keeps and moves while the boards are a stretc
     // The point the fixture pins its thread to, in canvas units (`THREAD_POINT`).
     const anchorOf = (sample: StageSample) => ({
       x: sample.boardA.x + 2200 * sample.seenZoom,
-      y: sample.boardA.y + 1270 * sample.seenZoom,
+      y: sample.boardA.y + 1187 * sample.seenZoom,
     });
     // Its top-right corner is on the point, at rest and mid-gesture alike.
     expect(atRest.pin.right).toBeCloseTo(anchorOf(atRest).x, 0);
@@ -1332,6 +1424,91 @@ function fullscreenBoardChoice(page: Page) {
   return page.getByRole("button", { name: "Choose board" });
 }
 
+/** The part of the canvas a reveal centres in: what the comments list leaves. */
+function canvasStage(page: Page) {
+  return page.getByRole("application", { name: "Canvas workspace" });
+}
+
+async function boxOf(locator: Locator) {
+  const box = await locator.boundingBox();
+  if (box === null) throw new Error("expected element to be laid out");
+  return box;
+}
+
+/**
+ * Waits for the viewport transform to stay unchanged across five consecutive
+ * animation frames, so any 200ms glide (including one triggered on a frame
+ * after a resize) has finished before measuring.
+ */
+async function waitForViewportSteady(page: Page): Promise<void> {
+  await page.locator(".react-flow__viewport").evaluate(
+    (element) =>
+      new Promise<void>((resolve) => {
+        let previous = getComputedStyle(element).transform;
+        let steady = 0;
+        const step = (): void => {
+          const current = getComputedStyle(element).transform;
+          steady = current === previous ? steady + 1 : 0;
+          previous = current;
+          if (steady >= 5) {
+            resolve();
+            return;
+          }
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
+  );
+}
+
+/** How far a board's centre is from the stage's, across. */
+async function boardOffCentre(page: Page, title: string): Promise<number> {
+  const stageBox = await boxOf(canvasStage(page));
+  const boardBox = await boxOf(page.locator(`iframe[title="${title}"]`));
+  return Math.abs(
+    boardBox.x + boardBox.width / 2 - (stageBox.x + stageBox.width / 2),
+  );
+}
+
+/** How far a canvas-point pin's spot is from the stage's centre. */
+async function pointOffCentre(page: Page, pin: Locator): Promise<number> {
+  const stageBox = await boxOf(canvasStage(page));
+  const pinBox = await boxOf(pin);
+  // A canvas-point pin translates `-translate-x-full` from `(left, top)`, so
+  // its top-right corner sits directly on the anchored flow point.
+  return Math.max(
+    Math.abs(pinBox.x + pinBox.width - (stageBox.x + stageBox.width / 2)),
+    Math.abs(pinBox.y - (stageBox.y + stageBox.height / 2)),
+  );
+}
+
+/**
+ * Clicks a pin while the comments list is closed, and waits for the canvas to
+ * rest with the pin's target centred beside the open list. The click can move
+ * the canvas twice, first to the stage as it was and then to the one the
+ * opening list leaves, and the canvas also holds still between the two. A
+ * measurement taken there is of the wrong stop, and a press started there can
+ * lose its pin before the button is released.
+ */
+async function clickPinAndWaitForReveal(
+  page: Page,
+  pin: Locator,
+  offCentre: () => Promise<number>,
+  limit: number,
+): Promise<void> {
+  await expect(commentsSidebar(page)).toBeHidden();
+  const stageBefore = await boxOf(canvasStage(page));
+  await pin.click();
+  await expect(commentsSidebar(page)).toBeVisible();
+  await expect
+    .poll(async () => (await canvasStage(page).boundingBox())?.width ?? 0)
+    .toBeLessThan(stageBefore.width);
+  await expect(async () => {
+    await waitForViewportSteady(page);
+    expect(await offCentre()).toBeLessThan(limit);
+  }).toPass({ timeout: 10_000 });
+}
+
 test.describe("comments mode and the shared sidebar", () => {
   // CanvasFullscreen renders `events.renderToolbarControls()` in its own
   // header, so the Comments toggle (`CanvasCommentsControl`) is reachable
@@ -1589,24 +1766,8 @@ async function openUnmarkedBoardADraft(
   await commentsToggle(page).click();
   await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
 
-  const frame = page.locator('iframe[title="A"]');
-  const frameBox = await frame.boundingBox();
-  if (frameBox === null) throw new Error("board A has no box");
-  const unmarked = await board(page, "A")
-    .locator("#unmarked")
-    .evaluate((element) => {
-      const rect = element.getBoundingClientRect();
-      return {
-        x: rect.x + rect.width / 2,
-        y: rect.y + rect.height / 2,
-        viewportWidth: innerWidth,
-      };
-    });
-  const scale = frameBox.width / unmarked.viewportWidth;
-  await page.mouse.click(
-    frameBox.x + unmarked.x * scale,
-    frameBox.y + unmarked.y * scale,
-  );
+  const unmarked = await pointOnBoard(page, "A", "#unmarked");
+  await page.mouse.click(unmarked.x, unmarked.y);
 
   const dialog = page.getByRole("dialog", { name: "New comment" });
   await expect(dialog).toBeVisible();
@@ -1739,6 +1900,218 @@ test.describe("existing pins while a board's text reloads", () => {
     ).toBeVisible();
     await expect(existingPin).toBeVisible();
     expect(await tokenOf(page, "A")).toBe(tokenBefore);
+  });
+});
+
+/**
+ * Double-clicks the element of board A that `selector` names, where it is drawn
+ * on the scaled canvas: the edit shield over the board takes the pointer, so
+ * the press is made at the point rather than on the element.
+ */
+async function doubleClickOnBoardA(
+  page: Page,
+  selector: string,
+): Promise<void> {
+  const frameBox = await page.locator('iframe[title="A"]').boundingBox();
+  if (frameBox === null) throw new Error("board A has no box");
+  const target = await board(page, "A")
+    .locator(selector)
+    .evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        x: rect.x + rect.width / 2,
+        y: rect.y + rect.height / 2,
+        viewportWidth: innerWidth,
+      };
+    });
+  const scale = frameBox.width / target.viewportWidth;
+  await page.mouse.dblclick(
+    frameBox.x + target.x * scale,
+    frameBox.y + target.y * scale,
+  );
+}
+
+/**
+ * Has every board page tell the app's window what its name reads, each time
+ * that changes: the window cannot read into a sandboxed page.
+ */
+async function hearBoardNames(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    if (window === window.top) {
+      const names = new WeakMap<MessageEventSource, string>();
+      (window as NameWatcherWindow).__boardNames = names;
+      window.addEventListener("message", (event) => {
+        const data: unknown = event.data;
+        if (
+          event.source !== null &&
+          typeof data === "object" &&
+          data !== null &&
+          "boardName" in data &&
+          typeof data.boardName === "string"
+        )
+          names.set(event.source, data.boardName);
+      });
+      return;
+    }
+    const tell = (): void => {
+      const name = document.querySelector('[data-tid="name"]');
+      if (name !== null)
+        window.parent.postMessage({ boardName: name.textContent }, "*");
+    };
+    new MutationObserver(tell).observe(document, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  });
+}
+
+test.describe("a retyped text", () => {
+  test("shows at once on the same page, and a board loading again never shows the old one", async ({
+    page,
+  }) => {
+    await hearBoardNames(page);
+    await open(page);
+    const token = await tokenOf(page, "A");
+    const field = page.getByRole("textbox", { name: "Edit element text" });
+    const name = board(page, "A").locator('[data-tid="name"]');
+
+    await doubleClickOnBoardA(page, '[data-tid="name"]');
+    await expect(field).toHaveValue("A");
+    await field.fill("Renamed");
+    await field.press("Enter");
+    await expect(name).toHaveText("Renamed");
+    await expect(field).toHaveCount(0);
+    expect(await tokenOf(page, "A")).toBe(token);
+
+    await page.evaluate(() => {
+      const watcher = window as NameWatcherWindow;
+      const names = new Set<string>();
+      let blankFrames = 0;
+      const sample = () => {
+        const frame =
+          document.querySelector<HTMLIFrameElement>('iframe[title="A"]');
+        const source = frame?.contentWindow ?? null;
+        const shown =
+          source === null ? undefined : watcher.__boardNames?.get(source);
+        if (
+          frame === null ||
+          shown === undefined ||
+          shown === "" ||
+          getComputedStyle(frame).visibility !== "visible"
+        )
+          blankFrames += 1;
+        else names.add(shown);
+        requestAnimationFrame(sample);
+      };
+      sample();
+      watcher.__shownNames = () => ({ names: [...names], blankFrames });
+    });
+    const shownNames = () =>
+      page.evaluate(() => (window as NameWatcherWindow).__shownNames?.());
+
+    // The board is loaded again for the stylesheet, from the file as it was
+    // reported before the text.
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.changeStylesheet(),
+    );
+    await page.waitForFunction(() =>
+      Array.from(document.querySelectorAll("iframe")).some(
+        (frame) =>
+          frame instanceof HTMLIFrameElement &&
+          frame.contentWindow !== null &&
+          (window as NameWatcherWindow).__boardNames?.get(
+            frame.contentWindow,
+          ) === "A",
+      ),
+    );
+    await nextFrames(page, 30);
+    expect(await shownNames()).toEqual({ names: ["Renamed"], blankFrames: 0 });
+    expect(await tokenOf(page, "A")).toBe(token);
+
+    expect(
+      await page.evaluate(() =>
+        (window as ProbeWindow).__playProbe?.publishStampedBoardA(),
+      ),
+    ).toBe(true);
+    // The page of the text's version takes the screen: its script ran anew.
+    await expect.poll(() => tokenOf(page, "A")).not.toBe(token);
+    await nextFrames(page, 6);
+    expect(await shownNames()).toEqual({ names: ["Renamed"], blankFrames: 0 });
+  });
+});
+
+/** Drags board B down by its title, and returns where its page is drawn. */
+async function dragBoardB(
+  page: Page,
+): Promise<{ readonly from: number; readonly to: number }> {
+  const frame = page.locator('iframe[title="B"]');
+  const from = (await boxOf(frame)).y;
+  const title = await boxOf(
+    page.locator("[data-canvas-board-handle]").getByText("B", { exact: true }),
+  );
+  const x = title.x + title.width / 2;
+  const y = title.y + title.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + 150, { steps: 10 });
+  await page.mouse.up();
+  await expect.poll(async () => (await boxOf(frame)).y).toBeGreaterThan(from);
+  return { from, to: (await boxOf(frame)).y };
+}
+
+async function topOfBoardB(page: Page): Promise<number> {
+  return (await boxOf(page.locator('iframe[title="B"]'))).y;
+}
+
+test.describe("undo of a retyped text", () => {
+  test("Ctrl+Z takes back a later move first, then the text, on the same page, and Redo brings the text back", async ({
+    page,
+  }) => {
+    await open(page);
+    const token = await tokenOf(page, "A");
+    const field = page.getByRole("textbox", { name: "Edit element text" });
+    const name = board(page, "A").locator('[data-tid="name"]');
+    await doubleClickOnBoardA(page, '[data-tid="name"]');
+    await expect(field).toHaveValue("A");
+    await field.fill("Renamed");
+    await field.press("Enter");
+    await expect(field).toHaveCount(0);
+    const moved = await dragBoardB(page);
+
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => topOfBoardB(page)).toBeCloseTo(moved.from, 0);
+    await expect(name).toHaveText("Renamed");
+
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(name).toHaveText("A");
+    expect(await tokenOf(page, "A")).toBe(token);
+
+    await page.getByRole("button", { name: /, zoom$/ }).click();
+    await page.getByRole("menuitem", { name: /^Redo/ }).click();
+    await expect(name).toHaveText("Renamed");
+    expect(await tokenOf(page, "A")).toBe(token);
+    expect(await topOfBoardB(page)).toBeCloseTo(moved.from, 0);
+  });
+
+  test("Ctrl+Z in the open text field leaves the canvas's last step", async ({
+    page,
+  }) => {
+    await open(page);
+    const field = page.getByRole("textbox", { name: "Edit element text" });
+    const moved = await dragBoardB(page);
+    await doubleClickOnBoardA(page, '[data-tid="name"]');
+    await expect(field).toHaveValue("A");
+    await field.pressSequentially("Typed");
+
+    await page.keyboard.press("ControlOrMeta+z");
+    // Closing the field comes after the press, so the press has been handled.
+    await field.press("Escape");
+    await expect(field).toHaveCount(0);
+    expect(await topOfBoardB(page)).toBeCloseTo(moved.to, 0);
+
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => topOfBoardB(page)).toBeCloseTo(moved.from, 0);
   });
 });
 
@@ -2154,7 +2527,12 @@ test.describe("pins for comments on one element", () => {
       0,
     );
 
-    await second.click();
+    await clickPinAndWaitForReveal(
+      page,
+      second,
+      () => boardOffCentre(page, "A"),
+      8,
+    );
     await expect(second).toHaveClass(/ring-2/);
     await expect(first).not.toHaveClass(/ring-2/);
     await first.click();
@@ -2379,6 +2757,26 @@ test.describe("Play gives the board the keyboard", () => {
     await expect.poll(() => boardHasFocus(page)).toBe(true);
   });
 
+  // A page loading out of sight can only be caught with the keyboard if the
+  // app's page knows which frame has it.
+  test("after Play, the app can tell when the keyboard moves to another board", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Play A on canvas" }).click();
+    await expect.poll(() => boardHasFocus(page)).toBe(true);
+
+    await page.locator('iframe[title="B"]').evaluate((frame) => {
+      if (frame instanceof HTMLIFrameElement) frame.contentWindow?.focus();
+    });
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => document.activeElement?.getAttribute("title")),
+      )
+      .toBe("B");
+  });
+
   test("right after Play, one Escape stops Play and returns focus to the canvas", async ({
     page,
   }) => {
@@ -2436,94 +2834,19 @@ test.describe("Play gives the board the keyboard", () => {
 });
 
 test.describe("revealing a pin while the comments sidebar opens", () => {
-  const stage = (page: Page) =>
-    page.getByRole("application", { name: "Canvas workspace" });
-
-  /**
-   * Waits for the viewport transform to stay unchanged across five consecutive
-   * animation frames, so any 200ms glide (including one triggered on a frame
-   * after a resize) has finished before measuring.
-   */
-  async function waitForViewportSteady(page: Page): Promise<void> {
-    await page.locator(".react-flow__viewport").evaluate(
-      (element) =>
-        new Promise<void>((resolve) => {
-          let previous = getComputedStyle(element).transform;
-          let steady = 0;
-          const step = (): void => {
-            const current = getComputedStyle(element).transform;
-            steady = current === previous ? steady + 1 : 0;
-            previous = current;
-            if (steady >= 5) {
-              resolve();
-              return;
-            }
-            requestAnimationFrame(step);
-          };
-          requestAnimationFrame(step);
-        }),
-    );
-  }
-
-  async function boxOf(locator: Locator) {
-    const box = await locator.boundingBox();
-    if (box === null) throw new Error("expected element to be laid out");
-    return box;
-  }
-
-  /** How far board B's centre is from the stage's, across. */
-  async function boardOffCentre(page: Page): Promise<number> {
-    const stageBox = await boxOf(stage(page));
-    const boardBox = await boxOf(page.locator('iframe[title="B"]'));
-    return Math.abs(
-      boardBox.x + boardBox.width / 2 - (stageBox.x + stageBox.width / 2),
-    );
-  }
-
-  /** How far the canvas-point pin's spot is from the stage's centre. */
-  async function pointOffCentre(page: Page): Promise<number> {
-    const stageBox = await boxOf(stage(page));
-    const pinBox = await boxOf(commentPin(page, 3));
-    // A canvas-point pin translates `-translate-x-full` from `(left, top)`, so
-    // its top-right corner sits directly on the anchored flow point.
-    return Math.max(
-      Math.abs(pinBox.x + pinBox.width - (stageBox.x + stageBox.width / 2)),
-      Math.abs(pinBox.y - (stageBox.y + stageBox.height / 2)),
-    );
-  }
-
-  /**
-   * Waits for a reveal to rest with its target centred. A click can move the
-   * canvas twice, first to the stage as it was and then to the one the opening
-   * sidebar leaves, and the canvas also holds still between the two.
-   */
-  async function waitForRevealCentred(
-    page: Page,
-    offCentre: (page: Page) => Promise<number>,
-    limit: number,
-  ): Promise<void> {
-    await expect(async () => {
-      await waitForViewportSteady(page);
-      expect(await offCentre(page)).toBeLessThan(limit);
-    }).toPass({ timeout: 10_000 });
-  }
-
   test("clicking a board pin with the sidebar closed fits the whole board inside the narrowed stage", async ({
     page,
   }) => {
     await open(page);
-    await expect(commentsSidebar(page)).toBeHidden();
-    const stageBefore = await boxOf(stage(page));
-
-    await commentPin(page, 2).click();
-    await expect(commentsSidebar(page)).toBeVisible();
-    await expect
-      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
-      .toBeLessThan(stageBefore.width);
     // Fitted to the narrowed stage, not to the old width.
-    await waitForRevealCentred(page, boardOffCentre, 8);
+    await clickPinAndWaitForReveal(
+      page,
+      commentPin(page, 2),
+      () => boardOffCentre(page, "B"),
+      8,
+    );
 
-    const stageBox = await boxOf(stage(page));
+    const stageBox = await boxOf(canvasStage(page));
     const boardBox = await boxOf(page.locator('iframe[title="B"]'));
     expect(boardBox.x).toBeGreaterThanOrEqual(stageBox.x);
     expect(boardBox.x + boardBox.width).toBeLessThanOrEqual(
@@ -2539,35 +2862,30 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
     page,
   }) => {
     await open(page);
-    await expect(commentsSidebar(page)).toBeHidden();
     await page.evaluate(() =>
       (window as ProbeWindow).__playProbe?.addPointThread(),
     );
-    await expect(commentPin(page, 3)).toBeVisible();
-    const stageBefore = await boxOf(stage(page));
-
-    await commentPin(page, 3).click();
-    await expect(commentsSidebar(page)).toBeVisible();
-    await expect
-      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
-      .toBeLessThan(stageBefore.width);
-    await waitForRevealCentred(page, pointOffCentre, 4);
+    const pin = commentPin(page, 3);
+    await clickPinAndWaitForReveal(
+      page,
+      pin,
+      () => pointOffCentre(page, pin),
+      4,
+    );
   });
 
   test("after a reveal settles, a pan followed by a resize does not snap back to the board", async ({
     page,
   }) => {
     await open(page);
-    const stageBefore = await boxOf(stage(page));
+    await clickPinAndWaitForReveal(
+      page,
+      commentPin(page, 2),
+      () => boardOffCentre(page, "B"),
+      8,
+    );
 
-    await commentPin(page, 2).click();
-    await expect(commentsSidebar(page)).toBeVisible();
-    await expect
-      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
-      .toBeLessThan(stageBefore.width);
-    await waitForRevealCentred(page, boardOffCentre, 8);
-
-    const stageAfterOpen = await boxOf(stage(page));
+    const stageAfterOpen = await boxOf(canvasStage(page));
     const revealedBoard = await boxOf(page.locator('iframe[title="B"]'));
     // Wheel-pan on empty canvas below the board to move away from the fit.
     await page.mouse.move(
@@ -2588,7 +2906,7 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
     // so the stage narrows on the right without moving the panned board.
     await page.setViewportSize({ width: 1200, height: 900 });
     await expect
-      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
+      .poll(async () => (await canvasStage(page).boundingBox())?.width ?? 0)
       .toBeLessThan(stageAfterOpen.width);
     await waitForViewportSteady(page);
 
@@ -2604,7 +2922,7 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
     await page.clock.install();
     await open(page);
     await expect(commentsSidebar(page)).toBeHidden();
-    const stageBefore = await boxOf(stage(page));
+    const stageBefore = await boxOf(canvasStage(page));
 
     const now = await page.evaluate(() => Date.now());
     await page.clock.pauseAt(now + 5_000);
@@ -2612,9 +2930,9 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
     await commentPin(page, 2).click();
     await expect(commentsSidebar(page)).toBeVisible();
     await expect
-      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
+      .poll(async () => (await canvasStage(page).boundingBox())?.width ?? 0)
       .toBeLessThan(stageBefore.width);
-    const stageAfterOpen = await boxOf(stage(page));
+    const stageAfterOpen = await boxOf(canvasStage(page));
     // Advance past the sidebar refit's 200ms glide while staying inside the 1s window.
     await page.clock.runFor(400);
 
@@ -2637,7 +2955,7 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
       "true",
     );
     await expect
-      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
+      .poll(async () => (await canvasStage(page).boundingBox())?.width ?? 0)
       .toBeLessThan(stageAfterOpen.width);
     // Still under 1000ms total since the pin click, and long enough for any
     // wrongly re-fired 200ms refit glide to run to completion.
@@ -2733,8 +3051,6 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
     });
 
     await open(page);
-    await expect(commentsSidebar(page)).toBeHidden();
-    const stageBefore = await boxOf(stage(page));
 
     await page.evaluate(() => {
       const target = document.querySelector('[aria-label="Canvas workspace"]');
@@ -2748,12 +3064,12 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
       });
       observer.observe(target);
     });
-    await commentPin(page, 2).click();
-    await expect(commentsSidebar(page)).toBeVisible();
-    await expect
-      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
-      .toBeLessThan(stageBefore.width);
-    await waitForRevealCentred(page, boardOffCentre, 8);
+    await clickPinAndWaitForReveal(
+      page,
+      commentPin(page, 2),
+      () => boardOffCentre(page, "B"),
+      8,
+    );
     expect(
       await page.evaluate(
         () =>
@@ -2761,11 +3077,65 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
       ),
     ).toBeGreaterThan(0);
 
-    const stageBox = await boxOf(stage(page));
+    const stageBox = await boxOf(canvasStage(page));
     const boardBox = await boxOf(page.locator('iframe[title="B"]'));
     expect(boardBox.x).toBeGreaterThanOrEqual(stageBox.x);
     expect(boardBox.x + boardBox.width).toBeLessThanOrEqual(
       stageBox.x + stageBox.width,
     );
+  });
+});
+
+/** The cursor the browser shows at a point: that of the element on top there. */
+async function cursorAt(
+  page: Page,
+  point: { readonly x: number; readonly y: number },
+): Promise<string | null> {
+  await page.mouse.move(point.x, point.y);
+  return page.evaluate(({ x, y }) => {
+    const top = document.elementFromPoint(x, y);
+    return top === null ? null : getComputedStyle(top).cursor;
+  }, point);
+}
+
+test.describe("the pointer over a canvas board", () => {
+  // Only the title drags a board, so only there does the pointer offer to.
+  test("is normal on the board, grab on its title, crosshair to comment, and grab on the canvas with the hand tool", async ({
+    page,
+  }) => {
+    await open(page);
+    const frameBox = await boxOf(page.locator('iframe[title="A"]'));
+    // Low and to the left, clear of the board's comment pin.
+    const body = {
+      x: frameBox.x + frameBox.width * 0.2,
+      y: frameBox.y + frameBox.height * 0.7,
+    };
+    const titleBox = await boxOf(
+      page
+        .locator("[data-canvas-board-handle]")
+        .getByText("A", { exact: true }),
+    );
+    const title = {
+      x: titleBox.x + titleBox.width / 2,
+      y: titleBox.y + titleBox.height / 2,
+    };
+    const paneBox = await boxOf(
+      page.getByRole("application", { name: "Canvas workspace" }),
+    );
+    const emptyCanvas = {
+      x: paneBox.x + 80,
+      y: paneBox.y + paneBox.height - 40,
+    };
+
+    await expect.poll(() => cursorAt(page, body)).toBe("default");
+    expect(await cursorAt(page, title)).toBe("grab");
+
+    await commentsToggle(page).click();
+    await expect.poll(() => cursorAt(page, body)).toBe("crosshair");
+    await commentsToggle(page).click();
+
+    await page.getByRole("button", { name: "Hand (H)" }).click();
+    await expect.poll(() => cursorAt(page, emptyCanvas)).toBe("grab");
+    expect(await cursorAt(page, title)).toBe("grab");
   });
 });

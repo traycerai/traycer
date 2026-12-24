@@ -13,6 +13,7 @@ import type { DesktopJsonValue } from "@/lib/windows/types";
 import type { GitStage } from "@traycer/protocol/host";
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
 import type { SimulatorPlatform } from "@traycer/protocol/host/simulator/schemas";
+import type { ChatTileMark } from "./tile-schema/chat-tile-mark";
 import type {
   EdgeDropPosition,
   SizesByGroupId,
@@ -122,6 +123,8 @@ export interface EpicArtifactRef {
   readonly htmlVersion?: HtmlArtifactVersionSelection;
   /** A chosen earlier version of a file; absent means follow Latest. Per tab instance. */
   readonly fileVersion?: FileArtifactVersion;
+  /** The mark a chat's tab last wore. Only its icon reads it. */
+  readonly chatMark?: ChatTileMark | undefined;
   readonly id: string;
   readonly instanceId: string;
   readonly type: RecordBackedEpicNodeKind;
@@ -422,6 +425,9 @@ export interface GitDiffRepositoryContext {
  *   edits, which carry their hashes on the `artifact_operation` block (artifacts
  *   have no `file_change` block), so the card / change row can open the same
  *   merged diff full-screen in the canvas.
+ * - `snapshot-text`: the one kind that carries its two texts, for a change
+ *   whose content is in no snapshot store. It reads neither the chat nor its
+ *   host.
  */
 export interface SnapshotSegmentDiffTilePayload {
   readonly kind: "snapshot-segment";
@@ -466,6 +472,17 @@ export interface SnapshotHashDiffTilePayload {
   readonly title: string | null;
 }
 
+export interface SnapshotTextDiffTilePayload {
+  readonly kind: "snapshot-text";
+  readonly chatId: string;
+  /** What the texts are of; the tile's identity within the chat. */
+  readonly textId: string;
+  readonly filePath: string;
+  readonly beforeContent: string;
+  readonly afterContent: string;
+  readonly title: string;
+}
+
 export type GitDiffTilePayload =
   | GitDiffFileTilePayload
   | GitDiffBundleTilePayload;
@@ -474,7 +491,8 @@ export type SnapshotDiffTilePayload =
   | SnapshotSegmentDiffTilePayload
   | SnapshotCumulativeDiffTilePayload
   | SnapshotCumulativeBundleDiffTilePayload
-  | SnapshotHashDiffTilePayload;
+  | SnapshotHashDiffTilePayload
+  | SnapshotTextDiffTilePayload;
 
 export interface GitDiffTileRef {
   readonly id: string;
@@ -683,6 +701,8 @@ export interface PublishedChatTileRef {
   readonly ownerUserId: string;
   /** The host that owns the chat. Row metadata; nothing is bound to it. */
   readonly ownerHostId: string;
+  /** The mark the copy's tab last wore. Only its icon reads it. */
+  readonly chatMark?: ChatTileMark | undefined;
 }
 
 /**
@@ -830,6 +850,15 @@ export function isPublishedChatTileRef(
   value: EpicCanvasTileRef,
 ): value is PublishedChatTileRef {
   return value.type === TILE_KIND_PUBLISHED_CHAT;
+}
+
+/** A tile that shows a chat, so its tab wears the chat's mark. */
+export type ChatTabTileRef = EpicArtifactRef | PublishedChatTileRef;
+
+export function isChatTabTileRef(
+  value: EpicCanvasTileRef,
+): value is ChatTabTileRef {
+  return value.type === "chat" || isPublishedChatTileRef(value);
 }
 
 export function isAgentConversationTileRef(

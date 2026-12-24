@@ -1,11 +1,11 @@
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { notificationEntityFromPayload } from "@/lib/notifications/notification-entity";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { useRouter } from "@tanstack/react-router";
 import { routeNotificationForHost } from "@/lib/notifications/payload";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   use,
   useCallback,
@@ -23,7 +23,6 @@ import {
   useNotificationIndicatorsSnapshot,
   useChatUnreadReplies,
 } from "@/components/notifications/notification-indicator-context";
-import { useUnreadArtifactReadTargets } from "@/components/epic-canvas/sidebar/epic-sidebar-panel-filters";
 import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
@@ -55,6 +54,8 @@ import {
 import { taskAttention } from "./task-attention-items";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 
+const NO_CHATS: ReadonlyArray<ChatProjection> = [];
+
 function useTaskAttention(epicId: string) {
   const rows = useOpenTaskChatRows();
   const prompts = useTaskNeedsYou(epicId, rows);
@@ -82,12 +83,13 @@ function useTaskAttention(epicId: string) {
   }, [epicId, indicators, local, prompts]);
   // Only these chats are read, so the rest of the task can change without
   // drawing every row that reads the attention again.
-  const candidates = useEpicStore(
+  const candidates = useMaybeEpicStore<ReadonlyArray<ChatProjection>>(
     useShallow((state) =>
       candidateIds.flatMap((id) =>
         Object.hasOwn(state.chats.byId, id) ? [state.chats.byId[id]] : [],
       ),
     ),
+    NO_CHATS,
   );
   const entities = useMemo(
     () =>
@@ -100,14 +102,14 @@ function useTaskAttention(epicId: string) {
   );
   const failures = useChatFailures(entities);
   const unread = useChatUnreadReplies(entities);
-  const artifacts = useUnreadArtifactReadTargets(epicId);
   return useMemo(() => {
     const items = taskAttention({
       chats: candidates,
       needsYou: prompts,
       failures,
       unread,
-      artifacts,
+      // The app keeps no artifact read state, so no artifact is unread.
+      artifacts: [],
     });
     const terminals = new Map<string, AttentionItem>();
     const converted = new Set(
@@ -139,16 +141,7 @@ function useTaskAttention(epicId: string) {
     return terminals.size === 0
       ? items
       : orderAttention([...items, ...terminals.values()]);
-  }, [
-    entities,
-    epicId,
-    local,
-    candidates,
-    prompts,
-    failures,
-    unread,
-    artifacts,
-  ]);
+  }, [entities, epicId, local, candidates, prompts, failures, unread]);
 }
 
 interface Props {
@@ -156,21 +149,14 @@ interface Props {
   readonly tabId: string;
   readonly children: ReactNode;
 }
-export function TaskAttentionScope(props: Props) {
+/**
+ * The task's attention, given to `children` at one place in the tree whether
+ * or not the task's session is open: a new task's column is mounted before its
+ * session, and must not be built again when the session opens. Until then
+ * there are no chats or artifacts to list, and nothing of the task's to open.
+ */
+export function TaskAttentionScope({ epicId, tabId, children }: Props) {
   const handle = useMaybeOpenEpicHandle();
-  return handle === null ? (
-    props.children
-  ) : (
-    <ReadyAttention {...props} handle={handle} />
-  );
-}
-
-function ReadyAttention({
-  epicId,
-  tabId,
-  children,
-  handle,
-}: Props & { handle: OpenEpicStoreHandle }) {
   const items = useTaskAttention(epicId);
   const { counts, chats } = useMemo(() => {
     const counts = { "needs-you": 0, failed: 0, unread: 0 };
@@ -182,19 +168,13 @@ function ReadyAttention({
     }
     return { counts, chats };
   }, [items]);
-  const [filter, setFilter] = useState<AttentionFilter>(null);
-  if (
-    filter !== null &&
-    (filter === "pending" ? chats.size : counts[filter]) === 0
-  )
-    setFilter(null);
+  const [filter, setFilter] = useState<AttentionFilter>([]);
   const close = useTaskPanelDrawerClose();
   const mobileTarget = use(MobileTileOpenTargetContext);
   const router = useRouter({ warn: false });
   const current = useRef<AttentionItem | null>(null);
   const open = useCallback(
     (item: AttentionItem) => {
-      const state = handle.store.getState();
       const { id } = item;
       if (item.kind === "terminal") {
         if (!openTerminal(id, router.navigate)) return false;
@@ -202,6 +182,8 @@ function ReadyAttention({
         close?.();
         return true;
       }
+      if (handle === null) return false;
+      const state = handle.store.getState();
       let node;
       if (item.kind === "artifact") {
         const artifact = state.artifacts.byId[id];
@@ -254,11 +236,11 @@ function ReadyAttention({
   );
   useActivePaneEffect(
     useCallback(() => {
-      function move(direction: 1 | -1, tone: AttentionFilter) {
+      function move(direction: 1 | -1, wanted: AttentionFilter) {
         const matches =
-          tone === null
+          wanted.length === 0
             ? items
-            : items.filter((item) => matchesAttention(item, tone));
+            : items.filter((item) => matchesAttention(item, wanted));
         let cursor = current.current;
         for (let remaining = matches.length; remaining > 0; remaining--) {
           const match = nextAttention(matches, cursor, direction);
@@ -268,11 +250,11 @@ function ReadyAttention({
             continue;
           }
           if (
-            filter !== null &&
+            filter.length > 0 &&
             match.kind === "chat" &&
             !matchesAttention(match, filter)
           )
-            setFilter(match.tone);
+            setFilter([...filter, match.tone]);
           return;
         }
       }
@@ -280,10 +262,10 @@ function ReadyAttention({
         registerDynamicActionHandler("attention.next", () => move(1, filter)),
         registerDynamicActionHandler("attention.prev", () => move(-1, filter)),
         registerDynamicActionHandler("attention.unread", () =>
-          move(1, "unread"),
+          move(1, ["unread"]),
         ),
         registerDynamicActionHandler("attention.needsYou", () =>
-          move(1, "needs-you"),
+          move(1, ["needs-you"]),
         ),
       ];
       return () => {

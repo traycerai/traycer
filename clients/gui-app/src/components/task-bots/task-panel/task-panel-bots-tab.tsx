@@ -1,11 +1,9 @@
-import { ThreadMovePending } from "./inline-thread-move";
+import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
 import { useThreadDrop } from "./use-thread-drop";
 import { useMissingBotPicture } from "./use-missing-bot-picture";
-import { BotAttentionBell } from "./bot-attention-bell";
 import {
   AttentionContext,
   AttentionPreviewContext,
-  nextAttention,
   matchesAttention,
   type AttentionItem,
 } from "./task-attention";
@@ -120,7 +118,8 @@ import { useSampledNow } from "@/lib/relative-time";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { sessionDrawsOpening } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
-import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useFirstMessageHandoff } from "@/stores/epics/use-new-task-handoff";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { displayTitle } from "@/lib/display-title";
@@ -130,7 +129,10 @@ import {
   useActiveLeftPanelId,
   useChatArchiveVisibility,
 } from "@/stores/epics/left-panel-store";
-import { useSidebarNodeRevealRequest } from "@/stores/epics/sidebar-node-reveal-store";
+import {
+  requestPanelChatReveal,
+  useSidebarNodeRevealRequest,
+} from "@/stores/epics/sidebar-node-reveal-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   useTaskPanelStore,
@@ -182,6 +184,7 @@ import {
 } from "./use-open-cloud-task-chat";
 import { stopRowDrag, useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
 import { BotStateMarks } from "./bot-state-marks";
+import { DraftBotRow } from "./task-panel-draft-row";
 import { TeammateBotRow } from "./task-panel-teammate-rows";
 import { teammateThreadRows } from "./teammate-task-chats";
 import { BotsListFilter } from "./task-panel-bots-filter";
@@ -202,6 +205,7 @@ import {
   TeammateTaskBotsContext,
   TeammateThreadsOfOwnBotsContext,
 } from "./use-teammate-task-bots";
+import { useDraftTaskBots, type DraftTaskBot } from "./use-draft-task-bots";
 import { ManagedThreadRow } from "./thread-row-manage";
 import {
   RowPressMenuContext,
@@ -220,6 +224,7 @@ import {
   BotOrderAnnouncer,
   BotOrderDropLine,
   BotOrderDropZone,
+  ThreadMovePending,
 } from "./task-bots-order-parts";
 
 /**
@@ -291,6 +296,7 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
     setQuery("");
   }
   const searching = query.trim().length > 0;
+  const drafts = useDraftTaskBots(props.epicId, props.tabId, props.bots);
   return (
     <>
       <TaskBotsSearchField value={query} onValueChange={setQuery} />
@@ -298,7 +304,7 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
         <TaskBotsHeading
           epicId={props.epicId}
           tabId={props.tabId}
-          count={props.bots.length}
+          count={props.bots.length + drafts.length}
         />
       )}
       {searching ? null : <TaskBotsOrderSyncNote epicId={props.epicId} />}
@@ -310,7 +316,11 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
           bots={props.bots}
         />
       ) : (
-        <TaskBotsList {...props} revealActive={activePanel === "bots"} />
+        <TaskBotsList
+          {...props}
+          drafts={drafts}
+          revealActive={activePanel === "bots"}
+        />
       )}
     </>
   );
@@ -361,10 +371,11 @@ function useReportSearching(searching: boolean): void {
 
 function TaskBotsList(
   props: TaskPanelBotsTabProps & {
+    readonly drafts: ReadonlyArray<DraftTaskBot>;
     readonly revealActive: boolean;
   },
 ): ReactNode {
-  const { epicId, tabId } = props;
+  const { epicId, tabId, drafts } = props;
   const pressOpensMenu = useCoarsePointer();
   const isSetAside = usePanelSetAside();
   const reportAvailable = useDesktopDialogStore(
@@ -372,9 +383,11 @@ function TaskBotsList(
   );
   const pendingRestores = usePendingRestores(epicId);
   const { chats, filter } = use(AttentionContext);
+  const filtered = filter.length > 0;
+  useRevealAddedDraft(tabId, drafts, !filtered);
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived &&
-    filter === null;
+    !filtered;
   const archived = useArchivedTaskBots(showArchived);
   const teammateBots = use(TeammateTaskBotsContext);
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
@@ -389,7 +402,7 @@ function TaskBotsList(
   // drop is saved against the order shown when it began.
   const dragging = useTaskBotRowDragActive(tabId, epicId);
   const orderEdit = useTaskBotOrderEdit(epicId);
-  const liveEdit = filter === null ? orderEdit : null;
+  const liveEdit = filtered ? null : orderEdit;
   const { order, edit } = useHeldWhile(dragging, {
     order: useTaskBotOrder(epicId),
     edit: liveEdit,
@@ -399,7 +412,7 @@ function TaskBotsList(
       ? DESKTOP_THREAD_LEVELS
       : DRAWER_THREAD_LEVELS;
   const visibleBots = useMemo(() => {
-    if (filter === null) return props.bots;
+    if (!filtered) return props.bots;
     return props.bots.flatMap((bot) => {
       const threads = bot.threads.filter((thread) =>
         matchesAttention(chats.get(thread.chat.id), filter),
@@ -411,7 +424,7 @@ function TaskBotsList(
         return [];
       return [withShownThreads(bot, threads)];
     });
-  }, [chats, filter, props.bots]);
+  }, [chats, filter, filtered, props.bots]);
   const live = liveBotSection({
     chats,
     epicId,
@@ -496,7 +509,7 @@ function TaskBotsList(
   // The person's own among them are new ones the records do not have yet.
   const ownBlocks = useMemo(
     () =>
-      filter !== null || threadsOfOwnBots.size === 0
+      filtered || threadsOfOwnBots.size === 0
         ? live.blocks
         : live.blocks.map((block, index) => {
             const botId = props.bots[index].chat.id;
@@ -523,7 +536,7 @@ function TaskBotsList(
           }),
     [
       epicId,
-      filter,
+      filtered,
       levels,
       live,
       open,
@@ -532,45 +545,53 @@ function TaskBotsList(
       threadsOfOwnBots,
     ],
   );
+  const draftRows = useMemo(
+    () =>
+      drafts.map((bot): PanelVirtualRow => ({
+        // Its bot's own key (`liveBotBlock`): the row is the same one.
+        key: `bot:${bot.chatId}`,
+        nodeId: bot.chatId,
+        estimate: 48,
+        content: <DraftBotRow epicId={epicId} bot={bot} />,
+      })),
+    [drafts, epicId],
+  );
   const bots = useMemo(
     () =>
-      botRowsInOrder(
-        ownBlocks,
-        filter === null ? teammateBlocks : [],
+      botRowsInOrder({
+        own: ownBlocks,
+        drafts: filtered ? [] : draftRows,
+        teammates: filtered ? [] : teammateBlocks,
         order,
         listId,
-      ),
-    [filter, listId, order, ownBlocks, teammateBlocks],
+      }),
+    [draftRows, filtered, listId, order, ownBlocks, teammateBlocks],
   );
   const hidden = useMemo(() => {
-    if (chats.size === 0) return [];
+    if (!filtered) return [];
     const listed = new Set(bots.rows.map((row) => row.nodeId));
-    if (filter === null) {
-      for (const bot of archived) listed.add(bot.chat.id);
-      for (const chat of removed.focusChats.values()) listed.add(chat.id);
-      for (const chat of live.focusChats.values()) listed.add(chat.id);
-    }
     return Array.from(chats.values()).filter(
-      (item) =>
-        (filter === null || matchesAttention(item, filter)) &&
-        !listed.has(item.id),
+      (item) => matchesAttention(item, filter) && !listed.has(item.id),
     );
-  }, [archived, bots.rows, chats, filter, live, removed]);
-  const rows = useMemo(
-    () =>
-      filter === null
-        ? [...(empty ? [EMPTY_BOTS_ROW] : []), ...bots.rows, ...removed.rows]
-        : [
-            ...bots.rows,
-            ...hidden.map((item): PanelVirtualRow => ({
-              key: `attention:${item.id}`,
-              nodeId: item.id,
-              estimate: 34,
-              content: <HiddenChatLink item={item} count={1} onOpen={null} />,
-            })),
-          ],
-    [bots, empty, removed, hidden, filter],
-  );
+  }, [bots.rows, chats, filter, filtered]);
+  const rows = useMemo(() => {
+    if (!filtered)
+      return [
+        ...(empty ? [EMPTY_BOTS_ROW] : []),
+        ...bots.rows,
+        ...removed.rows,
+      ];
+    const matches = [
+      ...bots.rows,
+      ...hidden.map((item): PanelVirtualRow => ({
+        key: `attention:${item.id}`,
+        nodeId: item.id,
+        estimate: 34,
+        content: <HiddenChatLink item={item} />,
+      })),
+    ];
+    return matches.length === 0 ? [NO_FILTER_MATCH_ROW] : matches;
+  }, [bots, empty, removed, hidden, filtered]);
   const rowKeys = useMemo(() => rows.map((row) => row.key), [rows]);
   // A bot being moved to another computer, or set aside, is not moved here.
   const blocks = useMemo(() => {
@@ -640,9 +661,6 @@ function TaskBotsList(
           />
         </RowPressMenuContext>
       </BotOrderListContext>
-      {filter === null && hidden.length > 0 && (
-        <HiddenChatAttention hidden={hidden} />
-      )}
       {threadDrop.pending ? <ThreadMovePending /> : null}
       <BotOrderDropZone {...target.dropZone} />
       <BotOrderAnnouncer said={target.said} />
@@ -690,22 +708,8 @@ function teammateThreadPanelRows(input: {
   });
 }
 
-function HiddenChatAttention({ hidden }: { hidden: readonly AttentionItem[] }) {
-  const [last, setLast] = useState<AttentionItem | null>(null);
-  const next = nextAttention(hidden, last, 1);
-  return next ? (
-    <HiddenChatLink item={next} count={hidden.length} onOpen={setLast} />
-  ) : null;
-}
-function HiddenChatLink({
-  item,
-  count,
-  onOpen,
-}: {
-  item: AttentionItem;
-  count: number;
-  onOpen: ((item: AttentionItem) => void) | null;
-}) {
+/** A chat a status filter matches that the list has no row for. */
+function HiddenChatLink({ item }: { item: AttentionItem }) {
   const { open } = use(AttentionContext);
   const chat = useEpicStore((state) =>
     Object.hasOwn(state.chats.byId, item.id) ? state.chats.byId[item.id] : null,
@@ -725,16 +729,13 @@ function HiddenChatLink({
       variant="ghost"
       size="xs"
       className="w-full"
-      onClick={() => {
-        onOpen?.(item);
-        open(item);
-      }}
+      onClick={() => open(item)}
     >
       <span className="truncate">
         {source} · {chat.title || "Untitled"}
         {parentTitle ? ` in ${parentTitle}` : ""}
       </span>
-      <span>Open{count > 1 ? ` (${String(count)})` : ""}</span>
+      <span>Open</span>
     </Button>
   );
 }
@@ -807,20 +808,24 @@ const NO_SECTION: ArchivedSection = {
  * The live bots' rows, the person's own and their teammates', each bot with
  * what is listed under it, in the person's Bots order (`inBotOrder`): with no
  * order served, the person's own bots and then their teammates', as the list
- * was before orders. A bot still opening stays at the top.
+ * was before orders. A bot still opening stays at the top, and a New bot tab's
+ * row stands where its bot will join: after the person's own bots, or after
+ * every bot of a served order.
  *
  * `placed` is the bots an order places, in list order, which a dragged bot
  * can be put before or after. Their rows can carry the reorder line.
  */
-function botRowsInOrder(
-  own: ReadonlyArray<BotRowBlock>,
-  teammates: ReadonlyArray<BotRowBlock>,
-  order: ReadonlyArray<string> | null,
-  listId: string,
-): {
+function botRowsInOrder(input: {
+  readonly own: ReadonlyArray<BotRowBlock>;
+  readonly drafts: ReadonlyArray<PanelVirtualRow>;
+  readonly teammates: ReadonlyArray<BotRowBlock>;
+  readonly order: ReadonlyArray<string> | null;
+  readonly listId: string;
+}): {
   readonly rows: ReadonlyArray<PanelVirtualRow>;
   readonly placed: ReadonlyArray<Omit<BotOrderTargetBlock, "movable">>;
 } {
+  const { own, drafts, teammates, order, listId } = input;
   const ranked = [...own, ...teammates].flatMap((block) =>
     block.rank === null ? [] : [{ ...block, rank: block.rank }],
   );
@@ -832,10 +837,17 @@ function botRowsInOrder(
       ),
     }),
   );
+  const opening = own.filter((block) => block.rank === null);
+  const beforeDrafts =
+    order === null ? ranked.length - teammates.length : ordered.length;
   return {
-    rows: [...own.filter((block) => block.rank === null), ...ordered].flatMap(
-      (block) => block.rows,
-    ),
+    rows: [
+      ...[...opening, ...ordered.slice(0, beforeDrafts)].flatMap(
+        (block) => block.rows,
+      ),
+      ...drafts,
+      ...ordered.slice(beforeDrafts).flatMap((block) => block.rows),
+    ],
     placed: ordered.map((block) => ({
       rankKey: block.rank.rankKey,
       name: block.name,
@@ -864,11 +876,47 @@ function withDropLines(
   }));
 }
 
+/** Scrolls the list to a New bot tab's row when the tab opens. */
+function useRevealAddedDraft(
+  tabId: string,
+  drafts: ReadonlyArray<DraftTaskBot>,
+  drawn: boolean,
+): void {
+  const seen = useRef<{
+    readonly tabId: string;
+    readonly tileIds: ReadonlySet<string>;
+  } | null>(null);
+  useEffect(() => {
+    const before = seen.current;
+    // Every open tab, because a tab's draft can load long after it opened.
+    const { canvasByTabId } = useEpicCanvasStore.getState();
+    const tiles = canvasByTabId[tabId]?.tilesByInstanceId ?? {};
+    seen.current = {
+      tabId,
+      tileIds: new Set(
+        Object.values(tiles).flatMap((ref) => (ref ? [ref.id] : [])),
+      ),
+    };
+    if (before?.tabId !== tabId || !drawn) return;
+    const added = drafts.findLast((bot) => !before.tileIds.has(bot.tile.id));
+    if (added !== undefined) requestPanelChatReveal(tabId, added.chatId);
+  }, [drafts, drawn, tabId]);
+}
+
 const EMPTY_BOTS_ROW: PanelVirtualRow = {
   key: "empty:bots",
   nodeId: null,
   estimate: 28,
   content: <PanelEmpty text={null} action={null} />,
+};
+
+const NO_FILTER_MATCH_ROW: PanelVirtualRow = {
+  key: "empty:filter",
+  nodeId: null,
+  estimate: 40,
+  content: (
+    <PanelEmpty text="No bots or threads match the filter." action={null} />
+  ),
 };
 
 /**
@@ -1297,7 +1345,6 @@ function TaskBotsHeading(props: {
       count={props.count + teammates.length}
       add={
         <>
-          <BotAttentionBell />
           <BotsListFilter epicId={props.epicId} tabId={props.tabId} />
           {addBot === null ? null : (
             <PanelIconButton
@@ -1689,6 +1736,8 @@ function TaskBotRow(props: {
   const {
     setNodeRef: dragRef,
     onPointerDown,
+    onTouchStart,
+    onTouchMove,
     isDragging,
     cursorClass,
   } = useTaskPanelChatDrag({
@@ -1728,6 +1777,8 @@ function TaskBotRow(props: {
         <div
           ref={dragRef}
           onPointerDown={onPointerDown}
+          onTouchStart={onTouchStart}
+          onTouchMove={onTouchMove}
           data-testid="task-panel-bot-row"
           data-chat-id={bot.chat.id}
           data-chat-powers={powers}
@@ -1771,32 +1822,40 @@ function TaskBotRow(props: {
                   {props.unread ? <UnreadWord /> : null}
                 </span>
               ) : (
-                <NeedsYouRowTooltip label={needsYouLabel(bot.state, powers)}>
-                  <button
-                    type="button"
-                    // Its own slot, not the tooltip's: the phone's touch CSS
-                    // positions every `tooltip-trigger` button, which would
-                    // shrink the row-wide `::before` to the name.
-                    data-slot="task-panel-bot-open"
-                    className={cn(
-                      "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
-                      nameTone,
-                      cursorClass,
-                    )}
-                    onClick={() => {
-                      if (!preview(bot.chat.id))
-                        openBotTab(
-                          epicId,
-                          bot.chat,
-                          props.sessionHostId,
-                          mobileTarget,
-                        );
-                    }}
-                  >
-                    {title}
-                    {props.unread ? <UnreadWord /> : null}
-                  </button>
-                </NeedsYouRowTooltip>
+                <>
+                  <NeedsYouRowTooltip label={needsYouLabel(bot.state, powers)}>
+                    <button
+                      type="button"
+                      // Its own slot, not the tooltip's: the phone's touch CSS
+                      // positions every `tooltip-trigger` button, which would
+                      // shrink the row-wide `::before` to the name.
+                      data-slot="task-panel-bot-open"
+                      className={cn(
+                        "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
+                        nameTone,
+                        cursorClass,
+                      )}
+                      onClick={() => {
+                        if (!preview(bot.chat.id))
+                          openBotTab(
+                            epicId,
+                            bot.chat,
+                            props.sessionHostId,
+                            mobileTarget,
+                          );
+                      }}
+                    >
+                      {title}
+                      {props.unread ? <UnreadWord /> : null}
+                    </button>
+                  </NeedsYouRowTooltip>
+                  <NotificationWatch
+                    surface="indicator"
+                    epicId={epicId}
+                    chatId={bot.chat.id}
+                    hostId={bot.chat.hostId}
+                  />
+                </>
               )}
               <PrivateChatMark chatId={bot.chat.id} rowKind="bot" />
             </div>
@@ -1857,6 +1916,7 @@ function BotRowControl(props: {
           : "contents"
       }
       onPointerDown={stopRowDrag}
+      onTouchStart={stopRowDrag}
     >
       {setAside ? (
         <ReportIssueAction
@@ -2030,6 +2090,8 @@ function TaskThreadRow(props: {
   const {
     setNodeRef: dragRef,
     onPointerDown,
+    onTouchStart,
+    onTouchMove,
     isDragging,
     cursorClass,
   } = useTaskPanelChatDrag({
@@ -2047,6 +2109,8 @@ function TaskThreadRow(props: {
       <div
         ref={dragRef}
         onPointerDown={onPointerDown}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
         data-testid="task-panel-thread-row"
         data-chat-powers={powers}
         className={cn(
@@ -2062,7 +2126,11 @@ function TaskThreadRow(props: {
         {externalMark}
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
         {props.unread ? <UnreadWord /> : null}
-        <span className="contents" onPointerDown={stopRowDrag}>
+        <span
+          className="contents"
+          onPointerDown={stopRowDrag}
+          onTouchStart={stopRowDrag}
+        >
           <ReportIssueAction
             context={setAsideReportContext("thread")}
             presentation="icon"
@@ -2085,6 +2153,8 @@ function TaskThreadRow(props: {
       <button
         ref={dragRef}
         onPointerDown={onPointerDown}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
         type="button"
         data-testid="task-panel-thread-row"
         data-chat-powers={powers}
@@ -2112,6 +2182,12 @@ function TaskThreadRow(props: {
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
         <PrivateChatMark chatId={thread.chat.id} rowKind="thread" />
         {props.unread ? <UnreadWord /> : null}
+        <NotificationWatch
+          surface="indicator"
+          epicId={props.epicId}
+          chatId={thread.chat.id}
+          hostId={thread.chat.hostId}
+        />
         {powers === "full" ? <ThreadRowStateMarks thread={thread} /> : null}
       </button>
     </ManagedThreadRow>
@@ -2299,6 +2375,12 @@ function ArchivedThreadRow(props: {
       >
         <ThreadMark className="size-3.5" />
         <span className="min-w-0 flex-1 wrap-anywhere">{title}</span>
+        <NotificationWatch
+          surface="indicator"
+          epicId={props.epicId}
+          chatId={thread.id}
+          hostId={thread.hostId}
+        />
       </div>
     </ManagedThreadRow>
   );
@@ -2394,11 +2476,10 @@ const subscribeToNothing = () => () => undefined;
  * task's activity feed. Use the same turn as the message box in that gap. */
 function useBotRowState(epicId: string, bot: TaskBotSummary): TaskBotState {
   const { chat, state } = bot;
-  const opening = useNewTaskHandoff(epicId);
+  const opening = useFirstMessageHandoff(epicId, chat);
   const handle = useExistingChatSessionHandle(epicId, chat.id, chat.hostId);
-  const matchesOpening =
-    opening?.chatId === chat.id && opening.hostId === chat.hostId;
-  const awaitingDispatch = matchesOpening && opening.status !== "sending";
+  const matchesOpening = opening !== null;
+  const awaitingDispatch = opening !== null && opening.status !== "sending";
   const inOpeningOrTurn = useSyncExternalStore(
     handle?.store.subscribe ?? subscribeToNothing,
     () => {

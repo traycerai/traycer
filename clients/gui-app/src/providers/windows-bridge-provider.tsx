@@ -335,6 +335,28 @@ function installDesktopWindowsBridge(
 
   const agreedAdmission = (): number | null =>
     agreedDesktopLandingAdmission(appliedLandingAdmission);
+  /**
+   * Whether the canvas holds the signed-in account's saved tabs. An
+   * account-scoped window shows a neutral, empty layout until the account's
+   * admission is agreed and its snapshot applied, and again once it is lost.
+   */
+  const showsSavedTabs = (): boolean =>
+    !lifecycle.cancelled &&
+    tabsCompatible &&
+    (!accountScopedLanding ||
+      (appliedLandingAdmission !== null &&
+        appliedLandingAdmission === agreedAdmission()));
+  /**
+   * Sweeps once a newly admitted account's tabs have replaced a layout its
+   * drafts were not judged against. The bootstrap sweeps for itself.
+   */
+  const reconcileDraftsOnAdmission = (
+    previous: number | null,
+    next: number | null,
+  ): void => {
+    if (tabsCompatible && next !== null && previous !== next)
+      reconcileLocalChatDrafts(showsSavedTabs);
+  };
   setDesktopEpicOwnershipBridge(bridge);
   setOwnershipAdmission(() => {
     const id = admissionBeingApplied ?? appliedLandingAdmission;
@@ -554,6 +576,7 @@ function installDesktopWindowsBridge(
     if (!stillAdmitted()) return;
     if (projectsAutomaticClosures(snapshot, nextAdmission))
       projectDesktopAutomaticClosures(automaticClosures);
+    reconcileDraftsOnAdmission(previousAdmission, nextAdmission);
   };
 
   const perWindowSubscription = bridge.perWindowState.onChange((snapshot) =>
@@ -718,7 +741,7 @@ function installDesktopWindowsBridge(
           hydrationSnapshot.landingDrafts.length > 0,
       );
       bindRestoredChat(hydratedTabs.route);
-      if (tabsCompatible) reconcileLocalChatDrafts();
+      reconcileLocalChatDrafts(showsSavedTabs);
     } catch (error) {
       if (isCancelled()) return;
       // Fall back to not applying a snapshot (empty/absent snapshot

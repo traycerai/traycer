@@ -4,10 +4,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import {
+  byAgent,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
-  byBot,
   findListRow,
   historyVersion,
   listedSkill,
@@ -129,25 +129,42 @@ describe("one skill", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("shows the whole description under the name, above the tabs", async () => {
-    mountSkillsPage(shellWithFiles({ "SKILL.md": SKILL_MD }), "team", "admin");
-    const user = userEvent.setup();
+  it.each<{ readonly kind: string; readonly fields: Partial<ListedSkill> }>([
+    { kind: "made here", fields: {} },
+    {
+      kind: "imported",
+      fields: { source: { kind: "repo", label: "acme/skills" } },
+    },
+    {
+      kind: "of a followed repository",
+      fields: {
+        mode: "auto_update",
+        source: { kind: "repo", label: "acme/skills", home: "git" },
+      },
+    },
+  ])(
+    "shows, for a skill $kind, its name, Applies to, the setting, Close and both tabs, with no description under the name",
+    async ({ fields }) => {
+      const shell = shellWithFiles({ "SKILL.md": SKILL_MD });
+      shell.skills = [{ ...notesAt("v1"), ...fields }];
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
 
-    await user.click(await findListRow("notes"));
-    const dialog = await screen.findByRole("dialog", { name: "notes" });
+      await user.click(await findListRow("notes"));
+      const dialog = await screen.findByRole("dialog", { name: "notes" });
+      await within(dialog).findByText("Short sentences only.");
 
-    const description = within(dialog).getByText(LONG_DESCRIPTION, asWritten);
-    const name = within(dialog).getByRole("heading", { name: "notes" });
-    const tabs = within(dialog).getByRole("tab", { name: "Skill" });
-    expect(
-      name.compareDocumentPosition(description) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(
-      description.compareDocumentPosition(tabs) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-  });
+      within(dialog).getByRole("heading", { name: "notes" });
+      within(dialog).getByRole("button", { name: /^Applies to/ });
+      modeSelectOf(dialog);
+      within(dialog).getByRole("button", { name: "Close" });
+      within(dialog).getByRole("tab", { name: "Skill" });
+      within(dialog).getByRole("tab", { name: "History" });
+      expect(
+        within(dialog).queryByText(LONG_DESCRIPTION, asWritten),
+      ).toBeNull();
+    },
+  );
 
   it("opens on its Skill tab at SKILL.md, shown as its front matter between the --- lines with any other metadata, then the formatted body", async () => {
     mountSkillsPage(
@@ -335,7 +352,8 @@ describe("one skill", () => {
             version: "w1",
             name: "notes",
             gone: true,
-            by: byBot("Scribe"),
+            // A worker of Scribe's, shown as Scribe.
+            by: byAgent({}),
           }),
         ],
       },

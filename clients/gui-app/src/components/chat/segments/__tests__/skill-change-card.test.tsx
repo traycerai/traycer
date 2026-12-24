@@ -15,6 +15,7 @@ import {
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
+  ENVIRONMENT_ID,
   byAgent,
   byBot,
   byPerson,
@@ -1439,7 +1440,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
   ): Promise<HTMLElement> {
     // The page has opened on Personal, as it does before any pick: a card
     // pressed in the same instant would race that first pick.
-    await screen.findByRole("button", { name: "Personal" });
+    await screen.findByRole("table", { name: "Skills" });
     await user.click(
       await within(region(label)).findByRole("button", { name: /^Open / }),
     );
@@ -1493,7 +1494,8 @@ describe("a card opens the change it stands for on the Skills page", () => {
     await waitFor(() =>
       expect(chosenEntry(dialog)).toContain("Tightened the steps"),
     );
-    expect(chosenEntry(dialog)).toContain("Reword steps");
+    // The worker's save, under its bot's name.
+    expect(chosenEntry(dialog)).toContain("Scribe");
     expect(chosenEntry(dialog)).not.toContain("Current");
     await waitFor(() =>
       expect(diffLines()).toEqual({ removed: ["n1 text"], added: ["n2 text"] }),
@@ -1631,6 +1633,33 @@ describe("a card opens the change it stands for on the Skills page", () => {
         expect(chosenEntry(dialog)).toContain("Added examples"),
       );
     });
+  });
+
+  it("opens a card's skill over the Skills tab, though the page was left on another", async () => {
+    const user = userEvent.setup();
+    mountSkillsPageBesideChat(
+      shellOfNotes(),
+      "admin",
+      card("edit", change({ skillId: "notes", version: "n2" })),
+    );
+    await screen.findByRole("table", { name: "Skills" });
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
+    });
+    await user.click(await screen.findByRole("tab", { name: "Settings" }));
+
+    await user.click(
+      await within(region("edit")).findByRole("button", { name: /^Open / }),
+    );
+    await screen.findByRole("dialog", { name: "notes" });
+
+    expect(
+      screen
+        .getByRole("tab", { name: "Skills", hidden: true })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
   });
 
   it("opens a declined change's card on the skill itself, not on its History", async () => {

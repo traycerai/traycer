@@ -69,7 +69,10 @@ function peerAt(hostId: string, queryClient: QueryClient): Peer {
     registry: hostRpcRegistry,
     requestId: () => `req-${hostId}`,
     handlers: {
-      "epic.createCommentThread": () => ({ threadId: `thread-${hostId}` }),
+      "epic.createCommentThread": () => ({
+        threadId: `thread-${hostId}`,
+        commentId: "comment-1",
+      }),
       "epic.listCommentThreads": () => ({ threads: [] }),
       "epic.listCollaborators": () => ({
         collaborators: [],

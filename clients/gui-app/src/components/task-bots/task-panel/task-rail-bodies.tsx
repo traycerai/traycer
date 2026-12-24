@@ -1,4 +1,3 @@
-import { BotAttentionBell } from "./bot-attention-bell";
 import { use, useState, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { addBotAction } from "@/components/task-bots/task-panel-actions";
@@ -15,6 +14,7 @@ import {
   TaskRailBotsContext,
   type TaskRailBots,
 } from "./task-rail-context";
+import { useDraftTaskBots } from "./use-draft-task-bots";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 
 function useTaskRailBots(): TaskRailBots {
@@ -53,12 +53,13 @@ export function BotsRailBody(props: RailBodyProps): ReactNode {
 export function BotsRailCount(props: RailBodyProps): ReactNode {
   const { bots } = useTaskRailBots();
   const teammateBots = use(TeammateTaskBotsContext);
+  const drafts = useDraftTaskBots(props.epicId, props.tabId, bots);
   const searching = use(TaskBotsSearchingContext)?.searching === true;
   if (searching) return null;
   return (
     <RailHeaderCount
       epicId={props.epicId}
-      count={bots.length + teammateBots.length}
+      count={bots.length + drafts.length + teammateBots.length}
     />
   );
 }
@@ -71,19 +72,14 @@ export function BotsRailAdd(props: RailBodyProps): ReactNode {
   const addBot = addBotAction;
   const folded = use(PanelSectionFoldedContext);
   const searching = use(TaskBotsSearchingContext)?.searching === true;
-  if (searching) return null;
+  if (addBot === null || folded || searching) return null;
   return (
-    <>
-      <BotAttentionBell />
-      {addBot === null || folded ? null : (
-        <RailHeaderAdd
-          label="Add a bot"
-          onClick={() => {
-            addBot(props.epicId);
-          }}
-        />
-      )}
-    </>
+    <RailHeaderAdd
+      label="Add a bot"
+      onClick={() => {
+        addBot(props.epicId);
+      }}
+    />
   );
 }
 

@@ -74,7 +74,7 @@ describe("ArtifactStreamClient negotiated minor", () => {
     resetStreamMethodSupportMemo();
   });
 
-  it.each([2, 3] as const)(
+  it.each([2, 3, 8] as const)(
     "uses the real session negotiation for @1.%i document fields",
     async (minor) => {
       let resolvePeer: (peer: RecordingPeer) => void = () => {
@@ -130,6 +130,7 @@ describe("ArtifactStreamClient negotiated minor", () => {
           onAwareness: () => {},
           onUnavailable: () => {},
           onSessionRecords: () => {},
+          onPlacedRefused: () => {},
           onBodySync: () => {},
           onConnectionStatus: () => {},
         },
@@ -187,6 +188,37 @@ describe("ArtifactStreamClient negotiated minor", () => {
             readOnly: true,
           });
           connectedPeer.fireBinary(new Uint8Array([4, 5, 6]));
+        }
+
+        if (receivedVersion.minor === 8) {
+          // The host answers a question and refuses a placing that never came
+          // from here. With its next document the client goes on as before.
+          const address = {
+            authorityEpoch: "synthetic-epoch",
+            artifactId: "synthetic-artifact",
+            docGuid: docFrame.docGuid,
+            hasBinaryPayload: false,
+          };
+          connectedPeer.fireText({
+            ...address,
+            kind: "sessionRecords",
+            requestId: "never-asked",
+            records: [{ result: "nothing", docGuid: "earlier-guid" }],
+          });
+          connectedPeer.fireText({
+            ...address,
+            kind: "placedRefused",
+            placedId: "never-placed",
+          });
+          connectedPeer.fireText(docFrame);
+          connectedPeer.fireBinary(new Uint8Array([4, 5, 6]));
+          artifact.applyUpdate(docFrame.docGuid, new Uint8Array([7]), null);
+          expect(parseText(connectedPeer.textSent.at(-1) ?? "null")).toEqual({
+            kind: "applyUpdate",
+            artifactId: "synthetic-artifact",
+            docGuid: docFrame.docGuid,
+            hasBinaryPayload: true,
+          });
         }
 
         expect(readOnlyMarks).toEqual(

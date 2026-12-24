@@ -1,6 +1,19 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEventHandler,
+  type ReactNode,
+  type Ref,
+  type RefCallback,
+  type RefObject,
+} from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { v4 as uuidv4 } from "uuid";
+import { toast } from "sonner";
+import { useStore } from "zustand";
 import {
   SwitcherListHeader,
   SwitcherListRow,
@@ -12,7 +25,7 @@ import {
 } from "@/components/epic-canvas/mobile/switcher-row-menu-press";
 import { SwitcherNewArtifactMenu } from "@/components/epic-canvas/mobile/switcher-create-actions";
 import { useSwitcherActivate } from "@/components/epic-canvas/mobile/use-switcher-activate";
-import { useNarrowedSwitcherRecords } from "@/components/epic-canvas/mobile/switcher-record-order";
+import { useOrderedSwitcherRecords } from "@/components/epic-canvas/mobile/switcher-record-order";
 import {
   buildSwitcherArtifactTree,
   flattenSwitcherArtifactTree,
@@ -30,17 +43,47 @@ import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { OverlayAnchorHoldContext } from "@/components/ui/overlay-anchor-hold";
 import {
-  ARTIFACT_FILTER_EMPTY_DESCRIPTION,
-  FILTERED_EMPTY_TITLE,
-  useArtifactFilterMatchIds,
-} from "@/components/epic-canvas/sidebar/epic-sidebar-panel-filters";
+  useArtifactIndexViewportRow,
+  useArtifactIndexViewportRows,
+} from "@/components/epic-canvas/use-artifact-index-viewport";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useEpicStore } from "@/hooks/use-epic-store";
+import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
+import { displayTitle } from "@/lib/display-title";
+import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
+import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import type {
+  ArtifactIndexSession,
+  IndexLevelWindow,
+} from "@/stores/epics/artifact-index/artifact-index-session";
 import {
-  useArtifactFilter,
+  TASK_ROOT,
+  type ArtifactIndexTreeRow,
+} from "@/stores/epics/artifact-index/artifact-index-tree";
+import {
+  useArtifactIndexTree,
+  type ArtifactIndexTree,
+} from "@/stores/epics/artifact-index/use-artifact-index-tree";
+import {
+  ArtifactSearchStatus,
+  ArtifactTypePage,
+} from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-type-results";
+import { useArtifactPinRequest } from "@/stores/epics/artifact-index/use-artifact-pin-request";
+import {
+  useArtifactTypeResults,
+  type ArtifactTypeHit,
+} from "@/components/epic-canvas/sidebar/use-artifact-type-results";
+import {
   useArtifactSort,
-  type ArtifactFilter,
+  useArtifactTypeFilter,
 } from "@/stores/epics/left-panel-store";
 import {
+  epicNodeRefForIndexArtifact,
   useEpicArtifactRecords,
   useEpicPermissionRole,
   type EpicTreeRecord,
@@ -51,7 +94,14 @@ import {
   EpicArtifactIcon,
   StaticEpicNodeIcon,
 } from "@/components/epic-canvas/epic-node-tab-icon";
-import { FileText, Search, SearchX } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  Folder,
+  Search,
+  SearchX,
+} from "lucide-react";
 import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar-panel-empty-state";
 import {
   INDENT_PX,
@@ -78,32 +128,17 @@ interface SwitcherListProps {
   readonly onClose: () => void;
 }
 
-/**
- * Artifacts category: spec / ticket / story / review over the shared
- * `useEpicArtifactRecords()` projection (everything that is not a chat).
- * Reuses the desktop status-dot helpers, the desktop indent
- * step and the desktop tree's roles, so a nested artifact reads as nested here
- * exactly as it does in the sidebar and in the Agents category beside it -
- * which mounts the desktop chat tree outright.
- *
- * What this surface does NOT take from the sidebar is collapsing. Every node is
- * always drawn, so there is no chevron column - which is also why the sidebar's
- * indent-guide rails are absent: `TreeGroupGuide` is positioned against the
- * parent's chevron, and a rail here would descend from nothing.
- */
+interface SwitcherArtifactListProps extends SwitcherListProps {
+  /** A long press opens a row's menu, which then draws no "…". */
+  readonly pressOpensMenu: boolean;
+}
+
+/** The header is shared by the projected and indexed artifact lists. */
 export function SwitcherArtifactsList(props: SwitcherListProps) {
   const { epicId, tabId, onClose } = props;
-  const records = useEpicArtifactRecords();
-  const filtered = useMemo(
-    () => records.filter((record) => record.type !== "chat"),
-    [records],
-  );
-  const artifactFilter = useArtifactFilter(epicId);
-  const artifacts = useNarrowedSwitcherRecords(
-    filtered,
-    useArtifactFilterMatchIds(epicId),
-    useArtifactSort(epicId),
-  );
+  const session = useArtifactIndexSession();
+  const projected = useEpicStore(projectionHasArtifactRecords);
+  const hasSource = session !== null || projected;
   const canMutate = isEditableRole(useEpicPermissionRole());
   // Read once here: a subscription per row adds up in a long list.
   const pressOpensMenu = useCoarsePointer();
@@ -115,31 +150,40 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
   // end - and the category's own "No artifacts yet." already says so.
   const searchAvailable = useArtifactSearchAvailable();
   const debouncedQuery = useDebouncedValue(searchQuery, SEARCH_DEBOUNCE_MS);
-  const search = useArtifactSearchResults({ epicId, debouncedQuery });
-  // Hits are the host's, ordered by its ranking; the rows are this list's own.
-  // A hit the projection cannot resolve is stale in the on-disk mirror, and the
-  // switcher has no row to offer for it - unlike the sidebar, which lists it and
-  // reports the staleness when tapped. Dropping it keeps every row openable.
-  const recordById = useMemo(
-    () => new Map(records.map((record) => [record.id, record])),
-    [records],
-  );
-  const hitRecords = useMemo(
-    () =>
-      search.results.flatMap((hit) => {
-        const record = recordById.get(hit.artifactId);
-        return record === undefined ? [] : [record];
-      }),
-    [search.results, recordById],
-  );
-
+  const search = useArtifactSearchResults({
+    epicId,
+    debouncedQuery: hasSource ? debouncedQuery : "",
+  });
+  let list: ReactNode;
+  if (!hasSource) {
+    list = <SwitcherArtifactsLoading />;
+  } else if (session === null) {
+    list = (
+      <ProjectedSwitcherArtifacts
+        {...props}
+        pressOpensMenu={pressOpensMenu}
+        search={search}
+      />
+    );
+  } else {
+    list = (
+      <IndexedSwitcherArtifacts
+        {...props}
+        pressOpensMenu={pressOpensMenu}
+        session={session}
+        search={search}
+        searchQuery={searchQuery}
+        debouncedQuery={debouncedQuery}
+      />
+    );
+  }
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <SwitcherListHeader
         // Gated exactly as the sidebar's affordance is: withheld only on an epic
         // with nothing to match, never rendered as a dead control.
         search={
-          searchAvailable ? (
+          hasSource && searchAvailable ? (
             <SwitcherSearchField
               value={searchQuery}
               onValueChange={setSearchQuery}
@@ -151,7 +195,7 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
           ) : null
         }
         action={
-          canMutate ? (
+          hasSource && canMutate ? (
             <SwitcherNewArtifactMenu
               epicId={epicId}
               tabId={tabId}
@@ -159,29 +203,516 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
             />
           ) : null
         }
-        viewMenu={<SwitcherArtifactsViewMenu epicId={epicId} />}
+        viewMenu={
+          <SwitcherArtifactsViewMenu
+            epicId={epicId}
+            searching={search.searchActive}
+            indexed={session !== null}
+          />
+        }
       />
-      {search.searchActive ? (
-        <SwitcherArtifactSearchResults
-          search={search}
-          hitRecords={hitRecords}
-          epicId={epicId}
-          tabId={tabId}
-          pressOpensMenu={pressOpensMenu}
-          onClose={onClose}
-        />
-      ) : (
-        <SwitcherArtifactBrowseList
-          artifacts={artifacts}
-          hasAnyArtifacts={filtered.length > 0}
-          filter={artifactFilter}
-          epicId={epicId}
-          tabId={tabId}
-          pressOpensMenu={pressOpensMenu}
-          onClose={onClose}
-        />
-      )}
+      {list}
     </div>
+  );
+}
+
+function ProjectedSwitcherArtifacts(
+  props: SwitcherArtifactListProps & { readonly search: ArtifactSearchResults },
+) {
+  const { epicId, search } = props;
+  const kinds = useArtifactTypeFilter(epicId);
+  const records = useEpicArtifactRecords();
+  const artifactRecords = useMemo(() => {
+    if (kinds.length === 0) {
+      return records.filter((record) => record.type !== "chat");
+    }
+    const selected = new Set(kinds);
+    return records.filter(
+      (record) => isEpicArtifactKind(record.type) && selected.has(record.type),
+    );
+  }, [records, kinds]);
+  const artifacts = useOrderedSwitcherRecords(
+    artifactRecords,
+    useArtifactSort(epicId),
+  );
+  const hitRecords = useMemo(() => {
+    if (!search.searchActive) return [];
+    const recordById = new Map(
+      artifactRecords.map((record) => [record.id, record]),
+    );
+    return search.results.flatMap((hit) => {
+      const record = recordById.get(hit.artifactId);
+      return record === undefined ? [] : [record];
+    });
+  }, [artifactRecords, search.results, search.searchActive]);
+
+  if (!search.searchActive && kinds.length > 0 && artifacts.length === 0) {
+    return <NoArtifactsOfType />;
+  }
+  return search.searchActive ? (
+    <SwitcherArtifactSearchResults
+      search={search}
+      resultCount={hitRecords.length}
+    >
+      {hitRecords.map((record) => (
+        <SwitcherArtifactSearchRow key={record.id} {...props} record={record} />
+      ))}
+    </SwitcherArtifactSearchResults>
+  ) : (
+    <SwitcherArtifactBrowseList {...props} artifacts={artifacts} />
+  );
+}
+
+interface IndexedSwitcherListProps extends SwitcherArtifactListProps {
+  readonly session: ArtifactIndexSession;
+}
+
+function IndexedSwitcherArtifacts(
+  props: IndexedSwitcherListProps & {
+    readonly search: ArtifactSearchResults;
+    readonly searchQuery: string;
+    readonly debouncedQuery: string;
+  },
+) {
+  const { search, searchQuery, debouncedQuery, session, tabId } = props;
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const handle = useOpenEpicHandle();
+  const kinds = useArtifactTypeFilter(props.epicId);
+  const typeActive = !search.searchActive && kinds.length > 0;
+  const page = useArtifactTypeResults({
+    epicId: props.epicId,
+    enabled: typeActive,
+  });
+  const openArtifact = useOpenSwitcherIndexArtifact(
+    props,
+    handle,
+    kinds,
+    page.results,
+  );
+  const confirmed = useStore(session.store, (state) => state.indexConfirmed);
+  const openDisabled =
+    !confirmed || getEpicSessionHandleHostId(handle) === null;
+  const toggle = (row: BrowseOpeningRow): void => {
+    setExpanded((previous) => {
+      const next = new Set(previous);
+      if (row.expanded) next.delete(row.expansionKey);
+      else next.add(row.expansionKey);
+      return next;
+    });
+  };
+
+  const renderHit = (
+    hit: Pick<ArtifactTypeHit, "artifactId" | "kind" | "title" | "status">,
+  ) => (
+    <IndexedSwitcherArtifactRow
+      key={hit.artifactId}
+      epicId={props.epicId}
+      tabId={tabId}
+      depth={0}
+      record={{
+        id: hit.artifactId,
+        type: hit.kind,
+        name: displayTitle(hit.title, hit.kind),
+        status: hit.status,
+      }}
+      disclosure={null}
+      openArtifact={openArtifact}
+      openDisabled={openDisabled || searchQuery !== debouncedQuery}
+      pressOpensMenu={props.pressOpensMenu}
+    />
+  );
+  if (typeActive) {
+    return (
+      <ArtifactTypePage page={page}>
+        <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1 pb-safe-bottom">
+          {page.results.map(renderHit)}
+        </div>
+      </ArtifactTypePage>
+    );
+  }
+  if (!search.searchActive) {
+    return (
+      <IndexedSwitcherBrowse
+        {...props}
+        expanded={expanded}
+        onToggle={toggle}
+        openArtifact={openArtifact}
+        openDisabled={openDisabled}
+        confirmed={confirmed}
+      />
+    );
+  }
+  const hits = search.results;
+  return (
+    <SwitcherArtifactSearchResults search={search} resultCount={hits.length}>
+      {hits.map(renderHit)}
+    </SwitcherArtifactSearchResults>
+  );
+}
+
+function NoArtifactsOfType() {
+  return (
+    <SidebarPanelEmptyState
+      icon={FileText}
+      title="No artifacts match this filter."
+      description={null}
+      action={null}
+      testId={undefined}
+    />
+  );
+}
+
+function useOpenSwitcherIndexArtifact(
+  {
+    session,
+    tabId,
+    onClose,
+    searchQuery,
+  }: IndexedSwitcherListProps & {
+    readonly searchQuery: string;
+  },
+  handle: OpenEpicStoreHandle,
+  kinds: readonly ArtifactTypeHit["kind"][],
+  typeHits: readonly ArtifactTypeHit[],
+) {
+  const activate = useSwitcherActivate(tabId, onClose);
+  const actionScope = useMemo(
+    () => ({ handle, kinds, searchQuery, session, tabId, typeHits }),
+    [handle, kinds, searchQuery, session, tabId, typeHits],
+  );
+  const requestPin = useArtifactPinRequest(session, actionScope);
+  const mountedScope = useRef<typeof actionScope | null>(null);
+  useLayoutEffect(() => {
+    mountedScope.current = actionScope;
+    return () => {
+      mountedScope.current = null;
+    };
+  }, [actionScope]);
+
+  return (artifactId: string): void => {
+    const hostId = getEpicSessionHandleHostId(handle);
+    const confirmation = epicIndexConfirmationOf(session);
+    if (
+      hostId === null ||
+      confirmation === null ||
+      mountedScope.current !== actionScope
+    )
+      return;
+    void requestPin(artifactId).then((pin) => {
+      if (
+        mountedScope.current !== actionScope ||
+        getEpicSessionHandleHostId(handle) !== hostId ||
+        epicIndexConfirmationOf(session) !== confirmation ||
+        pin.state === "cancelled"
+      )
+        return;
+      if (pin.state !== "live") {
+        toast("That artifact no longer exists.");
+        return;
+      }
+      activate(() => epicNodeRefForIndexArtifact(pin.row.artifact, hostId));
+    });
+  };
+}
+
+type BrowseOpeningRow = Extract<
+  ArtifactIndexTreeRow,
+  { kind: "artifact" | "folder" }
+>;
+
+interface IndexedSwitcherBrowseProps extends IndexedSwitcherListProps {
+  readonly expanded: ReadonlySet<string>;
+  readonly onToggle: (row: BrowseOpeningRow) => void;
+  readonly openArtifact: (id: string) => void;
+  readonly openDisabled: boolean;
+}
+
+function IndexedSwitcherBrowse(
+  props: IndexedSwitcherBrowseProps & { readonly confirmed: boolean },
+) {
+  const { session, expanded, epicId, confirmed } = props;
+  const sort = useArtifactSort(epicId);
+  const writes = useEpicStore((state) => state.indexWrites);
+  const tree = useArtifactIndexTree(
+    session,
+    { sort, expanded, writes },
+    TASK_ROOT,
+  );
+
+  if (tree.count === 0) {
+    return confirmed && tree.rootTotal === 0 ? (
+      <SwitcherArtifactsEmpty />
+    ) : (
+      <SwitcherArtifactsLoading />
+    );
+  }
+  return <IndexedSwitcherWindow {...props} tree={tree} />;
+}
+
+function SwitcherArtifactsLoading() {
+  return (
+    <div
+      className="flex min-h-24 flex-1 items-center justify-center"
+      role="status"
+    >
+      <span className="sr-only">Loading artifacts…</span>
+      <AgentSpinningDots
+        className="size-4"
+        testId="switcher-artifact-index-loading"
+        variant="dots2"
+        tone="muted"
+      />
+    </div>
+  );
+}
+
+interface SwitcherIndexViewport extends IndexLevelWindow {
+  readonly rowHeight: number;
+  readonly stride: number;
+}
+
+// The index publishes ranges on demand. Compute the drawn offsets from the
+// viewport without constructing measurements for every logical row.
+function useSwitcherIndexWindow(
+  scroller: RefObject<HTMLDivElement | null>,
+  fontProbe: RefObject<HTMLSpanElement | null>,
+): SwitcherIndexViewport {
+  const [window, setWindow] =
+    useState<SwitcherIndexViewport>(INITIAL_INDEX_WINDOW);
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (element === null) return;
+    const update = (): void => {
+      const rootFontSize = readRootFontSizePx();
+      const rowHeight = Math.max(
+        ARTIFACT_TOUCH_ROW_PX,
+        ARTIFACT_ROW_HEIGHT_REM * rootFontSize,
+      );
+      const stride = rowHeight + ARTIFACT_ROW_GAP_REM * rootFontSize;
+      const top = Math.max(0, element.scrollTop);
+      const start = Math.max(
+        0,
+        Math.floor(top / stride) - ARTIFACT_ROW_OVERSCAN,
+      );
+      const end =
+        Math.ceil((top + element.clientHeight) / stride) +
+        ARTIFACT_ROW_OVERSCAN;
+      setWindow((previous) =>
+        previous.start === start &&
+        previous.end === end &&
+        previous.stride === stride
+          ? previous
+          : { start, end, rowHeight, stride },
+      );
+    };
+    update();
+    const resize = new ResizeObserver(update);
+    resize.observe(element);
+    // Changing the UI font size can change the stride without resizing the
+    // scrollport. This rem-sized element wakes the observer in that case.
+    const probe = fontProbe.current;
+    if (probe !== null) resize.observe(probe);
+    element.addEventListener("scroll", update, { passive: true });
+    return () => {
+      resize.disconnect();
+      element.removeEventListener("scroll", update);
+    };
+  }, [fontProbe, scroller]);
+  return window;
+}
+
+function IndexedSwitcherWindow(
+  props: IndexedSwitcherBrowseProps & { readonly tree: ArtifactIndexTree },
+) {
+  const { tree } = props;
+  const scroller = useRef<HTMLDivElement>(null);
+  const fontProbe = useRef<HTMLSpanElement>(null);
+  const window = useSwitcherIndexWindow(scroller, fontProbe);
+  const { rowHeight, stride } = window;
+  const { offsets, pinMount } = useArtifactIndexViewportRows(tree, window);
+  return (
+    <SwitcherTreeScroller ref={scroller}>
+      <div
+        className="relative w-full"
+        style={{
+          height: (tree.count - 1) * stride + rowHeight,
+        }}
+      >
+        <span
+          ref={fontProbe}
+          aria-hidden="true"
+          className="pointer-events-none invisible absolute w-px"
+          style={{ height: `${ARTIFACT_ROW_HEIGHT_REM}rem` }}
+        />
+        {offsets.map((index) => {
+          const row = tree.rowAt(index);
+          if (row === null) return null;
+          const level = tree.layout.levels.get(row.level);
+          if (level === undefined) return null;
+          return (
+            <IndexedSwitcherTreeItem
+              key={row.key}
+              {...props}
+              placement={{
+                index,
+                top: `${index * stride}px`,
+                height: rowHeight,
+              }}
+              row={row}
+              setSize={level.level.size}
+              pinMount={pinMount}
+            />
+          );
+        })}
+      </div>
+    </SwitcherTreeScroller>
+  );
+}
+
+function IndexedSwitcherTreeItem(
+  props: IndexedSwitcherBrowseProps & {
+    readonly placement: SwitcherRowPlacement;
+    readonly row: ArtifactIndexTreeRow;
+    readonly setSize: number;
+    readonly tree: ArtifactIndexTree;
+    readonly pinMount: (rowKey: string) => () => void;
+  },
+) {
+  const { row, setSize, onToggle, tabId, placement } = props;
+  const { hold, ref, onFocus, onBlur } = useArtifactIndexViewportRow({
+    session: props.session,
+    layout: props.tree.layout,
+    rowKey: row.key,
+    pinMount: props.pinMount,
+  });
+  const active = useIsActiveEpicArtifact(
+    tabId,
+    row.kind === "artifact" ? row.row.artifact.id : "",
+  );
+  if (row.kind === "loading" || row.kind === "pending") {
+    return (
+      <SwitcherTreeRow
+        ref={ref}
+        onFocus={onFocus}
+        onBlur={onBlur}
+        placement={placement}
+        depth={row.depth}
+        posInSet={row.offset + 1}
+        setSize={Math.max(setSize, row.offset + 1)}
+        active={false}
+        expanded={undefined}
+      >
+        <div className="flex min-h-11 items-center" aria-hidden="true">
+          <Skeleton className="h-4 w-24" />
+        </div>
+      </SwitcherTreeRow>
+    );
+  }
+  const hasChildren = row.row.childCount > 0 || row.expanded;
+  const name =
+    row.kind === "folder"
+      ? row.row.name
+      : displayTitle(row.row.artifact.title, row.row.artifact.kind);
+  return (
+    <OverlayAnchorHoldContext.Provider value={hold}>
+      <SwitcherTreeRow
+        ref={ref}
+        onFocus={onFocus}
+        onBlur={onBlur}
+        placement={placement}
+        depth={row.depth}
+        posInSet={row.offset + 1}
+        setSize={setSize}
+        active={active}
+        expanded={hasChildren ? row.expanded : undefined}
+      >
+        {row.kind === "folder" ? (
+          <div style={{ paddingLeft: `${row.depth * INDENT_PX}px` }}>
+            <SwitcherDisclosureButton row={row} name={name} onToggle={onToggle}>
+              <Folder aria-hidden="true" />
+              <span className="truncate">{name}</span>
+            </SwitcherDisclosureButton>
+          </div>
+        ) : (
+          <SwitcherArtifactRow
+            {...props}
+            record={{
+              id: row.row.artifact.id,
+              type: row.row.artifact.kind,
+              name,
+              status:
+                "status" in row.row.artifact ? row.row.artifact.status : null,
+            }}
+            depth={row.depth}
+            active={active}
+            disclosure={
+              <div className="flex w-11 shrink-0 justify-center">
+                {hasChildren ? (
+                  <SwitcherDisclosureButton
+                    row={row}
+                    name={name}
+                    onToggle={onToggle}
+                  >
+                    {null}
+                  </SwitcherDisclosureButton>
+                ) : null}
+              </div>
+            }
+            onSelect={() => props.openArtifact(row.row.artifact.id)}
+          />
+        )}
+      </SwitcherTreeRow>
+    </OverlayAnchorHoldContext.Provider>
+  );
+}
+
+function SwitcherDisclosureButton({
+  row,
+  name,
+  onToggle,
+  children,
+}: {
+  readonly row: BrowseOpeningRow;
+  readonly name: string;
+  readonly onToggle: (row: BrowseOpeningRow) => void;
+  readonly children: ReactNode;
+}) {
+  const Chevron = row.expanded ? ChevronDown : ChevronRight;
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size={row.kind === "folder" ? "default-touch" : "icon-sm-touch"}
+      aria-label={row.expanded ? `Collapse ${name}` : `Expand ${name}`}
+      aria-expanded={row.expanded}
+      disabled={!row.expanded && !row.current}
+      className={
+        row.kind === "folder"
+          ? "min-h-11 w-full justify-start font-normal"
+          : undefined
+      }
+      onClick={() => onToggle(row)}
+    >
+      <Chevron aria-hidden="true" />
+      {children}
+    </Button>
+  );
+}
+
+function IndexedSwitcherArtifactRow(
+  props: Omit<SwitcherArtifactRowProps, "active" | "onSelect"> & {
+    readonly openArtifact: (id: string) => void;
+  },
+) {
+  const active = useIsActiveEpicArtifact(props.tabId, props.record.id);
+  return (
+    <SwitcherArtifactRow
+      {...props}
+      active={active}
+      onSelect={() => props.openArtifact(props.record.id)}
+    />
   );
 }
 
@@ -208,141 +739,208 @@ function readRootFontSizePx(): number {
  * them all is what made the category take seconds to open.
  */
 const ARTIFACT_ROW_OVERSCAN = 12;
+const ARTIFACT_TOUCH_ROW_PX = 44;
+const INITIAL_INDEX_WINDOW: SwitcherIndexViewport = {
+  start: 0,
+  end: ARTIFACT_ROW_OVERSCAN,
+  rowHeight: ARTIFACT_TOUCH_ROW_PX,
+  stride:
+    ARTIFACT_TOUCH_ROW_PX + ARTIFACT_ROW_GAP_REM * FALLBACK_ROOT_FONT_SIZE_PX,
+};
 
 /**
- * The category's ordinary list: every artifact surviving the facet filters, in
- * the epic's sort order, each child grouped under whichever of its ancestors
- * survived with it. Search replaces this wholesale rather than narrowing it,
- * because the host ranks its own hits and that ranking is the answer.
+ * The category lists artifacts in the task's sort order and groups each child
+ * under its parent. Search displays the host's ranked results.
  *
  * Only the rows in and around the viewport are mounted. A big task has
  * hundreds of artifacts and each row is a button, an icon and an actions
  * button, so drawing every row cost seconds of layout on an iPad before the
  * category showed; the window keeps that proportional to the screen.
  */
-function SwitcherArtifactBrowseList(props: {
-  readonly artifacts: ReadonlyArray<EpicTreeRecord>;
-  readonly hasAnyArtifacts: boolean;
-  readonly filter: ArtifactFilter;
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly pressOpensMenu: boolean;
-  readonly onClose: () => void;
-}) {
+function SwitcherArtifactBrowseList(
+  props: SwitcherArtifactListProps & {
+    readonly artifacts: ReadonlyArray<EpicTreeRecord>;
+  },
+) {
   const { artifacts } = props;
   const rows = useMemo(
     () => flattenSwitcherArtifactTree(buildSwitcherArtifactTree(artifacts)),
     [artifacts],
   );
-  if (rows.length === 0) {
-    return (
-      <SwitcherArtifactsEmpty
-        hasAnyArtifacts={props.hasAnyArtifacts}
-        filter={props.filter}
-      />
-    );
-  }
-  return <SwitcherArtifactWindow {...props} rows={rows} />;
+  if (rows.length === 0) return <SwitcherArtifactsEmpty />;
+  return (
+    <SwitcherArtifactWindow
+      count={rows.length}
+      renderRow={(placement, measure) => (
+        <SwitcherArtifactTreeItem
+          key={rows[placement.index].record.id}
+          {...props}
+          ref={measure}
+          placement={placement}
+          row={rows[placement.index]}
+        />
+      )}
+    />
+  );
 }
 
-function SwitcherArtifactWindow(props: {
-  readonly rows: ReadonlyArray<SwitcherArtifactTreeRow>;
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly pressOpensMenu: boolean;
-  readonly onClose: () => void;
+function SwitcherArtifactsEmpty() {
+  return (
+    <SidebarPanelEmptyState
+      icon={FileText}
+      title="No artifacts yet."
+      description={null}
+      action={null}
+      testId="epic-artifact-sidebar-empty"
+    />
+  );
+}
+
+interface SwitcherRowPlacement {
+  readonly index: number;
+  readonly top: string;
+  readonly height?: number;
+}
+
+function SwitcherArtifactWindow({
+  count,
+  renderRow,
+}: {
+  readonly count: number;
+  readonly renderRow: (
+    placement: SwitcherRowPlacement,
+    measure: RefCallback<HTMLDivElement>,
+  ) => ReactNode;
 }) {
-  const { rows, epicId, tabId, pressOpensMenu, onClose } = props;
   const scroller = useRef<HTMLDivElement>(null);
   // Read once per mount: the chooser is remounted when the person reopens
   // it, and a font size changed while it is open is caught by the per-row
   // measurement below.
   const [rootFontSizePx] = useState(readRootFontSizePx);
   // Measurements are read on each render, never passed through memoized
-  // children - the same arrangement as the canvas layers tree.
+  // children.
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
-    count: rows.length,
+    count,
     getScrollElement: () => scroller.current,
     estimateSize: () => ARTIFACT_ROW_HEIGHT_REM * rootFontSizePx,
     gap: ARTIFACT_ROW_GAP_REM * rootFontSizePx,
     overscan: ARTIFACT_ROW_OVERSCAN,
   });
+  const items = virtualizer.getVirtualItems();
   return (
-    // The desktop artifact tree's roles, for the same reason it carries them:
-    // indentation is a sighted reader's only cue, and a screen reader that is
-    // handed a flat run of buttons is told nothing at all about what contains
-    // what. Windowed rows are DOM siblings, so each says its own level and
-    // position (`aria-level`, `aria-posinset`, `aria-setsize`) instead of the
-    // sidebar's `role="group"` containment.
-    <div
-      ref={scroller}
-      role="tree"
-      aria-label="Task artifacts tree"
-      className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain will-change-transform p-1 pb-safe-bottom"
-    >
+    <SwitcherTreeScroller ref={scroller}>
       <div
         className="relative w-full"
         style={{ height: virtualizer.getTotalSize() }}
       >
-        {virtualizer.getVirtualItems().map((item) => (
-          <SwitcherArtifactTreeItem
-            key={rows[item.index].record.id}
-            row={rows[item.index]}
-            index={item.index}
-            measure={virtualizer.measureElement}
-            top={item.start}
-            epicId={epicId}
-            tabId={tabId}
-            pressOpensMenu={pressOpensMenu}
-            onClose={onClose}
-          />
-        ))}
+        {items.map((item) =>
+          renderRow(
+            { index: item.index, top: `${item.start}px` },
+            virtualizer.measureElement,
+          ),
+        )}
       </div>
+    </SwitcherTreeScroller>
+  );
+}
+
+function SwitcherTreeScroller({
+  ref,
+  children,
+}: {
+  readonly ref: Ref<HTMLDivElement>;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div
+      ref={ref}
+      role="tree"
+      aria-label="Task artifacts tree"
+      className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain will-change-transform p-1 pb-safe-bottom"
+    >
+      {children}
     </div>
   );
 }
 
-function SwitcherArtifactTreeItem(props: {
-  readonly row: SwitcherArtifactTreeRow;
-  readonly index: number;
-  readonly measure: (element: HTMLDivElement | null) => void;
-  readonly top: number;
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly pressOpensMenu: boolean;
-  readonly onClose: () => void;
-}) {
-  const { row, index, measure, top, epicId, tabId, pressOpensMenu, onClose } =
-    props;
-  const isActive = useIsActiveEpicArtifact(tabId, row.record.id);
+function SwitcherArtifactTreeItem(
+  props: SwitcherArtifactListProps & {
+    readonly row: SwitcherArtifactTreeRow;
+    readonly placement: SwitcherRowPlacement;
+    readonly ref: RefCallback<HTMLDivElement>;
+  },
+) {
+  const { row, placement, tabId, ref, epicId, pressOpensMenu, onClose } = props;
+  const active = useIsActiveEpicArtifact(tabId, row.record.id);
   return (
-    // A tree that never collapses still owes its branches an expansion state:
-    // with none, a parent is announced as a leaf and the rows under it read
-    // as unrelated. Leaves omit the attribute entirely - that omission is what
-    // marks them as leaves, so it must not be `false`.
-    // `data-index` is how the measured element is matched back to its row.
-    <div
-      ref={measure}
-      data-index={index}
-      role="treeitem"
-      aria-level={row.depth + 1}
-      aria-posinset={row.posInSet}
-      aria-setsize={row.setSize}
-      aria-selected={isActive}
-      aria-expanded={row.branch ? true : undefined}
-      className="absolute top-0 left-0 w-full"
-      style={{ transform: `translateY(${top}px)` }}
+    <SwitcherTreeRow
+      ref={ref}
+      placement={placement}
+      depth={row.depth}
+      posInSet={row.posInSet}
+      setSize={row.setSize}
+      active={active}
+      expanded={row.branch ? true : undefined}
     >
-      <SwitcherArtifactRow
-        record={row.record}
-        depth={row.depth}
-        active={isActive}
+      <ProjectedSwitcherArtifactRow
         epicId={epicId}
         tabId={tabId}
         pressOpensMenu={pressOpensMenu}
         onClose={onClose}
+        record={row.record}
+        depth={row.depth}
+        active={active}
       />
+    </SwitcherTreeRow>
+  );
+}
+
+function SwitcherTreeRow({
+  ref,
+  onFocus,
+  onBlur,
+  placement,
+  depth,
+  posInSet,
+  setSize,
+  active,
+  expanded,
+  children,
+}: {
+  readonly ref: Ref<HTMLDivElement>;
+  readonly onFocus?: FocusEventHandler<HTMLDivElement>;
+  readonly onBlur?: FocusEventHandler<HTMLDivElement>;
+  readonly placement: SwitcherRowPlacement;
+  readonly depth: number;
+  readonly posInSet: number;
+  readonly setSize: number;
+  readonly active: boolean;
+  readonly expanded: boolean | undefined;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div
+      ref={ref}
+      onFocus={onFocus}
+      onBlur={onBlur}
+      data-index={placement.index}
+      role="treeitem"
+      aria-level={depth + 1}
+      aria-posinset={posInSet}
+      aria-setsize={setSize}
+      aria-selected={active}
+      aria-expanded={expanded}
+      className={cn(
+        "absolute top-0 left-0 w-full",
+        placement.height === undefined ? null : "flex items-center *:w-full",
+      )}
+      style={{
+        height: placement.height,
+        transform: `translateY(${placement.top})`,
+      }}
+    >
+      {children}
     </div>
   );
 }
@@ -359,41 +957,36 @@ function SwitcherArtifactTreeItem(props: {
  */
 function SwitcherArtifactSearchResults(props: {
   readonly search: ArtifactSearchResults;
-  readonly hitRecords: ReadonlyArray<EpicTreeRecord>;
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly pressOpensMenu: boolean;
-  readonly onClose: () => void;
+  readonly resultCount: number;
+  readonly children: ReactNode;
 }) {
-  const { search, hitRecords } = props;
+  const { search, resultCount } = props;
   const status = deriveArtifactSearchStatusMessage({
     searchActive: search.searchActive,
     computerNeeded: search.computerNeeded,
     isUnsupported: search.isUnsupported,
     isError: search.isError,
     response: search.response,
-    resultCount: hitRecords.length,
+    resultCount,
     staleActive: false,
   });
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <p className="sr-only" role="status" aria-live="polite">
-        {status}
-      </p>
+      <ArtifactSearchStatus scopeNotice={search.scopeNotice} message={status} />
       <SwitcherArtifactSearchBody {...props} />
     </div>
   );
 }
 
-function SwitcherArtifactSearchBody(props: {
+function SwitcherArtifactSearchBody({
+  search,
+  resultCount,
+  children,
+}: {
   readonly search: ArtifactSearchResults;
-  readonly hitRecords: ReadonlyArray<EpicTreeRecord>;
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly pressOpensMenu: boolean;
-  readonly onClose: () => void;
+  readonly resultCount: number;
+  readonly children: ReactNode;
 }) {
-  const { search, hitRecords, epicId, tabId, pressOpensMenu, onClose } = props;
   if (search.computerNeeded) {
     return (
       <ComputerNeededState testId="switcher-artifacts-search-computer-needed" />
@@ -459,7 +1052,7 @@ function SwitcherArtifactSearchBody(props: {
       />
     );
   }
-  if (hitRecords.length === 0) {
+  if (resultCount === 0) {
     return (
       <SidebarPanelEmptyState
         icon={FileText}
@@ -480,47 +1073,8 @@ function SwitcherArtifactSearchBody(props: {
           ranking, not a tree: indenting one under another would claim a
           containment the host's ordering never asserted, and the parent it
           looked nested under may not even be a hit. */}
-      {hitRecords.map((record) => (
-        <SwitcherArtifactSearchRow
-          key={record.id}
-          record={record}
-          epicId={epicId}
-          tabId={tabId}
-          pressOpensMenu={pressOpensMenu}
-          onClose={onClose}
-        />
-      ))}
+      {children}
     </div>
-  );
-}
-
-/**
- * Desktop's own artifact empty states, mounted rather than restated - same
- * component, icons, wording and test ids as the sidebar's artifact panel.
- */
-function SwitcherArtifactsEmpty(props: {
-  readonly hasAnyArtifacts: boolean;
-  readonly filter: ArtifactFilter;
-}) {
-  if (!props.hasAnyArtifacts) {
-    return (
-      <SidebarPanelEmptyState
-        icon={FileText}
-        title="No artifacts yet."
-        description={null}
-        action={null}
-        testId="epic-artifact-sidebar-empty"
-      />
-    );
-  }
-  return (
-    <SidebarPanelEmptyState
-      icon={FileText}
-      title={FILTERED_EMPTY_TITLE}
-      description={ARTIFACT_FILTER_EMPTY_DESCRIPTION}
-      action={null}
-      testId="epic-artifact-sidebar-filter-empty"
-    />
   );
 }
 
@@ -536,20 +1090,20 @@ function SwitcherArtifactsEmpty(props: {
  * On a touch device a long press on the row opens its menu and no "…" is drawn;
  * with a mouse the "…" is the menu's button.
  */
-function SwitcherArtifactRow(props: {
-  readonly record: EpicTreeRecord;
-  readonly depth: number;
-  readonly active: boolean;
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly pressOpensMenu: boolean;
-  readonly onClose: () => void;
-}) {
-  const { record, depth, active, epicId, tabId, pressOpensMenu, onClose } =
-    props;
-  const activate = useSwitcherActivate(tabId, onClose);
-  const menuRef = useRef<SwitcherRowMenuHandle | null>(null);
+type SwitcherArtifactLabel = Pick<
+  EpicTreeRecord,
+  "id" | "type" | "name" | "status"
+>;
 
+function ProjectedSwitcherArtifactRow(
+  props: SwitcherArtifactListProps & {
+    readonly record: EpicTreeRecord;
+    readonly depth: number;
+    readonly active: boolean;
+  },
+) {
+  const { record, tabId, onClose } = props;
+  const activate = useSwitcherActivate(tabId, onClose);
   const onSelect = useCallback(() => {
     const type = record.type;
     if (!isOpenableEpicNodeKind(type)) return;
@@ -563,46 +1117,82 @@ function SwitcherArtifactRow(props: {
       }),
     );
   }, [activate, record]);
+  return (
+    <SwitcherArtifactRow
+      {...props}
+      disclosure={null}
+      onSelect={onSelect}
+      openDisabled={false}
+    />
+  );
+}
 
+interface SwitcherArtifactRowProps {
+  readonly record: SwitcherArtifactLabel;
+  readonly depth: number;
+  readonly active: boolean;
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly disclosure: ReactNode;
+  readonly onSelect: () => void;
+  readonly openDisabled: boolean;
+  readonly pressOpensMenu: boolean;
+}
+
+function SwitcherArtifactRow(props: SwitcherArtifactRowProps) {
+  const {
+    record,
+    depth,
+    active,
+    epicId,
+    tabId,
+    disclosure,
+    onSelect,
+    pressOpensMenu,
+  } = props;
+  const menuRef = useRef<SwitcherRowMenuHandle | null>(null);
   return (
     // `min-w-0` for the same reason the row's own levels carry it: this wrapper
     // is one more level between the scroll container and the truncating label,
     // and one level that may not shrink below its content re-inflates the row.
     <div
-      className="min-w-0"
+      className="flex min-w-0 items-center"
       data-depth={depth}
       data-testid={`switcher-artifact-node-${record.id}`}
       style={{ paddingLeft: `${depth * INDENT_PX}px` }}
     >
-      <SwitcherRowMenuPress menuRef={pressOpensMenu ? menuRef : null}>
-        <SwitcherListRow
-          disabled={false}
-          icon={
-            <SwitcherArtifactIcon
-              epicId={epicId}
-              id={record.id}
-              type={record.type}
-              status={record.status}
-            />
-          }
-          label={record.name}
-          secondaryLabel={null}
-          badge={null}
-          active={active}
-          onSelect={onSelect}
-          selectTestId={`switcher-artifact-row-${record.id}`}
-          actions={
-            <SwitcherRowActions
-              epicId={epicId}
-              tabId={tabId}
-              kind="artifact"
-              nodeId={record.id}
-              name={record.name}
-              pressHandle={pressOpensMenu ? menuRef : null}
-            />
-          }
-        />
-      </SwitcherRowMenuPress>
+      {disclosure}
+      <div className="min-w-0 flex-1">
+        <SwitcherRowMenuPress menuRef={pressOpensMenu ? menuRef : null}>
+          <SwitcherListRow
+            disabled={props.openDisabled}
+            icon={
+              <SwitcherArtifactIcon
+                epicId={epicId}
+                id={record.id}
+                type={record.type}
+                status={record.status}
+              />
+            }
+            label={record.name}
+            secondaryLabel={null}
+            badge={null}
+            active={active}
+            onSelect={onSelect}
+            selectTestId={`switcher-artifact-row-${record.id}`}
+            actions={
+              <SwitcherRowActions
+                epicId={epicId}
+                tabId={tabId}
+                kind="artifact"
+                nodeId={record.id}
+                name={record.name}
+                pressHandle={pressOpensMenu ? menuRef : null}
+              />
+            }
+          />
+        </SwitcherRowMenuPress>
+      </div>
     </div>
   );
 }
@@ -619,7 +1209,9 @@ function SwitcherArtifactSearchRow(props: {
   readonly onClose: () => void;
 }) {
   const isActive = useIsActiveEpicArtifact(props.tabId, props.record.id);
-  return <SwitcherArtifactRow {...props} depth={0} active={isActive} />;
+  return (
+    <ProjectedSwitcherArtifactRow {...props} depth={0} active={isActive} />
+  );
 }
 
 function SwitcherArtifactIcon(props: {

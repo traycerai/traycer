@@ -199,6 +199,19 @@ export interface CommandQueue<TIntent> {
   resolve(commandId: CommandId, resolution: CommandResolution): void;
 
   /**
+   * {@link resolve} for several commands as one change: each resolution is
+   * recorded before any listener hears of them and before the next send can
+   * start, so one observation that settles several commands cannot let a
+   * stale one among them go out in between.
+   */
+  resolveAll(
+    resolutions: readonly {
+      readonly commandId: CommandId;
+      readonly resolution: CommandResolution;
+    }[],
+  ): void;
+
+  /**
    * Drop a terminal command the user has acknowledged.
    *
    * Only terminal commands may be discarded - discarding a pending one would
@@ -445,14 +458,18 @@ export function createCommandQueue<TIntent>(
     return next;
   }
 
-  function resolve(commandId: CommandId, resolution: CommandResolution): void {
+  /** The record's settled form, written in place, or `null` if it is not accepted. */
+  function settle(
+    commandId: CommandId,
+    resolution: CommandResolution,
+  ): CommandRecord<TIntent> | null {
     const index = records.findIndex((record) => record.commandId === commandId);
-    if (index < 0) return;
+    if (index < 0) return null;
     const current = records[index];
     const accepted =
       current.state === "pending" ||
       (current.state === "committed" && resolution.kind === "superseded");
-    if (!accepted) return;
+    if (!accepted) return null;
     const next: CommandRecord<TIntent> = {
       ...current,
       state: resolution.kind,
@@ -463,8 +480,26 @@ export function createCommandQueue<TIntent>(
     blockedUntilRetry.delete(commandId);
     retryDeadlineByCommandId.delete(commandId);
     cancelSelfRetry(commandId);
+    return next;
+  }
+
+  function resolve(commandId: CommandId, resolution: CommandResolution): void {
+    resolveAll([{ commandId, resolution }]);
+  }
+
+  function resolveAll(
+    resolutions: readonly {
+      readonly commandId: CommandId;
+      readonly resolution: CommandResolution;
+    }[],
+  ): void {
+    const settled = resolutions.flatMap(({ commandId, resolution }) => {
+      const next = settle(commandId, resolution);
+      return next === null ? [] : [next];
+    });
+    if (settled.length === 0) return;
     publish();
-    options.onResolved(next);
+    for (const next of settled) options.onResolved(next);
     pump();
   }
 
@@ -632,6 +667,7 @@ export function createCommandQueue<TIntent>(
     },
 
     resolve,
+    resolveAll,
 
     discard(commandId): void {
       const index = records.findIndex(

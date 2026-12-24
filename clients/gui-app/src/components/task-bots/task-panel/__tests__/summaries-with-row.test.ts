@@ -14,6 +14,7 @@ function chat(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
     id,
     title: id,
     parentId: null,
+    parentKind: "none",
     threadOf: null,
     chatKind: null,
     appearance: undefined,
@@ -40,11 +41,10 @@ const CHATS: ReadonlyArray<TaskChatRow> = [
   thread("oldest", { updatedAt: 10 }),
   thread("archived", { updatedAt: 5, archivedAt: 6 }),
   thread("unwritten", { updatedAt: 25, firstMessageAt: null }),
-  chat("agent", { chatKind: "agent", parentId: "middle" }),
+  chat("agent", { chatKind: "agent", parentId: "middle", parentKind: "chat" }),
 ];
 const CENSUS = censusOf({
   chatIds: CHATS.map((row) => row.id),
-  artifactIds: [],
   uncheckedChatIds: [],
 });
 

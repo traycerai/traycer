@@ -73,8 +73,11 @@ export function ComposerAttachmentDropZone(props: {
   // Over a drop it swallows, the box shows nothing it would insert: it does
   // not take it. Over a chat its @-menu does not offer, it says why.
   const activeSource = useEpicDndStore((state) => state.activeSource);
+  // A drag that stops holding while it rests here re-renders the box, which
+  // then shows it no longer takes it.
+  const sourceStale = useEpicDndStore((state) => state.activeSourceStale);
   const over = isOver && target !== null && activeSource !== null;
-  const accepting = over && target.accepts(activeSource);
+  const accepting = over && !sourceStale && target.accepts(activeSource);
   const refusal =
     over && activeSource.viewTabId === target.viewTabId
       ? chatMentionRefusal(activeSource, box)

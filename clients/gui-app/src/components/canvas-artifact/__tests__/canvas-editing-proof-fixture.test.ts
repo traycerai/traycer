@@ -19,8 +19,8 @@ const LABELS = [
   "Welcome",
   "Links",
   "Page error",
-  "Theme tweaks",
-  "Image swap",
+  "Theme variables",
+  "Image",
   "Script-changed text",
   "Generated content",
 ] as const;
@@ -231,7 +231,7 @@ describe("each labelled board demonstrates what its label says", () => {
     board.close();
   });
 
-  it("Theme tweaks exposes its three root custom properties", async () => {
+  it("Theme variables exposes its three root custom properties", async () => {
     const result = readRootCustomProperties(
       await sourceOf(editing(), boardPath(3)),
     );
@@ -243,7 +243,7 @@ describe("each labelled board demonstrates what its label says", () => {
     ]);
   });
 
-  it("Theme tweaks uses those properties on the sample", async () => {
+  it("Theme variables uses those properties on the sample", async () => {
     const board = await runBoard(await sourceOf(editing(), boardPath(3)));
     expect(board.document.getElementById("theme-sample")).not.toBeNull();
     expect(board.document.querySelector("style")?.textContent).toContain(
@@ -252,7 +252,7 @@ describe("each labelled board demonstrates what its label says", () => {
     board.close();
   });
 
-  it("Image swap has an image with a durable id, pointing at the shared asset", async () => {
+  it("Image has an image with a durable id, pointing at the shared asset", async () => {
     const fixture = editing();
     const board = await runBoard(await sourceOf(fixture, boardPath(4)));
     const image = board.document.querySelector("img[data-tid='proof-image']");
@@ -323,7 +323,10 @@ describe("the editing proof's image asset", () => {
 
   it("is not an outside reference: the board and its asset are in one artifact", () => {
     expect(
-      editing().binding.resolveOutsideReference("assets/image.svg"),
+      editing().binding.resolveOutsideReference(
+        "assets/image.svg",
+        new AbortController().signal,
+      ),
     ).toBeNull();
   });
 });

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
@@ -10,6 +10,7 @@ import {
   clearHostDoorState,
   hostDoorStateFor,
 } from "@/stores/host/host-door-state-store";
+import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 
 const releasedRefusal: FatalErrorDetails = {
   code: "UNAUTHORIZED",
@@ -115,5 +116,29 @@ describe("the app's door while the host has an admitted connection", () => {
     first();
     noteHostTokenRefusal(hostId, "token-unavailable");
     expect(hostDoorStateFor(hostId)).toBeNull();
+  });
+});
+
+describe("the app's door and the computer the app picks", () => {
+  it("tells the selection only about a computer nobody is signed in on, and not while a connection to it is admitted", () => {
+    const report = vi.spyOn(transportEvidenceRelay, "reportNobodySignedIn");
+    onTestFinished(() => report.mockRestore());
+    const nobody: FatalErrorDetails = {
+      ...releasedRefusal,
+      doorReason: "not_provisioned",
+      retryable: true,
+    };
+    const hostId = freshHost("nobody-signed-in");
+    const door = appHostDoorObserver(hostId);
+
+    const release = door.admitted();
+    door.refused(nobody);
+    release();
+    appHostDoorObserver(freshHost("older")).refused(releasedRefusal);
+    expect(report).not.toHaveBeenCalled();
+
+    door.refused(nobody);
+    expect(report.mock.calls).toEqual([[hostId]]);
+    expect(hostDoorStateFor(hostId)?.kind).toBe("nobody-signed-in");
   });
 });

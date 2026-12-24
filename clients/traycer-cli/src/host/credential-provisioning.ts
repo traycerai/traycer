@@ -15,6 +15,7 @@ import {
   hostStreamRpcRegistry,
   type HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
+import { remoteCodeForLog } from "@traycer/protocol/framework/remote-code-for-log";
 import type { HostCredentialState } from "@traycer/protocol/framework/stream-ws-protocol";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
@@ -961,7 +962,7 @@ export async function provisionInstalledHostCredential(
               reasonKind: observation.reason?.kind ?? null,
               fatalCode:
                 observation.reason?.kind === "fatalError"
-                  ? observation.reason.details.code
+                  ? remoteCodeForLog(observation.reason.details.code)
                   : null,
             },
           );

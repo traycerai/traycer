@@ -1,12 +1,14 @@
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { APP_HEADER_HEIGHT_CLASS } from "@/components/layout/header/app-header-height";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import type { ReactNode } from "react";
 import {
+  PanelLeft,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
 } from "lucide-react";
-import { HeaderNotificationsBell } from "@/components/layout/header/header-actions";
 import { HistoryButton } from "@/components/layout/header/history-button";
 import { HistoryNavButtons } from "@/components/layout/header/history-nav-buttons";
 import { WINDOW_LEADING_INSET_CLASS } from "@/components/layout/header/title-bar-drag";
@@ -24,12 +26,11 @@ import { SideHomeRow, type SideHomeRowAlign } from "./side-home-row";
 import { SideSystemTabRow } from "./side-system-tab-row";
 import { moveFocusByArrow } from "./side-strip-handlers";
 import {
-  SideStripNavRows,
+  StripNotifications,
   SideStripNewTask,
   SideStripTasksLabel,
 } from "./side-strip-nav-rows";
 import type { SideTabRowVariant } from "./side-tab-row";
-import { useSectionedStrip } from "./strip-agents-mode";
 import {
   SIDE_STRIP_INSET_CLASS,
   SIDE_STRIP_RAIL_DIVIDER_CLASS,
@@ -51,15 +52,15 @@ export interface SideStripTopBlockProps {
   readonly tabs: ReadonlyArray<HeaderTab>;
   readonly onCloseTab: (tab: HeaderTab) => void;
   /**
-   * Collapses the strip to the rail or expands it, easing the width; `null`
-   * draws no toggle, where the phone shell has no room for the expanded strip.
+   * Collapses the strip to the rail or expands it, easing the width; in the
+   * phone shell it puts the sidebar away. `null` draws no toggle.
    */
   readonly onToggleCollapsed: (() => void) | null;
   /** How many tabs the open-tab rows list, for their "Tasks" label. */
   readonly taskCount: number;
   /**
    * The phone shell lists the open tabs instead of every task, under the
-   * controls they had: the nav rows, Home, New Task and the label.
+   * controls: the top row, Home, New Task and the label.
    */
   readonly openTabRows: boolean;
 }
@@ -81,13 +82,20 @@ export interface SideStripTopBlockProps {
  * Over the phone shell's open tabs it draws {@link OpenTabsControls} instead.
  */
 export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
+  return props.openTabRows ? (
+    <OpenTabsControls {...props} />
+  ) : (
+    <TaskListTopBlock {...props} />
+  );
+}
+
+function TaskListTopBlock(props: SideStripTopBlockProps): ReactNode {
   const collapsed = props.variant === "collapsed";
   const toggle =
     props.onToggleCollapsed === null ? null : (
       <SideStripCollapseToggle
         edge={props.edge}
         collapsed={collapsed}
-        openTabRows={props.openTabRows}
         onToggle={props.onToggleCollapsed}
       />
     );
@@ -110,36 +118,17 @@ export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
             props.dragClass,
           )}
         >
-          {titleBandContent({
-            collapsed,
-            openTabRows: props.openTabRows,
-            toggle,
-          })}
+          {collapsed ? null : <TitleBandListControls toggle={toggle} />}
         </div>
       ) : null}
-      {props.openTabRows ? (
-        <OpenTabsControls {...props} toggle={toggle} />
-      ) : (
-        <TaskListControls
-          collapsed={collapsed}
-          ownsTitleBar={props.ownsTitleBar}
-          toggle={toggle}
-        />
-      )}
-      {props.openTabRows ? null : <TaskListHome {...props} />}
+      <TaskListControls
+        collapsed={collapsed}
+        ownsTitleBar={props.ownsTitleBar}
+        toggle={toggle}
+      />
+      <TaskListHome {...props} />
     </div>
   );
-}
-
-/** What the title band holds: nothing over the rail, the controls' first row otherwise. */
-function titleBandContent(input: {
-  readonly collapsed: boolean;
-  readonly openTabRows: boolean;
-  readonly toggle: ReactNode;
-}): ReactNode {
-  if (input.collapsed) return null;
-  if (input.openTabRows) return <FirstRow toggle={input.toggle} />;
-  return <TitleBandListControls toggle={input.toggle} />;
 }
 
 function TaskListControls(props: {
@@ -157,7 +146,7 @@ function TaskListControls(props: {
         )}
       >
         {props.toggle}
-        <HeaderNotificationsBell />
+        <StripNotifications />
         <HistoryButton />
       </div>
     );
@@ -175,73 +164,49 @@ function TaskListControls(props: {
 }
 
 /**
- * What leads the open tabs. Expanded: the arrows beside the collapse toggle,
- * the Notifications and All tasks nav rows, Home, New Task as the primary
- * last row, then the "Tasks" label over the rows (the Activity view's section
- * headers replace it).
- *
- * Collapsed, one centred column: the expand toggle, Notifications, All tasks
- * and New Task as 32px tiles 4px apart, a divider, then Home as the first
- * tile of the rail's 8px rhythm the task tiles continue.
+ * What leads the phone shell's open tabs. The first row is the header's own
+ * height and inset, and starts with the header's three buttons, so they stay
+ * put as the sidebar opens and closes under them: the toggle, the bell and
+ * History, with the arrows at the row's end. Then Home, New Task and the
+ * "Tasks" label over the rows.
  */
-function OpenTabsControls(
-  props: SideStripTopBlockProps & { readonly toggle: ReactNode },
-): ReactNode {
-  const collapsed = props.variant === "collapsed";
-  // The Activity view's section headers say what the "Tasks" label does.
-  const sectioned = useSectionedStrip();
-  // The Activity rail opens each run of tiles with a hairline, which parts
-  // them from New Task where Home does not.
-  const sectionedRail = sectioned && collapsed;
-  const newTask = (
-    <SideStripNewTask variant={props.variant} onNewTab={props.onNewTab} />
-  );
-  const home = sideFixedRows(props, "nav-rows");
-  if (collapsed) {
-    return (
-      <>
-        <div
-          className={cn(
-            SIDE_STRIP_RAIL_NAV_CLASS,
-            "[-webkit-app-region:no-drag]",
-            !props.ownsTitleBar && "pt-2",
-          )}
-        >
-          {props.toggle}
-          <SideStripNavRows variant={props.variant} />
-          {newTask}
-        </div>
-        {/* The first run's hairline divides there, the list's 8px inset
-            above it as the divider's own margin was. */}
-        {sectionedRail && home === null ? null : (
-          <div
-            aria-hidden
-            data-testid="side-strip-rail-divider"
-            className={cn(
-              SIDE_STRIP_RAIL_DIVIDER_CLASS,
-              "shrink-0 self-center",
-              // Without Home the row list's own 8px inset is the gap below.
-              home === null && "mb-0",
-            )}
-          />
-        )}
-        {home}
-      </>
-    );
-  }
+function OpenTabsControls(props: SideStripTopBlockProps): ReactNode {
   return (
     <div
-      className={cn(
-        "flex flex-col gap-1",
-        SIDE_STRIP_INSET_CLASS,
-        !props.ownsTitleBar && "pt-2",
-      )}
+      data-testid="side-strip-top-block"
+      className="flex shrink-0 flex-col gap-1"
     >
-      {props.ownsTitleBar ? null : <FirstRow toggle={props.toggle} />}
-      <SideStripNavRows variant={props.variant} />
-      {home}
-      {newTask}
-      {sectioned ? null : <SideStripTasksLabel count={props.taskCount} />}
+      <div
+        data-testid="side-strip-phone-row"
+        data-mobile-shell-touch-scope=""
+        className={cn(
+          APP_HEADER_HEIGHT_CLASS,
+          SIDE_STRIP_INSET_CLASS,
+          "flex shrink-0 items-center",
+        )}
+      >
+        {props.onToggleCollapsed === null ? null : (
+          <Button
+            type="button"
+            variant="muted"
+            size="icon-touch"
+            aria-label="Hide sidebar"
+            data-testid="side-tab-strip-collapse"
+            onClick={props.onToggleCollapsed}
+          >
+            <PanelLeft className="size-4" />
+          </Button>
+        )}
+        <StripNotifications />
+        <HistoryButton />
+        <div aria-hidden className="min-w-0 flex-1" />
+        <HistoryNavButtons />
+      </div>
+      <div className={cn("flex flex-col gap-1", SIDE_STRIP_INSET_CLASS)}>
+        {sideFixedRows(props, "nav-rows")}
+        <SideStripNewTask onNewTab={props.onNewTab} />
+        <SideStripTasksLabel count={props.taskCount} />
+      </div>
     </div>
   );
 }
@@ -359,7 +324,7 @@ function ListEndControls({
 function BellAndHistory(): ReactNode {
   return (
     <div className="flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
-      <HeaderNotificationsBell />
+      <StripNotifications />
       <HistoryButton />
     </div>
   );
@@ -398,19 +363,6 @@ function TitleBandListControls({
   );
 }
 
-/** The expanded first row: the arrows at the start, the collapse toggle at the end. */
-function FirstRow(props: { readonly toggle: ReactNode }): ReactNode {
-  return (
-    <div className="flex min-w-0 flex-1 items-center gap-1">
-      <HistoryNavButtons />
-      <div aria-hidden className="min-w-0 flex-1" />
-      <div className="flex shrink-0 items-center [-webkit-app-region:no-drag]">
-        {props.toggle}
-      </div>
-    </div>
-  );
-}
-
 const COLLAPSE_ICON: Record<
   EdgeSide,
   {
@@ -426,11 +378,10 @@ const COLLAPSE_ICON: Record<
 function SideStripCollapseToggle(props: {
   readonly edge: EdgeSide;
   readonly collapsed: boolean;
-  readonly openTabRows: boolean;
   readonly onToggle: () => void;
 }): ReactNode {
   const placement = useColumnOverlayPlacement("top");
-  const label = collapseLabel(props.collapsed, props.openTabRows);
+  const label = props.collapsed ? "Show the task list" : "Hide the task list";
   const chord = useShownChord("app.tabs.vertical.collapse");
   const tooltip =
     chord === null || !shortcutHintsVisible()
@@ -458,9 +409,4 @@ function SideStripCollapseToggle(props: {
       </Button>
     </TooltipWrapper>
   );
-}
-
-function collapseLabel(collapsed: boolean, openTabRows: boolean): string {
-  if (openTabRows) return collapsed ? "Expand tabs" : "Collapse tabs";
-  return collapsed ? "Show the task list" : "Hide the task list";
 }

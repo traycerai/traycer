@@ -122,6 +122,16 @@ export function formatLinuxProcessStartIdentity(
   );
 }
 
+/** The boot a Linux token names; `null` for every other token. */
+export function processStartIdentityBootId(
+  identity: ProcessStartIdentity,
+): string | null {
+  const token = splitToken(identity);
+  if (token === null || token.tag !== LINUX_PLATFORM_TAG) return null;
+  const end = token.payload.lastIndexOf(" ");
+  return end <= 0 ? null : token.payload.slice(0, end);
+}
+
 /**
  * macOS: the process creation `timeval` the kernel stored at fork, taken as
  * the raw text `ps -o lstart=` prints for it.

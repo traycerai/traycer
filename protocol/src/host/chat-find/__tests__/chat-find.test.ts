@@ -7,6 +7,7 @@ import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   chatFindUpgradeV10ToV11,
+  chatFindV10,
   chatFindV11,
 } from "@traycer/protocol/host/chat-find/contracts";
 import {
@@ -22,14 +23,15 @@ const baseRequest = {
   chatId: "chat-1",
   query: "hello",
   matchCase: false,
+  corpus: "conversation" as const,
   cursor: null,
   limit: 20,
-  kinds: ["person"],
 };
 
 describe("chat.find is optional, not floor", () => {
-  it("is served at 1.1 with an unsupported degrade", () => {
+  it("is served at 1.0 and 1.1 with an unsupported degrade", () => {
     expect(hostRpcRegistry[METHOD].degrade).toEqual({ kind: "unsupported" });
+    expect(hostRpcRegistry[METHOD][1].versions[0]?.contract).toBe(chatFindV10);
     expect(hostRpcRegistry[METHOD][1].versions[1]?.contract).toBe(chatFindV11);
 
     const split = splitConnectionManifest(
@@ -42,22 +44,13 @@ describe("chat.find is optional, not floor", () => {
   });
 });
 
-describe("chat.find between a 1.0 and a 1.1 side", () => {
-  it("does not credit a 1.0 host with looking in question cards", () => {
-    const upgraded = chatFindUpgradeV10ToV11.upgradeResponse({
-      hits: [],
-      nextCursor: null,
+describe("chat.find 1.0 to 1.1", () => {
+  it("reads a 1.0 request as one for the whole transcript", () => {
+    const { corpus: _corpus, ...request } = baseRequest;
+    expect(chatFindUpgradeV10ToV11.upgradeRequest(request)).toEqual({
+      ...request,
+      corpus: "transcript",
     });
-
-    expect(upgraded.searchedKinds).toContain("reply");
-    expect(upgraded.searchedKinds).not.toContain("question");
-  });
-
-  it("takes a kind this build has not heard of", () => {
-    expect(
-      chatFindRequestSchema.safeParse({ ...baseRequest, kinds: ["later"] })
-        .success,
-    ).toBe(true);
   });
 });
 

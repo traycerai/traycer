@@ -2,11 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as idbKeyval from "idb-keyval";
 import { createStore, get as idbGet, set } from "idb-keyval";
 import type { UseStore } from "idb-keyval";
+import { makeSnapshotTextDiffTile } from "@/lib/chat/snapshot-diff-tile";
+import { makePendingBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import type { EpicCanvasState, EpicViewTab } from "@/stores/epics/canvas/types";
 import {
   SPEC_A,
   SPEC_B,
+  group,
   pane,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { persistKey, tabRecoveryKey } from "@/lib/persist/keys";
@@ -89,6 +92,18 @@ function emptyCanvas(): EpicCanvasState {
     tilesByInstanceId: {},
     sizesByGroupId: {},
   };
+}
+
+function textDiffTile(textId: string) {
+  return makeSnapshotTextDiffTile({
+    hostId: "host-1",
+    chatId: "chat-1",
+    textId,
+    filePath: "setup.sh",
+    beforeContent: "echo held-before-text",
+    afterContent: "echo held-after-text",
+    title: "Setup script",
+  });
 }
 
 async function seedPersistedEntries(
@@ -325,6 +340,115 @@ describe("tab recovery history", () => {
       bulk: true,
       items: [{ ...two, index: 1 }],
     });
+  });
+
+  it.each([
+    { how: "on its own", batched: false },
+    { how: "with others", batched: true },
+  ])(
+    "writes no text diff to the journal for a task tab closed $how",
+    async ({ batched }) => {
+      const textTile = textDiffTile("setup-script");
+      const tab = epicTab("epic-text", "tab-epic-text");
+      const close = (): void =>
+        recordClosedHeaderTab({
+          kind: "epic",
+          tab,
+          canvas: {
+            root: pane("p1", [SPEC_A.instanceId, textTile.instanceId]),
+            activePaneId: "p1",
+            tilesByInstanceId: {
+              [SPEC_A.instanceId]: SPEC_A,
+              [textTile.instanceId]: textTile,
+            },
+            sizesByGroupId: {},
+          },
+          index: 0,
+        });
+      if (batched) {
+        batchHeaderTabRecovery(
+          close,
+          layoutForRefs([{ kind: "epic", id: tab.tabId }]),
+        );
+      } else {
+        close();
+      }
+      await flushTabRecoveryHistory();
+
+      const store = createStore(persistKey("tab-recovery"), "history");
+      const written = await idbGet<unknown>(
+        tabRecoveryKey(ACCOUNT_ONE, WINDOW_ONE),
+        store,
+      );
+      expect(JSON.stringify(written)).not.toContain("held-before-text");
+      expect(JSON.stringify(written)).not.toContain("held-after-text");
+      expect(written).toMatchObject({
+        entries: [
+          {
+            items: [
+              {
+                tab,
+                canvas: {
+                  root: { tabInstanceIds: [SPEC_A.instanceId] },
+                  tilesByInstanceId: { [SPEC_A.instanceId]: SPEC_A },
+                },
+              },
+            ],
+          },
+        ],
+      });
+    },
+  );
+
+  it("closes a task's text diff tabs as a person would, and keeps a browser tab still opening", () => {
+    const beside = textDiffTile("beside");
+    const alone = textDiffTile("alone");
+    const opening = makePendingBrowserSessionTileRef({
+      requestId: "req-1",
+      hostId: "host-1",
+      scope: { kind: "epic", epicId: "epic-split" },
+      requestedUrl: "https://example.test/",
+      clickedAt: 0,
+    });
+
+    recordClosedHeaderTab({
+      kind: "epic",
+      tab: epicTab("epic-split", "tab-epic-split"),
+      canvas: {
+        root: group("g1", "horizontal", [
+          pane("p1", [beside.instanceId, SPEC_A.instanceId]),
+          pane("p2", [alone.instanceId]),
+          pane("p3", [SPEC_B.instanceId, opening.instanceId]),
+        ]),
+        activePaneId: "p2",
+        tilesByInstanceId: {
+          [beside.instanceId]: beside,
+          [SPEC_A.instanceId]: SPEC_A,
+          [alone.instanceId]: alone,
+          [SPEC_B.instanceId]: SPEC_B,
+          [opening.instanceId]: opening,
+        },
+        sizesByGroupId: { g1: [0.375, 0.5, 0.125] },
+      },
+      index: 0,
+    });
+
+    const item = useTabRecoveryHistory.getState().entries.at(0)?.items.at(0);
+    if (item?.kind !== "epic") throw new Error("expected a closed task item");
+    expect(item.canvas).toEqual({
+      root: group("g1", "horizontal", [
+        { ...pane("p1", [SPEC_A.instanceId]), activationHistory: [] },
+        pane("p3", [SPEC_B.instanceId, opening.instanceId]),
+      ]),
+      activePaneId: "p1",
+      tilesByInstanceId: {
+        [SPEC_A.instanceId]: SPEC_A,
+        [SPEC_B.instanceId]: SPEC_B,
+        [opening.instanceId]: opening,
+      },
+      sizesByGroupId: { g1: [0.75, 0.25] },
+    });
+    expect(item.canvas.tilesByInstanceId[opening.instanceId]).toBe(opening);
   });
 
   it("prunes deleted epics from mixed header entries", () => {

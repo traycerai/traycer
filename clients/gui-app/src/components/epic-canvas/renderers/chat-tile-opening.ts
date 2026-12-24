@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { use, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -35,6 +35,7 @@ import {
   OPENING_QUEUE_ITEM_ID_PREFIX,
   splitWaitingPersonSends,
 } from "@/components/chat/chat-queue-utils";
+import { TranscriptShownContext } from "@/components/chat/transcript-shown-context";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
 import { queueWithDrainingPrompts } from "@/stores/chats/chat-effective-queue";
 import {
@@ -48,6 +49,7 @@ import type {
   OpeningUserRow,
 } from "@/stores/chats/rendered-messages";
 import {
+  closeSentDraft,
   isOpeningPendingConsume,
   selectOpeningHandoff,
   refreshInitialHandoff,
@@ -247,6 +249,41 @@ export function useChatTileOpening(
     };
   }, [fields]);
 }
+
+/**
+ * Ends the opening of a chat a New bot or New thread tab sent, once the chat's
+ * own list shows the message. A chat can be listed before its create answers;
+ * until then the tab still draws its message from the opening.
+ */
+export function useRetiredSentDraft(
+  chat: OpeningChat,
+  userMessageIds: ReadonlyArray<string>,
+): void {
+  const sent = useInitialChatHandoffStore((state) => {
+    const handoff = selectOpeningHandoff(state, chat);
+    return handoff !== null && state.sentDrafts.get(handoff.key) === handoff
+      ? handoff
+      : null;
+  });
+  const transcript = use(TranscriptShownContext);
+  const shown = useSyncExternalStore(
+    transcript?.subscribe ?? neverChanges,
+    () => transcript?.isShown() ?? true,
+  );
+  const draftId =
+    sent !== null &&
+    sent.messageId !== null &&
+    sent.status === "sending" &&
+    shown &&
+    userMessageIds.includes(sent.messageId)
+      ? sent.key
+      : null;
+  useEffect(() => {
+    if (draftId !== null) closeSentDraft(draftId);
+  }, [draftId]);
+}
+
+const neverChanges = () => () => undefined;
 
 const NO_FOLLOW_UPS: ReadonlyArray<OpeningUserRow> = [];
 

@@ -54,6 +54,7 @@ import {
 } from "@traycer/protocol/host/index";
 import type { Editor } from "@tiptap/react";
 import { NodeSelection, type Transaction } from "@tiptap/pm/state";
+import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import type {
   CreateCommentThreadRequest,
   CreateCommentThreadResponse,
@@ -461,21 +462,21 @@ function stateSnapshot(): EpicStateSnapshotFrame {
     position: 0,
     reconciledWithCloud: false,
     epicMeta: { revision: 0, meta: { title: "Task", updatedAt: 1000 } },
-    artifactRecords: fixture.mountDraftPopover
-      ? [
-          {
-            kind: "spec",
-            id: "artifact-a",
-            folderName: "Synthetic",
-            title: "Synthetic",
-            createdAt: 1,
-            updatedAt: 1,
-            createdManually: false,
-            parentId: null,
-            revision: 0,
-          },
-        ]
-      : [],
+    // The task lists the artifact whose body the tile shows: with no row its
+    // writer would not come back from a read-only room.
+    artifactRecords: [
+      {
+        kind: "spec",
+        id: "artifact-a",
+        folderName: "Synthetic",
+        title: "Synthetic",
+        createdAt: 1,
+        updatedAt: 1,
+        createdManually: false,
+        parentId: null,
+        revision: 0,
+      },
+    ],
     deletedArtifacts: [],
     commentThreads: [],
   });
@@ -1066,7 +1067,9 @@ function handoverClient(
       handlers: {
         "epic.createCommentThread": (request) => {
           onCreate?.(request);
-          return reply ?? { threadId: "thread-handover" };
+          return (
+            reply ?? { threadId: "thread-handover", commentId: "comment-1" }
+          );
         },
         "epic.fetchArtifactAttachment": () =>
           attachmentOnServers.held
@@ -1265,7 +1268,7 @@ async function applyBodyTextReplacement({
   }
   await waitFor(() => expect(observedTransactions).toHaveLength(1));
   const transaction = observedTransactions[0];
-  expect(transaction.getMeta("y-sync$")).not.toBeUndefined();
+  expect(transaction.getMeta(ySyncPluginKey)).not.toBeUndefined();
   expect(transaction.steps.map((step) => step.constructor.name)).toEqual([
     "ReplaceStep",
   ]);
@@ -1304,7 +1307,9 @@ async function applyRemoteBodyMutation(
   }
   try {
     await waitFor(() => expect(observedTransactions).toHaveLength(1));
-    expect(observedTransactions[0]?.getMeta("y-sync$")).not.toBeUndefined();
+    expect(
+      observedTransactions[0]?.getMeta(ySyncPluginKey),
+    ).not.toBeUndefined();
   } finally {
     editor.off("transaction", onTransaction);
   }
@@ -1349,7 +1354,7 @@ async function replaceImageAtom(
   }
   await waitFor(() => expect(observedTransactions).toHaveLength(1));
   const transaction = observedTransactions[0];
-  expect(transaction.getMeta("y-sync$")).not.toBeUndefined();
+  expect(transaction.getMeta(ySyncPluginKey)).not.toBeUndefined();
   expect(transaction.steps.map((step) => step.constructor.name)).toEqual([
     "ReplaceStep",
   ]);
@@ -1931,7 +1936,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       rig.readBodyAfterOutboundWrites(NODE_A.id, writesAfterPrefixAck),
     ).toMatchObject({ text: `${insertedPrefix}${currentText}`, anchors: [] });
 
-    answer.resolve({ threadId: "thread-held-remap" });
+    answer.resolve({ threadId: "thread-held-remap", commentId: "comment-1" });
     await waitFor(() => {
       expect(
         editor.state.doc.rangeHasMark(
@@ -2822,10 +2827,10 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           handleHostClients.set(rig.handle, client);
           setReconnecting(rig, true);
           setReconnecting(rig, false);
-          for (const notify of notifications) notify();
+          for (const notify of [...notifications]) notify();
         };
         const notifyController = (): void => {
-          for (const notify of notifications) notify();
+          for (const notify of [...notifications]) notify();
         };
         const pasteImages = (files: ReadonlyArray<File>): void => {
           fireEvent.paste(screen.getByTestId("editor-content"), {
@@ -3385,10 +3390,18 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         await waitFor(() =>
           expect(imageOperations.commit).toHaveBeenCalledTimes(2),
         );
+        // The settlement's own pin follows the task's index session, and has
+        // subscribed by now; only the retry loop's wait is counted below.
+        const subscribedBeforeClose = m.subscribe.mock.calls.length;
         m.view.unmount();
         for (const finish of oldFinishes)
           finish.reject(new Error("connection lost"));
-        await waitFor(() => expect(m.subscribe).toHaveBeenCalledTimes(1));
+        await waitFor(() =>
+          expect(m.subscribe).toHaveBeenCalledTimes(subscribedBeforeClose + 1),
+        );
+        // A change with nothing to retry on wakes the wait, which keeps its
+        // one subscription.
+        m.notifyController();
         m.moveSession(m.clientB);
 
         await waitFor(() =>
@@ -3400,7 +3413,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         );
         expect(sessionImages(m)).toHaveLength(2);
         expect(m.holdTask).toHaveBeenCalledTimes(1);
-        expect(m.subscribe).toHaveBeenCalledTimes(1);
+        expect(m.subscribe).toHaveBeenCalledTimes(subscribedBeforeClose + 1);
       });
 
       it("does not send the image to a successor after sign-in changes", async () => {

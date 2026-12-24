@@ -1,6 +1,6 @@
 /**
- * The device's notes of where a kept edit is placed: no attempt places before
- * the device has taken them, or a mark beside them says that it has not.
+ * The device's notes of where a kept edit is placed: every attempt waits for
+ * them, and until the device has them the edit goes without its deletions.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -25,7 +25,6 @@ import type {
 } from "@/stores/epics/open-epic/runtime/worker/renderer-body-cut";
 
 const ACCOUNT = "account-first";
-const MARK = "held-body-unnoted:";
 
 let heldBodyJournal: HeldBodyJournal;
 const device: { locks: FakeWebLocks | null; faulty: FaultyIndexedDb | null } = {
@@ -59,10 +58,6 @@ afterEach(async () => {
 function faultyDevice(): FaultyIndexedDb {
   if (device.faulty === null) throw new Error("no device is installed");
   return device.faulty;
-}
-
-function isMarked(): boolean {
-  return Object.keys(localStorage).some((key) => key.includes(MARK));
 }
 
 /** An edit typed in `docGuid`, which the journal has not seen. */
@@ -103,18 +98,28 @@ function cutOf(
 
 async function keepOneEdit() {
   const body = { epicId: "epic", artifactId: "spec" };
-  heldBodyJournal.hold(ACCOUNT, body.epicId, typedIn("first", 1));
+  const cut = typedIn("first", 1);
+  heldBodyJournal.hold(ACCOUNT, body.epicId, cut);
   await heldBodyJournal.flush();
   return {
     epicId: body.epicId,
+    notes: heldBodyJournal.placements(cut),
     begin: (docGuid: string) =>
       heldBodyJournal.beginPlacing(ACCOUNT, body, docGuid),
   };
 }
 
+/** The notes on the device, in words. Bytes read as their numbers. */
+async function placesInWords(): Promise<string[][]> {
+  const places = await journalPlaces();
+  return places.map((edit) =>
+    edit.map(({ docGuid, as }) => `${docGuid}: ${String(as)}`),
+  );
+}
+
 describe("the device's notes of where a kept edit is placed", () => {
-  it("Every attempt for one document waits for the device, until its records are marked", async () => {
-    const { epicId, begin } = await keepOneEdit();
+  it("Every attempt waits for the device, until the app has waited long enough once", async () => {
+    const { epicId, notes, begin } = await keepOneEdit();
     const silent = faultyDevice().holdNextWrite();
 
     const first = begin("second");
@@ -123,30 +128,87 @@ describe("the device's notes of where a kept edit is placed", () => {
 
     expect(first).not.toBeNull();
     expect(again).not.toBeNull();
-    expect(isMarked()).toBe(false);
 
     // The device stays silent, and the app places all the same.
     heldBodyJournal.distrustPlaces(ACCOUNT, epicId);
-    expect(isMarked()).toBe(true);
+    expect(notes.areLost()).toBe(true);
     expect(begin("second")).toBeNull();
 
     silent.release();
     await Promise.all([first, again]);
-    expect(isMarked()).toBe(false);
+    expect(notes.areLost()).toBe(false);
     expect(await journalPlaces()).toEqual([
       [{ docGuid: "second", as: "announced" }],
     ]);
     expect(begin("second")).toBeNull();
   });
 
-  it("A failed write marks the records before the edit is placed", async () => {
-    const { begin } = await keepOneEdit();
+  it("After a failed write the note is missing, and the next attempt asks the device again", async () => {
+    const { notes, begin } = await keepOneEdit();
     faultyDevice().arm(() => true);
 
     await begin("second");
+    expect(notes.areLost()).toBe(true);
 
-    expect(isMarked()).toBe(true);
     faultyDevice().arm(() => false);
+    await begin("second");
+    expect(notes.areLost()).toBe(false);
+    expect(await journalPlaces()).toEqual([
+      [{ docGuid: "second", as: "announced" }],
+    ]);
+  });
+
+  it("A second try in the same document waits for its own note", async () => {
+    const { notes, begin } = await keepOneEdit();
+    const firstWay = { docGuid: "second", as: new Uint8Array([1]) };
+    const secondWay = { docGuid: "second", as: new Uint8Array([2]) };
+    await begin("second");
+    notes.add(firstWay);
+    await heldBodyJournal.flush();
+    expect(await placesInWords()).toEqual([["second: 1"]]);
+
+    faultyDevice().arm(() => false);
+    const slow = faultyDevice().holdNextWrite();
+    const noted = begin("second");
+    await slow.whenParked;
+    expect(noted).not.toBeNull();
+    expect(notes.areLost()).toBe(true);
+    expect(faultyDevice().durabilities()).toEqual(["strict"]);
+
+    slow.release();
+    await noted;
+    expect(notes.areLost()).toBe(false);
+    expect(await placesInWords()).toEqual([["second: 1", "second: announced"]]);
+
+    notes.add(secondWay);
+    await heldBodyJournal.flush();
+    expect(await placesInWords()).toEqual([["second: 1", "second: 2"]]);
+  });
+
+  it("An edit is placed only once its note is on the disk, and typing does not wait for the disk", async () => {
+    const { epicId, begin } = await keepOneEdit();
+    faultyDevice().arm(() => false);
+    const slow = faultyDevice().holdNextWrite();
+    let placed = false;
+
+    const noted = begin("second")?.then(() => {
+      placed = true;
+    });
+    await slow.whenParked;
+
+    expect(faultyDevice().durabilities()).toEqual(["strict"]);
+    expect(placed).toBe(false);
+
+    slow.release();
+    await noted;
+    expect(await journalPlaces()).toEqual([
+      [{ docGuid: "second", as: "announced" }],
+    ]);
+
+    faultyDevice().arm(() => false);
+    heldBodyJournal.hold(ACCOUNT, epicId, typedIn("first", 2));
+    await heldBodyJournal.flush();
+    expect(faultyDevice().durabilities()).toEqual(["default"]);
   });
 
   it("An edit typed while another is being placed is kept with its place", async () => {
@@ -188,9 +250,11 @@ describe("the device's notes of where a kept edit is placed", () => {
     });
 
     expect(cuts).toHaveLength(2);
-    for (const cut of cuts)
-      expect(heldBodyJournal.placements(cut).earlier).toEqual([]);
-    expect(isMarked()).toBe(true);
+    const notes = cuts.map((cut) => heldBodyJournal.placements(cut));
+    expect(notes.map(({ earlier }) => earlier)).toEqual([[], []]);
+    expect(notes.map((of) => of.areLost())).toEqual([true, true]);
+    await heldBodyJournal.beginPlacing(ACCOUNT, body, "second");
+    expect(notes.map((of) => of.areLost())).toEqual([false, false]);
   });
 
   it("An edit whose first places are no longer known counts as unknown", async () => {

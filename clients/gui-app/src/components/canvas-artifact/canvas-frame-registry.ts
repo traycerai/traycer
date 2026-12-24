@@ -1,7 +1,8 @@
 import type { CanvasTool } from "./canvas-model";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
-import type { SandboxBridgeHost, SandboxSize } from "@/lib/sandbox/bridge-host";
+import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 
 export interface CanvasSelectionFrame {
   readonly source: SandboxSource | null;
@@ -17,14 +18,16 @@ export interface CanvasSelectionFrame {
   readonly sha256: string | null;
   /**
    * The page's text at a revision the live document adopted in place, known
-   * before the host reports the file. Valid only while `sha256` matches.
+   * before the host reports the file. Valid only while `sha256` matches and
+   * `source` is read under the authority it was derived under
+   * (`canvasSourceAuthority`).
    */
   readonly adoptedText: {
     readonly sha256: string;
     readonly text: string;
+    readonly authority: number | null;
   } | null;
   readonly page: string | null;
-  readonly size: SandboxSize | null;
 }
 const EMPTY_FRAME: CanvasSelectionFrame = {
   source: null,
@@ -34,17 +37,27 @@ const EMPTY_FRAME: CanvasSelectionFrame = {
   sha256: null,
   adoptedText: null,
   page: null,
-  size: null,
 };
 
 /**
- * The board's adopted text while its revision matches the served `sha256`,
- * else null. Checking against `sha256` retires stale text without clearing it.
+ * A frame's adopted text when it is of `sha256` and the frame's source is read
+ * under the authority the text was derived under, else null. Checking retires
+ * stale text without clearing it.
  */
-export function adoptedFrameText(frame: CanvasSelectionFrame): string | null {
-  return frame.adoptedText !== null && frame.adoptedText.sha256 === frame.sha256
-    ? frame.adoptedText.text
+export function adoptedTextAt(
+  { adoptedText, source }: Pick<CanvasSelectionFrame, "adoptedText" | "source">,
+  sha256: string | null,
+): string | null {
+  return adoptedText !== null &&
+    adoptedText.sha256 === sha256 &&
+    adoptedText.authority === canvasSourceAuthority(source)
+    ? adoptedText.text
     : null;
+}
+
+/** The board's adopted text while its revision matches the served `sha256`. */
+export function adoptedFrameText(frame: CanvasSelectionFrame): string | null {
+  return adoptedTextAt(frame, frame.sha256);
 }
 
 export interface CanvasCommentView {
@@ -76,8 +89,8 @@ export class CanvasFrameRegistry {
   private readonly frames = new Map<string, CanvasSelectionFrame>();
   private adoptedTexts: ReadonlyMap<string, string> = new Map();
   private readonly listeners = new Set<() => void>();
+  private readonly reloads = new Map<string, Set<() => void>>();
   private version = 0;
-  boardPath: string | null = null;
   view: CanvasCommentView | null = null;
   setView(view: CanvasCommentView | null): void {
     this.view = view;
@@ -90,18 +103,24 @@ export class CanvasFrameRegistry {
   readonly getSnapshot = (): number => this.version;
   readonly getAdoptedTexts = (): ReadonlyMap<string, string> =>
     this.adoptedTexts;
+  /** A board can be mounted twice, on the canvas and in full screen. */
+  addReload(path: string, reload: () => void): () => void {
+    const reloads = this.reloads.get(path) ?? new Set();
+    this.reloads.set(path, reloads.add(reload));
+    return () => reloads.delete(reload);
+  }
+  /** Loads the board's page again from its file. */
+  reload(path: string): void {
+    this.reloads.get(path)?.forEach((reload) => reload());
+  }
   get(path: string): CanvasSelectionFrame {
     return this.frames.get(path) ?? EMPTY_FRAME;
   }
   update(path: string, update: Partial<CanvasSelectionFrame>): void {
     const previous = this.get(path);
     const next = { ...previous, ...update };
-    if (
-      next.bridge !== previous.bridge ||
-      next.frame !== previous.frame ||
-      next.source !== previous.source ||
-      next.sha256 !== previous.sha256
-    )
+    // The page can take an edit in, or be reported at it, under an open field.
+    if (next.bridge !== previous.bridge || next.frame !== previous.frame)
       next.retype = null;
     this.frames.set(path, next);
     const previousAdopted = adoptedFrameText(previous);
@@ -112,10 +131,6 @@ export class CanvasFrameRegistry {
       else updated.set(path, nextAdopted);
       this.adoptedTexts = updated;
     }
-    this.changed();
-  }
-  selectBoard(path: string | null): void {
-    this.boardPath = path;
     this.changed();
   }
   private changed(): void {

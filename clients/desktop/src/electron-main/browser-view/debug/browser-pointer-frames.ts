@@ -38,7 +38,7 @@ export type PointerFrameInputType =
 
 export interface PointerFrameInput {
   readonly type: PointerFrameInputType;
-  /** CSS pixels in the guest's top-level viewport, as the root session reads them. */
+  /** CSS pixels of the view, a pinch zoom taken out, as the root session reads them. */
   readonly x: number;
   readonly y: number;
   /** Button named by the command (`"left"`, `"right"`, `"none"`, etc.), or null. */
@@ -69,14 +69,19 @@ export interface PointerFramesPort {
     parentFrameId: string,
     withinSessionId: string | undefined,
   ): Promise<PointerFrameSession | null>;
+  /** The size of an embedded page's pixel in those of the tab's own page. */
+  embedZoom(): number;
 }
 
 /** Where one input, or one hover move before it, is sent. */
 export interface PointerFrameSend {
   readonly sessionId: string | undefined;
   readonly session: PointerFrameSession | null;
+  /** CSS pixels of the page it goes to: `sessionPoint` is what to send. */
   readonly x: number;
   readonly y: number;
+  /** The tab's pinch zoom, which a session of an embedded page puts on again. */
+  readonly pageScale: number;
 }
 
 export interface PointerFramePlan {
@@ -109,8 +114,6 @@ interface Point {
 interface ViewportMetrics {
   readonly pageX: number;
   readonly pageY: number;
-  readonly offsetX: number;
-  readonly offsetY: number;
   readonly scale: number;
 }
 
@@ -150,6 +153,10 @@ export class BrowserPointerFrames {
     }
     const resolved = await this.resolve(point);
     return planFor(resolved.hops, resolved.points, [], () => undefined);
+  }
+
+  isPressed(): boolean {
+    return this.pressed !== null;
   }
 
   /** Rolls back a button press whose CDP dispatch failed after commit. */
@@ -297,7 +304,7 @@ export class BrowserPointerFrames {
       if (isOffPageSentinel(point)) {
         return {
           hoverMoves: [],
-          input: sessionSend(ownerSession, point),
+          input: sessionSend(ownerSession, point, 1),
           inputSession: ownerSession,
           commit: commitOwnerRelease,
         };
@@ -311,7 +318,7 @@ export class BrowserPointerFrames {
       if (isChainLive(owner)) {
         return {
           hoverMoves: [],
-          input: sessionSend(ownerSession, OFF_PAGE_RELEASE),
+          input: sessionSend(ownerSession, OFF_PAGE_RELEASE, 1),
           inputSession: ownerSession,
           commit: commitOwnerRelease,
         };
@@ -340,13 +347,16 @@ export class BrowserPointerFrames {
     const points: PointerFrameSend[] = [rootSend(point)];
     let sessionId: string | undefined;
     let at = point;
+    let pageScale: number | null = null;
     for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {
       const step = await this.frameAt(sessionId, at);
       if (step === null) break;
+      // The tab's own: an embedded page has none.
+      pageScale ??= step.scale;
       hops.push(step.hop);
       sessionId = step.hop.session.sessionId;
       at = step.local;
-      points.push(sessionSend(step.hop.session, at));
+      points.push(sessionSend(step.hop.session, at, pageScale));
     }
     return { hops, points };
   }
@@ -366,8 +376,6 @@ export class BrowserPointerFrames {
     return {
       pageX: finiteOr(viewport?.["pageX"], 0),
       pageY: finiteOr(viewport?.["pageY"], 0),
-      offsetX: finiteOr(viewport?.["offsetX"], 0),
-      offsetY: finiteOr(viewport?.["offsetY"], 0),
       // The pinch scale. Page zoom is already in both readings' CSS pixels.
       scale: finiteOr(viewport?.["scale"], 1) || 1,
     };
@@ -375,13 +383,18 @@ export class BrowserPointerFrames {
 
   /**
    * The out-of-process frame whose content box is under `point` in
-   * `sessionId`'s document, and the point in that frame; null when the point
-   * is on that document's own content, its frame elements' borders included.
+   * `sessionId`'s document, the point in that frame and the document's pinch
+   * zoom; null when the point is on that document's own content, its frame
+   * elements' borders included.
    */
   private async frameAt(
     sessionId: string | undefined,
     point: Point,
-  ): Promise<{ readonly hop: FrameHop; readonly local: Point } | null> {
+  ): Promise<{
+    readonly hop: FrameHop;
+    readonly local: Point;
+    readonly scale: number;
+  } | null> {
     const viewport = await this.readViewportMetrics(sessionId);
     if (viewport === null) return null;
     let hit: Record<string, unknown> | null;
@@ -391,8 +404,8 @@ export class BrowserPointerFrames {
         await this.port.send(
           "DOM.getNodeForLocation",
           {
-            x: Math.round(viewport.pageX + point.x / viewport.scale),
-            y: Math.round(viewport.pageY + point.y / viewport.scale),
+            x: Math.round(viewport.pageX + point.x),
+            y: Math.round(viewport.pageY + point.y),
             includeUserAgentShadowDOM: true,
             ignorePointerEventsNone: false,
           },
@@ -423,13 +436,7 @@ export class BrowserPointerFrames {
     // Only a frame element names the frame it holds.
     const frameId = stringValue(node?.["frameId"]);
     if (frameId === null) return null;
-    const layoutPoint = toLayoutViewport(point, viewport);
-    const local = await this.contentPoint(
-      sessionId,
-      ownerNodeId,
-      layoutPoint,
-      true,
-    );
+    const local = await this.contentPoint(sessionId, ownerNodeId, point, true);
     if (local === null) return null;
     const session = await this.port.frameSession(
       frameId,
@@ -437,19 +444,23 @@ export class BrowserPointerFrames {
       sessionId,
     );
     if (session === null) return null;
-    return { hop: { parentSessionId: sessionId, ownerNodeId, session }, local };
+    return {
+      hop: { parentSessionId: sessionId, ownerNodeId, session },
+      local,
+      scale: viewport.scale,
+    };
   }
 
   /**
-   * `layoutPoint` (in `sessionId`'s layout viewport) mapped into the
-   * coordinates of the frame `ownerNodeId` holds, read from that element's
-   * boxes as they are now; null when the element is gone or, with `inside`,
-   * when the point is not on its content box.
+   * `point` in `sessionId`'s view mapped into the coordinates of the frame
+   * `ownerNodeId` holds, read from that element's boxes as they are now; null
+   * when the element is gone or, with `inside`, when the point is not on its
+   * content box. The boxes are where the view shows them, moved by its offset.
    */
   private async contentPoint(
     sessionId: string | undefined,
     ownerNodeId: number,
-    layoutPoint: Point,
+    point: Point,
     inside: boolean,
   ): Promise<Point | null> {
     let model: Record<string, unknown> | null;
@@ -484,8 +495,8 @@ export class BrowserPointerFrames {
     const determinant = across.x * down.y - across.y * down.x;
     if (determinant === 0) return null;
     const offset = {
-      x: layoutPoint.x - content[0],
-      y: layoutPoint.y - content[1],
+      x: point.x - content[0],
+      y: point.y - content[1],
     };
     // The point as fractions along the content box's two edges: its place
     // on the box whatever transform draws it.
@@ -498,9 +509,11 @@ export class BrowserPointerFrames {
     const scaleY =
       Math.hypot(border[6] - border[0], border[7] - border[1]) / height;
     if (scaleX <= 0 || scaleY <= 0) return null;
+    // A page embedded in another embedded one has pixels of the same size.
+    const zoom = sessionId === undefined ? this.port.embedZoom() : 1;
     return {
-      x: (u * Math.hypot(across.x, across.y)) / scaleX,
-      y: (v * Math.hypot(down.x, down.y)) / scaleY,
+      x: (u * Math.hypot(across.x, across.y)) / scaleX / zoom,
+      y: (v * Math.hypot(down.x, down.y)) / scaleY / zoom,
     };
   }
 
@@ -525,21 +538,21 @@ export class BrowserPointerFrames {
     point: Point,
   ): Promise<readonly PointerFrameSend[]> {
     const points: PointerFrameSend[] = [rootSend(point)];
+    if (hops.length === 0 || !hops[0].session.isLive()) return points;
+    const viewport = await this.readViewportMetrics(undefined);
+    if (viewport === null) return points;
     let at = point;
     for (const hop of hops) {
       if (!hop.session.isLive()) break;
-      const viewport = await this.readViewportMetrics(hop.parentSessionId);
-      if (viewport === null) break;
-      const layoutPoint = toLayoutViewport(at, viewport);
       const local = await this.contentPoint(
         hop.parentSessionId,
         hop.ownerNodeId,
-        layoutPoint,
+        at,
         false,
       );
       if (local === null) break;
       at = local;
-      points.push(sessionSend(hop.session, at));
+      points.push(sessionSend(hop.session, at, viewport.scale));
     }
     return points;
   }
@@ -576,26 +589,32 @@ export class BrowserPointerFrames {
   }
 }
 
-function toLayoutViewport(point: Point, viewport: ViewportMetrics): Point {
-  return {
-    x: viewport.offsetX + point.x / viewport.scale,
-    y: viewport.offsetY + point.y / viewport.scale,
-  };
+/** The point as the session `send` goes to takes it. */
+export function sessionPoint({ x, y, pageScale }: PointerFrameSend): Point {
+  return { x: x / pageScale, y: y / pageScale };
 }
 
 function rootSend(point: Point): PointerFrameSend {
-  return { sessionId: undefined, session: null, x: point.x, y: point.y };
+  return {
+    sessionId: undefined,
+    session: null,
+    x: point.x,
+    y: point.y,
+    pageScale: 1,
+  };
 }
 
 function sessionSend(
   session: PointerFrameSession,
   point: Point,
+  pageScale: number,
 ): PointerFrameSend {
   return {
     sessionId: session.sessionId,
     session,
     x: point.x,
     y: point.y,
+    pageScale,
   };
 }
 

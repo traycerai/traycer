@@ -99,22 +99,6 @@ describe("find in a bot's focused view", () => {
     expect(activeUnit(adapter())?.textContent.toLowerCase()).toContain(query);
   });
 
-  it("finds nothing in the work the view leaves out, which Detailed view finds", async () => {
-    const focused = mountWithFind(scene(null, ROWS));
-    await settle();
-    await search(focused.adapter(), "banana");
-    expect(focused.adapter().getSnapshot().total).toBe(0);
-    cleanup();
-
-    const detailed = mountWithFind({
-      ...scene(null, ROWS),
-      courierSkin: false,
-    });
-    await settle();
-    await search(detailed.adapter(), "banana");
-    expect(detailed.adapter().getSnapshot().total).toBe(3);
-  });
-
   describe("in a question card", () => {
     const choice = (fieldId: string, label: string, options: string[]) => ({
       fieldId,

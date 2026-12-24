@@ -49,9 +49,19 @@ vi.mock("@/components/home/composer/composer-body", async () => {
       React.useEffect(() => {
         seam.mounts += 1;
       }, []);
+      // The strip is given the text this copy's box holds.
+      const strip = props.attachmentsStrip;
+      const box = React.isValidElement<{ readonly content: JsonContent }>(strip)
+        ? strip.props.content
+        : null;
       return React.createElement(
         "div",
         null,
+        React.createElement(
+          "output",
+          { "data-testid": "draft-box" },
+          JSON.stringify(box),
+        ),
         props.topBanner,
         props.workspaceControls,
         React.createElement(
@@ -219,6 +229,8 @@ export interface MountedTileRig {
   readonly tabId: string;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly queryClient: QueryClient;
+  /** Mounts the draft once more, as a second tab of this window shows it. */
+  readonly mountCopy: () => void;
   /** Remounts the tile as a page reload would: only what is stored survives. */
   readonly reload: () => void;
   readonly dispose: () => void;
@@ -337,6 +349,7 @@ export async function mountDraftTileRig(
       fork: null,
       anchorTitle: null,
       anchorText: null,
+      startMessage: null,
     },
     null,
   );
@@ -385,6 +398,7 @@ export async function mountDraftTileRig(
     tabId,
     messenger,
     queryClient,
+    mountCopy: mountTile,
     reload: () => {
       cleanup();
       queryClient.clear();

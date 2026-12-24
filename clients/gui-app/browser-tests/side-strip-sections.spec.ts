@@ -650,7 +650,7 @@ test.describe.skip("the phone strip's sectioned open tabs", () => {
   });
 });
 
-test("the desktop list draws a Tasks line with a + that starts a task, and no empty card", async ({
+test("the desktop list draws a Tabs line with a + that starts a task, and no empty card", async ({
   page,
 }) => {
   await page.goto(`${fixture("side-tab-strip")}?edge=left`);
@@ -660,7 +660,7 @@ test("the desktop list draws a Tasks line with a + that starts a task, and no em
   await expect(
     page.getByRole("button", { name: "What is a factory?" }),
   ).toHaveCount(0);
-  await expect(page.getByTestId("task-list-header")).toContainText("Tasks");
+  await expect(page.getByTestId("task-list-header")).toContainText("Tabs");
   await expect(page.getByRole("button", { name: "New task" })).toBeVisible();
 });
 

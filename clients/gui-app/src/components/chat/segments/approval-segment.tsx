@@ -30,11 +30,14 @@ export function DecidedApprovalLine(props: {
   return (
     <OutcomeLine
       initiallyOpen={props.initiallyOpen}
+      detailsMount="with-line"
       findUnitId={props.findUnitId}
       icon={decision.approved ? Check : X}
       tone={decision.approved ? "success" : "destructive"}
       verdict={decision.approved ? "Allowed once" : "Denied"}
+      verdictKind="words"
       subject={summary}
+      subjectFit="cut"
       mono
       at={null}
       details={
@@ -48,6 +51,7 @@ export function DecidedApprovalLine(props: {
           {decision.approved ? null : <RequestWhy>It did not run.</RequestWhy>}
         </>
       }
+      action={null}
       notice={null}
     />
   );

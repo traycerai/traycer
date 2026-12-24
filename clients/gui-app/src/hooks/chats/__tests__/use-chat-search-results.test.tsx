@@ -55,6 +55,7 @@ function titled(chatId: string): ChatSearchChatMatch {
     title: chatId,
     lifecycleState: "active",
     updatedAt: 1,
+    mark: null,
     titleHighlights: [],
     messageMatchCount: 0,
   };
@@ -68,6 +69,7 @@ function matched(chatId: string): ChatSearchMessageMatch {
     title: chatId,
     lifecycleState: "active",
     updatedAt: 1,
+    mark: null,
     matchCount: 1,
     best: {
       messageId: `${chatId}-m1`,

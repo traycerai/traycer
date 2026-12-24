@@ -649,7 +649,7 @@ it("carries and sends the confirmed #4298 Delete after pool replacement", async 
       source.handle.store.getState().poolReplacementWriteEvidence,
     ).toMatchObject([
       {
-        commandId: deleteId,
+        command: { commandId: deleteId },
         dispatch: "not-sent",
         baseline: { kind: "delete-artifact" },
       },

@@ -83,9 +83,31 @@ export interface DependentAdoptionProof {
   readonly predecessorIds: readonly string[];
 }
 
+/**
+ * An unsent index-lane write's proof is the enqueue evidence its intent
+ * carries (`LaneWriteAdmission`): the artifact it was made on, the field's
+ * value and, for a move, the destination path, as raw rows showed them
+ * before the queue stamped it. This only says that evidence is complete; it
+ * is never rewritten.
+ */
+export interface LaneAdoptionProof {
+  readonly kind: "lane";
+  /**
+   * Evidence apart from the intent: the values that earlier writes of the
+   * same field on the same artifact set once they committed, while this one
+   * waited. The field may show any of them when this write goes out.
+   */
+  readonly confirmedTargets: readonly (string | number | null)[];
+}
+
+const confirmedTargetsSchema = z.array(
+  z.union([z.string(), z.number(), z.null()]),
+);
+
 export type EpicWriteAdoptionProof =
   | EpicWriteAdoptionBaseline
-  | DependentAdoptionProof;
+  | DependentAdoptionProof
+  | LaneAdoptionProof;
 
 export interface ConfirmedStructuralWrite {
   readonly intent: StructuralWriteIntent;
@@ -115,13 +137,19 @@ function isStructuralBaseline(
 export function readEpicWriteAdoptionProof(
   value: unknown,
 ): EpicWriteAdoptionProof | null {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    Reflect.get(value, "kind") !== "dependent"
-  ) {
+  if (typeof value !== "object" || value === null) {
     return readEpicWriteAdoptionBaseline(value);
   }
+  const kind: unknown = Reflect.get(value, "kind");
+  if (kind === "lane") {
+    const targets = confirmedTargetsSchema.safeParse(
+      Reflect.get(value, "confirmedTargets"),
+    );
+    return targets.success
+      ? { kind: "lane", confirmedTargets: targets.data }
+      : null;
+  }
+  if (kind !== "dependent") return readEpicWriteAdoptionBaseline(value);
   const witness = readEpicWriteAdoptionBaseline(Reflect.get(value, "witness"));
   const predecessors = z
     .array(z.string().min(1))

@@ -22,6 +22,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type SkillMode,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -98,12 +99,12 @@ async function chooseOlderVersion(
 
 const MEMBER_SETTING_TOOLTIP = "Only admins change this.";
 
-describe("a skill's setting dropdown follows its reviewer flag alone, and Remove and Restore are anyone's", () => {
-  // An editor may change other settings and is still not a reviewer; a
-  // viewer's seat says nothing against a skill whose reviewer flag is set.
+describe("a skill's setting dropdown follows its reviewer flag alone", () => {
+  // An editor may change other settings and is still not a reviewer, and a
+  // viewer is told the same about this one as an editor is.
   it.each([
     { role: "editor", reviewer: false },
-    { role: "viewer", reviewer: true },
+    { role: "viewer", reviewer: false },
     { role: "admin", reviewer: true },
     { role: "admin", reviewer: false },
   ] as const)(
@@ -278,9 +279,7 @@ describe("a waiting change on the Needs approval strip", () => {
       });
       mountSkillsPage(shell, "team", "editor");
 
-      const strip = await screen.findByRole("region", {
-        name: "Needs approval",
-      });
+      const strip = await openNeedsApproval();
 
       expect(
         needsApprovalRowButton(strip, "release-notes", false),
@@ -301,10 +300,9 @@ describe("a waiting change on the Needs approval strip", () => {
           name: "Review with an agent",
         }) !== null,
       ).toBe(reviewer);
-      expect(
-        within(strip).queryByRole("button", { name: "An admin decides." }) !==
-          null,
-      ).toBe(!reviewer);
+      expect(within(strip).queryByText("An admin decides.") !== null).toBe(
+        !reviewer,
+      );
     },
   );
 
@@ -322,7 +320,7 @@ describe("a waiting change on the Needs approval strip", () => {
     }));
     mountSkillsPage(shell, "personal", "owner");
 
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
 
     expect(
       within(strip).getByRole("checkbox", { name: "Select release-notes" }),
@@ -332,9 +330,7 @@ describe("a waiting change on the Needs approval strip", () => {
     expect(
       within(strip).getByRole("button", { name: "Review with an agent" }),
     ).toBeTruthy();
-    expect(
-      within(strip).queryByRole("button", { name: "An admin decides." }),
-    ).toBeNull();
+    expect(within(strip).queryByText("An admin decides.")).toBeNull();
   });
 });
 
@@ -348,7 +344,7 @@ describe("the review of a waiting change", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     await user.click(needsApprovalRowButton(strip, "release-notes", false));
     const review = await screen.findByRole("dialog");
 
@@ -380,7 +376,7 @@ describe("the review of a waiting change", () => {
     mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
 
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     await user.click(needsApprovalRowButton(strip, "release-notes", false));
     const review = await screen.findByRole("dialog");
 
