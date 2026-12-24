@@ -103,6 +103,7 @@ import {
 } from "./secrets-page-environment-test-page";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSecretsRemoveRunsStore } from "@/stores/settings/secrets-remove-runs-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import {
@@ -965,6 +966,9 @@ afterEach(() => {
   viewer.id = "user-me";
   vi.useRealTimers();
   cleanup();
+  useSecretsRemoveRunsStore.setState(
+    useSecretsRemoveRunsStore.getInitialState(),
+  );
   onlineManager.setOnline(true);
   resetTeamPageHarness();
   navigateToSettingsSectionMock.mockReset();

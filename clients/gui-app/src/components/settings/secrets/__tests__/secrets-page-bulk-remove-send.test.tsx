@@ -562,6 +562,37 @@ describe("a key the server did not remove", () => {
     ]);
   });
 
+  it.each([
+    { action: "secret-row-replace", panel: "secret-row-replace-panel" },
+    { action: "secret-row-domain-limits", panel: "secret-row-access-panel" },
+    { action: "secret-row-remove", panel: "secret-row-delete-panel" },
+  ] as const)(
+    "says why over the $panel its row has open",
+    async ({ action, panel }) => {
+      const user = userEvent.setup();
+      const { harness, state } = await mountBulk({
+        secrets: [STRIPE, OTHER],
+        max: 100,
+        roleStore: undefined,
+      });
+      await openRowMenuAction(user, rowOf("STRIPE_KEY"), action);
+      const opened = await within(rowOf("STRIPE_KEY")).findByTestId(panel);
+      await settled(harness);
+      await tick(user, "STRIPE_KEY");
+      await openConfirmation(user);
+      state.secrets = [{ ...STRIPE, versionId: VERSION_2_ID }, OTHER];
+
+      await user.click(confirmButton());
+
+      expect(
+        await within(opened).findByText("Not removed: its value changed."),
+      ).toBeTruthy();
+      expect(opened.isConnected).toBe(true);
+      expect(isChecked(boxOf("STRIPE_KEY"))).toBe(true);
+      await settled(harness);
+    },
+  );
+
   it("says of a refused code what the key's own Remove says of it", async () => {
     const user = userEvent.setup();
     const { harness, state } = await mountBulk({

@@ -399,6 +399,27 @@ export function useSecretsCapabilitiesAfterPromotion(
 }
 
 /**
+ * Whether the server's last explicit word refused this viewer the right to
+ * change `environmentId`'s keys. Read from the cache when asked, so it also
+ * answers for a write that outlives its page.
+ */
+export function useSecretsRefusedNow(): (environmentId: string) => boolean {
+  const queryClient = useQueryClient();
+  const auth = useHostBinding()?.auth ?? null;
+  const viewerId = useCloudChatViewerId();
+  return useCallback(
+    (environmentId: string) =>
+      queryClient.getQueryData<SecretsCapabilities>(
+        secretsCloudQueryKey(
+          settingsDetailsQueryKeys.secretCapabilities(environmentId, viewerId),
+          auth,
+        ),
+      )?.refused === true,
+    [queryClient, auth, viewerId],
+  );
+}
+
+/**
  * The writer's `enabled` as it is at dispatch, for the environment a write
  * names then: the live role, and the server's last explicit word on this
  * viewer. A write that names no environment has no answer to consult.
@@ -407,24 +428,12 @@ export function useSecretsCapabilitiesAfterPromotion(
 export function useSecretsMayWriteNow(): (
   environmentId: string | null,
 ) => boolean {
-  const queryClient = useQueryClient();
-  const auth = useHostBinding()?.auth ?? null;
-  const viewerId = useCloudChatViewerId();
+  const refusedNow = useSecretsRefusedNow();
   const mayEditNow = useCanEditConfigurationNow();
   return useCallback(
     (environmentId: string | null) =>
-      mayEditNow() &&
-      (environmentId === null ||
-        queryClient.getQueryData<SecretsCapabilities>(
-          secretsCloudQueryKey(
-            settingsDetailsQueryKeys.secretCapabilities(
-              environmentId,
-              viewerId,
-            ),
-            auth,
-          ),
-        )?.refused !== true),
-    [queryClient, auth, viewerId, mayEditNow],
+      mayEditNow() && (environmentId === null || !refusedNow(environmentId)),
+    [refusedNow, mayEditNow],
   );
 }
 

@@ -1,14 +1,16 @@
-import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   removeSecrets,
   type SecretRemoveResult,
   type SecretRemoveTarget,
 } from "@traycer-clients/shared/environment/configuration-secrets-broker";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   REMOVE_FAILED,
   secretRemoveErrorLine,
 } from "@/components/settings/secrets/use-secret-row-actions";
+import { useSignInLifetime } from "@/hooks/auth/use-verified-session";
 import {
   invalidateEnvironmentReads,
   onPressedSignIn,
@@ -17,21 +19,26 @@ import {
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import {
-  useSecretsMayWriteNow,
+  useSecretsRefusedNow,
   type SecretAccessFields,
 } from "@/hooks/environment/team/use-environment-secret-access";
+import { useSecretsListNow } from "@/hooks/environment/team/use-secrets-query";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
-import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
 import {
   environmentCloudHostError,
   mayHaveLanded,
 } from "@/lib/environment/environment-cloud-calls";
+import { askSecretsList } from "@/lib/environment/secrets-list-asks";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { settingsDetailsMutationKeys } from "@/lib/query-keys/settings-details-query-keys";
 import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-copy";
 import { SECRET_REMOVE_STALE } from "@/lib/sandboxes/secrets-page-copy";
+import {
+  secretsRemoveRunOf,
+  useSecretsRemoveRunsStore,
+} from "@/stores/settings/secrets-remove-runs-store";
 
 /** A secret as its row named it when the person asked to remove it. */
 export interface SecretToRemove extends SecretRemoveTarget {
@@ -47,12 +54,10 @@ export interface SecretsRemoval {
   readonly secrets: readonly SecretToRemove[];
 }
 
-/**
- * By secret: null once the server said it is removed, else the line that says
- * why not, for as long as the list still names the secret.
- */
-export type SecretsRemoveLines = ReadonlyMap<string, string | null>;
+/** Why each secret the server did not say it removed was left. */
+type SecretsRemoveLines = ReadonlyMap<string, string>;
 
+/** Null for a removed secret, else why it was left. */
 function lineOf(result: SecretRemoveResult): string | null {
   switch (result.outcome) {
     case "revoked":
@@ -77,32 +82,57 @@ function failureLine(error: unknown, name: string): string {
 }
 
 /**
- * Removes the confirmed secrets, `max` to a request and one request after
- * another, each sent once the list has been read again after the one before.
- * Each request asks again, just before it is sent, whether this viewer may
- * still change keys, and stands on its own: one that fails leaves its own
- * secrets with why, and the next is still sent. A lost answer reads the list
- * too, and calls nothing removed: its secrets are left with why, and the
- * selection keeps only those the list still names. By the time the mutation
- * settles, a removed secret's row is gone.
+ * Starts removing the confirmed secrets; false, sending nothing, while the
+ * environment has a run in flight. A confirmed run finishes: `max` secrets to a
+ * request, one request after another until all are sent, whether or not the
+ * page is still open. The run and what it left are kept by environment
+ * (`secrets-remove-runs-store.ts`), so a page opened during or after it shows
+ * what the first one would have.
+ *
+ * After each request that landed, or may have, the list is read again by a read
+ * no other read of the page can end early, and the next request waits for it.
+ * Just before each is sent, the right to change keys is asked again: as the
+ * open page has it, else as the last one had it, and by the server's last word.
+ * Each stands on its own: one that fails leaves its own secrets with why, and
+ * the next is still sent. A lost answer calls nothing removed: its secrets are
+ * left with why, and the page draws only those the list still names.
  */
-export function useSecretsRemove(): UseMutationResult<
-  SecretsRemoveLines,
-  HostRpcError,
-  SecretsRemoval
-> {
+export function useSecretsRemove(): (removal: SecretsRemoval) => boolean {
   const press = useCloudSavePress();
   const queryClient = useQueryClient();
-  const mayWriteNow = useSecretsMayWriteNow();
+  const signIn = useSignInLifetime();
+  const refusedNow = useSecretsRefusedNow();
+  const listNow = useSecretsListNow();
   const handOver = useEnvironmentHandOver();
 
-  const readAgain = async (environmentId: string): Promise<void> => {
-    const read = invalidateEnvironmentReads(queryClient, SECRET_READS);
+  const mayRemoveNow = (environmentId: string): boolean =>
+    secretsRemoveRunOf(
+      useSecretsRemoveRunsStore.getState(),
+      signIn,
+      environmentId,
+    ).mayEdit && !refusedNow(environmentId);
+
+  const readAgain = async (
+    cloud: EnvironmentCloud,
+    environmentId: string,
+  ): Promise<void> => {
+    void invalidateEnvironmentReads(queryClient, [
+      "environment.secrets.versions",
+      "environment.secrets.rotation",
+    ]);
     void handOver(environmentId).catch(ignoreError);
-    await read;
+    const list = await listNow.readNow(environmentId, () =>
+      askSecretsList(cloud, environmentId),
+    );
+    // The page's own read then says that the list can't be read, or reads it.
+    if (list === null) {
+      void invalidateEnvironmentReads(queryClient, [
+        "environment.secrets.list",
+      ]);
+    }
   };
 
-  return usePressCapturedMutation<
+  const { mutateAsync } = usePressCapturedMutation<
     SecretsRemoveLines,
     HostRpcError,
     SecretsRemoval,
@@ -119,15 +149,21 @@ export function useSecretsRemove(): UseMutationResult<
           if (cloud === null) {
             throw hostClientUnavailableError("environment.secrets.destroy");
           }
-          const lines = new Map<string, string | null>();
+          const lines = new Map<string, string>();
           const removeBatch = async (
             batch: readonly SecretToRemove[],
           ): Promise<void> => {
+            if (!mayRemoveNow(environmentId)) {
+              for (const { secretId } of batch) {
+                lines.set(secretId, REMOVE_FAILED);
+              }
+              return;
+            }
             try {
-              if (!mayWriteNow(environmentId)) throw new Error(REMOVE_FAILED);
               const results = await removeSecrets(cloud, environmentId, batch);
               for (const result of results) {
-                lines.set(result.secretId, lineOf(result));
+                const line = lineOf(result);
+                if (line !== null) lines.set(result.secretId, line);
               }
             } catch (error) {
               for (const { secretId, name } of batch) {
@@ -135,7 +171,7 @@ export function useSecretsRemove(): UseMutationResult<
               }
               if (!mayHaveLanded(error)) return;
             }
-            await readAgain(environmentId);
+            await readAgain(cloud, environmentId);
           };
           const batches = Array.from(
             { length: Math.ceil(secrets.length / max) },
@@ -149,4 +185,23 @@ export function useSecretsRemove(): UseMutationResult<
         },
       ),
   });
+
+  return (removal) => {
+    const { environmentId, secrets } = removal;
+    const runs = useSecretsRemoveRunsStore.getState();
+    const ids = secrets.map(({ secretId }) => secretId);
+    if (!runs.begin(signIn, environmentId, ids)) return false;
+    void mutateAsync(removal)
+      .catch(
+        (error: Error): SecretsRemoveLines =>
+          new Map(
+            secrets.map(({ secretId, name }) => [
+              secretId,
+              secretRemoveErrorLine(error, name),
+            ]),
+          ),
+      )
+      .then((lines) => runs.settle(signIn, environmentId, lines));
+    return true;
+  };
 }

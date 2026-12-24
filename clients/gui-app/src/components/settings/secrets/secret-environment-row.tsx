@@ -74,6 +74,7 @@ import {
   secretRemoveImpactLine,
 } from "@/lib/sandboxes/secrets-page-copy";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import { cn } from "@/lib/utils";
 
 type RowPanel = null | "access" | "replace" | "delete";
 
@@ -523,6 +524,26 @@ function RetryRefusal(props: { readonly error: string | null }): ReactNode {
   );
 }
 
+/** Why a Remove of the selected secrets left this one, panel open or not. */
+function NotRemovedLine(props: {
+  readonly selection: SecretRowSelection | null;
+  readonly overPanel: boolean;
+}): ReactNode {
+  const line = props.selection?.line ?? null;
+  if (line === null) return null;
+  return (
+    <p
+      role="alert"
+      className={cn(
+        "text-ui-xs text-warning-foreground",
+        props.overPanel && "pb-2",
+      )}
+    >
+      {line}
+    </p>
+  );
+}
+
 /**
  * Under a row without a panel: a refused Retry's reason, why a Remove of the
  * selected secrets left it, and, opened, where the key is sent and how far a
@@ -553,11 +574,7 @@ function RowUnderLines(props: {
             {error}
           </p>
         )}
-        {notRemoved === null ? null : (
-          <p role="alert" className="text-ui-xs text-warning-foreground">
-            {notRemoved}
-          </p>
-        )}
+        <NotRemovedLine selection={props.selection} overPanel={false} />
         {expanded && props.line !== null ? (
           <p
             className="max-w-[72ch] text-ui-sm wrap-anywhere text-muted-foreground"
@@ -853,6 +870,7 @@ function KeyRow(props: {
       ) : null}
       {panel === "access" ? (
         <SecretsListRowUnder testId="secret-row-access-panel" panel>
+          <NotRemovedLine selection={row.selection} overPanel />
           <SecretInlineAccessEditor
             key={accessDrafts}
             secretName={secret.name}
@@ -872,6 +890,7 @@ function KeyRow(props: {
       {panel === "replace" ? (
         <SecretsListRowUnder testId="secret-row-replace-panel" panel>
           <RetryRefusal error={accessError} />
+          <NotRemovedLine selection={row.selection} overPanel />
           <SecretRowReplaceForm
             secretName={secret.name}
             expectedVersionId={replacing.versionId}
@@ -907,6 +926,7 @@ function KeyRow(props: {
       {panel === "delete" ? (
         <SecretsListRowUnder testId="secret-row-delete-panel" panel>
           <RetryRefusal error={accessError} />
+          <NotRemovedLine selection={row.selection} overPanel />
           <SecretInlineDeletePanel
             secretName={secret.name}
             impactLine={secretRemoveImpactLine(

@@ -1,42 +1,32 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useState } from "react";
 import type { SecretsList } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
-import { secretRemoveErrorLine } from "@/components/settings/secrets/use-secret-row-actions";
 import {
   useSecretsRemove,
   type SecretToRemove,
   type SecretsRemoval,
-  type SecretsRemoveLines,
 } from "@/components/settings/secrets/use-secrets-remove";
+import { useSignInLifetime } from "@/hooks/auth/use-verified-session";
 import { useSecretsEnvironment } from "@/hooks/environment/use-environment-secrets-calls";
-import { useWriteSlot } from "@/hooks/use-write-slot";
 import type { HostRpcRegistry } from "@/lib/host";
+import {
+  secretsRemoveRunOf,
+  useSecretsRemoveRunsStore,
+} from "@/stores/settings/secrets-remove-runs-store";
 
 /** By secret: the line its last Remove left under the row, or null. */
 type SelectedSecrets = ReadonlyMap<string, string | null>;
 
-const NONE_SELECTED: SelectedSecrets = new Map();
-const NONE_REMOVING: ReadonlySet<string> = new Set();
+const NONE_TICKED: ReadonlySet<string> = new Set();
 
-/** `selected` itself when `keep` keeps all of it, so nothing is drawn again. */
-function keepSelected(
-  selected: SelectedSecrets,
+/** `ticked` itself when `keep` keeps all of it, so nothing is drawn again. */
+function keepTicked(
+  ticked: ReadonlySet<string>,
   keep: (secretId: string) => boolean,
-): SelectedSecrets {
-  const kept = [...selected].filter(([secretId]) => keep(secretId));
-  return kept.length === selected.size ? selected : new Map(kept);
-}
-
-function withLeft(
-  selected: SelectedSecrets,
-  lines: SecretsRemoveLines,
-): SelectedSecrets {
-  const next = new Map(selected);
-  for (const [secretId, line] of lines) {
-    if (line !== null) next.set(secretId, line);
-  }
-  return next;
+): ReadonlySet<string> {
+  const kept = [...ticked].filter(keep);
+  return kept.length === ticked.size ? ticked : new Set(kept);
 }
 
 export interface SecretsSelection {
@@ -68,9 +58,11 @@ export interface SecretsSelection {
 
 /**
  * The secrets a person has selected to remove together, for as long as the
- * page is open on one configuration and viewer. `max` is how many one request
- * takes, null where the page offers no selection: the selection and an open
- * confirmation end with it.
+ * page is open on one configuration and viewer, and those the last Remove left,
+ * which stay selected with why wherever the page is opened next. `max` is how
+ * many one request takes, null where the server removes them one at a time.
+ * Without it, or without the right to change keys, the selection and an open
+ * confirmation end.
  *
  * Every row drawn from the list says itself whether it can be removed and at
  * which version, since only it knows its own writes. So only a secret this
@@ -80,64 +72,103 @@ export interface SecretsSelection {
 export function useSecretsSelection(props: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly secrets: SecretsList["secrets"] | null;
+  readonly mayEdit: boolean;
   readonly max: number | null;
 }): SecretsSelection {
-  const { secrets, max } = props;
+  const { secrets, mayEdit, max } = props;
   const { environmentId } = useSecretsEnvironment(props.client);
-  const [selected, setSelected] = useState(NONE_SELECTED);
+  const signIn = useSignInLifetime();
+  const { removing, left } = useSecretsRemoveRunsStore((state) =>
+    secretsRemoveRunOf(state, signIn, environmentId),
+  );
+  const [ticked, setTicked] = useState(NONE_TICKED);
   const [removable, setRemovable] = useState<
     ReadonlyMap<string, SecretToRemove>
   >(() => new Map());
-  const [removing, setRemoving] = useState(NONE_REMOVING);
   const [confirming, setConfirming] = useState<SecretsRemoval | null>(null);
-  const offered = max !== null;
+  const offered = mayEdit && max !== null;
+  const listed = useMemo(
+    () =>
+      secrets === null ? null : new Set(secrets.map((each) => each.secretId)),
+    [secrets],
+  );
   if (!offered) {
-    if (selected.size > 0) setSelected(NONE_SELECTED);
+    if (ticked.size > 0) setTicked(NONE_TICKED);
     if (confirming !== null) setConfirming(null);
-  } else if (secrets !== null) {
-    const listed = keepSelected(selected, (secretId) =>
-      secrets.some((secret) => secret.secretId === secretId),
-    );
-    if (listed !== selected) setSelected(listed);
+  } else if (listed !== null) {
+    const kept = keepTicked(ticked, (secretId) => listed.has(secretId));
+    if (kept !== ticked) setTicked(kept);
   }
-  const offeredNow = useLiveFlag(offered);
-  const write = useWriteSlot<"remove">();
-  const remove = useSecretsRemove();
-  // The selection's life: a Remove that settles after it ended selects nothing.
-  const life = useRef(0);
+  // Keeps only the left secrets `keep` keeps, and says whether it dropped any.
+  const keepLeft = useCallback(
+    (keep: (secretId: string) => boolean): boolean => {
+      if (environmentId === null) return false;
+      const store = useSecretsRemoveRunsStore;
+      const leftNow = () =>
+        secretsRemoveRunOf(store.getState(), signIn, environmentId).left;
+      const before = leftNow();
+      store.getState().keepLeft(signIn, environmentId, keep);
+      return leftNow() !== before;
+    },
+    [signIn, environmentId],
+  );
+  // The open page speaks for the environment's run, and ends what it left as
+  // it ends the selection.
   useLayoutEffect(() => {
-    if (!offered) return;
-    return () => {
-      life.current += 1;
-    };
-  }, [offered]);
+    if (environmentId === null) return;
+    const runs = useSecretsRemoveRunsStore.getState();
+    runs.setMayEdit(signIn, environmentId, mayEdit);
+    if (!offered) runs.endSelection(signIn, environmentId);
+  }, [signIn, environmentId, mayEdit, offered]);
+  useLayoutEffect(() => {
+    if (listed !== null) keepLeft((secretId) => listed.has(secretId));
+  }, [keepLeft, listed, left]);
+  const offeredNow = useLiveFlag(offered);
+  const remove = useSecretsRemove();
 
+  const selected = useMemo<SelectedSecrets>(() => {
+    const leftHere = offered
+      ? [...left].filter(([secretId]) => listed?.has(secretId) === true)
+      : [];
+    return new Map([
+      ...[...ticked].map((secretId) => [secretId, null] as const),
+      ...leftHere,
+    ]);
+  }, [offered, listed, ticked, left]);
   const chosen = (secrets ?? []).flatMap(({ secretId }) => {
     const target = removable.get(secretId);
     return target !== undefined && selected.has(secretId) ? [target] : [];
   });
 
-  const toggle = useCallback((secretId: string): void => {
-    setSelected((prior) =>
-      prior.has(secretId)
-        ? keepSelected(prior, (id) => id !== secretId)
-        : new Map(prior).set(secretId, null),
-    );
-  }, []);
+  const clear = useCallback((): void => {
+    setTicked(NONE_TICKED);
+    keepLeft(() => false);
+  }, [keepLeft]);
+  const toggle = useCallback(
+    (secretId: string): void => {
+      if (keepLeft((id) => id !== secretId)) return;
+      setTicked((prior) =>
+        prior.has(secretId)
+          ? keepTicked(prior, (id) => id !== secretId)
+          : new Set(prior).add(secretId),
+      );
+    },
+    [keepLeft],
+  );
   const toggleAll = useCallback((): void => {
-    setSelected((prior) => {
-      const missing = [...removable.keys()].filter((id) => !prior.has(id));
-      if (missing.length === 0) return NONE_SELECTED;
-      return new Map([...prior, ...missing.map((id) => [id, null] as const)]);
-    });
-  }, [removable]);
-  const dismissLine = useCallback((secretId: string): void => {
-    setSelected((prior) =>
-      (prior.get(secretId) ?? null) === null
-        ? prior
-        : new Map(prior).set(secretId, null),
+    const missing = [...removable.keys()].filter(
+      (id) => !ticked.has(id) && !left.has(id),
     );
-  }, []);
+    if (missing.length === 0) clear();
+    else setTicked((prior) => new Set([...prior, ...missing]));
+  }, [removable, ticked, left, clear]);
+  const dismissLine = useCallback(
+    (secretId: string): void => {
+      if (!keepLeft((id) => id !== secretId)) return;
+      setTicked((prior) => new Set(prior).add(secretId));
+    },
+    [keepLeft],
+  );
   const onRemovableChange = useCallback(
     (secretId: string, target: SecretToRemove | null): void => {
       setRemovable((prior) => {
@@ -151,32 +182,10 @@ export function useSecretsSelection(props: {
   );
 
   const confirm = (): void => {
-    if (confirming === null) return;
-    const release = offeredNow() ? write.take("remove") : null;
-    if (release === null) return;
+    if (confirming === null || !offeredNow() || !remove(confirming)) return;
     const ids = new Set(confirming.secrets.map(({ secretId }) => secretId));
-    const sentIn = life.current;
     setConfirming(null);
-    setRemoving(ids);
-    setSelected((prior) => keepSelected(prior, (id) => !ids.has(id)));
-    void remove
-      .mutateAsync(confirming)
-      .catch(
-        (error: Error): SecretsRemoveLines =>
-          new Map(
-            confirming.secrets.map(({ secretId, name }) => [
-              secretId,
-              secretRemoveErrorLine(error, name),
-            ]),
-          ),
-      )
-      .then((lines) => {
-        setRemoving(NONE_REMOVING);
-        release();
-        if (life.current === sentIn) {
-          setSelected((prior) => withLeft(prior, lines));
-        }
-      });
+    setTicked((prior) => keepTicked(prior, (id) => !ids.has(id)));
   };
 
   return {
@@ -188,7 +197,7 @@ export function useSecretsSelection(props: {
     confirming,
     toggle,
     toggleAll,
-    clear: () => setSelected(NONE_SELECTED),
+    clear,
     dismissLine,
     onRemovableChange,
     ask: () => {

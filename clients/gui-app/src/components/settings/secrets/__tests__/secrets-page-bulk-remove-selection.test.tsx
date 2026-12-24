@@ -64,6 +64,10 @@ import {
   openRowMenuAction,
 } from "@/components/settings/secrets/__tests__/secret-row-test-support";
 
+/** Whether a held Enter's repeat still presses `control`. */
+const repeatsEnter = (control: HTMLElement): boolean =>
+  fireEvent.keyDown(control, { key: "Enter", code: "Enter", repeat: true });
+
 const boxes = (): HTMLElement[] =>
   screen.queryAllByRole("checkbox", { name: /^Select / });
 
@@ -516,7 +520,7 @@ describe("the selection from the keyboard", () => {
     });
   });
 
-  it("moves focus to Select all after Clear", async () => {
+  it("moves focus to Select all after Clear, where Enter still held selects nothing", async () => {
     const user = userEvent.setup();
     await mountBulk({
       secrets: [STRIPE, OTHER],
@@ -524,11 +528,65 @@ describe("the selection from the keyboard", () => {
       roleStore: undefined,
     });
     await tick(user, "STRIPE_KEY");
+    screen.getByRole("button", { name: "Clear" }).focus();
 
-    await user.click(screen.getByRole("button", { name: "Clear" }));
-
+    await user.keyboard("{Enter>}");
     await waitFor(() => {
       expect(document.activeElement).toBe(selectAll());
     });
+    expect(repeatsEnter(selectAll())).toBe(false);
+    await user.keyboard("{/Enter}");
+    expect(selectedLine()).toBeNull();
+
+    await user.keyboard("{Enter}");
+    expect(selectedLine()).toBe("2 selected");
   });
+
+  it.each([
+    {
+      control: "Select all, a key left",
+      secrets: [STRIPE, OTHER],
+      focused: () => selectAll(),
+    },
+    {
+      control: "Add secret, no key left",
+      secrets: [STRIPE],
+      focused: () => screen.getByTestId("secrets-add"),
+    },
+  ])(
+    "does nothing more with Enter held from the confirmation to $control",
+    async (options) => {
+      const user = userEvent.setup();
+      const { harness, state } = await mountBulk({
+        secrets: options.secrets,
+        max: 100,
+        roleStore: undefined,
+      });
+      // A key still being cleaned up keeps the emptied list from opening Add.
+      state.removed = [
+        removedKey(SECRET_REMOVED_ID, "OLD_KEY", [
+          host("dev-box", "requested", false),
+        ]),
+      ];
+      await act(() => pollList(harness));
+      await tick(user, "STRIPE_KEY");
+      await openConfirmation(user);
+      confirmButton().focus();
+
+      await user.keyboard("{Enter>}");
+      await waitFor(() => {
+        expect(liveNames()).not.toContain("STRIPE_KEY");
+      });
+      await settled(harness);
+      await waitFor(() => {
+        expect(document.activeElement).toBe(options.focused());
+      });
+      expect(repeatsEnter(options.focused())).toBe(false);
+      await user.keyboard("{/Enter}");
+
+      expect(selectedLine()).toBeNull();
+      expect(screen.queryByTestId("secrets-inline-add")).toBeNull();
+      expect(state.removeBodies).toHaveLength(1);
+    },
+  );
 });

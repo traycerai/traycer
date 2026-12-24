@@ -46,6 +46,7 @@ import {
   useInlineSecretReplace,
   type InlineReplaceAnswer,
 } from "@/components/settings/secrets/use-inline-secret-replace";
+import { ignoreHeldEnter } from "@/components/settings/secrets/use-secret-value-draft";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -250,6 +251,7 @@ function AddSecretButton({
       variant="default"
       className="self-start"
       onClick={props.onClick}
+      onKeyDown={ignoreHeldEnter}
       data-testid="secrets-add"
     >
       <Plus className="size-3.5" aria-hidden />
@@ -367,7 +369,8 @@ export function EnvironmentSecretsPage(props: {
   const selection = useSecretsSelection({
     client: props.client,
     secrets: props.secrets,
-    max: props.readOnly ? null : props.bulkRemoveMax,
+    mayEdit: !props.readOnly,
+    max: props.bulkRemoveMax,
   });
   useHideSecretsHeaderDetails();
 
@@ -428,6 +431,7 @@ export function EnvironmentSecretsPage(props: {
                 selectedCount={selectedCount}
                 disabled={false}
                 testId="secrets-select-all"
+                onKeyDown={ignoreHeldEnter}
                 onToggle={toggleAll}
               />
             </div>
