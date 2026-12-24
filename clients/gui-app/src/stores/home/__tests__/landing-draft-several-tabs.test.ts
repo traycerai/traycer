@@ -12,6 +12,7 @@ import { listDraftInventory } from "@/lib/drafts/draft-inventory";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   isOpenLandingDraft,
+  landingDraftRememberSynced,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
@@ -21,9 +22,14 @@ import {
 } from "@/lib/tab-sync/tab-sync-coordinator";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { useTabsStore } from "@/stores/tabs/store";
+import { isRecord } from "@/lib/editor/prosemirror-json";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { resumableLandingDraftId } from "@/stores/home/landing-draft-store";
 
 const ACCOUNT = "several-tabs-account";
 const OTHER_HOST = "several-tabs-other-host";
+const THIRD_HOST = "several-tabs-third-host";
+const FOURTH_HOST = "several-tabs-fourth-host";
 
 function text(value: string): JsonContent {
   return {
@@ -41,10 +47,6 @@ function emptyLandingDocument(id: string, revision: number) {
       content: EMPTY_LANDING_DRAFT_CONTENT,
     },
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 async function landDrafts(ids: readonly string[]): Promise<void> {
@@ -97,7 +99,14 @@ function tabIds(): string[] {
     .sort();
 }
 
+function activeDraftId(): string | null {
+  const state = useTabsStore.getState();
+  const item = state.items.find(({ id }) => id === state.activeItemId);
+  return item?.kind === "tab" && item.ref.kind === "draft" ? item.ref.id : null;
+}
+
 async function reloadBrowserState(): Promise<void> {
+  resetDraftMirrorCoordinatorForTests();
   const savedStorage = Array.from(
     { length: window.localStorage.length },
     (_, index) => {
@@ -128,13 +137,16 @@ beforeEach(async () => {
     contextMetadata: { userId: ACCOUNT, username: ACCOUNT },
   });
   __resetTabSyncCoordinatorForTesting();
-  installTabSyncCoordinator({ readyPromise: Promise.resolve() });
-  await Promise.resolve();
-  await Promise.resolve();
+  const reconciliationReady = Promise.resolve();
+  installTabSyncCoordinator({ readyPromise: reconciliationReady });
+  // The coordinator waits on the same promise and asked first, so it is ready
+  // once this resolves.
+  await reconciliationReady;
 });
 
 afterEach(() => {
   setMobileApp(false);
+  resetDraftMirrorCoordinatorForTests();
   __resetTabSyncCoordinatorForTesting();
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -314,30 +326,483 @@ describe("several landing draft tabs", () => {
   it.each([
     { label: "desktop", mobile: false },
     { label: "phone", mobile: true },
-  ])(
-    "a successor takes over an open draft's tab on $label",
-    async ({ mobile }) => {
-      setMobileApp(mobile);
-      await landDrafts(["ancestor"]);
-      openByHand("ancestor");
+  ])("a clean replacement takes over the tab on $label", async ({ mobile }) => {
+    setMobileApp(mobile);
+    await landDrafts(["ancestor"]);
+    openByHand("ancestor");
+    const successor = {
+      ...landingDocument("successor", 2, "successor synced text"),
+      supersedes: "ancestor",
+    };
+    await listDraftsOnHost([successor], ["ancestor"], OTHER_HOST);
+
+    expect(openIds()).toEqual(["successor"]);
+    expect(tabIds()).toEqual(["successor"]);
+    expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual([
+      "successor",
+    ]);
+    expect(useLandingDraftStore.getState().drafts[0]?.content).toEqual(
+      text("successor synced text"),
+    );
+  });
+
+  it("keeps dirty background words and the front tab when its replacement arrives", async () => {
+    await landDrafts(["ancestor"]);
+    openByHand("ancestor");
+    useLandingDraftStore
+      .getState()
+      .setDraftContent("ancestor", text("local unsent words"), null);
+    const dirtyAncestor = useLandingDraftStore
+      .getState()
+      .drafts.find(({ id }) => id === "ancestor");
+    expect(dirtyAncestor?.generation).toBeGreaterThan(
+      dirtyAncestor?.syncedGeneration ?? -1,
+    );
+    openByHand("front");
+    const successor = {
+      ...landingDocument("successor", 2, "remote replacement words"),
+      supersedes: "ancestor",
+    };
+    await listDraftsOnHost([successor], ["ancestor"], OTHER_HOST);
+
+    expect(tabIds()).toEqual(["ancestor", "front"]);
+    expect(openIds()).toEqual(["ancestor", "front"]);
+    expect(activeDraftId()).toBe("front");
+    expect(
+      useLandingDraftStore.getState().drafts.find(({ id }) => id === "ancestor")
+        ?.content,
+    ).toEqual(text("local unsent words"));
+    expect(tabIds()).not.toContain("successor");
+    expect(
       useLandingDraftStore
         .getState()
-        .setDraftContent("ancestor", text("ancestor typed text"), null);
-      const successor = {
-        ...landingDocument("successor", 2, "successor synced text"),
-        supersedes: "ancestor",
-      };
-      await listDraftsOnHost([successor], ["ancestor"], OTHER_HOST);
+        .drafts.find(({ id }) => id === "successor")?.content,
+    ).toEqual(text("remote replacement words"));
+    expect(
+      listDraftInventory({
+        scope: { surface: "landing", activeDraftId: "front" },
+        filter: "current",
+        landing: useLandingDraftStore.getState().drafts,
+        composer: {},
+        newChat: {},
+        openChatDraftKeys: new Set(),
+        liveSessionHostIds: new Set(),
+      }).map(({ id }) => id),
+    ).toEqual(expect.arrayContaining(["ancestor", "successor"]));
+  });
 
-      expect(openIds()).toEqual(["successor"]);
-      expect(tabIds()).toEqual(["successor"]);
+  it.each([
+    { label: "desktop", mobile: false },
+    { label: "phone", mobile: true },
+  ])("keeps dirty front words on $label when replaced", async ({ mobile }) => {
+    setMobileApp(mobile);
+    await landDrafts(["ancestor"]);
+    openByHand("ancestor");
+    useLandingDraftStore
+      .getState()
+      .setDraftContent("ancestor", text("front local words"), null);
+    await listDraftsOnHost(
+      [
+        {
+          ...landingDocument("successor", 2, "remote replacement words"),
+          supersedes: "ancestor",
+        },
+      ],
+      ["ancestor"],
+      OTHER_HOST,
+    );
+
+    expect(tabIds()).toEqual(["ancestor"]);
+    expect(openIds()).toEqual(["ancestor"]);
+    expect(useLandingDraftStore.getState().activeDraftId).toBe("ancestor");
+    if (mobile) expect(resumableLandingDraftId()).toBe("ancestor");
+    expect(
+      useLandingDraftStore.getState().drafts.find(({ id }) => id === "ancestor")
+        ?.content,
+    ).toEqual(text("front local words"));
+    expect(tabIds()).not.toContain("successor");
+  });
+
+  it("keeps a pending editor write when its replacement arrives", async () => {
+    await landDrafts(["ancestor"]);
+    openByHand("ancestor");
+    const runtime = draftRuntimeRegistry.getOrHydrate("ancestor");
+    if (runtime === null) throw new Error("expected the draft runtime");
+    runtime.setSnapshot(text("pending editor words"), null);
+    expect(
+      useLandingDraftStore.getState().drafts.find(({ id }) => id === "ancestor")
+        ?.content,
+    ).not.toEqual(text("pending editor words"));
+    await listDraftsOnHost(
+      [
+        {
+          ...landingDocument("successor", 2, "remote replacement words"),
+          supersedes: "ancestor",
+        },
+      ],
+      ["ancestor"],
+      OTHER_HOST,
+    );
+
+    expect(tabIds()).toEqual(["ancestor"]);
+    expect(
+      useLandingDraftStore.getState().drafts.find(({ id }) => id === "ancestor")
+        ?.content,
+    ).toEqual(text("pending editor words"));
+  });
+
+  it("does not create a duplicate when a dirty draft and replacement have identical content", async () => {
+    await landDrafts(["ancestor"]);
+    openByHand("ancestor");
+    const matchingContent = text("same words in both drafts");
+    const sameWorkspace = {
+      folders: ["/project"],
+      folderInfoByPath: {},
+      primaryPath: "/project",
+    };
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.map((draft) =>
+        draft.id === "ancestor"
+          ? { ...draft, workspace: sameWorkspace }
+          : draft,
+      ),
+    }));
+    useLandingDraftStore
+      .getState()
+      .setDraftContent("ancestor", matchingContent, null);
+    await listDraftsOnHost(
+      [
+        {
+          ...landingDocument("successor", 2, "same words in both drafts"),
+          supersedes: "ancestor",
+          workspace: sameWorkspace,
+        },
+      ],
+      ["ancestor"],
+      OTHER_HOST,
+    );
+
+    expect(tabIds()).toEqual(["successor"]);
+    expect(openIds()).toEqual(["successor"]);
+    expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual([
+      "successor",
+    ]);
+  });
+
+  it("keeps a dirty predecessor through repeated replacement listings before and after its ack", async () => {
+    await landDrafts(["ancestor"]);
+    openByHand("ancestor");
+    useLandingDraftStore
+      .getState()
+      .setDraftContent("ancestor", text("unsent predecessor words"), null);
+    openByHand("front");
+    const replacement = (revision: number) => ({
+      ...landingDocument(
+        "successor",
+        revision,
+        `remote text ${String(revision)}`,
+      ),
+      supersedes: "ancestor",
+    });
+    const ancestor = useLandingDraftStore
+      .getState()
+      .drafts.find(({ id }) => id === "ancestor");
+    if (ancestor === undefined) throw new Error("expected the predecessor row");
+
+    await listDraftsOnHost([replacement(2)], ["ancestor"], OTHER_HOST);
+    expect(tabIds()).toEqual(["ancestor", "front"]);
+    await listDraftsOnHost([replacement(3)], [], THIRD_HOST);
+    expect(tabIds()).toEqual(["ancestor", "front"]);
+    landingDraftRememberSynced(
+      "ancestor",
+      3,
+      ancestor.generation,
+      OWNER_HOST_ID,
+    );
+    await listDraftsOnHost([replacement(4)], [], FOURTH_HOST);
+
+    expect(tabIds()).toEqual(["ancestor", "front"]);
+    expect(activeDraftId()).toBe("front");
+    expect(
+      useLandingDraftStore.getState().drafts.find(({ id }) => id === "ancestor")
+        ?.content,
+    ).toEqual(text("unsent predecessor words"));
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === "successor")?.content,
+    ).toEqual(text("remote text 4"));
+  });
+
+  const closedReplacementCases = [
+    {
+      label: "delete then replacement",
+      deleteFirst: true,
+      reloadAfterClose: false,
+      reloadBetween: false,
+    },
+    {
+      label: "replacement then delete",
+      deleteFirst: false,
+      reloadAfterClose: false,
+      reloadBetween: false,
+    },
+    {
+      label: "reload after close",
+      deleteFirst: true,
+      reloadAfterClose: true,
+      reloadBetween: false,
+    },
+    {
+      label: "reload between delete and replacement",
+      deleteFirst: true,
+      reloadAfterClose: false,
+      reloadBetween: true,
+    },
+  ];
+  const closedReplacementRuns = closedReplacementCases.flatMap((scenario) =>
+    [false, true].flatMap((mobile) =>
+      [false, true].map((replica) => ({
+        ...scenario,
+        mobile,
+        replica,
+        sourceLabel: replica ? "replica" : "own",
+      })),
+    ),
+  );
+
+  it.each(closedReplacementRuns)(
+    "does not reopen a closed $sourceLabel draft on $label (phone: $mobile)",
+    async (scenario) => {
+      setMobileApp(scenario.mobile);
+      const listedAncestor = landingDocument(
+        "closed-ancestor",
+        1,
+        "closed typed text",
+      );
+      const ancestor = scenario.replica
+        ? {
+            ...listedAncestor,
+            origin: "replica" as const,
+            ownerHostId: OTHER_HOST,
+            adoption: { state: "adopted" as const, hostId: OTHER_HOST },
+          }
+        : listedAncestor;
+      await listDraftsOnHost([ancestor], [], OWNER_HOST_ID);
+      openByHand("closed-ancestor");
+      useLandingDraftStore
+        .getState()
+        .setDraftContent("closed-ancestor", text("closed typed text"), null);
+      useLandingDraftStore.getState().closeDraft("closed-ancestor");
+      if (scenario.reloadAfterClose) await reloadBrowserState();
+      const successor = {
+        ...landingDocument("closed-successor", 2, "replacement text"),
+        supersedes: "closed-ancestor",
+      };
+      if (scenario.deleteFirst) {
+        await listDraftsOnHost([], ["closed-ancestor"], OTHER_HOST);
+        if (scenario.reloadBetween) await reloadBrowserState();
+        await listDraftsOnHost([successor], [], THIRD_HOST);
+      } else {
+        await listDraftsOnHost([successor], ["closed-ancestor"], OTHER_HOST);
+      }
+
+      expect(tabIds()).toEqual([]);
+      expect(openIds()).toEqual([]);
       expect(
         useLandingDraftStore
           .getState()
-          .drafts.find(({ id }) => id === "successor")?.content,
-      ).toEqual(text("successor synced text"));
+          .drafts.find(({ id }) => id === "closed-successor")?.content,
+      ).toEqual(text("replacement text"));
+      expect(
+        listDraftInventory({
+          scope: { surface: "landing", activeDraftId: null },
+          filter: "current",
+          landing: useLandingDraftStore.getState().drafts,
+          composer: {},
+          newChat: {},
+          openChatDraftKeys: new Set(),
+          liveSessionHostIds: new Set(),
+        }).map(({ id }) => id),
+      ).toContain("closed-successor");
     },
   );
+
+  const openReplacementRuns = [
+    { label: "delete then replacement", deleteFirst: true },
+    { label: "replacement then delete", deleteFirst: false },
+  ].flatMap((delivery) =>
+    [false, true].flatMap((mobile) =>
+      [false, true].map((replica) => ({
+        ...delivery,
+        mobile,
+        replica,
+        sourceLabel: replica ? "replica" : "own",
+      })),
+    ),
+  );
+  it.each(openReplacementRuns)(
+    "hands an open clean $sourceLabel predecessor's tab over on $label (phone: $mobile)",
+    async ({ deleteFirst, mobile, replica }) => {
+      setMobileApp(mobile);
+      const listedAncestor = landingDocument(
+        "open-ancestor",
+        1,
+        "ancestor text",
+      );
+      const ancestor = replica
+        ? {
+            ...listedAncestor,
+            origin: "replica" as const,
+            ownerHostId: OTHER_HOST,
+            adoption: { state: "adopted" as const, hostId: OTHER_HOST },
+          }
+        : listedAncestor;
+      await listDraftsOnHost([ancestor], [], OWNER_HOST_ID);
+      openByHand("open-ancestor");
+      const successor = {
+        ...landingDocument("open-successor", 2, "replacement text"),
+        supersedes: "open-ancestor",
+      };
+      if (deleteFirst) {
+        await listDraftsOnHost([], ["open-ancestor"], OTHER_HOST);
+        await listDraftsOnHost([successor], [], THIRD_HOST);
+      } else {
+        await listDraftsOnHost([successor], ["open-ancestor"], OTHER_HOST);
+      }
+
+      expect(tabIds()).toEqual(["open-successor"]);
+      expect(openIds()).toEqual(["open-successor"]);
+    },
+  );
+
+  it.each([
+    { label: "desktop background", mobile: false, openFront: true },
+    { label: "phone front", mobile: true, openFront: false },
+  ])(
+    "preserves local words when delete arrives before replacement on $label",
+    async ({ mobile, openFront }) => {
+      setMobileApp(mobile);
+      await landDrafts(["delete-first-ancestor"]);
+      openByHand("delete-first-ancestor");
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(
+          "delete-first-ancestor",
+          text("local words survive"),
+          null,
+        );
+      if (openFront) openByHand("other-front");
+      await listDraftsOnHost([], ["delete-first-ancestor"], OTHER_HOST);
+      await listDraftsOnHost(
+        [
+          {
+            ...landingDocument("delete-first-successor", 2, "remote words"),
+            supersedes: "delete-first-ancestor",
+          },
+        ],
+        [],
+        THIRD_HOST,
+      );
+
+      expect(tabIds()).toEqual(
+        openFront
+          ? ["delete-first-ancestor", "other-front"]
+          : ["delete-first-ancestor"],
+      );
+      expect(openIds()).toContain("delete-first-ancestor");
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === "delete-first-ancestor")?.content,
+      ).toEqual(text("local words survive"));
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === "delete-first-successor")?.content,
+      ).toEqual(text("remote words"));
+      expect(tabIds()).not.toContain("delete-first-successor");
+    },
+  );
+
+  it.each(
+    [
+      { label: "desktop", mobile: false },
+      { label: "phone", mobile: true },
+    ].flatMap((device) =>
+      [false, true].map((replica) => ({
+        ...device,
+        replica,
+        sourceLabel: replica ? "replica" : "own",
+      })),
+    ),
+  )(
+    "hands an open tab over after an absent-row listing on $label ($sourceLabel)",
+    async ({ mobile, replica }) => {
+      setMobileApp(mobile);
+      const listedAncestor = landingDocument(
+        "absent-ancestor",
+        1,
+        "ancestor text",
+      );
+      const ancestor = replica
+        ? {
+            ...listedAncestor,
+            origin: "replica" as const,
+            ownerHostId: OTHER_HOST,
+            adoption: { state: "adopted" as const, hostId: OTHER_HOST },
+          }
+        : listedAncestor;
+      await listDraftsOnHost([ancestor], [], OWNER_HOST_ID);
+      openByHand("absent-ancestor");
+      resetDraftMirrorCoordinatorForTests();
+      await listDraftsOnHost([], [], OWNER_HOST_ID);
+      await listDraftsOnHost(
+        [
+          {
+            ...landingDocument("absent-successor", 2, "replacement text"),
+            supersedes: "absent-ancestor",
+          },
+        ],
+        [],
+        THIRD_HOST,
+      );
+
+      expect(tabIds()).toEqual(["absent-successor"]);
+      expect(openIds()).toEqual(["absent-successor"]);
+    },
+  );
+
+  it("does not transfer an open tab across a restart after its predecessor is deleted", async () => {
+    await landDrafts(["restart-ancestor"]);
+    openByHand("restart-ancestor");
+    await listDraftsOnHost([], ["restart-ancestor"], OTHER_HOST);
+    await reloadBrowserState();
+    await listDraftsOnHost(
+      [
+        {
+          ...landingDocument("restart-successor", 2, "restart replacement"),
+          supersedes: "restart-ancestor",
+        },
+      ],
+      [],
+      THIRD_HOST,
+    );
+
+    expect(tabIds()).toEqual([]);
+    expect(openIds()).toEqual([]);
+    expect(
+      listDraftInventory({
+        scope: { surface: "landing", activeDraftId: null },
+        filter: "current",
+        landing: useLandingDraftStore.getState().drafts,
+        composer: {},
+        newChat: {},
+        openChatDraftKeys: new Set(),
+        liveSessionHostIds: new Set(),
+      }).map(({ id }) => id),
+    ).toContain("restart-successor");
+  });
 
   it("a successor of a draft that is not open here does not get a tab", async () => {
     await landDrafts(["closed-ancestor"]);

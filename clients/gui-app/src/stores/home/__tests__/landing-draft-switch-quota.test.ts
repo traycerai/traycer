@@ -230,6 +230,35 @@ it("keeps a pre-update shared draft across a quota-full sign-in and zero-edit sw
   expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBeNull();
 });
 
+it("keeps an unowned shared draft with the account that first saw it while copying is refused", () => {
+  seedSharedDraft("draft-unowned", "pre-update unowned text");
+
+  failAllStorageWrites();
+  bindOwner(OWNER_A);
+  expect(draftContent("draft-unowned")).toEqual(
+    typed("pre-update unowned text"),
+  );
+  expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).not.toBeNull();
+  expect(savedLandingDraftIds(landingDraftKey(OWNER_A))).toEqual([]);
+
+  bindOwner(OWNER_B);
+  expect(useLandingDraftStore.getState().drafts).toEqual([]);
+
+  vi.restoreAllMocks();
+  bindOwner(null);
+  bindOwner(OWNER_B);
+  expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  bindOwner(OWNER_A);
+
+  expect(draftContent("draft-unowned")).toEqual(
+    typed("pre-update unowned text"),
+  );
+  expect(savedLandingDraftIds(landingDraftKey(OWNER_A))).toEqual([
+    "draft-unowned",
+  ]);
+  expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBeNull();
+});
+
 it("keeps both a pre-update shared draft and an edit typed while full across switch and recovery", () => {
   const ownerA = "quota-adopt-edit-a";
   const ownerB = "quota-adopt-edit-b";

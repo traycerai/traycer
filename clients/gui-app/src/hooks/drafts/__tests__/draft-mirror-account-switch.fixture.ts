@@ -467,9 +467,9 @@ export async function openWindow(
     __resetTabSyncCoordinatorForTesting();
     const readyPromise = Promise.resolve();
     installTabSyncCoordinator({ readyPromise });
+    // The coordinator waits on the same promise and asked first, so it is
+    // ready once this resolves.
     await readyPromise;
-    await Promise.resolve();
-    await Promise.resolve();
   };
   const chip = () =>
     listDraftInventory({

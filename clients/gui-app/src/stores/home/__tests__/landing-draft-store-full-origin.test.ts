@@ -24,6 +24,17 @@ function storedUnits(): number {
   return units;
 }
 
+async function coldStore() {
+  vi.resetModules();
+  const auth = await import("@/stores/auth/auth-store");
+  auth.useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId: BROWSER_OWNER, userName: BROWSER_OWNER, email: "" },
+    contextMetadata: { userId: BROWSER_OWNER, username: BROWSER_OWNER },
+  });
+  return import("@/stores/home/landing-draft-store");
+}
+
 beforeEach(async () => {
   window.localStorage.clear();
   vi.resetModules();
@@ -95,9 +106,230 @@ describe("the landing draft store on a full origin", () => {
     expect(drafts.map(({ id }) => id).sort()).toEqual(
       rows.map(({ id }) => id).sort(),
     );
-    expect(drafts.filter(cold.isOpenLandingDraft)).toHaveLength(8);
+    expect(drafts.filter(cold.isOpenLandingDraft)).toHaveLength(1);
     for (const draft of drafts) {
       expect(draft.content).toEqual(rows[Number(draft.id.slice(-1))].content);
     }
+  });
+
+  it("keeps 300 shared typed rows readable when the account copy barely fits", async () => {
+    const seed = await import("@/stores/home/landing-draft-store");
+    const rows = Array.from({ length: 300 }, (_, index) => ({
+      id: `legacy-${String(index)}`,
+      content: text(`legacy text ${String(index)}`),
+      selection: null,
+      lastTouchedAt: index,
+      settings: null,
+      workspace: seed.emptyLandingDraftWorkspaceSnapshot(),
+      ...seed.freshLandingMirrorState(),
+      adoption: { state: "unadopted" as const },
+      hostRevision: 0,
+      generation: 0,
+      syncedGeneration: 0,
+      ownerHostId: null,
+      origin: null,
+      supersedes: null,
+      publication: null,
+      closed: false,
+    }));
+    const shared = JSON.stringify({
+      state: {
+        drafts: rows,
+        omittedDrafts: [],
+        activeDraftId: null,
+        resumeDraftId: null,
+      },
+      version: seed.useLandingDraftStore.persist.getOptions().version,
+    });
+    window.localStorage.setItem(seed.LANDING_DRAFT_PERSIST_KEY, shared);
+    const spareAfterCopy = 1_500;
+    const fill =
+      QUOTA -
+      storedUnits() -
+      FILLER_KEY.length -
+      shared.length -
+      spareAfterCopy;
+    window.localStorage.setItem(FILLER_KEY, "x".repeat(fill));
+    expect(QUOTA - storedUnits()).toBe(shared.length + spareAfterCopy);
+
+    vi.resetModules();
+    const coldAuth = await import("@/stores/auth/auth-store");
+    coldAuth.useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: BROWSER_OWNER, userName: BROWSER_OWNER, email: "" },
+      contextMetadata: { userId: BROWSER_OWNER, username: BROWSER_OWNER },
+    });
+    const cold = await import("@/stores/home/landing-draft-store");
+    const drafts = cold.useLandingDraftStore.getState().drafts;
+    expect(drafts).toHaveLength(300);
+    expect(drafts.filter(cold.isOpenLandingDraft)).toHaveLength(1);
+    expect(drafts.find(({ id }) => id === "legacy-299")?.content).toEqual(
+      text("legacy text 299"),
+    );
+    expect(
+      window.localStorage.getItem(seed.LANDING_DRAFT_PERSIST_KEY),
+    ).toBeNull();
+    expect(
+      window.localStorage.getItem(landingDraftKey(BROWSER_OWNER)),
+    ).not.toBeNull();
+
+    cold.useLandingDraftStore
+      .getState()
+      .setDraftContent("legacy-299", text("saved after adoption"), null);
+    const afterOrdinaryWrite = await coldStore();
+    expect(
+      afterOrdinaryWrite.useLandingDraftStore.getState().drafts,
+    ).toHaveLength(300);
+    expect(
+      afterOrdinaryWrite.useLandingDraftStore
+        .getState()
+        .drafts.filter(afterOrdinaryWrite.isOpenLandingDraft),
+    ).toHaveLength(1);
+    expect(
+      afterOrdinaryWrite.useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === "legacy-299")?.content,
+    ).toEqual(text("saved after adoption"));
+  });
+
+  it("keeps unreadable shared rows available through writes, reloads, close, delete, and later copy", async () => {
+    const seed = await import("@/stores/home/landing-draft-store");
+    const rows = Array.from({ length: 300 }, (_, index) => ({
+      id: `quota-legacy-${String(index)}`,
+      content: text(`quota legacy text ${String(index)}`),
+      selection: null,
+      lastTouchedAt: index,
+      settings: null,
+      workspace: seed.emptyLandingDraftWorkspaceSnapshot(),
+      ...seed.freshLandingMirrorState(),
+      adoption: { state: "unadopted" as const },
+      hostRevision: 0,
+      generation: 0,
+      syncedGeneration: 0,
+      ownerHostId: null,
+      origin: null,
+      supersedes: null,
+      publication: null,
+      closed: false,
+    }));
+    const originalShared = JSON.stringify({
+      state: {
+        drafts: rows,
+        omittedDrafts: [],
+        activeDraftId: null,
+        resumeDraftId: null,
+      },
+      version: seed.useLandingDraftStore.persist.getOptions().version,
+    });
+    const sharedKey = seed.LANDING_DRAFT_PERSIST_KEY;
+    const ownerKey = landingDraftKey(BROWSER_OWNER);
+    window.localStorage.setItem(sharedKey, originalShared);
+    const availableUnits = 20_000;
+    const fill = QUOTA - storedUnits() - FILLER_KEY.length - availableUnits;
+    window.localStorage.setItem(FILLER_KEY, "x".repeat(fill));
+    expect(QUOTA - storedUnits()).toBe(availableUnits);
+    expect(availableUnits).toBeLessThan(originalShared.length);
+
+    let cold = await coldStore();
+    expect(cold.useLandingDraftStore.getState().drafts).toHaveLength(300);
+    expect(
+      cold.useLandingDraftStore
+        .getState()
+        .drafts.filter(cold.isOpenLandingDraft),
+    ).toHaveLength(1);
+    expect(window.localStorage.getItem(sharedKey)).toBe(originalShared);
+    expect(window.localStorage.getItem(ownerKey)).toBeNull();
+    expect(window.localStorage.getItem(`${ownerKey}:device-only`)).toBeNull();
+
+    const newDraftId = cold.useLandingDraftStore.getState().createDraft(null);
+    expect(() =>
+      cold.useLandingDraftStore
+        .getState()
+        .setDraftContent(newDraftId, text("new typed draft"), null),
+    ).not.toThrow();
+    cold = await coldStore();
+    expect(cold.useLandingDraftStore.getState().drafts).toHaveLength(301);
+    expect(
+      cold.useLandingDraftStore
+        .getState()
+        .drafts.filter(cold.isOpenLandingDraft)
+        .map(({ id }) => id)
+        .sort(),
+    ).toEqual(["quota-legacy-299", newDraftId].sort());
+    expect(
+      cold.useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === newDraftId)?.content,
+    ).toEqual(text("new typed draft"));
+    expect(window.localStorage.getItem(sharedKey)).toBe(originalShared);
+
+    cold.useLandingDraftStore
+      .getState()
+      .setDraftContent("quota-legacy-42", text("edited legacy row"), null);
+    cold = await coldStore();
+    expect(
+      cold.useLandingDraftStore
+        .getState()
+        .drafts.filter(({ id }) => id === "quota-legacy-42"),
+    ).toHaveLength(1);
+    expect(
+      cold.useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === "quota-legacy-42")?.content,
+    ).toEqual(text("edited legacy row"));
+
+    const frontId = "quota-legacy-299";
+    cold.useLandingDraftStore.getState().closeDraft(frontId);
+    cold = await coldStore();
+    expect(
+      cold.useLandingDraftStore
+        .getState()
+        .drafts.filter(cold.isOpenLandingDraft),
+    ).toHaveLength(1);
+    expect(
+      cold.useLandingDraftStore
+        .getState()
+        .drafts.filter(cold.isOpenLandingDraft)
+        .map(({ id }) => id),
+    ).toEqual([newDraftId]);
+    expect(
+      cold.useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === frontId)?.closed,
+    ).toBe(true);
+
+    cold.useLandingDraftStore.getState().deleteDraft("quota-legacy-7");
+    cold = await coldStore();
+    expect(
+      cold.useLandingDraftStore
+        .getState()
+        .drafts.some(({ id }) => id === "quota-legacy-7"),
+    ).toBe(false);
+
+    window.localStorage.removeItem(FILLER_KEY);
+    cold = await coldStore();
+    expect(window.localStorage.getItem(sharedKey)).toBeNull();
+    expect(cold.useLandingDraftStore.getState().drafts).toHaveLength(300);
+    expect(
+      cold.useLandingDraftStore
+        .getState()
+        .drafts.filter(cold.isOpenLandingDraft),
+    ).toHaveLength(1);
+    expect(
+      cold.useLandingDraftStore
+        .getState()
+        .drafts.filter(cold.isOpenLandingDraft)
+        .map(({ id }) => id),
+    ).toEqual([newDraftId]);
+    expect(
+      cold.useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === newDraftId)?.content,
+    ).toEqual(text("new typed draft"));
+    expect(
+      cold.useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === frontId)?.closed,
+    ).toBe(true);
   });
 });

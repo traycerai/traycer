@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { setMobileApp } from "@/lib/mobile-app";
+import { draftTabModule } from "@/stores/tabs/kinds/draft";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import type { StripRow } from "../../tab-strip-rows";
@@ -181,8 +184,14 @@ describe("the Tasks list beside Settings, History and draft tabs", () => {
 });
 
 describe("typed New task titles in the Tasks list", () => {
-  function markedDraft(id: string, name: string): HeaderTab {
-    return { ...tab("draft", id), name };
+  function draftFromContent(id: string, content: JsonContent): HeaderTab {
+    useLandingDraftStore.getState().createDraftWithId(id, null);
+    useLandingDraftStore.getState().setDraftContent(id, content, null);
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find((row) => row.id === id);
+    if (draft === undefined) throw new Error("expected the draft row");
+    return draftTabModule.build(draft);
   }
 
   function titles(drafts: readonly HeaderTab[]): string[] {
@@ -216,10 +225,30 @@ describe("typed New task titles in the Tasks list", () => {
   }
 
   it("shows each typed desktop title, keeps the empty label, and uses the fixed phone label", () => {
+    useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
     const drafts = [
-      markedDraft("typed-one", "First prompt"),
-      markedDraft("typed-two", "Second prompt"),
-      markedDraft("empty", "New task"),
+      draftFromContent("typed-one", {
+        type: "doc",
+        content: [
+          { type: "paragraph" },
+          { type: "paragraph" },
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "First prompt" }],
+          },
+        ],
+      }),
+      draftFromContent("typed-two", {
+        type: "doc",
+        content: [
+          { type: "paragraph" },
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Second prompt" }],
+          },
+        ],
+      }),
+      draftFromContent("empty", { type: "doc", content: [] }),
     ];
     try {
       setMobileApp(false);
@@ -232,6 +261,48 @@ describe("typed New task titles in the Tasks list", () => {
       expect(titles([drafts[0]])).toEqual(["New task"]);
     } finally {
       setMobileApp(false);
+      useLandingDraftStore.setState(
+        useLandingDraftStore.getInitialState(),
+        true,
+      );
+    }
+  });
+
+  it("uses the first nonblank line and falls back for whitespace or image-only content", () => {
+    useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+    const longFirstLine =
+      "A first line that is intentionally longer than the visual tab width";
+    const drafts = [
+      draftFromContent("leading-blank", {
+        type: "doc",
+        content: [
+          { type: "paragraph" },
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: longFirstLine }],
+          },
+        ],
+      }),
+      draftFromContent("whitespace", {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: " \n  \n " }] },
+        ],
+      }),
+      draftFromContent("image-only", {
+        type: "doc",
+        content: [{ type: "image" }],
+      }),
+    ];
+    try {
+      setMobileApp(false);
+      expect(titles(drafts)).toEqual([longFirstLine, "New task", "New task"]);
+    } finally {
+      setMobileApp(false);
+      useLandingDraftStore.setState(
+        useLandingDraftStore.getInitialState(),
+        true,
+      );
     }
   });
 });

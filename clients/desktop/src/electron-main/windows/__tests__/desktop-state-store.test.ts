@@ -18,6 +18,7 @@ import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admiss
 import { newPendingIndexWriteId } from "../../desktop-state/pending-index-write";
 import { PerWindowState, type PerWindowStateChange } from "../per-window-state";
 import { DesktopStateStore } from "../desktop-state-store";
+import { isRecord } from "../../browser-view/guards";
 
 // Faults at the fs boundary. Everything not overridden passes through to the
 // real filesystem; the store's durable temp write opens its file with `open`.
@@ -2511,8 +2512,12 @@ describe("task tabs saved before account sections", () => {
 describe("the first 1.5.4 multi-draft desktop start", () => {
   const alice = credentialAccountHash("alice");
 
-  const landingRows = (prefix: string, activeId: string | null) => {
-    const landingDrafts = Array.from({ length: 5 }, (_, index) => ({
+  const landingRows = (
+    prefix: string,
+    activeId: string | null,
+    count: number,
+  ) => {
+    const landingDrafts = Array.from({ length: count }, (_, index) => ({
       ...draft(`${prefix}-${String(index)}`),
       content: {
         type: "doc",
@@ -2541,13 +2546,13 @@ describe("the first 1.5.4 multi-draft desktop start", () => {
             ...snapshotWithTab("front-tab", "Front"),
             epicTabs: [],
             activeTabId: null,
-            ...landingRows("front", "front-2"),
+            ...landingRows("front", "front-2", 5),
           },
           "window-newest": {
             ...snapshotWithTab("newest-tab", "Newest"),
             epicTabs: [],
             activeTabId: null,
-            ...landingRows("newest", null),
+            ...landingRows("newest", null, 5),
           },
         },
         [],
@@ -2560,6 +2565,56 @@ describe("the first 1.5.4 multi-draft desktop start", () => {
         ["window-front"]?.landingDrafts.map(({ id }) => id),
     ).toEqual(
       Array.from({ length: 5 }, (_, index) => `front-${String(index)}`),
+    );
+  }
+
+  async function seedLargeLegacyWindows(): Promise<void> {
+    const seed = new DesktopStateStore({ filePath, logger });
+    await seed.load();
+    await afterBatch(
+      seed.setWindowSnapshots(
+        { seed: snapshotWithTab("seed-tab", "Seed") },
+        [],
+        null,
+      ),
+    );
+    await seed.flush();
+    const saved: unknown = JSON.parse(await readFile(filePath, "utf8"));
+    if (!isRecord(saved)) throw new Error("expected the desktop state file");
+    const { severalDraftTabs: _severalDraftTabs, ...mainWritten } = saved;
+    const frontRows = landingRows("front", "front-127", 300);
+    const newestRows = landingRows("newest", null, 7);
+    await writeFile(
+      filePath,
+      JSON.stringify({
+        ...mainWritten,
+        windows: {},
+        landingByAccount: {
+          [alice]: {
+            windows: {
+              "window-front": {
+                tasks: {
+                  ...snapshotWithTab("front-tab", "Front"),
+                  epicTabs: [],
+                  activeTabId: null,
+                },
+                ...frontRows,
+                placements: [],
+              },
+              "window-newest": {
+                tasks: {
+                  ...snapshotWithTab("newest-tab", "Newest"),
+                  epicTabs: [],
+                  activeTabId: null,
+                },
+                ...newestRows,
+                placements: [],
+              },
+            },
+            lineage: {},
+          },
+        },
+      }),
     );
   }
 
@@ -2618,6 +2673,71 @@ describe("the first 1.5.4 multi-draft desktop start", () => {
       }
     } finally {
       stop();
+    }
+  });
+
+  it("folds 300 interrupted account-claim rows per window while keeping each front and all text", async () => {
+    await seedLargeLegacyWindows();
+    const mainFile: unknown = JSON.parse(await readFile(filePath, "utf8"));
+    expect(isRecord(mainFile) && "severalDraftTabs" in mainFile).toBe(false);
+    expect(isRecord(mainFile) ? mainFile.windows : undefined).toEqual({});
+    const first = await startAndClaim();
+    try {
+      for (const [windowId, frontId, prefix, count] of [
+        ["window-front", "front-127", "front", 300],
+        ["window-newest", "newest-6", "newest", 7],
+      ] as const) {
+        const rows = first.windows.get(windowId).landingDrafts;
+        expect(rows).toHaveLength(count);
+        expect(
+          rows
+            .filter((row) => row.closedOnThisDevice !== true)
+            .map(({ id }) => id),
+        ).toEqual([frontId]);
+        expect(rows.find(({ id }) => id === frontId)?.content).toEqual({
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                {
+                  type: "text",
+                  text: `${prefix} content ${frontId.slice(prefix.length + 1)}`,
+                },
+              ],
+            },
+          ],
+        });
+      }
+      await afterBatch(
+        first.windows.update("window-front", {
+          landingDraftEdits: ["front-1", "front-2"].map((draftId) => ({
+            kind: "set" as const,
+            draftId,
+            ownershipEpoch: null,
+            clearRevision: 0,
+            fields: { closedOnThisDevice: null },
+          })),
+        }),
+      );
+      await first.store.flush();
+    } finally {
+      first.stop();
+    }
+    const written: unknown = JSON.parse(await readFile(filePath, "utf8"));
+    expect(isRecord(written) && written.severalDraftTabs).toBe(true);
+
+    const reopened = await startAndClaim();
+    try {
+      expect(
+        reopened.windows
+          .get("window-front")
+          .landingDrafts.filter((row) => row.closedOnThisDevice !== true)
+          .map(({ id }) => id)
+          .sort(),
+      ).toEqual(["front-1", "front-127", "front-2"].sort());
+    } finally {
+      reopened.stop();
     }
   });
 
