@@ -1,4 +1,4 @@
-import "./team-provider-profiles-test-support";
+import { viewerFollowsSignIn } from "./team-provider-profiles-test-support";
 import {
   act,
   fireEvent,
@@ -50,6 +50,13 @@ const UNCONFIRMED = "Couldn't confirm this change was saved.";
 
 function isOn(element: HTMLElement): boolean {
   return element.getAttribute("aria-checked") === "true";
+}
+
+function isHeld(button: HTMLElement): boolean {
+  return (
+    button.hasAttribute("disabled") ||
+    button.getAttribute("aria-disabled") === "true"
+  );
 }
 
 function shown(name: string): boolean {
@@ -219,6 +226,36 @@ async function openTeamAccountsOnComputer(accounts: readonly Account[]) {
   });
   openProfileMenu(profileTriggerName("Work", false));
   return { harness, reads };
+}
+
+/**
+ * This account signs out and another of the same team signs in: the service
+ * first, so the page's reads for the new person find their sign-in.
+ */
+async function signInSecondAccount(harness: TeamPageHarness): Promise<void> {
+  const identity = { userId: "second-account", username: "second-account" };
+  await act(async () => {
+    await harness.auth.ingestProjectedSessionSnapshot({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      contextMetadata: null,
+      signedOutCause: null,
+    });
+    await harness.auth.ingestProjectedSessionSnapshot({
+      status: "signed-in",
+      token: "second-account-app-session",
+      profile: {
+        userId: identity.userId,
+        userName: "Second Account",
+        email: "second@example.invalid",
+        avatarUrl: null,
+      },
+      contextMetadata: identity,
+      signedOutCause: null,
+    });
+    useAuthStore.setState({ status: "signed-in", contextMetadata: identity });
+  });
 }
 
 /** Resolves once a record list read begins after this call. */
@@ -409,6 +446,60 @@ describe("a team's account switches", () => {
     expect(recordWrites()).toEqual([WORK_OFF]);
   });
 
+  it("shows another account the list's value and saves its own press, while the first one's save is out", async () => {
+    viewerFollowsSignIn();
+    const { harness } = await openTeamAccounts();
+    const first = holdNextRecordWrite();
+    press("Work");
+    await waitFor(() => expect(recordWrites()).toEqual([WORK_OFF]));
+
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await signInSecondAccount(harness);
+
+    await screen.findByRole("button", {
+      name: profileTriggerName("Work", false),
+    });
+    openProfileMenu(profileTriggerName("Work", false));
+    await waitFor(() => expect(shown("Work")).toBe(true));
+    // The list the service answers once it has this person's write.
+    teamProfileRecordHttpBoundary.list = recordList(false, true);
+    const reread = nextListRead();
+    press("Work");
+    expect(shown("Work")).toBe(false);
+    await waitFor(() => expect(recordWrites()).toEqual([WORK_OFF, WORK_OFF]));
+    await reread();
+    await settle(() => first.resolve(204));
+    expect(shown("Work")).toBe(false);
+    expect(recordWrites()).toEqual([WORK_OFF, WORK_OFF]);
+  });
+
+  it("holds the editor's color save while this account's switch is being saved", async () => {
+    await openTeamAccounts();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    const editor = await openProfileEditor();
+    fireEvent.click(
+      within(editor).getByRole("button", { name: "Use color #3b82f6" }),
+    );
+    const save = () =>
+      within(editor).getByRole("button", { name: "Save changes" });
+    expect(isHeld(save())).toBe(false);
+    const write = holdNextRecordWrite();
+
+    fireEvent.click(
+      within(editor).getByRole("switch", { name: "Allow agents to use Work" }),
+    );
+    await waitFor(() => expect(recordWrites()).toEqual([WORK_OFF]));
+    expect(isHeld(save())).toBe(true);
+    fireEvent.click(save());
+    expect(recordWrites()).toHaveLength(1);
+
+    teamProfileRecordHttpBoundary.list = recordList(false, true);
+    await settle(() => write.resolve(204));
+    await waitFor(() => expect(isHeld(save())).toBe(false));
+    fireEvent.click(save());
+    await waitFor(() => expect(recordWrites()).toHaveLength(2));
+  });
+
   it("keeps a saved row until a list read begun after the answer arrives", async () => {
     const { harness } = await openTeamAccounts();
     const older = deferTeamProfileRecordAnswer();
@@ -522,7 +613,7 @@ async function openSavedProfiles() {
     index: number,
     response: EnvironmentConfigurationItemWriteResponse,
   ) => settle(() => writes[index].answer.resolve(response));
-  return { list, writes, sent, answer, signIn };
+  return { harness, list, writes, sent, answer, signIn };
 }
 
 describe("a saved profile list's switches", () => {
@@ -694,9 +785,7 @@ describe("a saved profile list's switches", () => {
     });
     const save = () =>
       within(editor).getByRole("button", { name: "Save changes" });
-    const held = () =>
-      save().hasAttribute("disabled") ||
-      save().getAttribute("aria-disabled") === "true";
+    const held = () => isHeld(save());
     expect(held()).toBe(false);
 
     fireEvent.click(
@@ -715,5 +804,145 @@ describe("a saved profile list's switches", () => {
 
     await settle(() => read.resolve());
     await waitFor(() => expect(held()).toBe(false));
+  });
+
+  it("shows another account the list's value and saves its own press, while the first one's save is out", async () => {
+    viewerFollowsSignIn();
+    const page = await openSavedProfiles();
+    const toggle = () =>
+      screen.getByRole("switch", { name: "Allow agents to use Work" });
+    fireEvent.click(toggle());
+    await waitFor(() => expect(page.writes).toHaveLength(1));
+
+    await signInSecondAccount(page.harness);
+
+    await waitFor(() => expect(isOn(toggle())).toBe(true));
+    fireEvent.click(toggle());
+    expect(isOn(toggle())).toBe(false);
+    await waitFor(() => expect(page.writes).toHaveLength(2));
+    expect(page.sent()[1]).toEqual({
+      key: "claude:work",
+      enabled: false,
+      revision: 4,
+    });
+    page.list.items = [item("claude:work", "Work", 5, false)];
+    await page.answer(1, savedAt(5));
+    await page.answer(0, savedAt(5));
+    expect(isOn(toggle())).toBe(false);
+    expect(page.writes).toHaveLength(2);
+  });
+
+  it("sends a press made during the re-read at the revision that read showed, after a lost answer", async () => {
+    const page = await openSavedProfiles();
+    const toggle = () =>
+      screen.getByRole("switch", { name: "Allow agents to use Work" });
+    fireEvent.click(toggle());
+    await waitFor(() => expect(page.writes).toHaveLength(1));
+
+    // The write landed, and only its answer was lost.
+    const read = Promise.withResolvers<void>();
+    page.list.held = read.promise;
+    page.list.items = [item("claude:work", "Work", 5, false)];
+    const reads = page.list.reads;
+    await settle(() =>
+      page.writes[0].answer.reject(new Error("The service did not answer.")),
+    );
+    await waitFor(() => expect(page.list.reads).toBeGreaterThan(reads));
+    await waitFor(() => expect(isOn(toggle())).toBe(true));
+    fireEvent.click(toggle());
+    await settle(() => read.resolve());
+
+    await waitFor(() => expect(page.writes).toHaveLength(2));
+    expect(page.sent()[1]).toEqual({
+      key: "claude:work",
+      enabled: false,
+      revision: 5,
+    });
+  });
+
+  it("shows the accepted value when a press made during a failing re-read is refused", async () => {
+    const page = await openSavedProfiles();
+    const toggle = () =>
+      screen.getByRole("switch", { name: "Allow agents to use Work" });
+    fireEvent.click(toggle());
+    await waitFor(() => expect(page.writes).toHaveLength(1));
+    const read = Promise.withResolvers<void>();
+    page.list.held = read.promise;
+    const reads = page.list.reads;
+    await page.answer(0, savedAt(5));
+    await waitFor(() => expect(page.list.reads).toBeGreaterThan(reads));
+
+    fireEvent.click(toggle());
+    expect(isOn(toggle())).toBe(true);
+    await settle(() => read.reject(new Error("The list did not answer.")));
+    await waitFor(() => expect(page.writes).toHaveLength(2));
+    await page.answer(1, {
+      outcome: "conflict",
+      current: { revision: 5, changedBy: "Grace", changedAt: 2 },
+    });
+
+    await waitFor(() => expect(isOn(toggle())).toBe(false));
+  });
+
+  it("saves the editor's new name over what the switch saved, when the re-read failed", async () => {
+    const page = await openSavedProfiles();
+    const editor = await openProfileEditor();
+    const read = Promise.withResolvers<void>();
+    page.list.held = read.promise;
+
+    fireEvent.click(
+      within(editor).getByRole("switch", { name: "Allow agents to use Work" }),
+    );
+    await waitFor(() => expect(page.writes).toHaveLength(1));
+    const reads = page.list.reads;
+    await page.answer(0, savedAt(5));
+    await waitFor(() => expect(page.list.reads).toBeGreaterThan(reads));
+    await settle(() => read.reject(new Error("The list did not answer.")));
+
+    fireEvent.change(within(editor).getByLabelText("Profile name"), {
+      target: { value: "Renamed" },
+    });
+    const save = () =>
+      within(editor).getByRole("button", { name: "Save changes" });
+    await waitFor(() => expect(isHeld(save())).toBe(false));
+    fireEvent.click(save());
+
+    await waitFor(() => expect(page.writes).toHaveLength(2));
+    expect(page.writes[1].request).toMatchObject({
+      key: "claude:work",
+      revision: 5,
+      value: { name: "Renamed", enabled: false },
+    });
+  });
+
+  it("starts over at the list's revision once the list has taken over", async () => {
+    const page = await openSavedProfiles();
+    openProfileMenu(profileTriggerName("Work", false));
+    const reread = () =>
+      act(async () => {
+        await page.harness.queryClient.refetchQueries({ type: "active" });
+      });
+    press("Home");
+    await waitFor(() => expect(page.writes).toHaveLength(1));
+    const work = item("claude:work", "Work", 4, true);
+    page.list.items = [work, item("claude:home", "Home", 10, false)];
+    const reads = page.list.reads;
+    await page.answer(0, savedAt(10));
+    await waitFor(() => expect(page.list.reads).toBeGreaterThan(reads));
+
+    // Removed, and added again under the same key.
+    page.list.items = [work];
+    await reread();
+    page.list.items = [work, item("claude:home", "Home", 1, true)];
+    await reread();
+    await waitFor(() => expect(shown("Home")).toBe(true));
+    press("Home");
+
+    await waitFor(() => expect(page.writes).toHaveLength(2));
+    expect(page.sent()[1]).toEqual({
+      key: "claude:home",
+      enabled: false,
+      revision: 1,
+    });
   });
 });

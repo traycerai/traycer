@@ -26,12 +26,26 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
 }));
-vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/chats/use-cloud-chat-queries")
-  >()),
-  useCloudChatViewerId: () => TEAM_TEST_VIEWER,
-}));
+const viewer = vi.hoisted(() => ({ followsSignIn: false }));
+
+/** For a case that signs another account in: reads name whoever is signed in. */
+export function viewerFollowsSignIn(): void {
+  viewer.followsSignIn = true;
+}
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => {
+  const original =
+    await importOriginal<
+      typeof import("@/hooks/chats/use-cloud-chat-queries")
+    >();
+  return {
+    ...original,
+    useCloudChatViewerId: () => {
+      const signedIn = original.useCloudChatViewerId();
+      return viewer.followsSignIn ? signedIn : TEAM_TEST_VIEWER;
+    },
+  };
+});
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
     hostId === null
@@ -56,6 +70,7 @@ vi.mock("sonner", () => ({
 
 afterEach(() => {
   cleanup();
+  viewer.followsSignIn = false;
   resetTeamPageHarness();
   resetNegotiatedManifests();
   useSettingsEnvironmentPickStore.setState({ pick: null });

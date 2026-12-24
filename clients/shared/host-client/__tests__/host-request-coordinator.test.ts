@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
@@ -1075,6 +1075,32 @@ describe("HostRequestCoordinator newest scheduling", () => {
     await expect(Promise.all(requests)).resolves.toEqual(
       Array.from({ length: 20 }, () => ({ value: "last" })),
     );
+  });
+
+  it("takes one listener off a caller's signal per replacement", async () => {
+    const { coordinator, sent, send } = newest();
+    const caller = new AbortController();
+    const removed = vi.spyOn(caller.signal, "removeEventListener");
+    const requestAuthority = authority("host-a", "user-a");
+    const requestDomain = domain("same");
+    const first = coordinator.request({
+      hostId: "host-a",
+      userId: "user-a",
+      method: "fifo.command",
+      params: { value: 1 },
+      authority: requestAuthority,
+      authorityDomain: requestDomain,
+      signal: caller.signal,
+      execute: () => deferred<{ value: string }>().promise,
+    });
+    const later = Array.from({ length: 20 }, () =>
+      send(requestAuthority, requestDomain),
+    );
+    sent[19].answer.resolve({ value: "last" });
+    await Promise.all([first, ...later]);
+
+    // Once for each replacement, and once as the caller is answered.
+    expect(removed).toHaveBeenCalledTimes(21);
   });
 
   it("ignores a replaced request's answer", async () => {

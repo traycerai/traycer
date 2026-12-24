@@ -65,7 +65,7 @@ function retryButton(row: HTMLElement): HTMLElement {
 
 describe("Retry cleanup while the computer has not read the removal", () => {
   it("shows why the Retry was refused at once", async () => {
-    const { row, handOver } = await openWaitingKey(
+    const { page, row, handOver } = await openWaitingKey(
       [host("dev-box", "requested", false)],
       true,
     );
@@ -77,6 +77,8 @@ describe("Retry cleanup while the computer has not read the removal", () => {
     );
     expect(retryButton(row)).toHaveProperty("disabled", false);
     handOver.resolve();
+    await settled(page.harness);
+    expect(page.state.readNowReceived).toBe(1);
   });
 
   it("ends at once when no computer was waited for", async () => {
@@ -89,6 +91,8 @@ describe("Retry cleanup while the computer has not read the removal", () => {
       expect(retryButton(row)).toHaveProperty("disabled", false),
     );
     handOver.resolve();
+    await settled(page.harness);
+    expect(page.state.readNowReceived).toBe(1);
   });
 
   it("reads what a waiting computer did only once it has read the removal", async () => {
@@ -100,7 +104,7 @@ describe("Retry cleanup while the computer has not read the removal", () => {
 
     await userEvent.setup().click(retryButton(row));
 
-    await waitFor(() => expect(page.state.readNowReceived).toBeGreaterThan(0));
+    await waitFor(() => expect(page.state.readNowReceived).toBe(1));
     await drawn();
     // The one versions read before the destroy, and none after it yet.
     expect(versionReads()).toBe(before + 1);
@@ -111,5 +115,7 @@ describe("Retry cleanup while the computer has not read the removal", () => {
       expect(retryButton(row)).toHaveProperty("disabled", false),
     );
     expect(versionReads()).toBeGreaterThan(before + 1);
+    await settled(page.harness);
+    expect(page.state.readNowReceived).toBe(1);
   });
 });
