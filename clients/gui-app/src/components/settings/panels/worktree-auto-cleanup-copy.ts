@@ -1,5 +1,6 @@
 import type {
   WorktreeAutoCleanupPausedReason,
+  WorktreeAutoCleanupScope,
   WorktreeAutoCleanupTarget,
   WorktreeAutoCleanupTargetOutcome,
 } from "@traycer/protocol/host/worktree-auto-cleanup-schemas";
@@ -23,6 +24,17 @@ import type {
 
 /** The GUI's threshold presets. Bounds are the HOST's and travel as data. */
 export const AUTO_CLEANUP_DAY_PRESETS: readonly number[] = [7, 14, 30, 60, 90];
+
+/** What an enabled policy removes, per scope. */
+export const AUTO_CLEANUP_SCOPE_COPY: Record<WorktreeAutoCleanupScope, string> =
+  {
+    proven:
+      "Removes worktrees on this host that have been inactive and stay proven safe to delete. Age alone never makes one safe.",
+    unproven:
+      "Removes inactive worktrees on this host, landed or not. Worktrees in use are kept.",
+    everything:
+      "Removes inactive worktrees on this host, including any work that exists only there. Worktrees in use are kept.",
+  };
 
 /**
  * Why an enabled policy is not evaluating right now.

@@ -24,6 +24,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { CreateChatRequestV18 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -174,6 +175,25 @@ function selectionOf(
       ]),
     ),
     primaryPath: paths.length === 0 ? null : paths[0],
+  };
+}
+
+/** The box's text beside a file, which the host has confirmed or not yet. */
+function boxWithFile(uploadState: "pending" | null): JsonContent {
+  const attrs = {
+    id: "node-1",
+    hash: "d".repeat(64),
+    fileName: "a.zip",
+    mediaType: "application/zip",
+    size: "12",
+    uploadState,
+  };
+  return {
+    type: "doc",
+    content: [
+      ...(doc("build it").content ?? []),
+      { type: "paragraph", content: [{ type: "fileAttachment", attrs }] },
+    ],
   };
 }
 
@@ -620,6 +640,60 @@ describe("ChatDraftTile New bot draft", () => {
     );
     expect(requests[1].chatId).toBe(requests[0].chatId);
     expect(requests[1].initialMessage).toEqual(requests[0].initialMessage);
+  });
+
+  it("turns Retry off while a file is being added to a message that came back", async () => {
+    const requests: CreateChatRequestV18[] = [];
+    await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [],
+      rows: [],
+      prepareDraft: async (created) => {
+        await editChatDraft(created, { content: doc("build it") });
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+      },
+      handlers: {
+        ...claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+        "epic.createChat": (request) => {
+          requests.push(request);
+          return Promise.reject(new Error("the connection was lost"));
+        },
+      },
+    });
+    const retry = () =>
+      screen.queryByRole<HTMLButtonElement>("button", { name: "Retry" });
+    const boxHolds = (uploadState: "pending" | null) => {
+      act(() => {
+        composerBody().onDocumentChange(boxWithFile(uploadState), {
+          from: 1,
+          to: 1,
+        });
+      });
+    };
+
+    await untilClockless(
+      () => runSettings().model === "model-a" && composerBody().canSubmit,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await untilClockless(
+      () => retry() !== null && (locks?.heldNames().length ?? 0) === 0,
+    );
+    expect(retry()?.disabled).toBe(false);
+
+    boxHolds("pending");
+    expect(composerBody().attachmentPending).toBe(true);
+    expect(retry()?.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    act(() => {
+      composerBody().onSubmit();
+    });
+    expect(composerBody().turnStarting).toBe(false);
+    expect(requests).toHaveLength(1);
+
+    boxHolds(null);
+    expect(retry()?.disabled).toBe(false);
   });
 
   it("switches a New bot with no other bot to another computer in place, and its first Send runs there", async () => {

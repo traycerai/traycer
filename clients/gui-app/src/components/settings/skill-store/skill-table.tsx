@@ -24,6 +24,7 @@ import {
   isFolded,
   matchingRows,
   nextSort,
+  secondColumn,
   sortedRows,
   type RowGroup,
   type TableContents,
@@ -46,7 +47,7 @@ const COLUMNS: TableColumns = {
 /** The first row under the column heads, which are the table's first. */
 const FIRST_INDEX = 2;
 
-/** Every skill of the environment, one row each, as the search, the ticks, the sort and the grouping leave them. */
+/** The skills of the environment, or of one bot, one row each, as the search, the ticks, the sort and the grouping leave them. */
 export function SkillTable(props: {
   readonly table: TableContents;
   /** The rows the search and the ticks leave. */
@@ -61,6 +62,7 @@ export function SkillTable(props: {
 }): ReactNode {
   const { table, view, onView } = props;
   const { search, ticks, sort, groupBy } = view;
+  const second = secondColumn(table);
   const rows = sortedRows(table, props.matching, sort);
   const justAdded = useJustAddedSkillStore((state) => state.skillIds);
   const firstAdded = rows.find(
@@ -69,7 +71,7 @@ export function SkillTable(props: {
   const groups =
     groupBy === null
       ? null
-      : listedGroups(groupedRows(table, rows, groupBy, ticks), view);
+      : listedGroups(groupedRows(table, rows, groupBy, ticks), groupBy, view);
   const lastGroup = groups?.at(-1);
   const drawn = (
     listed: readonly ListRow[],
@@ -83,6 +85,7 @@ export function SkillTable(props: {
           key={row.key}
           columns={COLUMNS}
           environment={table.environment}
+          bot={table.bot}
           row={row}
           rowIndex={firstIndex + position}
           under={
@@ -112,7 +115,7 @@ export function SkillTable(props: {
     />
   );
   const onSort = (column: SkillSort["column"]) =>
-    onView((set) => ({ ...set, sort: nextSort(set.sort, column) }));
+    onView((set) => ({ ...set, sort: nextSort(table, set.sort, column) }));
   return (
     <TableBox
       label="Skills"
@@ -125,10 +128,10 @@ export function SkillTable(props: {
       <TableHeads columns={COLUMNS}>
         <ColumnHead column="name" sort={sort} onSort={onSort} filter={null} />
         <ColumnHead
-          column="who"
+          column={second}
           sort={sort}
           onSort={onSort}
-          filter={filter("who")}
+          filter={filter(second)}
         />
         <ColumnHead
           column="source"
@@ -183,11 +186,12 @@ interface ListedGroup {
 
 function listedGroups(
   groups: readonly RowGroup[],
+  column: ValueColumn,
   view: SkillListView,
 ): readonly ListedGroup[] {
   let rowIndex = FIRST_INDEX;
   return groups.map((group) => {
-    const listed = { group, folded: isFolded(group, view), rowIndex };
+    const listed = { group, folded: isFolded(group, column, view), rowIndex };
     rowIndex = lastIndexOf(listed) + 1;
     return listed;
   });

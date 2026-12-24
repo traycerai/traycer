@@ -72,6 +72,7 @@ import {
   useOpenTaskAgentsOutsideBots,
   useOpenTaskBotAgents,
   useOpenTaskBots,
+  useOpenTaskBotSummaries,
   useOpenTaskChatRows,
   useTaskChatFailures,
 } from "../use-task-bots";
@@ -1057,6 +1058,192 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
       needsYou: null,
       failed: false,
     });
+  });
+});
+
+describe("a task's count of failed conversations", () => {
+  afterEach(() => {
+    act(() => {
+      indicators.setState({ epics: {}, chats: {} }, true);
+    });
+  });
+
+  function TaskScope(props: { readonly children: ReactNode }): ReactNode {
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    return (
+      <NotificationIndicatorsContext.Provider value={indicators}>
+        <EpicSessionContext.Provider value={handle}>
+          {props.children}
+        </EpicSessionContext.Provider>
+      </NotificationIndicatorsContext.Provider>
+    );
+  }
+
+  function failureOf(chatId: string, readAt: number | null): CloudIndicatorRow {
+    return turnEnded({
+      chatId,
+      originHostId: HOST_A,
+      at: 10,
+      outcome: "errored",
+      readAt,
+    });
+  }
+
+  function conversationsFailed(bots: ReadonlyArray<TaskBotSummary>): number {
+    return bots.reduce(
+      (count, entry) =>
+        count +
+        (entry.state.failed ? 1 : 0) +
+        entry.threads.filter((thread) => thread.failed).length,
+      0,
+    );
+  }
+
+  it("counts a failure as it comes and stops once it is read", () => {
+    warmEpic(EPIC_ID, [bot(CHAT_ID, HOST_A)]);
+    const { result } = renderHook(() => useOpenTaskFailedCount(EPIC_ID), {
+      wrapper: TaskScope,
+    });
+    expect(result.current).toBe(0);
+
+    answer([failureOf(CHAT_ID, null)]);
+    expect(result.current).toBe(1);
+
+    answer([failureOf(CHAT_ID, 15)]);
+    expect(result.current).toBe(0);
+  });
+
+  it("does not render a count again for an agent starting, stopping or asking", () => {
+    warmEpic(EPIC_ID, [bot(CHAT_ID, HOST_A), bot(OTHER_BOT_ID, HOST_A)]);
+    answer([failureOf(CHAT_ID, null)]);
+    let renders = 0;
+    const { result } = renderHook(
+      () => {
+        renders += 1;
+        return useOpenTaskFailedCount(EPIC_ID);
+      },
+      { wrapper: TaskScope },
+    );
+    expect(result.current).toBe(1);
+    const mounted = renders;
+    const running = (working: string[]): void => {
+      act(() => {
+        __setHostAgentActivityStateForTests(
+          HOST_A,
+          { [EPIC_ID]: { working, turn: working } },
+          "local",
+          null,
+        );
+      });
+    };
+
+    running([OTHER_BOT_ID]);
+    running([]);
+    seedFeed([approvalEntry("approval-1")]);
+
+    expect(renders).toBe(mounted);
+    expect(result.current).toBe(1);
+  });
+
+  it.each([
+    { name: "a failed bot", member: null, failed: CHAT_ID, expected: 1 },
+    {
+      name: "a failed direct worker",
+      member: chatProjection(WORKER_ID, {
+        parentId: CHAT_ID,
+        hostId: HOST_A,
+      }),
+      failed: WORKER_ID,
+      expected: 1,
+    },
+    {
+      name: "a failed written thread",
+      member: chatProjection(THREAD_ID, {
+        chatKind: "thread",
+        threadOf: CHAT_ID,
+        hostId: HOST_A,
+        firstMessageAt: 5,
+      }),
+      failed: THREAD_ID,
+      expected: 1,
+    },
+    {
+      name: "a failed thread nobody has written in",
+      member: chatProjection(THREAD_ID, {
+        chatKind: "thread",
+        threadOf: CHAT_ID,
+        hostId: HOST_A,
+        firstMessageAt: null,
+      }),
+      failed: THREAD_ID,
+      expected: 0,
+    },
+  ])(
+    "reads $name as the panel's summaries do",
+    ({ member, failed, expected }) => {
+      warmEpic(EPIC_ID, [
+        bot(CHAT_ID, HOST_A),
+        ...(member === null ? [] : [member]),
+      ]);
+      answer([failureOf(failed, null)]);
+
+      const { result } = renderHook(
+        () => ({
+          summaries: useOpenTaskBotSummaries(EPIC_ID),
+          count: useOpenTaskFailedCount(EPIC_ID),
+        }),
+        { wrapper: TaskScope },
+      );
+
+      expect(result.current.count).toBe(expected);
+      expect(conversationsFailed(result.current.summaries)).toBe(expected);
+    },
+  );
+
+  it("leaves the panel's summaries their identity beside a mounted count", () => {
+    const renamed = bot(CHAT_ID, HOST_A);
+    warmEpic(EPIC_ID, [renamed, bot(OTHER_BOT_ID, HOST_A)]);
+    answer([failureOf(CHAT_ID, null)]);
+    act(() => {
+      __setHostAgentActivityStateForTests(
+        HOST_A,
+        { [EPIC_ID]: { working: [OTHER_BOT_ID], turn: [OTHER_BOT_ID] } },
+        "local",
+        null,
+      );
+    });
+    const panel = renderHook(
+      () => ({
+        summaries: useOpenTaskBotSummaries(EPIC_ID),
+        count: useOpenTaskFailedCount(EPIC_ID),
+      }),
+      { wrapper: TaskScope },
+    );
+    const working = (): TaskBotSummary | undefined =>
+      panel.result.current.summaries.find(
+        (entry) => entry.chat.id === OTHER_BOT_ID,
+      );
+    const before = working();
+    expect(before?.state.activity).toBe("working");
+
+    act(() => {
+      __getOpenEpicRegistryForTests()
+        .peek(EPIC_ID)
+        ?.store.setState(({ chats }) => ({
+          chats: {
+            ...chats,
+            byId: { ...chats.byId, [CHAT_ID]: { ...renamed, title: "Other" } },
+          },
+        }));
+    });
+
+    expect(working()).toBe(before);
+    const late = renderHook(() => useOpenTaskBotSummaries(EPIC_ID), {
+      wrapper: TaskScope,
+    });
+    expect(late.result.current).toBe(panel.result.current.summaries);
+    expect(panel.result.current.count).toBe(1);
   });
 });
 

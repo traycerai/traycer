@@ -955,6 +955,7 @@ describe("sandbox setup version card", () => {
                   onPress: () => undefined,
                   working: false,
                   disabled: false,
+                  offReason: null,
                   opens: null,
                 },
                 secondary: null,

@@ -1719,7 +1719,7 @@ export class DesktopTouchGestures {
     this.pushSelection(selection);
   }
 
-  private setGliding(active: boolean): void {
+  setGliding(active: boolean): void {
     if (this.gliding === active) return;
     this.gliding = active;
     for (const sink of this.sinks) sink.touchGlide(active);

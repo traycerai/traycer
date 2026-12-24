@@ -55,6 +55,13 @@ const tabsListVariants = cva(
         // fit one line wrap, and the strip grows with those rows so a count is
         // not clipped under the rule.
         wrap: "h-auto max-w-full min-w-0 flex-wrap justify-start",
+        // Tabs that say what they hold, each with its `detail` under its
+        // label, in a `TabsRow`. A narrow row tightens the gap, then drops
+        // the details, all of them at once. The rule is as long as the ROW, so
+        // it runs on under an action beside the tabs: drawn in the list's own
+        // bottom border, which is one list wide.
+        lines:
+          "relative h-auto max-w-full min-w-0 flex-wrap items-start justify-start gap-4 border-transparent after:absolute after:-bottom-px after:left-0 after:h-px after:w-[calc(100cqw)] after:bg-border/60 @max-3xl/tabs-row:gap-2 @max-[37.75rem]/tabs-row:gap-1",
       },
     },
     defaultVariants: {
@@ -63,6 +70,24 @@ const tabsListVariants = cva(
     },
   },
 );
+
+/**
+ * The row a `lines` list stands in: the strip, then what acts on the open tab,
+ * on a line of its own where the two do not fit one. The list measures itself
+ * by this row, so a `lines` list needs one around it.
+ */
+function TabsRow({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="tabs-row"
+      className={cn(
+        "@container/tabs-row flex flex-wrap items-center gap-2",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
 
 function TabsList({
   className,
@@ -112,13 +137,20 @@ const ICON_TRIGGER_CLASS = `relative inline-flex h-9 min-w-6 flex-[0_1_2.25rem] 
 function TabsTrigger({
   className,
   variant,
+  detail,
+  children,
   ...props
 }: React.ComponentProps<typeof TabsPrimitive.Trigger> & {
   readonly variant?: "scope" | "icon";
+  /** What the tab holds, in a few words under its label. For a `lines` list. */
+  readonly detail?: React.ReactNode;
 }) {
+  const detailId = React.useId();
+  const detailed = detail !== undefined;
   return (
     <TabsPrimitive.Trigger
       data-slot="tabs-trigger"
+      aria-describedby={detailed ? detailId : undefined}
       className={cn(
         variant === "icon" ? ICON_TRIGGER_CLASS : null,
         variant === "scope"
@@ -138,12 +170,30 @@ function TabsTrigger({
               // them onto one line instead of wrapping, and the full-height
               // trigger would stretch each wrapped row to the whole strip.
               "group-data-[size=wrap]/tabs-list:h-auto group-data-[size=wrap]/tabs-list:flex-none",
+              "group-data-[size=lines]/tabs-list:h-auto group-data-[size=lines]/tabs-list:flex-none group-data-[size=lines]/tabs-list:flex-col group-data-[size=lines]/tabs-list:items-start group-data-[size=lines]/tabs-list:gap-0",
             )
           : null,
         className,
       )}
       {...props}
-    />
+    >
+      {detailed ? (
+        <>
+          <span>{children}</span>
+          <span
+            id={detailId}
+            // Kept out of the tab's name, and of the panel's that is named by
+            // it, so both stay short: the detail is the tab's description.
+            aria-hidden
+            className="text-ui-xs font-normal text-muted-foreground @max-[37.75rem]/tabs-row:hidden"
+          >
+            {detail}
+          </span>
+        </>
+      ) : (
+        children
+      )}
+    </TabsPrimitive.Trigger>
   );
 }
 
@@ -160,4 +210,4 @@ function TabsContent({
   );
 }
 
-export { Tabs, TabsList, TabsTrigger, TabsContent };
+export { Tabs, TabsRow, TabsList, TabsTrigger, TabsContent };
