@@ -1,12 +1,9 @@
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
-import { GitStatusBadge } from "@/components/epic-canvas/git-diff/git-status-badge";
 import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
-import { Button } from "@/components/ui/button";
 import { useSkillFileTextQuery } from "@/hooks/skill-store/use-skill-store-reads";
-import { statusBadgeStyle } from "@/lib/git/status-icon";
 import type {
   SkillInUse,
   SkillOwner,
@@ -25,6 +22,7 @@ import {
   renamesTo,
   type DiffHeadings,
 } from "./skill-dialog-words";
+import { SkillFileSwitcher, type SkillFileMark } from "./skill-file-switcher";
 import type { ChangedSkillFile } from "./skill-files";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillTextDiff } from "./skill-text-diff";
@@ -129,8 +127,11 @@ function ReadComparison(props: {
           <div className="min-w-0 flex-1">
             {chosen === undefined ? null : (
               <SkillFileSwitcher
-                files={offered}
-                marksChanged={props.entryFileWhole}
+                files={offered.map((file) => ({
+                  path: file.path,
+                  // Only where not every file offered changed.
+                  mark: props.entryFileWhole ? fileMark(file) : null,
+                }))}
                 chosen={chosen.path}
                 onChoose={setChosenPath}
               />
@@ -249,54 +250,11 @@ function nonEmptyPlaces(
   return first === undefined ? null : [first, ...places.slice(1)];
 }
 
-/** One changed file shown alone; several, as a row of choices that wraps and scrolls on its own. */
-function SkillFileSwitcher(props: {
-  readonly files: readonly ChangedSkillFile[];
-  /** Not every file offered changed, so those that did say so. */
-  readonly marksChanged: boolean;
-  readonly chosen: string;
-  readonly onChoose: (path: string) => void;
-}): ReactNode {
-  if (props.files.length === 1) {
-    return (
-      <p className="truncate py-1 font-mono text-ui-xs text-muted-foreground">
-        {props.chosen}
-      </p>
-    );
-  }
-  return (
-    <div className="flex max-h-[20dvh] flex-wrap gap-1 overflow-y-auto">
-      {props.files.map((file) => (
-        <Button
-          key={file.path}
-          type="button"
-          variant="outline"
-          size="xs"
-          className="max-w-full"
-          aria-pressed={file.path === props.chosen}
-          onClick={() => props.onChoose(file.path)}
-        >
-          {props.marksChanged ? <ChangedFileMark file={file} /> : null}
-          <span className="min-w-0 truncate font-mono">{file.path}</span>
-        </Button>
-      ))}
-    </div>
-  );
-}
-
-/** Git's own mark of what happened to the file; none for one that is the same on both sides. */
-function ChangedFileMark(props: {
-  readonly file: ChangedSkillFile;
-}): ReactNode {
-  const { before, after } = props.file;
+/** Git's word for what happened to the file; null for one that is the same on both sides. */
+function fileMark({ before, after }: ChangedSkillFile): SkillFileMark | null {
   if (before?.sha256 === after?.sha256) return null;
-  const changed = after === null ? "deleted" : "modified";
-  return (
-    <GitStatusBadge
-      {...statusBadgeStyle(before === null ? "added" : changed)}
-      withTooltip={false}
-    />
-  );
+  if (before === null) return "added";
+  return after === null ? "deleted" : "modified";
 }
 
 /** A file's two sides, each read by its fingerprint; a side the file does not exist on is empty. */
@@ -365,7 +323,10 @@ function NoPreview(props: {
  * it to compare with. A move with a side holding no place the person may see
  * here goes unsaid, as its chips leave that side out.
  */
-function shiftLine(change: VersionChange, environment: string): string | null {
+export function shiftLine(
+  change: VersionChange,
+  environment: string,
+): string | null {
   if (change.removes) return REMOVES_SKILL;
   const from = change.moved === null ? null : nonEmptyPlaces(change.moved.from);
   const to = change.moved === null ? null : nonEmptyPlaces(change.moved.to);

@@ -38,11 +38,15 @@ import {
   type SavedByAgent,
   type SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
-import { authorName } from "@/lib/skill-store/skill-store-words";
+import {
+  authorName,
+  ownerEnvironmentName,
+} from "@/lib/skill-store/skill-store-words";
 import { AuthorPicture } from "./author-picture";
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
 import { useComparedChange } from "./skill-version-change";
-import { SkillVersionComparison } from "./skill-version-comparison";
+import { SkillVersionComparison, shiftLine } from "./skill-version-comparison";
+import { SkillVersionText } from "./skill-version-text";
 import { unavailableAria } from "./unavailable-aria";
 import { useViewerLock } from "./viewer-lock";
 
@@ -297,9 +301,9 @@ function OpenInChat(props: { readonly agent: SavedByAgent }): ReactNode {
 }
 
 /**
- * What History says of the chosen entry: a removal or a restore, which it
- * was; a version, what it changed, with "Restore this version" beside it
- * where `restore` allows.
+ * The skill at the chosen entry: a removal, the text it took away; any other,
+ * what it changed, with "Restore this version" beside it where `restore`
+ * allows.
  */
 function ChosenEntry(props: {
   readonly environmentId: string;
@@ -309,11 +313,15 @@ function ChosenEntry(props: {
   readonly restore: RestoreTarget | null;
 }): ReactNode {
   const { entry } = props;
-  if (entry.event !== null)
+  if (entry.event === "removed")
     return (
-      <p className="text-muted-foreground">
-        {HISTORY_EVENTS[entry.event].said}
-      </p>
+      <SkillVersionText
+        environmentId={props.environmentId}
+        skillId={props.skillId}
+        version={entry.version}
+        said={HISTORY_EVENTS.removed.said}
+        action={null}
+      />
     );
   const confirmStopsFollowing =
     props.restore !== null &&
@@ -324,8 +332,7 @@ function ChosenEntry(props: {
       environmentId={props.environmentId}
       skillId={props.skillId}
       owner={props.owner}
-      beforeVersion={entry.beforeVersion}
-      version={entry.version}
+      entry={entry}
       action={
         props.restore === null ? null : (
           <RestoreThisVersion
@@ -342,23 +349,41 @@ function ChosenEntry(props: {
   );
 }
 
-/** What the chosen entry changed against its preceding shared version. */
+/**
+ * What the chosen entry changed against its preceding shared version, or,
+ * where it changed no file, the text it has under what it did instead. A
+ * restore says so on top of either.
+ */
 function EntryComparison(props: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly owner: SkillOwner;
-  readonly beforeVersion: string | null;
-  readonly version: string;
+  readonly entry: HistoryEntry;
   readonly action: ReactNode;
 }): ReactNode {
+  const { entry } = props;
   const compared = useComparedChange({
     environmentId: props.environmentId,
     skillId: props.skillId,
-    beforeVersion: props.beforeVersion,
-    afterVersion: props.version,
+    beforeVersion: entry.beforeVersion,
+    afterVersion: entry.version,
     keepPlaces: false,
+    againstRemovedText: true,
   });
-  return (
+  const event = entry.event === null ? null : HISTORY_EVENTS[entry.event].said;
+  if (compared.kind === "read" && compared.change.files.length === 0)
+    return (
+      <SkillVersionText
+        environmentId={props.environmentId}
+        skillId={props.skillId}
+        version={entry.version}
+        said={
+          event ?? shiftLine(compared.change, ownerEnvironmentName(props.owner))
+        }
+        action={props.action}
+      />
+    );
+  const comparison = (
     <SkillVersionComparison
       environmentId={props.environmentId}
       skill={{ skillId: props.skillId, owner: props.owner }}
@@ -374,6 +399,14 @@ function EntryComparison(props: {
       entryFileWhole
       onDrawn={undefined}
     />
+  );
+  return event === null ? (
+    comparison
+  ) : (
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      <p className="shrink-0 text-muted-foreground">{event}</p>
+      {comparison}
+    </div>
   );
 }
 
