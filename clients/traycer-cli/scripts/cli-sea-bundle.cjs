@@ -9,9 +9,20 @@ const {
 const workspaceRoot = path.resolve(__dirname, "..");
 
 /**
- * Writes the one CommonJS source the CLI's SEA blob carries: `entry` bundled
- * with the version shim in front, refused unless V8 can hold it one byte per
- * character.
+ * The executable's loader runs this source as text, and Node resolves no
+ * `import()` there. The ones left name modules built into Node, which its
+ * `require` has.
+ */
+const lateImportsThroughRequire = {
+  name: "late-imports-through-require",
+  setup(build) {
+    build.initialOptions.supported = { "dynamic-import": false };
+  },
+};
+
+/**
+ * Writes the whole CLI as the one CommonJS source the executable carries as
+ * `cli.cjs`, refused unless V8 can hold it one byte per character.
  *
  * No externals - the CLI bundle is intentionally self-contained so the SEA
  * blob can ship as a single file with no companion directory. `bun:sqlite` is
@@ -30,7 +41,6 @@ const workspaceRoot = path.resolve(__dirname, "..");
 async function bundleCliSource({
   entry,
   outfile,
-  cliVersion,
   defines,
   sourcemap,
   plugins,
@@ -40,25 +50,19 @@ async function bundleCliSource({
     outfile,
     tsconfig: path.join(workspaceRoot, "tsconfig.json"),
     externals: ["bun:sqlite"],
-    bannerJs: "",
+    // The loader's own strict mode does not reach text it compiles.
+    bannerJs: '"use strict";',
     cwd: workspaceRoot,
     defines,
     sourcemap,
-    plugins,
+    plugins: [...plugins, lateImportsThroughRequire],
     charset: "ascii",
     minifyWhitespace: true,
   });
 
-  // Runtime version shim (see the cliVersion comment in build-cli-sea.cjs for
-  // why the esbuild `define` is dead through the `readonlyEnv()` indirection).
-  // Strip any hashbang esbuild preserved from the entry and prepend the baked
-  // build version before any CLI logic runs, so ambient shell state cannot
-  // make a released binary report a local/dev version. Mirrors
-  // build-cli-npm.cjs.
-  let source = fs.readFileSync(outfile, "utf8");
-  source = source.replace(/^#![^\n]*\n/, "");
-  const versionShim = `process.env.TRAYCER_CLI_VERSION=${JSON.stringify(cliVersion)};`;
-  source = `"use strict";${versionShim}\n${source}`;
+  // A function body takes no hashbang. Its line stays, empty: the source map
+  // is already written and uploaded, so nothing may move.
+  const source = fs.readFileSync(outfile, "utf8").replace(/^#![^\n]*/, "");
   assertOneByteSource(source, outfile);
   fs.writeFileSync(outfile, source);
 }
@@ -88,4 +92,4 @@ function assertOneByteSource(source, file) {
   );
 }
 
-module.exports = { bundleCliSource };
+module.exports = { assertOneByteSource, bundleCliSource };

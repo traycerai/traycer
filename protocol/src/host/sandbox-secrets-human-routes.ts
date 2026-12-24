@@ -35,13 +35,14 @@ export const SANDBOX_SECRET_COMPUTER_RELEASES = [
   "not_a_variable",
   "reserved_name",
 ] as const;
-export type SandboxSecretComputerRelease =
-  (typeof SANDBOX_SECRET_COMPUTER_RELEASES)[number];
 
 /** Any word but `released` is a reason: one this build doesn't know reads as `withheld`. */
 const computerReleaseSchema = lazySchema(() =>
   z.enum([...SANDBOX_SECRET_COMPUTER_RELEASES, "withheld"]).catch("withheld"),
 );
+export type SandboxSecretComputerRelease = z.infer<
+  typeof computerReleaseSchema
+>;
 
 /**
  * A computer that received a value saved under the secret's name, also one
@@ -50,7 +51,7 @@ const computerReleaseSchema = lazySchema(() =>
 const computerReceiptSchema = lazySchema(() =>
   z.object({
     hostId: z.string().min(1),
-    /** Null when the computer has no name or no longer exists. */
+    /** Null when the computer has no name or has left the environment. */
     name: z.string().nullable(),
     /** It received the value the secret has now, not only an earlier one. */
     current: z.boolean(),
@@ -75,8 +76,15 @@ export const sandboxSecretsAccessListSchema = lazySchema(() =>
         accessRevision: revisionSchema.optional(),
         /** Left out for a secret with its own path to computers, such as a provider key. */
         computerRelease: computerReleaseSchema.optional(),
-        /** Left out for a person who can't change the secret; `[]` when none did. */
-        receivedByComputers: z.array(computerReceiptSchema).optional(),
+        /**
+         * Left out for a person who can't change the secret; `[]` when none
+         * did. One this build can't read is left out too: it doesn't cost the
+         * list, and "none" would be wrong.
+         */
+        receivedByComputers: z
+          .array(computerReceiptSchema)
+          .optional()
+          .catch(undefined),
       }),
     ),
   }),
@@ -91,7 +99,8 @@ export type SandboxSecretsAccessList = z.infer<
  * `environmentSecretsEnabled`, sent only to `?include=enabled`, is whether the
  * server saves environment keys at all, whoever asks.
  * `environmentSecretsReachComputers`, sent only to `?include=computers`, is
- * whether it gives secrets to computers. An older server leaves either out.
+ * whether it gives secrets to computers. An older server leaves either out,
+ * and an older app refuses the whole answer when one comes unasked.
  */
 export const sandboxSecretsCapabilitiesResponseSchema = lazySchema(() =>
   z.strictObject({
