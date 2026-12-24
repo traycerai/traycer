@@ -165,6 +165,24 @@ function press(open: (onSettled: () => void) => void): Promise<void> {
   return act(() => new Promise<void>((resolve) => open(resolve)));
 }
 
+/** The strip's controller as it first draws from the tabs now open. */
+async function renderController(): Promise<TabStripController> {
+  const seen: TabStripController[] = [];
+  function Probe(): ReactNode {
+    seen.push(useTabStripController());
+    return <div data-testid="probe" />;
+  }
+  render(
+    <Wrapper>
+      <TestRouterProvider>
+        <Probe />
+      </TestRouterProvider>
+    </Wrapper>,
+  );
+  await screen.findByTestId("probe");
+  return seen[seen.length - 1];
+}
+
 function setTracyShown(shown: "shown" | "hidden"): void {
   useLayoutStore.getState().setRegionValues("tracyTab", { shown });
 }
@@ -219,20 +237,7 @@ describe("Tracy's fixed entry", () => {
   it("leaves Tracy out of the strip's tabs and rows, the tasks keeping their strip index", async () => {
     openTabs(["task-one", TRACY, "task-two"]);
     useTabsStore.setState({ activeItemId: itemOf(TRACY) });
-    const seen: TabStripController[] = [];
-    function Probe(): ReactNode {
-      seen.push(useTabStripController());
-      return <div data-testid="probe" />;
-    }
-    render(
-      <Wrapper>
-        <TestRouterProvider>
-          <Probe />
-        </TestRouterProvider>
-      </Wrapper>,
-    );
-    await screen.findByTestId("probe");
-    const controller = seen[seen.length - 1];
+    const controller = await renderController();
 
     expect(controller.tabs.map((tab) => tab.id)).toEqual([
       "tab-task-one",
@@ -249,6 +254,38 @@ describe("Tracy's fixed entry", () => {
       [itemOf("task-two"), 2],
     ]);
     expect(controller.tracy?.isActive).toBe(true);
+  });
+
+  it("gives a split of Tracy and Settings its own row among the tabs, not the fixed row", async () => {
+    openTabs([TRACY, "task-one"]);
+    useTabsStore
+      .getState()
+      .openSystemTab({ kind: "settings", name: "Settings", lastPath: null });
+    useTabsStore.getState().pair({
+      left: { kind: "epic", id: `tab-${TRACY}` },
+      right: { kind: "settings", id: "settings" },
+      splitId: "tracy-settings",
+      leftRatio: 0.5,
+    });
+
+    const controller = await renderController();
+
+    expect(controller.tabs.map((tab) => tab.id)).toEqual([
+      `tab-${TRACY}`,
+      "settings",
+      "tab-task-one",
+    ]);
+    expect(
+      stripRowsOf(
+        controller.headerItemIds,
+        controller.layoutItems,
+        controller.tracyItemIds,
+      ).map((row) => [row.itemId, row.stripIndex]),
+    ).toEqual([
+      ["tracy-settings", 0],
+      [itemOf("task-one"), 1],
+    ]);
+    expect(controller.tracy?.isActive).toBe(false);
   });
 
   it.each([

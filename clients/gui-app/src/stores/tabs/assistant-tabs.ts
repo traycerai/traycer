@@ -1,4 +1,3 @@
-import { LISTED_KINDS } from "@/stores/tabs/fixed-system-tabs";
 import {
   flattenStripItemRefs,
   tabRefKey,
@@ -16,8 +15,8 @@ export interface AssistantTabs {
 const NO_ASSISTANT_TABS: AssistantTabs = { itemIds: new Set(), tabs: [] };
 
 /**
- * The open tabs of `assistantTaskId`, but for one in a split with a task or a
- * draft: that split has a row among the tabs, which draws both.
+ * The open tabs of `assistantTaskId`, but for one in a split with any other
+ * tab: that split has a row among the tabs, which draws both.
  */
 export function assistantTabsOf(
   items: ReadonlyArray<StripItem>,
@@ -35,10 +34,9 @@ export function assistantTabsOf(
   const held = items.flatMap((item) => {
     const refs = flattenStripItemRefs(item);
     const own = refs.flatMap((ref) => byKey.get(tabRefKey(ref)) ?? []);
-    const listsAnother = refs.some(
-      (ref) => LISTED_KINDS.has(ref.kind) && !byKey.has(tabRefKey(ref)),
-    );
-    return own.length === 0 || listsAnother ? [] : [{ itemId: item.id, own }];
+    return own.length > 0 && own.length === refs.length
+      ? [{ itemId: item.id, own }]
+      : [];
   });
   return {
     itemIds: new Set(held.map(({ itemId }) => itemId)),

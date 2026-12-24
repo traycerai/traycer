@@ -597,11 +597,15 @@ export function taskListTabRows(input: {
     const inFront = stripRow.itemId === input.activeItemId;
     // A pair is placed, titled and named by its first listed member that is
     // not a draft, else by its draft: a task split beside History, or beside
-    // a draft not sent yet, is that task's row, as one beside Tracy is.
-    const listed = memberTabs.filter(
+    // a draft not sent yet, is that task's row. A pair with Tracy is the other
+    // tab's row, Settings and History included, since no fixed row draws it.
+    const others = memberTabs.filter(
       (member) =>
-        listsTab(member, inFront) &&
         !(member.kind === "epic" && member.epicId === input.assistantTaskId),
+    );
+    const besideTracy = others.length < memberTabs.length;
+    const listed = others.filter(
+      (member) => besideTracy || listsTab(member, inFront),
     );
     const tab =
       listed.find((member) => member.kind !== "draft") ?? listed.at(0);
