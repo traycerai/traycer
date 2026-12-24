@@ -4948,19 +4948,19 @@ function cancelMarkedPendingSend(
 ): void {
   const accountId = send.userId;
   noteOpeningPressed(send, tabId, null);
-  void returnMarkedPendingSandboxSend(
+  void endMarkedPendingSandboxSend(
     send.id,
     { ended: null },
     () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
   ).then(
-    (returned) => {
-      if (returned && readPendingSandboxSend(send.id) === null)
+    (end) => {
+      if (end === "returned" && readPendingSandboxSend(send.id) === null)
         recordCancelledSandboxSend(send, {
           kind: "landing-draft",
           draftId: pendingSandboxRecoveryDraftId(send.id),
         });
       // Main kept the message here: the row and its Cancel stay.
-      else if (!returned && pressEndedNothing(send.id))
+      else if (end === "held" && pressEndedNothing(send.id))
         toast.error("Couldn't cancel this message.");
     },
     () => undefined,
@@ -5119,13 +5119,13 @@ function markedGiveBackActions(input: {
     opened: () => void,
   ): void => {
     const inOpening = noteOpeningPressed(send, tabId, choice);
-    void returnMarkedPendingSandboxSend(
+    void endMarkedPendingSandboxSend(
       send.id,
       { ended: null, destination },
       current,
     ).then(
-      (returned) => {
-        if (!returned) {
+      (end) => {
+        if (end === "held") {
           pressEndedNothing(send.id);
           if (
             Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id)
@@ -5133,7 +5133,9 @@ function markedGiveBackActions(input: {
             toast.error("Couldn't give this message back.");
           return;
         }
-        if (inOpening) return;
+        // Recorded: the return's driver finishes it, and no draft holds the
+        // message yet.
+        if (end === "recorded" || inOpening) return;
         openMarkedReturnedDraft(send.id, router);
         opened();
       },

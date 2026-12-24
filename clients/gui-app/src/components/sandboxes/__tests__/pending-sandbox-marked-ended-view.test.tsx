@@ -122,7 +122,7 @@ vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
 }));
 // A sheet an earlier case opened stays open in module state, with no catalog.
 vi.mock("@/components/hosts/sandbox-shape-sheet", () => ({
-  SandboxShapeSheet: () => null,
+  SandboxShapeSheet: () => <div data-testid="sandbox-shape-sheet" />,
 }));
 vi.mock("@/components/home/toolbar/composer-toolbar", () => ({
   ComposerToolbar: () => null,
@@ -666,6 +666,73 @@ describe("a desktop return that main refuses", () => {
       expect(readStagedSandbox(TASK_KEY)).toBeNull();
     },
   );
+});
+
+describe("a desktop return that main records before this window reads it", () => {
+  /**
+   * The button pressed on a refused send's tile. Main saves the return and its
+   * answer is lost, so the window's row asks for none until it reads main
+   * again, which this waits to do.
+   */
+  async function pressRecorded(button: string) {
+    const error = vi.spyOn(toast, "error");
+    onTestFinished(() => error.mockRestore());
+    mocks.sandboxCatalogue = { providers: [] };
+    const row = await seedRefusedMarkedRow();
+    const chatId = openTile(row, "tab-1");
+    showTile(chatId, "tab-1");
+    useStagedSandboxStore
+      .getState()
+      .report(pendingSendSurfaceKey(row.id), { failure: { kind: "shape" } });
+    const target = readStagedSandbox(pendingSendSurfaceKey(row.id))?.target;
+    main.script("return-driver", "uncertain", true);
+    const heldRead = vi
+      .spyOn(usePendingSandboxSendStore.persist, "rehydrate")
+      .mockResolvedValue(undefined);
+    onTestFinished(() => heldRead.mockRestore());
+
+    await press(button);
+    await main.whenAsked("return-driver", 1);
+    // The button's own answer is heard before the window reads main.
+    await act(async () => {});
+
+    expect(servedPending(row)).toHaveProperty("returnRequested");
+    expect(
+      usePendingSandboxSendStore.getState().sends[row.id],
+    ).not.toHaveProperty("returnRequested");
+    const readMain = async (): Promise<void> => {
+      heldRead.mockRestore();
+      await act(async () => {
+        await usePendingSandboxSendStore.persist.rehydrate();
+      });
+      await waitFor(() => {
+        expect(readOpeningSend(chatId)?.ended).toMatchObject({ mount: 1 });
+      });
+    };
+    return { error, target, readMain };
+  }
+
+  it("says nothing about a Cancel", async () => {
+    const { error, readMain } = await pressRecorded("sandbox-refusal-cancel");
+
+    await readMain();
+
+    expect(newBotText()).toBe(BOTH);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it("keeps the press of Change shape, which opens its sheet once the message is back", async () => {
+    const { error, target, readMain } = await pressRecorded(
+      "sandbox-refusal-change-shape",
+    );
+
+    await readMain();
+
+    expect(target).toBeDefined();
+    expect(readStagedSandbox(TASK_KEY)?.target).toEqual(target);
+    expect(await screen.findByTestId("sandbox-shape-sheet")).toBeDefined();
+    expect(error).not.toHaveBeenCalled();
+  });
 });
 
 describe("a desktop send whose text is elsewhere already", () => {
