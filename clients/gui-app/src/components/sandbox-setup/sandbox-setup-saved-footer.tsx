@@ -26,6 +26,8 @@ import type { SavedSetupActions } from "./use-saved-setup-actions";
 interface SavedFooterProps {
   readonly environmentId: string;
   readonly actions: SavedSetupActions;
+  /** The saved setup, as a sentence names it: "v4" or "this setup". */
+  readonly name: string;
   /** The version running sandboxes have now, if any. */
   readonly inUseId: string | null;
   readonly usual: SandboxSetupBuildRun | null;
@@ -169,7 +171,7 @@ function GoBackConfirm(
       />
       <SandboxSetupFooterButton
         action={{
-          label: "Keep this setup",
+          label: `Keep ${props.name}`,
           onPress: props.onKeep,
           working: false,
           disabled: actions.sending === "goBack",

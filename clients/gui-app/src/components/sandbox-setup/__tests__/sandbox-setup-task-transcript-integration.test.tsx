@@ -1980,6 +1980,12 @@ describe("a saved setup's line in the chat", () => {
     state.builds = builds;
   }
 
+  /** Numbers the saved proposal, or leaves it from before versions had one. */
+  function numberVersion(versionNumber: number | undefined): void {
+    if (state.versionRead !== null)
+      state.versionRead.version.versionNumber = versionNumber;
+  }
+
   function running(versionId: string): SandboxSetupSettings["running"] {
     return {
       versionId,
@@ -2347,8 +2353,7 @@ describe("a saved setup's line in the chat", () => {
     // An approver's id is a uuid, so the viewer takes one to be them.
     setViewer(own);
     save(approver, [ready]);
-    if (state.versionRead !== null)
-      state.versionRead.version.versionNumber = versionNumber;
+    numberVersion(versionNumber);
     const line = await renderSaved();
 
     expect(line.textContent).toBe(`${verdict} Image ready`);
@@ -2393,7 +2398,6 @@ describe("a saved setup's line in the chat", () => {
       failureMessage: "Cancelled",
     });
     const approval = { os: "linux", turnOnCount: 4, approvalNumber: 3 };
-    const KEEPS = "Cancel build keeps this setup saved but not in use.";
 
     /** Renders the saved line, with its card open. */
     async function openCard() {
@@ -2413,32 +2417,37 @@ describe("a saved setup's line in the chat", () => {
     it.each([
       {
         when: "building, with one to go back to",
+        versionNumber: 4,
         builds: [building, previous],
         inUse: false,
-        effect: `${KEEPS} Going back to the previous setup also cancels it.`,
+        effect:
+          "Cancel build keeps v4 saved but not in use. Going back to the previous setup also cancels it.",
         log: true,
         goBack: true,
       },
       {
         when: "still queued, with none",
+        versionNumber: undefined,
         builds: [savedBuild({})],
         inUse: false,
-        effect: KEEPS,
+        effect: "Cancel build keeps this setup saved but not in use.",
         log: false,
         goBack: false,
       },
       {
         when: "an image of it is in use",
+        versionNumber: 4,
         builds: [building],
         inUse: true,
-        effect: "Cancel build keeps the last image of this setup in use.",
+        effect: "Cancel build keeps the last image of v4 in use.",
         log: true,
         goBack: false,
       },
     ])(
       "offers to cancel, saying what that leaves, while $when",
-      async ({ builds, inUse, effect, log, goBack }) => {
+      async ({ versionNumber, builds, inUse, effect, log, goBack }) => {
         save(editor, builds);
+        numberVersion(versionNumber);
         if (inUse) state.running = running(sandboxSetupProposalStamp.versionId);
         const { shown } = await openCard();
 
@@ -2584,6 +2593,7 @@ describe("a saved setup's line in the chat", () => {
         previous,
         built("older", { approvalNumber: 1 }),
       ]);
+      numberVersion(4);
       await openCard();
 
       await press(
@@ -2593,7 +2603,7 @@ describe("a saved setup's line in the chat", () => {
       expect(button("Ask the bot to fix")).toBeNull();
       expect(document.activeElement).not.toBe(document.body);
 
-      await press(screen.getByRole("button", { name: "Keep this setup" }));
+      await press(screen.getByRole("button", { name: "Keep v4" }));
       expect(button("Go back")).toBeNull();
       expect(button("Ask the bot to fix")).not.toBeNull();
       expect(selectSandboxSetupBuild).not.toHaveBeenCalled();

@@ -11,6 +11,8 @@ import { SandboxSetupWorking } from "./sandbox-setup-version-card";
 import type { SavedSetupActions } from "./use-saved-setup-actions";
 
 interface ImageActionProps {
+  /** The saved setup, as a sentence names it: "v4" or "this setup". */
+  readonly name: string;
   readonly image: SandboxSetupImageStatus["kind"];
   /** An image of this setup is what new sandboxes start with. */
   readonly inUse: boolean;
@@ -64,7 +66,7 @@ function ImageAction(
             disabled={actions.sending !== null}
           />
           <p className="basis-full">
-            {cancelEffect(props.inUse, actions.goBack !== null)}
+            {cancelEffect(props.name, props.inUse, actions.goBack !== null)}
           </p>
           {actions.failed === "cancel" ? (
             <SandboxSetupError operation="cancel" />
@@ -101,10 +103,14 @@ function ImageAction(
   }
 }
 
-function cancelEffect(inUse: boolean, canGoBack: boolean): string {
+function cancelEffect(
+  name: string,
+  inUse: boolean,
+  canGoBack: boolean,
+): string {
   const cancel = inUse
-    ? "Cancel build keeps the last image of this setup in use."
-    : "Cancel build keeps this setup saved but not in use.";
+    ? `Cancel build keeps the last image of ${name} in use.`
+    : `Cancel build keeps ${name} saved but not in use.`;
   return canGoBack
     ? `${cancel} Going back to the previous setup also cancels it.`
     : cancel;

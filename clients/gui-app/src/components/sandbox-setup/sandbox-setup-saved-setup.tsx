@@ -22,6 +22,7 @@ import {
   sandboxSetupLineRepositories,
   sandboxSetupRepositoryWords,
   sandboxSetupSavedVerdict,
+  sandboxSetupVersionName,
 } from "./sandbox-setup-card-model";
 import { SandboxSetupError } from "./sandbox-setup-cards";
 import { SandboxSetupImageRow } from "./sandbox-setup-image-row";
@@ -175,6 +176,8 @@ function SavedSetupCard(
     build?.failureKind === "script" && ask !== undefined
       ? { build, ask }
       : null;
+  const { versionNumber } = props.version;
+  const name = sandboxSetupVersionName(versionNumber) ?? "this setup";
   const narrow = useIsNarrowWindow();
   // Held here so a log being read stays open when a rebuild takes its button.
   const [logBuildId, setLogBuildId] = useState<string | null>(null);
@@ -184,7 +187,7 @@ function SavedSetupCard(
         environmentId={environmentId}
         repositories={props.repositories}
         version={evidence}
-        versionNumber={props.version.versionNumber}
+        versionNumber={versionNumber}
         badge={<SandboxSetupVersionBadge pill={savedPill(image, inUse)} />}
         note=""
         message={
@@ -203,6 +206,7 @@ function SavedSetupCard(
                 build === undefined ? null : (
                   <SandboxSetupBuildControls
                     build={build}
+                    name={name}
                     image={image.kind}
                     actions={actions}
                     inUse={inUse}
@@ -220,6 +224,7 @@ function SavedSetupCard(
             <SandboxSetupSavedFooter
               environmentId={environmentId}
               actions={actions}
+              name={name}
               inUseId={props.settings.running?.versionId ?? null}
               usual={usual}
               fix={fix}
