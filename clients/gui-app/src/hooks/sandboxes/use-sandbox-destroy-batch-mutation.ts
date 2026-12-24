@@ -35,36 +35,31 @@ import {
 /** Bounded concurrency so a 243-sandbox batch finishes promptly without saturating connections. */
 export const SANDBOX_DESTROY_BATCH_CONCURRENCY = 6;
 
-/** How long one read of the list answers for the targets a batch sends. */
+/** How long one read of the list, from its start, answers for a batch. */
 const LIST_GOOD_FOR_MS = 5_000;
 
 interface SharedListRead {
   readonly answer: Promise<SandboxListFetchResult>;
-  /** `null` while it is in flight. */
-  goodUntil: number | null;
+  goodUntil: number;
 }
 
 /**
  * A large batch runs for minutes, so a target is checked on a list that was
  * read a moment ago, not as the batch began. Targets sent together share one.
+ * A slow answer is as old as its read: the sandboxes moved on meanwhile.
  */
 function shareListRead(
   read: () => Promise<SandboxListFetchResult>,
 ): () => Promise<SandboxListFetchResult> {
   let latest: SharedListRead | null = null;
   return () => {
-    if (
-      latest !== null &&
-      (latest.goodUntil === null || Date.now() < latest.goodUntil)
-    ) {
-      return latest.answer;
-    }
-    const next: SharedListRead = { answer: read(), goodUntil: null };
+    if (latest !== null && Date.now() < latest.goodUntil) return latest.answer;
+    const goodUntil = Date.now() + LIST_GOOD_FOR_MS;
+    const next: SharedListRead = { answer: read(), goodUntil };
     latest = next;
     next.answer.then(
       (listed) => {
-        next.goodUntil =
-          listed.kind === "ok" ? Date.now() + LIST_GOOD_FOR_MS : 0;
+        if (listed.kind !== "ok") next.goodUntil = 0;
       },
       () => {
         next.goodUntil = 0;

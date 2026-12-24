@@ -1934,6 +1934,17 @@ describe("useSandboxDestroyBatch", () => {
     });
   });
 
+  it("leaves a target sent as asleep and out of credits whose credits are back, sending nothing", async () => {
+    listRows([sandboxSummaryFixture({ state: "suspended", frozen: false })]);
+
+    expect(
+      await runBatch([batchTarget("sbx_1", "out-of-credits-asleep")]),
+    ).toEqual([
+      { kind: "skipped", message: "no longer out of credits, left as it is" },
+    ]);
+    expect(state.binding?.auth.destroySandbox).not.toHaveBeenCalled();
+  });
+
   describe("in a batch that outlasts its first read of the list", () => {
     beforeEach(() => {
       vi.useFakeTimers({ toFake: ["Date"] });
@@ -1986,6 +1997,66 @@ describe("useSandboxDestroyBatch", () => {
       expect(await pending).toEqual(
         Array.from({ length: 8 }, () => ({ kind: "destroyed" })),
       );
+    });
+
+    it("counts a read's age from its start: a slow answer serves those waiting for it, and the next target reads again", async () => {
+      const { rows, targets } = idleBatch(9);
+      listRows(rows);
+      const releases = holdDestroys(6);
+      const pending = startBatch(targets);
+      await waitFor(() => expect(releases).toHaveLength(6));
+      const slow = deferred<SandboxListFetchResult>();
+      listRows([
+        ...rows.slice(0, 8),
+        sandboxSummaryFixture({ id: "sbx_9", state: "awake" }),
+      ]);
+      state.binding?.auth.listSandboxes.mockReturnValueOnce(slow.promise);
+      vi.setSystemTime(Date.now() + 5_000);
+      await answered(() => {
+        releases[0]();
+        releases[1]();
+      });
+
+      vi.setSystemTime(Date.now() + 5_000);
+      await answered(() =>
+        slow.resolve({ kind: "ok", response: { sandboxes: rows } }),
+      );
+      await answered(() => releases.slice(2).forEach((release) => release()));
+
+      expect((await pending).map((outcome) => outcome.kind)).toEqual([
+        ...Array.from({ length: 8 }, () => "destroyed"),
+        "skipped",
+      ]);
+      expect(state.binding?.auth.listSandboxes).toHaveBeenCalledTimes(3);
+    });
+
+    it("does not share a read still in flight once it is 5000 ms old", async () => {
+      const { rows, targets } = idleBatch(8);
+      listRows(rows);
+      const releases = holdDestroys(6);
+      const pending = startBatch(targets);
+      await waitFor(() => expect(releases).toHaveLength(6));
+      const slow = deferred<SandboxListFetchResult>();
+      state.binding?.auth.listSandboxes.mockReturnValueOnce(slow.promise);
+      vi.setSystemTime(Date.now() + 5_000);
+      await answered(releases[0]);
+
+      listRows([
+        ...rows.slice(0, 7),
+        sandboxSummaryFixture({ id: "sbx_8", state: "awake" }),
+      ]);
+      vi.setSystemTime(Date.now() + 5_000);
+      await answered(releases[1]);
+      await answered(() =>
+        slow.resolve({ kind: "ok", response: { sandboxes: rows } }),
+      );
+      await answered(() => releases.slice(2).forEach((release) => release()));
+
+      expect((await pending).map((outcome) => outcome.kind)).toEqual([
+        ...Array.from({ length: 7 }, () => "destroyed"),
+        "skipped",
+      ]);
+      expect(state.binding?.auth.listSandboxes).toHaveBeenCalledTimes(3);
     });
 
     it("fails only the targets that shared a failed read, and reads again for the next", async () => {
@@ -2530,6 +2601,40 @@ describe("a destroy records its host as ended", () => {
         burst: true,
         state: "suspended",
       });
+
+    it("counts a target the list no longer has as destroyed, sending and recording nothing, but skips one now an Automations host", async () => {
+      state.binding?.auth.listSandboxes.mockResolvedValue({
+        kind: "ok",
+        response: {
+          sandboxes: [
+            { ...idle("sbx_2", "host-2"), kind: "automation" as const },
+          ],
+        },
+      });
+      const { wrapper } = setup();
+      const { result } = renderHook(() => useSandboxDestroyBatch(), {
+        wrapper,
+      });
+
+      let outcomes: readonly SandboxBatchOutcome[] = [];
+      await act(async () => {
+        const results = await result.current.mutateAsync({
+          targets: [batchTarget("sbx_1", "idle"), batchTarget("sbx_2", "idle")],
+          startedBy: "user-a",
+        });
+        outcomes = results.map((entry) => entry.outcome);
+      });
+
+      expect(outcomes).toEqual([
+        { kind: "destroyed" },
+        {
+          kind: "skipped",
+          message: "no longer available to destroy, left as it is",
+        },
+      ]);
+      expect(state.binding?.auth.destroySandbox).not.toHaveBeenCalled();
+      expect(useEndedSandboxHostsStore.getState().byHostId).toEqual({});
+    });
 
     it("records a row it destroys, forgets one refused, and records none it skips", async () => {
       state.binding?.auth.listSandboxes.mockResolvedValue({
