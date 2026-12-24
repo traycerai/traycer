@@ -3827,7 +3827,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(rig.outboundWrites).toHaveLength(1);
   });
 
-  it("takes the editor off the page after a fresh snapshot is asked for, so nothing is typed that would be lost", async () => {
+  it("takes the editor off the page after a fresh snapshot is asked for", async () => {
     const rig = rigUnderTest();
     await rig.announceEpoch("editor");
     await mountTile(rig.handle, NODE_A);
