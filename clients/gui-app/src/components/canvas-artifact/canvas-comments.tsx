@@ -27,6 +27,12 @@ import { deriveFrameCommentPositions } from "@/lib/comments/frame-comment-positi
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import { canvasQueryKeys } from "@/lib/query-keys/canvas-query-keys";
 import { FrameCommentPins } from "@/components/comments/frame-comment-pins";
+import { PendingPinChip } from "@/components/comments/pending-comment-notice";
+import {
+  commentPinLabel,
+  pendingCommentText,
+} from "@/lib/comments/pending-comment-text";
+import { usePendingCommentStatuses } from "@/stores/comments/pending-comment-store";
 import { cn } from "@/lib/utils";
 import { CANVAS_UNSTRETCH_CLASS } from "./canvas-wheel";
 import { useOrderedFrameThreads } from "@/components/comments/use-ordered-frame-threads";
@@ -297,6 +303,10 @@ export function CanvasCommentPointPins(props: {
     artifactType: "canvas",
   });
   const activeThreadId = useActiveThreadId(scope.epicId);
+  const pendingStatuses = usePendingCommentStatuses(
+    scope.epicId,
+    scope.artifactId,
+  );
   const pins =
     threads?.filter(
       (thread) =>
@@ -324,12 +334,16 @@ export function CanvasCommentPointPins(props: {
           thread.data.y === undefined
         )
           return null;
+        const status = pendingStatuses.get(thread.threadId);
         return (
           <button
             key={thread.threadId}
             type="button"
             data-comment-pin={thread.threadId}
-            aria-label={`Open comment ${entry.number}`}
+            aria-label={commentPinLabel(
+              `Open comment ${entry.number}`,
+              pendingCommentText(status),
+            )}
             className={cn(
               // Keeps its size through a zoom gesture, which stretches the
               // layer it is in.
@@ -337,6 +351,8 @@ export function CanvasCommentPointPins(props: {
               "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 origin-top-right -translate-x-full scale-(--canvas-unstretch) items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
               activeThreadId === thread.threadId &&
                 "ring-2 ring-ring ring-offset-2",
+              status?.state === "failed" &&
+                "border-destructive bg-destructive text-destructive-foreground",
             )}
             style={{
               left: thread.data.x * viewport.zoom + viewport.x,
@@ -349,6 +365,7 @@ export function CanvasCommentPointPins(props: {
             }}
           >
             {entry.number}
+            <PendingPinChip status={status} />
           </button>
         );
       })}
@@ -360,8 +377,9 @@ export function CanvasCommentPointPins(props: {
 export function CanvasCommentIndex(props: {
   readonly scope: CanvasAnnotationScope;
   readonly registry: CanvasFrameRegistry;
+  readonly draftOwner: AnchoredDraftOwner;
 }) {
-  const { scope, registry } = props;
+  const { scope, registry, draftOwner } = props;
   const editorId = useId();
   const view = useSyncExternalStore(registry.subscribe, () => registry.view);
   const adoptedTexts = useSyncExternalStore(
@@ -428,6 +446,7 @@ export function CanvasCommentIndex(props: {
       epicId: scope.epicId,
       artifactId: scope.artifactId,
       tileId: editorId,
+      draftOwner,
       isActive: focused,
       reveal: (threadId) => {
         if (!focused) return false;
@@ -467,7 +486,15 @@ export function CanvasCommentIndex(props: {
         return revealed;
       },
     });
-  }, [scope.epicId, scope.artifactId, editorId, focused, threads, view]);
+  }, [
+    scope.epicId,
+    scope.artifactId,
+    editorId,
+    draftOwner,
+    focused,
+    threads,
+    view,
+  ]);
   return null;
 }
 

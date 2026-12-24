@@ -11,6 +11,10 @@ import { useFrameCommentThreads } from "@/hooks/comments/use-frame-comment-threa
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { COMMENT_OPENER_ATTRIBUTE } from "@/lib/comments/comment-opener";
+import {
+  markDocumentPin,
+  pendingCommentText,
+} from "@/lib/comments/pending-comment-text";
 import { openArtifactAnchorReporter } from "@/stores/comments/anchor-positions-store";
 import {
   ownsAnchoredDraft,
@@ -18,6 +22,7 @@ import {
   yieldOpenDraft,
 } from "@/stores/comments/anchored-draft-store";
 import { useActiveThreadId } from "@/stores/comments/comment-threads-store";
+import { usePendingCommentStatuses } from "@/stores/comments/pending-comment-store";
 import {
   ShadowDocumentViewer,
   type ShadowDocumentViewerProps,
@@ -134,6 +139,7 @@ export function CommentablePresentation({
   const client = useTabHostClient();
   const supported = useFrameCommentsEnabled();
   const threads = useFrameCommentThreads(epicId, artifactId, "file");
+  const pendingStatuses = usePendingCommentStatuses(epicId, artifactId);
   const activate = useActivateCommentThread({ ...scope, artifactType: "file" });
   const active = useActiveThreadId(epicId);
   const focused = usePaneFocused();
@@ -183,6 +189,7 @@ export function CommentablePresentation({
       epicId,
       artifactId,
       tileId,
+      draftOwner: { tileId },
       isActive: focused,
       reveal(threadId) {
         const node = targets.get(threadId);
@@ -220,9 +227,12 @@ export function CommentablePresentation({
       }
       const count = Number(pin.dataset.count ?? 0) + 1;
       pin.dataset.count = String(count);
-      pin.setAttribute(
-        "aria-label",
+      const status = pendingStatuses.get(thread.threadId);
+      markDocumentPin(
+        pin,
         "Show comments on " + (thread.data.label ?? slideOf(node)),
+        pendingCommentText(status),
+        status?.state === "failed",
       );
     }
     return () => {
@@ -232,7 +242,16 @@ export function CommentablePresentation({
         pin.remove();
       }
     };
-  }, [commenting, targets, elements, selected, active, threads, activate]);
+  }, [
+    commenting,
+    targets,
+    elements,
+    selected,
+    active,
+    threads,
+    pendingStatuses,
+    activate,
+  ]);
 
   function toggle() {
     if (ownDraft !== null && !yieldOpenDraft(epicId, false)) return;

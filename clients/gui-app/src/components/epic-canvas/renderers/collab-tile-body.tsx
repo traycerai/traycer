@@ -32,6 +32,7 @@ import {
   useEpicLaneCommentThreadsDroppedAt,
   type ArtifactCommentThreads,
 } from "@/hooks/comments/use-lane-comment-threads";
+import { useThreadsWithPending } from "@/hooks/comments/use-threads-with-pending";
 import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -982,13 +983,18 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
       }),
     [laneDroppedAt, laneThreads, threadsQuery.data],
   );
+  const shownThreads = useThreadsWithPending(
+    epicId,
+    node.id,
+    commentThreads.threads,
+  );
   const resolvedThreadIds = useMemo(
     () =>
-      (commentThreads.threads ?? []).reduce(
+      (shownThreads ?? []).reduce(
         (ids, thread) => (thread.resolved ? ids.add(thread.threadId) : ids),
         new Set<string>(),
       ),
-    [commentThreads.threads],
+    [shownThreads],
   );
   // `null` until SOME source resolves the thread list so we don't transiently
   // treat every anchor as orphan during initial load - and a lane that has said
@@ -999,10 +1005,10 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   // before the host-side strip shipped.
   const liveThreadIds = useMemo<ReadonlySet<string> | null>(
     () =>
-      commentThreads.threads === null
+      shownThreads === null
         ? null
-        : new Set(commentThreads.threads.map((thread) => thread.threadId)),
-    [commentThreads.threads],
+        : new Set(shownThreads.map((thread) => thread.threadId)),
+    [shownThreads],
   );
   // Stable callback for the keymap extension. Reads via closure; the
   // extension caches it on `this.options` so a callback identity flip

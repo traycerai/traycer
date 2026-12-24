@@ -13,6 +13,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { useEpicCommentThreadsForClient } from "@/hooks/comments/use-epic-comment-threads";
 import type { EpicCommentRoomAvailability } from "@/lib/epic-selectors";
 import { resolveArtifactCommentThreads } from "@/hooks/comments/use-lane-comment-threads";
+import { useThreadsWithPending } from "@/hooks/comments/use-threads-with-pending";
 import {
   useActiveThreadId,
   useCommentThreadsStore,
@@ -27,6 +28,7 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { threadQuotedText } from "@/lib/comments/thread-quoted-text";
+import { usePendingCommentStatuses } from "@/stores/comments/pending-comment-store";
 import { CommentThreadSendToChat } from "./comment-thread-send-to-chat";
 import { CommentThreadCard } from "./comment-thread-card";
 import { orderFrameThreads } from "./use-ordered-frame-threads";
@@ -123,31 +125,32 @@ export function CommentSidebar(props: CommentSidebarProps) {
         laneDroppedAt,
         pollThreads: query.data === undefined ? null : query.data.threads,
         pollRequestedAt: query.data?.requestedAt ?? null,
-      }),
+      }).threads,
     [laneDroppedAt, laneThreads, query.data],
   );
+  const threads = useThreadsWithPending(epicId, artifactId, resolved);
 
   const pinNumbers = useMemo((): ReadonlyMap<string, number> | null => {
     if (
       (artifactType !== "canvas" && artifactType !== "html") ||
-      resolved.threads === null
+      threads === null
     )
       return null;
     return new Map(
-      orderFrameThreads(resolved.threads).map(({ thread, number }) => [
+      orderFrameThreads(threads).map(({ thread, number }) => [
         thread.threadId,
         number,
       ]),
     );
-  }, [artifactType, resolved.threads]);
+  }, [artifactType, threads]);
 
   const sorted = useMemo(() => {
-    if (resolved.threads === null) return [];
-    const filtered = filterThreadsByStatus(resolved.threads, filter);
+    if (threads === null) return [];
+    const filtered = filterThreadsByStatus(threads, filter);
     return sortThreadsByDocumentOrder(filtered, anchorPositions);
-  }, [resolved.threads, filter, anchorPositions]);
+  }, [threads, filter, anchorPositions]);
 
-  // `resolved.threads === null` - not `sorted.length === 0` - separates "we do
+  // `threads === null` - not `sorted.length === 0` - separates "we do
   // not know" from "there are none", and it now takes BOTH sources to reach
   // unknown. An artifact the lane has said nothing about is not an artifact
   // with no threads (on a legacy connection the lane says nothing about any of
@@ -164,11 +167,11 @@ export function CommentSidebar(props: CommentSidebarProps) {
   // snapshot.
   const isUnavailable =
     commentsUnavailable ||
-    (resolved.threads === null && query.fetchStatus !== "fetching");
+    (threads === null && query.fetchStatus !== "fetching");
 
   // Gated on having nothing to show: a lane-served list must not be replaced
   // by a spinner while the poll runs its first load beside it.
-  const isLoading = resolved.threads === null && query.isLoading;
+  const isLoading = threads === null && query.isLoading;
 
   const handleExpandedChange = useCallback(
     (threadId: string, next: boolean) => {
@@ -337,8 +340,15 @@ function ThreadList(props: SidebarBodyProps) {
     setSelection(new Set());
   }
   const groups = groupThreadsByLocation(props.sorted, props.artifactType);
+  // A pending comment has no file for a chat to read yet.
+  const pendingStatuses = usePendingCommentStatuses(
+    props.epicId,
+    props.artifactId,
+  );
+  const isSelectable = (thread: CommentThreadWire): boolean =>
+    thread.comments.length > 0 && !pendingStatuses.has(thread.threadId);
   const available = groups.flatMap((group) =>
-    group.threads.filter(({ thread }) => thread.comments.length > 0),
+    group.threads.filter(({ thread }) => isSelectable(thread)),
   );
   const multiple = viewTabId !== null && available.length > 1;
   const selected = multiple
@@ -386,7 +396,7 @@ function ThreadList(props: SidebarBodyProps) {
           <ul className="flex flex-col gap-2">
             {group.threads.map(({ thread, anchorPosition }) => (
               <li key={thread.threadId} className="flex items-start gap-2">
-                {multiple && thread.comments.length > 0 ? (
+                {multiple && isSelectable(thread) ? (
                   <Checkbox
                     className="mt-3"
                     aria-label={`Select thread: ${threadQuotedText(props.artifactType, thread) || thread.threadId}`}

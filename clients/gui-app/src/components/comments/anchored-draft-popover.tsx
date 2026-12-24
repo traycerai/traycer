@@ -1,5 +1,10 @@
 import { FrameCommentPortalContext } from "./frame-comment-surface-context";
 import { COMMENT_OPENER_ATTRIBUTE } from "@/lib/comments/comment-opener";
+import { savePendingComment } from "@/lib/comments/pending-comment-sender";
+import {
+  SAVE_COMMENT_FAILED,
+  SELECT_AGAIN,
+} from "@/lib/comments/pending-comment-text";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { allowsHostUpdateGuidance } from "@/lib/host/version-skew-copy";
@@ -94,11 +99,8 @@ function useDiscardForReplacement(
   }, [epicId, draftId]);
 }
 
-const SAVE_COMMENT_FAILED = "The comment could not be saved. Try again.";
 const CONNECTION_CHANGED =
   "The connection changed before the comment was saved. Try again.";
-const SELECT_AGAIN =
-  "The page changed. Select the element again. Your text is kept.";
 
 /**
  * The refusals after which only a new pick helps: the page no longer has the
@@ -449,6 +451,13 @@ export function AnchoredDraftPopover(
     if (current?.draftId !== draft.draftId || current.submitting === true)
       return;
     setFailure(null);
+    const pendingThreadId = savePendingComment(epicId, current, content);
+    if (pendingThreadId !== null) {
+      useAnchoredDraftStore.getState().clearDraft(epicId, draft.draftId);
+      onCreated(pendingThreadId);
+      onClosed();
+      return;
+    }
     const hostId = hostClient?.getActiveHostId() ?? null;
     const version =
       hostId === null

@@ -48,6 +48,8 @@ import {
 import { threadQuotedText } from "@/lib/comments/thread-quoted-text";
 import { CommentThreadSendToChat } from "./comment-thread-send-to-chat";
 import { CommentContent } from "./comment-content-renderer";
+import { PendingCommentNotice } from "./pending-comment-notice";
+import { usePendingComment } from "@/stores/comments/pending-comment-store";
 import "@/lib/composer/tiptap-json-content";
 
 function sharedComposerDraft(
@@ -145,6 +147,8 @@ export interface CommentThreadCardProps {
  *   - comments stack (oldest first) with per-comment edit / delete kebab
  *   - inline reply composer at the bottom (only when expanded)
  *   - "Anchor missing" badge when the parent reports `hasAnchor=false`
+ *   - for a pending comment, the state of its save instead of the reply,
+ *     edit, resolve and delete controls: the server may not have it yet
  *
  * Mutation invalidation is handled by the mutation hooks themselves; this
  * component only kicks them off and reacts to `isPending` for spinners.
@@ -186,6 +190,8 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
   const replyHandleRef = useRef<CommentComposerHandle | null>(null);
   const editHandleRef = useRef<CommentComposerHandle | null>(null);
   const replySubmissionRef = useRef<ReplyCommentVariables | null>(null);
+
+  const isPending = usePendingComment(epicId, thread.threadId) !== null;
 
   const isAuthor =
     currentUserId !== null && currentUserId === thread.data.createdByUserId;
@@ -337,24 +343,15 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
               {quotedText}
             </span>
           ) : null}
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground">
-            <span>
-              {thread.comments.length} comment
-              {thread.comments.length === 1 ? "" : "s"}
-            </span>
-            {thread.resolved ? (
-              <Badge variant="secondary" className="h-4" size="sm">
-                Resolved
-              </Badge>
-            ) : null}
-            {hasAnchor ? null : (
-              <Badge variant="outline" className="h-4" size="sm">
-                Anchor missing
-              </Badge>
-            )}
-          </div>
+          <CommentThreadMeta thread={thread} hasAnchor={hasAnchor} />
         </div>
       </button>
+
+      <PendingCommentNotice
+        epicId={epicId}
+        threadId={thread.threadId}
+        onReveal={onActivateAnchor}
+      />
 
       {isExpanded ? (
         <div
@@ -368,7 +365,7 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
                 comment={comment}
                 epicId={epicId}
                 hostClient={hostClient}
-                currentUserId={currentUserId}
+                currentUserId={isPending ? null : currentUserId}
                 isEditing={editingComment?.commentId === comment.commentId}
                 isPending={editPending}
                 editComposerRef={editHandleRef}
@@ -442,51 +439,80 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
             ))}
           </ul>
 
-          <CommentComposer
-            ref={replyHandleRef}
-            epicId={epicId}
-            hostClient={hostClient}
-            initialContent={null}
-            sharedDraft={sharedComposerDraft(
-              sharedStore,
-              thread.threadId,
-              null,
-            )}
-            placeholder="Reply…"
-            focusOnMount={false}
-            submitLabel="Reply"
-            onContentChange={() => {
-              replySubmissionRef.current = null;
-            }}
-            isPending={replyPending}
-            onSubmit={handleReplySubmit}
-            onCancel={null}
-            leadingActions={null}
-            className={undefined}
-          />
+          {isPending ? null : (
+            <>
+              <CommentComposer
+                ref={replyHandleRef}
+                epicId={epicId}
+                hostClient={hostClient}
+                initialContent={null}
+                sharedDraft={sharedComposerDraft(
+                  sharedStore,
+                  thread.threadId,
+                  null,
+                )}
+                placeholder="Reply…"
+                focusOnMount={false}
+                submitLabel="Reply"
+                onContentChange={() => {
+                  replySubmissionRef.current = null;
+                }}
+                isPending={replyPending}
+                onSubmit={handleReplySubmit}
+                onCancel={null}
+                leadingActions={null}
+                className={undefined}
+              />
 
-          <CommentThreadFooter
-            share={
-              props.selecting ? null : (
-                <CommentThreadSendToChat
-                  epicId={epicId}
-                  artifactId={artifactId}
-                  artifactKind={artifactType}
-                  threads={[thread]}
-                  onQuoted={null}
-                />
-              )
-            }
-            canManage={canManageThread}
-            resolved={thread.resolved}
-            resolving={setResolvedMutation.isPending}
-            deleting={deleteThreadMutation.isPending}
-            onResolve={handleToggleResolved}
-            onDelete={handleDeleteThread}
-          />
+              <CommentThreadFooter
+                share={
+                  props.selecting ? null : (
+                    <CommentThreadSendToChat
+                      epicId={epicId}
+                      artifactId={artifactId}
+                      artifactKind={artifactType}
+                      threads={[thread]}
+                      onQuoted={null}
+                    />
+                  )
+                }
+                canManage={canManageThread}
+                resolved={thread.resolved}
+                resolving={setResolvedMutation.isPending}
+                deleting={deleteThreadMutation.isPending}
+                onResolve={handleToggleResolved}
+                onDelete={handleDeleteThread}
+              />
+            </>
+          )}
         </div>
       ) : null}
     </article>
+  );
+}
+
+function CommentThreadMeta(props: {
+  readonly thread: CommentThreadWire;
+  readonly hasAnchor: boolean;
+}) {
+  const { comments, resolved } = props.thread;
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground">
+      <span>
+        {comments.length} comment
+        {comments.length === 1 ? "" : "s"}
+      </span>
+      {resolved ? (
+        <Badge variant="secondary" className="h-4" size="sm">
+          Resolved
+        </Badge>
+      ) : null}
+      {props.hasAnchor ? null : (
+        <Badge variant="outline" className="h-4" size="sm">
+          Anchor missing
+        </Badge>
+      )}
+    </div>
   );
 }
 

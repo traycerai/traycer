@@ -5,6 +5,7 @@ import {
   type ReturnPauseHost,
 } from "./return-pause-lifecycle";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 /**
  * The tab-owned epic session controller: one per authenticated renderer, one
@@ -1402,9 +1403,10 @@ function createEpicSessionController(): EpicSessionController {
    */
   function onAuthBoundary(): void {
     authEpoch += 1;
-    // These in-memory drafts can outlive their composing views.
+    // These in-memory drafts and comments can outlive their composing views.
     useCommentThreadsStore.setState({ draftByEpicId: {} });
     useAnchoredDraftStore.getState().clearDrafts();
+    usePendingCommentStore.getState().clear();
     for (const entry of Array.from(entries.values())) {
       cancelRun(entry);
       cancelGapDeadline(entry);

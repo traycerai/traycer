@@ -765,7 +765,11 @@ export function CanvasSelectionProvider(
         }
       >
         {props.children}
-        <CanvasCommentIndex scope={scope} registry={registry} />
+        <CanvasCommentIndex
+          scope={scope}
+          registry={registry}
+          draftOwner={owner}
+        />
         {commentMessage === null ? null : (
           <div
             role="status"

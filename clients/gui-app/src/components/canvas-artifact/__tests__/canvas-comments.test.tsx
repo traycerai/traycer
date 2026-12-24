@@ -82,6 +82,8 @@ const scope = {
   viewTabId: "tab-1",
 };
 
+const draftOwner = { tileId: "tile-1" };
+
 const boardThread: CommentThreadWire = {
   threadId: THREAD_ID,
   resolved: false,
@@ -133,7 +135,13 @@ function wrap(children: ReactNode) {
 }
 
 function tree(frameRegistry: CanvasFrameRegistry) {
-  return wrap(<CanvasCommentIndex scope={scope} registry={frameRegistry} />);
+  return wrap(
+    <CanvasCommentIndex
+      scope={scope}
+      registry={frameRegistry}
+      draftOwner={draftOwner}
+    />,
+  );
 }
 
 const wholePageThread: CommentThreadWire = {
@@ -229,8 +237,16 @@ describe("<CanvasCommentIndex /> on a surface with no view", () => {
   ) {
     return (
       <QueryClientProvider client={createAppQueryClient()}>
-        <CanvasCommentIndex scope={scope} registry={older} />
-        <CanvasCommentIndex scope={scope} registry={current} />
+        <CanvasCommentIndex
+          scope={scope}
+          registry={older}
+          draftOwner={draftOwner}
+        />
+        <CanvasCommentIndex
+          scope={scope}
+          registry={current}
+          draftOwner={draftOwner}
+        />
       </QueryClientProvider>
     );
   }
@@ -706,7 +722,11 @@ describe("<CanvasCommentIndex /> anchor positions across board reloads", () => {
     try {
       render(
         <QueryClientProvider client={queryClient}>
-          <CanvasCommentIndex scope={scope} registry={registry} />
+          <CanvasCommentIndex
+            scope={scope}
+            registry={registry}
+            draftOwner={draftOwner}
+          />
         </QueryClientProvider>,
       );
       await waitFor(() =>
@@ -778,7 +798,11 @@ describe("<CanvasCommentIndex /> anchor positions across board reloads", () => {
     try {
       render(
         <QueryClientProvider client={queryClient}>
-          <CanvasCommentIndex scope={scope} registry={registry} />
+          <CanvasCommentIndex
+            scope={scope}
+            registry={registry}
+            draftOwner={draftOwner}
+          />
         </QueryClientProvider>,
       );
       await waitFor(() =>
@@ -842,7 +866,11 @@ describe("<CanvasCommentIndex /> anchor positions across board reloads", () => {
     try {
       const rendered = render(
         <QueryClientProvider client={queryClient}>
-          <CanvasCommentIndex scope={scope} registry={registry} />
+          <CanvasCommentIndex
+            scope={scope}
+            registry={registry}
+            draftOwner={draftOwner}
+          />
         </QueryClientProvider>,
       );
       await waitFor(() =>
@@ -863,6 +891,7 @@ describe("<CanvasCommentIndex /> anchor positions across board reloads", () => {
           <CanvasCommentIndex
             scope={{ ...scope, artifactId: OTHER_ARTIFACT_ID }}
             registry={otherRegistry}
+            draftOwner={draftOwner}
           />
         </QueryClientProvider>,
       );

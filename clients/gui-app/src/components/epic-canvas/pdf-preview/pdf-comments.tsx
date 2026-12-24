@@ -20,6 +20,10 @@ import { useFrameCommentThreads } from "@/hooks/comments/use-frame-comment-threa
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
+import {
+  markDocumentPin,
+  pendingCommentText,
+} from "@/lib/comments/pending-comment-text";
 import { openArtifactAnchorReporter } from "@/stores/comments/anchor-positions-store";
 import {
   ownsAnchoredDraft,
@@ -27,6 +31,7 @@ import {
   yieldOpenDraft,
 } from "@/stores/comments/anchored-draft-store";
 import { useActiveThreadId } from "@/stores/comments/comment-threads-store";
+import { usePendingCommentStatuses } from "@/stores/comments/pending-comment-store";
 import type { FileCommentScope } from "../document-preview/file-comment-context";
 import {
   encodePdfCommentBox,
@@ -185,6 +190,8 @@ interface PdfCommentMark {
   readonly picked: boolean;
   readonly label: string;
   readonly threadId: string | null;
+  readonly saveText: string | null;
+  readonly saveFailed: boolean;
 }
 
 export function PdfComments({
@@ -204,6 +211,7 @@ export function PdfComments({
   const client = useTabHostClient();
   const supported = useFrameCommentsEnabled();
   const threads = useFrameCommentThreads(epicId, artifactId, "file");
+  const pendingStatuses = usePendingCommentStatuses(epicId, artifactId);
   const activate = useActivateCommentThread({ ...scope, artifactType: "file" });
   const active = useActiveThreadId(epicId);
   const focused = usePaneFocused();
@@ -255,6 +263,7 @@ export function PdfComments({
       epicId,
       artifactId,
       tileId,
+      draftOwner: { tileId },
       isActive: focused,
       reveal(threadId) {
         const anchor = targets.get(threadId);
@@ -296,15 +305,18 @@ export function PdfComments({
         (thread.resolved && thread.threadId !== active)
       )
         continue;
+      const status = pendingStatuses.get(thread.threadId);
       result.push({
         anchor,
         picked: thread.threadId === active,
         threadId: thread.threadId,
         label: thread.data.label ?? `Page ${anchor.page}`,
+        saveText: pendingCommentText(status),
+        saveFailed: status?.state === "failed",
       });
     }
     return result;
-  }, [threads, targets, active]);
+  }, [threads, targets, active, pendingStatuses]);
   useEffect(() => {
     const container = containerRef.current;
     if (!commenting || container === null) return;
@@ -324,8 +336,13 @@ export function PdfComments({
         pin.type = "button";
         pin.className = "pdf-comment-pin";
         pin.textContent = "•";
-        pin.setAttribute("aria-label", "Show comment on " + mark.label);
         pin.onclick = () => activate(threadId);
+        markDocumentPin(
+          pin,
+          "Show comment on " + mark.label,
+          mark.saveText,
+          mark.saveFailed,
+        );
         element.append(pin);
       } else {
         setDraftElement(element);
@@ -342,7 +359,14 @@ export function PdfComments({
             sha256,
           );
     if (selected !== null)
-      addMark({ anchor: selected, picked: true, threadId: null, label: "" });
+      addMark({
+        anchor: selected,
+        picked: true,
+        threadId: null,
+        label: "",
+        saveText: null,
+        saveFailed: false,
+      });
     if (owned.length === 0) return;
     const mountMarks = () => {
       for (const { page, element } of owned) {

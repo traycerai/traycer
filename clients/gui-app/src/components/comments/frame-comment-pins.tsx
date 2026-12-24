@@ -9,6 +9,12 @@ import {
   useFlashThread,
 } from "@/stores/comments/comment-threads-store";
 import { cn } from "@/lib/utils";
+import {
+  commentPinLabel,
+  pendingCommentText,
+} from "@/lib/comments/pending-comment-text";
+import { usePendingCommentStatuses } from "@/stores/comments/pending-comment-store";
+import { PendingPinChip } from "./pending-comment-notice";
 import type { OrderedFrameThread } from "./use-ordered-frame-threads";
 
 function usePinFlash(epicId: string) {
@@ -147,6 +153,7 @@ export function FrameCommentPins(props: {
     readonly { threadId: string; box: CanvasBox }[]
   >([]);
   const flash = usePinFlash(epicId);
+  const pendingStatuses = usePendingCommentStatuses(epicId, props.artifactId);
   const activeThreadId = useActiveThreadId(epicId);
   // A resolved thread selected in the sidebar still needs its pin.
   const present = useMemo(
@@ -240,7 +247,10 @@ export function FrameCommentPins(props: {
               key={pin.threadId}
               type="button"
               data-comment-pin={pin.threadId}
-              aria-label={`Open comment ${pin.number}`}
+              aria-label={commentPinLabel(
+                `Open comment ${pin.number}`,
+                pendingCommentText(pendingStatuses.get(pin.threadId)),
+              )}
               className={cn(
                 "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 -translate-x-full items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
                 // Above its neighbours, so its ring is not cut off by a pin
@@ -249,6 +259,8 @@ export function FrameCommentPins(props: {
                   activeThreadId === pin.threadId) &&
                   "z-10 ring-2 ring-ring ring-offset-2",
                 flash?.threadId === pin.threadId && "animate-pulse",
+                pendingStatuses.get(pin.threadId)?.state === "failed" &&
+                  "border-destructive bg-destructive text-destructive-foreground",
               )}
               // A pin is size-6 (1.5rem): each one stacked under another on
               // its spot sits a pin and a 0.25rem gap lower.
@@ -263,6 +275,7 @@ export function FrameCommentPins(props: {
               }}
             >
               {pin.number}
+              <PendingPinChip status={pendingStatuses.get(pin.threadId)} />
             </button>
           ))}
     </div>
