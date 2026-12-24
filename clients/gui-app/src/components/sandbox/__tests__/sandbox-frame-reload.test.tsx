@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   SandboxFrame,
@@ -295,8 +295,8 @@ function takeFocus(frame: HTMLIFrameElement): void {
 
 describe("<SandboxFrame /> reload keeping the old page", () => {
   afterEach(() => {
-    for (const input of document.querySelectorAll("body > input"))
-      input.remove();
+    for (const added of document.querySelectorAll("body > :is(input, iframe)"))
+      added.remove();
   });
 
   it("keeps the old page on screen until the replacement is ready, then presents the element that waited", async () => {
@@ -333,8 +333,6 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
       retain: primed,
       drive: async (page) => {
         page.ready();
-        // Answers the ping, so silence does not read as a crash.
-        page.answer();
         await flush();
       },
     },
@@ -656,6 +654,130 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
     expect(document.activeElement).toBe(first.iframe);
   });
 
+  it.each([
+    { began: "an app field", inOtherFrameAtStart: false },
+    { began: "that frame, then an app field", inOtherFrameAtStart: true },
+  ])(
+    "takes the keyboard back for another frame it went into after a wait that began in $began",
+    async ({ inOtherFrameAtStart }) => {
+      const other = document.createElement("iframe");
+      document.body.append(other);
+      const otherWindow = other.contentWindow;
+      if (otherWindow === null) throw new Error("the frame has no window");
+      const focused = vi
+        .spyOn(otherWindow, "focus")
+        .mockImplementation(() => undefined);
+      const input = appInput();
+      const { reload } = await mountBoard(
+        () => new Promise<boolean>(() => undefined),
+      );
+      act(() => (inOtherFrameAtStart ? other : input).focus());
+      await reload(2);
+      const waiting = waitingFrame(TITLE);
+      if (inOtherFrameAtStart) {
+        act(() => input.focus());
+        // Long enough for the check begun with the wait to end.
+        await advance(100);
+      }
+      takeFocus(other);
+
+      // Frame to frame: the app's window hears nothing of it.
+      act(() => waiting.focus());
+      await advance(100);
+
+      expect(focused).toHaveBeenCalled();
+    },
+  );
+
+  it("stops giving the focus back to a page that keeps taking it", async () => {
+    const { waiting } = await mountWaiting();
+    const input = appInput();
+    act(() => input.focus());
+    const refocused = vi.spyOn(input, "focus");
+
+    for (let take = 0; take < 60; take += 1) {
+      takeFocus(waiting);
+      await advance(0);
+    }
+
+    expect(refocused).toHaveBeenCalledTimes(50);
+    expect(document.activeElement).toBe(waiting);
+  });
+
+  it("leaves the focus on nothing when the field that had it can no longer take it", async () => {
+    const { waiting } = await mountWaiting();
+    const input = appInput();
+    act(() => input.focus());
+    blurAsABrowserDoes(waiting);
+
+    takeFocus(waiting);
+    input.disabled = true;
+    await advance(0);
+
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("leaves the focus on the page that took the screen as its focus was to be returned", async () => {
+    const owner = caller();
+    let focusOnReady = false;
+    const focusing: Caller = {
+      ...owner,
+      props: {
+        ...owner.props,
+        onStatus: (status) => {
+          if (!focusOnReady || status !== "ready") return;
+          owner.refs.at(-1)?.focus();
+          // The browser may run a due timer before the frame's waiting ends.
+          vi.advanceTimersByTime(0);
+        },
+      },
+    };
+    const swap: ((value: boolean) => void)[] = [];
+    const spec = (revision: number): FrameSpec => ({
+      title: TITLE,
+      revision,
+      caller: focusing,
+      retain: () =>
+        new Promise<boolean>((resolve) => {
+          swap.push(resolve);
+        }),
+    });
+    const view = setup([spec(1)]);
+    await flush();
+    await pageIn(onScreen(TITLE)).serve();
+    await view.show([spec(2)]);
+    const next = pageIn(waitingFrame(TITLE));
+    next.open();
+    await flush();
+    const input = appInput();
+    act(() => input.focus());
+    focusOnReady = true;
+
+    takeFocus(next.iframe);
+    await act(async () => {
+      swap.at(-1)?.(true);
+      await Promise.resolve();
+    });
+    expect(onScreen(TITLE)).toBe(next.iframe);
+    await advance(0);
+
+    expect(document.activeElement).toBe(next.iframe);
+  });
+
+  it("leaves no timer behind when unmounted as the focus was to be returned", async () => {
+    const { waiting } = await mountWaiting();
+    const input = appInput();
+    act(() => input.focus());
+    // jsdom's own timer for a focused input.
+    await advance(0);
+
+    takeFocus(waiting);
+    // Unmounts without moving the clock, which would run what is due.
+    cleanup();
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("leaves the keyboard on the new page when the caller focuses it at the swap", async () => {
     const owner = caller();
     let focusOnReady = false;
@@ -735,7 +857,9 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
       } else {
         const input = appInput();
         act(() => input.focus());
-        act(() => next.iframe.focus());
+        takeFocus(next.iframe);
+        await advance(0);
+        expect(document.activeElement).toBe(input);
       }
       focused.mockClear();
       await advance(1_000);

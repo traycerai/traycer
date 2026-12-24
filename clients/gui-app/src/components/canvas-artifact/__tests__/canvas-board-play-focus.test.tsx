@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentType, ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NodeProps } from "@xyflow/react";
 import {
   flush,
@@ -71,6 +71,10 @@ vi.mock("@xyflow/react", () => ({
 
 installServedPageHooks();
 
+afterEach(() => {
+  for (const input of document.querySelectorAll("body > input")) input.remove();
+});
+
 const BOARD = "boards/home.html";
 const TITLE = "Home";
 
@@ -96,8 +100,8 @@ function boardSource(sha256: string): SandboxSource {
   };
 }
 
-/** The real editor with its one board served, and the board's file moved on. */
-async function playBoardDuringReload() {
+/** The real editor with its one board served. */
+async function mountEditor() {
   const host = runnerHost();
   const store = storeFromFixture({
     pages: [{ id: "page-1", name: "Flow" }],
@@ -125,13 +129,26 @@ async function playBoardDuringReload() {
   await flush();
   const first = pageIn(onScreen(TITLE));
   await first.serve();
+  return {
+    store,
+    first,
+    changeFile: (): void => view.rerender(tree(boardSource("entry-2"))),
+  };
+}
 
-  view.rerender(tree(boardSource("entry-2")));
-  await flush();
-  const next = pageIn(waitingFrameIn(document.body));
+function play(): void {
   fireEvent.click(
     screen.getByRole("button", { name: `Play ${TITLE} on canvas` }),
   );
+}
+
+/** The board's file moved on, and Play pressed while its old page is kept. */
+async function playBoardDuringReload() {
+  const { first, changeFile } = await mountEditor();
+  changeFile();
+  await flush();
+  const next = pageIn(waitingFrameIn(document.body));
+  play();
   await flush();
   expect(document.activeElement).toBe(first.iframe);
   return { first, next };
@@ -157,5 +174,32 @@ describe("<CanvasArtifactEditor /> a playing board that reloads", () => {
 
     expect(onScreen(TITLE)).toBe(next.iframe);
     expect(document.activeElement).toBe(field);
+  });
+
+  it("leaves the keyboard on the canvas it moved to after a board on it moved", async () => {
+    const { store, first, changeFile } = await mountEditor();
+    play();
+    await flush();
+    expect(document.activeElement).toBe(first.iframe);
+
+    // The editor rebuilds its frame events, which hands the same frame back.
+    act(() =>
+      store.changeElsewhere((layout) => ({
+        ...layout,
+        boards: { [BOARD]: { ...layout.boards[BOARD], x: 100 } },
+      })),
+    );
+    await flush();
+    expect(onScreen(TITLE)).toBe(first.iframe);
+    const surface = screen.getByRole("application", { name: "Canvas" });
+    act(() => surface.focus());
+
+    changeFile();
+    await flush();
+    const next = pageIn(waitingFrameIn(document.body));
+    await next.serve();
+
+    expect(onScreen(TITLE)).toBe(next.iframe);
+    expect(document.activeElement).toBe(surface);
   });
 });
