@@ -98,6 +98,7 @@ vi.mock("@/components/ui/agent-spinning-dots", () => ({
  * it shows what they asked for, in the same render as they do.
  */
 function BoardRead({ registry }: { readonly registry: CanvasFrameRegistry }) {
+  registries.set(ARTIFACT_ID, registry);
   const { data } = useCanvasBoardDocument(ARTIFACT_ID, HOME, registry, false);
   return <span data-testid="board-read">{data?.sha256}</span>;
 }
@@ -151,6 +152,7 @@ vi.mock("@xyflow/react", () => ({
     select({ transform: [0, 0, 1] }),
 }));
 
+const registries = vi.hoisted(() => new Map<string, CanvasFrameRegistry>());
 const frames = vi.hoisted(() => new Map<string, SandboxFrameProps>());
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: (props: SandboxFrameProps) => {
@@ -351,7 +353,7 @@ function mountEditing() {
     /** The artifact reports the board at another revision, and it reloads. */
     replaceBoard: async (sha256: string): Promise<void> => {
       rerender(surface(filesAt(sha256)));
-      act(() => homeFrame().onBridge?.(null));
+      losePage();
       await loadPage(pageBridge().bridge);
     },
     /** The artifact reports the board at another revision; nothing loads yet. */
@@ -371,6 +373,14 @@ function homeFrame(): SandboxFrameProps {
   return found;
 }
 
+/** The board's page is about to be replaced; the person still sees it. */
+function losePage(): void {
+  act(() => {
+    homeFrame().onShown?.(false);
+    homeFrame().onBridge?.(null);
+  });
+}
+
 /**
  * The page loads: it hands over its bridge and reports it is ready. Ready asks
  * the page to describe the selected element; the page answers with an already
@@ -384,6 +394,7 @@ async function loadPage(bridge: SandboxBridgeHost): Promise<void> {
   });
   await act(async () => {
     homeFrame().onStatus("ready");
+    homeFrame().onShown?.(true);
     await Promise.resolve();
   });
 }
@@ -737,6 +748,50 @@ describe("the editing stack over a real canvas document", () => {
       expect(texts()).toEqual([]);
     });
 
+    describe("saved, while the board's next page loads", () => {
+      const replacing = async (answer: "before" | "meanwhile") => {
+        const { view, field } = await opened();
+        await sends(field, "Hello there", "Enter");
+        if (answer === "before") await settleSave(0, savedAs(NEXT));
+        view.reportBoard(NEXT);
+        losePage();
+        expect(texts()).toEqual(["Hello there"]);
+        act(() => homeFrame().onBridge?.(pageBridge().bridge));
+        if (answer === "meanwhile") await settleSave(0, savedAs(NEXT));
+        expect(texts()).toEqual(["Hello there"]);
+        return view;
+      };
+
+      it.each(["before", "meanwhile"] as const)(
+        "stays until the person sees that page, with the answer %s",
+        async (answer) => {
+          await replacing(answer);
+          act(() => homeFrame().onShown?.(true));
+          expect(texts()).toEqual([]);
+        },
+      );
+
+      it("goes when the wait is over and no page has come", async () => {
+        const { view, field } = await opened();
+        await sends(field, "Hello there", "Enter");
+        await settleSave(0, savedAs(NEXT));
+        view.reportBoard(NEXT);
+        losePage();
+        act(() => homeFrame().onShown?.(true));
+        expect(texts()).toEqual([]);
+      });
+
+      it("goes with a board that has no page any more, such as one panned away", async () => {
+        await replacing("before");
+        act(() =>
+          registries
+            .get(ARTIFACT_ID)
+            ?.update(HOME, { source: null, bridge: null, sha256: null }),
+        );
+        expect(texts()).toEqual([]);
+      });
+    });
+
     it.each(["Enter", "click elsewhere"] as const)(
       "goes on the answer after %s when the file did not change",
       async (how) => {
@@ -878,6 +933,19 @@ describe("the editing stack over a real canvas document", () => {
         boardAt.set(NEXT, HTML.replace("Welcome home", TEXT));
         await view.replaceBoard(NEXT);
         await waitFor(() => expect(texts()).toEqual([]));
+      });
+
+      it("stays with the text in the file until the person sees its page", async () => {
+        const { view } = await unanswered("no answer", headline(), TEXT);
+        boardAt.set(NEXT, HTML.replace("Welcome home", TEXT));
+        view.reportBoard(NEXT);
+        losePage();
+        act(() => homeFrame().onBridge?.(pageBridge().bridge));
+        await boardIsRead(NEXT);
+        expect(texts()).toEqual([TEXT]);
+
+        act(() => homeFrame().onShown?.(true));
+        expect(texts()).toEqual([]);
       });
 
       it("goes once the board has no text left, when it was emptied", async () => {

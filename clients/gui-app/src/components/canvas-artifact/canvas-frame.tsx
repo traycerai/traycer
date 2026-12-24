@@ -64,6 +64,8 @@ export interface CanvasFrameEvents {
   readonly onDoubleClick?: (path: string, element: CanvasElement) => void;
   readonly onBridge: (path: string, bridge: SandboxBridgeHost | null) => void;
   readonly onStatus: (path: string, status: SandboxStatus) => void;
+  /** Whether the person sees the board's newest page and not the one before. */
+  readonly onShown?: (path: string, shown: boolean) => void;
   readonly onEditPointer: (
     path: string,
     point: { readonly x: number; readonly y: number },
@@ -366,6 +368,11 @@ export function CanvasBoardFrame({
     },
     [events, path],
   );
+  const keepsPageFor = (shown: SandboxSource, next: SandboxSource): boolean =>
+    mode !== "play" &&
+    shown.kind === "artifact" &&
+    next.kind === "artifact" &&
+    sameBoardSourceIdentity(shown, next);
   return (
     <>
       {crashed ? (
@@ -394,6 +401,8 @@ export function CanvasBoardFrame({
         pageNavigation={null}
         onBridge={onBridge}
         sourceEquivalent={sourceEquivalent}
+        keepsPageFor={keepsPageFor}
+        onShown={(shown) => events?.onShown?.(path, shown)}
         remountKey={String(remountEpoch)}
         onDoubleClick={(element) => events?.onDoubleClick?.(path, element)}
         onTextSelection={(selection) =>

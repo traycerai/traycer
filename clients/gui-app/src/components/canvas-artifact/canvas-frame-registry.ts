@@ -26,6 +26,8 @@ export interface CanvasSelectionFrame {
   readonly bridge: SandboxBridgeHost | null;
   readonly frame: HTMLIFrameElement | null;
   readonly sha256: string | null;
+  /** Whether the person sees the page of `sha256`, not the one before it. */
+  readonly shown: boolean;
   /**
    * The page's text at a revision the live document adopted in place, known
    * before the host reports the file. Valid only while `sha256` matches.
@@ -44,6 +46,7 @@ const EMPTY_FRAME: CanvasSelectionFrame = {
   bridge: null,
   frame: null,
   sha256: null,
+  shown: false,
   adoptedText: null,
   page: null,
   size: null,

@@ -614,6 +614,10 @@ export function CanvasSelectionProvider(
             /* Preserve the durable tid while a replacement frame starts. */
           });
       },
+      onShown: (path, shown) => {
+        registry.update(path, { shown });
+        parent?.onShown?.(path, shown);
+      },
       onFrame: (path, frame) => {
         registry.update(path, { frame });
         parent?.onFrame?.(path, frame);

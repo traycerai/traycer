@@ -1,14 +1,33 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { SandboxArtifactBridge } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
-import type { ArtifactManifest } from "@/lib/sandbox/artifact-serving";
+import type {
+  ArtifactManifest,
+  ArtifactServerOptions,
+} from "@/lib/sandbox/artifact-serving";
+import type { CanvasMode } from "@/lib/sandbox/canvas-bridge";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { CanvasBoardFrame, type CanvasFrameEvents } from "../canvas-frame";
 
+const { servers } = vi.hoisted(() => ({
+  servers: [] as ArtifactServerOptions[],
+}));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
+// The nonce a served page is proven by, so the test can speak for that page.
+vi.mock("@/lib/sandbox/artifact-serving", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/sandbox/artifact-serving")>();
+  class SpyArtifactServer extends actual.ArtifactServer {
+    constructor(options: ArtifactServerOptions) {
+      servers.push(options);
+      super(options);
+    }
+  }
+  return { ...actual, ArtifactServer: SpyArtifactServer };
+});
 
 const BOARD = "boards/a.html";
 const TITLE = "Board A";
@@ -166,5 +185,82 @@ describe("<CanvasBoardFrame /> reloads", () => {
       }),
     );
     await waitFor(() => expect(screen.getByTitle(TITLE)).not.toBe(mounted));
+  });
+});
+
+describe("<CanvasBoardFrame /> while a changed board loads", () => {
+  const host = runnerHost();
+  const events: CanvasFrameEvents = {
+    onBridge: () => undefined,
+    onStatus: () => undefined,
+    onEditPointer: () => undefined,
+  };
+
+  /** Board A, ready, and then given `next` under `mode`; how many pages stay. */
+  async function pagesAfter(
+    next: SandboxSource,
+    before: CanvasMode,
+    after: CanvasMode,
+  ): Promise<number> {
+    const tree = (source: SandboxSource, mode: CanvasMode) => (
+      <RunnerHostContext.Provider value={host}>
+        <CanvasBoardFrame
+          path={BOARD}
+          title={TITLE}
+          source={source}
+          events={events}
+          fullscreen={false}
+          mode={mode}
+        />
+      </RunnerHostContext.Provider>
+    );
+    const view = render(tree(artifactSource("entry-1", "b", {}), before));
+    const first = await screen.findByTitle<HTMLIFrameElement>(TITLE);
+    const data = {
+      jsonrpc: "2.0",
+      method: "traycer/notifications/document-ready",
+      params: { nonce: servers.at(-1)?.document.nonce, height: 100 },
+    };
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", { data, source: first.contentWindow }),
+      );
+    });
+    view.rerender(tree(next, before));
+    if (after !== before) view.rerender(tree(next, after));
+    await waitFor(() => expect(screen.getByTitle(TITLE)).not.toBe(first));
+    expect(first.isConnected).toBe(
+      view.container.querySelectorAll("iframe").length === 2,
+    );
+    return view.container.querySelectorAll("iframe").length;
+  }
+
+  it("keeps the page it had", async () => {
+    const next = artifactSource("entry-2", "b", {});
+    expect(await pagesAfter(next, "edit", "edit")).toBe(2);
+  });
+
+  it("does not keep the page of a board that is played, or played from then on", async () => {
+    const next = artifactSource("entry-2", "b", {});
+    expect(await pagesAfter(next, "play", "play")).toBe(1);
+    cleanup();
+    expect(await pagesAfter(next, "edit", "play")).toBe(1);
+  });
+
+  it("does not keep a page for a version without the board's file", async () => {
+    const next = artifactSource("entry-2", "b", {});
+    if (next.kind !== "artifact") throw new Error("not an artifact");
+    const files = { "boards/b.html": next.manifest.files["boards/b.html"] };
+    expect(
+      await pagesAfter({ ...next, manifest: { files } }, "edit", "edit"),
+    ).toBe(1);
+  });
+
+  it("does not keep another board's page", async () => {
+    const next = artifactSource("entry-2", "b", {});
+    if (next.kind !== "artifact") throw new Error("not an artifact");
+    expect(
+      await pagesAfter({ ...next, entryPath: "boards/b.html" }, "edit", "edit"),
+    ).toBe(1);
   });
 });

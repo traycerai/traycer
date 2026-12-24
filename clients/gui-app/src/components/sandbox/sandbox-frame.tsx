@@ -10,6 +10,7 @@ import type {
 import {
   use,
   useCallback,
+  useEffect,
   useEffectEvent,
   useLayoutEffect,
   useMemo,
@@ -30,6 +31,7 @@ import { useOpenLink } from "@/lib/links/open-link";
 import { isMobileApp } from "@/lib/mobile-app";
 import { notePictureInPictureEntered } from "@/lib/picture-in-picture-return";
 import {
+  LOAD_TIMEOUT_MS,
   SANDBOX_SCROLL_GESTURE_EVENT,
   SandboxBridgeHost,
   type SandboxAppRequestHandler,
@@ -162,20 +164,51 @@ interface ServedFrame {
   readonly forwardedShortcuts: readonly ForwardedShortcut[];
 }
 
-interface SandboxFrameState {
+/** A page that was replaced and stays on screen, as a picture, meanwhile. */
+interface KeptPage {
+  readonly generation: number;
+  readonly url: string;
+  readonly source: SandboxSource;
+}
+
+/** What the reader looks at while a replacement loads. */
+interface PageReplacement {
+  /** The generation it began with: versions that follow share its limit. */
+  readonly from: number;
+  readonly kept: KeptPage | null;
+}
+
+interface FrameContent {
   readonly source: SandboxSource;
   readonly content: string;
   readonly runnerHost: IRunnerHost | null;
-  readonly generation: number;
 }
+
+interface SandboxFrameState extends FrameContent {
+  readonly generation: number;
+  /** What the page last said of itself; followed only with `keepsPageFor`. */
+  readonly status: "loading" | "ready" | "crashed";
+  /** `null` once the replacement is there, or its limit ran out. */
+  readonly replacement: PageReplacement | null;
+  /** The limit ran out, so the page is on screen as far as it is. */
+  readonly overdue: boolean;
+}
+
+/** How long a replaced page may stay: a slow picture must not hold back a change. */
+const KEPT_PAGE_LIMIT_MS = 5_000;
 
 /** The next frame state, or `null` while the mounted one still matches. An
  * equivalent replacement source keeps the generation, so the mounted document
- * is retained rather than reloaded. */
+ * is retained rather than reloaded. `onScreen` is the page that can stay while
+ * another one loads. */
 function advanceFrameState(
   frame: SandboxFrameState,
-  next: Omit<SandboxFrameState, "generation">,
-  sourceEquivalent: SandboxFrameProps["sourceEquivalent"],
+  next: FrameContent,
+  {
+    sourceEquivalent,
+    keepsPageFor,
+  }: Pick<SandboxFrameProps, "sourceEquivalent" | "keepsPageFor">,
+  onScreen: KeptPage | null,
 ): SandboxFrameState | null {
   if (
     sameSource(frame.source, next.source) &&
@@ -187,9 +220,23 @@ function advanceFrameState(
     frame.content === next.content &&
     frame.runnerHost === next.runnerHost &&
     sourceEquivalent?.(frame.source, next.source) === true;
+  if (adopted) return { ...frame, ...next };
+  const kept =
+    onScreen !== null &&
+    frame.content === next.content &&
+    frame.runnerHost === next.runnerHost &&
+    keepsPageFor?.(onScreen.source, next.source) === true
+      ? onScreen
+      : null;
   return {
     ...next,
-    generation: adopted ? frame.generation : frame.generation + 1,
+    generation: frame.generation + 1,
+    status: "loading",
+    replacement:
+      keepsPageFor === undefined
+        ? null
+        : { from: frame.replacement?.from ?? frame.generation, kept },
+    overdue: false,
   };
 }
 
@@ -266,6 +313,17 @@ export interface SandboxFrameProps {
     previous: SandboxSource,
     next: SandboxSource,
   ) => boolean;
+  /**
+   * Whether the page on screen may stay, as a picture that takes no input,
+   * while its replacement loads. Without this the frame is empty meanwhile.
+   */
+  readonly keepsPageFor?: (
+    shown: SandboxSource,
+    next: SandboxSource,
+  ) => boolean;
+  /** With `keepsPageFor`: whether the reader sees the newest page, or that it
+   * did not come, and no longer the one before it. */
+  readonly onShown?: (shown: boolean) => void;
   /**
    * Changing this value forces a fresh mount, and so a fresh document, even
    * when the source is equivalent: a canvas board whose play stopped comes
@@ -403,6 +461,174 @@ function useServedPage(
 }
 
 /**
+ * Which page the frame mounts, and which one stays on screen until it is there.
+ * `follow` takes what the mounted page says of itself.
+ */
+function useFrameState(
+  props: Pick<
+    SandboxFrameProps,
+    "sourceEquivalent" | "keepsPageFor" | "onShown"
+  >,
+  next: FrameContent,
+  servedFrame: ServedFrame | null,
+): {
+  readonly frameGeneration: number;
+  readonly kept: KeptPage | null;
+  readonly follow: (status: SandboxStatus) => void;
+} {
+  const [frame, setFrame] = useState<SandboxFrameState>({
+    ...next,
+    generation: 0,
+    status: "loading",
+    replacement: null,
+    overdue: false,
+  });
+  const frameGeneration = frame.generation;
+  const { replacement } = frame;
+  // A page being tried out would look alive and not answer, so what is kept
+  // goes as soon as the caller no longer allows it.
+  const kept =
+    replacement !== null &&
+    replacement.kept !== null &&
+    props.keepsPageFor?.(replacement.kept.source, next.source) === true
+      ? replacement.kept
+      : null;
+  if (replacement !== null && replacement.kept !== kept)
+    setFrame({ ...frame, replacement: { ...replacement, kept } });
+  const advanced = advanceFrameState(
+    frame,
+    next,
+    props,
+    frame.status === "ready" && servedFrame?.generation === frameGeneration
+      ? {
+          generation: frameGeneration,
+          url: servedFrame.url,
+          source: frame.source,
+        }
+      : kept,
+  );
+  if (advanced !== null) setFrame(advanced);
+
+  const replacingFrom = replacement?.from ?? null;
+  useEffect(() => {
+    if (replacingFrom === null) return;
+    const timer = window.setTimeout(
+      () =>
+        setFrame((current) => ({
+          ...current,
+          replacement: null,
+          overdue: true,
+        })),
+      KEPT_PAGE_LIMIT_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [replacingFrom]);
+
+  // A layout effect, so nothing draws between a page's going and this word.
+  const shown = frame.status !== "loading" || frame.overdue;
+  const onShown = useEffectEvent(() => props.onShown?.(shown));
+  useLayoutEffect(() => onShown(), [shown]);
+
+  const follow = (status: SandboxStatus): void => {
+    if (props.keepsPageFor === undefined || status === "disposed") return;
+    setFrame((current) => ({
+      ...current,
+      status,
+      replacement: status === "loading" ? current.replacement : null,
+    }));
+  };
+  return { frameGeneration, kept, follow };
+}
+
+/**
+ * One page's frame. The page that stays while its replacement loads is this
+ * same element with its key, since another element would load the page again.
+ */
+function PageFrame({
+  state,
+  className,
+  height,
+  title,
+  ...frame
+}: {
+  /** `kept` is only looked at; `arriving` is laid out and not seen yet. */
+  readonly state: "shown" | "kept" | "arriving";
+  readonly className: string;
+  readonly height: number | null;
+  readonly title: string;
+  readonly src: string;
+  readonly allow: string;
+  readonly ref: Ref<HTMLIFrameElement> | undefined;
+}) {
+  const kept = state === "kept";
+  return (
+    <iframe
+      {...frame}
+      title={kept ? `${title}, before its change` : title}
+      sandbox="allow-scripts allow-forms"
+      referrerPolicy="no-referrer"
+      aria-hidden={kept || undefined}
+      inert={kept}
+      tabIndex={kept ? -1 : undefined}
+      className={cn(
+        "block w-full border-0 bg-transparent",
+        height === null && "h-full",
+        className,
+        kept && "pointer-events-none absolute inset-0",
+        // At its full size, so a page that draws by its size is drawn when it
+        // is shown.
+        state === "arriving" && "opacity-0",
+      )}
+      style={{ height: height ?? undefined }}
+    />
+  );
+}
+
+/** The page on its way, and before it the one that stays until it is there. */
+function PageFrames({
+  kept,
+  generation,
+  src,
+  frameRef,
+  ...frame
+}: {
+  readonly kept: KeptPage | null;
+  readonly generation: number;
+  /** `null` while the page has no address yet. */
+  readonly src: string | null;
+  readonly frameRef: Ref<HTMLIFrameElement>;
+  readonly title: string;
+  readonly allow: string;
+  readonly className: string;
+  readonly height: number | null;
+}) {
+  // The kept one is first, so the other's arrival never moves it in the
+  // document: a moved frame loads again.
+  return [
+    kept !== null && (
+      <PageFrame
+        {...frame}
+        key={kept.generation}
+        state="kept"
+        ref={undefined}
+        src={kept.url}
+      />
+    ),
+    src !== null && (
+      <PageFrame
+        {...frame}
+        // A reused frame would keep the old document's load count and its
+        // policy container.
+        key={generation}
+        state={kept === null ? "shown" : "arriving"}
+        ref={frameRef}
+        src={src}
+      />
+    ),
+  ];
+}
+
+/**
  * The one frame every agent page, wireframe and MCP App renders in.
  *
  * HTML sources use the bundled loader; artifacts use a registered document
@@ -524,21 +750,6 @@ export function SandboxFrame(props: SandboxFrameProps) {
   const returnToVideoTile = use(ReturnToVideoTileContext);
   const onPictureInPictureLeft = useEffectEvent(() => returnToVideoTile?.());
   const onSize = useEffectEvent((size: SandboxSize) => props.onSize(size));
-  const onStatus = useEffectEvent((status: SandboxStatus) =>
-    props.onStatus(status),
-  );
-  // A disposed bridge answers nobody, so its confirm goes with it: a second
-  // proxy-ready, a third load or a bad nonce disposes it while the frame stays
-  // mounted, and the dialog must not outlive it. The bridge reports this
-  // before it frees the app-wide confirm slot.
-  const onBridgeStatus = useEffectEvent((status: SandboxStatus) => {
-    if (status === "disposed") {
-      settleLinkRef.current?.(false);
-      settleLinkRef.current = null;
-      setConfirmUrl(null);
-    }
-    props.onStatus(status);
-  });
   const onRequestTeardown = useEffectEvent(() => props.onRequestTeardown());
   // The page the iframe is showing, so a page reached by a link is not
   // loaded a second time when the parent catches up with it. `null` once the
@@ -649,24 +860,34 @@ export function SandboxFrame(props: SandboxFrameProps) {
     appRequests,
     runnerHost,
     pageNavigation: props.pageNavigation,
+    limitsMount: props.keepsPageFor !== undefined,
   }));
 
   // One frame element per content. Keyed by a generation, not by the content
   // itself, which can be a 25 MiB string.
   const content = `${loaderUrl}\n${kind}\n${networkPolicy}\n${csp ?? ""}\n${props.remountKey ?? ""}`;
-  const [frame, setFrame] = useState({
-    source,
-    content,
-    runnerHost,
-    generation: 0,
-  });
-  const advanced = advanceFrameState(
-    frame,
+  const { frameGeneration, kept, follow } = useFrameState(
+    props,
     { source, content, runnerHost },
-    props.sourceEquivalent,
+    servedFrame,
   );
-  if (advanced !== null) setFrame(advanced);
-  const frameGeneration = frame.generation;
+
+  const onStatus = useEffectEvent((status: SandboxStatus) => {
+    follow(status);
+    props.onStatus(status);
+  });
+  // A disposed bridge answers nobody, so its confirm goes with it: a second
+  // proxy-ready, a third load or a bad nonce disposes it while the frame stays
+  // mounted, and the dialog must not outlive it. The bridge reports this
+  // before it frees the app-wide confirm slot.
+  const onBridgeStatus = useEffectEvent((status: SandboxStatus) => {
+    if (status === "disposed") {
+      settleLinkRef.current?.(false);
+      settleLinkRef.current = null;
+      setConfirmUrl(null);
+    }
+    onStatus(status);
+  });
 
   const mountedServer = useRef<ArtifactServer | null>(null);
   useLayoutEffect(() => {
@@ -717,8 +938,13 @@ export function SandboxFrame(props: SandboxFrameProps) {
     showingPageRef.current = page;
     const url = pageUrl(page);
     let active = true;
+    // The bridge limits only the load, which begins once the mount is ready.
+    const mountWatchdog = inputs.limitsMount
+      ? window.setTimeout(() => onStatus("crashed"), LOAD_TIMEOUT_MS)
+      : undefined;
     void mount.ready.then(
       () => {
+        window.clearTimeout(mountWatchdog);
         if (active)
           setServedFrame({
             generation: frameGeneration,
@@ -730,12 +956,14 @@ export function SandboxFrame(props: SandboxFrameProps) {
           });
       },
       () => {
+        window.clearTimeout(mountWatchdog);
         mount.dispose();
         if (active) onStatus("crashed");
       },
     );
     return () => {
       active = false;
+      window.clearTimeout(mountWatchdog);
       mountedServer.current = null;
       mount.dispose();
     };
@@ -869,26 +1097,20 @@ export function SandboxFrame(props: SandboxFrameProps) {
       </div>
     );
   }
-  if (artifact && served === null) return null;
+  const src = artifact ? (served?.url ?? null) : loaderUrl;
+  if (src === null && kept === null) return null;
 
   return (
     <>
-      <iframe
-        // A reused frame would keep the old document's load count and its
-        // policy container.
-        key={frameGeneration}
-        ref={setRef}
+      <PageFrames
+        kept={kept}
+        generation={frameGeneration}
+        src={src}
+        frameRef={setRef}
         title={title}
-        src={served?.url ?? loaderUrl}
-        sandbox="allow-scripts allow-forms"
         allow={sandboxAllowAttribute(artifact, declared)}
-        referrerPolicy="no-referrer"
-        className={cn(
-          "block w-full border-0 bg-transparent",
-          height === null && "h-full",
-          className,
-        )}
-        style={{ height: height ?? undefined }}
+        className={className}
+        height={height}
       />
       <SandboxLinkConfirm
         url={confirmUrl}
