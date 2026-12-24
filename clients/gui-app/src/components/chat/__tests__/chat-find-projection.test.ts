@@ -66,6 +66,7 @@ const TILE_INSTANCE_ID = "chat-find-test-tile";
 const SUBAGENT_READING = {
   tileInstanceId: TILE_INSTANCE_ID,
   markdownText: drawnMarkdownText,
+  shownPath: (path: string) => path,
 };
 
 describe("chat find projection of a drawn reply quote", () => {

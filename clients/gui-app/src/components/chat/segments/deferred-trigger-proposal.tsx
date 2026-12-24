@@ -87,12 +87,14 @@ function statusLine(
 }
 
 function Card({
+  blockId,
   proposal,
   renderRequest,
   editor,
 }: Props & { readonly editor: Editor | null }) {
   return (
     <TriggerProposalCard
+      blockId={blockId}
       proposal={proposal}
       renderRequest={renderRequest}
       eventLabel={eventTitle(proposal.eventKind)}

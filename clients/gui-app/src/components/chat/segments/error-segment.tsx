@@ -178,7 +178,10 @@ function ErrorSegmentHeading({
   }
   return (
     <div className="flex items-center gap-2">
-      <span className="text-overline font-semibold uppercase text-destructive">
+      <span
+        data-find-skip=""
+        className="text-overline font-semibold uppercase text-destructive"
+      >
         {harnessId === "codex" ? "Codex turn failed" : "Error"}
       </span>
       {code !== null && code.length > 0 ? (
@@ -388,7 +391,6 @@ function ErrorSegmentRow({
   const courierSkin = useCourierSkin();
   return (
     <div
-      data-chat-find-unit={findUnitId ?? undefined}
       data-failure-presentation={presentation}
       data-sandbox-refusal={sandboxRefusal === null ? undefined : "true"}
       className={cn(
@@ -408,28 +410,34 @@ function ErrorSegmentRow({
           aria-hidden
         />
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <ErrorSegmentHeading
-            headline={interrupted ? headline : null}
-            harnessId={harnessId}
-            code={code}
-            courierSkin={courierSkin}
-          />
-          {sandboxRefusal === null && courierSkin ? (
-            <ErrorSegmentDetails findUnitId={findUnitId} message={message} />
-          ) : (
-            <span className="whitespace-pre-wrap break-words text-foreground/90">
-              {sandboxRefusal === null ? message : sandboxRefusal.description}
-            </span>
-          )}
-          {sandboxRefusal === null ||
-          sandboxRefusal.hostDetail === null ? null : (
-            <span
-              data-testid="sandbox-refusal-host-detail"
-              className="whitespace-pre-wrap break-words text-muted-foreground"
-            >
-              Last setup status: {sandboxRefusal.hostDetail}
-            </span>
-          )}
+          <div
+            data-chat-find-unit={findUnitId ?? undefined}
+            className="flex min-w-0 flex-col gap-1"
+          >
+            <ErrorSegmentHeading
+              headline={interrupted ? headline : null}
+              harnessId={harnessId}
+              code={code}
+              courierSkin={courierSkin}
+            />
+            {sandboxRefusal === null && courierSkin ? (
+              <ErrorSegmentDetails findUnitId={findUnitId} message={message} />
+            ) : (
+              <span className="whitespace-pre-wrap break-words text-foreground/90">
+                {sandboxRefusal === null ? message : sandboxRefusal.description}
+              </span>
+            )}
+            {sandboxRefusal === null ||
+            sandboxRefusal.hostDetail === null ? null : (
+              <span
+                data-testid="sandbox-refusal-host-detail"
+                className="whitespace-pre-wrap break-words text-muted-foreground"
+              >
+                <span data-find-skip="">Last setup status: </span>
+                {sandboxRefusal.hostDetail}
+              </span>
+            )}
+          </div>
           {code === ENV_CREDENTIAL_AUTH_ERROR_CODE ? (
             <EnvCredentialSettingsAction harnessId={harnessId} />
           ) : null}

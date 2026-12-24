@@ -11,6 +11,7 @@ import {
   type ChatFindLandingOutcome,
   type ChatFindReconcileTarget,
   type ChatFindRevealTarget,
+  type ChatFindUnitReading,
 } from "@/components/chat/chat-find";
 import { subagentCardPath } from "@/components/chat/segments/subagent-display";
 import {
@@ -31,9 +32,12 @@ import {
   selectActiveUserMessageId,
   type ChatTimelineNavigationLocation,
 } from "@/components/chat/chat-messages-scroll-helpers";
+import { useScopedChatSession } from "@/components/chat/use-open-chat-requests";
 import { useReferenceChipLabels } from "@/components/chat/use-reference-chip-labels";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
+import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { DrawnMarkdownTexts } from "@/markdown/drawn-markdown-text";
 import { isThinkingShown } from "@/stores/layout/layout-store";
@@ -288,6 +292,12 @@ export function useChatFindController(
   useLayoutEffect(() => {
     readChipLabelsRef.current = readChipLabels;
   }, [readChipLabels]);
+
+  const session = useScopedChatSession();
+  const sessionRef = useRef(session);
+  useLayoutEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
 
   const chatFindAdapterRef = useRef<ChatFindAdapter | null>(null);
   const activeFindRevealRef = useRef<ChatFindRevealTarget | null>(null);
@@ -741,15 +751,22 @@ export function useChatFindController(
     const adapter = createChatFindAdapter({
       tileInstanceId: instanceId,
       getRows: (query) => {
-        const markdownText = markdownTexts.forSearch(
-          query,
-          readChipLabelsRef.current(),
+        const roots = mentionRootsFromWorktreeBinding(
+          sessionRef.current.getState().worktreeBinding,
         );
+        const reading: ChatFindUnitReading = {
+          tileInstanceId: instanceId,
+          markdownText: markdownTexts.forSearch(
+            query,
+            readChipLabelsRef.current(),
+          ),
+          shownPath: (path) => shownPath(path, roots),
+        };
         const openId = openSubagentIdRef.current;
         if (openId !== null) {
           return buildSubagentChatFindRows(
             subagentCardPath(transcriptRef.current, openId)?.at(-1) ?? null,
-            { tileInstanceId: instanceId, markdownText },
+            reading,
           );
         }
         return buildChatFindRows(
@@ -763,7 +780,7 @@ export function useChatFindController(
             splitLongTurns,
             drawnReplyQuote: drawnReplyQuoteRef.current,
             isBotConversationRow: isBotConversationRowRef.current,
-            markdownText,
+            ...reading,
           },
         );
       },

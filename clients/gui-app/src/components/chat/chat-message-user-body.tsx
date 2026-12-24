@@ -198,6 +198,7 @@ import {
 import { SegmentCard } from "./segments/segment-card";
 import { TraycerNotices } from "./segments/traycer-notices";
 import { outcomeLook } from "./segments/request-look";
+import { denialNote } from "./segments/request-card-text";
 import {
   requestIdOfAnswerMessage,
   useRecordedRequest,
@@ -480,11 +481,9 @@ function RequestAnswerContent(props: {
               {`${ANSWER_KIND_LABEL[recorded.kind]} from ${requestDayWord(recorded.askedAt, now)}`}
             </button>
             <div
-              data-chat-find-unit={
-                recorded.kind === "question"
-                  ? chatFindMessageContentUnitId(props.messageId)
-                  : undefined
-              }
+              data-chat-find-unit={chatFindMessageContentUnitId(
+                props.messageId,
+              )}
             >
               <RequestAnswerWords recorded={recorded} />
             </div>
@@ -646,6 +645,7 @@ function RequestAnswerWords(props: {
   const { recorded } = props;
   const { settlement } = recorded;
   const verdict = outcomeLook(settlement.outcome).verdict;
+  const note = denialNote(settlement);
   switch (recorded.kind) {
     case "question": {
       if (settlement.outcome !== "answered") {
@@ -673,19 +673,23 @@ function RequestAnswerWords(props: {
     case "permission":
       return (
         <div className="flex min-w-0 flex-col gap-1">
-          <p className="m-0">{verdict}</p>
+          <p data-find-skip="" className="m-0">
+            {verdict}
+          </p>
           <p className="m-0">
             <AnswerChip>{recorded.subject}</AnswerChip>
           </p>
-          {settlement.outcome === "denied" && settlement.note !== null ? (
-            <p className="m-0 whitespace-pre-wrap">{settlement.note}</p>
-          ) : null}
+          {note === null ? null : (
+            <p className="m-0 whitespace-pre-wrap">{note}</p>
+          )}
         </div>
       );
     case "secret":
       return (
         <p className="m-0">
-          {settlement.outcome === "provided" ? "Saved" : "Skipped"}{" "}
+          <span data-find-skip="">
+            {settlement.outcome === "provided" ? "Saved" : "Skipped"}{" "}
+          </span>
           <AnswerChip>{recorded.name}</AnswerChip>
         </p>
       );

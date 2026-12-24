@@ -481,6 +481,7 @@ function rowsFor(openCard: SubagentSegment) {
   return buildSubagentChatFindRows(openCard, {
     tileInstanceId: TILE_INSTANCE_ID,
     markdownText: drawnMarkdownText,
+    shownPath: (path: string) => path,
   })[0].units;
 }
 

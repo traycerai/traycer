@@ -499,6 +499,7 @@ function galleryUnits(card: SubagentSegment, caption: string) {
   return buildSubagentChatFindRows(card, {
     tileInstanceId: TILE_INSTANCE_ID,
     markdownText: drawnMarkdownText,
+    shownPath: (path: string) => path,
   })[0].units.filter((unit) => unit.text.includes(caption));
 }
 

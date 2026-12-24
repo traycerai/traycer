@@ -12,7 +12,10 @@ import {
 import { useLiveActivityPromote } from "@/components/chat/segments/live-activity-promote-context";
 import { useMessageTime } from "@/lib/relative-time";
 import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
-import type { CardFind } from "@/stores/chats/chat-find-force-store-context";
+import {
+  useCardFind,
+  type CardFind,
+} from "@/stores/chats/chat-find-force-store-context";
 import { cn } from "@/lib/utils";
 
 /**
@@ -44,12 +47,15 @@ interface ProposalRequest {
 export type RenderProposalRequest = (request: ProposalRequest) => ReactNode;
 
 export function ProposalRequestShell({
+  blockId,
   request,
   askedAt,
 }: {
+  readonly blockId: string;
   readonly request: ProposalRequest;
   readonly askedAt: number | null;
 }) {
+  const find = useCardFind(blockId);
   const { kind, readOnly, verdict, subject, body, footer, verdictNotice } =
     request;
   const muted =
@@ -59,7 +65,7 @@ export function ProposalRequestShell({
     verdict === "Paused";
   return (
     <RequestShell
-      find={null}
+      find={find}
       readOnly={readOnly}
       label={kind === "Trigger" ? "Proposed trigger" : "Proposed connector"}
       kind={kind}
@@ -478,7 +484,7 @@ export function OutcomeLine(props: {
    */
   readonly initiallyOpen: boolean;
   /**
-   * The row's find unit, for a line find indexes (its verdict and subject);
+   * The row's find unit, for a line whose subject find indexes;
    * `null` keeps the whole line out of find.
    */
   readonly findUnitId: string | null;
@@ -612,6 +618,8 @@ function OutcomeText(props: {
           fit.verdict,
           VERDICT_CLASS[props.verdictKind],
         )}
+        // How it came out, which find leaves out as every card's verdict is.
+        data-find-skip=""
       >
         {props.verdict}
       </span>

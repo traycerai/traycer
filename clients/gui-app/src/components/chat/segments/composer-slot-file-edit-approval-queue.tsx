@@ -177,6 +177,7 @@ function FileEditApprovalRow(props: FileEditApprovalRowProps) {
         operation={props.approval.operation}
         headline={fileEditApprovalHeading(props.approval)}
         paths={props.approval.paths}
+        pathsFindUnitId={null}
         displayFacts={props.approval.displayFacts ?? []}
       />
       {props.leftOutOfApproveAll ? (
@@ -227,6 +228,8 @@ export function FileEditApprovalDetails(props: {
   readonly operation: string;
   readonly headline: string | null;
   readonly paths: ReadonlyArray<string>;
+  /** The find unit the list of paths is, `null` where none is searched. */
+  readonly pathsFindUnitId: string | null;
   readonly displayFacts: NonNullable<ChatFileEditApprovalState["displayFacts"]>;
 }) {
   const toolName =
@@ -252,7 +255,10 @@ export function FileEditApprovalDetails(props: {
         <p className="m-0 text-foreground/85">{props.headline}</p>
       )}
       {props.paths.length > 0 ? (
-        <ul className="m-0 flex min-w-0 flex-col gap-1 p-0">
+        <ul
+          data-chat-find-unit={props.pathsFindUnitId ?? undefined}
+          className="m-0 flex min-w-0 flex-col gap-1 p-0"
+        >
           {props.paths.map((filePath) => (
             <TooltipWrapper
               key={filePath}

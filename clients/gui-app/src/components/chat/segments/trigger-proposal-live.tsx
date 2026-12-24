@@ -72,6 +72,7 @@ export function TriggerProposalLive(props: CardProps) {
   if (props.proposal.dismissed || session === null || !canEdit) {
     return (
       <TriggerProposalCard
+        blockId={props.blockId}
         renderRequest={props.renderRequest}
         proposal={props.proposal}
         eventLabel={eventTitle(props.proposal.eventKind)}
@@ -406,6 +407,7 @@ function EditableCard(props: EditableProps) {
   if (dismissed) {
     return (
       <TriggerProposalCard
+        blockId={props.blockId}
         renderRequest={props.renderRequest}
         proposal={{ ...proposal, dismissed: true }}
         eventLabel={label}
@@ -452,6 +454,7 @@ function EditableCard(props: EditableProps) {
   const showDismiss = canDismiss && dismissible(view);
   return (
     <TriggerProposalCard
+      blockId={props.blockId}
       renderRequest={props.renderRequest}
       proposal={proposal}
       eventLabel={label}

@@ -3,7 +3,6 @@ import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/sys
 import {
   inlineMessageFor,
   segmentsShownInTranscript,
-  visibleErrorMessage,
 } from "@/stores/chats/hidden-transcript-notices";
 import {
   buildChatActivityTimeline,
@@ -29,7 +28,22 @@ import {
 import { importedChatMarkerLabel } from "@/components/chat/segments/imported-chat-marker-display";
 import { autoJudgeUnattendedDenialText } from "@/components/chat/segments/auto-judge-unattended-denial-display";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
-import { conversationErrorText } from "@/components/chat/segments/error-row-words";
+import {
+  conversationErrorText,
+  transcriptErrorText,
+} from "@/components/chat/segments/error-row-words";
+import {
+  proposalFindText,
+  proposalFindUnitId,
+} from "@/components/chat/segments/proposal-card-text";
+import {
+  answeredCallSubject,
+  approvalReasonFindUnitId,
+  decidedApprovalCall,
+  denialNote,
+  permissionCardFindTexts,
+  secretCardFindTexts,
+} from "@/components/chat/segments/request-card-text";
 import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-command";
 import { genericToolImageCaption } from "@/components/chat/segments/image-result-presentation";
 import { canvasAnnotationCardText } from "@traycer/protocol/host/agent/gui/annotation-card-text";
@@ -83,7 +97,6 @@ import {
 } from "@/components/chat/segments/question-find-units";
 import {
   questionAnswerWords,
-  recommendedAnswerLine,
   settledFieldValue,
 } from "@/components/chat/segments/request-question-values";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
@@ -141,6 +154,8 @@ export interface ChatFindUnitReading {
   readonly tileInstanceId: string;
   /** The drawn text of a message's Markdown; see `DrawnMarkdownTexts`. */
   readonly markdownText: (markdown: string) => string;
+  /** A file's path as a permission card shows it, under the chat's folder. */
+  readonly shownPath: (path: string) => string;
 }
 
 /**
@@ -148,7 +163,10 @@ export interface ChatFindUnitReading {
  * thinking and hidden notices have no painted text to match, and a turn drawn
  * as several list rows needs its units to name the row that paints them.
  */
-interface ChatFindRendering extends Pick<ChatFindUnitReading, "markdownText"> {
+interface ChatFindRendering extends Omit<
+  ChatFindUnitReading,
+  "tileInstanceId"
+> {
   readonly hideReasoning: boolean;
   readonly queuePauseReasonProtocolSupported: boolean | null;
   /**
@@ -172,7 +190,7 @@ interface ChatFindRendering extends Pick<ChatFindUnitReading, "markdownText"> {
 
 /** The rendering, and what one row reads of the others. */
 interface ChatFindReading extends ChatFindRendering, ChatFindUnitReading {
-  /** An answer bubble's words by its row id; see `questionAnswerReader`. */
+  /** An answer bubble's words by its row id; see `requestAnswerReader`. */
   readonly answerWords: (messageId: string) => string | null;
 }
 
@@ -200,7 +218,7 @@ export function buildChatFindRows(
   const reading: ChatFindReading = {
     ...rendering,
     tileInstanceId,
-    answerWords: questionAnswerReader(messages),
+    answerWords: requestAnswerReader(messages),
   };
   return messages.map((message) => {
     // A row the tile withholds (`rowPaintsNothing`: a person's reaction, which
@@ -409,6 +427,13 @@ function chatFindUnitsForMessage(
             answeredQuestionFindTexts(item.segment),
           );
         }
+        const proposal =
+          item.segment.kind === "tool"
+            ? proposalFindText(item.segment, true)
+            : null;
+        if (proposal !== null) {
+          return proposalSearchUnits(item.segment.id, proposal, rendering);
+        }
         if (item.segment.kind === "error" && settled === null) {
           const unitId = chatFindSegmentUnitId(item.segment.id);
           return foldingCardUnits(rendering, unitId, [
@@ -489,6 +514,75 @@ function foldingCardUnits(
   );
 }
 
+function proposalSearchUnits(
+  blockId: string,
+  text: string,
+  reading: ChatFindUnitReading,
+): ReadonlyArray<ChatFindUnit> {
+  const unitId = proposalFindUnitId(blockId);
+  return foldingCardUnits(reading, blockId, [{ unitId, text }]);
+}
+
+/**
+ * The units of a card that folds: a request for permission, a secret or an
+ * answer, or a proposal. `null` for any other segment.
+ */
+function requestCardUnits(
+  segment: MessageSegment,
+  reading: ChatFindUnitReading,
+): ReadonlyArray<ChatFindUnit> | null {
+  if (segment.kind === "approval" && segment.request !== undefined) {
+    const { requestId, settlement } = segment.request;
+    const subject = { kind: "tool", segment } as const;
+    return foldingCardUnits(
+      reading,
+      requestId,
+      permissionCardFindTexts(requestId, subject, settlement),
+    );
+  }
+  if (segment.kind === "file_change" && segment.request !== undefined) {
+    const { requestId, settlement } = segment.request.stamp;
+    const subject = {
+      kind: "fileEdit",
+      paths: segment.request.paths.map(reading.shownPath),
+      operation: segment.operation,
+    } as const;
+    return foldingCardUnits(
+      reading,
+      requestId,
+      permissionCardFindTexts(requestId, subject, settlement),
+    );
+  }
+  return segment.kind === "tool" ? toolCardUnits(segment, reading) : null;
+}
+
+function toolCardUnits(
+  segment: ToolSegment,
+  reading: ChatFindUnitReading,
+): ReadonlyArray<ChatFindUnit> | null {
+  if (segment.request === undefined) {
+    const proposal = proposalFindText(segment, false);
+    return proposal === null
+      ? null
+      : proposalSearchUnits(segment.id, proposal, reading);
+  }
+  const { input, requestId, secret, settlement } = segment.request;
+  if (secret !== null) {
+    return foldingCardUnits(
+      reading,
+      requestId,
+      secretCardFindTexts(requestId, secret),
+    );
+  }
+  return input === null
+    ? null
+    : foldingCardUnits(
+        reading,
+        requestId,
+        questionCardTexts(requestId, input, settlement, reading),
+      );
+}
+
 /** What `RequestQuestionCard` draws of a question, by the unit it is drawn in. */
 function questionCardTexts(
   requestId: string,
@@ -517,7 +611,7 @@ function questionCardTexts(
               option.description ?? "",
             ]),
             typed ?? "",
-            recommendedAnswerLine(field) ?? "",
+            field.pick?.text ?? "",
           ].join("\n"),
         },
       ];
@@ -526,33 +620,58 @@ function questionCardTexts(
 }
 
 /**
- * The words an answer's bubble draws, read from the question the rows hold it
- * under; `null` for one whose question is not among them, which the bubble
- * cannot name either. The questions are gathered on the first answer asked
+ * The words an answer's bubble draws, read from the request the rows hold it
+ * under; `null` for one whose request is not among them, which the bubble
+ * cannot name either. The requests are gathered on the first answer asked
  * about, so a chat with none walks nothing.
  */
-function questionAnswerReader(
+function requestAnswerReader(
   messages: ReadonlyArray<ChatMessageModel>,
 ): (messageId: string) => string | null {
-  let stamps: ReadonlyMap<string, ChatRequestStamp> | null = null;
+  let answers: ReadonlyMap<string, string> | null = null;
   return (messageId) => {
     const requestId = requestIdOfAnswerMessage(messageId);
     if (requestId === null) return null;
-    stamps ??= new Map(
+    answers ??= new Map(
       messages.flatMap((message) =>
-        message.segments.flatMap((segment) =>
-          segment.kind === "tool" && segment.request !== undefined
-            ? [[segment.request.requestId, segment.request] as const]
-            : [],
-        ),
+        message.segments.flatMap((segment) => {
+          const answer = requestAnswerOf(segment);
+          return answer === null ? [] : [answer];
+        }),
       ),
     );
-    const stamp = stamps.get(requestId);
-    if (stamp === undefined || stamp.input === null) return null;
-    return stamp.settlement === null
-      ? null
-      : questionAnswerWords(stamp.input, stamp.settlement);
+    return answers.get(requestId) ?? null;
   };
+}
+
+/** The request `segment` raised, and its answer as `RequestAnswerWords` draws it. */
+function requestAnswerOf(
+  segment: MessageSegment,
+): readonly [requestId: string, words: string] | null {
+  if (segment.kind === "file_change" && segment.request !== undefined) {
+    return permissionAnswer(segment.request.stamp, segment.filePath);
+  }
+  if (segment.kind === "approval" && segment.request !== undefined) {
+    return permissionAnswer(segment.request, answeredCallSubject(segment));
+  }
+  if (segment.kind !== "tool" || segment.request === undefined) return null;
+  const { input, requestId, secret, settlement } = segment.request;
+  if (settlement === null) return null;
+  if (secret !== null) return [requestId, secret.name];
+  return input === null
+    ? null
+    : [requestId, questionAnswerWords(input, settlement)];
+}
+
+function permissionAnswer(
+  { requestId, settlement }: ChatRequestStamp,
+  subject: string,
+): readonly [requestId: string, words: string] | null {
+  if (settlement === null) return null;
+  return [
+    requestId,
+    [searchableLine(subject), denialNote(settlement)].join("\n"),
+  ];
 }
 
 /** A message drawn by `UserMessageBody`: its content, and what stands around it. */
@@ -787,6 +906,15 @@ function activityGroupChildSearchUnits(
     ]);
   }
 
+  if (segment.kind === "approval") {
+    return decidedApprovalUnits(
+      segment,
+      chatFindActivityGroupChildHeaderUnitId(groupId, segment.id),
+      groupChain,
+      reading,
+    );
+  }
+
   return compactUnits([
     chatFindUnit({
       unitId: chatFindActivityGroupChildHeaderUnitId(groupId, segment.id),
@@ -857,15 +985,8 @@ function segmentSearchUnits(
       nextStepsSearchUnit(segment, parentChain),
     ]);
   }
-  const question = segment.kind === "tool" ? segment.request : undefined;
-  if (question !== undefined && question.input !== null) {
-    const { requestId, input, settlement } = question;
-    return foldingCardUnits(
-      reading,
-      requestId,
-      questionCardTexts(requestId, input, settlement, reading),
-    );
-  }
+  const requestCard = requestCardUnits(segment, reading);
+  if (requestCard !== null) return requestCard;
   if (
     segment.kind === "provider_notice" &&
     isUncheckedCommandNotice(segment.id)
@@ -874,6 +995,14 @@ function segmentSearchUnits(
     return foldingCardUnits(reading, unitId, [
       { unitId, text: uncheckedCommandOf(segment.message ?? null) },
     ]);
+  }
+  if (segment.kind === "approval") {
+    return decidedApprovalUnits(
+      segment,
+      chatFindSegmentUnitId(segment.id),
+      parentChain,
+      reading,
+    );
   }
   if (segment.kind === "tool") {
     return compactUnits([
@@ -893,6 +1022,31 @@ function segmentSearchUnits(
       owningChain: parentChain,
     }),
     segment.kind === "text" ? nextStepsSearchUnit(segment, parentChain) : null,
+  ]);
+}
+
+/** A decided approval's line, and the reason under it, which a match opens. */
+function decidedApprovalUnits(
+  segment: ApprovalSegment,
+  lineUnitId: string,
+  parentChain: ReadonlyArray<ChatCollapsibleKey>,
+  reading: ChatFindUnitReading,
+): ReadonlyArray<ChatFindUnit> {
+  const reasonUnitId = approvalReasonFindUnitId(lineUnitId);
+  return compactUnits([
+    chatFindUnit({
+      unitId: lineUnitId,
+      text: decidedApprovalCall(segment),
+      owningChain: parentChain,
+    }),
+    chatFindUnit({
+      unitId: reasonUnitId,
+      text: segment.decision?.reason ?? "",
+      owningChain: [
+        ...parentChain,
+        deriveInterviewCollapsibleKey(reading.tileInstanceId, reasonUnitId),
+      ],
+    }),
   ]);
 }
 
@@ -984,7 +1138,8 @@ function segmentSearchText(
     case "subagent":
       return subagentBodySearchText(segment);
     case "approval":
-      return approvalLineSearchText(segment);
+      // Drawn as units of their own (`decidedApprovalUnits`).
+      return [];
     case "artifact_operation":
       return [
         normalizeSearchableText(
@@ -1000,14 +1155,7 @@ function segmentSearchText(
     case "todo":
       return todoSegmentSearchText(segment);
     case "error":
-      return [
-        normalizeSearchableText(
-          [
-            visibleErrorMessage(segment.code, segment.message),
-            segment.code,
-          ].join(" "),
-        ),
-      ];
+      return [transcriptErrorText(segment)];
     case "compaction":
       if (segment.status === "errored" && segment.notApplied) {
         return [
@@ -1103,8 +1251,8 @@ function activityGroupChildHeaderSearchText(
     case "file_change":
       return fileChangeSegmentSearchText(segment);
     case "approval":
-      return approvalLineSearchText(segment);
     case "subagent":
+      // Each has units of its own.
       return [];
     case "reasoning":
       return reasoningSegmentSearchText(segment);
@@ -1116,36 +1264,17 @@ function activityGroupChildHeaderSearchText(
   }
 }
 
-function approvalLineSearchText(
-  segment: ApprovalSegment,
-): ReadonlyArray<string> {
-  // Mirror the outcome line's row: its verdict and what it was about
-  // (`DecidedApprovalLine`). The opened details are unanchored, so indexing
-  // them would count matches that cannot paint. A permission card is
-  // `data-find-skip`: it folds.
-  if (segment.request !== undefined) return [];
-  const { toolName, inputSummary, inputDetail } = segment;
-  return [
-    segment.decision?.approved === true ? "Allowed once" : "Denied",
-    toolHeaderLine(toolName, inputSummary, inputDetail) ??
-      toolName ??
-      segment.description ??
-      "Approval",
-  ];
-}
-
 function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   // A stamped setup card paints live setup state and is `data-find-skip`.
   if (segment.sandboxSetupProposal !== undefined) return [];
-  // The proposal card paints the catalogue name and is `data-find-skip`.
+  // A proposal's card and a request's have units of their own.
   if (
     segment.connectorProposal !== undefined ||
     segment.deferredTriggerProposal !== undefined ||
-    segment.triggerProposal !== undefined
+    segment.triggerProposal !== undefined ||
+    segment.request !== undefined
   )
     return [];
-  // So does a secret request's card. A question's has units of its own.
-  if (segment.request !== undefined) return [];
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];
