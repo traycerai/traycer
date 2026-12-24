@@ -12,6 +12,10 @@ import {
   type CanvasFields,
   type CanvasItemRef,
 } from "./canvas-edit";
+import {
+  canvasRetypeReversal,
+  type CanvasRetypeChange,
+} from "./canvas-inline-text-edit";
 
 type CanvasPageEntry = CanvasLayoutSnapshot["pages"][number];
 
@@ -36,14 +40,17 @@ type CanvasChange =
       readonly to: CanvasFields;
     };
 
+/** An edit of the canvas file, or a text retyped in a board's own file. */
+type CanvasStep = readonly CanvasChange[] | CanvasRetypeChange;
+
 /**
  * The undo and redo history of one open canvas, one step per edit. Undo makes
  * ordinary edits that put the earlier values back, so it works on every peer
  * and while there is none. What someone else changed since is left alone.
  */
 export class CanvasUndoHistory {
-  private undoSteps: (readonly CanvasChange[])[] = [];
-  private redoSteps: (readonly CanvasChange[])[] = [];
+  private undoSteps: CanvasStep[] = [];
+  private redoSteps: CanvasStep[] = [];
 
   get canUndo(): boolean {
     return this.undoSteps.length > 0;
@@ -60,12 +67,61 @@ export class CanvasUndoHistory {
     this.redoSteps = [];
   }
 
-  /** The edits that undo the last step, on the canvas as it is shown. */
-  undo(shown: CanvasLayoutSnapshot): readonly CanvasEditFrame[] {
+  /**
+   * A text is a step from when it is sent: what the person does before the
+   * answer comes after it.
+   */
+  recordText(sent: CanvasRetypeChange): void {
+    this.undoSteps.push(sent);
+    this.redoSteps = [];
+  }
+
+  /**
+   * `sent` is saved, in the element that has the id `tid` from now on. With
+   * null it is not, and is no step.
+   */
+  settleText(sent: CanvasRetypeChange, tid: string | null): void {
+    const { selection } = sent;
+    const settled =
+      tid === null
+        ? []
+        : [
+            {
+              ...sent,
+              selection: {
+                ...selection,
+                element: { ...selection.element, tid },
+              },
+            },
+          ];
+    const settle = (step: CanvasStep): readonly CanvasStep[] =>
+      step === sent ? settled : [step];
+    this.undoSteps = this.undoSteps.flatMap(settle);
+    this.redoSteps = this.redoSteps.flatMap(settle);
+  }
+
+  /** Undo or redo could not send `sent`, and can try the same step again. */
+  putBackText(sent: CanvasRetypeChange): void {
+    const step = canvasRetypeReversal(sent);
+    const isUndone = this.redoSteps.includes(sent);
+    if (step === null || !(isUndone || this.undoSteps.includes(sent))) return;
+    this.settleText(sent, null);
+    (isUndone ? this.undoSteps : this.redoSteps).push(step);
+  }
+
+  /**
+   * What undoes the last step, on the canvas as it is shown: edits of the
+   * canvas file, or the text to send.
+   */
+  undo(
+    shown: CanvasLayoutSnapshot,
+  ): readonly CanvasEditFrame[] | CanvasRetypeChange {
     return takeBack(this.undoSteps, this.redoSteps, shown);
   }
 
-  redo(shown: CanvasLayoutSnapshot): readonly CanvasEditFrame[] {
+  redo(
+    shown: CanvasLayoutSnapshot,
+  ): readonly CanvasEditFrame[] | CanvasRetypeChange {
     return takeBack(this.redoSteps, this.undoSteps, shown);
   }
 
@@ -76,12 +132,18 @@ export class CanvasUndoHistory {
 }
 
 function takeBack(
-  steps: (readonly CanvasChange[])[],
-  opposite: (readonly CanvasChange[])[],
+  steps: CanvasStep[],
+  opposite: CanvasStep[],
   shown: CanvasLayoutSnapshot,
-): readonly CanvasEditFrame[] {
+): readonly CanvasEditFrame[] | CanvasRetypeChange {
   // A step with nothing left to take back gives way to the one before it.
   for (let step = steps.pop(); step !== undefined; step = steps.pop()) {
+    if ("edit" in step) {
+      const reversal = canvasRetypeReversal(step);
+      if (reversal === null) continue;
+      opposite.push(reversal);
+      return reversal;
+    }
     const frames = framesToReverse(step, shown);
     const changed = changesBetween(
       shown,

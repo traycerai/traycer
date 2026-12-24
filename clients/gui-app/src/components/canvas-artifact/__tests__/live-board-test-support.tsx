@@ -47,6 +47,7 @@ import {
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import type { CanvasFrameEvents } from "../canvas-frame";
+import type { CanvasLayoutStorePort } from "../canvas-layout-store";
 import type { CanvasSelection } from "../canvas-selection-store";
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { canvasElement } from "./canvas-edit-test-support";
@@ -435,7 +436,17 @@ export async function openLiveBoards(
   session: CommentSession,
   boards: Readonly<Record<string, string>>,
 ): Promise<LiveBoards> {
-  const [only] = await openSurfaces(session, boards, ["tile-1"]);
+  const [only] = await openSurfaces(session, boards, ["tile-1"], null);
+  return only;
+}
+
+/** The same, on a canvas whose undo history is `store`'s. */
+export async function openLiveBoardsWithHistory(
+  session: CommentSession,
+  boards: Readonly<Record<string, string>>,
+  store: CanvasLayoutStorePort,
+): Promise<LiveBoards> {
+  const [only] = await openSurfaces(session, boards, ["tile-1"], store);
   return only;
 }
 
@@ -444,10 +455,12 @@ export async function openTwoSurfaces(
   session: CommentSession,
   boards: Readonly<Record<string, string>>,
 ): Promise<readonly [LiveBoards, LiveBoards]> {
-  const [first, second] = await openSurfaces(session, boards, [
-    "tile-1",
-    "tile-2",
-  ]);
+  const [first, second] = await openSurfaces(
+    session,
+    boards,
+    ["tile-1", "tile-2"],
+    null,
+  );
   return [first, second];
 }
 
@@ -455,6 +468,7 @@ async function openSurfaces(
   session: CommentSession,
   boards: Readonly<Record<string, string>>,
   tiles: readonly string[],
+  store: CanvasLayoutStorePort | null,
 ): Promise<LiveBoards[]> {
   // Without layout every box is zero-sized and no pin is placed.
   vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
@@ -526,6 +540,7 @@ async function openSurfaces(
                     navigationOf={(path) => navigations.get(path) ?? null}
                     onEvents={onEvents.get(tile) ?? (() => undefined)}
                     editing={editing}
+                    store={store}
                   />
                 </CanvasSelectionProvider>
               </div>

@@ -52,6 +52,7 @@ import { CanvasFrameEventsContext } from "./canvas-surface-context";
 import type { CanvasFrameEvents } from "./canvas-frame";
 import { adoptedFrameText, CanvasFrameRegistry } from "./canvas-frame-registry";
 import { CanvasEditingOverlay } from "./canvas-editing-overlay";
+import { CanvasTextUndo } from "./canvas-text-undo";
 import { isBehindSavedText } from "./adopt-saved-text";
 import { createElementStamper } from "./element-stamper";
 import { LiveBoardRevisions } from "./live-board-revisions";
@@ -432,6 +433,14 @@ export function CanvasSelectionProvider(
               scope,
               frameFor: (path) => registry.get(path).frame,
             }}
+          />
+        ),
+      renderTextUndo: (store) =>
+        props.viewOnly === true ? null : (
+          <CanvasTextUndo
+            artifactId={artifactId}
+            revisions={revisions}
+            store={store}
           />
         ),
       sourceAdopted: (path, previousSha256, nextSha256) => {

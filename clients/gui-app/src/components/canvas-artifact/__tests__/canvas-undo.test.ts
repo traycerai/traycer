@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { canvasSubscribeClientFrameSchemaV11 } from "@traycer/protocol/host/epic/canvas-subscribe";
 import type { CanvasLayoutSnapshot } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { applyCanvasEdit, type CanvasEditFrame } from "../canvas-edit";
+import type { CanvasRetypeChange } from "../canvas-inline-text-edit";
 import type { RecordsCanvasLayoutStore } from "../records-canvas-layout-store";
 import {
   BOARD,
@@ -11,6 +12,7 @@ import {
   openOn,
   type SentFrame,
 } from "./canvas-peer-test-support";
+import { textSelection } from "./canvas-edit-test-support";
 
 type Store = RecordsCanvasLayoutStore;
 
@@ -227,6 +229,118 @@ describe("undo and redo", () => {
     text("one")(store);
     store.undo();
     rename(store);
+    expect(store.getSnapshot().canRedo).toBe(false);
+  });
+});
+
+/** A board's text retyped, as it is sent before the element has an id. */
+const RETYPE: CanvasRetypeChange = {
+  selection: textSelection(null, { tid: null }),
+  edit: {
+    kind: "set-text-node",
+    index: 0,
+    text: "Uno",
+    expectedText: "One",
+  },
+};
+
+/** `RETYPE` aimed at the id its element got when it was saved. */
+const SAVED_RETYPE: CanvasRetypeChange = {
+  ...RETYPE,
+  selection: textSelection(null, { tid: "saved" }),
+};
+const UNDONE_RETYPE: CanvasRetypeChange = {
+  ...SAVED_RETYPE,
+  edit: {
+    kind: "set-text-node",
+    index: 0,
+    text: "One",
+    expectedText: "Uno",
+  },
+};
+
+function openWithTexts(): {
+  store: Store;
+  peer: FakePeer;
+  texts: CanvasRetypeChange[];
+} {
+  const opened = open(START);
+  const texts: CanvasRetypeChange[] = [];
+  opened.store.sendTextsWith((change) => texts.push(change));
+  return { ...opened, texts };
+}
+
+describe("undo and redo of a retyped text", () => {
+  it("takes it in turn with the canvas's own edits", () => {
+    const { store, peer, texts } = openWithTexts();
+    store.recordText(RETYPE);
+    store.settleText(RETYPE, "saved");
+    move(store);
+
+    store.undo();
+    expect(peer.last.edits()).toHaveLength(2);
+    expect(content(store.getSnapshot().layout)).toEqual(content(START));
+    expect(texts).toEqual([]);
+    store.undo();
+    expect(texts).toEqual([UNDONE_RETYPE]);
+    expect(peer.last.edits()).toHaveLength(2);
+
+    store.redo();
+    expect(texts).toEqual([UNDONE_RETYPE, SAVED_RETYPE]);
+    expect(peer.last.edits()).toHaveLength(2);
+    store.redo();
+    expect(texts).toHaveLength(2);
+    expect(peer.last.edits()).toHaveLength(3);
+  });
+
+  it("keeps its place when it is answered after a later edit", () => {
+    const { store, texts } = openWithTexts();
+    store.recordText(RETYPE);
+    move(store);
+    store.settleText(RETYPE, "saved");
+
+    store.undo();
+    expect(content(store.getSnapshot().layout)).toEqual(content(START));
+    expect(texts).toEqual([]);
+    store.undo();
+    expect(texts).toEqual([UNDONE_RETYPE]);
+  });
+
+  it("leaves nothing to undo when it is not saved", () => {
+    const { store } = openWithTexts();
+    store.recordText(RETYPE);
+    expect(store.getSnapshot().canUndo).toBe(true);
+
+    store.settleText(RETYPE, null);
+
+    expect(store.getSnapshot().canUndo).toBe(false);
+  });
+
+  it.each<[string, readonly ((store: Store) => void)[]]>([
+    ["undo", [undo]],
+    ["redo", [undo, redo]],
+  ])("tries the same %s again after it could not be sent", (_name, steps) => {
+    const { store, texts } = openWithTexts();
+    store.recordText(RETYPE);
+    store.settleText(RETYPE, "saved");
+    for (const step of steps) step(store);
+    const unsent = texts.at(-1);
+    if (unsent === undefined) throw new Error("no text was sent");
+
+    store.putBackText(unsent);
+    steps.at(-1)?.(store);
+
+    expect(texts).toHaveLength(steps.length + 1);
+    expect(texts.at(-1)).toEqual(unsent);
+  });
+
+  it("ends redo", () => {
+    const { store } = openWithTexts();
+    move(store);
+    store.undo();
+
+    store.recordText(RETYPE);
+
     expect(store.getSnapshot().canRedo).toBe(false);
   });
 });
