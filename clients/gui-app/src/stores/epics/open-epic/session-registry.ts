@@ -1849,8 +1849,18 @@ export class OpenEpicSessionRegistry {
         Math.max(0, Math.round(claim.deadline - now)),
         () => {
           claim.stop();
-          claim.deferred = true;
           claim.deadline = null;
+          // No document came to place them in: they are placed when it does.
+          const waiting = restored.waitForDocument(() => {
+            if (this.peek(live.epicId) !== live) return;
+            claim.handle = null;
+            this.installClaim(state, claim, live);
+          });
+          if (waiting !== null) {
+            claim.stop = waiting;
+            return;
+          }
+          claim.deferred = true;
           this.installClaimLate(state, claim, live);
         },
       );
