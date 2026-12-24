@@ -1401,8 +1401,16 @@ function CanvasEditorSurface({
         frameEvents?.onBridge(path, bridge);
       },
       onFrame: (path, iframe) => {
-        if (iframe === null) boardFramesRef.current.delete(path);
-        else boardFramesRef.current.set(path, iframe);
+        if (iframe === null) {
+          // A reload takes the playing board's frame away with the keyboard in
+          // it: the page replacing it gets the keyboard once it is ready.
+          if (
+            playingBoard === path &&
+            boardFramesRef.current.get(path) === document.activeElement
+          )
+            awaitingPlayFocusRef.current = path;
+          boardFramesRef.current.delete(path);
+        } else boardFramesRef.current.set(path, iframe);
         frameEvents?.onFrame?.(path, iframe);
       },
       onStatus: (path, status) => {

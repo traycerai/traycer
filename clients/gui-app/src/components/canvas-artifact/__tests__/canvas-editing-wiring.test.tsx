@@ -44,6 +44,7 @@ import {
   pendingSaves,
   realBridge,
   settleSave,
+  useReportedSource,
 } from "./canvas-edit-test-support";
 
 // The whole editing stack runs for real over a real Y.Doc: the surface, the
@@ -144,6 +145,7 @@ const frames = vi.hoisted(() => new Map<string, SandboxFrameProps>());
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: (props: SandboxFrameProps) => {
     frames.set(props.title, props);
+    useReportedSource(props);
     return <div data-testid={`frame-${props.title}`} />;
   },
 }));

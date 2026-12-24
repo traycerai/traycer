@@ -10,6 +10,7 @@ import type {
 import {
   use,
   useCallback,
+  useEffect,
   useEffectEvent,
   useLayoutEffect,
   useMemo,
@@ -23,6 +24,7 @@ import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { getClientAppVersionLabel } from "@/lib/app-version";
 import { inAppPage, postToFrame } from "@/lib/canvas-page";
 import { attachGuestFramePressRelay } from "@/lib/guest-frame-press-relay";
+import { attachWaitingFrameFocusReturn } from "@/lib/waiting-frame-focus-return";
 import { readCssVar } from "@/lib/css-color";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
 import { isMac } from "@/lib/keybindings/platform";
@@ -192,6 +194,77 @@ function advanceFrameState(
   };
 }
 
+interface MountedFrame {
+  /** The instance's React key, which stays through a reload in place. */
+  readonly key: number;
+  readonly frame: SandboxFrameState;
+}
+
+/**
+ * A reload with `retainWhileReloading` has two frames mounted: the page on
+ * screen, and behind it the replacement that takes its place once ready.
+ */
+interface FrameReload {
+  /** What the caller asks for now. */
+  readonly latest: SandboxFrameState;
+  /** What is on screen: `latest`, or the page a reload keeps meanwhile. */
+  readonly presented: MountedFrame;
+  /** The replacement for `presented` is mounted. */
+  readonly overlapping: boolean;
+  /**
+   * The page just replaced. It stays for the commit that hands over, so it
+   * falls silent before it unmounts.
+   */
+  readonly leaving: MountedFrame | null;
+}
+
+function reloadInPlace(
+  reload: FrameReload,
+  latest: SandboxFrameState,
+): FrameReload {
+  return {
+    ...reload,
+    latest,
+    presented: { key: reload.presented.key, frame: latest },
+    overlapping: false,
+  };
+}
+
+function advanceReload(
+  reload: FrameReload,
+  latest: SandboxFrameState,
+  retain: boolean,
+): FrameReload {
+  const onScreen = reload.presented.frame;
+  return retain &&
+    latest.generation !== onScreen.generation &&
+    latest.runnerHost === onScreen.runnerHost
+    ? { ...reload, latest }
+    : reloadInPlace(reload, latest);
+}
+
+/**
+ * How many reloads may keep their old page at once, across the app: each holds
+ * a second live page, and one shared stylesheet can reload every board.
+ */
+const MAX_RELOAD_OVERLAPS = 4;
+let reloadOverlaps = 0;
+
+/**
+ * A waiting page too busy to answer is asked again after this long. Without
+ * that, one missed answer would leave the old page up until the next change.
+ */
+const PRIME_RETRY_MS = 1_000;
+
+/** Returns the release, or `null` when every overlap is taken. */
+function claimReloadOverlap(): (() => void) | null {
+  if (reloadOverlaps >= MAX_RELOAD_OVERLAPS) return null;
+  reloadOverlaps += 1;
+  return () => {
+    reloadOverlaps -= 1;
+  };
+}
+
 function currentServedFrame(
   source: SandboxSource,
   frame: ServedFrame | null,
@@ -267,6 +340,26 @@ export interface SandboxFrameProps {
    */
   readonly remountKey?: string;
   /**
+   * Keeps the page on screen through a reload, live and answering, until its
+   * replacement is ready behind it, instead of showing nothing meanwhile. The
+   * container must be positioned: the replacement waits over the same box.
+   *
+   * Called with the waiting page's bridge once its document has loaded, and
+   * again for each later document, whenever this callback changes and after a
+   * `false`. It gives that page what the one on screen holds and resolves
+   * `true` once the page has it; the swap waits for that. Without it every
+   * reload is in place.
+   */
+  readonly retainWhileReloading?: (
+    bridge: SandboxBridgeHost,
+  ) => Promise<boolean>;
+  /**
+   * The source of the page on screen, before that page's `onBridge`, and
+   * `null` once it is gone. It trails `source` while a reload keeps the old
+   * page.
+   */
+  readonly onSource?: (source: SandboxSource | null) => void;
+  /**
    * Space in px an artifact page opens with above its content, for controls
    * floating over the frame's top edge. It is padding on the page's own
    * root, so it scrolls away with the page instead of hiding what is under
@@ -298,6 +391,14 @@ const APP_DISPLAY_MODES: readonly SandboxDisplayMode[] = [
   "inline",
   "fullscreen",
 ];
+
+function assignRef(
+  ref: Ref<HTMLIFrameElement> | null,
+  node: HTMLIFrameElement | null,
+): void {
+  if (typeof ref === "function") ref(node);
+  else if (ref !== null) ref.current = node;
+}
 
 /** The nearest ancestor that scrolls: where a wheel the page gave up goes. */
 function scrollContainerOf(element: Element): Element | null {
@@ -405,28 +506,175 @@ function useServedPage(
  * itself, so it reads as part of the reply.
  *
  * A change of content (html, kind, policy, permissions) mounts a fresh frame
- * and bridge; a theme change is sent to the live page instead.
+ * and bridge, in place or behind the page it replaces
+ * (`retainWhileReloading`); a theme change is sent to the live page instead.
  */
 export function SandboxFrame(props: SandboxFrameProps) {
-  const {
-    source,
-    kind,
-    title,
-    networkPolicy,
-    appCsp,
-    permissions,
-    appRequests,
-    className,
-    height,
-    displayMode,
-    ref: forwardedRef,
-  } = props;
+  const { source, kind, networkPolicy, appCsp } = props;
   const runnerHost = useRunnerHostOrNull();
   const artifact = source.kind === "artifact";
   const artifactPolicySource = runnerHost?.sandboxArtifacts
     ? runnerHost.sandboxArtifacts.policySource
     : null;
+  const declared = kind === "app" ? props.permissions : NO_PERMISSIONS;
+  const loaderUrl = sandboxLoaderUrl(
+    sandboxLoaderBaseUrl(runnerHost),
+    declared,
+  );
+  const policy = useMemo((): FramePolicy => {
+    if (artifact)
+      return { valid: true, csp: artifactContentPolicy(artifactPolicySource) };
+    if (kind !== "app") {
+      return { valid: true, csp: pageContentPolicy(networkPolicy) };
+    }
+    const result = mcpAppContentPolicy(appCsp);
+    return result.kind === "ok"
+      ? { valid: true, csp: result.policy }
+      : { valid: false, csp: null };
+  }, [artifact, artifactPolicySource, kind, networkPolicy, appCsp]);
 
+  // One frame element per content. Keyed by a generation, not by the content
+  // itself, which can be a 25 MiB string.
+  const content = `${loaderUrl}\n${kind}\n${networkPolicy}\n${policy.csp ?? ""}\n${props.remountKey ?? ""}`;
+  const [reload, setReload] = useState((): FrameReload => {
+    const frame = { source, content, runnerHost, generation: 0 };
+    return {
+      latest: frame,
+      presented: { key: 0, frame },
+      overlapping: false,
+      leaving: null,
+    };
+  });
+  const advanced = advanceFrameState(
+    reload.latest,
+    { source, content, runnerHost },
+    props.sourceEquivalent,
+  );
+  if (advanced !== null)
+    setReload(
+      advanceReload(reload, advanced, props.retainWhileReloading !== undefined),
+    );
+
+  const beginReload = useCallback((pageOnScreen: boolean) => {
+    const release = pageOnScreen ? claimReloadOverlap() : null;
+    setReload((current) =>
+      release === null
+        ? reloadInPlace(current, current.latest)
+        : { ...current, overlapping: true },
+    );
+    return release;
+  }, []);
+  const present = useCallback((generation: number): void => {
+    setReload((current) =>
+      current.latest.generation === generation &&
+      current.presented.frame.generation !== generation
+        ? {
+            latest: current.latest,
+            presented: { key: generation, frame: current.latest },
+            overlapping: false,
+            leaving: current.presented,
+          }
+        : current,
+    );
+  }, []);
+  const dropLeaving = useCallback((): void => {
+    setReload((current) => ({ ...current, leaving: null }));
+  }, []);
+
+  const { latest, presented, leaving } = reload;
+  const superseded = presented.frame.generation !== latest.generation;
+  const instances: (MountedFrame & { readonly stage: FrameStage })[] = [
+    { ...presented, stage: "presented" },
+  ];
+  // The one leaving comes first, so it lets go before the new one hands over.
+  if (leaving !== null) instances.unshift({ ...leaving, stage: "leaving" });
+  if (superseded && reload.overlapping)
+    instances.push({ key: latest.generation, frame: latest, stage: "waiting" });
+
+  return instances.map(({ key, frame, stage }) => (
+    <SandboxFrameInstance
+      key={key}
+      caller={props}
+      frame={frame}
+      stage={stage}
+      superseded={superseded ? stage === "presented" : false}
+      declared={declared}
+      loaderUrl={loaderUrl}
+      policy={policy}
+      onSuperseded={beginReload}
+      onReady={present}
+      onPresented={dropLeaving}
+    />
+  ));
+}
+
+/**
+ * `waiting` loads out of sight, `presented` is the page on screen, and
+ * `leaving` was on screen until this commit.
+ */
+type FrameStage = "waiting" | "presented" | "leaving";
+
+/** What a waiting page reported, for the moment it is presented. */
+interface FrameReports {
+  readonly status: SandboxStatus | null;
+  readonly size: SandboxSize | null;
+  readonly pageError: CanvasPageError | null;
+}
+const NO_REPORTS: FrameReports = { status: null, size: null, pageError: null };
+
+/** One mounted page: its artifact mount, its iframe and its bridge. */
+function SandboxFrameInstance(props: {
+  readonly caller: SandboxFrameProps;
+  readonly frame: SandboxFrameState;
+  readonly stage: FrameStage;
+  /** A newer generation wants this page's place. */
+  readonly superseded: boolean;
+  readonly declared: readonly SandboxPermission[];
+  readonly loaderUrl: string;
+  readonly policy: FramePolicy;
+  /**
+   * Asks to keep this page while its replacement loads. `null` when the reload
+   * happens in place, else the release for when the overlap ends.
+   */
+  readonly onSuperseded: (pageOnScreen: boolean) => (() => void) | null;
+  /** This waiting page can take the screen. */
+  readonly onReady: (generation: number) => void;
+  /** This page took the screen, and the one it replaced has let go. */
+  readonly onPresented: () => void;
+}) {
+  const {
+    caller,
+    stage,
+    superseded,
+    declared,
+    loaderUrl,
+    policy,
+    onSuperseded,
+    onReady,
+    onPresented,
+  } = props;
+  const { source, runnerHost, generation: frameGeneration } = props.frame;
+  const {
+    kind,
+    title,
+    networkPolicy,
+    appRequests,
+    className,
+    height,
+    displayMode,
+    onSource,
+    retainWhileReloading,
+    ref: forwardedRef,
+  } = caller;
+  const artifact = source.kind === "artifact";
+
+  // The one gate for what this page hands outward. It is open while the page
+  // is the one on screen, and `caller` is reached only through it, except for
+  // `appRequests`: an MCP App never waits behind another page.
+  const gateRef = useRef(stage === "presented");
+  const reportsRef = useRef(NO_REPORTS);
+  const outward = (): SandboxFrameProps | null =>
+    gateRef.current ? caller : null;
   const [servedFrame, setServedFrame] = useState<ServedFrame | null>(null);
   const openLink = useOpenLink();
   // Store-backed rather than context-backed: wireframes also render inside
@@ -442,7 +690,19 @@ export function SandboxFrame(props: SandboxFrameProps) {
   // A press inside the frame reaches nothing in this document, so the usage
   // and resources popovers (and every other outside-dismissed overlay) stayed
   // open over an artifact page until the next click elsewhere.
-  useGuestFramePressRelay(frameRef);
+  const readPressedFrame = useCallback(
+    () => (gateRef.current ? frameRef.current : null),
+    [],
+  );
+  useGuestFramePressRelay(readPressedFrame);
+  useEffect(() => {
+    if (stage !== "waiting") return;
+    // This outlives the swap by a moment, in which the caller may move the
+    // keyboard into the page on purpose.
+    return attachWaitingFrameFocusReturn(() =>
+      gateRef.current ? null : frameRef.current,
+    );
+  }, [stage]);
   const bridgeRef = useRef<SandboxBridgeHost | null>(null);
   // The link this frame's page is waiting on the reader for, and how to
   // answer it. The bridge allows one at a time.
@@ -451,25 +711,9 @@ export function SandboxFrame(props: SandboxFrameProps) {
   // No app takes fullscreen over the confirm while it is up.
   useFullscreenBlocker(confirmUrl !== null);
 
-  const declared = kind === "app" ? permissions : NO_PERMISSIONS;
-  const baseUrl = sandboxLoaderBaseUrl(runnerHost);
-  const loaderUrl = sandboxLoaderUrl(baseUrl, declared);
   const platform = hostPlatform(runnerHost);
 
-  const policy = useMemo((): FramePolicy => {
-    if (artifact)
-      return { valid: true, csp: artifactContentPolicy(artifactPolicySource) };
-    if (kind !== "app") {
-      return { valid: true, csp: pageContentPolicy(networkPolicy) };
-    }
-    const result = mcpAppContentPolicy(appCsp);
-    return result.kind === "ok"
-      ? { valid: true, csp: result.policy }
-      : { valid: false, csp: null };
-  }, [artifact, artifactPolicySource, kind, networkPolicy, appCsp]);
-  const csp = policy.csp;
-
-  const pageInsetTop = artifact ? props.pageInsetTop : undefined;
+  const pageInsetTop = artifact ? caller.pageInsetTop : undefined;
   const theme = useMemo(() => {
     // The values arrive through the cascade `getComputedStyle` reads, which
     // `theme-applier.ts` has already updated when the revision moves.
@@ -490,37 +734,53 @@ export function SandboxFrame(props: SandboxFrameProps) {
   const setRef = useCallback(
     (node: HTMLIFrameElement | null): void => {
       frameRef.current = node;
-      if (typeof forwardedRef === "function") {
-        forwardedRef(node);
-      } else if (forwardedRef !== null) {
-        forwardedRef.current = node;
-      }
+      if (gateRef.current) assignRef(forwardedRef, node);
     },
     [forwardedRef],
   );
 
   const onDoubleClick = useEffectEvent((element: CanvasElement) =>
-    props.onDoubleClick?.(element),
+    outward()?.onDoubleClick?.(element),
   );
   const onTextSelection = useEffectEvent(
     (selection: CanvasTextSelection | null) =>
-      props.onTextSelection?.(selection),
+      outward()?.onTextSelection?.(selection),
   );
-  const onPageError = useEffectEvent((error: CanvasPageError) =>
-    props.onPageError?.(error),
-  );
+  const onPageError = useEffectEvent((error: CanvasPageError) => {
+    reportsRef.current = { ...reportsRef.current, pageError: error };
+    outward()?.onPageError?.(error);
+  });
   const onRelativeLink = useEffectEvent((href: string) =>
-    props.onRelativeLink?.(href),
+    outward()?.onRelativeLink?.(href),
   );
   const onArtifactLink = useEffectEvent((link: SandboxArtifactLink) =>
-    props.onArtifactLink?.(link),
+    outward()?.onArtifactLink?.(link),
   );
   const returnToVideoTile = use(ReturnToVideoTileContext);
-  const onPictureInPictureLeft = useEffectEvent(() => returnToVideoTile?.());
-  const onSize = useEffectEvent((size: SandboxSize) => props.onSize(size));
-  const onStatus = useEffectEvent((status: SandboxStatus) =>
-    props.onStatus(status),
-  );
+  const onPictureInPictureEntered = useEffectEvent(() => {
+    if (gateRef.current) notePictureInPictureEntered();
+  });
+  const onPictureInPictureLeft = useEffectEvent(() => {
+    if (gateRef.current) returnToVideoTile?.();
+  });
+  const onSize = useEffectEvent((size: SandboxSize) => {
+    reportsRef.current = { ...reportsRef.current, size };
+    outward()?.onSize(size);
+  });
+  // Counts what can complete a waiting page: a proven document and a load.
+  const [arrivals, setArrivals] = useState(0);
+  const onArrival = useEffectEvent(() => {
+    if (stage === "waiting") setArrivals((count) => count + 1);
+  });
+  const onStatus = useEffectEvent((status: SandboxStatus) => {
+    reportsRef.current = { ...reportsRef.current, status };
+    outward()?.onStatus(status);
+    if (status !== "crashed") return;
+    // A page on screen that crashed is not worth keeping: its reload goes on in
+    // its place, where Retry reaches it.
+    if (stage === "waiting") onReady(frameGeneration);
+    else if (superseded) onSuperseded(false);
+  });
   // A disposed bridge answers nobody, so its confirm goes with it: a second
   // proxy-ready, a third load or a bad nonce disposes it while the frame stays
   // mounted, and the dialog must not outlive it. The bridge reports this
@@ -531,38 +791,41 @@ export function SandboxFrame(props: SandboxFrameProps) {
       settleLinkRef.current = null;
       setConfirmUrl(null);
     }
-    props.onStatus(status);
+    if (status === "ready") onArrival();
+    onStatus(status);
   });
-  const onRequestTeardown = useEffectEvent(() => props.onRequestTeardown());
+  const onRequestTeardown = useEffectEvent(() =>
+    outward()?.onRequestTeardown(),
+  );
   // The page the iframe is showing, so a page reached by a link is not
   // loaded a second time when the parent catches up with it. `null` once the
   // frame went somewhere that is not a page of the artifact.
   const showingPageRef = useRef<string | null>(null);
   const onPageNavigate = useEffectEvent((path: string) => {
     showingPageRef.current = path;
-    props.pageNavigation?.onNavigate(path);
+    outward()?.pageNavigation?.onNavigate(path);
   });
   const onPageMissing = useEffectEvent(() => {
     showingPageRef.current = null;
-    props.pageNavigation?.onPageMissing();
+    outward()?.pageNavigation?.onPageMissing();
   });
   // Clearing the ref is what makes the retry work: the stand-in is showing at
   // the page's own address, so asking for that page again only reloads the
   // frame once this no longer counts as the page already showing.
   const onPageUnreachable = useEffectEvent(() => {
     showingPageRef.current = null;
-    props.pageNavigation?.onPageUnreachable();
+    outward()?.pageNavigation?.onPageUnreachable();
   });
   const onBridge = useEffectEvent((bridge: SandboxBridgeHost | null) =>
-    props.onBridge?.(bridge),
+    outward()?.onBridge?.(bridge),
   );
-  const onOpenLink = useEffectEvent(
-    (url: string): Promise<boolean> =>
-      new Promise((resolve) => {
-        settleLinkRef.current = resolve;
-        setConfirmUrl(url);
-      }),
-  );
+  const onOpenLink = useEffectEvent((url: string): Promise<boolean> => {
+    if (!gateRef.current) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      settleLinkRef.current = resolve;
+      setConfirmUrl(url);
+    });
+  });
   const decideLink = (open: boolean): void => {
     const settle = settleLinkRef.current;
     settleLinkRef.current = null;
@@ -573,7 +836,7 @@ export function SandboxFrame(props: SandboxFrameProps) {
   };
   const onShortcut = useEffectEvent((press: SandboxShortcutPress) => {
     const iframe = frameRef.current;
-    if (iframe === null) return;
+    if (iframe === null || !gateRef.current) return;
     const page = iframe.ownerDocument;
     if (page.activeElement !== iframe) return;
     // A canvas page goes on naming the frame it last focused after the app's
@@ -584,6 +847,7 @@ export function SandboxFrame(props: SandboxFrameProps) {
   });
   const onScrollGesture = useEffectEvent(
     (direction: SandboxScrollDirection) => {
+      if (!gateRef.current) return;
       frameRef.current?.dispatchEvent(
         new CustomEvent(SANDBOX_SCROLL_GESTURE_EVENT, {
           bubbles: true,
@@ -596,7 +860,7 @@ export function SandboxFrame(props: SandboxFrameProps) {
   // logic reads the move as the reader's and never corrects it back.
   const onWheel = useEffectEvent((wheel: SandboxWheel) => {
     const iframe = frameRef.current;
-    if (iframe === null) return;
+    if (iframe === null || !gateRef.current) return;
     if (reportHistoryGestureFrameWheel(iframe, wheel)) return;
     if (wheel.deltaY !== 0) {
       iframe.dispatchEvent(
@@ -616,16 +880,16 @@ export function SandboxFrame(props: SandboxFrameProps) {
     });
   });
   const onCanvasZoom = useEffectEvent((gesture: CanvasZoomGesture) =>
-    props.onCanvasZoom?.(gesture),
+    outward()?.onCanvasZoom?.(gesture),
   );
   const onCanvasPan = useEffectEvent((gesture: CanvasPanGesture) =>
-    props.onCanvasPan?.(gesture),
+    outward()?.onCanvasPan?.(gesture),
   );
   const onHtmlZoom = useEffectEvent((scale: number) =>
-    props.onHtmlZoom?.(scale),
+    outward()?.onHtmlZoom?.(scale),
   );
   const onHtmlScroll = useEffectEvent((scroll: SandboxHtmlScroll) =>
-    props.onHtmlScroll?.(scroll),
+    outward()?.onHtmlScroll?.(scroll),
   );
   const initialInputs = useEffectEvent(() => ({
     source,
@@ -638,25 +902,15 @@ export function SandboxFrame(props: SandboxFrameProps) {
     hostContext: hostContextFor(theme, platform, kind, displayMode),
     appRequests,
     runnerHost,
-    pageNavigation: props.pageNavigation,
+    pageNavigation: caller.pageNavigation,
   }));
 
-  // One frame element per content. Keyed by a generation, not by the content
-  // itself, which can be a 25 MiB string.
-  const content = `${loaderUrl}\n${kind}\n${networkPolicy}\n${csp ?? ""}\n${props.remountKey ?? ""}`;
-  const [frame, setFrame] = useState({
-    source,
-    content,
-    runnerHost,
-    generation: 0,
-  });
-  const advanced = advanceFrameState(
-    frame,
-    { source, content, runnerHost },
-    props.sourceEquivalent,
-  );
-  if (advanced !== null) setFrame(advanced);
-  const frameGeneration = frame.generation;
+  const pageSource = stage === "presented" ? source : null;
+  useLayoutEffect(() => {
+    if (pageSource === null) return;
+    onSource?.(pageSource);
+    return () => onSource?.(null);
+  }, [pageSource, onSource]);
 
   const mountedServer = useRef<ArtifactServer | null>(null);
   useLayoutEffect(() => {
@@ -803,7 +1057,7 @@ export function SandboxFrame(props: SandboxFrameProps) {
         onPageError,
         onRelativeLink,
         onArtifactLink,
-        onPictureInPictureEntered: notePictureInPictureEntered,
+        onPictureInPictureEntered,
         onPictureInPictureLeft,
         onStatus: onBridgeStatus,
         onSize,
@@ -816,12 +1070,17 @@ export function SandboxFrame(props: SandboxFrameProps) {
       appRequests: inputs.appRequests,
     });
     bridgeRef.current = bridge;
+    reportsRef.current = NO_REPORTS;
+    bridge.setWaitingOffScreen(!gateRef.current);
     onBridge(bridge);
     const handleMessage = (event: MessageEvent<unknown>): void => {
       if (event.source !== iframe.contentWindow) return;
       bridge.receive(event.data);
     };
-    const handleLoad = (): void => bridge.frameLoaded();
+    const handleLoad = (): void => {
+      bridge.frameLoaded();
+      onArrival();
+    };
     win.addEventListener("message", handleMessage);
     iframe.addEventListener("load", handleLoad);
     // A frame in another page (a canvas page) announces a press into it in
@@ -830,7 +1089,7 @@ export function SandboxFrame(props: SandboxFrameProps) {
     const detachPressRelay =
       win === window
         ? null
-        : attachGuestFramePressRelay(() => frameRef.current, win.document);
+        : attachGuestFramePressRelay(readPressedFrame, win.document);
     return () => {
       detachPressRelay?.();
       win.removeEventListener("message", handleMessage);
@@ -839,15 +1098,71 @@ export function SandboxFrame(props: SandboxFrameProps) {
       if (bridgeRef.current === bridge) bridgeRef.current = null;
       onBridge(null);
     };
-  }, [frameGeneration, served]);
+  }, [frameGeneration, served, readPressedFrame]);
 
-  useServedPage(frameRef, showingPageRef, served, props.pageNavigation);
+  useServedPage(frameRef, showingPageRef, served, caller.pageNavigation);
 
   useLayoutEffect(() => {
     bridgeRef.current?.updateHostContext(
       hostContextFor(theme, platform, kind, displayMode),
     );
   }, [theme, platform, kind, displayMode, served]);
+
+  const beginSuperseded = useEffectEvent(() =>
+    onSuperseded(reportsRef.current.status === "ready"),
+  );
+  useLayoutEffect(() => {
+    if (!superseded) return;
+    return beginSuperseded() ?? undefined;
+  }, [superseded]);
+
+  useLayoutEffect(() => {
+    const bridge = bridgeRef.current;
+    if (
+      stage !== "waiting" ||
+      retainWhileReloading === undefined ||
+      bridge?.documentSettled() !== true
+    )
+      return;
+    let current = true;
+    let retry = 0;
+    const prime = (): void => {
+      void retainWhileReloading(bridge).then((primed) => {
+        if (!current || !bridge.documentSettled()) return;
+        if (primed) onReady(frameGeneration);
+        else retry = window.setTimeout(prime, PRIME_RETRY_MS);
+      });
+    };
+    prime();
+    return () => {
+      current = false;
+      window.clearTimeout(retry);
+    };
+  }, [stage, retainWhileReloading, arrivals, onReady, frameGeneration]);
+
+  // The gate moves in the commit that swaps the pages. The page leaving hands
+  // back its frame and bridge as a reload does, then the page taking the
+  // screen hands over its own and what it reported while it waited.
+  const moveGate = useEffectEvent(() => {
+    if (stage !== "presented") {
+      assignRef(forwardedRef, null);
+      onBridge(null);
+      gateRef.current = false;
+      return;
+    }
+    gateRef.current = true;
+    bridgeRef.current?.setWaitingOffScreen(false);
+    if (frameRef.current !== null) assignRef(forwardedRef, frameRef.current);
+    if (bridgeRef.current !== null) onBridge(bridgeRef.current);
+    const { status, size, pageError } = reportsRef.current;
+    if (status !== null) caller.onStatus(status);
+    if (size !== null) caller.onSize(size);
+    if (pageError !== null) caller.onPageError?.(pageError);
+    onPresented();
+  });
+  useLayoutEffect(() => {
+    if (gateRef.current !== (stage === "presented")) moveGate();
+  }, [stage]);
 
   if (!policy.valid) return null;
   if (artifactUnavailable(source, runnerHost)) {
@@ -866,7 +1181,8 @@ export function SandboxFrame(props: SandboxFrameProps) {
         // policy container.
         key={frameGeneration}
         ref={setRef}
-        title={title}
+        // Only the page on screen goes by the name, so it finds one frame.
+        title={stage === "presented" ? title : undefined}
         src={served?.url ?? loaderUrl}
         sandbox="allow-scripts allow-forms"
         allow={sandboxAllowAttribute(artifact, declared)}
@@ -875,13 +1191,14 @@ export function SandboxFrame(props: SandboxFrameProps) {
           "block w-full border-0 bg-transparent",
           height === null && "h-full",
           className,
+          stage !== "presented" && "invisible absolute inset-0",
         )}
         style={{ height: height ?? undefined }}
       />
       <SandboxLinkConfirm
         url={confirmUrl}
         kind={kind}
-        appName={props.appName}
+        appName={caller.appName}
         onDecide={decideLink}
       />
     </>
