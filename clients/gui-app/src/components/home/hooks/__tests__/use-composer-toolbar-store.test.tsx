@@ -32,8 +32,6 @@ const providerListData: {
       }
     | undefined;
 } = { value: undefined };
-/** The harness list query's read clock and re-read, beside its data. */
-const harnessesRead = { at: 1, refetch: vi.fn() };
 const modelsData: {
   // `undefined` models the models query still LOADING (no data yet); a `models`
   // object models it RESOLVED. The store now distinguishes the two via the
@@ -128,11 +126,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
       enabled: activity.enabled,
       subscribed: activity.subscribed,
     });
-    return {
-      data: client === null ? undefined : harnessesData.value,
-      dataUpdatedAt: harnessesRead.at,
-      refetch: harnessesRead.refetch,
-    };
+    return { data: client === null ? undefined : harnessesData.value };
   },
   useGuiHarnessModelsQueryForClient: (
     client: HostClient<HostRpcRegistry> | null,
@@ -2224,8 +2218,6 @@ describe("useComposerToolbarStore on an awake sandbox host", () => {
       ],
     };
     modelsData.value = undefined;
-    harnessesRead.at = 1;
-    harnessesRead.refetch.mockClear();
     installHostDirectoryRows([sandboxHostEntry(SANDBOX_HOST_ID, null)]);
   });
 
@@ -2283,48 +2275,6 @@ describe("useComposerToolbarStore on an awake sandbox host", () => {
     },
   );
 
-  it.each([
-    { codexAvailable: true, shown: "codex" },
-    { codexAvailable: false, shown: "claude" },
-  ])(
-    "holds a finished install's pick until the harness list is read again: available $codexAvailable shows $shown",
-    async ({ codexAvailable, shown }) => {
-      const { result, rerender } = renderOnSandbox({
-        status: "downloading",
-        percent: 40,
-      });
-      await waitFor(() =>
-        expect(result.current.getState().catalog.harnesses).toBeDefined(),
-      );
-      expect(harnessesRead.refetch).not.toHaveBeenCalled();
-
-      providerListData.value = {
-        providers: [providerRow("codex", { status: "installed" })],
-      };
-      rerender();
-
-      expect(harnessesRead.refetch).toHaveBeenCalledTimes(1);
-      expect(result.current.getState().selection.harnessId).toBe("codex");
-
-      harnessesData.value = {
-        harnesses: [
-          { id: "claude", available: true },
-          { id: "codex", available: codexAvailable },
-        ],
-      };
-      harnessesRead.at = 2;
-      rerender();
-
-      await waitFor(() =>
-        expect(result.current.getState().catalog.keepsUnavailablePick).toBe(
-          false,
-        ),
-      );
-      expect(result.current.getState().selection.harnessId).toBe(shown);
-      expect(harnessesRead.refetch).toHaveBeenCalledTimes(1);
-    },
-  );
-
   const FAILED_WITH_RETRY: ProviderManagedInstallState = {
     status: "error",
     reason: "disk-full",
@@ -2364,13 +2314,27 @@ describe("useComposerToolbarStore on an awake sandbox host", () => {
     expect(result.current.getState().selection.harnessId).toBe("codex");
   });
 
-  it("never writes the swap, and shows the pick again once an install that went straight from failed to installed is listed", async () => {
-    // Both agents have a model, so a written swap would have one to emit.
+  it("never writes the swap, and emits the pick's own settings once it can run again", async () => {
+    const efforts = ["low", "high"].map((id) => ({
+      id,
+      label: id,
+      description: null,
+    }));
+    // Both agents have the model and the efforts, so a written swap would have
+    // something to emit.
     modelsData.value = {
-      models: [
-        modelOption("claude", "saved-model"),
-        modelOption("codex", "saved-model"),
-      ],
+      models: ["claude", "codex"].map((harnessId) => ({
+        ...modelOption(harnessId, "saved-model"),
+        supportedReasoningEfforts: efforts,
+      })),
+    };
+    const listCodex = (available: boolean) => {
+      harnessesData.value = {
+        harnesses: [
+          { id: "claude", available: true },
+          { id: "codex", available },
+        ],
+      };
     };
     const onSettingsChange = vi.fn();
     setCodexPack(FAILED_WITH_RETRY);
@@ -2385,27 +2349,50 @@ describe("useComposerToolbarStore on an awake sandbox host", () => {
     await waitFor(() =>
       expect(result.current.getState().selection.harnessId).toBe("claude"),
     );
-    expect(result.current.getState().values.selection.harnessId).toBe("codex");
+
+    act(() => {
+      result.current.getState().setReasoning("high");
+    });
     expect(onSettingsChange).not.toHaveBeenCalled();
-    expect(harnessesRead.refetch).not.toHaveBeenCalled();
 
-    setCodexPack({ status: "installed" });
+    listCodex(false);
     rerender();
-    expect(harnessesRead.refetch).toHaveBeenCalledTimes(1);
+    expect(result.current.getState().selection.harnessId).toBe("claude");
+    expect(onSettingsChange).not.toHaveBeenCalled();
 
-    harnessesData.value = {
-      harnesses: [
-        { id: "claude", available: true },
-        { id: "codex", available: true },
-      ],
-    };
-    harnessesRead.at = 2;
+    listCodex(true);
     rerender();
 
     await waitFor(() =>
       expect(result.current.getState().selection.harnessId).toBe("codex"),
     );
-    expect(harnessesRead.refetch).toHaveBeenCalledTimes(1);
-    expect(onSettingsChange).not.toHaveBeenCalled();
+    expect(onSettingsChange.mock.calls).toEqual([
+      [
+        expect.objectContaining({
+          harnessId: "codex",
+          model: "saved-model",
+          reasoningEffort: "high",
+        }),
+        false,
+        null,
+      ],
+    ]);
+  });
+
+  it("says the pick is downloading only while it downloads with nothing else to run it", () => {
+    const { result, rerender } = renderOnSandbox({
+      status: "downloading",
+      percent: 40,
+    });
+    const after = (codexPack: ProviderManagedInstallState) => {
+      setCodexPack(codexPack);
+      rerender();
+      return result.current.getState().pickDownloading;
+    };
+
+    expect(result.current.getState().pickDownloading).toBe(true);
+    expect(after({ status: "installed" })).toBe(false);
+    expect(after({ status: "downloading", percent: 10 })).toBe(true);
+    expect(after(FAILED_WITH_RETRY)).toBe(false);
   });
 });

@@ -200,6 +200,8 @@ export interface ComposerToolbarState extends ComposerToolbarDerived {
    * resting one is never described as an offline host.
    */
   readonly sandboxRunTarget: "staged" | "resting" | null;
+  /** The picked agent is downloading on this host, with nothing else to run it. */
+  readonly pickDownloading: boolean;
   /**
    * Where a stage's kept pick (`shownPickValues`) is written: the surface's
    * own draft, so a reload that shows the draft shows that pick. `null` on a
@@ -544,6 +546,7 @@ export function createComposerToolbarStore(
       onSettingsChange: input.onSettingsChange,
       pendingSettingsEmit: false,
       sandboxRunTarget: null,
+      pickDownloading: false,
       onShownPickKept: null,
       modelHeld: false,
       stageKeepsShownPick: false,
@@ -959,6 +962,18 @@ export function settingsFromDerived(
     serviceTier: derived.serviceTier,
     ultracode: derived.ultracode,
   });
+}
+
+/**
+ * What an agent started while the first message is written launches with, or
+ * `null` while the picked agent downloads. The host fails such a start, and a
+ * failed start is not tried again for the same launch, so a Send after the
+ * install would find no agent started.
+ */
+export function earlyStartSettings(
+  state: ComposerToolbarState,
+): ChatRunSettings | null {
+  return state.pickDownloading ? null : settingsFromDerived(state);
 }
 
 /**

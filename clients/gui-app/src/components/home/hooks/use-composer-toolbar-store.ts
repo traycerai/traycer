@@ -1,11 +1,13 @@
 import { boundAccountPreferences } from "@/lib/persist/preference-storage";
 import {
+  use,
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useState,
 } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useStore } from "zustand";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -63,6 +65,8 @@ import type { ProvidersListResponse } from "@traycer/protocol/host/provider-sche
 import { useOtherComposerProfiles } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
+import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
+import { readAfterNow } from "@/lib/query/read-after-now";
 import {
   hiddenModelProvidersForHarness,
   modelProviderGroupId,
@@ -371,18 +375,14 @@ export function useComposerToolbarStore(
     activityEnabled,
     seedIsAuthoritative,
   });
-  const { refetch: refetchHarnesses } = harnessesQuery;
-  const rereadHarnesses = useCallback(() => {
-    void refetchHarnesses();
-  }, [refetchHarnesses]);
-  const pickInstalling = usePickedAgentInstalling({
+  const pickInstall = usePickedAgentInstall({
     store,
+    hostId,
     list,
-    harnessesReadAt: harnessesQuery.dataUpdatedAt,
-    rereadHarnesses,
+    harnessesQuery,
     active: activityEnabled,
   });
-  const keepsUnavailablePick = sandboxRunTarget !== null || pickInstalling;
+  const keepsUnavailablePick = sandboxRunTarget !== null || pickInstall.held;
   // Before the catalog push below: a stage's push reads these to keep the pick
   // on screen. Read here, not in render: a restore marks its stage after
   // writing it, and the mark lives outside React. Only a composer on screen
@@ -392,13 +392,20 @@ export function useComposerToolbarStore(
   useEffect(() => {
     store.setState({
       sandboxRunTarget,
+      pickDownloading: pickInstall.downloading,
       stageKeepsShownPick:
         paneVisible &&
         sandboxRunTarget === "staged" &&
         stagedSurfaceKey !== null &&
         !returnedSandboxRestoredOn(stagedSurfaceKey),
     });
-  }, [paneVisible, store, sandboxRunTarget, stagedSurfaceKey]);
+  }, [
+    paneVisible,
+    pickInstall.downloading,
+    store,
+    sandboxRunTarget,
+    stagedSurfaceKey,
+  ]);
   useEffect(() => {
     store.getState().setCatalog({
       hostId,
@@ -484,10 +491,12 @@ export function useComposerToolbarStore(
 }
 
 /**
- * Whether the agent the person picked is downloading on this host with nothing
- * else to run it, or finished a moment ago. The host lists such an agent as
+ * The install of the agent the person picked: `downloading` while it downloads
+ * on this host with nothing else to run it, and `held` from then until the
+ * harness list knows that it ended. The host lists such an agent as
  * unavailable until it is installed, and the pack gate holds Send meanwhile,
- * so the pick is kept rather than swapped for whichever agent is ready first.
+ * so a held pick is kept rather than swapped for whichever agent is ready
+ * first.
  *
  * A failed install holds nothing, whatever its `retryAtMs`: that is when the
  * host will accept another attempt, not when it makes one, which can be hours
@@ -496,17 +505,22 @@ export function useComposerToolbarStore(
  * The install ends on the providers list, while the swap reads the harness
  * list, which is re-read on its own slower clock. So once nothing blocks the
  * agent any more, the harness list is re-read here and the pick stays held
- * until it answers.
+ * until a read begun after the end answers: one already under way can still
+ * say that the agent cannot run.
  */
-function usePickedAgentInstalling(input: {
+function usePickedAgentInstall(input: {
   readonly store: ComposerToolbarStore;
+  readonly hostId: string | null;
   readonly list: ProvidersListResponse | undefined;
-  /** When the harness list last answered; a failed read leaves the pick held. */
-  readonly harnessesReadAt: number;
-  readonly rereadHarnesses: () => void;
+  readonly harnessesQuery: Pick<
+    SingleHostQueryResult<unknown>,
+    "entryHash" | "refetch"
+  >;
   readonly active: boolean;
-}): boolean {
-  const { store, list, harnessesReadAt, rereadHarnesses, active } = input;
+}): { readonly downloading: boolean; readonly held: boolean } {
+  const { store, hostId, list, active } = input;
+  const { entryHash, refetch } = input.harnessesQuery;
+  const queryClient = use(QueryClientContext);
   const pickedHarnessId = useStore(store, (s) => s.values.selection.harnessId);
   const opencodeLine = useChatOpencodeLine();
   // What keeps the agent from running here: its download, or a failed one.
@@ -520,18 +534,31 @@ function usePickedAgentInstalling(input: {
       ? preparing.kind
       : null;
   }, [list, opencodeLine, pickedHarnessId]);
-  // The harness list's read time when the block ended.
-  const [endedAt, setEndedAt] = useState<number | null>(null);
-  const [wasBlockedBy, setWasBlockedBy] = useState(blockedBy);
-  if (wasBlockedBy !== blockedBy) {
-    setWasBlockedBy(blockedBy);
-    setEndedAt(blockedBy === null ? harnessesReadAt : null);
+  // What blocked the agent when last seen, and where. `ended` belongs to that
+  // host: on another one nothing ended, and its own list is what it shows.
+  const [last, setLast] = useState({ hostId, blockedBy, ended: false });
+  if (
+    last.blockedBy !== blockedBy ||
+    (blockedBy !== null && last.hostId !== hostId)
+  ) {
+    setLast({
+      hostId,
+      blockedBy,
+      ended: blockedBy === null && last.hostId === hostId,
+    });
   }
-  const settling = endedAt === harnessesReadAt;
+  const ended = last.ended && last.hostId === hostId;
   useEffect(() => {
-    if (settling && active) rereadHarnesses();
-  }, [settling, active, rereadHarnesses]);
-  return blockedBy === "downloading" || settling;
+    if (!ended || !active || queryClient === undefined) return;
+    return readAfterNow({
+      queryClient,
+      queryHash: entryHash,
+      refetch: () => void refetch(),
+      onAnswer: () => setLast((seen) => ({ ...seen, ended: false })),
+    });
+  }, [ended, active, queryClient, entryHash, refetch]);
+  const downloading = blockedBy === "downloading";
+  return { downloading, held: downloading || ended };
 }
 
 /**

@@ -52,6 +52,7 @@ const captured = vi.hoisted(() => ({
   /** The sandbox this chat's next message wakes, while it rests. */
   resting: null as RestingChatSandbox | null,
   toolbarStore: null as {
+    readonly setState: (next: { readonly pickDownloading: boolean }) => void;
     readonly getState: () => {
       readonly setSelection: (next: {
         readonly harnessId: "claude";
@@ -512,6 +513,22 @@ describe("ChatComposer fires chat.prestartRuntime", () => {
     userInput(true);
 
     expect(captured.mutate).not.toHaveBeenCalled();
+  });
+
+  it("not while the picked agent downloads, then once when it has and the text is still there", () => {
+    captured.toolbarStore?.setState({ pickDownloading: true });
+    const view = mountComposer();
+
+    userInput(true);
+    captured.draftHasText = true;
+    view.rerender(composerElement());
+    expect(captured.mutate).not.toHaveBeenCalled();
+
+    act(() => {
+      captured.toolbarStore?.setState({ pickDownloading: false });
+    });
+
+    expect(captured.mutate).toHaveBeenCalledTimes(1);
   });
 
   it("on a toolbar settings change by the person while the draft is non-empty", () => {

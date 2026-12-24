@@ -1901,10 +1901,12 @@ function useDraftToolbar(input: {
     toolbarStore.setState({
       onExplicitPick: (pick: Partial<ChatRunSettings>) => {
         pickSettings(pick);
+        // The person's own pick, never the agent shown in its place.
+        const toolbar = toolbarStore.getState();
         void recordDraftPick(
           initial,
           pick,
-          buildChatRunSettings(toolbarStore.getState()),
+          withoutDefaultAccount(buildChatRunSettings(toolbar), toolbar),
         ).catch(saveFailed);
       },
     });
