@@ -1,12 +1,17 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { isTeamComputer } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 import { useHostClient } from "@/lib/host";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
-/** `unknown` while the registry has not answered, pending or failed with no earlier answer. */
+/**
+ * `unknown` while the registry has not answered, pending or failed with no
+ * earlier answer, and for a host whose row names no owner. The registry names
+ * the owner of every host a person holds.
+ */
 export type WindowHostOwnership = "team" | "not-team" | "unknown";
 
 /** A missing registry row does not prove ownership; web has no computer here. */
@@ -29,7 +34,7 @@ export function usePhysicalHostOwnership(): WindowHostOwnership {
   return host.owner.kind === "team" ? "team" : "not-team";
 }
 
-/** Callers treat `unknown` as `team` until the registry answers. */
+/** Callers treat `unknown` as `team`. */
 export function useWindowHostOwnership(): WindowHostOwnership {
   const client = useHostClient();
   const registered = useRegisteredHosts();
@@ -48,9 +53,8 @@ export function useWindowHostOwnership(): WindowHostOwnership {
     const entry = client.getActiveHost();
     if (entry === null) return "not-team";
     if (isRemoteHostDirectoryEntry(entry)) {
-      return entry.sandbox === null && entry.owner?.kind === "team"
-        ? "team"
-        : "not-team";
+      if (isTeamComputer(entry)) return "team";
+      return entry.owner === null ? "unknown" : "not-team";
     }
     if (entry.kind !== "local") return "not-team";
     if (teamComputerIds === null) return "unknown";

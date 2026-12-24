@@ -1371,7 +1371,6 @@ export function registerAuthIpc(
           const host = matches[0];
           return matches.length === 1 &&
             host !== undefined &&
-            host.kind !== "sandbox" &&
             host.owner?.kind === "user" &&
             host.owner.id === profile.userId
             ? host
