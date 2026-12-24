@@ -735,8 +735,19 @@ describe("ticking rows of Settings › Sandboxes for a batch Destroy", () => {
 
   it.each([
     {
-      press: "a click",
-      clear: (button: HTMLElement) => userEvent.click(button),
+      press: "the mouse",
+      // Plain events: after userEvent's, jsdom reads any focus as showing.
+      clear: (button: HTMLElement) => {
+        fireEvent.pointerDown(button);
+        fireEvent.mouseDown(button);
+        fireEvent.pointerUp(button);
+        fireEvent.mouseUp(button);
+        fireEvent.click(button);
+        return Promise.resolve();
+      },
+      label: "keeps its label shut",
+      showing: false,
+      shown: null,
     },
     {
       press: "the keyboard",
@@ -744,10 +755,13 @@ describe("ticking rows of Settings › Sandboxes for a batch Destroy", () => {
         act(() => button.focus());
         return userEvent.keyboard("{Enter}");
       },
+      label: "opens its label",
+      showing: true,
+      shown: "Select all sandboxes on this page",
     },
   ])(
-    "moves the focus to Select all without scrolling when Clear is pressed by $press",
-    async ({ clear }) => {
+    "moves the focus to Select all without scrolling when Clear is pressed by $press, and $label",
+    async ({ clear, showing, shown }) => {
       await mount([row("one", {})]);
       tick("one");
       const focus = vi.spyOn(selectAll(), "focus");
@@ -757,6 +771,8 @@ describe("ticking rows of Settings › Sandboxes for a batch Destroy", () => {
       expect(bar()).toBeNull();
       expect(document.activeElement).toBe(selectAll());
       expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+      expect(selectAll().matches(":focus-visible")).toBe(showing);
+      expect(screen.queryByRole("tooltip")?.textContent ?? null).toBe(shown);
     },
   );
 });

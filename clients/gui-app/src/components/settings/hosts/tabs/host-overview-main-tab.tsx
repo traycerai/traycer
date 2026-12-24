@@ -7,8 +7,10 @@ import {
   Laptop,
   ArrowUpRight,
   Blocks,
+  GitBranch,
   Terminal,
   Users,
+  type LucideIcon,
 } from "lucide-react";
 import { SandboxActivityGroup } from "@/components/hosts/sandbox-activity";
 import {
@@ -22,6 +24,7 @@ import type { HostHealthState } from "@/components/settings/host-scope/host-heal
 import { HostScopeConnecting } from "@/components/settings/host-scope/host-scope-gate";
 import { HostAutoUpdateRow } from "@/components/settings/host-scope/host-registry-updates";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
+import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import type { UpdateHostVersionPolicyMutation } from "@/components/settings/host-scope/use-host-registry-update-mutation";
 import {
@@ -152,12 +155,13 @@ export function HostOverviewMainTab(
         retryInventory={props.retryInventory}
       />
 
-      {props.environmentId !== null && !props.isLocalSettingsHost ? (
-        <HostConfigurationLinks
-          hostId={props.hostId}
-          hostName={props.hostName}
-        />
-      ) : null}
+      <HostSettingsLinks
+        hostId={props.hostId}
+        hostName={props.hostName}
+        hasOverrides={
+          props.environmentId !== null && !props.isLocalSettingsHost
+        }
+      />
 
       <HostOverviewInventoryGroup
         sandbox={props.sandbox}
@@ -230,11 +234,14 @@ export function HostOverviewUpdatesTab(
   );
 }
 
-function HostConfigurationLinks(props: {
+/** The pages that hold this host's own settings and its worktrees. */
+function HostSettingsLinks(props: {
   readonly hostId: string;
   readonly hostName: string;
+  /** The host can differ from an environment's Providers and Variables. */
+  readonly hasOverrides: boolean;
 }): ReactNode {
-  const open = (tab: "providers" | "variables"): void => {
+  const openOverrides = (tab: "providers" | "variables"): void => {
     const page = useHostsPageStore.getState();
     const api = getSystemTabModalApi();
     // Filtered comparisons keep their Save and next queue on Hosts.
@@ -262,40 +269,80 @@ function HostConfigurationLinks(props: {
         Settings for {props.hostName}
       </h3>
       <div className="divide-y divide-border/40 overflow-clip rounded-lg border border-border/60 bg-card/40">
-        {(["providers", "variables"] as const).map((tab) => {
-          const Icon = tab === "providers" ? Blocks : Terminal;
-          return (
-            <button
-              key={tab}
-              type="button"
-              data-testid={`host-settings-link-${tab}`}
-              onClick={() => open(tab)}
-              className={cn(
-                "flex w-full min-w-0 items-center gap-3 text-left text-ui-sm hover:bg-foreground/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-                compact ? "px-4 py-2.5" : "px-5 py-3.5",
-              )}
-            >
-              <Icon
-                aria-hidden
-                className="size-4 shrink-0 text-muted-foreground"
-              />
-              <span className="min-w-0 flex-1 wrap-anywhere">
-                {tab === "providers" ? "Providers" : "Variables & shells"}
-                <span className="block text-ui-xs text-muted-foreground">
-                  {tab === "providers"
-                    ? "CLI paths and overrides"
-                    : "Variables and shell overrides"}
-                </span>
-              </span>
-              <span className="flex max-w-1/2 min-w-0 items-center gap-1 text-ui-xs font-medium text-primary">
-                <span className="truncate">Manage for {props.hostName}</span>
-                <ArrowUpRight className="size-3.5 shrink-0" aria-hidden />
-              </span>
-            </button>
-          );
-        })}
+        {props.hasOverrides ? (
+          <>
+            <HostSettingsLink
+              id="providers"
+              icon={Blocks}
+              label="Providers"
+              detail="CLI paths and overrides"
+              hostName={props.hostName}
+              onOpen={() => openOverrides("providers")}
+            />
+            <HostSettingsLink
+              id="variables"
+              icon={Terminal}
+              label="Variables & shells"
+              detail="Variables and shell overrides"
+              hostName={props.hostName}
+              onOpen={() => openOverrides("variables")}
+            />
+          </>
+        ) : null}
+        <HostSettingsLink
+          id="worktrees"
+          icon={GitBranch}
+          label="Worktrees"
+          detail="Worktrees Traycer created"
+          hostName={props.hostName}
+          onOpen={() => {
+            carryViewedHostIntoSettingsScope(props.hostId);
+            getSystemTabModalApi()?.openSettings({
+              section: "worktrees",
+              tab: null,
+              hostId: null,
+              draft: null,
+              resetToGeneral: false,
+            });
+          }}
+        />
       </div>
     </section>
+  );
+}
+
+function HostSettingsLink(props: {
+  readonly id: string;
+  readonly icon: LucideIcon;
+  readonly label: string;
+  readonly detail: string;
+  readonly hostName: string;
+  readonly onOpen: () => void;
+}): ReactNode {
+  const compact = useSettingsDensity() === "compact";
+  const Icon = props.icon;
+  return (
+    <button
+      type="button"
+      data-testid={`host-settings-link-${props.id}`}
+      onClick={props.onOpen}
+      className={cn(
+        "flex w-full min-w-0 items-center gap-3 text-left text-ui-sm hover:bg-foreground/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+        compact ? "px-4 py-2.5" : "px-5 py-3.5",
+      )}
+    >
+      <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1 wrap-anywhere">
+        {props.label}
+        <span className="block text-ui-xs text-muted-foreground">
+          {props.detail}
+        </span>
+      </span>
+      <span className="flex max-w-1/2 min-w-0 items-center gap-1 text-ui-xs font-medium text-primary">
+        <span className="truncate">Manage for {props.hostName}</span>
+        <ArrowUpRight className="size-3.5 shrink-0" aria-hidden />
+      </span>
+    </button>
   );
 }
 

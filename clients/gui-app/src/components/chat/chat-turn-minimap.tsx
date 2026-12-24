@@ -42,8 +42,28 @@ import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 
-/** The current turn of a list at its end, whatever turns it holds. */
-const LAST_TURN = "last";
+/**
+ * The turn the marker stands on: the last one while the list is at its end,
+ * whatever turns it holds, and otherwise one turn by its key. Never by its
+ * place: the index of a long chat arrives in pieces, and each piece lists
+ * older turns above it.
+ */
+type CurrentTurn = { readonly key: string } | "last";
+
+function currentTurnIndex(
+  items: ReadonlyArray<ChatTurnMinimapItem>,
+  current: CurrentTurn,
+): number {
+  const last = Math.max(0, items.length - 1);
+  if (current === "last") return last;
+  const index = items.findIndex((item) => item.key === current.key);
+  return index === -1 ? last : index;
+}
+
+function sameTurn(left: CurrentTurn, right: CurrentTurn): boolean {
+  if (left === "last" || right === "last") return left === right;
+  return left.key === right.key;
+}
 
 export interface ChatTurnMinimapProps {
   readonly ref?: Ref<HTMLDivElement>;
@@ -167,9 +187,7 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     shown,
   });
   // A list opens at its end, on its last turn, and follows a turn added there.
-  const [currentIndex, setCurrentIndex] = useState<number | typeof LAST_TURN>(
-    LAST_TURN,
-  );
+  const [currentTurn, setCurrentTurn] = useState<CurrentTurn>("last");
   const [cursorIndex, setCursorIndex] = useState(0);
   const [hitStripWidth, setHitStripWidth] = useState<number | null>(null);
   const [maxVisibleItems, setMaxVisibleItems] = useState(2);
@@ -218,8 +236,11 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
       },
       items,
     );
-    if (next !== null)
-      setCurrentIndex((current) => (current === next ? current : next));
+    if (next === null) return;
+    const turn: CurrentTurn = atEndRef.current
+      ? "last"
+      : { key: items[next].key };
+    setCurrentTurn((current) => (sameTurn(current, turn) ? current : turn));
   }, [
     atEndRef,
     bottomInset,
@@ -331,10 +352,10 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
   }, [drawsTurns, onRailDrawsChange]);
   useLayoutEffect(() => () => onRailDrawsChange(false), [onRailDrawsChange]);
   const isInert = hitStripWidth === null || hitStripWidth <= 0;
-  const resolvedCurrentIndex =
-    currentIndex === LAST_TURN
-      ? Math.max(0, items.length - 1)
-      : clampIndex(currentIndex, items.length);
+  const resolvedCurrentIndex = useMemo(
+    () => currentTurnIndex(items, currentTurn),
+    [currentTurn, items],
+  );
   const resolvedCursorIndex = clampIndex(cursorIndex, items.length);
 
   const selectByIndex = useCallback(

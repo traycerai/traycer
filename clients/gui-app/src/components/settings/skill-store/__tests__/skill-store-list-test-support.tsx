@@ -94,13 +94,16 @@ export function sortOf(name: string): string | null {
   return head.getAttribute("aria-sort");
 }
 
-export function funnel(column: "Who gets it" | "Source"): HTMLElement {
+/** The columns with a filter; a bot's table has "Inherited from" for "Who gets it". */
+type FilteredColumn = "Who gets it" | "Inherited from" | "Source";
+
+export function funnel(column: FilteredColumn): HTMLElement {
   return screen.getByRole("button", { name: `Filter ${column}` });
 }
 
 export async function openFilter(
   user: UserEvent,
-  column: "Who gets it" | "Source",
+  column: FilteredColumn,
 ): Promise<HTMLElement> {
   await user.click(funnel(column));
   return screen.findByRole("dialog", { name: `Filter ${column}` });
@@ -117,6 +120,19 @@ export function box(filter: HTMLElement, label: string): HTMLElement {
 
 export function ticked(filter: HTMLElement, label: string): string | null {
   return box(filter, label).getAttribute("aria-checked");
+}
+
+export async function groupBy(
+  user: UserEvent,
+  choice: "None" | "Who gets it" | "Inherited from" | "Source",
+): Promise<void> {
+  await user.click(screen.getByRole("button", { name: /^Group by/ }));
+  await user.click(await screen.findByRole("menuitemradio", { name: choice }));
+}
+
+/** A heading over rows, by what it starts with. */
+export function heading(label: string): HTMLElement {
+  return within(table()).getByRole("button", { name: startingWith(label) });
 }
 
 export function searchBox(): HTMLElement {

@@ -60,6 +60,7 @@ import {
   createWorkspaceContextRefreshPolicy,
 } from "@traycer-clients/shared/epic-lanes";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+import type { StreamMethodSupport } from "@traycer/protocol/host-transport/stream-session";
 import type { ArtifactSubscribeSeedOffer } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicControlEvent, EpicRoomEvent } from "./epic-runtime-events";
@@ -91,7 +92,7 @@ export interface EpicLaneArmSources {
   readonly taskSelectedState?:
     | {
         readonly hasReadGrant: () => boolean;
-        readonly servesIndex: () => boolean;
+        readonly indexSupport: () => StreamMethodSupport;
         readonly hasDeclarationProof: () => boolean;
       }
     | undefined;
@@ -347,7 +348,6 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
   let activeTaskSelection: EpicStateTaskSelection | null = null;
   let statusCycle = 0;
   let attemptStatusCycle = 0;
-  const refusedVersionPairs = new Set<EpicArtifactPair>();
 
   let recordsAttempt = 0;
   let attemptEpoch: string | null = null;
@@ -380,7 +380,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     if (!statusOpen) return null;
     const selected = readAttestedTaskState();
     return selected?.pair === "state2Index1" &&
-      sources.taskSelectedState?.servesIndex() !== true
+      sources.taskSelectedState?.indexSupport() !== "supported"
       ? null
       : selected;
   }
@@ -431,7 +431,6 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
 
   function forgetStatusCycle(): void {
     statusCycle += 1;
-    refusedVersionPairs.clear();
     statusAttestedPair = null;
     legacyStatusEpoch = null;
     statusServesPair = null;
@@ -448,11 +447,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
 
   function canOpenRecords(): boolean {
     const epoch = recordsStatusEpoch();
-    const selection = readAttestedTaskState();
-    return (
-      (selection === null || !refusedVersionPairs.has(selection.pair)) &&
-      (!refusedAttempt || (epoch !== null && epoch !== refusedEpoch))
-    );
+    return !refusedAttempt || (epoch !== null && epoch !== refusedEpoch);
   }
 
   function beginRecordsAttempt(): void {
@@ -479,6 +474,24 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     stateAdapter.openTransport();
   }
 
+  function refuseMissingIndex(): boolean {
+    if (
+      !statusOpen ||
+      statusHeld ||
+      readAttestedTaskState()?.pair !== "state2Index1" ||
+      sources.taskSelectedState?.indexSupport() !== "unsupported"
+    )
+      return false;
+    onRequiredLaneUnsupported("other", {
+      code: "INCOMPATIBLE",
+      reason: "The server cannot open the files for this task.",
+      retryable: false,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    });
+    return true;
+  }
+
   function syncTaskStateSelection(): void {
     if (
       sources.taskSelectedState === undefined ||
@@ -486,6 +499,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       isDisposed()
     )
       return;
+    if (refuseMissingIndex()) return;
     const selected = statusHeld
       ? readAttestedTaskState()
       : readTaskStateSelection();
@@ -814,30 +828,35 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
           syncTaskStateSelection();
           return;
         }
-        if (
-          fatalCode === EPIC_ARTIFACT_PAIR_NOT_SELECTED_CODE ||
-          fatalCode === STATE_STREAM_VERSION_UNAVAILABLE
-        ) {
-          if (fatalCode === EPIC_ARTIFACT_PAIR_NOT_SELECTED_CODE) {
-            refusedAttempt = true;
-            refusedEpoch = attemptEpoch;
-          } else if (
-            activeTaskSelection !== null &&
-            attemptStatusCycle === statusCycle
-          ) {
-            // The same offer may still serve another selected line.
-            refusedVersionPairs.add(activeTaskSelection.pair);
-          }
+        if (fatalCode === EPIC_ARTIFACT_PAIR_NOT_SELECTED_CODE) {
+          refusedAttempt = true;
+          refusedEpoch = attemptEpoch;
           activeTaskSelection = null;
           stateAdapter.closeTransport();
           if (canOpenRecords()) scheduleRecordsReopen();
-          if (fatalCode === EPIC_ARTIFACT_PAIR_NOT_SELECTED_CODE) return;
+          return;
+        }
+        const reason = status.closeReason;
+        if (
+          sources.taskSelectedState !== undefined &&
+          reason?.kind === "fatalError" &&
+          reason.details.code === STATE_STREAM_VERSION_UNAVAILABLE
+        ) {
+          const refusedCurrentSelection =
+            activeTaskSelection !== null && attemptStatusCycle === statusCycle;
+          activeTaskSelection = null;
+          stateAdapter.closeTransport();
+          if (refusedCurrentSelection) {
+            onRequiredLaneUnsupported("other", reason.details);
+          } else {
+            syncTaskStateSelection();
+          }
+          return;
         }
         // The records lane is REQUIRED. A host that served status and refuses
         // this one renders no records at all, and on a forever-unknown remote
         // connection nothing else would ever say so - the manifest never
         // resolves, and the status lane is already happily connected.
-        const reason = status.closeReason;
         if (
           reason?.kind === "fatalError" &&
           isMethodIncompatibleClose(reason)
@@ -1042,6 +1061,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       )
         beginRecordsAttempt();
       attachState();
+      syncTaskStateSelection();
     },
 
     detach(reason: AdapterDetachReason): void {
@@ -1051,7 +1071,6 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       statusAttestedPair = null;
       activeTaskSelection = null;
       pickedPair = null;
-      refusedVersionPairs.clear();
       refusedEpoch = null;
       stateMajor = null;
       statusServesPair = null;

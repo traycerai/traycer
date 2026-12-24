@@ -236,6 +236,7 @@ export function sandboxDestroyMutationOptions(
                   startedBy: request.startedBy,
                   guard: request.guard,
                 });
+          if (target === null) return true;
           const result = await sendOnPress(
             write,
             DESTROY_METHOD,
@@ -323,13 +324,16 @@ export function sandboxDestroyMutationOptions(
   };
 }
 
-/** Recheck each batch target through the current account's authorized list. */
+/**
+ * Recheck each batch target through the current account's authorized list.
+ * `null` once a good read no longer has it: it is gone already.
+ */
 async function readBatchDestroyTarget(input: {
   readonly readList: () => Promise<SandboxListFetchResult>;
   readonly sandboxId: string;
   readonly startedBy: string | null;
   readonly guard: SandboxDestroyBatchGuard;
-}): Promise<SandboxSummary> {
+}): Promise<SandboxSummary | null> {
   const { readList, sandboxId, startedBy, guard } = input;
   if (signedInUserId() !== startedBy)
     throw new SandboxDestroySkippedError("authority");
@@ -345,7 +349,8 @@ async function readBatchDestroyTarget(input: {
   const row = listed.response.sandboxes.find(
     (candidate) => candidate.id === sandboxId,
   );
-  if (row === undefined || row.kind === "automation")
+  if (row === undefined) return null;
+  if (row.kind === "automation")
     throw new SandboxDestroySkippedError("authority");
   const movedOn = refusedByGuard(guard, row);
   if (movedOn !== null) throw new SandboxDestroySkippedError(movedOn);

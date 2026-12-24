@@ -1053,7 +1053,7 @@ Account; the rest is the app itself.
   available and uses the same fallback as **Open settings** otherwise.
   **Manage** opens the full **Environments** directory for previews, invitations
   and moves. On a phone the card opens that directory directly. Hosts comes
-  first under the card, followed by Providers, Connectors (id `mcp-servers`),
+  first under the card, followed by Worktrees, Providers, Connectors (id `mcp-servers`),
   Skills, Permissions, Agents
   (id `agents`: the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
@@ -1078,11 +1078,22 @@ Account; the rest is the app itself.
   detail: a Local row, or a configuration with one host and no still-local
   computers, opens that host full width; otherwise a virtualized list sits
   beside the selected host (on a phone, list then detail). Selecting a row
-  does not wake a suspended sandbox and does not dial a host. `worktrees` and
-  `diagnostics` stay in `SETTINGS_SECTIONS` so a remembered path resolves, and
-  both are in `RETIRED_SETTINGS_SECTION_IDS`. `/settings/worktrees` and
-  `/settings/diagnostics` arm `{ section: "host", tab }` and redirect to
-  `/settings/host` (`RETIRED_SECTION_REPLACEMENTS`, `RETIRED_SECTION_HOST_TABS`).
+  does not wake a suspended sandbox and does not dial a host. `diagnostics`
+  stays in `SETTINGS_SECTIONS` so a remembered path resolves, and is in
+  `RETIRED_SETTINGS_SECTION_IDS`: `/settings/diagnostics` opens Hosts on its
+  Diagnostics tab (`RETIRED_SECTION_REPLACEMENTS`, `RETIRED_SECTION_HOST_TABS`).
+- **Worktrees** (section id `worktrees`, route `/settings/worktrees`) sits
+  directly under Hosts, for every pick. It shows one host's worktrees and
+  names that host in its description, and on a phone in the scope line too.
+  Its header holds a host picker (`host-scope/worktrees-host-picker.tsx`) over
+  the picked environment's hosts, agent sandboxes included. The choice is the
+  same host scope Hosts uses (`useHostScope`), so each page opens on the host
+  the other showed. Picking a sandbox does not wake it. With no other host to
+  choose the picker is absent, unless a host list failed to load beside the
+  host shown. **Manage hosts…** ends its list and opens Hosts. Nothing of
+  the page mounts until a host is known. The list, and the cleanup history in
+  its place, scroll on their own and keep at least 40% of the window's height;
+  in a window too short for that the page scrolls.
 
 Section ids are a compatibility surface and did not change when Providers,
 Model routing, Variables and shells, Agent selection, Permissions and
@@ -1343,11 +1354,14 @@ page holds what the person set on the list (`skill-list-view.ts`), so a visit
 to another tab keeps it, and what Add skill is open on. From elsewhere on the
 page, `showList` opens the list with given ticks, `openAddSkill` opens Add
 skill on a repository, and `moveToTab` shows another tab with the keyboard on
-its button. A bot's **Browse** (`task-bots/bot-skills-field.tsx`) opens the
-list of the bot's environment with "Who gets it" ticked to what reaches the
-bot. The page follows the environment picked in the sidebar and reads its lists
-again every three minutes while it is on screen, when the window gets the
-focus, and when a skill is opened.
+its button. A bot's **Browse** in its settings and **Skills** in its row's menu
+(`hooks/skill-store/use-open-bot-skills.ts`) open the bot's own table in place
+of the list: the same table with only what reaches the bot, "Inherited from"
+for "Who gets it", and the way back to the whole list above it, which is then
+as the person left it (`useSkillTables`). Add skill pressed there starts on the
+bot and comes back to its table. The page follows the environment picked in the
+sidebar and reads its lists again every three minutes while it is on screen,
+when the window gets the focus, and when a skill is opened.
 
 A team's viewer reads all of it and changes nothing by hand. What every other
 member may use is off for them (`skill-store/viewer-lock.ts`), by their seat in
@@ -5861,9 +5875,9 @@ aria-live="polite"` carrying the equivalent text for
     (`envOverrideSet` new → `envOverrideDelete` old) with an inline unique-key +
     `/^[A-Za-z_][A-Za-z0-9_]*$/` guard.
 
-- `Worktrees` is the Worktrees tab of Hosts, not its own sidebar section.
-  `/settings/worktrees` arms the worktrees-tab intent and redirects to
-  `/settings/host`. The tab body is still two stacked cards, no section
+- `Worktrees` is its own page under Hosts (see Scope above), re-providing the
+  chosen host's binding to everything below its header. The page is two
+  stacked cards, no section
   headings: a compact **branch-
   prefix strip** (client-wide creation default) directly under the page
   header, then the **worktree inventory** (the pre-existing host-scoped
@@ -6147,8 +6161,11 @@ set-state-in-effect` forbids the effect form, and an effect would also
   - **Worktree inventory.** Host-wide management of the git worktrees Traycer
     creates under `~/.traycer/worktrees/`, presented as a calm
     inspection-and-cleanup list, not a delete console - own bordered card,
-    no heading above it. The sidebar switcher scopes it - the toolbar holds no
-    host control and no host readout - and the SCOPE's verdict outranks
+    no heading above it. When a search or a filter leaves no rows, the
+    empty message carries a button that clears it (**Clear filters**, **Clear
+    search**, or **Clear search and filters**): both are remembered, so the
+    page can open on an empty list. The page's host picker scopes it - the
+    toolbar holds no host control and no host readout - and the SCOPE's verdict outranks
     `useHostReachability`, which is the tab-binding check and can call a host
     reachable that this scope cannot dial. A disk-truth list -
     so orphaned worktrees whose owning agent was deleted still appear -
@@ -6309,14 +6326,15 @@ set-state-in-effect` forbids the effect form, and an effect would also
   Out of credits sits beside a frozen sandbox's lifecycle state. The separate
   Runs line is gone.
 
-  The seven host tools are Overview, Updates, Worktrees, Ports, Simulators,
-  Data and Diagnostics. Overview opens first. Updates lives in its own tab
+  The six host tools are Overview, Updates, Ports, Simulators, Data and
+  Diagnostics. Overview opens first. Updates lives in its own tab
   outside Overview (holding the answer card, update row, auto-update toggle,
   and Install a different version picker). A sandbox's secrets and costs and a
   connected computer's inventory appear inside Overview.
 
-  For hosts bound to an environment, **Settings for {host}** links to
-  Providers and Variables & shells with that host selected. Opening either
+  **Settings for {host}** links to that host's Worktrees page, on every host.
+  For hosts bound to an environment it also links to Providers and
+  Variables & shells with that host selected. Opening either
   page from the sidebar starts with **Environment**. **Choose host** opens
   one computer's editor, and **Environment** returns to the shared values.
   The selected provider follows the switch. An unavailable host shows no
@@ -6394,8 +6412,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
 
   - **Frame.** The header, notices, settings source, tab bar and active body
     share one surface. On desktop only the active tab body scrolls, and it is
-    as tall as its content up to the pane; Worktrees fills the pane, so its
-    list uses the height the header and toolbar leave. No wrapper
+    as tall as its content up to the pane. No wrapper
     clips the header's actions. On phone the full page scrolls and the Section
     select follows the header. Visited tabs retain their drafts until the host
     changes or the page closes; unvisited bodies do not mount.

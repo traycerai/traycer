@@ -89,11 +89,6 @@ function answerOf(
   };
 }
 
-/** Short enough to answer in one view: a text field or a choice of two. */
-function isShortField(field: RequestField): boolean {
-  return field.type === "text" || field.options.length <= 2;
-}
-
 /**
  * A question the agent raised, drawn where its tool call sits in the
  * transcript. Open, it takes an answer in the request shell; settled, the same
@@ -534,9 +529,8 @@ interface CardActions {
 }
 
 /**
- * The open question in the request shell: what it asks, the fields (all at
- * once when every one is short, else paged), the option the agent
- * recommends, and the actions in the footer.
+ * The open question in the request shell: what it asks, the fields (one per
+ * page), the option the agent recommends, and the actions in the footer.
  */
 function QuestionCardBody(props: {
   readonly input: ChatRequestInput;
@@ -557,16 +551,14 @@ function QuestionCardBody(props: {
 }): ReactNode {
   const { input, actions, settled } = props;
   const [page, setPage] = useState(0);
-  const paged = input.fields.length > 1 && !input.fields.every(isShortField);
+  const paged = input.fields.length > 1;
   const safePage = Math.min(page, input.fields.length - 1);
-  const shown = paged ? [input.fields[safePage]] : input.fields;
+  const field = input.fields[safePage];
   // A frozen card's footer is the last page's: what was sent, or skipped.
-  const isLast =
-    settled !== null || !paged || safePage === input.fields.length - 1;
+  const isLast = settled !== null || safePage === input.fields.length - 1;
   // A page shows one field: with no title of its own, that field's question
   // is what the page asks.
-  const titleIsLabel = input.title === null && shown.length === 1;
-  const title = titleIsLabel ? shown[0].label : input.title;
+  const title = input.title ?? field.label;
   const next = (): void => setPage(safePage + 1);
   const onEnter = enterAction(props.disabled, isLast, actions, next);
   const sentence = settled && settled.outcomeLine;
@@ -601,19 +593,17 @@ function QuestionCardBody(props: {
         )
       }
     >
-      {title === null ? null : <RequestAsk>{title}</RequestAsk>}
-      {shown.map((field) => (
-        <FieldControl
-          key={field.fieldId}
-          field={field}
-          showLabel={!titleIsLabel}
-          draft={props.draftOf(field)}
-          disabled={props.disabled}
-          mentionRoots={props.mentionRoots}
-          onEnter={onEnter}
-          onChange={(draft) => props.onChange(field.fieldId, draft)}
-        />
-      ))}
+      <RequestAsk>{title}</RequestAsk>
+      <FieldControl
+        key={field.fieldId}
+        field={field}
+        showLabel={input.title !== null}
+        draft={props.draftOf(field)}
+        disabled={props.disabled}
+        mentionRoots={props.mentionRoots}
+        onEnter={onEnter}
+        onChange={(draft) => props.onChange(field.fieldId, draft)}
+      />
       {sentence === null ? null : <RequestWhy>{sentence}</RequestWhy>}
     </RequestShell>
   );

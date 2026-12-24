@@ -2463,7 +2463,7 @@ describe("<SandboxesSettingsPanel />", () => {
     const first = row("idle-a", { state: "suspended", burst: true });
     const second = row("idle-b", { state: "suspended", burst: false });
 
-    it("skips a ticked row that woke, became an Automations host or left the viewer's reach, saying why", async () => {
+    it("skips a ticked row that woke or became an Automations host, saying why, and reads one the list no longer has as destroyed", async () => {
       const lost = row("idle-lost", { state: "suspended" });
       const changed = row("idle-changed", { state: "suspended" });
       const { binding } = mount([first, second, changed, lost]);
@@ -2487,7 +2487,7 @@ describe("<SandboxesSettingsPanel />", () => {
           "idle-aDestroyed",
           "idle-bSkipped · no longer idle, left as it is",
           "idle-changedSkipped · no longer available to destroy, left as it is",
-          "idle-lostSkipped · no longer available to destroy, left as it is",
+          "idle-lostDestroyed",
         ]),
       );
       expect(binding.auth.destroySandbox.mock.calls).toEqual([

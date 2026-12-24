@@ -574,6 +574,39 @@ describe("Destroy the ticked sandboxes", () => {
     expect(dialog.onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  it("closes, naming nothing skipped, when the batch's read no longer has any target the page still lists", async () => {
+    const dialog = await open([
+      row("first", { state: "suspended" }),
+      row("second", { state: "stopped" }),
+    ]);
+    serve([]);
+
+    press();
+
+    await waitFor(() =>
+      expect(dialog.onOpenChange).toHaveBeenCalledWith(false),
+    );
+    expect(dialogText()).not.toContain("Skipped");
+    expect(binding().auth.destroySandbox).not.toHaveBeenCalled();
+  });
+
+  it("reads one the batch's read no longer has as destroyed, beside one it skipped, with Retry off", async () => {
+    const gone = row("gone", { state: "suspended" });
+    const woken = row("woken", { state: "suspended" });
+    const dialog = await open([gone, woken]);
+    serve([{ ...woken, state: "awake" }]);
+
+    press();
+
+    await screen.findByText("Skipped · no longer idle, left as it is");
+    expect(targetLines()).toEqual([
+      "goneDestroyed",
+      "wokenSkipped · no longer idle, left as it is",
+    ]);
+    expect(confirm().disabled).toBe(true);
+    expect(dialog.onOpenChange).not.toHaveBeenCalled();
+  });
+
   it("stays open while still sending, though every target has left the list", async () => {
     const dialog = await open([row("rested", { state: "suspended" })]);
     let answer: () => void = () => undefined;
