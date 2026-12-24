@@ -336,10 +336,25 @@ describe("an edit of a saved key and header", () => {
     expect(trial(form)).toBeNull();
   });
 
-  it("tries the kept secret by its id when its header changes", () => {
+  it("never tries the connector's own saved key, which authn refuses by its id", () => {
     const form = saved(
       typeKeyHeader(
         openEditForm(savedConnector({}, { headerNames: [] })),
+        "X-API-Key",
+      ),
+    );
+    expect(patch(form)).toStrictEqual({
+      signIn: "key",
+      keyHeader: "X-API-Key",
+    });
+    expect(trial(form)).toBeNull();
+  });
+
+  it("tries a shared secret by its id when its header changes", () => {
+    const secret = { id: SECRET_ID, name: "Acme key", owned: false };
+    const form = saved(
+      typeKeyHeader(
+        openEditForm(savedConnector({}, { secret, headerNames: [] })),
         "X-API-Key",
       ),
     );
@@ -352,6 +367,16 @@ describe("an edit of a saved key and header", () => {
       secretId: SECRET_ID,
       keyHeader: "X-API-Key",
     });
+  });
+
+  it("tries no new key beside a saved header, whose value is not here", () => {
+    const form = saved(typeKey(openEditForm(before), KEY));
+    expect(patch(form)).toStrictEqual({
+      signIn: "key",
+      keyHeader: null,
+      pat: KEY,
+    });
+    expect(trial(form)).toBeNull();
   });
 
   it("renames a header without its value, which leaves nothing to try", () => {
@@ -386,8 +411,10 @@ describe("an edit of a saved key and header", () => {
       ),
       { set: { "X-Team": "eu" }, remove: [] },
     ],
-  ])("%s a header and keeps the key", (_name, form, changes) => {
-    expect(patch(saved(form))).toStrictEqual(changed(changes));
+  ])("%s a header and keeps the key, untried", (_name, form, changes) => {
+    const ready = saved(form);
+    expect(patch(ready)).toStrictEqual(changed(changes));
+    expect(trial(ready)).toBeNull();
   });
 
   it("sends every value again after a move, and names what to remove", () => {

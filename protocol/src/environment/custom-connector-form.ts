@@ -1,10 +1,12 @@
 import { CONNECTOR_CATALOGUE, isGithubMcpUrl } from "./connector-catalogue";
 import { GITHUB_ACCOUNT_COPY } from "./connector-installs";
+import { commandPasswords } from "./connector-list";
 import {
   commandLine,
   commandWords,
   hasShellOperators,
   hideSecrets,
+  hideSecretsWith,
   holdsBrokenMark,
   isCommandLine,
   isPlaceholder,
@@ -246,7 +248,7 @@ function savedText(saved: SavedCustomConnector): string {
 
 export function openEditForm(saved: SavedCustomConnector): CustomConnectorForm {
   const line = savedText(saved);
-  const { text, marks } = hideSecrets(line, false);
+  const { text, marks } = hidden(line);
   const signIn = saved.signIn?.signIn ?? null;
   const headers = saved.signIn?.headerNames ?? [];
   return {
@@ -469,13 +471,31 @@ function showText(
   return { ...form, box, marks };
 }
 
+/**
+ * A read text with its secrets hidden, and a command's passwords as the list
+ * hides them: `-p hunter2` shows as `-p ••••`.
+ */
+function hidden(text: string): {
+  readonly text: string;
+  readonly marks: SecretMarks;
+} {
+  const [command = "", ...args] = commandWords(text);
+  // Inside double quotes the box puts a backslash before a quote, a backslash,
+  // a dollar sign and a backquote.
+  const passwords = commandPasswords(command, args).flatMap((password) => [
+    password,
+    password.replace(/["\\$`]/g, "\\$&"),
+  ]);
+  return hideSecretsWith(text, passwords);
+}
+
 /** The box once it is read. Spaces around a text that is still typed stay. */
 function showSettled(
   form: CustomConnectorForm,
   text: string,
 ): CustomConnectorForm {
-  const next = showText(form, text, false);
-  return next.box === form.box.trim() ? { ...next, box: form.box } : next;
+  const { text: box, marks } = hidden(text);
+  return { ...form, box: box === form.box.trim() ? form.box : box, marks };
 }
 
 function listed(words: readonly string[]): string {
@@ -668,8 +688,8 @@ function takeServer(
 /** What the form holds for a web address and leaves out for anything else. */
 function unusedLines(form: CustomConnectorForm): readonly string[] {
   return [
-    ...(hasTypedKey(form) || form.keys.length > 0 ? ["Key not used"] : []),
-    ...(form.headers.some((row) => row.value !== "")
+    ...(hasKey(form) || form.keys.length > 0 ? ["Key not used"] : []),
+    ...(form.headers.some((row) => row.kept || row.value !== "")
       ? ["Headers not used"]
       : []),
   ];
@@ -839,11 +859,22 @@ export function pasteIntoBox(
   pasted: string,
   replacesAll: boolean,
 ): CustomConnectorForm | null {
+  // Goes into the box as typed, which keeps it a command. Pasted over all of
+  // it, it is read as a new paste.
+  if (editsCommand(form) && !replacesAll) return null;
   const reading = readPaste(pasted);
   const loneKey = reading.servers.length === 0 && reading.key !== null;
   return replacesAll || loneKey || /\n/.test(pasted.trim())
     ? takeReading(form, reading, false)
     : null;
+}
+
+/**
+ * Edit on a command keeps the box a command, whatever is typed or pasted into
+ * its text, until the whole box is one address.
+ */
+function editsCommand(form: CustomConnectorForm): boolean {
+  return form.mode.kind === "edit" && form.mode.saved.url === null;
 }
 
 /** Whether one change put in more than a person types between two of them. */
@@ -951,9 +982,7 @@ function settleCommand(
     name: form.nameTyped ? form.name : (server?.name ?? ""),
     warnings: [
       ...told,
-      ...(form.mode.kind === "add"
-        ? unusedLines(form).filter((line) => !told.includes(line))
-        : []),
+      ...unusedLines(form).filter((line) => !told.includes(line)),
     ],
   };
 }
@@ -963,6 +992,12 @@ export function settleBox(form: CustomConnectorForm): CustomConnectorForm {
   const text = boxText(form);
   if (holdsBrokenMark(text)) return { ...form, target: null, read: "" };
   if (text === form.read) return showSettled(form, text);
+  if (editsCommand(form)) {
+    const url = webAddress(text);
+    if (url !== null) return settleAddress(showSettled(form, text), text, url);
+    if (text === "") return { ...form, target: null, read: "" };
+    return settleCommand(form, text);
+  }
   if (
     looksLikeKey(text) &&
     (!text.includes(".") || text.startsWith("eyJ")) &&
@@ -1439,6 +1474,7 @@ function readBeforeSave(form: CustomConnectorForm): CustomConnectorForm {
   const { mode, target } = form;
   const text = boxText(form);
   if (
+    editsCommand(form) ||
     text === "" ||
     holdsBrokenMark(text) ||
     (target !== null && target.kind !== "command" && text === form.read) ||
@@ -1570,6 +1606,19 @@ export function saveRefused(
           : { signIn: DISCONNECT_FIRST.signIn },
       };
     }
+    case "oauth_client_unconfigured":
+      return {
+        ...form,
+        errors: { signIn: "No browser login here. Use an API key" },
+      };
+    case "connector_credential_conflict":
+      // A key or headers stand in the way of a browser login.
+      if (form.signIn === "browser")
+        return {
+          ...form,
+          errors: { signIn: "Remove the key and headers to use this login" },
+        };
+      break;
     case "secret_destination_mismatch":
     case "secret_not_bindable":
       if (secretName !== null && form.key.kind === "picked")

@@ -345,6 +345,52 @@ describe("Editing a custom connector from its row", () => {
     expect(fake.saves()).toEqual([]);
   });
 
+  it("changes a header and keeps the saved key without trying it, which authn refuses", async () => {
+    const fake = mountSaved({}, { ...WITH_KEY, headerNames: [] });
+    fake.check = (body) =>
+      "secretId" in body
+        ? json(422, { code: "secret_not_bindable" })
+        : checked({ accepted: true });
+    fake.render();
+    await openEdit();
+    press("+ Add header");
+    type(field("Header name"), "X-Team");
+    type(field("Header value"), "acme");
+    press("Save");
+
+    expect(await screen.findByText(`${NAME} saved`)).toBeTruthy();
+    expect(fake.checks()).toEqual([]);
+    const body = savedBody(fake);
+    expect(body).toMatchObject({
+      signIn: "key",
+      keyHeader: null,
+      customHeaderChanges: { set: { "X-Team": "acme" }, remove: [] },
+    });
+    expect(body).not.toHaveProperty("pat");
+    expect(body).not.toHaveProperty("patSecretId");
+  });
+
+  it("keeps a command that names an address a command, with every argument", async () => {
+    const args = ["--url", "https://api.other.test/mcp", "--readonly"];
+    const fake = mountSaved(
+      { transport: "stdio", url: null, command: "my-mcp", args },
+      { signIn: "none", keyHeader: null, secret: null, headerNames: [] },
+    );
+    fake.render();
+    await openEdit();
+    type(addressBox(), `${addressBox().value} --verbose-log`);
+    press("Save");
+
+    expect(await screen.findByText(`${NAME} saved`)).toBeTruthy();
+    expect(savedBody(fake)).toMatchObject({
+      transport: "stdio",
+      url: null,
+      command: "my-mcp",
+      args: [...args, "--verbose-log"],
+    });
+    expect(fake.checks()).toEqual([]);
+  });
+
   it("sends a command's arguments exactly as they were saved when only its name changed", async () => {
     const args = ["--label", " padded ", ""];
     const fake = mountSaved(

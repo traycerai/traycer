@@ -315,10 +315,14 @@ function secretsIn(text: string): readonly string[] {
   return [...found];
 }
 
-/** Where a text holds its secrets. Those that overlap or touch are one part. */
-function hiddenParts(text: string): readonly (readonly [number, number])[] {
-  const parts = secretsIn(text).flatMap((secret) => {
+/** Where a text holds these secrets. Those that overlap or touch are one part. */
+function hiddenParts(
+  text: string,
+  secrets: readonly string[],
+): readonly (readonly [number, number])[] {
+  const parts = secrets.flatMap((secret) => {
     const found: [number, number][] = [];
+    if (secret === "") return found;
     for (
       let at = text.indexOf(secret);
       at >= 0;
@@ -347,12 +351,37 @@ export function hideSecrets(
   text: string,
   whole: boolean,
 ): { readonly text: string; readonly marks: SecretMarks } {
+  return marked(
+    text,
+    whole ? [[0, text.length]] : hiddenParts(text, secretsIn(text)),
+    [],
+  );
+}
+
+/**
+ * As `hideSecrets`, and hides `also` too: what a command's own rule finds. Its
+ * marks keep no ending, which a value written with escapes would give away.
+ */
+export function hideSecretsWith(
+  text: string,
+  also: readonly string[],
+): { readonly text: string; readonly marks: SecretMarks } {
+  return marked(text, hiddenParts(text, [...secretsIn(text), ...also]), also);
+}
+
+function marked(
+  text: string,
+  parts: readonly (readonly [number, number])[],
+  endless: readonly string[],
+): { readonly text: string; readonly marks: SecretMarks } {
   const marks: Record<string, string> = {};
   let shown = "";
   let read = 0;
-  for (const [from, to] of whole ? [[0, text.length]] : hiddenParts(text)) {
+  for (const [from, to] of parts) {
     const secret = text.slice(from, to);
-    let mark = MARK.repeat(4) + (secret.length >= 12 ? secret.slice(-4) : "");
+    const ending =
+      secret.length >= 12 && !endless.includes(secret) ? secret.slice(-4) : "";
+    let mark = MARK.repeat(4) + ending;
     while (Object.hasOwn(marks, mark) && marks[mark] !== secret)
       mark = MARK + mark;
     marks[mark] = secret;
@@ -1275,7 +1304,7 @@ export function readPaste(pasted: string): PasteReading {
   const text = pasted
     .replace(/[\u200b\ufeff]/g, "")
     .replace(/\u00a0/g, " ")
-    .replace(/[“”]/g, '"')
+    .replace(/[\u201c\u201d]/g, '"')
     .trim();
   const [, fenced] = /```[\w-]*\s*\n([\s\S]*?)```/.exec(text) ?? [];
   const body = (fenced ?? text).trim().replace(/^`([^`]+)`$/, "$1");
