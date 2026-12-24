@@ -26,7 +26,10 @@ import {
   publishTileSurfaceEnvironment,
   resetTileSurfaceEnvironmentRegistryForTesting,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
-import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
+import {
+  remeasureTileSurfaceGeometry,
+  resetTileSurfaceGeometryCoordinatorForTesting,
+} from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
@@ -1077,6 +1080,58 @@ describe("StableTileSurfaceHost geometry retention while hidden (confirmed scrol
     });
     expect(record.style.width).toBe("0px");
     expect(record.style.height).toBe("0px");
+    slot.remove();
+  });
+
+  /** A shown record whose slot has lost its box when every place is measured again. */
+  function remeasuredWithoutArea(slot: HTMLElement): HTMLElement {
+    seedOneChat();
+    document.body.appendChild(slot);
+    stubElementRect(slot, { left: 10, top: 20, width: 300, height: 200 });
+    render(<StableTileSurfaceHost renderRecordBody={() => null} />);
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: true,
+        topLevelFocused: false,
+      });
+    });
+    stubElementRect(slot, { left: 0, top: 0, width: 0, height: 0 });
+    act(() => remeasureTileSurfaceGeometry());
+    const record = screen.getByTestId("stable-tile-surface-record-chat-1");
+    expect(record.style.width).toBe("300px");
+    return record;
+  }
+
+  it("a remeasure that meets a collapsed pane clears its shown record in the frame's own delivery", () => {
+    const slot = document.createElement("div");
+    const record = remeasuredWithoutArea(slot);
+
+    act(() => {
+      deliverResize(passSentinel());
+    });
+
+    expect(record.style.width).toBe("0px");
+    expect(record.style.height).toBe("0px");
+    slot.remove();
+  });
+
+  it("a remeasure that comes before the record hears it is hidden leaves its box as it was", () => {
+    const slot = document.createElement("div");
+    const record = remeasuredWithoutArea(slot);
+
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: false,
+        topLevelFocused: false,
+      });
+    });
+    act(() => {
+      deliverResize(passSentinel());
+    });
+
+    expect(record.style.transform).toBe("translate(10px, 20px)");
+    expect(record.style.width).toBe("300px");
+    expect(record.style.height).toBe("200px");
     slot.remove();
   });
 

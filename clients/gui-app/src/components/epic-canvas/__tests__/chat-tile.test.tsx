@@ -101,6 +101,7 @@ import {
   vi,
 } from "vitest";
 import {
+  type RenderResult,
   act,
   cleanup,
   fireEvent,
@@ -141,6 +142,7 @@ import { __setEpicRuntimeWorkerFactoryForTests } from "@/lib/registries/epic-run
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
 import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-reading";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { useKeptPicksStore } from "@/stores/composer/kept-picks-store";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   installHostConnectionRegistrySource,
@@ -206,6 +208,8 @@ const workspaceRpcTestState = vi.hoisted(() => ({
     readonly method: string;
     readonly params: object | undefined;
   }>,
+  /** How the host answers a settings write; `null` takes it at once. */
+  answerSettingsWrite: null as (() => Promise<{ updated: boolean }>) | null,
   settingsWrites: [] as Array<{
     readonly hostId: string;
     readonly chatId: string;
@@ -494,7 +498,10 @@ function requestFromHost(
     if (params.settings !== undefined) {
       workspaceRpcTestState.writtenRunSettings.push(params.settings);
     }
-    return Promise.resolve({ updated: true });
+    return (
+      workspaceRpcTestState.answerSettingsWrite?.() ??
+      Promise.resolve({ updated: true })
+    );
   }
   return new Promise(() => {});
 }
@@ -1378,13 +1385,12 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
       const modelCatalog = harnessCatalogTestState.harnesses.find(
         (row) => row.id === harnessId,
       );
+      // A row whose models are still loading has no list yet.
+      const unlisted = modelCatalog === undefined || modelCatalog.modelsLoading;
       return {
         ...query,
-        data:
-          modelCatalog === undefined
-            ? undefined
-            : { harnessId, models: modelCatalog.models },
-        isPending: modelCatalog === undefined,
+        data: unlisted ? undefined : { harnessId, models: modelCatalog.models },
+        isPending: unlisted,
         isError: false,
         error: null,
       };
@@ -1540,6 +1546,7 @@ import type {
   ChatPendingInterviewState,
   ChatPublicationFact,
   ChatQueuedItem,
+  ChatQueuedPromptItem,
   ChatRoleFact,
   ChatRunSettings,
   ChatRunStatus,
@@ -2019,6 +2026,7 @@ function createChatHarness(): ChatHarness {
           sameTurnSteeringProtocolSupported: () => true,
           draftBlobBridgeSupported: () => true,
           accessPublicationProtocolSupported: () => true,
+          autoPermissionModeProtocolSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => {
             resnapshotRequests += 1;
@@ -12260,7 +12268,7 @@ describe("<ChatTile />", () => {
     expect(screen.queryByTestId("courier-thread-header")).toBeNull();
   });
 
-  it("keeps resting-copy composer settings local while live settings persist", async () => {
+  it("sends no pick made over a resting copy while live settings persist", async () => {
     useSettingsStore.setState({ defaultPermission: "full_access" });
     const liveTile = renderChatTile();
     await waitForChatTileLoaded();
@@ -12300,8 +12308,9 @@ describe("<ChatTile />", () => {
       throw new Error("expected resting-copy composer controls");
     }
     act(() => copyComposer.controls.setPermission("auto_accept_edits"));
+    expect(queryButtonByAriaLabel("Auto-accept edits")).not.toBeNull();
     expect(handle.store.getState().currentComposerSettings).toMatchObject({
-      permissionMode: "auto_accept_edits",
+      permissionMode: "supervised",
     });
     expect(
       useComposerRunSettingsStore
@@ -22437,6 +22446,986 @@ describe("<ChatTile />", () => {
 
       expect(screen.queryByTestId("chat-live-move-failed")).toBeNull();
       expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)).toBeNull();
+    });
+  });
+
+  describe("picks made while the chat's sandbox sleeps", () => {
+    const OWN: ChatRunSettings = {
+      harnessId: "codex",
+      model: "queued-model",
+      permissionMode: "full_access",
+      reasoningEffort: "medium",
+      serviceTier: null,
+      agentMode: "regular",
+      profileId: null,
+      ultracode: false,
+    };
+    const ON_AUTO: ChatRunSettings = { ...OWN, permissionMode: "auto" };
+    const PICKED_MODEL = "claude-live, Thinking high";
+    const AUTO_LABEL = "Auto — Experimental";
+    const LATE_LINE =
+      "Auto isn’t on yet. This chat may still run with Full access.";
+
+    function catalogRow(
+      id: GuiHarnessCatalogEntry["id"],
+      supportedPermissionModes: GuiHarnessCatalogEntry["supportedPermissionModes"],
+      slug: string,
+    ): GuiHarnessCatalogEntry {
+      return {
+        ...harnessCatalogRow({ id, supportedPermissionModes }),
+        models: [modelCatalogRow(id, slug)],
+      };
+    }
+
+    const EVERY_MODE: GuiHarnessCatalogEntry["supportedPermissionModes"] = [
+      "supervised",
+      "full_access",
+      "auto",
+    ];
+
+    beforeEach(() => {
+      // The line Auto is offered from.
+      recordNegotiatedHostManifest(HOST_ID, {
+        "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
+      });
+      harnessCatalogTestState.toolbarModelsReady = true;
+      harnessCatalogTestState.harnesses = [
+        catalogRow("claude", EVERY_MODE, "claude-live"),
+        catalogRow("codex", EVERY_MODE, "queued-model"),
+        catalogRow("cursor", ["full_access"], "composer-live"),
+      ];
+      workspaceRpcTestState.answerSettingsWrite = null;
+    });
+
+    afterEach(() => {
+      workspaceRpcTestState.answerSettingsWrite = null;
+      useKeptPicksStore.setState({ byChat: {} });
+      usePendingSandboxSendStore.setState({ sends: {} });
+      useStagedSandboxStore.getState().clearAll();
+    });
+
+    function composer() {
+      const focused = getFocusedComposerControls();
+      if (focused === null) throw new Error("expected composer controls");
+      return focused;
+    }
+
+    /** A model with its effort, and Auto, as a person picks them in the box. */
+    function pickModelAndAuto(): void {
+      act(() => composer().controls.selectModel("claude", "claude-live"));
+      act(() => composer().controls.setReasoning("high"));
+      act(() => composer().controls.setPermission("auto"));
+    }
+
+    interface SleepingCopy {
+      readonly copy: string;
+      readonly render: (handle: ChatSessionStoreHandle) => RenderResult;
+    }
+
+    const PERSONAL: SleepingCopy = {
+      copy: "a personal sandbox's copy",
+      render: (handle) => renderRestingCopy(handle, READ_ON_ITS_HOST),
+    };
+    const COPIES: ReadonlyArray<SleepingCopy> = [
+      PERSONAL,
+      {
+        copy: "a team sandbox's chat the cloud serves",
+        render: (handle) =>
+          renderServedAtRest({ ...handle, servingHostId: POOL_HOST_ID }),
+      },
+    ];
+
+    /** Opens the live chat on `own`, closes it, and gives back its session. */
+    async function closedChat(
+      own: ChatRunSettings,
+    ): Promise<ChatSessionStoreHandle> {
+      const live = await openHydratedChat({ ...BLANK_CHAT, settings: own });
+      const handle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        CHAT_ARTIFACT.id,
+        HOST_ID,
+      );
+      if (handle === null) throw new Error("expected the live session");
+      live.unmount();
+      return handle;
+    }
+
+    async function showCopy(
+      copy: SleepingCopy,
+      handle: ChatSessionStoreHandle,
+    ) {
+      const rendered = copy.render(handle);
+      await waitFor(() => expect(getFocusedComposerControls()).not.toBeNull());
+      await advanceLegendListTime(0);
+      return rendered;
+    }
+
+    async function sleepingChat(copy: SleepingCopy, own: ChatRunSettings) {
+      return showCopy(copy, await closedChat(own));
+    }
+
+    /** The host's snapshot of the chat once it is awake, or again. */
+    function hostShows(input: {
+      readonly settings: ChatRunSettings;
+      readonly queueItems: ReadonlyArray<ChatQueuedItem>;
+      readonly messages: ReadonlyArray<Message>;
+      readonly activeTurn: ChatActiveTurn | null;
+      readonly pendingInterviews: ReadonlyArray<ChatPendingInterviewState>;
+    }): void {
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          ...input,
+        });
+      });
+    }
+
+    const IDLE = {
+      queueItems: [],
+      messages: [hostUserMessage()],
+      activeTurn: null,
+      pendingInterviews: [],
+    };
+
+    /** The live tile after the wake, before the host has said anything. */
+    async function wakingTile() {
+      chatHarness.teardown();
+      chatHarness.installDeferred();
+      const rendered = renderChatTile();
+      await advanceLegendListTime(0);
+      return rendered;
+    }
+
+    async function wake(settings: ChatRunSettings) {
+      const rendered = await wakingTile();
+      hostShows({ ...IDLE, settings });
+      await settleLegendList();
+      return rendered;
+    }
+
+    function heldMessages() {
+      return Object.values(usePendingSandboxSendStore.getState().sends);
+    }
+
+    function sentFrames(kind: ChatSubscribeClientFrame["kind"]) {
+      return chatHarness.sent.filter((frame) => frame.kind === kind);
+    }
+
+    describe.each(COPIES)("over $copy", (copy) => {
+      it("sends the host nothing at the pick, and puts a picked model, effort and Auto in the live box and on the host after the wake", async () => {
+        const asleep = await sleepingChat(copy, OWN);
+        pickModelAndAuto();
+        await advanceLegendListTime(0);
+        expect(workspaceRpcTestState.settingsWrites).toEqual([]);
+        expect(chatHarness.sent).toEqual([]);
+        asleep.unmount();
+
+        await wake(OWN);
+
+        expect(getButtonByAriaLabel(PICKED_MODEL)).toBeTruthy();
+        expect(getButtonByAriaLabel(AUTO_LABEL)).toBeTruthy();
+        expect(workspaceRpcTestState.writtenRunSettings.at(-1)).toEqual({
+          ...ON_AUTO,
+          harnessId: "claude",
+          model: "claude-live",
+          reasoningEffort: "high",
+        });
+      });
+
+      it("keeps a permission mode the host changed meanwhile when only the model was picked", async () => {
+        const asleep = await sleepingChat(copy, OWN);
+        act(() => composer().controls.selectModel("claude", "claude-live"));
+        act(() => composer().controls.setReasoning("high"));
+        asleep.unmount();
+
+        await wake(ON_AUTO);
+
+        expect(getButtonByAriaLabel(AUTO_LABEL)).toBeTruthy();
+        expect(workspaceRpcTestState.writtenRunSettings.at(-1)).toEqual({
+          ...ON_AUTO,
+          harnessId: "claude",
+          model: "claude-live",
+          reasoningEffort: "high",
+        });
+      });
+
+      it("shows the pick in a reopened tile and in a second one, and a message sent there carries it", async () => {
+        const handle = await closedChat(OWN);
+        const first = await showCopy(copy, handle);
+        pickModelAndAuto();
+        first.unmount();
+
+        await showCopy(copy, handle);
+        await showCopy(copy, handle);
+
+        const models = screen.getAllByRole("button", { name: PICKED_MODEL });
+        expect(models).toHaveLength(2);
+        expect(
+          screen.getAllByRole("button", { name: AUTO_LABEL }),
+        ).toHaveLength(2);
+        fireEvent.click(screen.getAllByRole("button", { name: "Send" })[0]);
+        expect(heldMessages().map((held) => held.settings)).toEqual([
+          {
+            ...ON_AUTO,
+            harnessId: "claude",
+            model: "claude-live",
+            reasoningEffort: "high",
+          },
+        ]);
+      });
+    });
+
+    it("gives the host a model picked over a chat stored on a mode that was removed", async () => {
+      const stored: ChatRunSettings = { ...OWN, permissionMode: "supervised" };
+      const asleep = await sleepingChat(PERSONAL, stored);
+      act(() => composer().controls.selectModel("claude", "claude-live"));
+      asleep.unmount();
+
+      await wake(stored);
+
+      expect(writtenAgents().at(-1)).toEqual(["claude", "claude-live"]);
+    });
+
+    it("keeps nothing, and writes nothing more, when a down session comes back already on the model picked", async () => {
+      taskSandboxTestState.sandboxes = [
+        sandboxSummaryFixture({ hostId: HOST_ID }),
+      ];
+      await openHydratedChat({ ...BLANK_CHAT, settings: OWN });
+      act(() => {
+        chatHarness
+          .callbacks()
+          .onConnectionStatus("reconnecting", null, null, null);
+      });
+      act(() => composer().controls.selectModel("claude", "claude-live"));
+      await advanceLegendListTime(0);
+      const [written] = workspaceRpcTestState.writtenRunSettings;
+      workspaceRpcTestState.writtenRunSettings.length = 0;
+
+      hostShows({ ...IDLE, settings: written });
+      await settleLegendList();
+
+      expect(useKeptPicksStore.getState().byChat).toEqual({});
+      expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
+    });
+
+    it.each([
+      {
+        other: "another account",
+        chat: { userId: "owner-2", epicId: EPIC_ID, hostId: HOST_ID },
+      },
+      {
+        other: "a chat with the same id in another task",
+        chat: { userId: "owner-1", epicId: "epic-other", hostId: HOST_ID },
+      },
+      {
+        other: "the chat on another host",
+        chat: { userId: "owner-1", epicId: EPIC_ID, hostId: "host-other" },
+      },
+    ])("shows nothing picked for $other", async ({ chat }) => {
+      useKeptPicksStore
+        .getState()
+        .keep(
+          { ...chat, chatId: CHAT_ARTIFACT.id },
+          { agent: null, permissionMode: "auto" },
+          OWN,
+        );
+
+      await sleepingChat(PERSONAL, OWN);
+
+      expect(getButtonByAriaLabel("Full access")).toBeTruthy();
+      expect(queryButtonByAriaLabel(AUTO_LABEL)).toBeNull();
+    });
+
+    function failedTurnMessage(): Message {
+      const base = streamingInterviewAssistantMessage();
+      if (base.role !== "assistant")
+        throw new Error("expected an assistant row");
+      return {
+        ...base,
+        messageId: "failed-turn-msg",
+        turnId: "turn-failed",
+        blocks: [
+          {
+            type: "error",
+            blockId: "failed-turn-block",
+            status: "completed",
+            timestamp: 2,
+            message: "The provider stopped answering",
+            recoverable: true,
+            code: null,
+            failure: null,
+          },
+        ],
+      };
+    }
+
+    async function pickAutoWhileAsleep(): Promise<void> {
+      const asleep = await sleepingChat(PERSONAL, OWN);
+      act(() => composer().controls.setPermission("auto"));
+      asleep.unmount();
+    }
+
+    it("shows the live chat, with its failed turn, question and approval, only once the host has Auto", async () => {
+      await pickAutoWhileAsleep();
+      let take: () => void = () => undefined;
+      workspaceRpcTestState.answerSettingsWrite = () =>
+        new Promise((resolve) => {
+          take = () => resolve({ updated: true });
+        });
+      await wakingTile();
+      hostShows({
+        ...IDLE,
+        settings: OWN,
+        messages: [
+          hostUserMessage(),
+          failedTurnMessage(),
+          streamingInterviewAssistantMessage(),
+        ],
+        pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+      });
+      act(() => {
+        chatHarness.callbacks().onApprovalRequested({
+          kind: "approvalRequested",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          approval: {
+            kind: "tool",
+            approvalId: "approval-1",
+            toolName: "edit",
+            description: "Apply change",
+            input: null,
+            planId: null,
+            actions: [],
+            requestedAt: 2,
+            reason: null,
+            reviewing: null,
+          },
+        });
+      });
+      await advanceLegendListTime(1_000);
+
+      expect(
+        screen.getByTestId(`chat-tile-pre-content-${CHAT_ARTIFACT.id}`),
+      ).toBeTruthy();
+      expect(screen.queryByText("The bot couldn't reply.")).toBeNull();
+      expect(screen.queryByText("Which path should we take?")).toBeNull();
+
+      act(() => take());
+      await settleLegendList();
+
+      expect(screen.getByText("The bot couldn't reply.")).toBeTruthy();
+      expect(screen.getByText("Which path should we take?")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+      expect(screen.queryByText(LATE_LINE)).toBeNull();
+    });
+
+    it.each([
+      {
+        answer: "refuses Auto",
+        write: () => Promise.reject(new Error("refused")),
+      },
+      {
+        answer: "never answers",
+        // Answered only when the case ends: writes to one chat go out in turn,
+        // so one left open would hold back every later case's.
+        write: () =>
+          new Promise<{ updated: boolean }>((resolve) => {
+            onTestFinished(() => resolve({ updated: true }));
+          }),
+      },
+      {
+        answer: "takes no update",
+        write: () => Promise.resolve({ updated: false }),
+      },
+    ])(
+      "shows the chat on Full access after ten seconds when the host $answer",
+      async ({ write }) => {
+        await pickAutoWhileAsleep();
+        workspaceRpcTestState.answerSettingsWrite = write;
+        await wakingTile();
+        hostShows({ ...IDLE, settings: OWN });
+        await advanceLegendListTime(9_000);
+        expect(
+          screen.getByTestId(`chat-tile-pre-content-${CHAT_ARTIFACT.id}`),
+        ).toBeTruthy();
+
+        await advanceLegendListTime(1_000);
+        await settleLegendList();
+
+        expect(screen.getByText(LATE_LINE)).toBeTruthy();
+        expect(getButtonByAriaLabel("Full access")).toBeTruthy();
+        expect((await sendDraft()).permissionMode).toBe("full_access");
+      },
+    );
+
+    /** Full access picked while asleep, over a chat on Auto with work open. */
+    async function wakeBusyWithFullAccessKept(
+      messages: ReadonlyArray<Message>,
+    ): Promise<void> {
+      // The view that lists the waiting messages with their own buttons.
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const asleep = await sleepingChat(PERSONAL, ON_AUTO);
+      act(() => composer().controls.setPermission("full_access"));
+      asleep.unmount();
+      await wakingTile();
+      hostShows({
+        settings: ON_AUTO,
+        queueItems: [waitingMessage()],
+        messages,
+        // On the chat's own model, so a waiting message can be steered into it.
+        activeTurn: {
+          ...runningActiveTurn(),
+          model: ON_AUTO.model,
+          reasoningEffort: ON_AUTO.reasoningEffort,
+          sameTurnSteeringSupported: true,
+        },
+        pendingInterviews: [],
+      });
+      act(() => {
+        chatHarness.callbacks().onApprovalRequested({
+          kind: "approvalRequested",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          approval: {
+            kind: "tool",
+            approvalId: "approval-1",
+            toolName: "edit",
+            description: "Apply change",
+            input: null,
+            planId: null,
+            actions: [],
+            requestedAt: 2,
+            reason: null,
+            reviewing: null,
+          },
+        });
+      });
+      await settleLegendList();
+    }
+
+    function waitingMessage(): ChatQueuedPromptItem {
+      return {
+        kind: "prompt",
+        queueItemId: "queue-waiting",
+        messageId: "message-waiting",
+        message: {
+          kind: "user",
+          content: QUEUED_CONTENT,
+          browserAnnotations: [],
+        },
+        sender: { type: "user", userId: "owner-1" },
+        settings: ON_AUTO,
+        accountContext: { type: "PERSONAL" },
+        sentFromHostId: null,
+        delivery: "next_turn",
+        status: "pending",
+        targetTurnId: null,
+        steerRequest: null,
+        fallbackReason: null,
+        createdAt: 1,
+        updatedAt: 1,
+      };
+    }
+
+    it("sends nothing for a kept Full access until the person sends a message, which carries it", async () => {
+      await wakeBusyWithFullAccessKept([hostUserMessage()]);
+
+      expect(chatHarness.sent).toEqual([]);
+      expect(workspaceRpcTestState.settingsWrites).toEqual([]);
+
+      answerApprovalElsewhere();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Steer queued message now" }),
+      );
+      expect(
+        chatHarness.sent.flatMap((frame) =>
+          frame.kind === "queueSteerNow"
+            ? [frame.newSettings?.permissionMode]
+            : [],
+        ),
+      ).toEqual(["auto"]);
+
+      act(() => composer().controls.selectModel("claude", "claude-live"));
+      await advanceLegendListTime(0);
+      expect(
+        workspaceRpcTestState.writtenRunSettings.map((written) => [
+          written.model,
+          written.permissionMode,
+        ]),
+      ).toEqual([["claude-live", "auto"]]);
+      expect(sentFrames("activePermissionModeUpdate")).toEqual([]);
+      expect(sentFrames("approvalDecision")).toEqual([]);
+
+      // The turn still runs, so the next message goes by Enter and waits.
+      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+      expect(
+        chatHarness.sent.flatMap((frame) =>
+          frame.kind === "send" ? [frame.settings.permissionMode] : [],
+        ),
+      ).toEqual(["full_access"]);
+    });
+
+    /** An open approval holds back a next step and a steer alike. */
+    function answerApprovalElsewhere(): void {
+      act(() => {
+        chatHarness.callbacks().onApprovalResolved({
+          kind: "approvalResolved",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          approvalId: "approval-1",
+          decision: { approved: true },
+          resolvedAt: 3,
+        });
+      });
+    }
+
+    it("carries a kept Full access on a next step", async () => {
+      await wakeBusyWithFullAccessKept([
+        hostUserMessage(),
+        nextStepsAssistantMessage(),
+      ]);
+
+      answerApprovalElsewhere();
+      fireEvent.click(
+        getButtonContainingText("/implementation-validation all"),
+      );
+
+      expect(
+        chatHarness.sent.flatMap((frame) =>
+          frame.kind === "send" ? [frame.settings.permissionMode] : [],
+        ),
+      ).toEqual(["full_access"]);
+    });
+
+    it("shows a picked Cursor with Full access over a chat on Auto, writes nothing after the wake, and sends both with the next message", async () => {
+      const asleep = await sleepingChat(PERSONAL, ON_AUTO);
+      act(() => composer().controls.selectModel("cursor", "composer-live"));
+      await advanceLegendListTime(0);
+      expect(composer().catalogSelection.harnessId).toBe("cursor");
+      expect(getButtonByAriaLabel("Full access")).toBeTruthy();
+      asleep.unmount();
+
+      await wake(ON_AUTO);
+
+      expect(composer().catalogSelection.harnessId).toBe("cursor");
+      expect(getButtonByAriaLabel("Full access")).toBeTruthy();
+      expect(workspaceRpcTestState.settingsWrites).toEqual([]);
+      expect(chatHarness.sent).toEqual([]);
+      expect(await sendDraft()).toMatchObject({
+        harnessId: "cursor",
+        model: "composer-live",
+        permissionMode: "full_access",
+      });
+    });
+
+    function unlisted(
+      id: GuiHarnessCatalogEntry["id"],
+    ): GuiHarnessCatalogEntry {
+      return {
+        ...harnessCatalogRow({ id, supportedPermissionModes: EVERY_MODE }),
+        modelsLoading: true,
+      };
+    }
+
+    /** The computer lists `id`'s models, and the host speaks again. */
+    async function listModels(
+      id: GuiHarnessCatalogEntry["id"],
+      slug: string,
+    ): Promise<void> {
+      harnessCatalogTestState.harnesses = harnessCatalogTestState.harnesses.map(
+        (row) => (row.id === id ? catalogRow(id, EVERY_MODE, slug) : row),
+      );
+      hostShows({ ...IDLE, settings: OWN });
+      await advanceLegendListTime(0);
+    }
+
+    function writtenAgents() {
+      return workspaceRpcTestState.writtenRunSettings.map((written) => [
+        written.harnessId,
+        written.model,
+      ]);
+    }
+
+    async function wakeWithUnlistedProviderKept(): Promise<void> {
+      harnessCatalogTestState.harnesses = [
+        ...harnessCatalogTestState.harnesses,
+        unlisted("opencode"),
+        unlisted("amp"),
+      ];
+      const asleep = await sleepingChat(PERSONAL, OWN);
+      act(() => composer().controls.switchHarness("opencode"));
+      asleep.unmount();
+      await wake(OWN);
+    }
+
+    it("holds a provider with no listed models in the live box without sending, and gives it to the host once listed", async () => {
+      await wakeWithUnlistedProviderKept();
+
+      expect(composer().catalogSelection.harnessId).toBe("opencode");
+      expect(screen.getByRole("button", { name: "Send" })).toHaveProperty(
+        "disabled",
+        true,
+      );
+      expect(writtenAgents()).toEqual([]);
+
+      await listModels("opencode", "open-live");
+
+      expect(writtenAgents().at(-1)).toEqual(["opencode", "open-live"]);
+    });
+
+    it("stays on a second provider with no listed models picked in the live box, and gives that one to the host", async () => {
+      await wakeWithUnlistedProviderKept();
+
+      act(() => composer().controls.switchHarness("amp"));
+      await advanceLegendListTime(0);
+      expect(composer().catalogSelection.harnessId).toBe("amp");
+      // The chat's mode changes on the host before amp's models are listed.
+      hostShows({ ...IDLE, settings: ON_AUTO });
+      await advanceLegendListTime(0);
+      expect(composer().catalogSelection.harnessId).toBe("amp");
+
+      await listModels("amp", "amp-live");
+
+      expect(composer().catalogSelection.harnessId).toBe("amp");
+      expect(writtenAgents().at(-1)).toEqual(["amp", "amp-live"]);
+    });
+
+    /** The store of the live chat's session, as the app's driver has it. */
+    function liveSession(): ChatSessionStoreHandle["store"] {
+      const session = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        CHAT_ARTIFACT.id,
+        HOST_ID,
+      );
+      if (!session) throw new Error("the chat has no session");
+      return session.store;
+    }
+
+    it("shows a model picked after the press all the time, and writes it only once the chat shows the held message", async () => {
+      const asleep = await sleepingChat(PERSONAL, OWN);
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      const [held] = heldMessages();
+      act(() => composer().controls.selectModel("claude", "claude-live"));
+      act(() => composer().controls.setReasoning("high"));
+      asleep.unmount();
+      // The held message waits on: waking the tile must not drop it.
+      expect(heldMessages()).toEqual([held]);
+
+      await wake(OWN);
+      expect(getButtonByAriaLabel(PICKED_MODEL)).toBeTruthy();
+      expect(writtenAgents()).toEqual([]);
+
+      // What the app's driver records when the host takes the message.
+      const messageId = "message-held";
+      act(() => {
+        useKeptPicksStore.getState().messageSent(
+          {
+            userId: "owner-1",
+            epicId: EPIC_ID,
+            chatId: CHAT_ARTIFACT.id,
+            hostId: HOST_ID,
+          },
+          {
+            messageId,
+            settings: OWN,
+            answeredOver: liveSession().getState().chat,
+          },
+        );
+        usePendingSandboxSendStore.setState({ sends: {} });
+      });
+      await advanceLegendListTime(0);
+      expect(getButtonByAriaLabel(PICKED_MODEL)).toBeTruthy();
+      expect(writtenAgents()).toEqual([]);
+
+      hostShows({
+        ...IDLE,
+        settings: OWN,
+        queueItems: [
+          {
+            ...waitingMessage(),
+            messageId,
+            settings: OWN,
+          },
+        ],
+      });
+      await settleLegendList();
+
+      expect(getButtonByAriaLabel(PICKED_MODEL)).toBeTruthy();
+      expect(writtenAgents().at(-1)).toEqual(["claude", "claude-live"]);
+    });
+
+    it("writes a pick made while a sandbox's session is down, and keeps it for after the wake", async () => {
+      taskSandboxTestState.sandboxes = [
+        sandboxSummaryFixture({ hostId: HOST_ID }),
+      ];
+      const live = await openHydratedChat({ ...BLANK_CHAT, settings: OWN });
+      act(() => {
+        chatHarness
+          .callbacks()
+          .onConnectionStatus("reconnecting", null, null, null);
+      });
+      act(() => composer().controls.selectModel("claude", "claude-live"));
+      await advanceLegendListTime(0);
+      expect(writtenAgents()).toEqual([["claude", "claude-live"]]);
+      live.unmount();
+      workspaceRpcTestState.writtenRunSettings.length = 0;
+
+      // The sandbox slept before the write reached the chat.
+      await wake(OWN);
+
+      expect(composer().catalogSelection.harnessId).toBe("claude");
+      expect(writtenAgents().at(-1)).toEqual(["claude", "claude-live"]);
+    });
+
+    const THIS_CHAT = {
+      userId: "owner-1",
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      hostId: HOST_ID,
+    };
+    const AUTO_PICK = { agent: null, permissionMode: "auto" } as const;
+
+    /** The tile's text a second after the host refuses the chat's stream. */
+    async function textOfRefusedChat(code: string): Promise<string | null> {
+      const rendered = await wakingTile();
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code,
+              reason: "The chat could not be opened.",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+      });
+      await advanceLegendListTime(1_000);
+      const text = rendered.container.textContent;
+      rendered.unmount();
+      return text;
+    }
+
+    it.each([
+      "CHAT_STORE_UNUSABLE",
+      "CHAT_NOT_VISIBLE",
+      HOST_OLDER_THAN_DATA_FATAL_CODE,
+    ])(
+      "shows a chat refused with %s before it loaded as it does without a pick",
+      async (code) => {
+        const without = await textOfRefusedChat(code);
+        resetHostOlderThanDataRefusalsForTests();
+        useKeptPicksStore.getState().keep(THIS_CHAT, AUTO_PICK, OWN);
+
+        expect(await textOfRefusedChat(code)).toBe(without);
+      },
+    );
+
+    it("shows the cloud's copy at once with Auto kept, and the live chat of the same tile only once the host has Auto", async () => {
+      let take: () => void = () => undefined;
+      workspaceRpcTestState.answerSettingsWrite = () =>
+        new Promise((resolve) => {
+          take = () => resolve({ updated: true });
+        });
+      const tabId = "team-chat-kept-auto";
+      // The viewer started this team chat, so the cloud's copy takes their
+      // messages and shows its box.
+      cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+      cloudChatListTestState.creatorUserId = "owner-1";
+      cloudChatListTestState.ownerUserId = "env_team";
+      taskSandboxTestState.sandboxes = [
+        sandboxSummaryFixture({
+          hostId: HOST_ID,
+          state: "stopped",
+          environmentId: "team-env",
+        }),
+      ];
+      poolComposerActionsTestState.auth.getTeamEnvironment.mockResolvedValue({
+        kind: "ok",
+        environmentId: "team-env",
+      });
+      poolComposerActionsTestState.account.user = userWith(
+        userSubscription({
+          totalPlanCredits: 100,
+          consumedFromPlan: 0,
+          bonusCredits: 0,
+          consumedFromBonus: 0,
+          bundleRemaining: 100,
+        }),
+        [teamSubscription(100)],
+      );
+      sandboxCatalogueTestState.catalogue = { providers: [] };
+      const { node } = placeFreshPoolTile(tabId, "env_team");
+      useKeptPicksStore
+        .getState()
+        .keep({ ...THIS_CHAT, chatId: node.id }, AUTO_PICK, OWN);
+      function snapshot(messageText: string, canAct: boolean) {
+        const frame = poolWindowedSnapshot({
+          ownerUserId: "env_team",
+          messageText,
+          canAct,
+        });
+        return {
+          ...frame,
+          snapshot: {
+            ...frame.snapshot,
+            chat: { ...frame.snapshot.chat, settings: OWN },
+          },
+        };
+      }
+      const { opened, setTeamServing } = mountedPoolWire(
+        node,
+        true,
+        tabId,
+        null,
+      );
+      await advanceLegendListTime(0);
+
+      act(() =>
+        opened[0].session.emit(snapshot("The cloud's copy", false), null),
+      );
+      await settleLegendList();
+
+      expect(screen.getByText("The cloud's copy")).toBeTruthy();
+      expect(getButtonByAriaLabel(AUTO_LABEL)).toBeTruthy();
+      await advanceLegendListTime(11_000);
+      expect(screen.queryByText(LATE_LINE)).toBeNull();
+
+      act(() => setTeamServing("live"));
+      await advanceLegendListTime(0);
+      act(() => opened[1].session.emit(snapshot("The live chat", true), null));
+      await settleLegendList();
+
+      expect(screen.queryByText("The live chat")).toBeNull();
+
+      act(() => take());
+      await settleLegendList();
+
+      expect(screen.getByText("The live chat")).toBeTruthy();
+      expect(getButtonByAriaLabel(AUTO_LABEL)).toBeTruthy();
+    });
+
+    async function keepUnlistedProvider(own: ChatRunSettings): Promise<void> {
+      harnessCatalogTestState.harnesses = [
+        ...harnessCatalogTestState.harnesses,
+        unlisted("opencode"),
+      ];
+      const asleep = await sleepingChat(PERSONAL, own);
+      act(() => composer().controls.switchHarness("opencode"));
+      asleep.unmount();
+    }
+
+    it.each([
+      ["a next-step suggestion", "/implementation-validation all"],
+      ["Implement", "Implement"],
+    ] as const)(
+      "offers no %s to send while a kept provider has no listed models",
+      async (_name, label) => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, true);
+        await keepUnlistedProvider(OWN);
+        await wakingTile();
+        hostShows({
+          ...IDLE,
+          settings: OWN,
+          messages: [
+            hostUserMessage(),
+            label === "Implement"
+              ? planAssistantMessage()
+              : nextStepsAssistantMessage(),
+          ],
+        });
+        await settleLegendList();
+
+        const button =
+          label === "Implement"
+            ? screen.getByRole("button", { name: "Implement" })
+            : getButtonContainingText(label);
+        expect(button).toHaveProperty("disabled", true);
+        fireEvent.click(button);
+        expect(sentFrames("send")).toEqual([]);
+      },
+    );
+
+    it("refuses a next step confirmed after a provider with no listed models was picked, and says why", async () => {
+      harnessCatalogTestState.harnesses = [
+        ...harnessCatalogTestState.harnesses,
+        unlisted("opencode"),
+      ];
+      const asleep = await sleepingChat(PERSONAL, ON_AUTO);
+      act(() => composer().controls.setPermission("full_access"));
+      asleep.unmount();
+      stageChatWorktreeDraft("/wt/a");
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      await wakingTile();
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: ON_AUTO,
+          messages: [hostUserMessage(), nextStepsAssistantMessage()],
+          activeTurn: null,
+          managedCommands: [runningShellOnProject()],
+        });
+      });
+      await settleLegendList();
+      fireEvent.click(
+        getButtonContainingText("/implementation-validation all"),
+      );
+      expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
+
+      act(() => composer().controls.switchHarness("opencode"));
+      await advanceLegendListTime(0);
+      const toastsBefore = toastTexts().length;
+      fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+      expect(sentFrames("send")).toEqual([]);
+      expect(toastTexts().slice(toastsBefore)).toContain(
+        "The agent's model is loading — try again in a moment.",
+      );
+    });
+
+    it("ends a provider picked over the copy when the chat got another model before that provider's models were listed", async () => {
+      harnessCatalogTestState.harnesses = [
+        ...harnessCatalogTestState.harnesses,
+        unlisted("opencode"),
+      ];
+      const handle = await closedChat(OWN);
+      const copy = await showCopy(PERSONAL, handle);
+      act(() => composer().controls.switchHarness("opencode"));
+      const moved: ChatRunSettings = { ...OWN, model: "other-model" };
+      hostShows({ ...IDLE, settings: moved });
+      await advanceLegendListTime(0);
+      harnessCatalogTestState.harnesses = harnessCatalogTestState.harnesses.map(
+        (row) =>
+          row.id === "opencode"
+            ? catalogRow("opencode", EVERY_MODE, "open-live")
+            : row,
+      );
+      hostShows({ ...IDLE, settings: moved });
+      await advanceLegendListTime(0);
+      expect(
+        Object.values(useKeptPicksStore.getState().byChat).map(
+          (kept) => kept.agent?.model,
+        ),
+      ).toEqual(["open-live"]);
+      copy.unmount();
+
+      await wake(moved);
+
+      expect(useKeptPicksStore.getState().byChat).toEqual({});
+      expect(writtenAgents()).toEqual([]);
     });
   });
 });

@@ -631,6 +631,13 @@ export function createComposerToolbarStore(
       applySeed: (seedKey, values) => {
         const state = get();
         if (state.seedKey === seedKey) return;
+        // A seed that names what the box already holds takes nothing from an
+        // edit that still waits for its provider's models.
+        if (state.pendingSettingsEmit && seedNamesHeldValues(values, state)) {
+          seedAccount = accountOf(values);
+          set({ seedKey, values });
+          return;
+        }
         const derived = deriveToolbarState(
           values,
           state.catalog,
@@ -858,6 +865,23 @@ export type SelectionAccount = Pick<
 export interface SelectionOnList {
   readonly account: SelectionAccount;
   readonly onList: AccountOnList;
+}
+
+function seedNamesHeldValues(
+  seed: ComposerToolbarValues,
+  state: ComposerToolbarState,
+): boolean {
+  const held = state.values;
+  return (
+    seed.selection.harnessId === held.selection.harnessId &&
+    seed.selection.profileId === held.selection.profileId &&
+    seed.selection.modelSlug === held.selection.modelSlug &&
+    seed.reasoning === held.reasoning &&
+    seed.serviceTier === held.serviceTier &&
+    seed.ultracode === held.ultracode &&
+    (seed.permission === held.permission ||
+      seed.permission === state.permission)
+  );
 }
 
 function accountOf(values: ComposerToolbarValues): SelectionAccount {
