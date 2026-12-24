@@ -25,10 +25,15 @@ import {
   DEFAULT_HISTORY_SEARCH,
   HISTORY_SEARCH_DEBOUNCE_MS,
 } from "@/lib/history-search";
+import { relativeTimeInSentence, useSampledNow } from "@/lib/relative-time";
 
 export interface PickedTask {
   readonly epicId: string;
   readonly title: string;
+}
+
+interface ListedTask extends PickedTask {
+  readonly lastActiveAt: number;
 }
 
 /** Names one task the person can change, other than this one. */
@@ -127,7 +132,10 @@ function TaskList(props: {
                 data-checked={task.epicId === props.pickedId}
                 onSelect={() => props.onPick(task)}
               >
-                <span className="min-w-0 flex-1 truncate">{task.title}</span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate">{task.title}</span>
+                  <TaskLastActive at={task.lastActiveAt} />
+                </span>
               </CommandItem>
             ))}
             {canShowMore ? (
@@ -144,6 +152,16 @@ function TaskList(props: {
         />
       </CommandList>
     </Command>
+  );
+}
+
+/** Tells tasks of one title apart. Its own leaf, so the minute clock does not repaint the row. */
+function TaskLastActive(props: { readonly at: number }): ReactNode {
+  const now = useSampledNow();
+  return (
+    <span className="truncate text-ui-xs text-muted-foreground">
+      Last active {relativeTimeInSentence(props.at, now)}
+    </span>
   );
 }
 
@@ -185,11 +203,17 @@ function ListStatus(props: {
 function copyTargetOf(
   task: HistoryListedTask,
   sourceEpicId: string,
-): readonly PickedTask[] {
+): readonly ListedTask[] {
   const light = task.epic?.light ?? null;
   if (light === null || light.id === sourceEpicId) return [];
   if (task.home === "local") return [];
   const role = grantedRole(task.epic?.permission?.role ?? null);
   if (!isEditableRole(role)) return [];
-  return [{ epicId: light.id, title: epicDisplayTitle(light) }];
+  return [
+    {
+      epicId: light.id,
+      title: epicDisplayTitle(light),
+      lastActiveAt: Math.max(light.updatedAt, task.recentAt ?? light.updatedAt),
+    },
+  ];
 }

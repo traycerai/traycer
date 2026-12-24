@@ -39,23 +39,42 @@ const mocks = vi.hoisted(() => {
     id: string,
     title: string,
     role: string | null,
-    home: "cloud" | "local",
+    row: {
+      readonly home: "cloud" | "local";
+      readonly updatedAt: number;
+      readonly recentAt: number | undefined;
+    },
   ) => ({
     epic: {
-      light: { id, title, initialUserPrompt: "" },
+      light: {
+        id,
+        title,
+        initialUserPrompt: "",
+        updatedAt: row.updatedAt,
+      },
       permission: role === null ? null : { role },
     },
-    home,
+    home: row.home,
+    recentAt: row.recentAt,
     listedByPeerId: "host-1",
   });
+  const hoursAgo = (hours: number) => Date.now() - (hours * 60 + 5) * 60_000;
+  const cloud = {
+    home: "cloud" as const,
+    updatedAt: hoursAgo(3),
+    recentAt: undefined,
+  };
+  const local = { ...cloud, home: "local" as const };
   const firstPage = [
-    task("epic-1", "This task", "owner", "cloud"),
-    task("epic-2", "Release train", "editor", "cloud"),
-    task("epic-3", "Kept here", "owner", "local"),
-    task("epic-4", "Not mine", null, "cloud"),
-    task("epic-5", "Seen by viewer", "viewer", "cloud"),
+    task("epic-1", "This task", "owner", cloud),
+    task("epic-2", "Release train", "editor", cloud),
+    task("epic-3", "Kept here", "owner", local),
+    task("epic-4", "Not mine", null, cloud),
+    task("epic-5", "Seen by viewer", "viewer", cloud),
   ];
   return {
+    task,
+    hoursAgo,
     firstPage,
     tasks: firstPage,
     hasNextPage: false,
@@ -175,7 +194,11 @@ const dialog = () => screen.queryByRole("dialog", { name: /Copy layout/ });
 
 async function pick(user: UserEvent, title: string): Promise<void> {
   await user.click(screen.getByRole("button", { name: "Choose a task" }));
-  await user.click(await screen.findByRole("option", { name: title }));
+  await user.click(
+    await screen.findByRole("option", {
+      name: new RegExp(`^${title}\\s*Last active`),
+    }),
+  );
 }
 
 /** Holds TanStack's notifications, so a second press meets no pending state. */
@@ -235,10 +258,46 @@ describe("<DashboardCopyDialog />", () => {
     await user.click(screen.getByRole("button", { name: "Choose a task" }));
 
     const options = await screen.findAllByRole("option");
-    expect(options.map((option) => option.textContent)).toEqual([
-      "Release train",
-      "Seen by viewer",
-    ]);
+    expect(
+      options.map((option) =>
+        option.textContent.replace(/\s*Last active 3h ago$/, ""),
+      ),
+    ).toEqual(["Release train", "Seen by viewer"]);
+  });
+
+  it("tells tasks of one title apart by when each was last active", async () => {
+    mocks.tasks = [
+      mocks.task("epic-2", "Release train", "editor", {
+        home: "cloud",
+        updatedAt: mocks.hoursAgo(8),
+        recentAt: mocks.hoursAgo(3),
+      }),
+      mocks.task("epic-6", "Release train", "editor", {
+        home: "cloud",
+        updatedAt: mocks.hoursAgo(5),
+        recentAt: undefined,
+      }),
+    ];
+    const { user, sent } = renderDialog({
+      copy: applied,
+      layoutDefault: null,
+    });
+    await user.click(screen.getByRole("button", { name: "Choose a task" }));
+    expect(
+      await screen.findByRole("option", {
+        name: /^Release train\s*Last active 3h ago$/,
+      }),
+    ).toBeTruthy();
+
+    await user.click(
+      screen.getByRole("option", {
+        name: /^Release train\s*Last active 5h ago$/,
+      }),
+    );
+    await user.click(confirmButton());
+
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(sent(COPY)).toMatchObject([{ toEpicId: "epic-6" }]);
   });
 
   it("offers the next page while no task read so far can be picked", async () => {
