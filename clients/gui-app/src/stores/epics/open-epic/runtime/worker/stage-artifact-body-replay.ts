@@ -289,7 +289,7 @@ interface BodyObligation extends BodyPlacementInput {
 
 /** What the records and the document itself say of the edits owed to it. */
 function readArrivedEdits(
-  { records, target, sources, edits, work }: BodyObligation,
+  { fresh, records, target, sources, edits, work }: BodyObligation,
   refused: readonly RefusedEdit[],
   head: Y.Snapshot,
   updateOf: (source: OwedSource) => Uint8Array,
@@ -310,7 +310,11 @@ function readArrivedEdits(
       },
       () => readBodyBatchProof(update),
     );
-  work?.holdPlaced(arrived);
+  work?.holdPlaced(arrived, {
+    doc: fresh,
+    holds: head,
+    docGuid: target.docGuid,
+  });
   return arrived;
 }
 

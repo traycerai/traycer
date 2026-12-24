@@ -12,6 +12,7 @@ import {
   PassOutput,
   type BodyCarryAttempt,
   type OwedBodyWork,
+  type ReplayTarget,
 } from "./owed-body-work";
 import * as Y from "yjs";
 import type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -101,6 +102,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
   private readonly staging: BodyCarryStaging;
   private readonly served: ServedBody;
   private readonly arrived: ArrivedEdits;
+  private readonly replayed: ReplayTarget | null;
   private readonly output = new PassOutput();
   // A placement that accounted bytes the authority lacks makes the batch a write.
   private readonly accounted = { wrote: false };
@@ -127,6 +129,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
       doc.store.pendingStructs === null && doc.store.pendingDs === null;
     this.staging = new BodyCarryStaging(doc, intervals, doc.guid, false);
     this.served = new ServedBody(server && { authority: server, start });
+    this.replayed = server && { doc, holds: server, docGuid: doc.guid };
     this.arrived = new ArrivedEdits(
       target.records ?? NO_SESSION_RECORDS,
       server && { docGuid: doc.guid, holds: server },
@@ -194,7 +197,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
         carry.work.noteTyped(carry.sourceBinding, carry.source, typed);
       this.arrived.hold(carry.source, () => editOf(carry));
     }
-    for (const work of this.works) work.holdPlaced(this.arrived);
+    for (const work of this.works) work.holdPlaced(this.arrived, this.replayed);
   }
 
   private hasArrived(carry: Placement): boolean {
@@ -333,7 +336,7 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
   ): number {
     const { authority, attempt } = this.target;
     const first = carries[at];
-    if (!authority || !attempt) return 0;
+    if (!authority || !attempt || first.work.repeatsEdits) return 0;
     // A run is appended as it was typed, with what was deleted again after it.
     if (this.arrived.takenBack(first.source.sourceDocGuid)?.clients.size)
       return 0;

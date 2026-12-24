@@ -6,6 +6,7 @@ import type {
 import * as Y from "yjs";
 import {
   SequentialRendererCut,
+  type HeldRendererEdit,
   type RendererBodyCutRef,
 } from "./renderer-body-cut";
 import type {
@@ -202,8 +203,10 @@ export interface EditPlacement {
 export interface PlacedEditNotes {
   /** The places an earlier run of the app noted. */
   readonly earlier: readonly EditPlacement[];
-  /** Starts to note a place. Nothing waits for it. */
+  /** Starts to note a place. Only the next placing waits for an announced one. */
   readonly add: (placement: EditPlacement) => void;
+  /** An earlier run of the app typed this edit. */
+  readonly isRestored: boolean;
   /**
    * The device does not have the newest note yet: after a restart the edit
    * would seem never to have been placed there.
@@ -510,6 +513,38 @@ function notePlacement({ followed }: BindingWork, write: BodyWrite): void {
   const edit = followed.get(sequence);
   if (edit?.cut.readHeld?.()?.docGuid !== sourceGuid) return;
   edit.notes.add({ docGuid: placedIn, as: native ? "typed" : write.bytes });
+}
+
+/**
+ * An edit placed as `write` goes to that document as other bytes next. Until
+ * the device knows, the next run would take the noted ones for the only ones.
+ */
+function announceOtherBytes(
+  followed: BindingWork["followed"],
+  { sequence, sourceGuid, placedIn }: BodyWrite,
+): void {
+  const edit = followed.get(sequence);
+  if (placedIn !== sourceGuid && edit?.cut.readHeld?.()?.docGuid === sourceGuid)
+    edit.notes.add({ docGuid: placedIn, as: "announced" });
+}
+
+/** Notes the edits a pass cannot send to `target` once more as they were. */
+function announceChanged(
+  followed: BindingWork["followed"],
+  writes: readonly BodyWrite[],
+  { docGuid, holds }: ReplayTarget,
+): void {
+  const here = writes.filter(
+    ({ native, placedIn }) => !native && placedIn === docGuid,
+  );
+  for (const write of here)
+    if (
+      !takesAgain(holds, write) &&
+      !here.some(
+        (other) => isSameEdit(other, write) && takesAgain(holds, other),
+      )
+    )
+      announceOtherBytes(followed, write);
 }
 
 function retainPlacement(
@@ -971,6 +1006,101 @@ function placedBytes({ as }: EditPlacement, typed: Uint8Array): Uint8Array {
   return as instanceof Uint8Array ? as : typed;
 }
 
+function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
+  return (
+    left === right ||
+    (left.length === right.length &&
+      left.every((byte, index) => byte === right[index]))
+  );
+}
+
+/** An edit still owed to a document that lacks it. */
+interface LackingEdit {
+  readonly held: HeldRendererEdit;
+  readonly isRestored: boolean;
+  /**
+   * The bytes that document was given first for this edit. Null when they are
+   * not known for certain.
+   */
+  readonly first: Uint8Array | null;
+}
+
+/** Whether an update names anything it does not bring along itself. */
+function buildsOnDocument(update: Uint8Array): boolean {
+  const { structs, ds } = Y.decodeUpdate(update);
+  if (ds.clients.size > 0) return true;
+  const own = readBodyBatchProof(update).structs;
+  const isElsewhere = (id: unknown): boolean =>
+    id instanceof Y.ID &&
+    !(own.get(id.client) ?? []).some(
+      ({ clock, end }) => clock <= id.clock && id.clock < end,
+    );
+  return structs.some(
+    (struct) =>
+      struct instanceof Y.Item &&
+      [struct.origin, struct.rightOrigin, struct.parent].some(isElsewhere),
+  );
+}
+
+/** Whether `later` deletes something `earlier` typed in the same document. */
+function takesBackTyped(later: Uint8Array, earlier: Uint8Array): boolean {
+  const { clients } = readBodyBatchProof(later).deletes;
+  return [...readBodyBatchProof(earlier).structs].some(
+    ([client, typed]) =>
+      intersectRanges(
+        typed.map(({ clock, end }) => ({ clock, len: end - clock })),
+        clients.get(client) ?? [],
+      ).length > 0,
+  );
+}
+
+/**
+ * Those of `edits` whose first bytes `doc` takes completely, all of them
+ * together: a deletion can need what a later edit typed. Yjs would take a part
+ * of the others and keep the rest waiting. An edit is also left out when one
+ * that is left out deletes what it typed, which would then be back.
+ */
+function editsThatFit(
+  doc: Y.Doc,
+  edits: readonly LackingEdit[],
+): readonly LackingEdit[] {
+  const base = Y.encodeStateAsUpdate(doc);
+  let fitting = edits.filter(
+    ({ first }) => first !== null && buildsOnDocument(first),
+  );
+  while (fitting.length > 0) {
+    const copy = new Y.Doc();
+    try {
+      Y.applyUpdate(copy, base);
+      for (const { first } of fitting)
+        if (first !== null) Y.applyUpdate(copy, first);
+      const holds = Y.snapshot(copy);
+      const taken = new Set(
+        fitting.filter(
+          ({ first }) =>
+            first !== null &&
+            snapshotContainsBodyProof(holds, readBodyBatchProof(first)),
+        ),
+      );
+      const leftOut = edits.filter((edit) => !taken.has(edit));
+      const kept = fitting.filter(
+        (edit) =>
+          taken.has(edit) &&
+          !leftOut.some(
+            ({ held }) =>
+              held.docGuid === edit.held.docGuid &&
+              takesBackTyped(held.update, edit.held.update),
+          ),
+      );
+      if (kept.length === fitting.length) return kept;
+      fitting = kept;
+    } finally {
+      copy.destroy();
+    }
+  }
+  return fitting;
+}
+
 /** Whether the server would show it if an edit had arrived at `places`. */
 function showsArrivals(
   places: readonly EditPlacement[],
@@ -981,12 +1111,49 @@ function showsArrivals(
   );
 }
 
+function isSameEdit(left: BodyWrite, right: BodyWrite): boolean {
+  return (
+    left.sequence === right.sequence && left.sourceGuid === right.sourceGuid
+  );
+}
+
+/** Whether a pass would send a translated write once more as it is. */
+function takesAgain(
+  holds: Y.Snapshot,
+  { proof, destination }: BodyWrite,
+): boolean {
+  return (
+    snapshotContainsBodyProof(holds, proof) ||
+    snapshotHoldsHistory(holds, destination)
+  );
+}
+
+/** The document a pass places in, as the server has it. */
+export interface ReplayTarget {
+  readonly doc: Y.Doc;
+  readonly holds: Y.Snapshot;
+  readonly docGuid: string;
+}
+
+/** The edits a document is given again as it was given them first. */
+interface RepeatedEdits {
+  readonly docGuid: string;
+  /** The first bytes of each edit, by the edit as it was typed. */
+  readonly first: ReadonlyMap<Uint8Array, Uint8Array>;
+  readonly all: Uint8Array;
+  readonly proof: BodyBatchProof;
+}
+
 /** Owned by the body's registry custody record while its sources can be reoffered. */
 export class OwedBodyWork {
   pendingApplication: Promise<void> | null = null;
   private readonly bindings = new Map<string | undefined, BindingWork>();
   /** Writes the server refused. Only a document that holds one can reuse it. */
   private readonly refused = new WeakSet<BodyWrite>();
+  /** The documents the server refused a placing in. */
+  private readonly refusedIn = new Set<string>();
+  /** What the document of this pass is given again as it was given first. */
+  private repeated: RepeatedEdits | null = null;
   private own = new OwnBodyEdits();
 
   /** Work on this window's edits of an artifact, which outlive the work. */
@@ -1057,13 +1224,16 @@ export class OwedBodyWork {
   /** The server refused a placing in `docGuid`, whose copy now is `holds`. */
   refusePlaced(docGuid: string, holds: Y.Snapshot | null): void {
     this.own.refuse(docGuid);
-    for (const { writes } of this.bindings.values())
+    this.refusedIn.add(docGuid);
+    for (const { writes, followed } of this.bindings.values())
       for (const write of writes)
         if (
           write.placedIn === docGuid &&
           (holds === null || !snapshotContainsBodyProof(holds, write.proof))
-        )
+        ) {
           this.refused.add(write);
+          announceOtherBytes(followed, write);
+        }
   }
 
   private retainBinding(binding: string | undefined) {
@@ -1131,11 +1301,14 @@ export class OwedBodyWork {
    * Tells `arrived` what this work deleted where it was placed before, and
    * then which edits of an earlier run arrived there, or may have. An edit
    * the next run could place once more is placed without its deletions.
+   * `target`: the document the pass places in, with what the server has of it.
    */
-  holdPlaced(arrived: ArrivedEdits): void {
-    for (const { writes } of this.bindings.values())
+  holdPlaced(arrived: ArrivedEdits, target: ReplayTarget | null): void {
+    for (const { writes, followed } of this.bindings.values()) {
       for (const { placedIn, proof } of writes)
         arrived.hold({ sourceDocGuid: placedIn }, () => proof);
+      if (target !== null) announceChanged(followed, writes, target);
+    }
     const noted = [...this.notedEarlier()];
     for (const { held, places } of noted)
       for (const place of places)
@@ -1157,6 +1330,93 @@ export class OwedBodyWork {
         const held = notes.areLost() ? cut.readHeld?.() : null;
         if (held) arrived.doubt(held.docGuid);
       }
+    this.repeated = target && this.readRepeated(target, arrived);
+  }
+
+  /** Whether the pass gives the document again what it was given first. */
+  get repeatsEdits(): boolean {
+    return this.repeated !== null;
+  }
+
+  /**
+   * An edit read back from the device may have reached the document before the
+   * app closed, although the copy served now does not show it. Its first bytes
+   * change the same letters and nothing more, whether they come once or twice.
+   * Worked out from the text once more it could delete the same words of
+   * someone else. An edit whose first bytes are not known, or no longer fit,
+   * is placed without its deletions.
+   */
+  private readRepeated(
+    { doc, docGuid }: ReplayTarget,
+    arrived: ArrivedEdits,
+  ): RepeatedEdits | null {
+    const lacking = [...this.lackingIn(docGuid, arrived)];
+    if (!lacking.some(({ isRestored }) => isRestored)) return null;
+    const first = new Map<Uint8Array, Uint8Array>();
+    for (const { held, first: bytes } of editsThatFit(doc, lacking))
+      if (bytes !== null) first.set(held.update, bytes);
+    for (const { held } of lacking)
+      if (!first.has(held.update)) arrived.doubt(held.docGuid);
+    if (first.size === 0) return null;
+    const all = Y.mergeUpdates([...first.values()]);
+    return { docGuid, first, all, proof: readBodyBatchProof(all) };
+  }
+
+  /**
+   * The edits `docGuid` was given before and does not have. The bytes are
+   * certain only where every document the edit was in answers for itself: one
+   * that does not may have handed it on, and someone else may have written the
+   * same words again since.
+   */
+  private *lackingIn(
+    docGuid: string,
+    arrived: ArrivedEdits,
+  ): Generator<LackingEdit> {
+    for (const { followed, writes } of this.bindings.values())
+      for (const [sequence, { cut, notes }] of followed) {
+        const held = cut.readHeld?.();
+        if (!held) continue;
+        const typed = { docGuid: held.docGuid, as: "typed" as const };
+        const places: EditPlacement[] = [typed, ...notes.earlier];
+        const here = places.filter((place) => place.docGuid === docGuid);
+        if (here.length === 0 || arrivedAt(places, held.update, arrived))
+          continue;
+        const placed = writes.filter(
+          (write) =>
+            write.sequence === sequence &&
+            write.sourceGuid === held.docGuid &&
+            write.placedIn === docGuid &&
+            !write.native,
+        );
+        const given = [
+          ...here.map((place) => placedBytes(place, held.update)),
+          ...placed.map(({ bytes }) => bytes),
+        ];
+        const isCertain =
+          !this.refusedIn.has(docGuid) &&
+          showsArrivals(places, arrived) &&
+          given.every((bytes) => sameBytes(bytes, given[0]));
+        yield {
+          held,
+          isRestored: notes.isRestored,
+          first: isCertain ? given[0] : null,
+        };
+      }
+  }
+
+  /**
+   * Puts what the document is given again into the candidate, before anything
+   * else and together: one edit can need what another brings.
+   */
+  private giveAgain(
+    doc: Y.Doc,
+    docGuid: string,
+  ): (RepeatedEdits & { readonly isNew: boolean }) | null {
+    const { repeated } = this;
+    if (repeated?.docGuid !== docGuid) return null;
+    const isNew = !snapshotContainsBodyProof(Y.snapshot(doc), repeated.proof);
+    if (isNew) Y.applyUpdate(doc, repeated.all);
+    return { ...repeated, isNew };
   }
 
   /**
@@ -1395,6 +1655,7 @@ export class OwedBodyWork {
     plan: { target: PlacementTarget; reserved: PlannedPlacement[] },
   ): Placement {
     const { raw, authority, binding, staging, output, attempt } = plan.target;
+    const again = this.giveAgain(doc, staging.candidateGuid);
     const seed = Y.snapshot(doc);
     const { before, after } = staging.intervals.get(source) ?? {
       before: readSnapshot(source.baseUpdate, plan.target.readSource),
@@ -1440,6 +1701,7 @@ export class OwedBodyWork {
         clocks,
       );
     };
+    const first = raw === undefined ? undefined : again?.first.get(raw);
     let accounted: AccountedChunk | null = null;
     const account = (chunk: Chunk, proof: BodyBatchProof) => {
       const covered =
@@ -1447,6 +1709,7 @@ export class OwedBodyWork {
       (covered ? evidence : updates).push(chunk);
       accounted = { chunk, covered };
     };
+    if (again?.isNew) account(again.all, again.proof);
     const reuse = (write: BodyWrite): boolean => {
       // A native offer may have omitted a prefix already present on its
       // former authority. This seed can contain the held basis but lack that
@@ -1473,6 +1736,86 @@ export class OwedBodyWork {
       account(share, proof);
       return true;
     };
+    const translateInterval = (
+      start: Uint8Array,
+      from: Y.Snapshot,
+      end: Uint8Array,
+      to: Y.Snapshot,
+    ): { written: Chunk | null; blocks: BodyBlockTargets } | null => {
+      const candidate = Y.snapshot(doc);
+      const context = earlierContext(
+        source,
+        { before: from, after: to },
+        candidate,
+        prior,
+      );
+      const translated = new Map<string, BodyBlockTarget>();
+      const result = translate(
+        withPlacedContext(
+          { ...source, baseUpdate: start, localUpdate: end },
+          context,
+        ),
+        doc,
+        {
+          previous: placedBlocks({
+            owner,
+            pending: [...pending, ...plan.reserved],
+            sourceGuid: source.sourceDocGuid,
+            before: from,
+            seed: candidate,
+            context,
+          }),
+          translated,
+          ...servedBlocks(plan.target.served),
+          takenBack: plan.target.takenBack,
+        },
+      );
+      if (result.kind === "unplaced") return null;
+      const blocks: BodyBlockTargets = new Map(
+        [...translated].filter(([, block]) => block.kind === "write"),
+      );
+      const matches = new Map(
+        [...translated].filter(([, block]) => block.kind === "peer-match"),
+      );
+      // Later cuts must contain this exact seed to use its peer match,
+      // including any preceding staged writes on which the comparison relied.
+      if (matches.size > 0)
+        plan.reserved.push({
+          proof: {
+            kind: "peer-match",
+            sequence: source.includedLocalSequence,
+            sourceGuid: source.sourceDocGuid,
+            placedIn: staging.candidateGuid,
+            after: to,
+            seed: candidate,
+          },
+          blocks: matches,
+        });
+      return { written: result.update, blocks };
+    };
+    const applyNatively = (
+      held: Y.Snapshot,
+      interval: {
+        readonly start: Uint8Array;
+        readonly from: Y.Snapshot;
+        readonly end: Uint8Array;
+        readonly to: Y.Snapshot;
+      },
+    ): Chunk => {
+      const { start, from, end, to } = interval;
+      if (
+        raw !== undefined &&
+        start === source.baseUpdate &&
+        end === source.localUpdate &&
+        Y.equalSnapshots(held, from)
+      ) {
+        Y.applyUpdate(doc, raw);
+        return new AuthorityDiff(end, held, to, raw);
+      }
+      const diff = new AuthorityDiff(end, held, to, undefined);
+      diff.applyTo(doc);
+      return diff;
+    };
     const writeInterval = (
       start: Uint8Array,
       from: Y.Snapshot,
@@ -1486,72 +1829,16 @@ export class OwedBodyWork {
       let written: Chunk | null;
       let blocks: BodyBlockTargets | undefined;
       if (native) {
-        if (
-          raw !== undefined &&
-          start === source.baseUpdate &&
-          end === source.localUpdate &&
-          Y.equalSnapshots(authority, from)
-        ) {
-          written = new AuthorityDiff(end, authority, to, raw);
-          Y.applyUpdate(doc, raw);
-        } else {
-          const diff = new AuthorityDiff(end, authority, to, undefined);
-          written = diff;
-          diff.applyTo(doc);
-        }
+        written = applyNatively(authority, { start, from, end, to });
         if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
           return false;
+      } else if (first !== undefined && from === before && to === after) {
+        // Already in the document, with the others.
+        written = first;
       } else {
-        const candidate = Y.snapshot(doc);
-        const context = earlierContext(
-          source,
-          { before: from, after: to },
-          candidate,
-          prior,
-        );
-        const translated = new Map<string, BodyBlockTarget>();
-        const result = translate(
-          withPlacedContext(
-            { ...source, baseUpdate: start, localUpdate: end },
-            context,
-          ),
-          doc,
-          {
-            previous: placedBlocks({
-              owner,
-              pending: [...pending, ...plan.reserved],
-              sourceGuid: source.sourceDocGuid,
-              before: from,
-              seed: candidate,
-              context,
-            }),
-            translated,
-            ...servedBlocks(plan.target.served),
-            takenBack: plan.target.takenBack,
-          },
-        );
-        if (result.kind === "unplaced") return false;
-        written = result.update;
-        blocks = new Map(
-          [...translated].filter(([, block]) => block.kind === "write"),
-        );
-        const matches = new Map(
-          [...translated].filter(([, block]) => block.kind === "peer-match"),
-        );
-        // Later cuts must contain this exact seed to use its peer match,
-        // including any preceding staged writes on which the comparison relied.
-        if (matches.size > 0)
-          plan.reserved.push({
-            proof: {
-              kind: "peer-match",
-              sequence: source.includedLocalSequence,
-              sourceGuid: source.sourceDocGuid,
-              placedIn: staging.candidateGuid,
-              after: to,
-              seed: candidate,
-            },
-            blocks: matches,
-          });
+        const translated = translateInterval(start, from, end, to);
+        if (translated === null) return false;
+        ({ written, blocks } = translated);
       }
       if (native) includeNativeInterval(from, to);
       if (written !== null) {

@@ -214,6 +214,11 @@ function notePlace(
   edit: Frame,
   place: EditPlacement,
 ): boolean {
+  if (
+    place.as === "announced" &&
+    edit.placed.some((known) => samePlacement(known, place))
+  )
+    return false;
   const others = edit.placed.filter(
     ({ docGuid, as }) => docGuid !== place.docGuid || as !== "announced",
   );
@@ -226,7 +231,14 @@ function notePlace(
 }
 
 function samePlacement(left: EditPlacement, right: EditPlacement): boolean {
-  return left.docGuid === right.docGuid && left.as === right.as;
+  if (left.docGuid !== right.docGuid) return false;
+  if (typeof left.as === "string" || typeof right.as === "string")
+    return left.as === right.as;
+  const { as: bytes } = right;
+  return (
+    left.as.length === bytes.length &&
+    left.as.every((byte, index) => byte === bytes[index])
+  );
 }
 
 function groupRange(key: JournalKey): IDBKeyRange {
@@ -321,6 +333,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
       batch: Batch;
       index: number;
       placedEarlier: readonly EditPlacement[];
+      isRestored: boolean;
     }
   >();
   /** The document each body's kept edits were last to be placed in. */
@@ -582,7 +595,8 @@ function createHeldBodyJournal(): HeldBodyJournal {
     const announced: EditPlacement = { docGuid, as: "announced" };
     const unannounced = batch.data.edits.filter(
       ({ pending, placed }) =>
-        pending && !placed.some((place) => samePlacement(place, announced)),
+        // A document that was given an edit is given the same bytes again.
+        pending && !placed.some((place) => place.docGuid === docGuid),
     );
     if (unannounced.length === 0) return;
     for (const edit of unannounced) notePlace(batch.data, edit, announced);
@@ -707,7 +721,12 @@ function createHeldBodyJournal(): HeldBodyJournal {
           batch,
           index,
           bindDeviceCopy: (cut) => {
-            entries.set(cut, { batch, index, placedEarlier });
+            entries.set(cut, {
+              batch,
+              index,
+              placedEarlier,
+              isRestored: true,
+            });
             // A placing may be under way that this edit joins.
             const next = placing.get(JSON.stringify(batch.key.slice(0, 3)));
             if (next !== undefined) announce(batch, next);
@@ -765,6 +784,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
         batch,
         index: batch.data.edits.length,
         placedEarlier: [],
+        isRestored: false,
       });
       const next = placing.get(scope);
       batch.data.edits.push({
@@ -783,6 +803,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
     placements(cut) {
       return {
         earlier: entries.get(cut)?.placedEarlier ?? [],
+        isRestored: entries.get(cut)?.isRestored ?? false,
         areLost() {
           const batch = entries.get(cut)?.batch;
           return batch !== undefined && lacking.has(batch);
@@ -792,7 +813,9 @@ function createHeldBodyJournal(): HeldBodyJournal {
           if (kept === undefined) return;
           const edit = kept.batch.data.edits[kept.index];
           if (!edit.pending) return;
-          if (notePlace(kept.batch.data, edit, placement)) mark(kept.batch);
+          if (!notePlace(kept.batch.data, edit, placement)) return;
+          if (placement.as === "announced") lacking.add(kept.batch);
+          mark(kept.batch);
         },
       };
     },

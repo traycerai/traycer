@@ -513,6 +513,8 @@ export interface ReleaseRigOptions {
   /** The servers serve other documents than those of the run before. */
   readonly afterRestart?: true;
   readonly sourcePosition?: number;
+  /** The document the pool opens on, at the copy it has published. */
+  readonly serves?: { readonly guid: string; readonly position: number };
   /** A test-owned recording handoff is registered separately when false. */
   readonly recordMountedEditor?: boolean;
   /** Advertise the cloud durability needed by real comment-room tests. */
@@ -882,7 +884,10 @@ export async function openReleaseRig(
       lane,
       worker,
       epoch,
-      guid: `${epoch}-guid${options.afterRestart === true ? "-next" : ""}`,
+      guid:
+        index === 0 && options.serves !== undefined
+          ? options.serves.guid
+          : `${epoch}-guid${options.afterRestart === true ? "-next" : ""}`,
       releaseFirstLease,
     };
   };
@@ -945,7 +950,9 @@ export async function openReleaseRig(
   await options.seedGate;
   await act(async () => {
     sendDoc(source.lane, source.guid, sourceDoc, {
-      position: startsOnPool ? 70 : options.sourcePosition,
+      position: startsOnPool
+        ? (options.serves?.position ?? 70)
+        : options.sourcePosition,
       receipt: undefined,
     });
     await source.worker.flush();
