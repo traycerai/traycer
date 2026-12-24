@@ -69,6 +69,7 @@ import { queryClient } from "@/lib/query-client";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import {
+  followPressedWake,
   startSandboxWake,
   wakeSandboxOnPick,
   wakeSandboxOnPickWithNotice,
@@ -1943,4 +1944,215 @@ describe("a wake answered awake", () => {
     expect(invalidations()).toBe(1);
     expect(catchUps(HOST_ID)).toBe(0);
   });
+});
+
+describe("a wake a button recorded", () => {
+  const OPERATION_A = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
+  const OPERATION_B = "5c0d3e8a-7a52-4f0b-9e1d-6a3b2c1d0e9f";
+  const asleep = sandboxSummaryFixture({
+    id: "sbx_1",
+    hostId: HOST_ID,
+    state: "suspended",
+  });
+
+  /** The row as it moves on: `step` orders it after the ones before. */
+  function moved(
+    state: HostSandboxState,
+    operationId: string,
+    step: number,
+  ): SandboxSummary {
+    return {
+      ...asleep,
+      state,
+      wakeOperationId: operationId,
+      lastTransitionAt: asleep.lastTransitionAt + step,
+    };
+  }
+
+  const resuming = moved("resuming", OPERATION_A, 1);
+  const awake = moved("awake", OPERATION_A, 2);
+
+  // A follow left under way would run on into the next test.
+  afterEach(async () => {
+    await vi.advanceTimersByTimeAsync(300_000);
+  });
+
+  /** A binding whose list answers `listed.row`. */
+  function listing(row: SandboxSummary) {
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const listed = { row };
+    binding.auth.listSandboxes.mockImplementation(() =>
+      Promise.resolve({ kind: "ok", response: { sandboxes: [listed.row] } }),
+    );
+    return { binding, listed };
+  }
+
+  function liveBinding() {
+    const live = getHostBindingSnapshot();
+    if (live === null) throw new Error("Expected a host binding");
+    return live;
+  }
+
+  function press(row: SandboxSummary): void {
+    followPressedWake({ client: queryClient, binding: liveBinding(), row });
+  }
+
+  function cachedRows(
+    binding: FakeSandboxBinding,
+    userId: string | null,
+  ): readonly SandboxSummary[] | undefined {
+    return queryClient.getQueryData<{ sandboxes: SandboxSummary[] }>(
+      sandboxQueryKeys.list(binding.auth, userId),
+    )?.sandboxes;
+  }
+
+  it.each(["resuming", "starting"] as const)(
+    "reads the list every 2 s from a %s row until it says awake, then reads the computer lists again",
+    async (state) => {
+      const { binding, listed } = listing(moved(state, OPERATION_A, 1));
+
+      press(listed.row);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(binding.auth.listSandboxes).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_001);
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+      expect(binding.directory.refresh).not.toHaveBeenCalled();
+      expect(wakeMutations()).toBe(1);
+
+      listed.row = awake;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(cachedRows(binding, null)).toEqual([awake]);
+      expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(3);
+      expect(wakeMutations()).toBe(0);
+    },
+  );
+
+  it("sends no request, and stops reading when the sandbox is at rest again", async () => {
+    const { binding, listed } = listing(resuming);
+
+    press(resuming);
+    await vi.advanceTimersByTimeAsync(2_000);
+    listed.row = moved("suspended", OPERATION_A, 2);
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+    expect(wakeMutations()).toBe(0);
+  });
+
+  it("goes on with the first follow when the same operation is pressed again", async () => {
+    const { binding } = listing(resuming);
+
+    press(resuming);
+    await vi.advanceTimersByTimeAsync(1_000);
+    press(resuming);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
+    expect(wakeMutations()).toBe(1);
+  });
+
+  it("follows only the newer press after Resume, Suspend and Resume, up to awake", async () => {
+    const { binding, listed } = listing(resuming);
+    const resumedAgain = moved("resuming", OPERATION_B, 3);
+
+    press(resuming);
+    await vi.advanceTimersByTimeAsync(3_000);
+    listed.row = resumedAgain;
+    press(resumedAgain);
+    // The first follow would have read at 4 s; the newer one reads at 5 s.
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+    expect(wakeMutations()).toBe(1);
+
+    listed.row = moved("awake", OPERATION_B, 4);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(cachedRows(binding, null)).toEqual([listed.row]);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
+    expect(wakeMutations()).toBe(0);
+  });
+
+  it.each([
+    ["lands awake", awake],
+    ["goes back to rest", moved("suspended", OPERATION_A, 2)],
+    ["runs out of time", resuming],
+  ])("says nothing when the followed wake %s", async (_outcome, last) => {
+    const { binding, listed } = listing(resuming);
+
+    press(resuming);
+    listed.row = last;
+    await vi.advanceTimersByTimeAsync(WAKE_BUDGET_MS + 1_000);
+    const reads = binding.auth.listSandboxes.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(reads);
+    expect(wakeMutations()).toBe(0);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.toastWarning).not.toHaveBeenCalled();
+  });
+
+  it.each(["open-terminal", "send"] as const)(
+    "reports a failed wake once, from the %s that came while the press was followed, with no second Resume",
+    async (gesture) => {
+      const { binding, listed } = listing(resuming);
+
+      press(resuming);
+      const joined = startSandboxWake(
+        queryClient,
+        liveBinding(),
+        HOST_ID,
+        gesture,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      listed.row = moved("suspended", OPERATION_A, 2);
+      await vi.advanceTimersByTimeAsync(20_000);
+
+      expect((await joined)?.kind).toBe("failed");
+      expect(mocks.toastError.mock.calls).toEqual([
+        [
+          "Couldn't wake this sandbox",
+          { description: "Try again in a moment." },
+        ],
+      ]);
+      expect(mocks.toastWarning).not.toHaveBeenCalled();
+      expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+    },
+  );
+
+  it("stops reading, and stores nothing more, once the account changes", async () => {
+    signInForWakeTerms();
+    const { binding, listed } = listing(resuming);
+
+    press(resuming);
+    await vi.advanceTimersByTimeAsync(2_000);
+    signInAs("user-b");
+    listed.row = awake;
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
+    expect(cachedRows(binding, WAKE_TERMS_VIEWER)).toEqual([resuming]);
+    expect(cachedRows(binding, "user-b")).toBeUndefined();
+    expect(binding.directory.refresh).not.toHaveBeenCalled();
+    expect(wakeMutations()).toBe(0);
+  });
+
+  it.each(["awake", "suspended", "suspending", "stopped"] as const)(
+    "follows nothing from a %s row",
+    async (state) => {
+      const { binding } = listing(resuming);
+
+      press(moved(state, OPERATION_A, 1));
+      expect(wakeMutations()).toBe(0);
+      await vi.advanceTimersByTimeAsync(20_000);
+
+      expect(binding.auth.listSandboxes).not.toHaveBeenCalled();
+      expect(binding.directory.refresh).not.toHaveBeenCalled();
+    },
+  );
 });
