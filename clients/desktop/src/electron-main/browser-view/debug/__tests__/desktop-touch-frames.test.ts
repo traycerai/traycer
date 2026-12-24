@@ -2925,6 +2925,25 @@ describe("a drag in a page embedded from another site, under the phone's density
     },
   );
 
+  it("tells the times of a scroll closer together by the density over the tab's zoom", async () => {
+    /** What a 10 ms gap of the scroll is told as. */
+    const toldGap = async (zoom: number): Promise<number> => {
+      const tab = await denseTab();
+      vi.spyOn(tab.harness.webContents, "getZoomFactor").mockReturnValue(zoom);
+      await tab.step("touchStart", 100, 260, 5);
+      tab.reportScroll(tab.embedSession());
+      await tab.step("touchMove", 100, 240, 5.01);
+      return Number(tab.sentPoint()?.["timestamp"]) - 5;
+    };
+
+    const unzoomed = await toldGap(1);
+    const zoomed = await toldGap(1.25);
+
+    // How much closer differs by platform.
+    expect(unzoomed).toBeLessThan(zoomed);
+    expect(zoomed).toBeLessThan(0.01);
+  });
+
   it("gives the embedded page its script again when its frame comes back", async () => {
     const tab = await denseTab();
     const { harness } = tab;

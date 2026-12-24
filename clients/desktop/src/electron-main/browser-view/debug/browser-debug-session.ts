@@ -1105,8 +1105,8 @@ export class BrowserDebugSession {
                 mappedPoints,
                 plan.numbers,
                 command.timestamp,
-                // An embedded page scrolls by the whole density at any zoom.
                 this.viewportDensityOverride?.scale ?? 1,
+                this.webContents.getZoomFactor(),
               )
               .map((step) =>
                 this.webContents.debugger.sendCommand(

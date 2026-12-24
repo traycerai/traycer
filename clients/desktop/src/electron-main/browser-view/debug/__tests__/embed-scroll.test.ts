@@ -43,8 +43,8 @@ const at = (id: number, x: number, y: number): DesktopTouchPoint => ({
 function fingerDown(platform: NodeJS.Platform): EmbedScroll {
   const scroll = embedScroll(platform);
   scroll.begin(PAGE);
-  scroll.tell("touchStart", [at(0, 100, 200)], 1, 2);
-  scroll.tell("touchMove", [at(0, 110, 220)], 1.01, 2);
+  scroll.tell("touchStart", [at(0, 100, 200)], 1, 2, 1);
+  scroll.tell("touchMove", [at(0, 110, 220)], 1.01, 2, 1);
   return scroll;
 }
 
@@ -57,7 +57,7 @@ function scrolling(): EmbedScroll {
 
 /** Where the finger's next move is told, at its true place (130, 260). */
 function nextMove(scroll: EmbedScroll): readonly DesktopTouchPoint[] {
-  return scroll.tell("touchMove", [at(0, 130, 260)], 1.02, 2).points;
+  return scroll.tell("touchMove", [at(0, 130, 260)], 1.02, 2, 1).points;
 }
 
 describe("EmbedScroll", () => {
@@ -74,7 +74,7 @@ describe("EmbedScroll", () => {
       report(scroll, reported);
 
       expect(
-        scroll.tell("touchMove", [at(0, 130, 260)], 1.02, 2),
+        scroll.tell("touchMove", [at(0, 130, 260)], 1.02, 2, 1),
       ).toStrictEqual({ points: [at(0, 130, 260)], seconds: 1.02 });
     },
   );
@@ -83,9 +83,9 @@ describe("EmbedScroll", () => {
     const scroll = scrolling();
 
     expect(nextMove(scroll)).toEqual([at(0, 120, 240)]);
-    expect(scroll.tell("touchMove", [at(0, 150, 300)], 1.03, 2).points).toEqual(
-      [at(0, 130, 260)],
-    );
+    expect(
+      scroll.tell("touchMove", [at(0, 150, 300)], 1.03, 2, 1).points,
+    ).toEqual([at(0, 130, 260)]);
   });
 
   it.each([
@@ -101,16 +101,18 @@ describe("EmbedScroll", () => {
   });
 
   it.each([
-    { platform: "linux", density: 16, gap: 0.0025 },
-    { platform: "win32", density: 16, gap: 0.0025 },
-    { platform: "darwin", density: 16, gap: 0.005 },
+    { platform: "linux", density: 16, zoom: 1, gap: 0.0025 },
+    { platform: "win32", density: 16, zoom: 1, gap: 0.0025 },
+    { platform: "darwin", density: 16, zoom: 1, gap: 0.005 },
+    { platform: "linux", density: 20, zoom: 1.25, gap: 0.0025 },
+    { platform: "darwin", density: 20, zoom: 1.25, gap: 0.005 },
   ] as const)(
-    "tells a 10 ms gap of a scroll as $gap s on $platform at density $density, and jumps to the real time after 80 ms",
-    ({ platform, density, gap }) => {
+    "tells a 10 ms gap of a scroll as $gap s on $platform at density $density and zoom $zoom, and jumps to the real time after 80 ms",
+    ({ platform, density, zoom, gap }) => {
       const scroll = embedScroll(platform);
       scroll.begin(PAGE);
       const told = (seconds: number | null) =>
-        scroll.tell("touchMove", [at(0, 0, 0)], seconds, density).seconds;
+        scroll.tell("touchMove", [at(0, 0, 0)], seconds, density, zoom).seconds;
       told(0);
       report(scroll, SCROLLED);
 
@@ -120,15 +122,38 @@ describe("EmbedScroll", () => {
       expect(told(0.1)).toBeCloseTo(0.08 + 2 * gap, 9);
       expect(told(2)).toBe(2);
       expect(told(2.01)).toBeCloseTo(2 + gap, 9);
+      // The way is divided by the density alone, at any zoom.
+      expect(
+        scroll.tell("touchMove", [at(0, 40, 80)], null, density, zoom).points,
+      ).toEqual([at(0, 40 / density, 80 / density)]);
     },
   );
+
+  it("never tells a gap longer than the real one, at a zoom above the density", () => {
+    const scroll = embedScroll("linux");
+    scroll.begin(PAGE);
+    const told: Array<number | null> = [];
+    const step = (type: "touchMove" | "touchEnd", seconds: number): void => {
+      const points = type === "touchEnd" ? [] : [at(0, 0, 0)];
+      told.push(scroll.tell(type, points, seconds, 1.37, 1.5).seconds);
+    };
+    step("touchMove", 0);
+    report(scroll, SCROLLED);
+
+    // A drag of 2 s, then a rest and the lift.
+    for (let i = 1; i <= 125; i += 1) step("touchMove", i * 0.016);
+    step("touchEnd", 2.08);
+
+    expect(told).toEqual([...told].sort((a, b) => Number(a) - Number(b)));
+    expect(told.at(-1)).toBe(2.08);
+  });
 
   it("tells a finger that lands during the scroll truly first, also one that lifted before", () => {
     const scroll = scrolling();
     const places = (
       type: "touchStart" | "touchMove" | "touchEnd",
       points: readonly DesktopTouchPoint[],
-    ) => scroll.tell(type, points, null, 2).points;
+    ) => scroll.tell(type, points, null, 2, 1).points;
 
     expect(places("touchStart", [at(0, 130, 260), at(1, 300, 400)])).toEqual([
       at(0, 120, 240),
@@ -150,7 +175,7 @@ describe("EmbedScroll", () => {
     const scroll = scrolling();
 
     scroll.begin(PAGE);
-    scroll.tell("touchStart", [at(0, 110, 220)], 1.015, 2);
+    scroll.tell("touchStart", [at(0, 110, 220)], 1.015, 2, 1);
     report(scroll, ["taken", "scroll"]);
 
     expect(nextMove(scroll)).toEqual([at(0, 130, 260)]);
@@ -160,10 +185,12 @@ describe("EmbedScroll", () => {
     const scroll = scrolling();
 
     scroll.begin(undefined);
-    scroll.tell("touchStart", [at(0, 110, 220)], 1.015, 2);
+    scroll.tell("touchStart", [at(0, 110, 220)], 1.015, 2, 1);
     report(scroll, SCROLLED);
 
-    expect(scroll.tell("touchMove", [at(0, 130, 260)], 1.02, 2)).toStrictEqual({
+    expect(
+      scroll.tell("touchMove", [at(0, 130, 260)], 1.02, 2, 1),
+    ).toStrictEqual({
       points: [at(0, 130, 260)],
       seconds: 1.02,
     });
@@ -171,14 +198,16 @@ describe("EmbedScroll", () => {
 
   it("puts places and clock back for a refused step", () => {
     const scroll = scrolling();
-    scroll.tell("touchStart", [at(0, 110, 220), at(1, 300, 400)], 1.01, 2);
+    scroll.tell("touchStart", [at(0, 110, 220), at(1, 300, 400)], 1.01, 2, 1);
     const undo = scroll.undo();
 
-    scroll.tell("touchEnd", [at(1, 300, 400)], 1.07, 2);
+    scroll.tell("touchEnd", [at(1, 300, 400)], 1.07, 2, 1);
     undo();
 
     // 100 ms after the last step taken, though 40 ms after the refused one.
-    expect(scroll.tell("touchMove", [at(1, 340, 440)], 1.11, 2)).toStrictEqual({
+    expect(
+      scroll.tell("touchMove", [at(1, 340, 440)], 1.11, 2, 1),
+    ).toStrictEqual({
       points: [at(1, 320, 420)],
       seconds: 1.11,
     });
@@ -524,6 +553,30 @@ describe("the script of an embedded page", () => {
       "landed",
       "scroll",
     ]);
+  });
+
+  // Either the way it had when taken or the latest one.
+  it.each([
+    {
+      what: "went when it was taken, though a later move puts it back",
+      taken: UP,
+      latest: { x: 0, y: 0 },
+    },
+    {
+      what: "turned to after it was taken",
+      taken: { x: 0, y: 50 },
+      latest: UP,
+    },
+  ])("reports a scroll against the way a finger $what", ({ taken, latest }) => {
+    const page = embeddedPage(0, 1);
+    const scroller = box();
+    page.swipe([scroller, page.document], taken);
+    page.emit("pointercancel", {});
+    page.emit("touchmove", { touches: page.finger(latest) });
+
+    page.scroll(scroller, ON);
+
+    expect(page.reports).toEqual(["landed", "taken", "scroll"]);
   });
 
   it("hears a scroll inside a shadow root the finger went down in", () => {

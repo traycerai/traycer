@@ -348,6 +348,7 @@ export class DesktopTouchFrames {
     numbers: DesktopTouchPlan["numbers"],
     seconds: number | null,
     density: number,
+    zoom: number,
   ): readonly DesktopTouchStep[] {
     const told = this.embedScroll.tell(
       type,
@@ -357,6 +358,7 @@ export class DesktopTouchFrames {
       })),
       seconds,
       density,
+      zoom,
     );
     return this.fingers
       .take(type, told.points)

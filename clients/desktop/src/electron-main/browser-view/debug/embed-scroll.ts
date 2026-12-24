@@ -35,16 +35,19 @@ const EMBED_SCROLL_SOURCE = `(() => {
     const from = finger.places.get(node);
     if (from === undefined) return false;
     const at = placeOf(node);
-    const isSideways = Math.abs(finger.wayX) > Math.abs(finger.wayY);
-    // Only a script scrolls a box that hides what overflows.
-    if (
-      node !== document &&
-      getComputedStyle(node)[isSideways ? "overflowX" : "overflowY"] === "hidden"
-    )
-      return false;
-    return isSideways
-      ? (at.x - from.x) * finger.wayX < 0
-      : (at.y - from.y) * finger.wayY < 0;
+    const isAgainst = (way) => {
+      const isSideways = Math.abs(way.x) > Math.abs(way.y);
+      // Only a script scrolls a box that hides what overflows.
+      const hides =
+        node !== document &&
+        getComputedStyle(node)[isSideways ? "overflowX" : "overflowY"] ===
+          "hidden";
+      return !hides && (isSideways
+        ? (at.x - from.x) * way.x < 0
+        : (at.y - from.y) * way.y < 0);
+    };
+    // Chromium's first moves after it took the finger can carry a wrong place.
+    return isAgainst(finger.takenWay) || isAgainst(finger.way);
   };
   const scrolled = (event) => {
     if (told || !isByFinger(event.target)) return;
@@ -67,15 +70,15 @@ const EMBED_SCROLL_SOURCE = `(() => {
       else if (node instanceof Element || node === document)
         places.set(node, placeOf(node));
     }
-    finger = { clientX, clientY, wayX: 0, wayY: 0, places };
+    const way = { x: 0, y: 0 };
+    finger = { clientX, clientY, way, takenWay: way, places };
     told = false;
     report("landed");
   }, options);
   addEventListener("touchmove", (event) => {
     if (!event.isTrusted || finger === null) return;
     const { clientX, clientY } = event.touches[0];
-    finger.wayX = clientX - finger.clientX;
-    finger.wayY = clientY - finger.clientY;
+    finger.way = { x: clientX - finger.clientX, y: clientY - finger.clientY };
   }, options);
   const left = (event) => {
     if (event.isTrusted && event.touches.length === 0) finger = null;
@@ -84,6 +87,7 @@ const EMBED_SCROLL_SOURCE = `(() => {
   addEventListener("touchcancel", left, options);
   addEventListener("pointercancel", (event) => {
     if (!event.isTrusted || event.pointerType !== "touch") return;
+    if (finger !== null) finger.takenWay = finger.way;
     told = false;
     report("taken");
   }, options);
@@ -111,7 +115,8 @@ interface ToldStep {
 export class EmbedScroll {
   private readonly send: SendCdp;
   /**
-   * The power of the density the times are divided by. On Windows and Linux
+   * The times are divided by this power of the density over the page's zoom,
+   * by which an embedded page's glide grows. On Windows and Linux
    * Chromium's glide grows with the square of the speed, which makes it a half.
    * A Mac has another curve, and a quarter fits it from a slow flick to a fast one.
    */
@@ -186,12 +191,16 @@ export class EmbedScroll {
       this.told = "scrolling";
   }
 
-  /** `points` carry Chromium's numbers and are places in the page. */
+  /**
+   * `points` carry Chromium's numbers and are places in the page. The zoom is
+   * the desktop's own, of its window and the tab.
+   */
   tell(
     type: DesktopTouchEventType,
     points: readonly DesktopTouchPoint[],
     seconds: number | null,
     density: number,
+    zoom: number,
   ): ToldStep {
     if (this.sessionId === undefined) return { points, seconds };
     const isScrolling = this.told === "scrolling";
@@ -212,10 +221,12 @@ export class EmbedScroll {
     this.origins = origins;
     if (seconds === null) return { points: told, seconds };
     const gap = this.clock === null ? 0 : seconds - this.clock.at;
+    // Never more than the real gap, or a finger's rest would look shorter.
+    const squeeze = Math.max(1, density / zoom) ** this.timePower;
     const toldSeconds =
       this.clock === null || !isScrolling || gap >= REST_SECONDS
         ? seconds
-        : this.clock.told + gap / density ** this.timePower;
+        : this.clock.told + gap / squeeze;
     this.clock = { at: seconds, told: toldSeconds };
     return { points: told, seconds: toldSeconds };
   }
