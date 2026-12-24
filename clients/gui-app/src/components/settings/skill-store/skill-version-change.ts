@@ -4,9 +4,12 @@ import {
   type SkillFileRef,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import type {
+  SkillInUse,
   SkillPlace,
   SkillVersion,
 } from "@/lib/skill-store/skill-store-answers";
+import { reachWords } from "@/lib/skill-store/skill-store-words";
+import { REMOVES_SKILL, movesBetween, renamesTo } from "./skill-dialog-words";
 import { changedSkillFiles, type ChangedSkillFile } from "./skill-files";
 
 /**
@@ -140,6 +143,38 @@ function entryFileSide(version: SkillVersion | null): SkillFileRef | null {
 /** The version changes where the skill applies and no file, as "Applies to" does. */
 export function movesOnly(change: VersionChange): boolean {
   return change.moved !== null && change.files.length === 0;
+}
+
+/**
+ * What a version does besides its files: a removal, or a new name or new
+ * places. Null when it does neither, or when there is no live version before
+ * it to compare with. A move with a side holding no place the person may see
+ * here goes unsaid, as its chips leave that side out.
+ */
+export function shiftLine(
+  change: VersionChange,
+  environment: string,
+): string | null {
+  if (change.removes) return REMOVES_SKILL;
+  const from = change.moved === null ? null : nonEmptyPlaces(change.moved.from);
+  const to = change.moved === null ? null : nonEmptyPlaces(change.moved.to);
+  const sentences = [
+    change.renamedTo === null ? null : renamesTo(change.renamedTo),
+    from === null || to === null
+      ? null
+      : movesBetween(
+          reachWords(from, environment).text,
+          reachWords(to, environment).text,
+        ),
+  ].filter((sentence) => sentence !== null);
+  return sentences.length === 0 ? null : sentences.join(" ");
+}
+
+export function nonEmptyPlaces(
+  places: readonly SkillPlace[],
+): SkillInUse["places"] | null {
+  const first = places.at(0);
+  return first === undefined ? null : [first, ...places.slice(1)];
 }
 
 function samePlaces(

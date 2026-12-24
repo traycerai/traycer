@@ -44,8 +44,8 @@ import {
 } from "@/lib/skill-store/skill-store-words";
 import { AuthorPicture } from "./author-picture";
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
-import { useComparedChange } from "./skill-version-change";
-import { SkillVersionComparison, shiftLine } from "./skill-version-comparison";
+import { shiftLine, useComparedChange } from "./skill-version-change";
+import { SkillVersionComparison } from "./skill-version-comparison";
 import { SkillVersionText } from "./skill-version-text";
 import { unavailableAria } from "./unavailable-aria";
 import { useViewerLock } from "./viewer-lock";
