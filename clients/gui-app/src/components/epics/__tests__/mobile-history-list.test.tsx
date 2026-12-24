@@ -2,7 +2,6 @@ import "./stub-sweep-dialog-host-hooks";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
-import type { EpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import {
   findFactoryBadge,
@@ -27,6 +26,19 @@ vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
     refetch: () => Promise.resolve(),
   }),
 }));
+
+vi.mock(
+  "@/hooks/notifications/use-notification-indicators-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/notifications/use-notification-indicators-query")
+    >()),
+    useNotificationIndicators: () => ({
+      epics: testState.notificationIndicatorsByEpicId,
+      chats: {},
+    }),
+  }),
+);
 
 const tabNavigationMocks = vi.hoisted(() => ({
   activateTabIntent: vi.fn(),
@@ -74,8 +86,15 @@ import type {
   ListTasksCompleteness,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { cloudRow } from "@/components/layout/tabs/side-strip/__tests__/strip-sections-fixture";
+import {
+  __resetAgentActivityStoreForTests,
+  __setAgentActivityStateForTests,
+} from "@/stores/agent-activity-store";
 import {
   DEFAULT_HISTORY_SEARCH,
   patchHistorySearch,
@@ -159,10 +178,9 @@ const testState = vi.hoisted(() => ({
   fetchNextPage: vi.fn<() => void>(),
   /** Epics an agent is working on right now, per the agent-activity store. */
   workingEpicIds: new Set<string>() as ReadonlySet<string>,
-  /** Live agent activity status per epic id for leading-icon tests. */
-  activityByEpicId: new Map<string, EpicActivityStatus>(),
-  /** Notification indicator state per epic id for leading-icon tests. */
+  /** Notification indicator state per epic id for history-row marks. */
   notificationIndicatorsByEpicId: {} as SurfaceNotificationIndicators["epics"],
+  notificationFeedMode: null as "local" | "cloud" | null,
   /** Rows `epic.getTaskContexts` can answer, keyed by epic id. */
   backfillTasks: new Map<string, ListTaskLight>(),
   /** The id lists the in-progress lift asked that batch about. */
@@ -302,13 +320,6 @@ vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", () => ({
     mutate: testState.setPinnedMutate,
   }),
   usePendingSetPinnedEpicIds: () => new Set<string>(),
-}));
-
-vi.mock("@/hooks/epic/use-epic-activity-status", () => ({
-  useEpicActivityStatus: (epicId: string | null): EpicActivityStatus =>
-    epicId === null
-      ? "idle"
-      : (testState.activityByEpicId.get(epicId) ?? "idle"),
 }));
 
 // The panel binds a delete to the account it was chosen under, read by the
@@ -480,12 +491,21 @@ function renderPanelWithOpenItem(
 }
 
 function RootOutlet(): ReactNode {
-  return (
+  const content = (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <Outlet />
       </TooltipProvider>
     </QueryClientProvider>
+  );
+  return testState.notificationFeedMode === null ? (
+    content
+  ) : (
+    <NotificationFeedModeContext.Provider
+      value={testState.notificationFeedMode}
+    >
+      {content}
+    </NotificationFeedModeContext.Provider>
   );
 }
 
@@ -602,6 +622,9 @@ function fireTouchCancel(target: Element): void {
 
 describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", () => {
   beforeEach(() => {
+    __resetAgentActivityStoreForTests();
+    useCloudNotificationsStore.getState().reset();
+    testState.notificationFeedMode = null;
     setViewportWidth(MOBILE_VIEWPORT_WIDTH);
     window.localStorage.clear();
     testState.items = [historyItem({})];
@@ -615,7 +638,6 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
     testState.refetch.mockReset();
     testState.refetch.mockResolvedValue(undefined);
     testState.workingEpicIds = new Set<string>();
-    testState.activityByEpicId.clear();
     testState.notificationIndicatorsByEpicId = {};
     testState.backfillTasks = new Map<string, ListTaskLight>();
     testState.backfillIdCalls = [];
@@ -634,6 +656,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
 
   afterEach(() => {
     cleanup();
+    useCloudNotificationsStore.getState().reset();
     if (testState.titleClient !== null) resetTitleRequesterFixture();
     // Module-scope store: a staged status outlives this file in the worker.
     useAuthStore.setState({ status: "signed-out" });
@@ -2101,7 +2124,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(unsetRow.querySelector('[role="status"]')).toBeNull();
     });
 
-    it("renders status indicator and FactoryBadge together before the title on active factories", async () => {
+    it("keeps the FactoryBadge before the title and puts active marks after it", async () => {
       testState.items = [
         historyItem({
           id: "history-factory-running",
@@ -2118,7 +2141,11 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
           badgeColor: "blue",
         }),
       ];
-      testState.activityByEpicId.set("factory-running", "turn");
+      __setAgentActivityStateForTests(
+        { "factory-running": { working: ["agent"], turn: ["agent"] } },
+        "local",
+        "connected",
+      );
       testState.notificationIndicatorsByEpicId = {
         "factory-failed": {
           unreadFailure: true,
@@ -2133,40 +2160,38 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
 
       const runningTitle = await screen.findByText("Running Bot");
       const runningRow = rowForTitle("Running Bot");
-      const runningStatus = within(runningRow).getByTestId(
-        "epics-list-row-activity-factory-running",
-      );
+      const runningStatus = within(runningRow).getByTestId("side-tab-meter");
       const runningBadge = requireFactoryBadge(runningRow);
       expect(runningBadge.fill).toBe("#e0873f");
       expect(runningRow.querySelector("svg.lucide-layers")).toBeNull();
       expect(
-        runningStatus.compareDocumentPosition(runningBadge.svg) &
+        runningBadge.svg.compareDocumentPosition(runningTitle) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
       expect(
-        runningBadge.svg.compareDocumentPosition(runningTitle) &
+        runningTitle.compareDocumentPosition(runningStatus) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
 
       const failedTitle = screen.getByText("Failed Bot");
       const failedRow = rowForTitle("Failed Bot");
       const failedStatus = within(failedRow).getByTestId(
-        "epics-list-row-failure-factory-failed",
+        "epics-list-row-failed-ping",
       );
       const failedBadge = requireFactoryBadge(failedRow);
       expect(failedBadge.fill).toBe("#3f82e0");
       expect(failedRow.querySelector("svg.lucide-layers")).toBeNull();
       expect(
-        failedStatus.compareDocumentPosition(failedBadge.svg) &
+        failedBadge.svg.compareDocumentPosition(failedTitle) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
       expect(
-        failedBadge.svg.compareDocumentPosition(failedTitle) &
+        failedTitle.compareDocumentPosition(failedStatus) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
     });
 
-    it("keeps ordinary tasks unchanged on mobile History", async () => {
+    it("keeps ordinary tasks free of Layers and leading activity glyphs on mobile History", async () => {
       testState.items = [
         historyItem({
           id: "history-idle-task",
@@ -2183,21 +2208,165 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
           badgeColor: null,
         }),
       ];
-      testState.activityByEpicId.set("busy-task", "turn");
+      __setAgentActivityStateForTests(
+        { "busy-task": { working: ["agent"], turn: ["agent"] } },
+        "local",
+        "connected",
+      );
       renderPanel("page", "/");
 
       await screen.findByText("Plain idle");
       const idleRow = rowForTitle("Plain idle");
       const busyRow = rowForTitle("Plain busy");
 
-      expect(idleRow.querySelector("svg.lucide-layers")).not.toBeNull();
+      expect(idleRow.querySelector("svg.lucide-layers")).toBeNull();
       expect(findFactoryBadge(idleRow)).toBeNull();
+      expect(within(idleRow).queryByTestId("epics-list-row-marks")).toBeNull();
 
-      expect(
-        within(busyRow).getByTestId("epics-list-row-activity-busy-task"),
-      ).toBeTruthy();
+      expect(within(busyRow).getByTestId("side-tab-meter")).not.toBeNull();
       expect(busyRow.querySelector("svg.lucide-layers")).toBeNull();
       expect(findFactoryBadge(busyRow)).toBeNull();
+    });
+
+    it("marks an unread task title and exposes the unread word to assistive technology", async () => {
+      testState.notificationIndicatorsByEpicId = {
+        "epic-from-history": {
+          unreadFailure: false,
+          pendingFork: false,
+          pendingApproval: false,
+          pendingInterview: false,
+          unreadDone: true,
+          unreadCount: 1,
+        },
+      };
+      renderPanel("page", "/");
+
+      const title = await screen.findByText("Open from landing");
+      expect(title.className).toContain("font-bold");
+      expect(
+        within(rowForTitle("Open from landing")).queryByText(", unread"),
+      ).toBeNull();
+    });
+
+    it("describes unread state and both counts on the link, selection overlay and checkbox", async () => {
+      testState.notificationFeedMode = "cloud";
+      testState.notificationIndicatorsByEpicId = {
+        "epic-from-history": {
+          unreadFailure: true,
+          pendingFork: false,
+          pendingApproval: true,
+          pendingInterview: false,
+          unreadDone: true,
+          unreadCount: 1,
+        },
+      };
+      const prompts = [
+        cloudRow({
+          entryId: "approval-one",
+          at: 1_700_000_000_000,
+          epicId: "epic-from-history",
+          entry: { kind: "approval.requested", agentTitle: "First asks" },
+        }),
+        cloudRow({
+          entryId: "approval-two",
+          at: 1_700_000_000_001,
+          epicId: "epic-from-history",
+          entry: { kind: "approval.requested", agentTitle: "Second asks" },
+        }),
+      ];
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: prompts,
+        summary: {
+          totalCount: prompts.length,
+          unreadCount: prompts.length,
+          attentionCount: prompts.length,
+        },
+        version: 1,
+      });
+      act(() => {
+        useCloudNotificationsStore.setState({ connectionState: "connected" });
+      });
+      renderPanel("page", "/");
+
+      const link = await screen.findByRole("link", {
+        name: "Open task Open from landing",
+      });
+      const descriptionOf = (target: HTMLElement): string =>
+        (target.getAttribute("aria-describedby")?.split(" ") ?? [])
+          .map((id) => {
+            const described = document.getElementById(id);
+            if (described === null) return "";
+            if (described.hidden) return described.textContent;
+            return [...described.querySelectorAll(".sr-only, [role='img']")]
+              .filter((part) => {
+                let ancestor: Element | null = part;
+                while (ancestor !== null && ancestor !== described) {
+                  if (ancestor.getAttribute("aria-hidden") === "true") {
+                    return false;
+                  }
+                  ancestor = ancestor.parentElement;
+                }
+                return ancestor === described;
+              })
+              .map((part) =>
+                part.matches("[role='img']")
+                  ? part.getAttribute("aria-label")
+                  : part.textContent,
+              )
+              .filter((text): text is string => text !== null && text !== "")
+              .join(" ");
+          })
+          .join(" ");
+      const linkDescription = descriptionOf(link);
+      const expectedDescription = "Unread 2 need you Failed";
+      expect(linkDescription).toBe(expectedDescription);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Select history items" }),
+      );
+      const selectionOverlay = screen.getByRole("button", {
+        name: "Toggle selection for Open from landing",
+      });
+      const checkbox = screen.getByRole("checkbox", {
+        name: "Select Open from landing",
+      });
+      expect(descriptionOf(selectionOverlay)).toBe(expectedDescription);
+      expect(descriptionOf(checkbox)).toBe(expectedDescription);
+    });
+
+    it("keeps the pending approval flag for an open task on the phone", async () => {
+      useEpicCanvasStore
+        .getState()
+        .openEpicTab("epic-from-history", "Open from landing");
+      expect(
+        useEpicCanvasStore
+          .getState()
+          .openTabOrder.some(
+            (tabId) =>
+              useEpicCanvasStore.getState().tabsById[tabId]?.epicId ===
+              "epic-from-history",
+          ),
+      ).toBe(true);
+      testState.notificationIndicatorsByEpicId = {
+        "epic-from-history": {
+          unreadFailure: false,
+          pendingFork: false,
+          pendingApproval: true,
+          pendingInterview: false,
+          unreadDone: false,
+          unreadCount: 1,
+        },
+      };
+      renderPanel("page", "/");
+
+      const title = await screen.findByText("Open from landing");
+      const row = title.closest<HTMLElement>('[data-testid="epics-list-row"]');
+      if (row === null) throw new Error("expected the task row");
+      const ping = within(row).getByTestId("epics-list-row-needs-you-ping");
+      expect(ping.getAttribute("data-ping-count")).toBe("1");
+      expect(
+        within(ping).getByText("Needs you", { selector: ".sr-only" }),
+      ).not.toBeNull();
     });
   });
 

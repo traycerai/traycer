@@ -1,7 +1,7 @@
 /**
  * The chrome the desktop task list and the phone task list both render: the
- * non-row states (loading / error / empty), the row's status glyph, and the
- * "Show more" pager.
+ * non-row states (loading / error / empty), the row's leading badges and state
+ * marks, and the "Show more" pager.
  *
  * They live outside both list bodies because the two bodies differ only in how
  * a ROW looks and what a touch on it means. Everything around the rows is the
@@ -22,6 +22,17 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { NotificationIndicatorIcon } from "@/components/notifications/notification-indicator-icon";
 import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
 import { withoutPillStates } from "@/components/layout/tabs/side-strip/pill-owned-states";
+import {
+  SideTabMeter,
+  type SideTabLiveAgents,
+} from "@/components/layout/tabs/side-strip/agent-meter";
+import { TaskCountPings } from "@/components/layout/tabs/side-strip/count-ping";
+import { useSideTabLiveAgents } from "@/components/layout/tabs/side-strip/side-tab-live-agents";
+import type { TaskFailures } from "@/components/layout/tabs/side-strip/task-failures";
+import type { NeedsYouReading } from "@/components/layout/tabs/side-strip/task-needs-you-counts";
+import { useTaskNeedsYouReading } from "@/components/layout/tabs/side-strip/task-needs-you-reading";
+import { TaskFailedRead } from "@/components/layout/tabs/side-strip/task-summary-bots";
+import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { useEpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -49,11 +60,9 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
 /**
  * A task row's status: the epic's notification indicator when it has one, its
  * running state when an agent is working, its provenance when that has a
- * consequence, and `defaultIcon` otherwise. Every surface that lists tasks
- * reads the same sources through this one component, so a task that is
- * running, wants attention, was deleted with edits kept, or is not synced yet
- * looks the same in the desktop list, the phone's history and the phone's nav
- * drawer. Phases have no live agent activity and are never looked up for it.
+ * consequence, and `defaultIcon` otherwise: the leading icon of Home's
+ * Current Tasks rows and the phone nav drawer's task rows. Phases have no
+ * live agent activity and are never looked up for it.
  *
  * Provenance takes the `defaultIcon` slot, below every notification tone and
  * the running state, on purpose: those are things happening NOW that the
@@ -182,11 +191,10 @@ function HistoryRowProvenanceGlyph(props: {
 }
 
 /**
- * The history row's leading glyph: an ordinary task or phase shows its status,
- * or a plain layers icon when idle; a factory always shows its coloured badge,
- * with any active status indicator beside it before the title. Status rather
- * than an action, which is why both list bodies keep it however far they trim
- * the rest of the row.
+ * A task row's leading glyph where the row shows its state there (Home's
+ * Current Tasks): an ordinary task or phase shows its status, or a plain
+ * layers icon when idle; a factory always shows its coloured badge, with any
+ * active status indicator beside it before the title.
  */
 export function HistoryRowLeadingIcon(props: {
   readonly item: HistoryItem;
@@ -219,6 +227,99 @@ export function HistoryRowLeadingIcon(props: {
       withPills={false}
     />
   );
+}
+
+/**
+ * What a History row draws before its title, as the sidebar's task row does:
+ * no state glyph, only standing facts. A task's provenance dot when it has one,
+ * then a factory's coloured badge. An ordinary task with neither draws
+ * nothing, so its title starts at the row's edge. Its state is the title's
+ * weight and {@link HistoryRowMarks}.
+ */
+export function HistoryRowLeadingBadges(props: {
+  readonly item: HistoryItem;
+}): ReactNode {
+  const provenance = historyRowProvenance(props.item);
+  const factory =
+    props.item.taskType === "epic" && props.item.kind === "factory";
+  if (provenance === null && !factory) return null;
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5">
+      {provenance === null ? null : (
+        <HistoryRowProvenanceGlyph
+          provenance={provenance}
+          epicId={props.item.epicId}
+          testIdPrefix="epics-list-row"
+          className="text-muted-foreground group-hover/list-row:text-foreground"
+        />
+      )}
+      {factory ? (
+        <FactoryBadge
+          color={props.item.badgeColor ?? null}
+          className={undefined}
+        />
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * A History task's state marks, the sidebar task row's own parts from the same
+ * readers: the agent meter while agents are live, then the amber needs-you
+ * pill and the red failed pill. A task open in this window counts its
+ * failures; any other row's pill is the indicator's flag. Nothing while the
+ * task is idle and has nothing waiting.
+ */
+export function HistoryRowMarks(props: {
+  readonly epicId: string;
+  /**
+   * Whether a waiting indicator with no countable prompt draws the amber pill
+   * as a flag of one. Off where the row must match the desktop sidebar's row
+   * for the same task, which draws only a counted number.
+   */
+  readonly needsYouFlag: boolean;
+}): ReactNode {
+  const agents = useSideTabLiveAgents(props.epicId);
+  const indicator = useSurfaceNotificationIndicatorState(
+    { epicId: props.epicId },
+    null,
+  );
+  const reading = useTaskNeedsYouReading(props.epicId, indicator);
+  const needsYou =
+    reading !== null && (reading.counted || props.needsYouFlag)
+      ? reading
+      : null;
+  return (
+    <TaskFailedRead
+      taskId={props.epicId}
+      fallback={hasUnreadNonTerminalFailure(indicator)}
+    >
+      {historyRowMarksFor(agents, needsYou)}
+    </TaskFailedRead>
+  );
+}
+
+function historyRowMarksFor(
+  agents: SideTabLiveAgents,
+  needsYou: NeedsYouReading | null,
+): (failed: TaskFailures | null) => ReactNode {
+  const live = agents.turn + agents.background > 0;
+  return (failed) =>
+    live || needsYou !== null || failed !== null ? (
+      <span
+        data-testid="epics-list-row-marks"
+        className="flex shrink-0 items-center gap-1.5"
+      >
+        {live ? (
+          <SideTabMeter agents={agents} attention={null} size="row" />
+        ) : null}
+        <TaskCountPings
+          needsYou={needsYou}
+          failed={failed}
+          testIdPrefix="epics-list-row"
+        />
+      </span>
+    ) : null;
 }
 
 export function EpicsListLoading(): ReactNode {

@@ -3,6 +3,7 @@ import { OrganizationMetadata } from "@/components/organization/organization-met
 import {
   memo,
   useCallback,
+  useId,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -20,7 +21,12 @@ import {
   canEditHistoryItemTitle,
   type HistoryItem,
 } from "@/components/home/data/home-page.data";
-import { HistoryRowLeadingIcon } from "@/components/epics/epics-list-shared";
+import {
+  HistoryRowLeadingBadges,
+  HistoryRowMarks,
+} from "@/components/epics/epics-list-shared";
+import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
+import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
 import {
   historyRowProvenance,
   historyRowProvenanceLabel,
@@ -118,6 +124,10 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
   } = props;
 
   const displayTitle = historyItemDisplayTitle(item);
+  const unreadDescriptionId = useId();
+  const marksDescriptionId = useId();
+  // What the row's controls are described by: its unread state and its marks.
+  const describedBy = `${unreadDescriptionId} ${marksDescriptionId}`;
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
@@ -273,6 +283,7 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
           displayTitle={displayTitle}
           isChecked={isRowSelected}
           canDelete={canDelete}
+          describedBy={describedBy}
           onToggle={handleToggleSelection}
         />
       ) : null}
@@ -313,12 +324,13 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
             selectionMode={selectionMode}
             isRenaming={isRenaming}
             isDeleting={isDeleteInFlight}
+            describedBy={describedBy}
             onActivate={handleActivate}
           />
           {/* Text stays inert so row activation has one path. Organization
               controls sit above that overlay and receive their own taps. */}
-          <span className="pointer-events-none flex shrink-0 items-center">
-            <HistoryRowLeadingIcon item={item} />
+          <span className="pointer-events-none flex shrink-0 items-center empty:hidden">
+            <HistoryRowLeadingBadges item={item} />
           </span>
           <RowTitleBlock
             item={item}
@@ -330,6 +342,8 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
             provenance={historyRowProvenance(item)}
             isRenaming={isRenaming}
             renameInputProps={renameInputProps}
+            unreadDescriptionId={unreadDescriptionId}
+            marksDescriptionId={marksDescriptionId}
           />
           <MobileRowTrailing
             item={item}
@@ -423,7 +437,11 @@ function RowTitleBlock(props: {
   readonly provenance: HistoryRowProvenance | null;
   readonly isRenaming: boolean;
   readonly renameInputProps: InlineRenameInputProps;
+  readonly unreadDescriptionId: string;
+  readonly marksDescriptionId: string;
 }): ReactNode {
+  const isTask = props.item.taskType === "epic";
+  const unread = useUnreadReply({ epicId: props.item.epicId }, null) && isTask;
   if (props.isRenaming) {
     return (
       <input
@@ -448,8 +466,26 @@ function RowTitleBlock(props: {
             aria-label="Pinned"
           />
         ) : null}
-        <span className="truncate font-medium text-foreground">
+        <span
+          className={cn(
+            "truncate text-foreground",
+            unread && UNREAD_NAME_CLASS,
+          )}
+        >
           {props.displayTitle}
+        </span>
+        {unread ? (
+          <span id={props.unreadDescriptionId} hidden>
+            Unread
+          </span>
+        ) : null}
+        <span
+          id={props.marksDescriptionId}
+          className="flex shrink-0 items-center empty:hidden"
+        >
+          {isTask ? (
+            <HistoryRowMarks epicId={props.item.epicId} needsYouFlag />
+          ) : null}
         </span>
       </span>
       {/* The timestamp is the part that may truncate; the provenance label
@@ -497,6 +533,8 @@ function RowActivationOverlay(props: {
   readonly selectionMode: boolean;
   readonly isRenaming: boolean;
   readonly isDeleting: boolean;
+  /** The row's unread state and marks, which sit apart from this overlay. */
+  readonly describedBy: string;
   readonly onActivate: (event: ReactMouseEvent<HTMLElement>) => void;
 }): ReactNode {
   // An inline rename puts a real text field where the title was; an overlay
@@ -509,6 +547,7 @@ function RowActivationOverlay(props: {
       <button
         type="button"
         aria-label={`Toggle selection for ${props.displayTitle}`}
+        aria-describedby={props.describedBy}
         className={overlayClassName}
         onClick={props.onActivate}
       />
@@ -529,6 +568,7 @@ function RowActivationOverlay(props: {
       }}
       onClick={props.onActivate}
       aria-label={`Open task ${props.displayTitle}`}
+      aria-describedby={props.describedBy}
       {...historyRowDeletingLinkProps(props.isDeleting)}
       className={overlayClassName}
     />
@@ -547,6 +587,8 @@ function RowSelectionCheckbox(props: {
   readonly displayTitle: string;
   readonly isChecked: boolean;
   readonly canDelete: boolean;
+  /** The row's unread state and marks, which sit apart from this control. */
+  readonly describedBy: string;
   readonly onToggle: (event: ReactMouseEvent<HTMLElement>) => void;
 }): ReactNode {
   return (
@@ -556,6 +598,7 @@ function RowSelectionCheckbox(props: {
       aria-checked={props.isChecked}
       aria-disabled={!props.canDelete}
       aria-label={`Select ${props.displayTitle}`}
+      aria-describedby={props.describedBy}
       data-testid="epics-list-row-select"
       className={cn(
         "flex size-11 shrink-0 self-center items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50",

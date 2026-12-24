@@ -130,6 +130,9 @@ import type { HistoryScope } from "@/lib/history-scope";
 import { useHistoryListKeyboardNav } from "@/components/epics/use-history-list-keyboard-nav";
 import { onMiddleClick } from "@/lib/dom/on-middle-click";
 import { NotificationIndicatorsProvider } from "@/components/notifications/notification-indicators-provider";
+import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
+import { TaskNeedsYouCountsScope } from "@/components/layout/tabs/side-strip/task-needs-you-counts-scope";
+import { TaskListChatIndicatorScope } from "@/components/layout/tabs/side-strip/task-summary-bots";
 import {
   useHistoryQuery,
   type HistoryFacets,
@@ -262,6 +265,27 @@ interface EpicsListPanelBodyProps {
   readonly historyNowMs: number | null;
   readonly historySearch: HistorySearchController;
   readonly autoFocusSearch: boolean;
+}
+
+/**
+ * What the rows' state marks read, as the sidebar's task list provides them:
+ * the listed tasks' indicators, their open chats' indicators for the failed
+ * pill, and the needs-you counts, counted once for the whole list.
+ */
+function HistoryIndicatorScopes(props: {
+  readonly indicators: SurfaceNotificationIndicators;
+  readonly epicIds: readonly string[];
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <NotificationIndicatorsProvider indicators={props.indicators}>
+      <TaskListChatIndicatorScope epicIds={props.epicIds}>
+        <TaskNeedsYouCountsScope epicIds={props.epicIds}>
+          {props.children}
+        </TaskNeedsYouCountsScope>
+      </TaskListChatIndicatorScope>
+    </NotificationIndicatorsProvider>
+  );
 }
 
 /** History and destination-picker task list. */
@@ -1306,7 +1330,10 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
         )}
       >
         <HistoryTitleRenameContext.Provider value={historyRenameRoute}>
-          <NotificationIndicatorsProvider indicators={notificationIndicators}>
+          <HistoryIndicatorScopes
+            indicators={notificationIndicators}
+            epicIds={indicatorEpicIds}
+          >
             <HistoryListBody
               sort={sort}
               isCountPending={isCountPending}
@@ -1375,7 +1402,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
               messageHits={messageHits}
               onRefresh={refreshHistory}
             />
-          </NotificationIndicatorsProvider>
+          </HistoryIndicatorScopes>
         </HistoryTitleRenameContext.Provider>
       </section>
       <DeleteTasksDialog
@@ -2264,6 +2291,7 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
   return (
     <HistoryTaskRow
       item={item}
+      presentation="attention-marks"
       timeLabel={historyRowTimeLabel(item, sort)}
       selectionMode={selectionMode}
       selectionDisabled={selectionDisabled}
