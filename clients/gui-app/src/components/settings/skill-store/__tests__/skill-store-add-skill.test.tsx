@@ -144,6 +144,9 @@ describe("Add skill dialog", () => {
       environmentRow(ACME_PLACE),
       botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
     ];
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+    });
     shell.onWrite = () => answered({ outcome: "live", skillId: "skill-bot-1" });
     mountSkillsPageInApp(shell, "admin");
     const user = userEvent.setup();
