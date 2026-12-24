@@ -5,6 +5,7 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
+import type { TiptapEditorHTMLElement } from "@tiptap/core";
 import {
   boxOf,
   centreOf,
@@ -309,19 +310,45 @@ test("keys pressed while passing through a task land in the one the person ends 
 });
 
 /**
- * The browser moves the caret at the key and tells the editor afterwards. No
- * person leaves within the same frame, a test does.
+ * Waits until the editor of the task's box itself has `selected`, behind the
+ * text `before`. The browser moves the caret at the key and tells the editor
+ * afterwards. No person leaves in between, a test does.
  */
-const CARET_KNOWN_FRAMES = 2;
+async function expectEditorSelection(
+  task: Task,
+  before: string,
+  selected: string,
+): Promise<void> {
+  await expect
+    .poll(() =>
+      task.box.evaluate((box: TiptapEditorHTMLElement) => {
+        const state = box.editor?.state;
+        if (state === undefined) return null;
+        const { from, to } = state.selection;
+        return {
+          before: state.doc.textBetween(0, from),
+          selected: state.doc.textBetween(from, to),
+        };
+      }),
+    )
+    .toEqual({ before, selected });
+}
 
-/** Leaves the task and comes back, `text` in its box and part of it selected. */
-async function leaveWithSelection(text: string, select: number): Promise<void> {
+/** Leaves the task and comes back, `selected` + `rest` in its box and `selected` selected. */
+async function leaveWithSelection(
+  selected: string,
+  rest: string,
+): Promise<void> {
+  // For 200 ms after a box got the focus with no click, the editor takes a
+  // caret at its start for the browser's own reset and undoes it
+  // (prosemirror-view, `DOMObserver.flush`). Home would then do nothing.
+  await first.box.click();
   await page.keyboard.press("ControlOrMeta+A");
-  await page.keyboard.type(text);
+  await page.keyboard.type(selected + rest);
   await page.keyboard.press("Home");
-  for (let i = 0; i < select; i += 1)
+  for (let i = 0; i < selected.length; i += 1)
     await page.keyboard.press("Shift+ArrowRight");
-  await nextFrames(page, CARET_KNOWN_FRAMES);
+  await expectEditorSelection(first, "", selected);
   await show(second);
   await show(first);
 }
@@ -329,13 +356,13 @@ async function leaveWithSelection(text: string, select: number): Promise<void> {
 test("a task shown again has its selection and its caret where they were", async () => {
   // The app puts the caret at the end the first time it gives a box the focus
   // itself. This is about every return after that one.
-  await leaveWithSelection("the first return", 3);
-  await leaveWithSelection("one two three", 3);
+  await leaveWithSelection("the", " first return");
+  await leaveWithSelection("one", " two three");
   await page.keyboard.type("X");
   await expect(first.box).toHaveText("X two three");
 
   for (let i = 0; i < 4; i += 1) await page.keyboard.press("ArrowRight");
-  await nextFrames(page, CARET_KNOWN_FRAMES);
+  await expectEditorSelection(first, "X two", "");
   await show(second);
   await show(first);
   await page.keyboard.type("Y");
@@ -347,7 +374,7 @@ test("undo in a task shown again takes back that task's last typing and no other
   // The editor makes one step of changes that touch and follow each other
   // closely. Away from the text before it, the X is a step of its own.
   await page.keyboard.press("Home");
-  await nextFrames(page, CARET_KNOWN_FRAMES);
+  await expectEditorSelection(first, "", "");
   await page.keyboard.type("X");
   await expect(first.box).toHaveText("Xone two three");
   await show(second);
