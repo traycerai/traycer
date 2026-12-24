@@ -54,21 +54,31 @@ function mountEditor(): FixtureCanvasStore {
   return store;
 }
 
-/** Selects a note, so its bar shows, and presses one of the bar's swatches. */
-function pickColour(id: string, swatch: string): void {
+/** Selects a note, so its bar shows. */
+function select(id: string): Element {
   const node = document.querySelector(
     `.react-flow__node[data-id="note:${id}"]`,
   );
   if (node === null) throw new Error(`no note ${id} on the canvas`);
   fireEvent.click(node);
+  return node;
+}
+
+/** Selects a note and presses one of its bar's swatches. */
+function pickColour(id: string, swatch: string): void {
+  select(id);
   fireEvent.click(screen.getByRole("button", { name: swatch }));
+}
+
+function pressCanvasKey(code: string): void {
+  fireEvent.keyDown(screen.getByRole("application", { name: "Canvas" }), {
+    code,
+  });
 }
 
 /** Takes a tool up and drags with it, without letting go. */
 function startStroke(tool: DrawingTool): HTMLElement {
-  fireEvent.keyDown(screen.getByRole("application", { name: "Canvas" }), {
-    code: TOOL_KEYS[tool],
-  });
+  pressCanvasKey(TOOL_KEYS[tool]);
   const layer = screen.getByLabelText(`Draw ${tool}`);
   fireEvent.pointerDown(layer, FROM);
   fireEvent.pointerMove(layer, TO);
@@ -142,6 +152,37 @@ describe("the colour a new drawing starts in", () => {
     pickColour("mark", "Drawing colour: Default");
 
     expect(draw(store, "rect").color).toBe("var(--foreground)");
+  });
+
+  it("is not taken from a press on a mark that is already gone", () => {
+    const store = mountEditor();
+    select("mark");
+    const red = screen.getByRole("button", { name: "Drawing colour: Red" });
+    // The mark is removed as the press arrives: this listener runs ahead of
+    // the bar's own, with the bar not yet drawn again.
+    red.addEventListener("click", () => store.removeNotes(["mark"]));
+
+    fireEvent.click(red);
+
+    expect(store.getSnapshot().layout.notes).not.toHaveProperty("mark");
+    expect(draw(store, "rect").color).toBeUndefined();
+  });
+});
+
+describe("the bar of a selected drawing", () => {
+  it("is down while a drawing tool is armed, whose layer lies over it", () => {
+    mountEditor();
+    const node = select("mark");
+    const bar = (): HTMLElement | null =>
+      screen.queryByRole("toolbar", { name: "Drawing formatting" });
+    expect(bar()).not.toBeNull();
+
+    pressCanvasKey(TOOL_KEYS.rect);
+    expect(node.classList).toContain("selected");
+    expect(bar()).toBeNull();
+
+    pressCanvasKey("KeyV");
+    expect(bar()).not.toBeNull();
   });
 });
 

@@ -152,7 +152,8 @@ describe("CanvasNoteToolbar colour", () => {
   ] as const)(
     "labels a %s's swatches %s and writes only the colour",
     (type, role, defaultColor) => {
-      const updateNote = mountToolbar({ type });
+      // A colour of its own that is neither, so both swatches are to be had.
+      const updateNote = mountToolbar({ type, color: "#123456" });
       fireEvent.click(screen.getByRole("button", { name: `${role}: Blue` }));
       fireEvent.click(screen.getByRole("button", { name: /Default$/ }));
       expect(updateNote).toHaveBeenCalledTimes(2);
@@ -161,6 +162,31 @@ describe("CanvasNoteToolbar colour", () => {
       expect(Object.keys(blue[1])).toEqual(["color"]);
       expect(blue[1].color).not.toBe(defaultColor);
       expect(reset).toEqual([NOTE_ID, { color: defaultColor }]);
+    },
+  );
+
+  // Writing it again would change nothing to see and still leave an Undo step.
+  it.each([
+    {
+      item: "a fresh mark",
+      note: { type: "rect" },
+      swatch: "Drawing colour: Default",
+    },
+    {
+      item: "a red line",
+      note: { type: "line", color: "#e45454" },
+      swatch: "Drawing colour: Red",
+    },
+  ] as const)(
+    "writes nothing for the swatch $item already has",
+    ({ note, swatch }) => {
+      const updateNote = mountToolbar(note);
+      const pressed = screen.getByRole("button", { name: swatch });
+      expect(pressed.getAttribute("aria-pressed")).toBe("true");
+
+      fireEvent.click(pressed);
+
+      expect(updateNote).not.toHaveBeenCalled();
     },
   );
 });
