@@ -6,12 +6,28 @@ import {
 import { needsYouAsk } from "@/components/task-bots/task-panel/task-thread-state";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
-import { useEpicAgentActivity } from "@/stores/agent-activity-store";
+import {
+  useEpicAgentActivity,
+  useEpicAgentRunStarts,
+} from "@/stores/agent-activity-store";
 
 export interface AgentStatus {
   /** The chat that waits for the person, and what it asks of them. */
   readonly needsYou: { readonly chatId: string; readonly ask: string } | null;
   readonly working: boolean;
+  /** The earliest start among its runs; `null` until a computer says. */
+  readonly workingSince: number | null;
+}
+
+const NOTHING_TO_SAY: AgentStatus = {
+  needsYou: null,
+  working: false,
+  workingSince: null,
+};
+
+function earliest(a: number | null, b: number | null): number | null {
+  if (a === null || b === null) return a ?? b;
+  return Math.min(a, b);
 }
 
 /**
@@ -26,6 +42,7 @@ export function useAgentStatuses(
   const chats = useOpenTaskChatRows();
   const reasons = useTaskNeedsYou(epicId, chats);
   const { working } = useEpicAgentActivity(epicId);
+  const starts = useEpicAgentRunStarts(epicId);
   const canAnswer = isEditableRole(useEpicPermissionRole());
   return useMemo(() => {
     const listed = new Set(agentIds);
@@ -41,21 +58,30 @@ export function useAgentStatuses(
       return null;
     };
     const statuses = new Map<string, AgentStatus>();
-    const add = (chatId: string, change: Partial<AgentStatus>): void => {
+    const update = (
+      chatId: string,
+      change: (current: AgentStatus) => AgentStatus,
+    ): void => {
       const agentId = rowOf(chatId);
       if (agentId === null) return;
-      const current = statuses.get(agentId) ?? {
-        needsYou: null,
-        working: false,
-      };
-      statuses.set(agentId, { ...current, ...change });
+      statuses.set(agentId, change(statuses.get(agentId) ?? NOTHING_TO_SAY));
     };
-    for (const chatId of working) add(chatId, { working: true });
+    for (const chatId of working) {
+      const startedAt = starts.get(chatId) ?? null;
+      update(chatId, (current) => ({
+        ...current,
+        working: true,
+        workingSince: earliest(current.workingSince, startedAt),
+      }));
+    }
     if (canAnswer) {
       for (const [chatId, reason] of reasons) {
-        add(chatId, { needsYou: { chatId, ask: needsYouAsk(reason) } });
+        update(chatId, (current) => ({
+          ...current,
+          needsYou: { chatId, ask: needsYouAsk(reason) },
+        }));
       }
     }
     return statuses;
-  }, [agentIds, canAnswer, chats, reasons, working]);
+  }, [agentIds, canAnswer, chats, reasons, starts, working]);
 }
