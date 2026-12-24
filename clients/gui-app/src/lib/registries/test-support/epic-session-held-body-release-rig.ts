@@ -1244,6 +1244,7 @@ export async function openReleaseRig(
     computerRef.taken = 0;
     computerRef.answers = true;
     computerRef.position = seed.position;
+    await seed.beforeSeed?.({ lane: next.lane, guid: next.guid });
     await act(async () => {
       sendDoc(next.lane, next.guid, doc, {
         position: seed.position,
