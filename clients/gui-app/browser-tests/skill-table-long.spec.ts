@@ -6,8 +6,8 @@ import { boxOf, fixture } from "./support/fixtures.ts";
 // drawn. The `skill-table-long` fixture mounts the real `SkillListTab` over
 // `skill-000` to `skill-299`, in that order.
 
-/** The heads, what a screen and a screen each way hold, and a block of 40 rows that reaches over at each end. */
-const MOST_ROWS_DRAWN = 121;
+/** Three blocks of rows and the heads: what a screen and a screen each way hold. */
+const MOST_ROWS_DRAWN = 81;
 
 function skillName(index: number): string {
   return `skill-${String(index).padStart(3, "0")}`;
@@ -91,3 +91,34 @@ test("goes on with PageDown after the focused row has left the screen", async ({
   await expect(first).toBeFocused();
   await expect(first).not.toBeInViewport();
 });
+
+for (const { reader, focuses } of [
+  { reader: "with nothing focused", focuses: false },
+  { reader: "with the keyboard on it", focuses: true },
+]) {
+  test(`keeps a row in its place as skills come in above it, ${reader}`, async ({
+    page,
+  }) => {
+    const { table, pane } = await openTable(page, "");
+    await pane.evaluate((element) => {
+      element.scrollTop = 5400;
+    });
+    // One of the last rows of a block of 25: three more rows above it would
+    // push it into the next block, were the blocks counted from the top.
+    const row = table.getByRole("button", { name: /^skill-123/ });
+    await row.evaluate((element) => element.scrollIntoView());
+    if (focuses) await row.focus();
+    const before = await boxOf(row);
+
+    // Pressed by script, because a click would take the focus.
+    await page
+      .getByRole("button", { name: "Add three skills" })
+      .evaluate((button: HTMLButtonElement) => button.click());
+
+    await expect(table).toHaveAttribute("aria-rowcount", "304");
+    await expect
+      .poll(async () => (await boxOf(row)).y)
+      .toBeCloseTo(before.y, 0);
+    if (focuses) await expect(row).toBeFocused();
+  });
+}

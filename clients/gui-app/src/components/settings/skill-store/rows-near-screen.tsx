@@ -3,13 +3,11 @@ import {
   useRef,
   useState,
   type Dispatch,
-  type ReactElement,
+  type ReactNode,
   type SetStateAction,
 } from "react";
 
-/** How few and how many rows a block has; in between, a row's key ends it. */
-const FEWEST_ROWS = 15;
-const MOST_ROWS = 40;
+const ROWS_IN_BLOCK = 25;
 
 /** What a row measures, and the list's width it does so at. */
 interface RowHeight {
@@ -28,21 +26,26 @@ const NOT_MEASURED: RowHeight = { px: 46, width: 0 };
  * offset: a heading would no longer stay in view over its rows by itself.
  */
 export function RowsNearScreen(props: {
-  /** Each with a key of its own. */
-  readonly rows: readonly ReactElement[];
+  readonly rows: readonly ReactNode[];
   /** The index of a row to draw wherever it is; -1 for none. */
   readonly always: number;
-}): ReactElement[] {
+}): ReactNode {
   const { rows, always } = props;
   const [listHeight, setListHeight] = useState(NOT_MEASURED);
-  const starts = blockStarts(rows);
-  return starts.map((start, position) => {
-    const block = rows.slice(start, starts[position + 1]);
+  // Counted from the end, because rows come in on top: those below stay in
+  // their blocks. Counted from the top, each new row would push the last one of
+  // every block into the next, which makes it anew: the keyboard on it is lost,
+  // and the list moves under the reader.
+  const blocks = Math.ceil(rows.length / ROWS_IN_BLOCK);
+  return Array.from({ length: blocks }, (_, position) => {
+    const blocksBelow = blocks - position - 1;
+    const end = rows.length - blocksBelow * ROWS_IN_BLOCK;
+    const start = Math.max(0, end - ROWS_IN_BLOCK);
     return (
       <RowBlock
-        key={start === 0 ? "first" : rows[start].key}
-        rows={block}
-        always={always >= start && always < start + block.length}
+        key={blocksBelow}
+        rows={rows.slice(start, end)}
+        always={always >= start && always < end}
         listHeight={listHeight}
         onListHeight={setListHeight}
       />
@@ -50,37 +53,13 @@ export function RowsNearScreen(props: {
   });
 }
 
-/**
- * Where the blocks begin: at rows picked by their own keys. Counted off by
- * position, a row that comes in would push every later one along, and a row
- * that lands in another block is made anew: it loses the keyboard, and the
- * browser the place to hold for the reader.
- */
-function blockStarts(rows: readonly ReactElement[]): readonly number[] {
-  const starts: number[] = [];
-  rows.forEach((row, index) => {
-    const size = index - (starts.at(-1) ?? -MOST_ROWS);
-    if (size >= MOST_ROWS || (size >= FEWEST_ROWS && isPicked(row)))
-      starts.push(index);
-  });
-  return starts;
-}
-
-/** One row in sixteen, always the same ones. */
-function isPicked(row: ReactElement): boolean {
-  let hash = 0;
-  for (const letter of row.key ?? "")
-    hash = (hash * 31 + letter.charCodeAt(0)) % 1_000_003;
-  return hash % 16 === 0;
-}
-
 function RowBlock(props: {
-  readonly rows: readonly ReactElement[];
+  readonly rows: readonly ReactNode[];
   readonly always: boolean;
   /** What a row of this list measures, for a block that was not drawn at this width. */
   readonly listHeight: RowHeight;
   readonly onListHeight: Dispatch<SetStateAction<RowHeight>>;
-}): ReactElement {
+}): ReactNode {
   const { rows, listHeight, onListHeight } = props;
   const box = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);

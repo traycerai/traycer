@@ -96,37 +96,22 @@ describe("a long table's rows", () => {
     expect(box.style.height).toBe("");
   });
 
-  it("stand in blocks of 15 to 40", () => {
-    const { container } = render(
-      <RowsNearScreen always={-1} rows={rowsNamed(SKILLS)} />,
-    );
-
-    const sizes = [...container.children].map((box) => box.childElementCount);
-    // The last block has what is left.
-    for (const size of sizes.slice(0, -1)) {
-      expect(size).toBeGreaterThanOrEqual(15);
-      expect(size).toBeLessThanOrEqual(40);
-    }
-  });
-
   it("stay the same elements when others come in above them, so that neither the keyboard nor the reader loses the place", () => {
     const { rerender } = render(
       <RowsNearScreen always={-1} rows={rowsNamed(SKILLS)} />,
     );
-    const last = screen.getByRole("button", { name: "skill-119" });
-    const reading = screen.getByRole("button", { name: "skill-60" });
-    act(() => reading.focus());
+    const before = drawn();
+    act(() => before[60].focus());
+    const added = Array.from({ length: 8 }, (_, index) => `new-${index}`);
 
     rerender(
-      <RowsNearScreen
-        always={-1}
-        rows={rowsNamed(["new-a", "new-b", "new-c", ...SKILLS])}
-      />,
+      <RowsNearScreen always={-1} rows={rowsNamed([...added, ...SKILLS])} />,
     );
 
-    expect(screen.getByRole("button", { name: "skill-60" })).toBe(reading);
-    expect(document.activeElement).toBe(reading);
-    expect(screen.getByRole("button", { name: "skill-119" })).toBe(last);
+    const after = drawn().slice(added.length);
+    expect(after).toHaveLength(before.length);
+    expect(after.filter((row, index) => row !== before[index])).toEqual([]);
+    expect(document.activeElement).toBe(before[60]);
   });
 
   it("take the height of the rows drawn first at the list's width, where they were never drawn", () => {
