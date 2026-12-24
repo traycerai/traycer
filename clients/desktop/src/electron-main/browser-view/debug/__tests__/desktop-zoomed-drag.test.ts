@@ -1249,10 +1249,24 @@ describe("what may want the drag", () => {
       },
     },
     {
-      what: "a list with room sideways only, under a slanted finger",
-      way: { x: -20, y: -30 },
+      what: "a list with room sideways only, under a finger that goes nearly as far sideways as up",
+      way: { x: -25, y: -30 },
       arrange: (page: DragPage) => {
         page.under = sideways("");
+      },
+    },
+    {
+      what: "a list with room sideways that its own `touch-action: pan-y` locks, under the same finger",
+      way: { x: -25, y: -30 },
+      arrange: (page: DragPage) => {
+        page.under = sideways("touch-action: pan-y");
+      },
+    },
+    {
+      what: "a box with `touch-action: pan-y`, under a finger that goes farther sideways than up",
+      way: { x: -30, y: -20 },
+      arrange: (page: DragPage) => {
+        page.under = within("touch-action: pan-y");
       },
     },
     {
@@ -1351,10 +1365,19 @@ describe("what may want the drag", () => {
       },
     },
     {
-      what: "a list with room sideways only, under a finger nearly upright",
-      way: { x: -5, y: -30 },
+      what: "a list with room sideways only, under a finger that goes much farther up than sideways",
+      way: { x: -20, y: -30 },
       arrange: (page: DragPage) => {
         page.under = sideways("");
+      },
+    },
+    {
+      what: "a scrolling box in one with `touch-action: pan-x`",
+      way: UP,
+      arrange: (page: DragPage) => {
+        const box = within("touch-action: pan-x");
+        box.setAttribute("style", "overflow-x: auto; overflow-y: auto");
+        page.under = child(box);
       },
     },
     {
@@ -1397,6 +1420,122 @@ describe("what may want the drag", () => {
 
       await expect(ownerOfDrag(page, UP)).resolves.toBe(row.owner);
       stub.mockRestore();
+    },
+  );
+
+  /** Something under the finger in a box that lets it pan upright only. */
+  const inLocked = (arrange: (box: Element) => Element) =>
+    arrange(within("touch-action: pan-y"));
+
+  it.each([
+    {
+      on: "a box with `touch-action: pan-y`",
+      x: -20,
+      y: -30,
+      moved: ["y"],
+      arrange: () => within("touch-action: pan-y"),
+    },
+    {
+      on: "a box with `touch-action: pan-x`",
+      x: -30,
+      y: -20,
+      moved: ["x"],
+      arrange: () => within("touch-action: pan-x"),
+    },
+    {
+      on: "plain text",
+      x: -20,
+      y: -30,
+      moved: ["x", "y"],
+      arrange: () => within(""),
+    },
+    {
+      on: "a box that refuses one of the two ways sideways",
+      x: -20,
+      y: -30,
+      moved: ["x", "y"],
+      arrange: () => within("touch-action: pan-y pan-left"),
+    },
+    {
+      on: "two boxes that refuse one way sideways each",
+      x: -20,
+      y: -30,
+      moved: ["y"],
+      arrange: () => {
+        const box = within("touch-action: pan-y pan-left");
+        box.setAttribute("style", "touch-action: pan-y pan-right");
+        return child(box);
+      },
+    },
+    {
+      on: "a box that hides what is too much, in one with `touch-action: pan-y`",
+      x: -20,
+      y: -30,
+      moved: ["y"],
+      arrange: () =>
+        inLocked((box) => {
+          box.setAttribute("style", "overflow-x: hidden; overflow-y: hidden");
+          return child(box);
+        }),
+    },
+    {
+      on: "a scrolling box in one with `touch-action: pan-y`",
+      x: -20,
+      y: -30,
+      moved: ["x", "y"],
+      arrange: () =>
+        inLocked((box) => {
+          box.setAttribute("style", "overflow-x: auto; overflow-y: auto");
+          return child(box);
+        }),
+    },
+    {
+      on: "a frame whose page hides what is too much, in a box with `touch-action: pan-y`",
+      x: -20,
+      y: -30,
+      moved: ["x", "y"],
+      arrange: () =>
+        inLocked((box) => {
+          const { body, documentElement } = embed(box).page;
+          documentElement.setAttribute(
+            "style",
+            "overflow-x: hidden; overflow-y: hidden",
+          );
+          return child(body);
+        }),
+    },
+    {
+      on: "a frame of another process in a box with `touch-action: pan-y`",
+      x: -20,
+      y: -30,
+      moved: ["x", "y"],
+      arrange: (page: DragPage) =>
+        inLocked((box) => child(otherProcess(page, box).page.body)),
+    },
+  ])(
+    "moves the page along $moved only under a slanted finger on $on, and glides so too",
+    async ({ arrange, x, y, moved }) => {
+      const page = new DragPage();
+      page.under = arrange(page);
+      const wheeled = () => ({
+        x: page.wheels.some((wheel) => wheel.deltaX !== 0),
+        y: page.wheels.some((wheel) => wheel.deltaY !== 0),
+      });
+      const expected = { x: moved.includes("x"), y: moved.includes("y") };
+
+      await page.start(300);
+      for (const step of [1, 2, 3]) {
+        await vi.advanceTimersByTimeAsync(16);
+        await page.step("touchMove", [
+          { x: 100 + x * step, y: 300 + y * step },
+        ]);
+      }
+      expect(wheeled()).toEqual(expected);
+
+      page.wheels.length = 0;
+      await page.lift();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(wheeled()).toEqual(expected);
     },
   );
 

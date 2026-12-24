@@ -2719,7 +2719,7 @@ describe("one finger dragging a zoomed page a phone holds", () => {
     // One answer for both scripts: the list of hosts, and whose the drag is.
     debug.responses.set("Runtime.callFunctionOn", {
       result: {
-        value: { verdict: "top", isOnSlider: false },
+        value: { verdict: "top", isOnSlider: false, locked: null },
         objectId: "hosts",
       },
     });
