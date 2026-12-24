@@ -528,11 +528,7 @@ async function stopForRestartService(
       ...(stopped === "stopped" ? { cooperativeExit: true } : {}),
     };
   }
-  if (
-    !force &&
-    (await tryCooperativeServiceStop(label.environment, "restart", null))
-  ) {
-    await waitForCooperativeUnitExit(label, run);
+  if (!force && (await stopRunForCooperativeRestart(label, run))) {
     return { forcedRecycle: false };
   }
   const graces = restartStopGraces();
@@ -1142,12 +1138,80 @@ export async function linuxServiceIsStartable(
   );
 }
 
-async function waitForCooperativeUnitExit(
+type UnitRunState = {
+  readonly activeState: string;
+  readonly subState: string;
+  /** Empty when the unit has no current run. */
+  readonly invocationId: string;
+};
+
+/** The unit's state and current run in one read; `null` when systemctl could not answer. */
+async function readUnitRunState(
   label: ServiceLabel,
   run: ProcessRunner,
-): Promise<void> {
-  // systemctl start can return while the old supervisor is still exiting if
-  // there was no stop job. Wait for the unit instead of recycling it.
+  timeoutMs: number,
+): Promise<UnitRunState | null> {
+  let result: RunResult;
+  try {
+    result = await run(
+      "systemctl",
+      [
+        "--user",
+        "show",
+        "--property=ActiveState,SubState,InvocationID",
+        unitName(label),
+      ],
+      { env: undefined, cwd: undefined, timeoutMs, tolerateNonZeroExit: true },
+    );
+  } catch (cause) {
+    if (isServiceMutationAuthorityError(cause)) throw cause;
+    return null;
+  }
+  if (result.exitCode !== 0) return null;
+  const values = new Map<string, string>();
+  for (const line of result.stdout.split("\n")) {
+    const separator = line.indexOf("=");
+    if (separator > 0) {
+      values.set(line.slice(0, separator), line.slice(separator + 1).trim());
+    }
+  }
+  const activeState = values.get("ActiveState");
+  const subState = values.get("SubState");
+  const invocationId = values.get("InvocationID");
+  if (
+    activeState === undefined ||
+    subState === undefined ||
+    invocationId === undefined
+  ) {
+    return null;
+  }
+  return { activeState, subState, invocationId };
+}
+
+/**
+ * Asks the running host to stop for a restart and waits until that run of the
+ * unit has ended. `false` when the host could not be asked; a run that does
+ * not end throws.
+ *
+ * The host stopping for a restart leaves its supervisor to exit 77, and under
+ * `Restart=on-failure` systemd starts the next run itself: the unit goes from
+ * `active` to `activating` (`auto-restart`, on newer systemd briefly
+ * `auto-restart-queued`) and back to `active`, and is `inactive` only when an
+ * update's record refuses that next run. So a relaunch already under way also
+ * counts as the end: either of those states, or a run whose id differs from
+ * the one read before the stop was asked (compared only when both are known).
+ * The caller's start then joins the waiting relaunch, which still runs out
+ * `RestartSec`, or finds the unit running.
+ */
+async function stopRunForCooperativeRestart(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<boolean> {
+  const asked = await readUnitRunState(label, run, SYSTEMCTL_CALL_TIMEOUT_MS);
+  if (!(await tryCooperativeServiceStop(label.environment, "restart", null))) {
+    return false;
+  }
+  const askedInvocationId = asked?.invocationId ?? "";
   const deadline = performance.now() + SYSTEMCTL_JOB_TIMEOUT_MS;
   for (;;) {
     const remainingMs = Math.ceil(deadline - performance.now());
@@ -1160,7 +1224,18 @@ async function waitForCooperativeUnitExit(
         exitCode: 1,
       });
     }
-    if (!(await linuxServiceMayRespawn(label, run, remainingMs))) return;
+    const state = await readUnitRunState(label, run, remainingMs);
+    if (
+      state !== null &&
+      (state.activeState === "inactive" ||
+        state.activeState === "failed" ||
+        state.subState.startsWith("auto-restart") ||
+        (askedInvocationId !== "" &&
+          state.invocationId !== "" &&
+          state.invocationId !== askedInvocationId))
+    ) {
+      return true;
+    }
     await sleep(Math.min(FORCE_STOP_POLL_MS, remainingMs));
   }
 }
@@ -1269,11 +1344,7 @@ async function restartService(
   // cooperative stop take down a host no loaded unit would start again.
   await assertSystemdUserReachable(label, run, "restart");
   await refuseWhenUnitNotLoaded(label, "restart", run);
-  if (
-    cooperative &&
-    (await tryCooperativeServiceStop(label.environment, "restart", null))
-  ) {
-    await waitForCooperativeUnitExit(label, run);
+  if (cooperative && (await stopRunForCooperativeRestart(label, run))) {
     await startService(label, run);
     return;
   }

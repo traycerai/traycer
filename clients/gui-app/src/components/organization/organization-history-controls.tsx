@@ -1,15 +1,14 @@
 import { useId, type ReactNode } from "react";
 import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useOrganizationHistoryFacetsQuery } from "@/hooks/organization/use-organization-history-facets-query";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { MoreHorizontal, Tag } from "lucide-react";
 import {
   useOrganization,
-  organizationPreflight,
   type OrganizationContextValue,
 } from "@/hooks/organization/organization-context";
-import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
 import { negotiatedOrganizationHistorySupportsV14 } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
+import { withToggledLabelName } from "@/lib/history-filter-values";
 import type {
   HistorySearchPatch,
   HistorySearchState,
@@ -69,7 +68,7 @@ type OrganizationFilterProps = {
 };
 function LabelHistoryFilters(props: OrganizationFilterProps) {
   const { organization, search, onSearchChange } = props;
-  const { client, userId } = organization;
+  const { client } = organization;
   const historyVersion = useHostNegotiatedMethodVersion(
     client,
     "organization.history",
@@ -77,14 +76,7 @@ function LabelHistoryFilters(props: OrganizationFilterProps) {
   const supportsV14 = negotiatedOrganizationHistorySupportsV14(historyVersion);
   const disableAddingNewLabels =
     !supportsV14 && (search.taskKinds?.length ?? 0) > 0;
-  const facets = useHostQuery({
-    client,
-    method: "organization.history",
-    params: { ...LIST_CLOUD_TASKS_REQUEST, limit: 1, filters: null },
-    cacheKeyIdentity: [userId],
-    preflight: organizationPreflight(client, userId, "organization.history"),
-    options: { enabled: true, staleTime: 30_000 },
-  });
+  const facets = useOrganizationHistoryFacetsQuery(organization);
   const model = buildHistoryLabelFilterModel(
     search,
     facets.data?.organizationFacets?.labelNames ?? [],
@@ -113,9 +105,9 @@ function LabelHistoryFilters(props: OrganizationFilterProps) {
             systemLabels={model.systemLabels}
             selectedLabelKeys={model.selectedLabelKeys}
             disableUnselected={disableAddingNewLabels}
-            onToggleLabel={(key, name) =>
+            onToggleLabel={(name) =>
               onSearchChange({
-                labelNames: toggleLabelName(model.selectedLabels, key, name),
+                labelNames: withToggledLabelName(model.selectedLabels, name),
               })
             }
           />
@@ -128,9 +120,9 @@ function LabelHistoryFilters(props: OrganizationFilterProps) {
             labels={model.customLabels}
             selectedLabelKeys={model.selectedLabelKeys}
             disableUnselected={disableAddingNewLabels}
-            onToggleLabel={(key, name) =>
+            onToggleLabel={(name) =>
               onSearchChange({
-                labelNames: toggleLabelName(model.selectedLabels, key, name),
+                labelNames: withToggledLabelName(model.selectedLabels, name),
               })
             }
           />
@@ -145,15 +137,6 @@ function LabelHistoryFilters(props: OrganizationFilterProps) {
   );
 }
 type LabelEntry = readonly [key: string, name: string];
-function toggleLabelName(
-  selectedLabels: ReadonlyArray<string>,
-  key: string,
-  name: string,
-): ReadonlyArray<string> {
-  return selectedLabels.some((selected) => labelNameKey(selected) === key)
-    ? selectedLabels.filter((selected) => labelNameKey(selected) !== key)
-    : [...selectedLabels, name];
-}
 function buildHistoryLabelFilterModel(
   search: HistorySearchState,
   facetLabels: ReadonlyArray<string>,
@@ -215,7 +198,7 @@ function SystemLabelFilterGroup(props: {
   readonly systemLabels: ReadonlyArray<LabelEntry>;
   readonly selectedLabelKeys: ReadonlySet<string>;
   readonly disableUnselected: boolean;
-  readonly onToggleLabel: (key: string, name: string) => void;
+  readonly onToggleLabel: (name: string) => void;
 }): ReactNode {
   return (
     <LabelFilterGroup heading="System labels">
@@ -231,7 +214,7 @@ function SystemLabelFilterGroup(props: {
             trailing={<SystemLabelTag />}
             checked={checked}
             disabled={props.disableUnselected ? !checked : false}
-            onToggle={() => props.onToggleLabel(key, name)}
+            onToggle={() => props.onToggleLabel(name)}
           />
         );
       })}
@@ -242,7 +225,7 @@ function CustomLabelFilterGroup(props: {
   readonly labels: ReadonlyArray<LabelEntry>;
   readonly selectedLabelKeys: ReadonlySet<string>;
   readonly disableUnselected: boolean;
-  readonly onToggleLabel: (key: string, name: string) => void;
+  readonly onToggleLabel: (name: string) => void;
 }): ReactNode {
   return (
     <LabelFilterGroup heading="Your & shared labels">
@@ -258,7 +241,7 @@ function CustomLabelFilterGroup(props: {
             trailing={undefined}
             checked={checked}
             disabled={props.disableUnselected ? !checked : false}
-            onToggle={() => props.onToggleLabel(key, name)}
+            onToggle={() => props.onToggleLabel(name)}
           />
         );
       })}

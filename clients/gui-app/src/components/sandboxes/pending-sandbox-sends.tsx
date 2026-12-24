@@ -96,6 +96,7 @@ import {
   type SandboxSetupLineActions,
   type SandboxSetupLineFacts,
 } from "@/components/composer/sandbox-setup-line";
+import { KeptPicksAfterSend } from "@/components/sandboxes/kept-picks-after-send";
 import { RestedTaskMessageLine } from "@/components/sandboxes/rested-task-message-line";
 import { useTabOpeningSendIds } from "@/components/epic-canvas/hooks/use-tab-openings";
 import {
@@ -111,6 +112,7 @@ import {
   useOpeningSendStore,
   type OpeningChoice,
 } from "@/stores/sandboxes/opening-send-store";
+import { useKeptPicksStore } from "@/stores/composer/kept-picks-store";
 import {
   queueOwnerBlobClient,
   useEarlyImageUpload,
@@ -632,6 +634,7 @@ export function PendingSandboxSendsDriver(): ReactNode {
       {ids.map((id) => (
         <OwnedPendingSendDriver key={id} id={id} />
       ))}
+      <KeptPicksAfterSend />
     </>
   );
 }
@@ -3672,6 +3675,20 @@ function settlePendingMessage(input: {
   const outcome = pendingMessageOutcome(state, message);
   if (outcome === "accepted") {
     markSandboxDelivery(send.id, "answer");
+    // Before the receipt, which ends the hold: no moment reads as neither.
+    useKeptPicksStore.getState().messageSent(
+      {
+        userId: send.userId,
+        epicId: send.epicId,
+        chatId: dispatch.input.chatId,
+        hostId: dispatch.input.hostId,
+      },
+      {
+        messageId: message.messageId,
+        settings: dispatch.input.settings,
+        answeredOver: state.chat,
+      },
+    );
     const recorded = usePendingSandboxSendStore
       .getState()
       .markDelivered(send.id, dispatch.delivery);

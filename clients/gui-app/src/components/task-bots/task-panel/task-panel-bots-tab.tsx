@@ -1742,7 +1742,12 @@ function TaskBotRow(props: {
       menuRow.current?.querySelector<HTMLElement>("[data-row-menu-trigger]") ??
       null,
     holdAnchor,
-    openSkills: () => openSkills({ taskId: epicId, chatId: bot.chat.id }),
+    openSkills: () =>
+      openSkills({
+        taskId: epicId,
+        chatId: bot.chat.id,
+        hostId: bot.chat.hostId,
+      }),
     privacy: privacy.control,
   };
   const {

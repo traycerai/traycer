@@ -136,7 +136,7 @@ describe("Cloud-only shell and a team viewer", () => {
     expect(screen.getByTestId("configuration-can-edit").textContent).toBe("no");
   });
 
-  it("keeps fleet actions view-only when canEdit is false", async () => {
+  it("lets a team viewer remove offline sandboxes but keeps the fleet update view-only", async () => {
     const listed = sandboxSummaryFixture({
       id: "sbx-failed",
       hostId: "host-failed",
@@ -186,7 +186,6 @@ describe("Cloud-only shell and a team viewer", () => {
         query=""
         differs={false}
         listSegment="sandboxes"
-        canEdit={false}
         reveal={null}
         onQueryChange={() => undefined}
         onToggleDiffers={() => undefined}
@@ -200,9 +199,9 @@ describe("Cloud-only shell and a team viewer", () => {
       />,
     );
     const remove = screen.getByTestId("hosts-remove-offline-sandboxes");
-    expect(remove instanceof HTMLButtonElement && remove.disabled).toBe(true);
+    expect(remove instanceof HTMLButtonElement && remove.disabled).toBe(false);
     fireEvent.click(remove);
-    expect(onOpenRemoveOffline).not.toHaveBeenCalled();
+    expect(onOpenRemoveOffline).toHaveBeenCalledTimes(1);
     cleanup();
     restoreLayout();
 

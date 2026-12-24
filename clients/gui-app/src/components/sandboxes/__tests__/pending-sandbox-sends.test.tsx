@@ -6,6 +6,7 @@ import type {
 // Load the shared boundary mocks before importing the components under test.
 import {
   toastSpies,
+  chatSettingsWrite,
   sessionBridge,
   handoffHold,
   SANDBOX_HOST,
@@ -41,6 +42,7 @@ import {
   RUNNER_HOST,
   mount,
   mountDroppableStrip,
+  mountWithoutTask,
   mountInChat,
   waitForCreateChats,
   createChatCalls,
@@ -74,11 +76,22 @@ import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-f
 
 import {
   createMessageSessionHarness,
+  type MessageSessionChatView,
+  EMPTY_CHAT_RECORD,
   type MessageSessionHarness,
 } from "./message-session-harness";
+import {
+  agentOf,
+  type KeptPick,
+  readKeptPicks,
+  useKeptPicksStore,
+} from "@/stores/composer/kept-picks-store";
 
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  CHAT_NOT_CHECKED_CODE,
+  type ChatQueuedPromptItem,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
 import {
   chatProjection,
@@ -5789,6 +5802,216 @@ describe("a message for an existing chat whose sandbox rests", () => {
       });
       expect(readStagedSandbox(SURFACE)?.failure).toBeNull();
       expect(createChatCalls()).toEqual([]);
+    });
+
+    describe("with Auto picked after the press", () => {
+      const ON_FULL_ACCESS = {
+        ...PICKED_SETTINGS,
+        permissionMode: "full_access",
+      } as const;
+      const ON_AUTO = { ...PICKED_SETTINGS, permissionMode: "auto" } as const;
+      const CHAT = {
+        userId: "user-1",
+        epicId: "epic-1",
+        chatId: "existing-chat",
+        hostId: SANDBOX_HOST,
+      };
+
+      afterEach(() => {
+        useKeptPicksStore.setState({ byChat: {} });
+      });
+
+      function running(
+        settings: MessageSessionChatView["settings"],
+        queue: MessageSessionChatView["queue"],
+      ): MessageSessionChatView {
+        return {
+          settings,
+          queue,
+          runStatus: "running",
+          activeTurn: {
+            agentMode: "regular",
+            sameTurnSteeringSupported: false,
+            turnId: "turn-running",
+            status: "running",
+            harnessId: "codex",
+            model: PICKED_SETTINGS.model,
+            profileId: null,
+            userMessageId: "message-running",
+            startedAt: 2,
+            updatedAt: 2,
+            reasoningEffort: null,
+            serviceTier: null,
+          },
+          turnInProgress: true,
+          pendingApprovals: [],
+          ...EMPTY_CHAT_RECORD,
+        };
+      }
+
+      const AUTO_PICK = { agent: null, permissionMode: "auto" } as const;
+
+      /** Presses on Full access, picks, and lets the host take the message. */
+      async function sendThenAccept(pick: KeptPick): Promise<string> {
+        session = createMessageSessionHarness({
+          ...CHAT,
+          settings: ON_FULL_ACCESS,
+        });
+        sessionBridge.handle = session.handle;
+        seed({
+          ...SEEDED,
+          target: RESUME_TARGET,
+          send: { request: MESSAGE_REQUEST, settings: ON_FULL_ACCESS },
+          phase: "handoff",
+          created: true,
+        });
+        useKeptPicksStore.getState().keep(CHAT, pick, ON_FULL_ACCESS);
+        mocks.wake.mockResolvedValue({ kind: "awake" });
+        answerSandboxRows([rowIn("awake")], FRESH);
+        mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
+        answerHost(SANDBOX_HOST, {
+          ...CODEX_READY,
+          harnesses: [
+            harnessRow("codex", {
+              supportedPermissionModes: ["supervised", "full_access", "auto"],
+            }),
+          ],
+        });
+        session.openAsOwner();
+        mountWithoutTask();
+        await waitFor(() => {
+          expect(sendFrames()).toHaveLength(1);
+        });
+        const [frame] = sendFrames();
+        expect(frame.settings.permissionMode).toBe("full_access");
+        act(() => session.acknowledgeSend(onlyPendingActionId()));
+        return frame.messageId;
+      }
+
+      function turnModes() {
+        return session.sent.flatMap((frame) =>
+          frame.kind === "activePermissionModeUpdate"
+            ? [frame.permissionMode]
+            : [],
+        );
+      }
+
+      function acceptTurnMode(): void {
+        const frame = session.sent.find(
+          (sentFrame) => sentFrame.kind === "activePermissionModeUpdate",
+        );
+        if (frame === undefined) throw new Error("the turn was told nothing");
+        act(() =>
+          session.answerAction(
+            frame.clientActionId,
+            "activePermissionModeUpdate",
+            "accepted",
+          ),
+        );
+      }
+
+      /** Until the chat itself was asked to go on Auto. */
+      async function chatIsPutOnAuto(): Promise<void> {
+        await waitFor(() =>
+          expect(chatSettingsWrite.mutateAsync.mock.calls).toEqual([
+            [
+              {
+                epicId: CHAT.epicId,
+                chatId: CHAT.chatId,
+                settings: ON_AUTO,
+              },
+            ],
+          ]),
+        );
+      }
+
+      it("sends the message on Full access, then puts its turn on Auto with no tile open", async () => {
+        const messageId = await sendThenAccept(AUTO_PICK);
+        await chatIsPutOnAuto();
+
+        act(() =>
+          session.showChat(running(ON_AUTO, { status: "idle", items: [] })),
+        );
+        await waitFor(() => expect(turnModes()).toEqual(["auto"]));
+        acceptTurnMode();
+        act(() => session.startDelivery(messageId));
+
+        await waitFor(() => expect(readKeptPicks(CHAT)).toBeNull());
+        expect(turnModes()).toEqual(["auto"]);
+      });
+
+      it("puts the message queued behind a running turn, and that turn, on Auto", async () => {
+        const messageId = await sendThenAccept(AUTO_PICK);
+        await chatIsPutOnAuto();
+        const queued: ChatQueuedPromptItem = {
+          kind: "prompt",
+          queueItemId: "queued",
+          messageId,
+          message: {
+            kind: "user",
+            content: MESSAGE_CONTENT,
+            browserAnnotations: [],
+          },
+          sender: { type: "user", userId: "user-1" },
+          settings: ON_FULL_ACCESS,
+          accountContext: { type: "PERSONAL" },
+          sentFromHostId: null,
+          delivery: "next_turn",
+          status: "pending",
+          targetTurnId: null,
+          steerRequest: null,
+          fallbackReason: null,
+          createdAt: 1,
+          updatedAt: 1,
+        };
+
+        act(() =>
+          session.showChat(
+            running(ON_AUTO, { status: "idle", items: [queued] }),
+          ),
+        );
+        await waitFor(() => expect(turnModes()).toEqual(["auto"]));
+        expect(
+          session.sent.flatMap((frame) =>
+            frame.kind === "queueSettingsUpdate"
+              ? [[frame.queueItemId, frame.settings]]
+              : [],
+          ),
+        ).toEqual([["queued", ON_AUTO]]);
+        acceptTurnMode();
+        act(() =>
+          session.showChat(
+            running(ON_AUTO, {
+              status: "idle",
+              items: [{ ...queued, settings: ON_AUTO, updatedAt: 2 }],
+            }),
+          ),
+        );
+
+        await waitFor(() => expect(readKeptPicks(CHAT)).toBeNull());
+      });
+
+      it("holds no session for the chat once its sandbox is asleep again", async () => {
+        await sendThenAccept(AUTO_PICK);
+        await waitFor(() => expect(sessionBridge.holds).toBe(1));
+
+        act(() => answerSandboxRows([rowIn("suspended")], FRESH + 1));
+
+        await waitFor(() => expect(sessionBridge.holds).toBe(0));
+        expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
+      });
+
+      it("gives the session back once the message is sent when only a model is kept", async () => {
+        const messageId = await sendThenAccept({
+          agent: { ...agentOf(ON_FULL_ACCESS), model: "another-model" },
+          permissionMode: null,
+        });
+
+        await waitFor(() =>
+          expect(readKeptPicks(CHAT)?.sentMessage?.messageId).toBe(messageId),
+        );
+        await waitFor(() => expect(sessionBridge.holds).toBe(0));
+      });
     });
 
     it("keeps the same message and action ids when the driver mounts again before any acknowledgement", async () => {

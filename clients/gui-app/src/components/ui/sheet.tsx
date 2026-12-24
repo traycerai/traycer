@@ -8,7 +8,10 @@ import { XIcon } from "lucide-react";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
 import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
-import { useOverlayFocusReturnWithCompletion } from "@/components/ui/overlay-focus-return";
+import {
+  useOverlayFocusReturn,
+  useOverlayFocusReturnWithCompletion,
+} from "@/components/ui/overlay-focus-return";
 
 function Sheet({ ...props }: React.ComponentProps<typeof SheetPrimitive.Root>) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />;
@@ -141,6 +144,46 @@ function SheetContent({
 }
 
 /**
+ * A sheet over the left of one region of the page instead of the window.
+ * `container` is that region: positioned, and clipping what slides in from its
+ * edge. It draws no close button; the caller's header holds a `SheetClose`.
+ */
+function SheetRegionContent({
+  ref,
+  container,
+  className,
+  onCloseAutoFocus,
+  ...props
+}: React.ComponentProps<typeof SheetPrimitive.Content> & {
+  container: HTMLElement | null;
+}) {
+  const concealed = usePortalConcealed();
+  const contentRef = useDialogSurfaceRef(useOverlayDragSuppressionRef(ref));
+  const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
+    useOverlayFocusReturn(contentRef, onCloseAutoFocus);
+  if (concealed) return null;
+  return (
+    <SheetPrimitive.Portal container={container}>
+      <SheetPrimitive.Overlay
+        data-slot="sheet-overlay"
+        className="absolute inset-0 z-40 bg-black/40 transition-none duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0"
+      />
+      <SheetPrimitive.Content
+        ref={focusReturnRef}
+        onCloseAutoFocus={returnFocusOnClose}
+        data-slot="sheet-content"
+        data-side="left"
+        className={cn(
+          "absolute inset-y-0 left-0 z-40 flex w-[85%] max-w-80 flex-col border-r bg-popover bg-clip-padding text-ui-sm text-popover-foreground shadow-lg outline-none duration-200 ease-in-out data-open:animate-in data-open:fade-in-0 data-open:slide-in-from-left-10 data-closed:animate-out data-closed:fade-out-0 data-closed:slide-out-to-left-10",
+          className,
+        )}
+        {...props}
+      />
+    </SheetPrimitive.Portal>
+  );
+}
+
+/**
  * `pe-12` when the sheet draws a close button: it floats at `top-3 right-3`
  * over whatever is in that corner, which is this header. Read off the content
  * rather than set per site, because whether the button is there is
@@ -203,6 +246,7 @@ export {
   SheetTrigger,
   SheetClose,
   SheetContent,
+  SheetRegionContent,
   SheetHeader,
   SheetFooter,
   SheetTitle,

@@ -246,8 +246,8 @@ function storedAnchor(
     case "artifact":
       return { anchorKind: anchor.kind };
     case "canvas-point": {
-      const { kind, page, x, y, label } = anchor;
-      return { anchorKind: kind, page, x, y, label };
+      const { kind, page, x, y, label, noteId } = anchor;
+      return { anchorKind: kind, page, x, y, label, noteId };
     }
     case "element": {
       const { kind, artboard, elementId, label } = anchor;

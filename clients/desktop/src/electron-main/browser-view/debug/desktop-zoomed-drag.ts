@@ -185,9 +185,10 @@ const IS_REFUSED = String.raw`globalThis.traycerZoomedDrag.moveHeard.then(() => 
  */
 const JUDGE_DRAG = String.raw`function (fingerX, fingerY, watched, sureHosts) {
   if (watched && globalThis.traycerZoomedDrag?.refused !== false) return "page";
-  ${SCROLL_ROOM}
-  if (watched && isFrame(this)) return "page";
+  // What such an element shows is not in this page.
+  if (watched && ["iframe", "frame", "embed", "object", "fencedframe"].includes(this.localName)) return "page";
   if (watched) globalThis.traycerZoomedDrag.awaitMove();
+  ${SCROLL_ROOM}
   const least = Math.max(Math.abs(fingerX), Math.abs(fingerY)) / 2;
   const ways = [[true, fingerY], [false, fingerX]].filter(([, by]) => Math.abs(by) >= least);
   let page = null;
@@ -245,11 +246,6 @@ export class DesktopZoomedDrag {
   dispose(): void {
     this.reset();
     this.unlistenRenewed();
-  }
-
-  /** Whether the finger that is down is on a zoomed page and asked about here. */
-  hasFinger(): boolean {
-    return this.drag !== null && this.drag.under !== null;
   }
 
   /** What follows would move the page that comes next. */
@@ -367,14 +363,16 @@ export class DesktopZoomedDrag {
       if (finger === null || lastSent === undefined) return;
       drag.lastSent = lastSent;
       if (drag.velocity !== null) sampleVelocity(drag.velocity, finger, at);
+      const { last } = drag;
+      // Set first: the finger goes on while the page answers for the cancel.
+      drag.last = finger;
       if (drag.phase === "judging" && lastSent === drag.judgedAt)
         await this.takeUnlessRefused(drag, finger);
       else if (drag.phase === "taken" && drag.aim !== null)
         this.scrollBy(drag.aim, {
-          x: drag.last.x - finger.x,
-          y: drag.last.y - finger.y,
+          x: last.x - finger.x,
+          y: last.y - finger.y,
         });
-      drag.last = finger;
       return;
     }
     if (plan.nextContactCount > 0) return;
