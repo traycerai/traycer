@@ -8,6 +8,8 @@ import {
   GitPullRequest,
   Globe2,
   Layers,
+  LayoutDashboard,
+  type LucideIcon,
 } from "lucide-react";
 import { memo, type ReactElement, type ReactNode } from "react";
 import { MaterialFileIcon } from "@/components/material-file-icon";
@@ -263,6 +265,25 @@ function MentionClipboardTwin({
   );
 }
 
+/**
+ * The kinds with one icon of their own. Untinted, unlike the composer row's
+ * state-coloured icon: a sent message is a record of what was referenced, and
+ * a PR that has merged since would have this chip asserting a state that went
+ * stale on the reader.
+ */
+const PLAIN_MENTION_ICONS: Partial<
+  Record<MentionAttachment["contextType"], LucideIcon>
+> = {
+  git: GitBranch,
+  worktree: FolderGit2,
+  epic: Layers,
+  "dashboard-request": LayoutDashboard,
+  bot: Bot,
+  github_pull_request: GitPullRequest,
+  github_issue: CircleDot,
+  "browser-tab": Globe2,
+};
+
 function MentionChipIcon({
   mention,
   pathKind,
@@ -273,29 +294,9 @@ function MentionChipIcon({
       <MaterialFileIcon filename={filename} className="size-3.5 shrink-0" />
     );
   }
-  if (mention.contextType === "git") {
-    return <GitBranch className={MENTION_ICON_CLASS} aria-hidden />;
-  }
-  if (mention.contextType === "worktree") {
-    return <FolderGit2 className={MENTION_ICON_CLASS} aria-hidden />;
-  }
-  if (mention.contextType === "epic") {
-    return <Layers className={MENTION_ICON_CLASS} aria-hidden />;
-  }
-  if (mention.contextType === "bot") {
-    return <Bot className={MENTION_ICON_CLASS} aria-hidden />;
-  }
-  // Untinted, unlike the composer row's state-coloured icon: a sent message is
-  // a record of what was referenced, and a PR that has merged since would have
-  // this chip asserting a state that went stale on the reader.
-  if (mention.contextType === "github_pull_request") {
-    return <GitPullRequest className={MENTION_ICON_CLASS} aria-hidden />;
-  }
-  if (mention.contextType === "github_issue") {
-    return <CircleDot className={MENTION_ICON_CLASS} aria-hidden />;
-  }
-  if (mention.contextType === "browser-tab") {
-    return <Globe2 className={MENTION_ICON_CLASS} aria-hidden />;
+  const PlainIcon = PLAIN_MENTION_ICONS[mention.contextType];
+  if (PlainIcon !== undefined) {
+    return <PlainIcon className={MENTION_ICON_CLASS} aria-hidden />;
   }
   // A chat mention of the open task wears its mark; a terminal or a chat from
   // another task keeps the static node icon.

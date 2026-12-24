@@ -108,20 +108,24 @@ export type FactoryDashboardVersions = z.infer<
  * preview leaves out a widget whose source it does not know, as it does in
  * a tab.
  */
-function editWidgetSchemas(side: "write" | "read") {
-  return side === "write"
-    ? {
-        widget: factoryWidgetSchemaV2,
-        widgets: z
-          .array(factoryWidgetSchemaV2)
-          .max(FACTORY_DASHBOARD_WIDGETS_MAX),
-      }
-    : { widget: factoryWidgetReadSchemaV2, widgets: factoryWidgetListSchemaV2 };
+function writeWidgetSchemas() {
+  return {
+    widget: factoryWidgetSchemaV2,
+    widgets: z.array(factoryWidgetSchemaV2).max(FACTORY_DASHBOARD_WIDGETS_MAX),
+  };
+}
+function readWidgetSchemas() {
+  return {
+    widget: factoryWidgetReadSchemaV2,
+    widgets: factoryWidgetListSchemaV2,
+  };
 }
 
 /** Every edit a person may make. Requests are strict, like every write here. */
-function personEditVariants(side: "write" | "read") {
-  const { widget, widgets } = editWidgetSchemas(side);
+function personEditVariants<
+  Widget extends z.ZodType,
+  Widgets extends z.ZodType,
+>({ widget, widgets }: { widget: Widget; widgets: Widgets }) {
   return [
     z
       .object({ op: z.literal("putWidget"), tabId: factoryTabIdSchema, widget })
@@ -165,9 +169,12 @@ function personEditVariants(side: "write" | "read") {
   ] as const;
 }
 
-function editVariants(side: "write" | "read") {
+function editVariants<
+  Widget extends z.ZodType,
+  Widgets extends z.ZodType,
+>(schemas: { widget: Widget; widgets: Widgets }) {
   return [
-    ...personEditVariants(side),
+    ...personEditVariants(schemas),
     z
       .object({ op: z.literal("bringBackTab"), tabId: factoryTabIdSchema })
       .strict(),
@@ -175,7 +182,7 @@ function editVariants(side: "write" | "read") {
 }
 
 export const factoryDashboardPersonEditSchema = lazySchema(() =>
-  z.discriminatedUnion("op", personEditVariants("write")),
+  z.discriminatedUnion("op", personEditVariants(writeWidgetSchemas())),
 );
 export type FactoryDashboardPersonEdit = z.infer<
   typeof factoryDashboardPersonEditSchema
@@ -186,7 +193,7 @@ export type FactoryDashboardPersonEdit = z.infer<
  * removed tab back as it was, to its old place; only an agent sends it.
  */
 export const factoryDashboardEditSchema = lazySchema(() =>
-  z.discriminatedUnion("op", editVariants("write")),
+  z.discriminatedUnion("op", editVariants(writeWidgetSchemas())),
 );
 export type FactoryDashboardEdit = z.infer<typeof factoryDashboardEditSchema>;
 
@@ -273,7 +280,7 @@ export const factoryDashboardPreviewSchema = lazySchema(() =>
      * discarded.
      */
     edits: z
-      .array(z.discriminatedUnion("op", editVariants("read")))
+      .array(z.discriminatedUnion("op", editVariants(readWidgetSchemas())))
       .min(1)
       .max(FACTORY_DASHBOARD_EDITS_MAX)
       .transform((edits) => edits.filter(isKnownEdit)),
