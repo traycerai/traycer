@@ -275,6 +275,8 @@ export class RelaySocket {
   private lastPingSentAt = 0;
   /** When the keepalive last had its turn; see {@link discountSleep}. */
   private lastTickAt = 0;
+  /** Whether that turn was a scheduled one that came a whole turn late. */
+  private lastTickLate = false;
   /**
    * This socket's own path estimator (ticket 24, A8) - deliberately not
    * shared with any other leg or subscription. Feeds the two liveness
@@ -723,31 +725,40 @@ export class RelaySocket {
    * Takes a sleep of the computer out of a local leg's silence. The host and
    * this app stood still together, so that time says nothing about the host,
    * but the wall clock counted it. It shows as a keepalive that missed a whole
-   * turn, and what it is late by comes off both origins of the silence. A turn
-   * that is only a little late, as in a hidden window, changes nothing.
+   * turn. A turn that is only a little late, as in a hidden window, changes
+   * nothing.
    *
-   * An origin younger than a turn is from after the sleep and stays: a gap
-   * holds less than a turn of waking time on either side of it. Moving it would
-   * notice a host that hangs right after the sleep that much later.
+   * A silence gets back the part of the missing time that lies inside it. One
+   * that began before the last turn holds all of it. One that began later, as
+   * with a frame that came right after the sleep, keeps at least a turn: awake,
+   * the next turn would have come within that.
    *
-   * A wake signal can come before the scheduled turn. It takes over as the last
-   * turn only if it takes a sleep out, or the scheduled one would miss a sleep
-   * that was too short for the signal to see.
+   * Two late turns in a row are a window whose timers run slowly, not a second
+   * sleep. There the time counts, or a hung host would go unnoticed for as many
+   * turns as each one gives back.
+   *
+   * A wake signal can come before the scheduled turn. It gives the host a
+   * deadline of its own, so it takes the time out after a late turn too. It
+   * takes over as the last turn only if it takes a sleep out, or the scheduled
+   * one would miss a sleep that was too short for the signal to see.
    *
    * A leg that crosses a network keeps the whole gap. The network may have
    * dropped the connection during the sleep without a word.
    */
   private discountSleep(now: number, scheduled: boolean): void {
     const lateMs = now - this.lastTickAt - RELAY_PING_TICK_MS;
-    const slept = lateMs >= RELAY_PING_TICK_MS;
-    if (scheduled || slept) {
-      this.lastTickAt = now;
+    const late = lateMs >= RELAY_PING_TICK_MS;
+    if (!scheduled && !late) {
+      return;
     }
-    if (this.local === null || !slept) {
+    const slowTimers = scheduled && this.lastTickLate;
+    this.lastTickAt = now;
+    this.lastTickLate = scheduled && late;
+    if (this.local === null || !late || slowTimers) {
       return;
     }
     const awake = (origin: number): number =>
-      now - origin > RELAY_PING_TICK_MS ? origin + lateMs : origin;
+      Math.max(origin, Math.min(origin + lateMs, now - RELAY_PING_TICK_MS));
     this.lastInboundAt = awake(this.lastInboundAt);
     this.awaitingSince = awake(this.awaitingSince);
   }
@@ -782,8 +793,17 @@ export class RelaySocket {
         ? Math.min(derivedMs, RELAY_AWAITING_DEADLINE_CAP_MULTIPLE * floorMs)
         : derivedMs;
       if (now - silentSince >= timeoutMs) {
-        this.fail(4004, RELAY_MISSED_PONGS_CLOSE_REASON);
-        return;
+        if (
+          this.local === null ||
+          awaiting ||
+          this.lastInboundAt < this.lastPingSentAt
+        ) {
+          this.fail(4004, RELAY_MISSED_PONGS_CLOSE_REASON);
+          return;
+        }
+        // The host answered the last ping, and no turn has come since to send
+        // another. Its silence starts with the one below.
+        this.lastInboundAt = now;
       }
       const socket = this.socket;
       if (socket === null || !this.opened) {

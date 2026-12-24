@@ -1096,6 +1096,9 @@ describe("RelaySocket direct leg", () => {
  */
 describe("RelaySocket on a local leg, across a sleep", () => {
   const SLEEP_MS = 120_000;
+  /** The slowest a browser lets a hidden page's timers run. */
+  const SLOW_TURN_MS = 60_000;
+  const ANSWER_MS = 5;
   const PING = new Uint8Array([1]);
   const PONG = new Uint8Array([2]);
   const REQUEST = new Uint8Array([3]);
@@ -1137,6 +1140,12 @@ describe("RelaySocket on a local leg, across a sleep", () => {
 
   function computerSleeps(ms: number): void {
     vi.setSystemTime(Date.now() + ms);
+  }
+
+  /** The keepalive's next turn, that long after the last: its timer ran late. */
+  function nextTurnAfter(ms: number): void {
+    vi.setSystemTime(Date.now() + ms - RELAY_PING_TICK_MS);
+    vi.advanceTimersToNextTimer();
   }
 
   it("keeps the connection when the keepalive is the first to see the clock", () => {
@@ -1223,6 +1232,91 @@ describe("RelaySocket on a local leg, across a sleep", () => {
       code: 4004,
       reason: "relay-missed-pongs",
     });
+  });
+
+  it("drops a host that hangs right after the sleep no later when the next turn comes late as well", () => {
+    const { socket, stream, onClose } = openLocal();
+    computerSleeps(SLEEP_MS);
+    stream.emitBinary(PONG);
+    socket.sendData(REQUEST);
+
+    computerSleeps(1_000);
+    vi.advanceTimersByTime(2 * RELAY_PING_TICK_MS);
+    expect(onClose).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+    expect(Date.now()).toBe(SLEEP_MS + 16_000);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes out a second sleep that comes before the next turn, and only what the silence holds of both", () => {
+    const { socket, stream, onClose } = openLocal();
+    computerSleeps(SLEEP_MS);
+    stream.emitBinary(PONG);
+    socket.sendData(REQUEST);
+    computerSleeps(SLEEP_MS);
+
+    vi.advanceTimersByTime(2 * RELAY_PING_TICK_MS);
+    expect(onClose).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["a little over a minute apart", 60_010],
+    [
+      "a quarter of an hour apart, as when the computer keeps waking for a moment",
+      900_000,
+    ],
+  ])("keeps asking a living host while the turns come %s", (_, apartMs) => {
+    const { socket, stream, onClose, pings } = openLocal();
+
+    for (let turn = 1; turn <= 5; turn += 1) {
+      nextTurnAfter(apartMs);
+      expect(pings()).toBe(turn);
+      vi.advanceTimersByTime(ANSWER_MS);
+      stream.emitBinary(PONG);
+    }
+
+    expect(onClose).not.toHaveBeenCalled();
+    socket.close(1000, "test-teardown");
+  });
+
+  it("drops a host that leaves a request unanswered at the next turn, however slowly the turns come", () => {
+    const { socket, stream, onClose } = openLocal();
+    nextTurnAfter(SLOW_TURN_MS);
+    vi.advanceTimersByTime(ANSWER_MS);
+    stream.emitBinary(PONG);
+    socket.sendData(REQUEST);
+    expect(onClose).not.toHaveBeenCalled();
+
+    nextTurnAfter(SLOW_TURN_MS);
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a host that leaves a ping unanswered at the next turn, however slowly the turns come", () => {
+    const { stream, onClose, pings } = openLocal();
+    nextTurnAfter(SLOW_TURN_MS);
+    vi.advanceTimersByTime(ANSWER_MS);
+    stream.emitBinary(PONG);
+    nextTurnAfter(SLOW_TURN_MS);
+    expect(pings()).toBe(2);
+    expect(onClose).not.toHaveBeenCalled();
+
+    nextTurnAfter(SLOW_TURN_MS);
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives a host that hung before the first slow turn one turn more, because that one looks like a sleep", () => {
+    const { socket, onClose } = openLocal();
+    socket.sendData(REQUEST);
+
+    nextTurnAfter(SLOW_TURN_MS);
+    expect(onClose).not.toHaveBeenCalled();
+    nextTurnAfter(SLOW_TURN_MS);
+
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("drops a host that hangs without a sleep at the same turn as before, also while the window's timers run a second late", () => {
