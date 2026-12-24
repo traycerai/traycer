@@ -227,7 +227,11 @@ function SignedInSettings(): ReactNode {
         className="h-safe-dvh overflow-auto bg-background p-4 text-foreground"
       >
         <DialogPrimitive.Title>Settings</DialogPrimitive.Title>
-        <SkillsPage environment={ENVIRONMENT} canAdd={false} />
+        <SkillsPage
+          environment={ENVIRONMENT}
+          canAdd={false}
+          viewsOnly={false}
+        />
       </DialogPrimitive.Content>
     </DialogPrimitive.Root>
   );

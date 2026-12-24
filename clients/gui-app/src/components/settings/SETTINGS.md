@@ -1235,6 +1235,13 @@ bot. The page follows the environment picked in the sidebar and reads its lists
 again every three minutes while it is on screen, when the window gets the
 focus, and when a skill is opened.
 
+A team's viewer reads all of it and changes nothing by hand. What every other
+member may use is off for them (`skill-store/viewer-lock.ts`), by their seat in
+the environment list and only once that says viewer (`useKnownTeamViewer`); the
+store refuses the rest. Not by `useCanEditConfiguration`, which is also false in
+Personal on a team's computer, where a person changes their own skills as
+anywhere.
+
 Add skill (`skill-store/add-skill-dialog.tsx`) takes a skill from a file, or
 those of a GitHub repository (`skill-store/found-repository-form.tsx`), followed
 or imported. While new skills go to a repository (`newSkillsIn`), a skill from

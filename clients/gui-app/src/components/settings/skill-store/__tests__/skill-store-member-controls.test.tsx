@@ -452,34 +452,8 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
   });
 });
 
-describe("Traycer's skills for a configuration viewer", () => {
-  it("lets them remove one, and says nothing about only being able to see", async () => {
-    const shell = shellWithTraycersSkill();
-    mountSkillsPageAsViewer(shell, { current: false });
-    const user = userEvent.setup();
-    await user.click(await findListRow("traycer-notes"));
-    expect(screen.queryByText(SEE_LINE)).toBeNull();
-    const dialog = await screen.findByRole("dialog", { name: "traycer-notes" });
-
-    await user.click(within(dialog).getByRole("button", { name: "More" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
-    await user.click(
-      within(
-        await screen.findByRole("dialog", { name: "Remove traycer-notes?" }),
-      ).getByRole("button", { name: "Remove" }),
-    );
-
-    await findNotice("Removed");
-    expect(shell.callsTo("traycer-skill").map((call) => call.body)).toEqual([
-      {
-        caller: { as: "person", environmentId: ENVIRONMENT_ID },
-        name: "traycer-notes",
-        enabled: false,
-      },
-    ]);
-  });
-
-  it("says the team could not be read again, above the page, and not that the viewer can only see", async () => {
+describe("a viewer whose team cannot be read again", () => {
+  it("is told so above the page, and not that they can only see", async () => {
     const failed = { current: false };
     const shell = shellWithTraycersSkill();
     const harness = mountSkillsPageAsViewer(shell, failed);

@@ -5,6 +5,7 @@ import { SkillsLocalSettingsPanel } from "@/components/settings/panels/providers
 import { CloudPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useKnownTeamViewer } from "@/hooks/environment/use-known-team-viewer";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
@@ -108,6 +109,9 @@ function EnvironmentSkillsPage(props: {
       : entry.environmentId === environmentId &&
         entry.ownerKind === "organization",
   );
+  const viewsOnly = useKnownTeamViewer(
+    environment.personal ? null : environmentId,
+  );
   return (
     <CloudPageFrame
       key={`${userId ?? ""}:${environmentId}`}
@@ -122,6 +126,7 @@ function EnvironmentSkillsPage(props: {
       <SkillsPage
         environment={environment}
         canAdd={descriptor?.environmentId === environmentId}
+        viewsOnly={viewsOnly}
       />
     </CloudPageFrame>
   );
